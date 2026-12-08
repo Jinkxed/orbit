@@ -33,9 +33,15 @@ function fakeSync() {
     events = null
   })
   let started: () => Promise<void> = () => Promise.resolve()
-  const start = vi.fn<StartDotSync>((_primary, _room, e) => {
+  const start = vi.fn<StartDotSync>((_primary, room, e, account) => {
     events = e
-    return { stop, started: started() }
+    // Ended once its end is called, as DotConnection's is.
+    let ended = false
+    const end = (reason: DotStopReason) => {
+      ended = true
+      stop(reason)
+    }
+    return { connection: { identity: account, room, end, get ended() { return ended } }, started: started() }
   })
   return {
     start,

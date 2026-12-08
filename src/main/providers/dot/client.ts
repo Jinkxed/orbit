@@ -5,9 +5,10 @@
  * (401) is retried once with a fresh token (the token source shares one between calls refused together), except a
  * confirmation's answer, which is never sent twice. A client bound to an account (boundTo, one per dot connection) sends
  * nothing with a token for anyone else, the retry after a 401 included: the call fails (DotAccountChangedError) rather
- * than being made as them. A bound client whose connection was stopped or replaced (invalidate) sends nothing more: each
- * request checks it just before it goes, so a call that waited for its credentials, a refresh or its retry fails
- * (DotConnectionEndedError) rather than reaching the old room. Each endpoint's name is its method and path ("GET
+ * than being made as them. A client bound to a connection (boundTo's signal) sends nothing once that connection ended:
+ * each request checks it just before it goes, so a call that waited for its credentials, a refresh or its retry fails
+ * (DotConnectionEndedError) rather than reaching the old room. The signal is never passed to fetch: a post aborted in
+ * flight would leave unknown whether it posted. Each endpoint's name is its method and path ("GET
  * messaging/rooms/{room}"), which its URL is built from. Every failure, and every answer Orbit cannot read, rejects
  * with a DotError naming the endpoint.
  */
@@ -73,7 +74,7 @@ interface Call {
   notFoundIsNull?: boolean
 }
 
-/** A call of a bound client whose connection was stopped or replaced (invalidate): nothing was sent. */
+/** A call of a bound client whose connection ended (its signal aborted): nothing was sent. */
 export class DotConnectionEndedError extends DotError {
   constructor(endpoint: string) {
     super(endpoint, "the dot's connection ended before this was sent, so nothing was sent")
@@ -185,8 +186,8 @@ export class DotClient implements DotApi {
   private readonly timezoneOffsetMin: () => number
   /** The account every call must be made as (boundTo); null: whoever Codex is signed in as. */
   private account: DotAccount | null = null
-  /** False once its connection was stopped or replaced (invalidate): it sends nothing more. */
-  private valid = true
+  /** The connection it is bound to (boundTo): once that ends, it sends nothing more. */
+  private signal: AbortSignal | undefined
 
   constructor(private readonly options: DotClientOptions) {
     this.fetch = options.fetch ?? globalThis.fetch
@@ -200,17 +201,15 @@ export class DotClient implements DotApi {
   /**
    * This client for one dot connection: every call presents `account` and is sent only with a token for that account and
    * person. A token for anyone else (Codex signed in to someone else meanwhile, met first or by the refresh after a 401)
-   * fails the call with DotAccountChangedError before anything is sent. Shares this client's token source.
+   * fails the call with DotAccountChangedError before anything is sent. Given a connection's `signal`, once it aborts
+   * every request not yet sent fails (DotConnectionEndedError), retries and waiting ones included. Shares this client's
+   * token source.
    */
-  boundTo(account: DotAccount): DotClient {
+  boundTo(account: DotAccount, signal?: AbortSignal): DotClient {
     const bound = new DotClient(this.options)
     bound.account = { accountId: account.accountId, ...(account.userId !== undefined ? { userId: account.userId } : {}) }
+    bound.signal = signal
     return bound
-  }
-
-  /** Its connection was stopped or replaced: every request not yet sent fails, retries and waiting ones included. */
-  invalidate(): void {
-    this.valid = false
   }
 
   async primary(): Promise<DotPrimary | null> {
@@ -441,7 +440,7 @@ export class DotClient implements DotApi {
 
   private async request(c: Call, { token, identity }: DotCredentials): Promise<Response> {
     // Checked here, after every wait (credentials, a refresh) and before every send, retries included.
-    if (!this.valid) throw new DotConnectionEndedError(c.endpoint)
+    if (this.signal?.aborted) throw new DotConnectionEndedError(c.endpoint)
     const headers: Record<string, string> = {
       Authorization: token.authorization(),
       'ChatGPT-Account-Id': identity.accountId,

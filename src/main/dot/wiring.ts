@@ -8,17 +8,15 @@ import type { DotAdapter } from '../providers/dot/adapter'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { codexAuthStatus, type DotAccount, type DotTokens, DotTokenSource, NotSignedInError } from '../providers/dot/auth'
 import { DotClient } from '../providers/dot/client'
-import { DotMirror } from '../providers/dot/mirror'
-import { DotSync } from '../providers/dot/sync'
-import type { DotApi, DotPrimary, DotRoom } from '../providers/dot/types'
+import type { DotPrimary, DotRoom } from '../providers/dot/types'
 import { dotStanding } from '../standing/dot'
 import type { StandingReader } from '../standing/types'
 import { getSetting } from '../store/settings'
 import { dotRunOf, listOpenPendingForRun } from '../store/runs'
 import { observeAppTitle } from '../store/sessionTitles'
 import { coalesced } from '../serial'
+import { type DotAccountApi, DotConnection } from './connection'
 import { type CodexAccount, DotService, type StartDotSync } from './service'
-import { DotTasks } from './tasks'
 import { DotUpdates } from './updates'
 
 /** How long a run of room changes (the dot renamed, its avatar changed) waits before the dot is looked up again, once. */
@@ -59,8 +57,8 @@ export interface DotWiringDeps {
   standingChanged?(): void
   /**
    * The client and the sign-in, for tests; the defaults reach chatgpt.com with Codex's sign-in. Each dot connection's
-   * calls go through the client bound to the account it was found for (boundTo). `tokens` is given the hook a change
-   * of the signed-in account or person calls (DotTokenSource's onAccountChange).
+   * calls go through the client bound to the account it was found for and to the connection (boundTo). `tokens` is
+   * given the hook a change of the signed-in account or person calls (DotTokenSource's onAccountChange).
    */
   api?: DotAccountApi
   tokens?: (onAccountChange: () => void) => DotTokens
@@ -69,12 +67,6 @@ export interface DotWiringDeps {
   taskPollMs?: number
   log?: (message: string) => void
 }
-
-/** The client bound to one account for one connection: once that connection ends (invalidate), it sends nothing more. */
-export type DotBoundApi = DotApi & { invalidate(): void }
-
-/** ChatGPT's dot endpoints, with the same client bound to one account (DotClient.boundTo). */
-export type DotAccountApi = DotApi & { boundTo(account: DotAccount): DotBoundApi }
 
 /** The dot's parts, as the app reaches them (wireDot). */
 export interface DotWiring {
@@ -112,17 +104,17 @@ const boardKey = (status: DotStatus): string => (status.state === 'ready' ? stat
  * The dot's parts, built (nothing starts until the service's refresh): Codex's sign-in, read over Orbit's own Codex
  * connection, as the token source (which looks the dot up again whenever it finds someone else signed in), the client
  * (each lookup and each connection's sync, tasks and adapter calls bound to the account the dot was found for, so a
- * call never goes out as someone else), the adapter told each
- * status the service settles on, and the service with a sync that, for the room it is started on, mirrors
- * it (DotMirror under the data root), keeps it current (DotSync), follows the tasks it delegates (DotTasks, read once
- * the initial read is mirrored, then on each mirror change), hands the room to the adapter, and takes back the dot's run
- * on that room when there is one: its name as the run's, and the adapter attached to it so its typing and confirmations
- * reach it. A room change from the socket looks the dot up again (once per DOT_ROOM_REFRESH_MS); a Codex sign-in change
- * (accountChanged, or the token source finding someone else) decides it again, one at a time. Orbit's updates to the dot (DotUpdates)
- * post through the adapter while `dot.updates` is on and the dot is ready; turned off, the dot off or gone, or another
+ * call never goes out as someone else), the adapter told each status the service settles on, and the service with a
+ * sync that, for the room it is started on, makes one DotConnection (the service, this wiring and the adapter hold that
+ * same object) that mirrors it (DotMirror under the data root), keeps it current (DotSync), follows the tasks it
+ * delegates (DotTasks, read once the initial read is mirrored, then on each mirror change), hands it to the adapter,
+ * and takes back the dot's run on that room when there is one: its name as the run's, and the adapter attached to it
+ * so its typing and confirmations reach it. A room change from the socket looks the dot up again (once per
+ * DOT_ROOM_REFRESH_MS); a Codex sign-in change (accountChanged, or the token source finding someone else) decides it
+ * again, one at a time. Orbit's updates to the dot (DotUpdates) post through the adapter while `dot.updates` is on and the dot is ready; turned off, the dot off or gone, or another
  * account or room known (DotService.destination), they drop what was queued; the dot's tasks this launch named (gathered
- * as found, updates on or off) never have a line, even while it looks again or after its room was dropped. A stopped or
- * replaced connection's client sends nothing more (invalidate). What fails in the tasks or the updates, an error of the
+ * as found, updates on or off) never have a line, even while it looks again or after its room was dropped. An ended
+ * connection's client sends nothing more (DotConnection.end). What fails in the tasks or the updates, an error of the
  * dot's and a failure of its sync are logged,
  * said in the dot's thread when it has a run, and shown in Settings > Experimental until they work again. A status change
  * that changes board() (the dot ready on a room, or not) is broadcast as 'outside' and 'sessions' too, so the board
@@ -146,7 +138,8 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
   const client = deps.api ?? new DotClient({ tokens, version: deps.version })
   const log = deps.log ?? ((m: string) => console.warn(m))
   const standingChanged = () => deps.standingChanged?.()
-  let current: { sync: DotSync; mirror: DotMirror; tasks: DotTasks } | null = null
+  /** The running connection; null once it ended. */
+  let current: DotConnection | null = null
   /**
    * Every task id the dot's rooms named this launch, gathered as each is found (whether or not updates are on), and kept
    * while the dot looks again or is gone: its work stays its own.
@@ -171,55 +164,56 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
 
   const startSync: StartDotSync = (primary, room, events, identity) => {
     // Every call this connection makes (its sync, its tasks, the adapter's posts and answers) is made as its account alone.
-    const api = client.boundTo(identity)
-    const mirror = new DotMirror(deps.dataRoot, room.id)
-    const sync = new DotSync({ api, mirror, version: deps.version })
-    const tasks = new DotTasks({
-      api,
-      mirror,
-      // The dot's row (its jobs), the Codex threads folded under it, and its Agents entry changed.
-      onChange: () => {
-        deps.broadcast({ kind: 'sessions' })
-        deps.broadcast({ kind: 'outside' })
-        standingChanged()
+    const connection: DotConnection = new DotConnection(identity, room, {
+      client,
+      dataRoot: deps.dataRoot,
+      version: deps.version,
+      tasks: {
+        // The dot's row (its jobs), the Codex threads folded under it, and its Agents entry changed.
+        onChange: () => {
+          deps.broadcast({ kind: 'sessions' })
+          deps.broadcast({ kind: 'outside' })
+          standingChanged()
+        },
+        onError: (message) => service.warn('tasks', message),
+        onNamed: (id) => taskIds.add(id),
+        ...(deps.clock ? { clock: deps.clock } : {}),
+        ...(deps.taskPollMs ? { pollMs: deps.taskPollMs } : {}),
       },
-      onError: (message) => service.warn('tasks', message),
-      onNamed: (id) => taskIds.add(id),
-      ...(deps.clock ? { clock: deps.clock } : {}),
-      ...(deps.taskPollMs ? { pollMs: deps.taskPollMs } : {}),
+      onEnd: (reason) => {
+        if (current === connection) current = null
+        // A failure keeps the dot's confirmations open for the next connection to reconcile; anything else closes them.
+        deps.adapter.disconnect(reason, connection)
+      },
     })
-    const parts = { sync, mirror, tasks }
-    current = parts
-    sync.on('changed', standingChanged)
-    sync.on('typing', standingChanged)
-    sync.on('live', events.live)
-    sync.on('health', events.health)
-    sync.on('room', lookAgain)
-    deps.adapter.connect({ api, identity, room, sync, mirror })
-    adopt(primary, room)
-    // Its failure is the start's, which the service says (and stops this sync for).
-    const started = sync.start(room)
+    current = connection
+    const { sync, tasks } = connection
+    let started: Promise<void>
+    try {
+      sync.on('changed', standingChanged)
+      sync.on('typing', standingChanged)
+      sync.on('live', events.live)
+      sync.on('health', events.health)
+      sync.on('room', lookAgain)
+      deps.adapter.connect(connection)
+      adopt(primary, room)
+      // Its failure is the start's, which the service says (and ends this connection for).
+      started = connection.start()
+    } catch (err) {
+      // It never reached the service, which ends only what it holds: it ends here, and the start fails.
+      connection.end('failed')
+      throw err
+    }
     // The tasks are read once the initial page is mirrored (an earlier launch's messages with it), then on each change.
     void started.then(
       () => {
-        if (current !== parts) return
+        if (connection.ended) return
         sync.on('changed', () => void tasks.scan())
         void tasks.scan()
       },
       () => {},
     )
-    return {
-      started,
-      stop(reason) {
-        // Its client first: a send, upload, inspection or answer still waiting (credentials, a refresh) never goes.
-        api.invalidate()
-        if (current === parts) current = null
-        // A failure keeps the dot's confirmations open for the next connection to reconcile; anything else closes them.
-        deps.adapter.disconnect(reason)
-        tasks.stop()
-        sync.stop()
-      },
-    }
+    return { connection, started }
   }
 
   /** The dot's run on this room, when Chad already has one: named after the dot, and attached to the adapter. */

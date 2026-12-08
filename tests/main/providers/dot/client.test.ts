@@ -452,10 +452,11 @@ describe('DotClient bound to a connection that ended', () => {
   }
 
   it('sends nothing once its connection was stopped, every call failing before it reaches ChatGPT', async () => {
-    const bound = client.boundTo(OWNER)
+    const connection = new AbortController()
+    const bound = client.boundTo(OWNER, connection.signal)
     await bound.room(ROOM)
     const before = server.requests.length
-    bound.invalidate()
+    connection.abort()
     for (const call of [
       bound.send(ROOM, { text: 'Hi', fileIds: [], requestId: 'r-1' }),
       bound.upload(ROOM, { name: 'a', mime: 'text/plain', bytes: new Uint8Array(1) }),
@@ -468,16 +469,17 @@ describe('DotClient bound to a connection that ended', () => {
     expect(server.requests).toHaveLength(before)
     // The client it was bound from, and another bound from it, still call.
     await client.primary()
-    await client.boundTo(OWNER).room(ROOM)
+    await client.boundTo(OWNER, new AbortController().signal).room(ROOM)
     expect(server.requests).toHaveLength(before + 2)
   })
 
   it('sends nothing of a call that waited for its credentials while the connection was stopped', async () => {
     const held = heldTokens()
-    const bound = new DotClient({ tokens: held, version: '1', apiBase: server.apiBase }).boundTo(OWNER)
+    const connection = new AbortController()
+    const bound = new DotClient({ tokens: held, version: '1', apiBase: server.apiBase }).boundTo(OWNER, connection.signal)
     const sending = dotError(bound.send(ROOM, { text: 'Hi', fileIds: [], requestId: 'r-2' }))
     await waitUntil(() => expect(held.gates).toHaveLength(1))
-    bound.invalidate()
+    connection.abort()
     held.gates[0]!.go.resolve()
     expect((await sending).message).toMatch(/connection ended/)
     expect(server.requests).toHaveLength(0)
@@ -486,11 +488,12 @@ describe('DotClient bound to a connection that ended', () => {
   it('does not retry a call refused with 401 once the connection was stopped while the fresh token was read', async () => {
     // Only the forced read (the refresh after the 401) is held.
     const held = heldTokens((force) => force)
-    const bound = new DotClient({ tokens: held, version: '1', apiBase: server.apiBase }).boundTo(OWNER)
+    const connection = new AbortController()
+    const bound = new DotClient({ tokens: held, version: '1', apiBase: server.apiBase }).boundTo(OWNER, connection.signal)
     server.unauthorized = 1
     const inspecting = dotError(bound.inspectConfirmation(ROOM, 'm-1'))
     await waitUntil(() => expect(held.gates).toHaveLength(1))
-    bound.invalidate()
+    connection.abort()
     held.gates[0]!.go.resolve()
     expect((await inspecting).message).toMatch(/connection ended/)
     expect(server.requests).toHaveLength(1)

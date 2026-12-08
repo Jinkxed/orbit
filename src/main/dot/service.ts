@@ -6,6 +6,7 @@ import { CallTimeoutError } from '../providers/codex/pages'
 import { type DotAccount, sameIdentity } from '../providers/dot/auth'
 import type { DotSyncEvents, DotSyncHealth } from '../providers/dot/sync'
 import { type DotApi, type DotPrimary, type DotRoom, type DotStopReason, isTransientDotError } from '../providers/dot/types'
+import type { DotConnection } from './connection'
 import type { DotDestination } from './updates'
 
 /**
@@ -27,19 +28,23 @@ const mayPass = (err: unknown): boolean => isTransientDotError(err) || err insta
 /** What the service hears from the dot's sync: whether its socket is live, and what is failing (its health). */
 export type DotSyncWatch = Pick<DotSyncEvents, 'live' | 'health'>
 
+/** The dot's connection (DotConnection) as the service holds it: who and where it is, and how it ends. */
+export type DotServiceConnection = Pick<DotConnection, 'identity' | 'room' | 'end' | 'ended'>
+
 /**
- * Starts the dot's sync on its room once it is found, telling `events` what it says: `started` settles once its initial
- * read is mirrored (rejecting with why it could not be), and the handle stops it, saying why (DotStopReason): the dot
- * turned off or gone, or Orbit quitting ('off'), a failure, its start's included ('failed'), or another account or room
- * taking its place ('replaced'); once stopped, it says nothing more. `account` (CodexAccount's) is the one the dot was
- * found for: the sync's calls are made as it alone. Throws when it cannot start at all.
+ * Connects to the dot's room once it is found and starts its sync, telling `events` what it says: `started` settles once
+ * its initial read is mirrored (rejecting with why it could not be), and the connection's end stops it, saying why
+ * (DotStopReason): the dot turned off or gone, or Orbit quitting ('off'), a failure, its start's included ('failed'),
+ * or another account or room taking its place ('replaced'); once ended, it says nothing more. `account`
+ * (CodexAccount's) is the one the dot was found for: the connection's calls are made as it alone. Throws when it cannot
+ * start at all.
  */
 export type StartDotSync = (
   primary: DotPrimary,
   room: DotRoom,
   events: DotSyncWatch,
   account: DotAccount,
-) => { stop(reason: DotStopReason): void; started: Promise<void> }
+) => { connection: DotServiceConnection; started: Promise<void> }
 
 /** Who Codex is signed in as: not installed, signed in to no ChatGPT account, or signed in (the account and the person). */
 export type CodexAccount = { state: 'missing' } | { state: 'signed-out' } | { state: 'signed-in'; account: DotAccount }
@@ -86,12 +91,10 @@ const SYNC = 'sync'
 const OLDER = 'sync-older'
 const LOOKUP = 'lookup'
 
-/** The dot found and synced: its room, the account it was found on, the sync's handle, and its socket once it said. */
+/** The dot found and synced: its connection (its room and the account it was found on), and its socket once it said. */
 interface Syncing {
-  roomId: string
-  account: DotAccount
+  connection: DotServiceConnection
   ready: Extract<DotStatus, { state: 'ready' }>
-  handle: { stop(reason: DotStopReason): void }
   /** The initial read: the dot shows ready only once it is done. */
   started: Promise<void>
   /** The initial read is done: the sync is healthy, and a lookup failing in passing leaves it running. */
@@ -143,7 +146,7 @@ export class DotService {
    * each null while unknown (no sign-in seen yet; no sync running, as while the dot is looked up or failed).
    */
   destination(): DotDestination {
-    return { account: this.account, roomId: this.syncing?.roomId ?? null }
+    return { account: this.account, roomId: this.syncing?.connection.room.id ?? null }
   }
 
   /**
@@ -175,7 +178,7 @@ export class DotService {
       const { account } = codex
       this.account = account
       // Someone else signed in to Codex: the running sync was theirs.
-      if (this.syncing && !sameIdentity(this.syncing.account, account)) this.stopSync('replaced')
+      if (this.syncing && !sameIdentity(this.syncing.connection.identity, account)) this.stopSync('replaced')
       // The same sign-in, its sync up and healthy: its dot is the one found.
       if (reason === 'sign-in' && this.syncing?.up && !this.warnings.has(LOOKUP)) return this.showReady(this.syncing)
       // A running dot keeps showing while it is looked up again (looking would empty the board and the picker).
@@ -185,7 +188,7 @@ export class DotService {
       if (stale()) return this.current
       if (!primary) return this.settle({ state: 'none' })
       // The account's dot is in another room now: the old one is no longer where messages go, whatever happens next.
-      if (this.syncing && this.syncing.roomId !== primary.roomId) {
+      if (this.syncing && this.syncing.connection.room.id !== primary.roomId) {
         this.stopSync('replaced')
         this.set({ state: 'looking' })
       }
@@ -246,46 +249,41 @@ export class DotService {
   }
 
   /**
-   * Starts the sync on `room` for `account`, as the one running. Its handle's stop ends what it says, and only the
-   * running sync is ever stopped (stopSync), so what it says is always the running sync's.
+   * Connects to `room` for `account` and starts its sync, as the one running. Its connection's end ends what it says,
+   * and only the running one is ever ended (stopSync), so what it says is always the running sync's.
    */
   private startSync(primary: DotPrimary, room: DotRoom, account: DotAccount): void {
-    const syncing: Syncing = {
-      roomId: room.id,
+    // Set once the connection is made: nothing it says before then (it says nothing until its sync reads) is heard.
+    let syncing: Syncing | null = null
+    const { connection, started } = this.deps.startSync(
+      primary,
+      room,
+      {
+        live: (live) => {
+          if (!syncing) return
+          syncing.live = live
+          if (this.current.state === 'ready') this.showReady(syncing)
+        },
+        health: (health) => {
+          if (!syncing) return
+          syncing.health = health
+          // Before the initial read is done the dot is not ready (that read's own failure is the start's, which refresh
+          // says): what fails meanwhile shows once it is.
+          if (syncing.up && !syncing.connection.ended) this.showHealth(health)
+        },
+      },
       account,
+    )
+    this.syncing = syncing = {
+      connection,
       ready: { state: 'ready', name: primary.name, roomId: room.id },
-      handle: { stop() {} },
-      started: Promise.resolve(),
+      started: started.then(() => {
+        const running = syncing!
+        running.up = true
+        if (!running.connection.ended) this.showHealth(running.health)
+      }),
       up: false,
       health: {},
-    }
-    this.syncing = syncing
-    try {
-      const { stop, started } = this.deps.startSync(
-        primary,
-        room,
-        {
-          live: (live) => {
-            syncing.live = live
-            if (this.current.state === 'ready') this.showReady(syncing)
-          },
-          health: (health) => {
-            syncing.health = health
-            // Before the initial read is done the dot is not ready (that read's own failure is the start's, which refresh
-            // says): what fails meanwhile shows once it is.
-            if (syncing.up && this.syncing === syncing) this.showHealth(health)
-          },
-        },
-        account,
-      )
-      syncing.handle = { stop }
-      syncing.started = started.then(() => {
-        syncing.up = true
-        if (this.syncing === syncing) this.showHealth(syncing.health)
-      })
-    } catch (err) {
-      this.syncing = null
-      throw err
     }
   }
 
@@ -342,7 +340,7 @@ export class DotService {
     this.syncing = null
     // Its parts stop with it; what they said no longer stands.
     this.warnings.clear()
-    syncing.handle.stop(reason)
+    syncing.connection.end(reason)
   }
 
   /** Shows `next`; the windows are told only when it differs from what shows. */

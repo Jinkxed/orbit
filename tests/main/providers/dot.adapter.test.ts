@@ -909,6 +909,67 @@ describe('the dot adapter across a connection change', () => {
   })
 })
 
+describe('the dot adapter, one record per connection and run', () => {
+  beforeEach(() => dot.connect(link()))
+
+  it('inspects again, after a reconnect to the same room and account, a confirmation whose inspection was out when its connection failed', async () => {
+    await mirror.append([msg(1, { confirmation: confirmation() })])
+    api.states.set('m-1', state())
+    const held = deferred()
+    api.inspectGates.set('m-1', held.promise)
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    await waitUntil(() => expect(api.inspects).toEqual(['m-1']))
+    dot.disconnect('failed')
+    dot.connect(link())
+    held.resolve()
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    // The look that was out came to nothing: the reconnect asks again, and the card opens.
+    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual([requestIdOf('m-1', state())]))
+    expect(api.inspects).toEqual(['m-1', 'm-1'])
+  })
+
+  it('ends the turn under way for a run let go when another run attaches, so it is not left working', async () => {
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    sync.emit('typing', true)
+    expect(events).toEqual([{ runId: 'run-1', e: { type: 'turn.started' } }])
+    dot.attach('run-2')
+    expect(events.filter((x) => x.runId === 'run-1').map((x) => x.e)).toEqual([{ type: 'turn.started' }, { type: 'turn.completed' }])
+    // The typing is the new run's from now: its end reaches run-2 alone.
+    sync.emit('typing', false)
+    hand.advance(DOT_ENDING_MS)
+    expect(events.filter((x) => x.runId === 'run-1')).toHaveLength(2)
+    expect(events.filter((x) => x.runId === 'run-2').map((x) => x.e)).toEqual([{ type: 'turn.completed' }])
+  })
+
+  it('ends, for the run let go alone, a turn still waiting on its answer when another run attaches', async () => {
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    sync.emit('typing', true)
+    sync.emit('typing', false)
+    dot.attach('run-2')
+    expect(events.filter((x) => x.runId === 'run-1').map((x) => x.e)).toEqual([{ type: 'turn.started' }, { type: 'turn.completed' }])
+    // Its wait for the answer ended with it: nothing reaches the new run.
+    hand.advance(DOT_ENDING_MS)
+    expect(events.filter((x) => x.runId === 'run-2')).toEqual([])
+  })
+
+  it('lets go only of the connection named: one that already gave way to another changes nothing', async () => {
+    const first = link()
+    dot.connect(first)
+    const second = { ...link(), sync: new FakeSync() }
+    dot.connect(second)
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    second.sync.emit('typing', true)
+    dot.disconnect('off', first)
+    // Still connected: the turn goes on, and the run still sends.
+    expect(ofType('turn.completed')).toEqual([])
+    await dot.send('run-1', { text: 'still here', images: [] })
+    expect(api.sends.map((s) => s.message.text)).toEqual(['still here'])
+    dot.disconnect('off', second)
+    expect(ofType('turn.completed')).toHaveLength(1)
+    await expect(dot.send('run-1', { text: 'gone', images: [] })).rejects.toThrow(DOT_NOT_CONNECTED)
+  })
+})
+
 describe('requestIdOf', () => {
   it('is the message id and a revision of everything its card shows, so any change, under the same fingerprint or not, is another request', () => {
     const id = requestIdOf('m-1', state())

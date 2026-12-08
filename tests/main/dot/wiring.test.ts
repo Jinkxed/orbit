@@ -8,7 +8,8 @@ import type { DotUpdatesClock } from '../../../src/main/clock'
 import { DOT_UPDATES_HEADER, DOT_UPDATES_QUIET_MS } from '../../../src/main/dot/updates'
 import { DOT_CODEX_MISSING } from '../../../src/main/dot/service'
 import type { DotSync, DotSyncEvents } from '../../../src/main/providers/dot/sync'
-import { DOT_ROOM_REFRESH_MS, DOT_UPDATES_CHECK_MS, type DotAccountApi, type DotBoundApi, looksForDot, wireDot } from '../../../src/main/dot/wiring'
+import type { DotAccountApi } from '../../../src/main/dot/connection'
+import { DOT_ROOM_REFRESH_MS, DOT_UPDATES_CHECK_MS, looksForDot, wireDot } from '../../../src/main/dot/wiring'
 import { dbPath } from '../../../src/main/paths'
 import type { DotLink } from '../../../src/main/providers/dot/adapter'
 import { type DotTokens, DotTokenSource } from '../../../src/main/providers/dot/auth'
@@ -37,7 +38,7 @@ const taskMessage = (i: number, taskId: string): DotMessage => ({ ...message(i),
  */
 const api = (room: DotMessage[] = [message(0), message(1)]): DotAccountApi => ({
   boundTo() {
-    return { ...this, invalidate() {} }
+    return this
   },
   primary: async () => ({ roomId: ROOM, name: 'Pip' }),
   room: async () => ({ id: ROOM, dotMemberId: 'dot-member', ownerMemberId: 'owner-member' }),
@@ -55,6 +56,8 @@ let db: DatabaseSync
 let links: DotLink[]
 let attached: string[]
 let disconnects: DotStopReason[]
+/** The connection each disconnect named. */
+let disconnected: (DotLink | undefined)[]
 let events: ChangeEvent[]
 let wired: ReturnType<typeof wireDot>[]
 let posted: string[]
@@ -78,15 +81,21 @@ interface WireOptions {
   rows?: () => OutsideRow[]
   post?: (text: string) => Promise<void>
   clock?: DotUpdatesClock
+  /** What the adapter does on connect, past recording it. */
+  connect?: (l: DotLink) => void
 }
 
 const wire = (over: WireOptions = {}) => {
   const w = wireDot({
     db,
     adapter: {
-      connect: (l) => links.push(l),
-      disconnect: (reason) => {
+      connect: (l) => {
+        links.push(l)
+        over.connect?.(l)
+      },
+      disconnect: (reason, link) => {
         disconnects.push(reason)
+        disconnected.push(link)
         order.push('disconnect')
       },
       attach: (id) => attached.push(id),
@@ -161,6 +170,7 @@ beforeEach(() => {
   links = []
   attached = []
   disconnects = []
+  disconnected = []
   events = []
   wired = []
   posted = []
@@ -224,14 +234,12 @@ describe('wireDot', () => {
     const unbound: string[] = []
     const bound: { as: string; call: string }[] = []
     const base = api()
-    const tracked = (as: string | null): DotBoundApi => ({
-      ...(Object.fromEntries(
+    const tracked = (as: string | null): DotApi =>
+      Object.fromEntries(
         Object.entries(base)
-          .filter(([k]) => k !== 'boundTo' && k !== 'invalidate')
+          .filter(([k]) => k !== 'boundTo')
           .map(([k, fn]) => [k, (...a: unknown[]) => (as === null ? unbound.push(k) : bound.push({ as, call: k }), (fn as (...x: unknown[]) => unknown)(...a))]),
-      ) as unknown as DotApi),
-      invalidate() {},
-    })
+      ) as unknown as DotApi
     const client: DotAccountApi = { ...tracked(null), boundTo: (a) => tracked(`${a.accountId}/${a.userId}`) }
     const w = wire({ tokens, api: client })
     await w.service.refresh()
@@ -251,10 +259,10 @@ describe('wireDot', () => {
     const base = api()
     const client: DotAccountApi = {
       ...base,
-      boundTo: (a) => {
-        const made = { as: `${a.accountId}/${a.userId}`, ended: false }
-        clients.push(made)
-        return { ...base, invalidate: () => void (made.ended = true) }
+      boundTo: (a, signal) => {
+        // Ended once the connection it was bound to ended (its signal aborted); a lookup's client is bound to none.
+        clients.push({ as: `${a.accountId}/${a.userId}`, get ended() { return signal?.aborted ?? false } })
+        return base
       },
     }
     const w = wire({ tokens, api: client })
@@ -267,6 +275,9 @@ describe('wireDot', () => {
     w.accountChanged()
     await waitUntil(() => expect(links).toHaveLength(2))
     expect(first.ended).toBe(true)
+    // The adapter is told which connection ended: the very object it was handed.
+    expect(disconnected).toHaveLength(1)
+    expect(disconnected[0]).toBe(links[0])
     const second = clients.at(-1)!
     expect(second.as).toBe(`${tokens.account}/user-other`)
     expect(second.ended).toBe(false)
@@ -274,6 +285,23 @@ describe('wireDot', () => {
     setSetting(db, DOT_ENABLED_KEY, 'off')
     await w.service.refresh()
     expect(second.ended).toBe(true)
+  })
+
+  it('ends a connection whose start failed before the service held it, so its client sends nothing', async () => {
+    const signals: AbortSignal[] = []
+    const base = api()
+    const client: DotAccountApi = { ...base, boundTo: (_a, signal) => (signal && signals.push(signal), base) }
+    const w = wire({
+      api: client,
+      connect: () => {
+        throw new Error('the adapter could not take it')
+      },
+    })
+    expect(await w.service.refresh()).toEqual({ state: 'error', error: 'Could not start syncing Pip: the adapter could not take it' })
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(true)
+    expect(disconnects).toEqual(['failed'])
+    expect(w.board()).toBeNull()
   })
 
   it('a token read that finds someone else signed in looks the dot up again for them', async () => {

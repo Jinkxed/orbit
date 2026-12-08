@@ -93,7 +93,10 @@ export interface DotPrompt {
   }
 }
 
-/** The dot's room as the adapter reaches it, once the dot service found it and started its sync. */
+/**
+ * The dot's connection (DotConnection) as the adapter reaches it, once the dot service found the dot and started its
+ * sync: the same object the service and the wiring hold.
+ */
 export interface DotLink {
   /** Bound to `identity` (DotClient.boundTo): it makes no call as anyone else. */
   api: Pick<DotApi, 'send' | 'upload' | 'inspectConfirmation' | 'answerConfirmation'>
@@ -156,7 +159,7 @@ export const messageOf = (requestId: string): string => {
 const isGone = (err: unknown): boolean => err instanceof DotError && err.status === 404
 
 /** Whether two connections reach the same room as the same account and person. */
-const sameConnection = (a: DotLink, b: DotLink): boolean => a.room.id === b.room.id && sameIdentity(a.identity, b.identity)
+const sameConnection = (a: Pick<DotLink, 'room' | 'identity'>, b: Pick<DotLink, 'room' | 'identity'>): boolean => a.room.id === b.room.id && sameIdentity(a.identity, b.identity)
 
 /** The version of a confirmation known only from Orbit's store (its message is not mirrored). */
 const UNMIRRORED = 'unmirrored'
@@ -171,13 +174,53 @@ function versionOf(m: DotMessage): string {
   return version
 }
 
-/** What was last made of a confirmation message: see DotAdapter.looked. */
+/** What was last made of a confirmation message: see Connected.looked. */
 interface Look {
   version: string
   /** Its inspections of this version that failed. */
   tries: number
   /** When it is looked at again: Infinity, only once its version changes; after a failed inspection, once its wait ends. */
   nextAt: number
+}
+
+/**
+ * The run attached to a connection's room (resumed, or found at launch), with the confirmations open on it. A run
+ * attached in its place, or its connection ending, leaves this one dead: work still out for it reads `holds` false.
+ */
+interface Attached {
+  readonly id: string
+  /** The dot's newest answer the run has heard of; undefined until the run's first look at the room. */
+  lastAnswer: DotMessage | null | undefined
+  /** Confirmations open as requests: by message id, the request id (requestIdOf) of the one open for it. */
+  readonly opened: Map<string, string>
+  /** Open requests whose message has been in the mirror: one gone from it since was deleted. */
+  readonly seen: Set<string>
+  /** The timer for the soonest failed inspection's retry (armRetry). */
+  retryTimer: unknown
+}
+
+/**
+ * One connection as the adapter has it: its link, the dot's turn on it, what was looked at of its confirmations, and
+ * the run attached to it. Replaced or ended, it is dead (no longer DotAdapter.conn): what is still out for it writes
+ * here and reaches nothing.
+ */
+interface Connected {
+  readonly link: DotLink
+  /** Its sync's listeners, removed once it is let go. */
+  readonly offs: (() => void)[]
+  run: Attached | null
+  typing: boolean
+  /** A new answer of the dot's was mirrored while it typed: the turn ends with it. */
+  answered: boolean
+  /** The typing stopped and the turn waits for the answer to be mirrored (DOT_ENDING_MS). */
+  ending: unknown
+  /**
+   * Each confirmation message looked at, by id: its version then, and what came of it (Look), so each version is
+   * inspected once, and a failed inspection again only after its wait. Carried over to the next connection on the same
+   * room and account (a reconnect), so a sync restart does not inspect everything again; a request let go here is
+   * always looked at afresh.
+   */
+  readonly looked: Map<string, Look>
 }
 
 /**
@@ -189,40 +232,21 @@ interface Look {
  * a post alone is none. A message carrying a confirmation that can still be answered opens an approval request (its
  * provider request id is the message's id and its content's revision, requestIdOf), closed once it is answered or no
  * longer answerable, and replaced by another request when its content changes; those an earlier launch left open are
- * reconciled when the run attaches (openRequests). Stop cannot reach it (ChatGPT has Pause). While the dot is not
- * connected a message waits for the dot service's lookup to settle (setStatus): it goes once the dot connects, and is
- * refused with why once the lookup finds it off, absent or failing. Every post and answer checks that its connection is
- * still the current one after each wait, so nothing reaches a room or account the dot is no longer on.
+ * reconciled when the run attaches (openRequests). Stop cannot
+ * reach it (ChatGPT has Pause). While the dot is not connected a message waits for the dot service's lookup to settle
+ * (setStatus): it goes once the dot connects, and is refused with why once the lookup finds it off, absent or failing.
+ * Everything a connection and its run hold is on their own records (Connected, Attached), so what is still out for one
+ * replaced or ended writes to a dead record: an event reaches a run only while it is attached to the current connection
+ * (emit), and every post and answer checks its connection is still current before each call, so nothing reaches a room
+ * or account the dot is no longer on.
  */
 export class DotAdapter implements ProviderAdapter {
   readonly provider = 'dot' as const
   private readonly hub = new EventHub()
-  private link: DotLink | null = null
-  private offs: (() => void)[] = []
-  /** The run on the dot's room, once one started or resumed; none once the dot is disconnected. */
-  private runId: string | null = null
-  private typing = false
-  /** The dot's newest answer the run has heard of; undefined until the run's first look at the room. */
-  private lastAnswer: DotMessage | null | undefined = undefined
-  /** A new answer of the dot's was mirrored while it typed: the turn ends with it. */
-  private answered = false
-  /** The typing stopped and the turn waits for the answer to be mirrored (DOT_ENDING_MS). */
-  private ending: unknown = null
-  /** Confirmations open as requests: by message id, the request id (requestIdOf) of the one open for it. */
-  private readonly opened = new Map<string, string>()
-  /** Open requests whose message has been in the mirror: one gone from it since was deleted. */
-  private readonly seen = new Set<string>()
-  /**
-   * Each confirmation message looked at, by id: its version then, and what came of it (Look), so each version is
-   * inspected once, and a failed inspection again only after its wait. Kept while the room and account stay the same
-   * (`lookedOn`), a reconnect included, so a sync restart does not inspect everything again; a request let go here is
-   * always looked at afresh.
-   */
-  private readonly looked = new Map<string, Look>()
-  /** The room and account `looked` is for. */
-  private lookedOn: { roomId: string; identity: DotAccount } | null = null
-  /** The timer for the soonest failed inspection's retry (armRetry). */
-  private retryTimer: unknown = null
+  /** The current connection; null while the dot is not connected. */
+  private conn: Connected | null = null
+  /** What the last connection let go looked at, on its room and account: a reconnect to them takes it over. */
+  private carried: { room: DotRoom; identity: DotAccount; looked: Map<string, Look> } | null = null
   /** Where the dot service's lookup stands, as it last said (setStatus); null until it says. */
   private status: DotStatus | null = null
   /** Messages waiting for the dot to connect. */
@@ -249,12 +273,22 @@ export class DotAdapter implements ProviderAdapter {
   connect(link: DotLink): void {
     this.disconnect('replaced')
     // What was looked at is for one room and account: another starts over.
-    const on = this.lookedOn
-    if (!on || on.roomId !== link.room.id || !sameIdentity(on.identity, link.identity)) this.looked.clear()
-    this.lookedOn = { roomId: link.room.id, identity: link.identity }
-    this.link = link
-    this.typing = link.sync.isTyping
-    this.offs = [link.sync.on('changed', () => void this.scan()), link.sync.on('typing', (typing) => this.setTyping(typing))]
+    const carried = this.carried
+    this.carried = null
+    const conn: Connected = {
+      link,
+      offs: [],
+      run: null,
+      typing: link.sync.isTyping,
+      answered: false,
+      ending: null,
+      looked: carried && sameConnection(carried, link) ? carried.looked : new Map(),
+    }
+    this.conn = conn
+    conn.offs.push(
+      link.sync.on('changed', () => void this.scan()),
+      link.sync.on('typing', (typing) => this.setTyping(conn, typing)),
+    )
     for (const wake of [...this.waiters]) wake()
     void this.scan()
   }
@@ -264,46 +298,43 @@ export class DotAdapter implements ProviderAdapter {
    * is another run's until one attaches), and messages are refused until it connects again. Turned off or replaced
    * (another room or account), its confirmations can no longer be answered here: closed. Stopped by a failure, they stay
    * open in Orbit's store, as at quit (letGo): closing would store them as answered, and one outside the window would
-   * never come back; the next attach reconciles them with ChatGPT (openRequests).
+   * never come back; the next attach reconciles them with ChatGPT (openRequests). Given `link`, only that connection
+   * is let go: one that already gave way to another changes nothing.
    */
-  disconnect(reason: DotStopReason): void {
-    if (!this.link) return this.detach()
-    if (reason !== 'failed') for (const id of this.opened.values()) this.emit({ type: 'request.closed', providerRequestId: id })
-    if (this.typing || this.ending !== null) this.endTurn(false)
-    this.detach()
+  disconnect(reason: DotStopReason, link?: DotLink): void {
+    const conn = this.conn
+    if (!conn || (link && conn.link !== link)) return
+    const run = conn.run
+    if (run && reason !== 'failed') for (const id of run.opened.values()) this.emit(run, { type: 'request.closed', providerRequestId: id })
+    if (conn.typing || conn.ending !== null) this.endTurn(conn, false)
+    this.letGo()
   }
 
   /**
    * Orbit quits: let go of the room and its run without a word, so its open confirmations stay open for the next launch
-   * (which finds them again under the same request ids) and no turn is ended for it.
+   * (which finds them again under the same request ids) and no turn is ended for it. disconnect ends with this too.
    */
   letGo(): void {
-    this.detach()
-  }
-
-  private detach(): void {
-    for (const off of this.offs) off()
-    this.offs = []
-    this.link = null
-    this.runId = null
-    this.typing = false
-    this.answered = false
-    this.lastAnswer = undefined
-    if (this.ending !== null) this.clock.clearTimeout(this.ending)
-    this.ending = null
-    this.forgetConfirmations()
+    const conn = this.conn
+    if (!conn) return
+    this.conn = null
+    for (const off of conn.offs) off()
+    this.clearEnding(conn)
+    this.forgetRun(conn)
+    // Only what a reconnect takes over is kept: a look still out for this connection puts back what it marked (scanOnce).
+    this.carried = { room: conn.link.room, identity: conn.link.identity, looked: conn.looked }
   }
 
   /**
-   * Forgets the confirmations open here, and any inspection retry. Each one open is looked at afresh next time (it is
+   * Forgets the run's confirmations, and any inspection retry. Each one open is looked at afresh next time (it is
    * closed here, or taken back from Orbit's store, and its card must open again); what was looked at of the rest stays.
    */
-  private forgetConfirmations(): void {
-    for (const id of this.opened.keys()) this.looked.delete(id)
-    this.opened.clear()
-    this.seen.clear()
-    if (this.retryTimer !== null) this.clock.clearTimeout(this.retryTimer)
-    this.retryTimer = null
+  private forgetRun(conn: Connected): void {
+    const run = conn.run
+    if (!run) return
+    for (const id of run.opened.keys()) conn.looked.delete(id)
+    if (run.retryTimer !== null) this.clock.clearTimeout(run.retryTimer)
+    run.retryTimer = null
   }
 
   /**
@@ -318,11 +349,11 @@ export class DotAdapter implements ProviderAdapter {
   }
 
   /**
-   * The link, once the dot is connected: while it is not, waits for it (no clock: the lookup always settles) until the
-   * lookup settles without one, refused with why, or the message is stopped.
+   * The connection, once the dot is connected: while it is not, waits for it (no clock: the lookup always settles) until
+   * the lookup settles without one, refused with why, or the message is stopped.
    */
-  private async need(signal?: AbortSignal): Promise<DotLink> {
-    while (!this.link) {
+  private async need(signal?: AbortSignal): Promise<Connected> {
+    while (!this.conn) {
       const refused = this.refusal()
       if (refused !== null) throw new Error(refused)
       assertNotStopped(signal)
@@ -338,40 +369,48 @@ export class DotAdapter implements ProviderAdapter {
         this.waiters.delete(wake)
       }
     }
-    return this.link
+    return this.conn
   }
 
-  /** Throws unless `link` is still the dot's connection: a post made for one replaced since goes nowhere. */
-  private stillOn(link: DotLink): void {
-    if (this.link !== link) throw new Error(DOT_CONNECTION_CHANGED)
+  /** Whether `run` is still the run attached to the current connection: the one test what is still out for it meets. */
+  private holds(run: Attached | null): run is Attached {
+    return run !== null && this.conn?.run === run
   }
 
-  private emit(e: NormalizedEvent): void {
-    if (this.runId) this.hub.emit(this.runId, e)
+  /** Throws unless `conn` is still the dot's connection: a post made for one replaced or ended since goes nowhere. */
+  private stillOn(conn: Connected): void {
+    if (this.conn !== conn) throw new Error(DOT_CONNECTION_CHANGED)
+  }
+
+  /** Tells `run` of `e`, while it holds (holds): a dead run's is dropped. */
+  private emit(run: Attached | null, e: NormalizedEvent): void {
+    if (this.holds(run)) this.hub.emit(run.id, e)
   }
 
   async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
-    const link = await this.need(signal)
-    if (cfg.nativeRef && cfg.nativeRef !== link.room.id) throw new Error(DOT_OTHER_ROOM)
-    await this.post(link, firstMessage, signal, firstMessage.requestId)
+    const conn = await this.need(signal)
+    const { room } = conn.link
+    if (cfg.nativeRef && cfg.nativeRef !== room.id) throw new Error(DOT_OTHER_ROOM)
+    await this.post(conn, firstMessage, signal, firstMessage.requestId)
     // The connection may have changed while the post was out: the run follows the dot only on the room and account it
     // posted to, never a replacement (another account's dot); it is told its start either way.
-    const current = this.link
-    if (current && sameConnection(current, link)) this.attach(cfg.runId)
-    const attached = this.runId === cfg.runId
-    this.hub.emit(cfg.runId, { type: 'run.started', nativeRef: link.room.id })
+    const current = this.conn
+    if (current && sameConnection(current.link, conn.link)) this.attach(cfg.runId)
+    const attached = current?.run?.id === cfg.runId
+    this.hub.emit(cfg.runId, { type: 'run.started', nativeRef: room.id })
     // The post is not a turn: the run is working only while the dot types.
-    if (!attached || !this.typing) this.hub.emit(cfg.runId, { type: 'turn.completed' })
-    return { nativeRef: link.room.id }
+    if (!attached || !current.typing) this.hub.emit(cfg.runId, { type: 'turn.completed' })
+    return { nativeRef: room.id }
   }
 
   async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
-    const link = await this.need(signal)
-    if (runId !== this.runId) throw new Error(DOT_NOT_CONNECTED)
-    await this.post(link, message, signal, message.requestId)
-    if (this.link !== link || runId !== this.runId || this.typing) return
+    const conn = await this.need(signal)
+    const run = conn.run
+    if (run?.id !== runId) throw new Error(DOT_NOT_CONNECTED)
+    await this.post(conn, message, signal, message.requestId)
+    if (!this.holds(run) || conn.typing) return
     // Chad spoke last: a turn waiting on the dot's answer ends now, and the answer, when it comes, is a turn of its own.
-    this.endTurn(false)
+    this.endTurn(conn, false)
   }
 
   /**
@@ -388,9 +427,9 @@ export class DotAdapter implements ProviderAdapter {
    * decides when (the dot service says each failure once while it lasts).
    */
   notice(message: string): boolean {
-    if (!this.runId) return false
-    this.emit({ type: 'notice', message })
-    return true
+    const run = this.conn?.run ?? null
+    this.emit(run, { type: 'notice', message })
+    return run !== null
   }
 
   /**
@@ -400,8 +439,8 @@ export class DotAdapter implements ProviderAdapter {
    * after the queue and again after the uploads, and its client sends nothing once the connection ended: one replaced
    * meanwhile (DOT_CONNECTION_CHANGED) sends nothing.
    */
-  private post(link: DotLink, message: UserMessage, signal?: AbortSignal, requestId: string = randomUUID()): Promise<void> {
-    return this.posts(link.room.id, () => this.unlessEnded(this.postNow(link, message, requestId, signal)))
+  private post(conn: Connected, message: UserMessage, signal?: AbortSignal, requestId: string = randomUUID()): Promise<void> {
+    return this.posts(conn.link.room.id, () => this.unlessEnded(this.postNow(conn, message, requestId, signal)))
   }
 
   /** `work`, with its client's refusal once its connection ended said as the connection having changed. */
@@ -413,8 +452,9 @@ export class DotAdapter implements ProviderAdapter {
     }
   }
 
-  private async postNow(link: DotLink, message: UserMessage, requestId: string, signal?: AbortSignal): Promise<void> {
-    this.stillOn(link)
+  private async postNow(conn: Connected, message: UserMessage, requestId: string, signal?: AbortSignal): Promise<void> {
+    const { api, room, mirror } = conn.link
+    this.stillOn(conn)
     assertNotStopped(signal)
     const fileIds = await Promise.all(
       message.images.map(async (file) => {
@@ -425,15 +465,15 @@ export class DotAdapter implements ProviderAdapter {
           throw new Error(`An attached file could not be read: ${errorMessage(err)}`)
         }
         assertNotStopped(signal)
-        const { fileId } = await link.api.upload(link.room.id, { name: isFile(file) ? file.name : basename(file.path), mime: file.mediaType, bytes })
+        const { fileId } = await api.upload(room.id, { name: isFile(file) ? file.name : basename(file.path), mime: file.mediaType, bytes })
         return fileId
       }),
     )
-    this.stillOn(link)
+    this.stillOn(conn)
     assertNotStopped(signal)
-    const sent = await link.api.send(link.room.id, { text: message.text, fileIds, requestId })
+    const sent = await api.send(room.id, { text: message.text, fileIds, requestId })
     // Shown at once; the sync's next catch-up mirrors it too, should this write fail.
-    await link.mirror.append([sent]).catch((err: unknown) => this.log(`[orbit] the dot's mirror did not take a sent message: ${errorMessage(err)}`))
+    await mirror.append([sent]).catch((err: unknown) => this.log(`[orbit] the dot's mirror did not take a sent message: ${errorMessage(err)}`))
   }
 
   /**
@@ -441,36 +481,42 @@ export class DotAdapter implements ProviderAdapter {
    * (DOT_NOT_CURRENT_RUN), leaving the typing and confirmations with the run that has them.
    */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
-    const link = await this.need(signal)
-    if (cfg.nativeRef !== link.room.id) throw new Error(DOT_OTHER_ROOM)
-    const current = this.options.currentRun?.(link.room.id)
+    const { room } = (await this.need(signal)).link
+    if (cfg.nativeRef !== room.id) throw new Error(DOT_OTHER_ROOM)
+    const current = this.options.currentRun?.(room.id)
     if (current !== undefined && current !== cfg.runId) throw new Error(DOT_NOT_CURRENT_RUN)
     this.attach(cfg.runId)
   }
 
   /**
    * The run on the dot's room is `runId` (resumed, or found at launch): the dot's typing and confirmations go to it
-   * from now. Nothing when it already is. Its requests still open in Orbit's store (openRequests) are taken as open
-   * and looked at afresh, so the first look reconciles them with ChatGPT: those whose message is outside the window are
-   * inspected (LEFTOVER_CONFIRMATIONS of them) and closed when settled or gone, and one whose confirmation changed is
-   * replaced by the request it is now. The run before it (a new session started on the room) has the
-   * confirmations it had open here closed, so none stays open on a run nothing answers for; the new run opens them.
+   * from now. Nothing when it already is, or while the dot is not connected. Its requests still open in Orbit's store
+   * (openRequests) are taken as open and looked at afresh, so the first look reconciles them with ChatGPT: those whose
+   * message is outside the window are inspected (LEFTOVER_CONFIRMATIONS of them) and closed when settled or gone, and
+   * one whose confirmation changed is replaced by the request it is now. The run before it (a new
+   * session started on the room) has the confirmations it had open here closed, so none stays open on a run nothing
+   * answers for (the new run opens them), and a turn under way ended, so it is not left working.
    */
   attach(runId: string): void {
-    if (this.runId === runId) return
-    const before = this.runId
-    if (before) for (const id of this.opened.values()) this.hub.emit(before, { type: 'request.closed', providerRequestId: id })
-    this.runId = runId
-    this.lastAnswer = undefined
-    this.forgetConfirmations()
+    const conn = this.conn
+    if (!conn || conn.run?.id === runId) return
+    const before = conn.run
+    if (before) {
+      for (const id of before.opened.values()) this.emit(before, { type: 'request.closed', providerRequestId: id })
+      // A turn under way ends for the run let go, with what it heard: the dot's typing goes to the new run from now.
+      if (conn.typing || conn.ending !== null) this.endTurn(conn, false)
+    }
+    this.forgetRun(conn)
+    const run: Attached = { id: runId, lastAnswer: undefined, opened: new Map(), seen: new Set(), retryTimer: null }
+    conn.run = run
     for (const r of this.options.openRequests?.(runId) ?? []) {
       if (r.kind !== 'approval') continue
       const id = messageOf(r.providerRequestId)
       // One message has one request open: an older row for it (left by a close that never landed) closes.
-      const earlier = this.opened.get(id)
-      if (earlier !== undefined) this.emit({ type: 'request.closed', providerRequestId: earlier })
-      this.opened.set(id, r.providerRequestId)
-      this.looked.delete(id)
+      const earlier = run.opened.get(id)
+      if (earlier !== undefined) this.emit(run, { type: 'request.closed', providerRequestId: earlier })
+      run.opened.set(id, r.providerRequestId)
+      conn.looked.delete(id)
     }
     void this.scan()
   }
@@ -490,43 +536,47 @@ export class DotAdapter implements ProviderAdapter {
    * (DOT_CONNECTION_CHANGED), never gone, so the request is not expired under it.
    */
   async answer(runId: string, requestId: string, answer: RequestAnswer): Promise<void> {
-    const link = await this.need()
+    const conn = await this.need()
     if (answer.kind !== 'approval' || answer.decision === 'acceptForSession') throw new Error('A dot confirmation is answered with Approve or Decline')
-    if (runId !== this.runId) throw new RequestGoneError(DOT_OTHER_ROOM)
+    const run = conn.run
+    if (run?.id !== runId) throw new RequestGoneError(DOT_OTHER_ROOM)
+    const { api, room } = conn.link
     const messageId = messageOf(requestId)
     let state: DotConfirmationState
     try {
-      state = await this.unlessEnded(link.api.inspectConfirmation(link.room.id, messageId))
+      state = await this.unlessEnded(api.inspectConfirmation(room.id, messageId))
     } catch (err) {
       throw isGone(err) ? new RequestGoneError(DOT_CONFIRMATION_GONE) : err
     }
-    if (this.link !== link || this.runId !== runId) {
+    if (!this.holds(run)) {
       // Renewed on the same room and account, with this run attached again or about to be (adopt attaches it next).
-      const renewed = this.link !== link && this.link !== null && (this.runId === runId || this.runId === null) && sameConnection(this.link, link)
+      const now = this.conn
+      const renewed = now !== null && now !== conn && (now.run?.id === runId || now.run === null) && sameConnection(now.link, conn.link)
       if (!renewed) throw new RequestGoneError(DOT_OTHER_ROOM)
-      throw this.replaced(messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : new Error(DOT_CONNECTION_CHANGED)
+      throw now.run && this.replaced(now.run, messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : new Error(DOT_CONNECTION_CHANGED)
     }
     if (!state.canRespond) {
-      this.close(messageId)
+      this.close(run, messageId)
       throw new RequestGoneError(DOT_CONFIRMATION_GONE)
     }
     const now = requestIdOf(messageId, state)
     if (now !== requestId) {
       // The card showed something else: nothing is sent, and the request it is now opens in its place, marked as changed
       // (unless a look opened it already).
-      this.replace(messageId, now, state, true)
+      this.replace(run, messageId, now, state, true)
       throw new RequestGoneError(DOT_CONFIRMATION_CHANGED)
     }
     if (answer.decision === 'accept' && !state.acceptContent) throw new Error(DOT_ANSWER_IN_CHATGPT)
     try {
-      await this.unlessEnded(link.api.answerConfirmation(link.room.id, messageId, state.fingerprint, answer.decision, state.acceptContent))
+      await this.unlessEnded(api.answerConfirmation(room.id, messageId, state.fingerprint, answer.decision, state.acceptContent))
     } catch (err) {
       // A look replaced it while the answer was out: it can never be answered again, and the change has its own card.
-      throw this.replaced(messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : err
+      const current = this.conn?.run
+      throw current && this.replaced(current, messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : err
     }
     // Answered: its message changes once ChatGPT settles it, and that version is looked at again. A request a look opened
     // for it meanwhile (its content changed) was not the one answered, and stays.
-    if (this.link === link && this.opened.get(messageId) === requestId) this.close(messageId)
+    if (run.opened.get(messageId) === requestId) this.close(run, messageId)
   }
 
   /** Nothing runs for a dot run on this Mac, so there is nothing to stop. */
@@ -541,44 +591,44 @@ export class DotAdapter implements ProviderAdapter {
     return readDotHistory(new DotMirror(this.options.dataRoot, nativeRef).path)
   }
 
-  private setTyping(typing: boolean): void {
-    if (this.typing === typing) return
-    this.typing = typing
+  private setTyping(conn: Connected, typing: boolean): void {
+    if (conn.typing === typing) return
+    conn.typing = typing
     if (typing) {
-      this.clearEnding()
-      this.answered = false
-      this.emit({ type: 'turn.started' })
-    } else if (this.answered) {
-      this.endTurn(true)
+      this.clearEnding(conn)
+      conn.answered = false
+      this.emit(conn.run, { type: 'turn.started' })
+    } else if (conn.answered) {
+      this.endTurn(conn, true)
     } else {
       // Realtime says the typing stopped before the catch-up read the answer: the turn ends once it is mirrored (scan),
       // or with none once DOT_ENDING_MS passed.
-      this.ending = this.clock.setTimeout(() => {
-        this.ending = null
-        this.endTurn(false)
+      conn.ending = this.clock.setTimeout(() => {
+        conn.ending = null
+        this.endTurn(conn, false)
       }, DOT_ENDING_MS)
       void this.scan()
     }
   }
 
-  private clearEnding(): void {
-    if (this.ending !== null) this.clock.clearTimeout(this.ending)
-    this.ending = null
+  private clearEnding(conn: Connected): void {
+    if (conn.ending !== null) this.clock.clearTimeout(conn.ending)
+    conn.ending = null
   }
 
-  private endTurn(hadFinal: boolean): void {
-    this.clearEnding()
-    this.answered = false
-    this.emit({ type: 'turn.completed', ...(hadFinal ? { hadFinal: true as const } : {}) })
+  private endTurn(conn: Connected, hadFinal: boolean): void {
+    this.clearEnding(conn)
+    conn.answered = false
+    this.emit(conn.run, { type: 'turn.completed', ...(hadFinal ? { hadFinal: true as const } : {}) })
   }
 
   /** A new answer of the dot's is mirrored: the turn typing has it; one waiting for it ends; else it is a turn of its own. */
-  private heardAnswer(): void {
-    if (this.typing) this.answered = true
-    else if (this.ending !== null) this.endTurn(true)
+  private heardAnswer(conn: Connected): void {
+    if (conn.typing) conn.answered = true
+    else if (conn.ending !== null) this.endTurn(conn, true)
     else {
-      this.emit({ type: 'turn.started' })
-      this.emit({ type: 'turn.completed', hadFinal: true })
+      this.emit(conn.run, { type: 'turn.started' })
+      this.emit(conn.run, { type: 'turn.completed', hadFinal: true })
     }
   }
 
@@ -591,52 +641,56 @@ export class DotAdapter implements ProviderAdapter {
         this.log(`[orbit] could not read the dot's confirmations: ${errorMessage(err)}`)
       }
     },
-    { stopped: () => !this.link },
+    { stopped: () => !this.conn },
   )
 
   /**
    * One look: the dot's newest answer, then the confirmations to reconcile: those in the newest CONFIRMATION_WINDOW
    * messages, and those open here from further back (an earlier launch's, LEFTOVER_CONFIRMATIONS of them). A settled one
    * closes; any other version not looked at yet is inspected, except one whose failed inspection waits out its backoff.
-   * Only a confirmation open here needs the mirror by message id (still mirrored? how old?).
+   * Only a confirmation open here needs the mirror by message id (still mirrored? how old?). A look whose run no longer
+   * holds once it read stops there.
    */
   private async scanOnce(): Promise<void> {
-    const link = this.link
-    const runId = this.runId
-    if (!link || !runId) return
+    const conn = this.conn
+    const run = conn?.run ?? null
+    if (!conn || !run) return
+    const { link, looked } = conn
     const [messages, members] = await Promise.all([link.mirror.read(), link.mirror.members()])
-    if (this.link !== link || this.runId !== runId) return
-    this.noteAnswer(messages, ownerTest(members))
-    const byId = this.opened.size ? new Map(messages.map((m) => [m.id, m])) : null
+    if (!this.holds(run)) return
+    this.noteAnswer(conn, run, messages, ownerTest(members))
+    const byId = run.opened.size ? new Map(messages.map((m) => [m.id, m])) : null
     const mirrored = (id: string): DotMessage | undefined => byId?.get(id)
     // A request whose message was mirrored and is gone from it now was deleted: it can no longer be answered.
-    for (const id of [...this.opened.keys()]) {
-      if (mirrored(id)) this.seen.add(id)
-      else if (this.seen.has(id)) this.close(id)
+    for (const id of [...run.opened.keys()]) {
+      if (mirrored(id)) run.seen.add(id)
+      else if (run.seen.has(id)) this.close(run, id)
     }
     const recent = messages.slice(-CONFIRMATION_WINDOW)
     const inWindow = new Set(recent.map((m) => m.id))
     // One in the window whose newest version carries no confirmation any more was settled in ChatGPT.
-    for (const m of recent) if (m.confirmation === undefined && this.opened.has(m.id)) this.close(m.id)
+    for (const m of recent) if (m.confirmation === undefined && run.opened.has(m.id)) this.close(run, m.id)
     // Further back: those older than the mirror first, then in room order; past the bound, the oldest close unread.
-    const leftovers = [...this.opened.keys()]
+    const leftovers = [...run.opened.keys()]
       .filter((id) => !inWindow.has(id))
       .sort((a, b) => {
         const [ma, mb] = [mirrored(a), mirrored(b)]
         return ma && mb ? byRoomOrder(ma, mb) : ma ? 1 : mb ? -1 : 0
       })
-    for (const id of leftovers.splice(0, Math.max(0, leftovers.length - LEFTOVER_CONFIRMATIONS))) this.close(id)
+    for (const id of leftovers.splice(0, Math.max(0, leftovers.length - LEFTOVER_CONFIRMATIONS))) this.close(run, id)
     const looks = [...recent.filter((m) => m.confirmation !== undefined).map((m) => ({ id: m.id, m })), ...leftovers.map((id) => ({ id, m: mirrored(id) }))]
-    const asking: { id: string; version: string; m: DotMessage | undefined }[] = []
+    /** Each inspection asked for, with what was known of its message before (`last`) and the mark this look left. */
+    const asking: { id: string; version: string; m: DotMessage | undefined; last: Look | undefined; mark: Look }[] = []
     const now = this.clock.now()
     for (const { id, m } of looks) {
       const version = m ? versionOf(m) : UNMIRRORED
-      const last = this.looked.get(id)
+      const last = looked.get(id)
       if (last?.version === version && now < last.nextAt) continue
-      this.looked.set(id, { version, tries: last?.version === version ? last.tries : 0, nextAt: Infinity })
+      const mark: Look = { version, tries: last?.version === version ? last.tries : 0, nextAt: Infinity }
+      looked.set(id, mark)
       // Settled, or no longer answerable: closed.
-      if (m && m.confirmation !== undefined && !confirmationOpen(m.confirmation)) this.close(id)
-      else asking.push({ id, version, m })
+      if (m && m.confirmation !== undefined && !confirmationOpen(m.confirmation)) this.close(run, id)
+      else asking.push({ id, version, m, last, mark })
     }
     const states = await mapLimited(asking, CONFIRMATION_INSPECTS, ({ id }) =>
       link.api.inspectConfirmation(link.room.id, id).then(
@@ -644,26 +698,36 @@ export class DotAdapter implements ProviderAdapter {
         (err: unknown) => ({ err }),
       ),
     )
-    if (this.link !== link || this.runId !== runId) return
+    if (!this.holds(run)) {
+      // Nothing came of these looks: what was known of each before stands, so the next look (on a reconnect that takes
+      // this map over, or the run attached next) inspects them again. An entry changed since (a request attach took
+      // back, to be looked at afresh) is left as it is.
+      for (const { id, last, mark } of asking) {
+        if (looked.get(id) !== mark) continue
+        if (last) looked.set(id, last)
+        else looked.delete(id)
+      }
+      return
+    }
     asking.forEach(({ id, version, m }, i) => {
       const read = states[i]!
-      if ('err' in read && !isGone(read.err)) return this.inspectFailed(id, version, read.err)
-      this.looked.set(id, { version, tries: 0, nextAt: Infinity })
-      if ('err' in read || !read.state.canRespond) return this.close(id)
-      if (m) this.seen.add(id)
-      this.replace(id, requestIdOf(id, read.state), read.state)
+      if ('err' in read && !isGone(read.err)) return this.inspectFailed(conn, run, id, version, read.err)
+      looked.set(id, { version, tries: 0, nextAt: Infinity })
+      if ('err' in read || !read.state.canRespond) return this.close(run, id)
+      if (m) run.seen.add(id)
+      this.replace(run, id, requestIdOf(id, read.state), read.state)
     })
-    this.armRetry()
+    this.armRetry(conn, run)
   }
 
   /** Notes the dot's newest answer; a new one since the run last looked is heard (heardAnswer). The first look only notes. */
-  private noteAnswer(messages: readonly DotMessage[], isOwner: (m: DotMessage) => boolean): void {
+  private noteAnswer(conn: Connected, run: Attached, messages: readonly DotMessage[], isOwner: (m: DotMessage) => boolean): void {
     const answer = messages.findLast((m) => m.authorId !== '' && !isOwner(m)) ?? null
-    const before = this.lastAnswer
+    const before = run.lastAnswer
     // Newer in room order, not merely another: the newest answer deleted leaves an older one newest, which is not new.
     const heard = before !== undefined && answer !== null && (before === null || byRoomOrder(answer, before) > 0)
-    if (before === undefined || heard) this.lastAnswer = answer
-    if (heard) this.heardAnswer()
+    if (before === undefined || heard) run.lastAnswer = answer
+    if (heard) this.heardAnswer(conn)
   }
 
   /**
@@ -671,30 +735,30 @@ export class DotAdapter implements ProviderAdapter {
    * wait that every look honours (scanOnce skips it until then); once none read, the thread says so, and the message is
    * looked at again only once it changes.
    */
-  private inspectFailed(id: string, version: string, err: unknown): void {
+  private inspectFailed(conn: Connected, run: Attached, id: string, version: string, err: unknown): void {
     // The look set this version's entry, keeping its earlier tries.
-    const tries = (this.looked.get(id)?.tries ?? 0) + 1
+    const tries = (conn.looked.get(id)?.tries ?? 0) + 1
     if (tries >= DOT_INSPECT_TRIES) {
-      this.looked.set(id, { version, tries, nextAt: Infinity })
-      this.notice(`Orbit could not read a confirmation your dot asked for: ${errorMessage(err)}`)
+      conn.looked.set(id, { version, tries, nextAt: Infinity })
+      this.emit(run, { type: 'notice', message: `Orbit could not read a confirmation your dot asked for: ${errorMessage(err)}` })
       return
     }
-    this.looked.set(id, { version, tries, nextAt: this.clock.now() + DOT_INSPECT_RETRY_MS * 2 ** (tries - 1) })
+    conn.looked.set(id, { version, tries, nextAt: this.clock.now() + DOT_INSPECT_RETRY_MS * 2 ** (tries - 1) })
   }
 
   /**
    * One timer, for the soonest retry still outstanding across every confirmation, set again after each look: a retry
    * that read (or gave up) leaves the next one armed, so each is tried in a quiet room too.
    */
-  private armRetry(): void {
-    if (this.retryTimer !== null) this.clock.clearTimeout(this.retryTimer)
-    this.retryTimer = null
+  private armRetry(conn: Connected, run: Attached): void {
+    if (run.retryTimer !== null) this.clock.clearTimeout(run.retryTimer)
+    run.retryTimer = null
     let nextAt = Infinity
-    for (const look of this.looked.values()) nextAt = Math.min(nextAt, look.nextAt)
+    for (const look of conn.looked.values()) nextAt = Math.min(nextAt, look.nextAt)
     if (!Number.isFinite(nextAt)) return
-    this.retryTimer = this.clock.setTimeout(
+    run.retryTimer = this.clock.setTimeout(
       () => {
-        this.retryTimer = null
+        run.retryTimer = null
         return this.scan()
       },
       Math.max(0, nextAt - this.clock.now()),
@@ -702,29 +766,29 @@ export class DotAdapter implements ProviderAdapter {
   }
 
   /**
-   * Opens `requestId`, message `id`'s confirmation as `state` has it, unless it already is open. One open for it before
-   * (another content, or stored by an earlier launch) closes first, and its card says it changed (DOT_CONFIRMATION_CHANGED),
-   * as does one replacing a request Chad answered (`changed`).
+   * Opens `requestId` on `run`, message `id`'s confirmation as `state` has it, unless it already is open. One open for it
+   * before (another content, or stored by an earlier launch) closes first, and its card says it changed
+   * (DOT_CONFIRMATION_CHANGED), as does one replacing a request Chad answered (`changed`).
    */
-  private replace(id: string, requestId: string, state: DotConfirmationState, changed = false): void {
-    if (this.opened.get(id) === requestId) return
-    const prompt = promptOf(state, changed || this.opened.has(id))
-    this.close(id)
-    this.opened.set(id, requestId)
-    this.emit({ type: 'request.opened', providerRequestId: requestId, kind: 'approval', prompt })
+  private replace(run: Attached, id: string, requestId: string, state: DotConfirmationState, changed = false): void {
+    if (run.opened.get(id) === requestId) return
+    const prompt = promptOf(state, changed || run.opened.has(id))
+    this.close(run, id)
+    run.opened.set(id, requestId)
+    this.emit(run, { type: 'request.opened', providerRequestId: requestId, kind: 'approval', prompt })
   }
 
-  /** Whether another request than `requestId` is open for message `id` (a look found its content changed). */
-  private replaced(id: string, requestId: string): boolean {
-    const open = this.opened.get(id)
+  /** Whether another request than `requestId` is open on `run` for message `id` (a look found its content changed). */
+  private replaced(run: Attached, id: string, requestId: string): boolean {
+    const open = run.opened.get(id)
     return open !== undefined && open !== requestId
   }
 
-  /** Closes the request open here for message `id`, if any. */
-  private close(id: string): void {
-    const open = this.opened.get(id)
+  /** Closes the request open on `run` for message `id`, if any. */
+  private close(run: Attached, id: string): void {
+    const open = run.opened.get(id)
     if (open === undefined) return
-    this.opened.delete(id)
-    this.emit({ type: 'request.closed', providerRequestId: open })
+    run.opened.delete(id)
+    this.emit(run, { type: 'request.closed', providerRequestId: open })
   }
 }
