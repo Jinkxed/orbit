@@ -1241,28 +1241,39 @@ export class ClaudeAdapter implements ProviderAdapter {
    * Orbit's terminal takes the run's session: its idle child is released (releaseWhenIdle: stopped once its turn and
    * background jobs are over) and this resolves once that child, and any stop child, has exited, so the TUI is the only
    * writer. Refused, at once, when background jobs the child started keep it running (they would end with it; it is
-   * stopped once they end, and the terminal can open then), and when a child runs out of this Orbit's reach.
+   * stopped once they end, and the terminal can open then), and when a child runs out of this Orbit's reach. Cancelled
+   * (`signal`) while the child still waits to be stopped, the child stays Orbit's, as with its jobs; one already told to
+   * stop is waited out first, and the next send resumes the session.
    */
-  async stepAside(runId: string): Promise<void> {
+  async stepAside(runId: string, signal?: AbortSignal): Promise<void> {
     if (this.unreachableRuns.has(runId)) throw new Error(processAwayMessage(this.unreachableRuns.get(runId)))
     if (this.sessions.get(runId)?.jobsPending) throw new Error(TERMINAL_JOBS)
+    signal?.throwIfAborted()
+    // Released here, not already for another writer (an Open in Claude handoff, a session taken up outside): only a
+    // release of its own is undone when the terminal does not take the session after all.
+    const before = this.sessions.get(runId)
+    const ours = !!before?.proc && !before.releasing
     this.releaseWhenIdle(runId)
     // Waits on the child itself: its exit is what frees the session.
     while (this.sessions.get(runId)?.proc || this.stopChildren.has(runId)) {
       const session = this.sessions.get(runId)
-      if (session?.jobsPending) {
-        // Its jobs keep it: the session stays Orbit's as it was, its open requests answered here again, not declined.
-        if (session.releasing) {
+      // Its jobs keep it, or the terminal no longer wants it (cancelled): the session stays Orbit's as it was, its open
+      // requests answered here again, not declined.
+      if (session?.jobsPending || signal?.aborted) {
+        if (ours && session?.releasing) {
           session.releasing = false
           this.clearIdle(session)
           this.armIdle(session, this.opts.idleTimeoutMs ?? IDLE_TIMEOUT_MS)
         }
+        if (signal?.aborted) throw signal.reason
         throw new Error(TERMINAL_JOBS)
       }
-      await sleep(STEP_ASIDE_POLL_MS)
+      // A cancel wakes the wait at once.
+      await sleep(STEP_ASIDE_POLL_MS, signal)
     }
     // The stopped children's own exits (killed outright when a stop is not enough), never the relaunch wait (`exiting`),
-    // which gives up after RELAUNCH_EXIT_MS with the child still running.
+    // which gives up after RELAUNCH_EXIT_MS with the child still running. Not cut short by a cancel: until they exit,
+    // the terminal's hold is what keeps a send from starting a second writer beside them.
     const exited = await Promise.all([...(this.closing.get(runId) ?? [])].map((c) => stoppedChild(c.child, c.closed)))
     if (exited.includes(false)) throw new Error(TERMINAL_CHILD_STUCK)
     // The next resume starts from the run as it is then (a model picked in the TUI, read back when Orbit takes it back),

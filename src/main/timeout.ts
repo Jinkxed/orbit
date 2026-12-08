@@ -29,7 +29,18 @@ export function waitAtMost(promise: Promise<unknown>, ms: number): Promise<boole
   })
 }
 
-export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+/** Resolves after `ms`, or as soon as `signal` aborts (its listener removed either way). */
+export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
 
 /**
  * `promise`, or, once `signal` aborts first, a rejection with its reason, `onAbort` called then. With no signal, the

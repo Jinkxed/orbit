@@ -1,11 +1,14 @@
-import type { TerminalInfo, TerminalKind } from '../../shared/terminal'
+import { TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 
 /**
  * The fixture bridge's terminals: no pty, a labeled stand-in that answers like a shell (it echoes what is typed and
- * answers each line), so the panel can be previewed and screenshotted without a process.
+ * answers each line), so the panel can be previewed and screenshotted without a process. An agent takes AGENT_START_MS
+ * to start, as a real one steps Orbit aside first, so its Starting state (and Cancel) can be seen.
  */
+const AGENT_START_MS = 1500
+
 export function fixtureTerminals(emit: (e: ChangeEvent) => void): OrbitBridge['terminals'] {
   const terminals = new Map<string, TerminalInfo>()
   const output = new Map<string, string>()
@@ -19,22 +22,43 @@ export function fixtureTerminals(emit: (e: ChangeEvent) => void): OrbitBridge['t
   const changed = (key: string) => emit({ kind: 'terminals', key, terminals: listOf(key) })
   const prompt = '\x1b[32m~/projects/orbit\x1b[0m $ '
   let n = 0
+  /** Makes the session's terminal of `kind`, replacing an ended one. */
+  const create = (key: string, kind: TerminalKind): TerminalInfo => {
+    const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
+    const t: TerminalInfo = { id, key, kind, running: true, exitCode: null, signal: null, error: null, closed: false, busy: kind === 'agent' }
+    for (const [oid, old] of terminals) if (old.key === key && old.kind === kind) terminals.delete(oid)
+    terminals.set(id, t)
+    output.set(id, '')
+    lines.set(id, '')
+    changed(key)
+    write(id, `\x1b[2mFixture terminal: nothing runs here.\x1b[0m\r\n${prompt}`)
+    return t
+  }
+  /** Agent starts under way, by session key, as main keeps them: an open meanwhile joins one, and cancel ends it. */
+  const starting = new Map<string, { started: Promise<TerminalInfo>; cancel: () => void }>()
+  const startAgent = (key: string): Promise<TerminalInfo> => {
+    const pending = starting.get(key)
+    if (pending) return pending.started
+    let cancel!: () => void
+    const started = new Promise<TerminalInfo>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(create(key, 'agent')), AGENT_START_MS)
+      cancel = () => {
+        clearTimeout(timer)
+        reject(new Error(TERMINAL_CANCELLED))
+      }
+    }).finally(() => starting.delete(key))
+    starting.set(key, { started, cancel })
+    return started
+  }
   return {
     list: async (ref: SessionRef) => listOf(sessionKey(ref)),
     open: async (ref: SessionRef, kind: TerminalKind) => {
       const key = sessionKey(ref)
       const running = listOf(key).find((t) => t.kind === kind && t.running)
       if (running) return running
-      const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
-      const t: TerminalInfo = { id, key, kind, running: true, exitCode: null, signal: null, error: null, closed: false, busy: kind === 'agent' }
-      for (const [oid, old] of terminals) if (old.key === key && old.kind === kind) terminals.delete(oid)
-      terminals.set(id, t)
-      output.set(id, '')
-      lines.set(id, '')
-      changed(key)
-      write(id, `\x1b[2mFixture terminal: nothing runs here.\x1b[0m\r\n${prompt}`)
-      return t
+      return kind === 'agent' ? startAgent(key) : create(key, kind)
     },
+    cancel: async (ref: SessionRef) => starting.get(sessionKey(ref))?.cancel(),
     replay: async (id: string) => output.get(id) ?? '',
     close: async (id: string) => {
       const t = terminals.get(id)

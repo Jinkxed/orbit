@@ -392,6 +392,47 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await waitFor(() => child().killed)
   })
 
+  it('a terminal start cancelled while the child finishes its turn stops waiting, and the child stays Orbit’s', async () => {
+    const { adapter, child, types, waitFor } = setup(
+      'simple',
+      { holdAfter: (m) => m['type'] === 'system' },
+      {},
+      { idleTimeoutMs: 60_000, pendingJobs: async () => [], jobsCheckMs: 20 },
+    )
+    await adapter.start(cfg(), msg('hi'))
+    await waitFor(() => types().includes('turn.started') && child().holding)
+    const abort = new AbortController()
+    const stepping = adapter.stepAside('run-1', abort.signal)
+    abort.abort(new Error('cancelled here'))
+    await expect(stepping).rejects.toThrow('cancelled here')
+    // Released, the child would be stopped as soon as its turn ends; kept, it waits out its idle time.
+    child().release()
+    await waitFor(() => types().includes('turn.completed'))
+    await new Promise((r) => setTimeout(r, 200))
+    expect(child().killed).toBe(false)
+    await adapter.stop('run-1')
+  })
+
+  it('a cancelled terminal start leaves a release another writer asked for (a handoff) in place', async () => {
+    const { adapter, child, types, waitFor } = setup(
+      'simple',
+      { holdAfter: (m) => m['type'] === 'system' },
+      {},
+      { idleTimeoutMs: 60_000, pendingJobs: async () => [], jobsCheckMs: 20 },
+    )
+    await adapter.start(cfg(), msg('hi'))
+    await waitFor(() => types().includes('turn.started') && child().holding)
+    // Open in Claude asked first: the child is to be stopped once its turn ends, whatever the terminal does.
+    adapter.releaseWhenIdle('run-1')
+    const abort = new AbortController()
+    const stepping = adapter.stepAside('run-1', abort.signal)
+    abort.abort(new Error('cancelled here'))
+    await expect(stepping).rejects.toThrow('cancelled here')
+    child().release()
+    await waitFor(() => types().includes('turn.completed'))
+    await waitFor(() => child().killed)
+  })
+
   it('AskUserQuestion maps to question and answer includes answers', async () => {
     const { adapter, child, events, types, waitFor } = setup('question')
     await adapter.start(cfg(), msg('ask me'))

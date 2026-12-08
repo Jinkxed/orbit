@@ -843,6 +843,8 @@ export interface OrbitBridge {
     list(ref: SessionRef): Promise<TerminalInfo[]>
     /** Opens the session's terminal of `kind` at this size, or returns the one that runs; rejects with why it cannot. */
     open(ref: SessionRef, kind: TerminalKind, cols: number, rows: number): Promise<TerminalInfo>
+    /** Cancels the session's agent terminal while it is starting: its open rejects (TERMINAL_CANCELLED). */
+    cancel(ref: SessionRef): Promise<void>
     /** What the terminal wrote that is still kept, to show again in a new view. */
     replay(id: string): Promise<string>
     close(id: string): Promise<void>

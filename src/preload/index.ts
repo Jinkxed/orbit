@@ -193,6 +193,7 @@ const orbit: OrbitBridge = {
   terminals: {
     list: (ref) => ipcRenderer.invoke('orbit:terminals:list', ref),
     open: (ref, kind, cols, rows) => ipcRenderer.invoke('orbit:terminals:open', ref, kind, cols, rows),
+    cancel: (ref) => ipcRenderer.invoke('orbit:terminals:cancel', ref),
     replay: (id) => ipcRenderer.invoke('orbit:terminals:replay', id),
     close: (id) => ipcRenderer.invoke('orbit:terminals:close', id),
     input: (id, data) => ipcRenderer.send('orbit:terminals:input', id, data),

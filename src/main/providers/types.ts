@@ -285,9 +285,10 @@ export interface ProviderAdapter {
   /**
    * Orbit's terminal takes the run's session: resolves once no process of the adapter's writes it, its idle process
    * stopped (after the background jobs it started end) and gone. Refuses when one runs out of reach. Absent: nothing of
-   * the adapter's holds a session between turns.
+   * the adapter's holds a session between turns. Once `signal` aborts (the terminal's start was cancelled), it stops
+   * waiting and rejects with the signal's reason, leaving the session Orbit's where it still can.
    */
-  stepAside?(runId: string): Promise<void>
+  stepAside?(runId: string, signal?: AbortSignal): Promise<void>
   /**
    * At launch, takes back a run whose process outlived the last Orbit: the run's events continue from where Orbit
    * left off, each once. Absent: the adapter's processes end with Orbit, and the run is reconciled from its record.

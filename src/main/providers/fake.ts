@@ -143,19 +143,31 @@ export class FakeAdapter implements ProviderAdapter {
 
   /** Set true for a provider whose TUI shares the session (ProviderAdapter.terminalShares). */
   terminalShares?: boolean
-  /** Runs inside stepAside(), before it resolves (awaited). */
-  beforeStepAside?: (runId: string) => void | Promise<void>
+  /** Runs inside stepAside(), before it resolves (awaited); one that waits must stop on the signal, as an adapter does. */
+  beforeStepAside?: (runId: string, signal?: AbortSignal) => void | Promise<void>
   /** Runs whose session Orbit's terminal took (stepAside). */
   readonly steppedAside: string[] = []
 
-  async stepAside(runId: string): Promise<void> {
-    await this.beforeStepAside?.(runId)
+  async stepAside(runId: string, signal?: AbortSignal): Promise<void> {
+    await this.beforeStepAside?.(runId, signal)
     this.steppedAside.push(runId)
     if (this.live.delete(runId)) this.goneAt.set(runId, Date.now())
   }
 
+  /** Runs inside terminalLaunch(), before it resolves (awaited). */
+  beforeTerminalLaunch?: () => void | Promise<void>
+  /** Each launch's nativeRef, and each one ended (terminalEnded), in order. */
+  readonly terminalsLaunched: string[] = []
+  readonly terminalsEnded: string[] = []
+
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
+    await this.beforeTerminalLaunch?.()
+    this.terminalsLaunched.push(cfg.nativeRef)
     return { file: `/fake/${this.provider}`, args: ['resume', cfg.nativeRef], env: { FAKE: '1' } }
+  }
+
+  terminalEnded(nativeRef: string): void {
+    this.terminalsEnded.push(nativeRef)
   }
 
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {

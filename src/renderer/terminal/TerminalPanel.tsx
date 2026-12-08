@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
 import { ChevronDown, RotateCcw, X } from 'lucide-react'
 import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { errorMessage } from '../../shared/errors'
-import type { TerminalInfo, TerminalKind } from '../../shared/terminal'
+import { TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { OrbitBridge } from '../../shared/types'
 import { OpenExternal } from '../openExternal'
@@ -23,6 +23,9 @@ const savedHeight = (): number => {
 
 /** The shell's choice in the panel. */
 const SHELL_LABEL = 'Shell'
+
+/** What the panel says once Chad cancelled a start: his own choice, never shown as a failure. */
+const CANCELLED = 'Cancelled'
 
 /** The kind each session's panel showed last, so coming back shows the same one. */
 const lastKind = new Map<string, TerminalKind>()
@@ -58,9 +61,13 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
   const [chosen, setChosen] = useState<TerminalKind>(() => lastKind.get(terminalKey) ?? (agent ? 'agent' : 'shell'))
   /** The kinds this panel started on its own: each once, so one Orbit closed (marked done, worktree removed) stays closed. */
   const started = useRef(new Set<TerminalKind>())
-  /** Why a kind could not open: shown, and its own start held, only while that kind is the one shown. */
+  /**
+   * Why a kind could not open, or that Chad cancelled its start: shown, and its own start held, only while that kind is
+   * the one shown.
+   */
   const [failure, setFailure] = useState<{ kind: TerminalKind; message: string } | null>(null)
-  const [opening, setOpening] = useState(false)
+  /** The kind starting now, if one is: only an agent's start can be cancelled. */
+  const [opening, setOpening] = useState<TerminalKind | null>(null)
   /** Why the session's terminals could not be read. */
   const [listError, setListError] = useState<string | null>(null)
   const [height, setHeight] = useState(savedHeight)
@@ -72,6 +79,8 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
   const kind: TerminalKind = agent ? chosen : 'shell'
   const shown = terminals?.find((t) => t.kind === kind) ?? null
   const error = listError ?? (failure?.kind === kind ? failure.message : null)
+  /** An error to raise as one: anything but a cancel. */
+  const alarm = error !== null && error !== CANCELLED
   const shownHeight = Math.max(MIN_HEIGHT, Math.min(height, room))
 
   // The session's terminals, and their changes as main tells them.
@@ -94,11 +103,15 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
     (which: TerminalKind) => {
       setFailure(null)
       setListError(null)
-      setOpening(true)
+      setOpening(which)
       bridge.terminals
         .open(sessionRef, which, 80, 24)
-        .catch((err: unknown) => setFailure({ kind: which, message: errorMessage(err) }))
-        .finally(() => setOpening(false))
+        // Cancelled only when main says so: a start that failed for its own reason as Chad cancelled says why.
+        .catch((err: unknown) => {
+          const message = errorMessage(err)
+          setFailure({ kind: which, message: message === TERMINAL_CANCELLED ? CANCELLED : message })
+        })
+        .finally(() => setOpening(null))
     },
     [bridge, sessionRef],
   )
@@ -190,11 +203,20 @@ export function TerminalPanel({ bridge, sessionRef, terminalKey, agent, onHide }
             {SHELL_LABEL}
           </Text>
         )}
-        <Text variant="body-sm" tone={shown?.error || error ? 'system-destructive' : 'tertiary'} className={styles.status} role={error ? 'alert' : undefined}>
+        <Text variant="body-sm" tone={shown?.error || alarm ? 'system-destructive' : 'tertiary'} className={styles.status} role={alarm ? 'alert' : undefined}>
           {error ?? status ?? (opening ? 'Starting…' : '')}
         </Text>
+        {opening === 'agent' && kind === 'agent' && (
+          <Button
+            hierarchy="ghost"
+            size="xs"
+            onClick={() => void bridge.terminals.cancel(sessionRef).catch((err: unknown) => setFailure({ kind: 'agent', message: errorMessage(err) }))}
+          >
+            Cancel
+          </Button>
+        )}
         {(error || gone || (shown && !shown.running)) && (
-          <Button hierarchy="ghost" size="xs" startIcon={<RotateCcw />} disabled={opening} onClick={() => open(kind)}>
+          <Button hierarchy="ghost" size="xs" startIcon={<RotateCcw />} disabled={opening !== null} onClick={() => open(kind)}>
             Start again
           </Button>
         )}

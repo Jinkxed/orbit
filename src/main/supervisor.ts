@@ -57,7 +57,7 @@ import {
   type StoredUserTurn,
 } from './store/runs'
 import { afterCommit, transaction } from './store/db'
-import { waitAtMost, withDeadline } from './timeout'
+import { unlessAborted, waitAtMost, withDeadline } from './timeout'
 import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry } from './outbox'
 
 export interface StartOptions {
@@ -886,9 +886,12 @@ export class RunSupervisor {
    * (continueBlock); then held (Orbit sends nothing there, terminalHolds) and Orbit's own process steps aside. A run
    * Orbit files as a session (Claude's) reads as continued in a terminal from now (markContinuedElsewhere), so its
    * status follows the TUI's turns; the thread view reads the session's record either way. The terminal gives it back
-   * with releaseTerminal.
+   * with releaseTerminal. Once `signal` aborts (Chad cancelled the start), it rejects with the signal's reason and lets
+   * the session go as a refusal does: at once while it reads or launches, once Orbit's process has the session back while
+   * it steps aside. A Codex thread joined before the cancel stays joined, as a reply would leave it.
    */
-  async openTerminal(runId: string): Promise<TerminalLaunch> {
+  async openTerminal(runId: string, signal?: AbortSignal): Promise<TerminalLaunch> {
+    signal?.throwIfAborted()
     this.assertOpen()
     const run = this.requireRun(runId)
     const adapter = this.adapters[run.provider]
@@ -901,8 +904,9 @@ export class RunSupervisor {
     if (adapter.terminalShares) {
       if (this.appHolds(run.nativeRef)) throw new Error(TERMINAL_CODEX_APP)
       // Orbit joins the thread first (a run it drives), so it hears the TUI's turns and approvals as they come.
-      if (!isObserved(run)) await adapter.resume(cfg)
-      return adapter.terminalLaunch(cfg)
+      // Only the wait is cancelled, never the resume: a send in the meantime joins the same one.
+      if (!isObserved(run)) await unlessAborted(adapter.resume(cfg), signal)
+      return this.terminalLaunch(adapter, cfg, signal)
     }
     if (this.terminalHeld.has(runId)) throw new Error(TERMINAL_ALREADY_HOLDS)
     // Held from the first check, so a send or a second open meanwhile is refused; dropped again on any refusal.
@@ -914,8 +918,9 @@ export class RunSupervisor {
         // turn another client just started.
         let history: ProviderHistory | null
         try {
-          history = await this.readHistory(run.provider, run.nativeRef)
+          history = await unlessAborted(this.readHistory(run.provider, run.nativeRef), signal)
         } catch (err) {
+          if (signal?.aborted) throw signal.reason
           throw new Error(`Orbit could not read this session's record: ${errorMessage(err)}`)
         }
         const block = transaction(this.db, () => {
@@ -936,10 +941,13 @@ export class RunSupervisor {
       ) {
         throw new Error(TERMINAL_BUSY)
       }
-      await adapter.stepAside?.(runId)
+      // Awaited whole even once cancelled: the adapter gives the session back before the hold is dropped below, so a send or
+      // a new terminal never meets it half way.
+      await adapter.stepAside?.(runId, signal)
+      signal?.throwIfAborted()
       // Built from the run as just read (a model its record names now), not as it was before the read.
       const model = now.model === UNKNOWN_MODEL ? DEFAULT_MODEL[now.provider].model : now.model
-      launch = await adapter.terminalLaunch({ ...this.configFor(now), model, nativeRef: run.nativeRef })
+      launch = await this.terminalLaunch(adapter, { ...this.configFor(now), model, nativeRef: run.nativeRef }, signal)
     } catch (err) {
       this.terminalHeld.delete(runId)
       throw err
@@ -967,6 +975,20 @@ export class RunSupervisor {
     }
     const now = getRun(this.db, runId)
     if (now) this.notify('onThreadChanged', now)
+  }
+
+  /**
+   * The adapter's TUI launch, its wait ended at once by `signal` (Codex's waits on its app-server with no limit). One that
+   * comes back after the cancel is ended there and then (terminalEnded): no terminal runs it.
+   */
+  private async terminalLaunch(adapter: ProviderAdapter, cfg: RunConfig & { nativeRef: string }, signal: AbortSignal | undefined): Promise<TerminalLaunch> {
+    const launching = adapter.terminalLaunch!(cfg)
+    try {
+      return await unlessAborted(launching, signal)
+    } catch (err) {
+      if (signal?.aborted) launching.then(() => adapter.terminalEnded?.(cfg.nativeRef), () => {})
+      throw err
+    }
   }
 
   /**

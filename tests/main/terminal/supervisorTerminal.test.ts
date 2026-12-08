@@ -112,6 +112,95 @@ describe('RunSupervisor terminals', () => {
     expect(claude.callsOf('send').map((c) => c.text)).toContain('next')
   })
 
+  it('a cancelled start stops waiting on the step aside at once, rejects with why, and leaves the session Orbit’s', async () => {
+    const run = await idleRun(claude)
+    const abort = new AbortController()
+    let signalled: AbortSignal | undefined
+    // A step aside that waits on a child finishing its turn until the start is cancelled, as Claude's does.
+    claude.beforeStepAside = (_id, signal) => {
+      signalled = signal
+      return new Promise<void>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)))
+    }
+    const opening = sup.openTerminal(run.id, abort.signal)
+    await vi.waitFor(() => expect(signalled).toBe(abort.signal))
+    expect(sup.terminalHolds(run.id)).toBe(true)
+    abort.abort(new Error('cancelled here'))
+    await expect(opening).rejects.toThrow('cancelled here')
+    expect(sup.terminalHolds(run.id)).toBe(false)
+    expect(isObserved(getRun(db, run.id)!)).toBe(false)
+    await sup.continueRun(run.id, msg('still here'))
+    expect(claude.callsOf('send').map((c) => c.text)).toContain('still here')
+  })
+
+  it('a cancelled start keeps the hold until the adapter has given the session back, so nothing meets it half way', async () => {
+    const run = await idleRun(claude)
+    const abort = new AbortController()
+    let givenBack!: () => void
+    // Cancelled, it takes a moment to give the session back (Claude restoring its released child).
+    claude.beforeStepAside = (_id, signal) =>
+      new Promise<void>((_, reject) => signal?.addEventListener('abort', () => (givenBack = () => reject(signal.reason))))
+    const opening = sup.openTerminal(run.id, abort.signal)
+    let settled = false
+    void opening.catch(() => {}).finally(() => (settled = true))
+    await vi.waitFor(() => expect(sup.terminalHolds(run.id)).toBe(true))
+    abort.abort(new Error('cancelled here'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(settled).toBe(false)
+    expect(sup.terminalHolds(run.id)).toBe(true)
+    await expect(sup.continueRun(run.id, msg('too soon'))).rejects.toThrow(TERMINAL_HOLDS)
+    givenBack()
+    await expect(opening).rejects.toThrow('cancelled here')
+    expect(sup.terminalHolds(run.id)).toBe(false)
+  })
+
+  it('a start cancelled as the step aside finished still lets the session go', async () => {
+    const run = await idleRun(claude)
+    const abort = new AbortController()
+    claude.beforeStepAside = () => abort.abort(new Error('cancelled here'))
+    await expect(sup.openTerminal(run.id, abort.signal)).rejects.toThrow('cancelled here')
+    expect(sup.terminalHolds(run.id)).toBe(false)
+    await sup.continueRun(run.id, msg('back to Orbit'))
+    expect(claude.callsOf('send').map((c) => c.text)).toContain('back to Orbit')
+  })
+
+  it('a launch that comes back after its cancel is ended at once, so no terminal is counted that never opened', async () => {
+    const run = await idleRun(codex)
+    let launched!: () => void
+    // Codex's launch waits on its app-server.
+    codex.beforeTerminalLaunch = () => new Promise<void>((r) => (launched = r))
+    const abort = new AbortController()
+    const opening = sup.openTerminal(run.id, abort.signal)
+    await vi.waitFor(() => expect(launched).toBeTypeOf('function'))
+    abort.abort(new Error('cancelled here'))
+    await expect(opening).rejects.toThrow('cancelled here')
+    expect(codex.terminalsEnded).toEqual([])
+    launched()
+    await vi.waitFor(() => expect(codex.terminalsEnded).toEqual([run.nativeRef]))
+    expect(codex.terminalsLaunched).toEqual([run.nativeRef])
+  })
+
+  it('a start cancelled before it began takes nothing', async () => {
+    const run = await idleRun(claude)
+    const abort = new AbortController()
+    abort.abort(new Error('cancelled here'))
+    await expect(sup.openTerminal(run.id, abort.signal)).rejects.toThrow('cancelled here')
+    expect(claude.steppedAside).toEqual([])
+    expect(sup.terminalHolds(run.id)).toBe(false)
+  })
+
+  it('a cancelled Codex start stops waiting on joining the thread', async () => {
+    const run = await idleRun(codex)
+    codex.beforeResume = () => new Promise<void>(() => {})
+    const before = codex.callsOf('resume').length
+    const abort = new AbortController()
+    const opening = sup.openTerminal(run.id, abort.signal)
+    await vi.waitFor(() => expect(codex.callsOf('resume').length).toBe(before + 1))
+    // The resume is shared with any send meanwhile: the terminal's cancel stops only its own wait, never the resume.
+    expect(codex.signals.get(run.id)).toBeUndefined()
+    abort.abort(new Error('cancelled here'))
+    await expect(opening).rejects.toThrow('cancelled here')
+  })
+
   it('reads the session as continued in a terminal while the TUI holds it, so the thread follows its turns', async () => {
     const run = await idleRun(claude)
     await sup.openTerminal(run.id)

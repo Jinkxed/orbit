@@ -68,6 +68,8 @@ export const TERMINAL_JOBS = "This session's background jobs are still running. 
 export const TERMINAL_CHILD_STUCK = "Orbit's own process for this session did not stop, so the terminal did not open. Try again"
 export const TERMINAL_STILL_ENDING = 'The last turn in this session is still ending. Open it in the terminal in a moment'
 export const TERMINAL_CODEX_APP = 'The Codex app has this thread open. Open it here once the app lets it go'
+/** Why an agent terminal's start ended: Chad cancelled it while it was starting. */
+export const TERMINAL_CANCELLED = 'Cancelled before it started'
 /** Why a message cannot go to a session Orbit's terminal holds. */
 export const TERMINAL_HOLDS = "This session is open in Orbit's terminal. Type there, or close the terminal to continue here"
 

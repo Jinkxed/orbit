@@ -2,8 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { TERMINAL_CANCELLED } from '../../src/shared/terminal'
 import type { OutsideRow } from '../../src/shared/types'
-import { outsideRow } from './helpers'
+import { outsideRow, run } from './helpers'
 
 // jsdom cannot draw a terminal: the screens are stood in for, and what the panel asks of them is recorded.
 const shown: string[] = []
@@ -94,6 +95,74 @@ describe('the thread view terminal panel', () => {
     open.mockRestore()
     fireEvent.click(within(panel).getByRole('button', { name: 'Start again' }))
     await within(panel).findByRole('button', { name: 'End this terminal' })
+  })
+
+  it('an agent terminal still starting can be cancelled: it says so, quietly, and starts again when asked', async () => {
+    const r = run({ id: 'term-1', provider: 'claude', title: 'Agent terminal ask' })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'session:run:term-1' }, runs: [r] })
+    render(<App bridge={bridge} />)
+    await screen.findByRole('heading', { name: 'Agent terminal ask' })
+    // Each start waits until the test settles it, so nothing here races a clock.
+    const starts: { reject: (err: Error) => void }[] = []
+    const open = vi.spyOn(bridge.terminals, 'open').mockImplementation(() => new Promise((_, reject) => void starts.push({ reject })))
+    // As main answers a cancel: the start under way rejects with TERMINAL_CANCELLED.
+    const cancel = vi.spyOn(bridge.terminals, 'cancel').mockImplementation(async () => {
+      starts.at(-1)!.reject(new Error(`Error invoking remote method 'orbit:terminals:open': Error: ${TERMINAL_CANCELLED}`))
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    const panel = await screen.findByRole('region', { name: 'Terminal' })
+    await waitFor(() => expect(open).toHaveBeenCalledWith({ type: 'run', id: 'term-1' }, 'agent', 80, 24))
+    expect(within(panel).getByText('Starting…')).toBeInTheDocument()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
+    expect(cancel).toHaveBeenCalledWith({ type: 'run', id: 'term-1' })
+    await within(panel).findByText('Cancelled')
+    // A cancel is Chad's own choice, not a failure.
+    expect(within(panel).queryByRole('alert')).not.toBeInTheDocument()
+    expect(within(panel).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    expect(open).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(panel).getByRole('button', { name: 'Start again' }))
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+    expect(within(panel).getByText('Starting…')).toBeInTheDocument()
+    expect(within(panel).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+  })
+
+  it('offers Cancel only for an agent start, not while the shell is the one starting', async () => {
+    const r = run({ id: 'term-3', provider: 'claude', title: 'Agent terminal kinds' })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'session:run:term-3' }, runs: [r] })
+    render(<App bridge={bridge} />)
+    await screen.findByRole('heading', { name: 'Agent terminal kinds' })
+    // The agent cannot open; the shell's start then stays under way.
+    const open = vi
+      .spyOn(bridge.terminals, 'open')
+      .mockImplementation((_ref, kind) => (kind === 'agent' ? Promise.reject(new Error('Orbit is working in this session')) : new Promise(() => {})))
+    const cancel = vi.spyOn(bridge.terminals, 'cancel')
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    const panel = await screen.findByRole('region', { name: 'Terminal' })
+    await within(panel).findByRole('alert')
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Shell' }))
+    await waitFor(() => expect(open).toHaveBeenCalledWith(expect.anything(), 'shell', 80, 24))
+    expect(within(panel).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    // Back on the agent while the shell starts: nothing of the agent's is starting, so there is nothing to cancel.
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Claude Code' }))
+    expect(within(panel).queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('a start that failed for its own reason as Chad cancelled says why, as the failure it is', async () => {
+    const r = run({ id: 'term-2', provider: 'claude', title: 'Agent terminal race' })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'session:run:term-2' }, runs: [r] })
+    render(<App bridge={bridge} />)
+    await screen.findByRole('heading', { name: 'Agent terminal race' })
+    let fail!: (err: Error) => void
+    vi.spyOn(bridge.terminals, 'open').mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+    // The cancel reaches main after its start already failed: it does nothing there.
+    vi.spyOn(bridge.terminals, 'cancel').mockResolvedValue()
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    const panel = await screen.findByRole('region', { name: 'Terminal' })
+    fireEvent.click(await within(panel).findByRole('button', { name: 'Cancel' }))
+    fail(new Error("Error invoking remote method 'orbit:terminals:open': Error: Orbit is working in this session"))
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('Orbit is working in this session')
+    expect(within(panel).queryByText('Cancelled')).not.toBeInTheDocument()
   })
 
   it('a session with no known folder keeps the button’s place but hides it, out of the tab order', async () => {

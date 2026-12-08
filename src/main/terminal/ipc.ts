@@ -29,6 +29,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
     if (!isTerminalKind(kind)) throw new Error('Invalid terminal kind')
     return sessions.open(parseSessionRef(ref), kind, checkTerminalSize(cols, rows))
   })
+  handle('orbit:terminals:cancel', (ref) => sessions.cancel(parseSessionRef(ref)))
   handle('orbit:terminals:replay', (id) => terminals.replay(terminalId(id)))
   handle('orbit:terminals:close', (id) => terminals.close(terminalId(id)))
   ipcMain.on('orbit:terminals:input', (_e, id: unknown, data: unknown) => {

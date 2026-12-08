@@ -5,7 +5,7 @@ import type { ReportedCommand } from '../../../shared/commands'
 import { GEMINI_PERMISSION_METHOD } from '../../../shared/pendingPrompt'
 import { acpEditPath } from '../../../shared/toolTarget'
 import { loadAttachments } from '../../attachments'
-import { withDeadline } from '../../timeout'
+import { unlessAborted, withDeadline } from '../../timeout'
 import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
@@ -430,9 +430,9 @@ export class GeminiAdapter implements ProviderAdapter {
    * and the next send after the terminal resumes the conversation afresh from what agy saved (the TUI's turns too).
    * agy's shared ACP child has no per-conversation process to stop.
    */
-  async stepAside(runId: string): Promise<void> {
+  async stepAside(runId: string, signal?: AbortSignal): Promise<void> {
     // A turn just stopped may still be ending in agy: the TUI must not resume the conversation under it.
-    if (!(await this.drained(this.sessions.get(runId)))) throw new Error(TERMINAL_STILL_ENDING)
+    if (!(await unlessAborted(this.drained(this.sessions.get(runId)), signal))) throw new Error(TERMINAL_STILL_ENDING)
     await this.stop(runId)
   }
 
