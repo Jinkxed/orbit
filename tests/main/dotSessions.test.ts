@@ -16,14 +16,13 @@ import { DOT_NO_PARENT, RecordedReplyError, replyToSession, sessionFolder, sessi
 import { boardLayout } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { createGoal } from '../../src/main/store/goals'
-import { getRun, listEventsForRun, listOpenPendingForRun } from '../../src/main/store/runs'
+import { getPending, getRun, listEventsForRun, listOpenPendingForRun } from '../../src/main/store/runs'
 import { isRecorded, NotSentError, RunSupervisor } from '../../src/main/supervisor'
 import { DOT_NOT_IN_GOALS } from '../../src/shared/providerTraits'
 import { deferred } from '../deferred'
 import type { TerminalManager } from '../../src/main/terminal/manager'
 import { SessionTerminals } from '../../src/main/terminal/sessionTerminals'
 import { TERMINAL_NOT_LOCAL } from '../../src/shared/terminal'
-import { promptVersion } from '../../src/shared/pendingPrompt'
 import { SCRATCH } from '../../src/shared/thread'
 import { waitUntil } from '../processes'
 
@@ -337,31 +336,36 @@ describe('a session with the dot', () => {
     expect(posted.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
   })
 
-  it('answers the version of a confirmation its card showed, and refuses one that changed since, showing the new one in its place', async () => {
+  it('answers the confirmation its card showed, and expires a click on one that changed since, opening the change as a new card', async () => {
     const run = await startSession(deps, newDot('Email Sam'))
     await dotAsks('m-ask', confirmationState())
     await waitUntil(() => expect(listOpenPendingForRun(db, run.id)).toHaveLength(1))
     const [card] = listOpenPendingForRun(db, run.id)
     states.set('m-ask', confirmationState({ fingerprint: 'fp-2', details: [{ label: 'To', value: 'pat@example.com' }] }))
-    // Changed on ChatGPT's side: the same result as a version that changed here, so the card's 'changed' branch says so.
+    // Changed on ChatGPT's side before Orbit looked again: the click finds it changed, sends nothing, and its card expires.
     let broadcasts = 0
     onBroadcast = () => void broadcasts++
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: promptVersion(card!.prompt)! })).toEqual({ ok: false, reason: 'changed' })
+    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'expired' })
     expect(broadcasts).toBeGreaterThan(0)
     expect(answers).toEqual([])
-    // The same card, open again, now shows the new version, marked as changed.
+    expect(getPending(db, card!.id)?.state).toBe('expired')
+    // The change is another request, on its own card, marked as changed.
     const [again] = listOpenPendingForRun(db, run.id)
-    expect(again).toMatchObject({ id: card!.id, state: 'open', prompt: { dot: { fingerprint: 'fp-2', changed: true, details: [{ label: 'To', value: 'pat@example.com' }] } } })
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: promptVersion(again!.prompt)! })).toEqual({ ok: true })
+    expect(again!.id).not.toBe(card!.id)
+    expect(again).toMatchObject({ state: 'open', prompt: { dot: { fingerprint: 'fp-2', changed: true, details: [{ label: 'To', value: 'pat@example.com' }] } } })
+    expect(await sup.answer(again!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
     expect(answers).toEqual([{ messageId: 'm-ask', fingerprint: 'fp-2', decision: 'accept' }])
+    // A second click on the first card answers nothing.
+    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'expired' })
+    expect(answers).toHaveLength(1)
   })
 
-  it('refuses an answer from a card that showed another version than the row holds now, asking ChatGPT nothing', async () => {
+  it('a click on a card Orbit already replaced with the changed confirmation is already answered, asking ChatGPT nothing', async () => {
     const run = await startSession(deps, newDot('Email Sam'))
     await dotAsks('m-ask', confirmationState())
     await waitUntil(() => expect(listOpenPendingForRun(db, run.id)).toHaveLength(1))
     const [card] = listOpenPendingForRun(db, run.id)
-    // ChatGPT changes it, and the row takes the new version while a window still shows the first.
+    // ChatGPT changes it, and Orbit opens the change as a new request while a window still shows the first card.
     states.set('m-ask', confirmationState({ fingerprint: 'fp-2', details: [{ label: 'To', value: 'pat@example.com' }] }))
     await mirror.append([{ id: 'm-ask', createdAt: new Date(Date.UTC(2026, 10, 1, 10)).toISOString(), updatedAt: new Date(Date.UTC(2026, 10, 1, 11)).toISOString(), authorId: ROOM.dotMemberId, text: 'May I?', attachments: [], confirmation: { status: 'pending' } }])
     sync.changed()
@@ -369,35 +373,44 @@ describe('a session with the dot', () => {
     let inspected = 0
     const inspect = api.inspectConfirmation
     api.inspectConfirmation = async (room, id) => (inspected++, inspect(room, id))
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: promptVersion(card!.prompt)! })).toEqual({ ok: false, reason: 'changed' })
-    // An answer that names no version is not bound to what was shown, so it is refused too.
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'changed' })
+    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'already_answered' })
     expect(inspected).toBe(0)
     expect(answers).toEqual([])
-    expect(listOpenPendingForRun(db, run.id)).toEqual([expect.objectContaining({ id: card!.id, state: 'open' })])
-    // The card, re-read, shows the new version: answering that one goes.
-    const [reread] = listOpenPendingForRun(db, run.id)
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: promptVersion(reread!.prompt)! })).toEqual({ ok: true })
+    const [fresh] = listOpenPendingForRun(db, run.id)
+    expect(fresh!.id).not.toBe(card!.id)
+    expect(await sup.answer(fresh!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
     expect(answers).toEqual([{ messageId: 'm-ask', fingerprint: 'fp-2', decision: 'accept' }])
   })
 
-  it('refuses a click from a card whose confirmation changed under the same fingerprint, and takes one from the card showing the change', async () => {
+  it('a confirmation that changed under the same fingerprint is another request: the first card answers nothing, the new one answers the change', async () => {
     const run = await startSession(deps, newDot('Email Sam'))
     await dotAsks('m-ask', confirmationState())
     await waitUntil(() => expect(listOpenPendingForRun(db, run.id)).toHaveLength(1))
     const [card] = listOpenPendingForRun(db, run.id)
-    const stale = promptVersion(card!.prompt)!
-    // ChatGPT changes who it sends to, keeping its fingerprint; the row takes the new content while a window still shows the first.
+    // ChatGPT changes who it sends to, keeping its fingerprint.
     states.set('m-ask', confirmationState({ details: [{ label: 'To', value: 'pat@example.com' }] }))
     await mirror.append([{ id: 'm-ask', createdAt: new Date(Date.UTC(2026, 10, 1, 10)).toISOString(), updatedAt: new Date(Date.UTC(2026, 10, 1, 11)).toISOString(), authorId: ROOM.dotMemberId, text: 'May I?', attachments: [], confirmation: { status: 'pending' } }])
     sync.changed()
     await waitUntil(() => expect(listOpenPendingForRun(db, run.id)[0]?.prompt).toMatchObject({ dot: { fingerprint: 'fp-1', details: [{ value: 'pat@example.com' }] } }))
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: stale })).toEqual({ ok: false, reason: 'changed' })
+    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'already_answered' })
     expect(answers).toEqual([])
     const [fresh] = listOpenPendingForRun(db, run.id)
-    expect(fresh).toMatchObject({ id: card!.id, state: 'open' })
-    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept', version: promptVersion(fresh!.prompt)! })).toEqual({ ok: true })
+    expect(fresh!.id).not.toBe(card!.id)
+    expect(await sup.answer(fresh!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: true })
     expect(answers).toEqual([{ messageId: 'm-ask', fingerprint: 'fp-1', decision: 'accept' }])
+  })
+
+  it('a same-fingerprint change found only at the click expires that card and opens the change, so the answer never goes to content not shown', async () => {
+    const run = await startSession(deps, newDot('Email Sam'))
+    await dotAsks('m-ask', confirmationState())
+    await waitUntil(() => expect(listOpenPendingForRun(db, run.id)).toHaveLength(1))
+    const [card] = listOpenPendingForRun(db, run.id)
+    states.set('m-ask', confirmationState({ details: [{ label: 'To', value: 'pat@example.com' }] }))
+    expect(await sup.answer(card!.id, { kind: 'approval', decision: 'accept' })).toEqual({ ok: false, reason: 'expired' })
+    expect(answers).toEqual([])
+    const [fresh] = listOpenPendingForRun(db, run.id)
+    expect(fresh).toMatchObject({ prompt: { dot: { fingerprint: 'fp-1', changed: true, details: [{ value: 'pat@example.com' }] } } })
+    expect(fresh!.id).not.toBe(card!.id)
   })
 
   it('keeps its open confirmations across a quit, and the next launch finds the same row again', async () => {

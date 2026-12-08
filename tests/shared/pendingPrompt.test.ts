@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { describePending, DOT_CONFIRMATION_CHANGED, promptVersion } from '../../src/shared/pendingPrompt'
+import { describePending, DOT_CONFIRMATION_CHANGED } from '../../src/shared/pendingPrompt'
 
 const codexCommand = (command: string | null) => ({
   kind: 'approval' as const,
@@ -175,37 +175,5 @@ describe('describePending: ChatGPT dot confirmation', () => {
     const view = describePending({ kind: 'approval', prompt: { tool_name: 'Bash', input: { command: 'ls' } } })
     expect(view).toMatchObject({ decisions: { accept: 'Allow', decline: 'Deny' } })
     expect(view).not.toHaveProperty('acceptBlocked')
-  })
-})
-
-describe('promptVersion', () => {
-  const shown = { title: 'Send email', message: 'Send it?', details: [{ label: 'To', value: 'sam@example.com' }], fingerprint: 'fp-1', acceptContent: { confirmed: true, to: 'sam' } }
-
-  it("covers everything a dot confirmation's card shows, so a change under the same fingerprint is another version", () => {
-    const v = promptVersion({ dot: shown })
-    expect(v).toEqual(expect.any(String))
-    for (const over of [
-      { fingerprint: 'fp-2' },
-      { title: 'Send mail' },
-      { title: undefined },
-      { message: 'Send it now?' },
-      { details: [{ label: 'To', value: 'pat@example.com' }] },
-      { acceptContent: { confirmed: true, to: 'pat' } },
-      { acceptContent: undefined },
-    ]) {
-      expect(promptVersion({ dot: { ...shown, ...over } })).not.toBe(v)
-    }
-  })
-
-  it('is the same for the same confirmation whatever its key order, and ignores the changed mark', () => {
-    const reordered = { acceptContent: { to: 'sam', confirmed: true }, fingerprint: 'fp-1', details: [{ value: 'sam@example.com', label: 'To' }], message: 'Send it?', title: 'Send email' }
-    expect(promptVersion({ dot: reordered })).toBe(promptVersion({ dot: shown }))
-    expect(promptVersion({ dot: { ...shown, changed: true } })).toBe(promptVersion({ dot: shown }))
-  })
-
-  it('is null for a prompt with no versions', () => {
-    expect(promptVersion({ dot: { message: 'Send it?', details: [] } })).toBeNull()
-    expect(promptVersion({ tool_name: 'Bash', input: { command: 'npm test' } })).toBeNull()
-    expect(promptVersion(null)).toBeNull()
   })
 })

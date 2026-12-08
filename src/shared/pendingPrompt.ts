@@ -243,15 +243,15 @@ function geminiApproval(prompt: Json): PromptView {
 const shownValue = (v: unknown): string =>
   typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : (JSON.stringify(v) ?? '')
 
-/** What a dot confirmation's card says when it replaced the version Chad answered: that one was not sent. */
+/** What a dot confirmation's card says when it replaced the one Chad answered: that one was not sent. */
 export const DOT_CONFIRMATION_CHANGED = 'This confirmation changed; look at it again'
 
 /**
  * A ChatGPT dot's confirmation, stored as `{ dot: { title?, message, details, fingerprint, acceptContent?, changed? } }`:
  * its title (else "Confirm"), its message, then each detail row's label over its exact value, answered Approve or
- * Decline, never for the session. `fingerprint` is the version shown, which an answer must still match. `acceptContent`
+ * Decline, never for the session. `fingerprint` is ChatGPT's version of it, which its answer carries. `acceptContent`
  * is present only when a plain yes answers it; without it, Approve is off and the card says to answer it in ChatGPT
- * (acceptBlocked). `changed` marks the version that replaced one Chad answered while it changed, so the card says why
+ * (acceptBlocked). `changed` marks the request that replaced one Chad answered while it changed, so the card says why
  * it is back (DOT_CONFIRMATION_CHANGED). A shape this does not recognise is shown raw rather than hidden behind an
  * Approve button.
  */
@@ -278,30 +278,6 @@ function dotApproval(raw: unknown): PromptView {
     decisions: { accept: 'Approve', decline: 'Decline' },
     ...(isRecord(dot['acceptContent']) ? {} : { acceptBlocked: 'Answer this one in ChatGPT' }),
   }
-}
-
-/** `value` as JSON with every object's keys in order, so the same content always reads the same. */
-const stableJson = (value: unknown): string =>
-  Array.isArray(value)
-    ? `[${value.map(stableJson).join(',')}]`
-    : isRecord(value)
-      ? `{${Object.keys(value)
-          .filter((k) => value[k] !== undefined)
-          .sort()
-          .map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`)
-          .join(',')}}`
-      : (JSON.stringify(value) ?? 'null')
-
-/**
- * The version of a request a stored prompt shows, which an answer names (RequestAnswer's `version`): for a dot
- * confirmation, everything its card shows and Approve sends (its fingerprint, title, message, detail rows and
- * acceptContent, keys in a fixed order), so a confirmation that changed under the same fingerprint is another version.
- * The changed mark is not part of it. Null for a request that has no versions (every other provider's).
- */
-export function promptVersion(prompt: unknown): string | null {
-  const dot = asObject(asObject(prompt)['dot'])
-  if (typeof dot['fingerprint'] !== 'string') return null
-  return stableJson([dot['fingerprint'], dot['title'] ?? null, dot['message'] ?? null, dot['details'] ?? null, dot['acceptContent'] ?? null])
 }
 
 /** Turns a stored pending prompt (dot, Claude, Codex or Gemini shape) into what the card renders. */

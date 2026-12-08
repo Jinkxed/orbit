@@ -1046,18 +1046,13 @@ export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number]
 
 /** The user's answer to a pending request: a decision for an approval, chosen option labels for a question. */
 export type RequestAnswer =
-  /**
-   * `version`: the version of the request its card showed (promptVersion: all a ChatGPT dot confirmation's card shows). An
-   * answer to a request that has versions is delivered only while the request still holds the one it names.
-   */
-  | { kind: 'approval'; decision: ApprovalDecision; version?: string }
+  | { kind: 'approval'; decision: ApprovalDecision }
   | { kind: 'question'; answers: Record<string, string> }
 
 /** What a pending-request answer did. Only the first answer to a request is delivered. */
 export type DeliveryAction = 'resend' | 'dismiss'
 
-/** `changed`: the request holds another version than the answer names (it changed since its card showed it); nothing was sent. */
-export type AnswerResult = { ok: true } | { ok: false; reason: 'already_answered' | 'expired' | 'not_found' | 'changed' }
+export type AnswerResult = { ok: true } | { ok: false; reason: 'already_answered' | 'expired' | 'not_found' }
 
 export interface PendingRequest {
   id: string

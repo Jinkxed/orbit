@@ -1,6 +1,18 @@
 /** A plain JSON object: not null, not an array. */
 export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** `value` as JSON with every object's keys sorted (undefined values left out), so the same content always reads the same. */
+export const canonicalJson = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(canonicalJson).join(',')}]`
+    : isRecord(value)
+      ? `{${Object.keys(value)
+          .filter((k) => value[k] !== undefined)
+          .sort()
+          .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+          .join(',')}}`
+      : (JSON.stringify(value) ?? 'null')
+
 /** A string with something besides whitespace in it, trimmed; null for anything else. */
 export const trimmedText = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 

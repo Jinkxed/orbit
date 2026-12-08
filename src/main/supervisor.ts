@@ -16,10 +16,9 @@ import { contextItems, renderContext } from '../shared/handoffText'
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
 import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
-import { promptVersion } from '../shared/pendingPrompt'
 import { packetForSend, sourceRun } from './context/packet'
 import { discardKeeper, listKeepers } from './keeper/client'
-import { assertNotStopped, ConfirmationChangedError, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
+import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
@@ -1584,28 +1583,15 @@ export class RunSupervisor {
     if (isTerminal(run.status) && !run.nativeRef) throw new Error(`Run ${run.id} has no native session to resume`)
   }
 
-  /**
-   * Delivers an answer to the CLI exactly once. A repeat, or a request that can no longer be answered, is a no-op. A
-   * request that has versions (a dot confirmation) is answered only while it holds the version the answer names, the one
-   * its card showed: one that changed since, here or on the provider's side (ConfirmationChangedError), is refused as
-   * 'changed', sending nothing, and stays open for its card to show again.
-   */
+  /** Delivers an answer to the CLI exactly once. A repeat, or a request that can no longer be answered, is a no-op. */
   async answer(pendingId: string, answer: RequestAnswer): Promise<AnswerResult> {
-    const found = getPending(this.db, pendingId)
-    if (!found) return { ok: false, reason: 'not_found' }
-    if (found.state === 'expired') return { ok: false, reason: 'expired' }
-    await this.takeBack(this.requireRun(found.runId))
+    const pending = getPending(this.db, pendingId)
+    if (!pending) return { ok: false, reason: 'not_found' }
+    if (pending.state === 'expired') return { ok: false, reason: 'expired' }
+    await this.takeBack(this.requireRun(pending.runId))
     // Claim first: a second or concurrent call sees a non-open row and is a no-op.
     if (!answerPending(this.db, pendingId)) return { ok: false, reason: 'already_answered' }
-    // The row as claimed, read in the same step: the version that is answered is the one it holds now.
-    const pending = getPending(this.db, pendingId)!
     const run = this.requireRun(pending.runId)
-    const version = promptVersion(pending.prompt)
-    if (version !== null && (answer.kind !== 'approval' || answer.version !== version)) {
-      reopenPending(this.db, pendingId)
-      this.broadcast(run.goalId)
-      return { ok: false, reason: 'changed' }
-    }
     // An outside session's requests are answered in the app that holds them, never by Orbit.
     if (isObserved(run)) {
       expirePendingById(this.db, pendingId)
@@ -1613,20 +1599,13 @@ export class RunSupervisor {
       return { ok: false, reason: 'expired' }
     }
     try {
-      await this.adapters[run.provider].answer(run.id, pending.providerRequestId, answer, pending.prompt)
+      await this.adapters[run.provider].answer(run.id, pending.providerRequestId, answer)
     } catch (err) {
       // The provider closed the request itself: it can never be answered, so offering it again would only fail.
       if (err instanceof RequestGoneError) {
         expirePendingById(this.db, pendingId)
         this.broadcast(run.goalId)
         return { ok: false, reason: 'expired' }
-      }
-      // Changed on the provider's side (a dot confirmation ChatGPT changed): the same refusal as a stale version here. The
-      // adapter already reopened the row with the new version (request.opened); it is reopened only should it not be.
-      if (err instanceof ConfirmationChangedError) {
-        if (getPending(this.db, pendingId)?.state !== 'open') reopenPending(this.db, pendingId)
-        this.broadcast(run.goalId)
-        return { ok: false, reason: 'changed' }
       }
       reopenPending(this.db, pendingId)
       this.broadcast(run.goalId)

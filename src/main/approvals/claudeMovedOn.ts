@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { isRecord } from '../../shared/guards'
+import { canonicalJson, isRecord } from '../../shared/guards'
 import { isMissing } from '../fsErrors'
 import { parseJsonObject } from '../jsonl'
 import { readLinesFrom, readTailLines, recordEnd, type RecordLine } from '../outside/thread/tail'
@@ -8,13 +8,6 @@ import type { MovedOnCheck } from './server'
 
 /** How much of the transcript's end the first check reads: the call waiting on approval is among its newest lines. */
 const TAIL_BYTES = 512 * 1024
-
-/** JSON with object keys sorted, so the hook's copy of a tool input compares equal to the transcript's. */
-function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
-  if (isRecord(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
-  return JSON.stringify(v) ?? 'null'
-}
 
 /**
  * Watches whether a Claude session moved past the request in its own app: its transcript holds a result for the
@@ -25,7 +18,7 @@ function canonical(v: unknown): string {
  */
 export function claudeMovedOn(request: ForwardedRequest): MovedOnCheck {
   const path = request.transcriptPath
-  const want = canonical(request.input)
+  const want = canonicalJson(request.input)
   let callId: string | null = null
   const results = new Set<string>()
   /** Where the next read starts (a line start), and the file size last read; null before the first check. */
@@ -38,7 +31,7 @@ export function claudeMovedOn(request: ForwardedRequest): MovedOnCheck {
       if (!Array.isArray(content)) continue
       for (const block of content) {
         if (!isRecord(block)) continue
-        if (block['type'] === 'tool_use' && block['name'] === request.tool && typeof block['id'] === 'string' && canonical(block['input']) === want) {
+        if (block['type'] === 'tool_use' && block['name'] === request.tool && typeof block['id'] === 'string' && canonicalJson(block['input']) === want) {
           callId = block['id']
         } else if (block['type'] === 'tool_result' && typeof block['tool_use_id'] === 'string') {
           results.add(block['tool_use_id'])

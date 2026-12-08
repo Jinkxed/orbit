@@ -1,16 +1,18 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { isFile, type UserMessage } from '../../../shared/attachments'
+import type { PendingRequest } from '../../../shared/types'
 import { DOT_NO_DOT, DOT_NOT_CONNECTED, type DotStatus, dotUnavailable } from '../../../shared/dot'
 import { errorMessage } from '../../../shared/errors'
-import { DOT_CONFIRMATION_CHANGED, promptVersion } from '../../../shared/pendingPrompt'
+import { canonicalJson } from '../../../shared/guards'
+import { DOT_CONFIRMATION_CHANGED } from '../../../shared/pendingPrompt'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../../clock'
 import { coalesced, serialByKey } from '../../serial'
 import { mapLimited } from '../../skills/common'
 import { unlessAborted } from '../../timeout'
 import { EventHub } from '../common'
-import { assertNotStopped, ConfirmationChangedError, RequestGoneError } from '../types'
+import { assertNotStopped, RequestGoneError } from '../types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome } from '../types'
 import { type DotAccount, sameIdentity } from './auth'
 import { DotConnectionEndedError } from './client'
@@ -74,19 +76,19 @@ export const DOT_INSPECT_RETRY_MS = 5_000
 
 /**
  * The prompt a dot confirmation is stored with (PendingRequest.prompt), as describePending reads it. Everything but
- * `changed` is what its revision (promptVersion) is computed from, so a change to any of it is a new version a stale
- * click cannot answer.
+ * `changed` is what its request id's revision is computed from (requestIdOf), so a change to any of it is another
+ * request, and a click on the card of the one before can never answer it.
  */
 export interface DotPrompt {
   dot: {
     title?: string
     message: string
     details: { label: string; value: string }[]
-    /** The version of the confirmation shown: an answer is sent only while ChatGPT still has this one. */
+    /** ChatGPT's version of the confirmation shown, which its answer carries. */
     fingerprint: string
     /** What Approve sends; absent when a yes does not answer it, so it is answered in ChatGPT. */
     acceptContent?: Record<string, unknown>
-    /** This version replaced one Chad answered while it changed (DOT_CONFIRMATION_CHANGED). */
+    /** This request replaced one whose content changed while its card was open (DOT_CONFIRMATION_CHANGED). */
     changed?: true
   }
 }
@@ -103,11 +105,7 @@ export interface DotLink {
 }
 
 /** A request still open in Orbit's store (listOpenPendingForRun), as the adapter reads it back. */
-export interface DotStoredRequest {
-  providerRequestId: string
-  kind: 'approval' | 'question'
-  prompt: unknown
-}
+export type DotStoredRequest = Pick<PendingRequest, 'providerRequestId' | 'kind'>
 
 export interface DotAdapterOptions {
   /** Orbit's data root, whose dot folder holds the mirrors readHistory reads. */
@@ -140,10 +138,19 @@ const promptOf = (state: DotConfirmationState, changed = false): DotPrompt => ({
 })
 
 /**
- * The revision a card of `state` shows: its fingerprint, title, question, rows and what Approve sends (promptVersion,
- * the one a card's answer carries, so the adapter and the supervisor agree on what a change is).
+ * The request id of message `messageId`'s confirmation as `state` has it: `<messageId>#<revision>`, the revision a hash
+ * of its whole prompt but the changed mark (fingerprint, title, message, detail rows and what Approve sends), so
+ * a confirmation that changed, under the same fingerprint or not, is another request with its own row and card.
  */
-const revisionOf = (state: DotConfirmationState): string | null => promptVersion(promptOf(state))
+export function requestIdOf(messageId: string, state: DotConfirmationState): string {
+  return `${messageId}#${createHash('sha256').update(canonicalJson(promptOf(state).dot)).digest('hex')}`
+}
+
+/** The message a request id is for (requestIdOf); an id with no revision (one stored before ids had one) is the message's own. */
+export const messageOf = (requestId: string): string => {
+  const hash = requestId.lastIndexOf('#')
+  return hash < 0 ? requestId : requestId.slice(0, hash)
+}
 
 /** Whether a failure says the confirmation is gone from ChatGPT (its message or request no longer found). */
 const isGone = (err: unknown): boolean => err instanceof DotError && err.status === 404
@@ -180,12 +187,12 @@ interface Look {
  * from that mirror. The dot typing is the run's turn (turn.started, then turn.completed once it stopped and its answer
  * is mirrored); a new answer of the dot's mirrored while it was not heard typing (the socket down) is a turn of its own;
  * a post alone is none. A message carrying a confirmation that can still be answered opens an approval request (its
- * provider request id is the message's id), closed once it is answered or no longer answerable, and replaced when its
- * version changes; those an earlier launch left open are reconciled when the run attaches (openRequests). Stop cannot
- * reach it (ChatGPT has Pause). While the dot is not connected a message waits for the dot service's lookup to settle
- * (setStatus): it goes once the dot connects, and is refused with why once the lookup finds it off, absent or failing.
- * Every post and answer checks that its connection is still the current one after each wait, so nothing reaches a room
- * or account the dot is no longer on.
+ * provider request id is the message's id and its content's revision, requestIdOf), closed once it is answered or no
+ * longer answerable, and replaced by another request when its content changes; those an earlier launch left open are
+ * reconciled when the run attaches (openRequests). Stop cannot reach it (ChatGPT has Pause). While the dot is not
+ * connected a message waits for the dot service's lookup to settle (setStatus): it goes once the dot connects, and is
+ * refused with why once the lookup finds it off, absent or failing. Every post and answer checks that its connection is
+ * still the current one after each wait, so nothing reaches a room or account the dot is no longer on.
  */
 export class DotAdapter implements ProviderAdapter {
   readonly provider = 'dot' as const
@@ -201,11 +208,8 @@ export class DotAdapter implements ProviderAdapter {
   private answered = false
   /** The typing stopped and the turn waits for the answer to be mirrored (DOT_ENDING_MS). */
   private ending: unknown = null
-  /**
-   * Confirmations open as requests, by message id: the revision each card shows (revisionOf; null: a stored prompt Orbit
-   * cannot read, which any version read replaces).
-   */
-  private readonly opened = new Map<string, string | null>()
+  /** Confirmations open as requests: by message id, the request id (requestIdOf) of the one open for it. */
+  private readonly opened = new Map<string, string>()
   /** Open requests whose message has been in the mirror: one gone from it since was deleted. */
   private readonly seen = new Set<string>()
   /**
@@ -264,7 +268,7 @@ export class DotAdapter implements ProviderAdapter {
    */
   disconnect(reason: DotStopReason): void {
     if (!this.link) return this.detach()
-    if (reason !== 'failed') for (const id of this.opened.keys()) this.emit({ type: 'request.closed', providerRequestId: id })
+    if (reason !== 'failed') for (const id of this.opened.values()) this.emit({ type: 'request.closed', providerRequestId: id })
     if (this.typing || this.ending !== null) this.endTurn(false)
     this.detach()
   }
@@ -447,22 +451,26 @@ export class DotAdapter implements ProviderAdapter {
   /**
    * The run on the dot's room is `runId` (resumed, or found at launch): the dot's typing and confirmations go to it
    * from now. Nothing when it already is. Its requests still open in Orbit's store (openRequests) are taken as open
-   * with the revision their cards show, and looked at afresh, so the first look reconciles them with ChatGPT: those
-   * whose message is outside the window are inspected (LEFTOVER_CONFIRMATIONS of them) and closed when settled or gone,
-   * and a card whose confirmation changed is replaced. The run before it (a new session started on the room) has the
+   * and looked at afresh, so the first look reconciles them with ChatGPT: those whose message is outside the window are
+   * inspected (LEFTOVER_CONFIRMATIONS of them) and closed when settled or gone, and one whose confirmation changed is
+   * replaced by the request it is now. The run before it (a new session started on the room) has the
    * confirmations it had open here closed, so none stays open on a run nothing answers for; the new run opens them.
    */
   attach(runId: string): void {
     if (this.runId === runId) return
     const before = this.runId
-    if (before) for (const id of this.opened.keys()) this.hub.emit(before, { type: 'request.closed', providerRequestId: id })
+    if (before) for (const id of this.opened.values()) this.hub.emit(before, { type: 'request.closed', providerRequestId: id })
     this.runId = runId
     this.lastAnswer = undefined
     this.forgetConfirmations()
     for (const r of this.options.openRequests?.(runId) ?? []) {
       if (r.kind !== 'approval') continue
-      this.opened.set(r.providerRequestId, promptVersion(r.prompt))
-      this.looked.delete(r.providerRequestId)
+      const id = messageOf(r.providerRequestId)
+      // One message has one request open: an older row for it (left by a close that never landed) closes.
+      const earlier = this.opened.get(id)
+      if (earlier !== undefined) this.emit({ type: 'request.closed', providerRequestId: earlier })
+      this.opened.set(id, r.providerRequestId)
+      this.looked.delete(id)
     }
     void this.scan()
   }
@@ -472,19 +480,20 @@ export class DotAdapter implements ProviderAdapter {
   }
 
   /**
-   * Answers a confirmation once, never again by itself (an answer is not idempotent), and only as Chad saw it (`prompt`,
-   * as stored when it opened): inspected first, so one ChatGPT no longer takes is gone (RequestGoneError), one whose
-   * card would read differently now (its version, title, question, rows or what Approve sends) is refused
-   * (ConfirmationChangedError) with its new version opened in its place, and Approve on one a yes does not answer is
-   * refused. A run that is not the one attached to the dot's room, or a connection to another room or account by the
-   * time it inspected, has nothing to answer here: gone too. A connection renewed on the same room and account
-   * meanwhile owns the request now (it may have opened it again): the answer is refused (DOT_CONNECTION_CHANGED), never
-   * gone, so the request is not expired under it.
+   * Answers a confirmation once, never again by itself (an answer is not idempotent), and only as its card showed it
+   * (the content `requestId` was made from): inspected first, so one ChatGPT no longer takes is gone (RequestGoneError),
+   * one whose card would read differently now (its version, title, question, rows or what Approve sends) is gone too
+   * (DOT_CONFIRMATION_CHANGED), with the request it is now opened in its place, marked as changed, and Approve on one a
+   * yes does not answer is refused. A run that is not the one attached to the dot's room, or a connection to another
+   * room or account by the time it inspected, has nothing to answer here: gone too. A connection renewed on the same
+   * room and account meanwhile owns the request now (it may have opened it again): the answer is refused
+   * (DOT_CONNECTION_CHANGED), never gone, so the request is not expired under it.
    */
-  async answer(runId: string, messageId: string, answer: RequestAnswer, prompt?: unknown): Promise<void> {
+  async answer(runId: string, requestId: string, answer: RequestAnswer): Promise<void> {
     const link = await this.need()
     if (answer.kind !== 'approval' || answer.decision === 'acceptForSession') throw new Error('A dot confirmation is answered with Approve or Decline')
     if (runId !== this.runId) throw new RequestGoneError(DOT_OTHER_ROOM)
+    const messageId = messageOf(requestId)
     let state: DotConfirmationState
     try {
       state = await this.unlessEnded(link.api.inspectConfirmation(link.room.id, messageId))
@@ -494,25 +503,30 @@ export class DotAdapter implements ProviderAdapter {
     if (this.link !== link || this.runId !== runId) {
       // Renewed on the same room and account, with this run attached again or about to be (adopt attaches it next).
       const renewed = this.link !== link && this.link !== null && (this.runId === runId || this.runId === null) && sameConnection(this.link, link)
-      throw renewed ? new Error(DOT_CONNECTION_CHANGED) : new RequestGoneError(DOT_OTHER_ROOM)
+      if (!renewed) throw new RequestGoneError(DOT_OTHER_ROOM)
+      throw this.replaced(messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : new Error(DOT_CONNECTION_CHANGED)
     }
     if (!state.canRespond) {
-      this.opened.delete(messageId)
+      this.close(messageId)
       throw new RequestGoneError(DOT_CONFIRMATION_GONE)
     }
-    const now = revisionOf(state)
-    if (promptVersion(prompt) !== now) {
-      // The card shows something else: nothing is sent, and the new version replaces it (the old one closed first, since
-      // a request still open keeps the prompt it opened with).
-      this.opened.set(messageId, now)
-      this.emit({ type: 'request.closed', providerRequestId: messageId })
-      this.emit({ type: 'request.opened', providerRequestId: messageId, kind: 'approval', prompt: promptOf(state, true) })
-      throw new ConfirmationChangedError(DOT_CONFIRMATION_CHANGED)
+    const now = requestIdOf(messageId, state)
+    if (now !== requestId) {
+      // The card showed something else: nothing is sent, and the request it is now opens in its place, marked as changed
+      // (unless a look opened it already).
+      this.replace(messageId, now, state, true)
+      throw new RequestGoneError(DOT_CONFIRMATION_CHANGED)
     }
     if (answer.decision === 'accept' && !state.acceptContent) throw new Error(DOT_ANSWER_IN_CHATGPT)
-    await this.unlessEnded(link.api.answerConfirmation(link.room.id, messageId, state.fingerprint, answer.decision, state.acceptContent))
-    // Answered: its message changes once ChatGPT settles it, and that version is looked at again.
-    if (this.link === link) this.opened.delete(messageId)
+    try {
+      await this.unlessEnded(link.api.answerConfirmation(link.room.id, messageId, state.fingerprint, answer.decision, state.acceptContent))
+    } catch (err) {
+      // A look replaced it while the answer was out: it can never be answered again, and the change has its own card.
+      throw this.replaced(messageId, requestId) ? new RequestGoneError(DOT_CONFIRMATION_CHANGED) : err
+    }
+    // Answered: its message changes once ChatGPT settles it, and that version is looked at again. A request a look opened
+    // for it meanwhile (its content changed) was not the one answered, and stays.
+    if (this.link === link && this.opened.get(messageId) === requestId) this.close(messageId)
   }
 
   /** Nothing runs for a dot run on this Mac, so there is nothing to stop. */
@@ -620,8 +634,8 @@ export class DotAdapter implements ProviderAdapter {
       const last = this.looked.get(id)
       if (last?.version === version && now < last.nextAt) continue
       this.looked.set(id, { version, tries: last?.version === version ? last.tries : 0, nextAt: Infinity })
-      // Settled, or no longer answerable: closed whether or not this Orbit opened it (one opened before a restart).
-      if (m && m.confirmation !== undefined && !confirmationOpen(m.confirmation)) this.close(id, true)
+      // Settled, or no longer answerable: closed.
+      if (m && m.confirmation !== undefined && !confirmationOpen(m.confirmation)) this.close(id)
       else asking.push({ id, version, m })
     }
     const states = await mapLimited(asking, CONFIRMATION_INSPECTS, ({ id }) =>
@@ -635,16 +649,9 @@ export class DotAdapter implements ProviderAdapter {
       const read = states[i]!
       if ('err' in read && !isGone(read.err)) return this.inspectFailed(id, version, read.err)
       this.looked.set(id, { version, tries: 0, nextAt: Infinity })
-      if ('err' in read || !read.state.canRespond) return this.close(id, true)
-      const shown = revisionOf(read.state)
-      const before = this.opened.get(id)
-      if (before === shown) return
-      // A new version of one open here (or stored by an earlier launch) replaces it: a request still open keeps the
-      // prompt it opened with, so it closes first.
-      if (before !== undefined) this.emit({ type: 'request.closed', providerRequestId: id })
-      this.opened.set(id, shown)
+      if ('err' in read || !read.state.canRespond) return this.close(id)
       if (m) this.seen.add(id)
-      this.emit({ type: 'request.opened', providerRequestId: id, kind: 'approval', prompt: promptOf(read.state) })
+      this.replace(id, requestIdOf(id, read.state), read.state)
     })
     this.armRetry()
   }
@@ -694,9 +701,30 @@ export class DotAdapter implements ProviderAdapter {
     )
   }
 
-  /** Closes the request for message `id` when it is open here, or `always`. */
-  private close(id: string, always = false): void {
-    if (!this.opened.delete(id) && !always) return
-    this.emit({ type: 'request.closed', providerRequestId: id })
+  /**
+   * Opens `requestId`, message `id`'s confirmation as `state` has it, unless it already is open. One open for it before
+   * (another content, or stored by an earlier launch) closes first, and its card says it changed (DOT_CONFIRMATION_CHANGED),
+   * as does one replacing a request Chad answered (`changed`).
+   */
+  private replace(id: string, requestId: string, state: DotConfirmationState, changed = false): void {
+    if (this.opened.get(id) === requestId) return
+    const prompt = promptOf(state, changed || this.opened.has(id))
+    this.close(id)
+    this.opened.set(id, requestId)
+    this.emit({ type: 'request.opened', providerRequestId: requestId, kind: 'approval', prompt })
+  }
+
+  /** Whether another request than `requestId` is open for message `id` (a look found its content changed). */
+  private replaced(id: string, requestId: string): boolean {
+    const open = this.opened.get(id)
+    return open !== undefined && open !== requestId
+  }
+
+  /** Closes the request open here for message `id`, if any. */
+  private close(id: string): void {
+    const open = this.opened.get(id)
+    if (open === undefined) return
+    this.opened.delete(id)
+    this.emit({ type: 'request.closed', providerRequestId: open })
   }
 }

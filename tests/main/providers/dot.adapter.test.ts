@@ -18,14 +18,16 @@ import {
   DOT_OTHER_ROOM,
   DotAdapter,
   LEFTOVER_CONFIRMATIONS,
+  messageOf,
+  requestIdOf,
   type DotLink,
+  type DotStoredRequest,
 } from '../../../src/main/providers/dot/adapter'
 import { DotConnectionEndedError } from '../../../src/main/providers/dot/client'
 import { DotMirror } from '../../../src/main/providers/dot/mirror'
-import { promptVersion } from '../../../src/shared/pendingPrompt'
 import type { DotSyncEvents } from '../../../src/main/providers/dot/sync'
 import { type DotConfirmationState, DotError, type DotMessage, type DotRoom, type DotSend, type DotUpload } from '../../../src/main/providers/dot/types'
-import { ConfirmationChangedError, RequestGoneError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
+import { RequestGoneError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
 import { deferred } from '../../deferred'
 import { waitUntil } from '../../processes'
 import { handClock } from '../dot/handClock'
@@ -140,6 +142,10 @@ let logged: string[]
 
 const link = (): DotLink => ({ api, identity: OWNER, room: ROOM, sync, mirror })
 const ofType = <T extends NormalizedEvent['type']>(type: T) => events.filter((x) => x.e.type === type).map((x) => x.e as Extract<NormalizedEvent, { type: T }>)
+/** The request id of message `id`'s confirmation as `s` has it. */
+const rid = (id: string, s: DotConfirmationState = state()) => requestIdOf(id, s)
+/** The messages the requests opened or closed are for. */
+const msgsOf = (type: 'request.opened' | 'request.closed') => ofType(type).map((e) => messageOf(e.providerRequestId))
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), 'orbit-dot-adapter-'))
@@ -342,7 +348,7 @@ describe('the dot adapter, connected', () => {
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
     expect(ofType('request.opened')[0]).toEqual({
       type: 'request.opened',
-      providerRequestId: 'm-1',
+      providerRequestId: rid('m-1'),
       kind: 'approval',
       prompt: {
         dot: { title: 'Send email', message: 'Send the draft to Sam?', details: [{ label: 'To', value: 'sam@example.com' }], fingerprint: 'fp-1', acceptContent: { confirmed: true } },
@@ -368,7 +374,7 @@ describe('the dot adapter, connected', () => {
     await waitUntil(() => expect(api.inspects).toHaveLength(4))
     held.resolve()
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(ids.length))
-    expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual(ids.map((i) => `m-${i}`))
+    expect(msgsOf('request.opened')).toEqual(ids.map((i) => `m-${i}`))
   })
 
   it('closes it once the room shows it settled, and never opens one ChatGPT no longer takes', async () => {
@@ -377,12 +383,11 @@ describe('the dot adapter, connected', () => {
     api.states.set('m-3', state({ canRespond: false }))
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(api.inspects.sort()).toEqual(['m-1', 'm-3']))
-    expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual(['m-1'])
-    // m-3 closes too: one an earlier Orbit opened must not stay open.
-    expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-3'])
+    expect(msgsOf('request.opened')).toEqual(['m-1'])
+    expect(ofType('request.closed')).toEqual([])
     await mirror.append([msg(1, { confirmation: confirmation('accepted'), updatedAt: at(50) })])
     sync.emit('changed')
-    await waitUntil(() => expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-3', 'm-1']))
+    await waitUntil(() => expect(ofType('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: rid('m-1') }]))
     // A settled confirmation is never inspected.
     expect(api.inspects.sort()).toEqual(['m-1', 'm-3'])
   })
@@ -394,7 +399,7 @@ describe('the dot adapter, connected', () => {
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
     await mirror.append([msg(1, { confirmation: confirmation(), deleted: true, updatedAt: at(60) })])
     sync.emit('changed')
-    await waitUntil(() => expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-1']))
+    await waitUntil(() => expect(msgsOf('request.closed')).toEqual(['m-1']))
   })
 
   it('looks only at the newest messages for confirmations', async () => {
@@ -413,10 +418,10 @@ describe('the dot adapter, connected', () => {
   it('answers a confirmation once with its fingerprint and Approve content, and never again by itself', async () => {
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     api.states.set('m-1', state())
-    await dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, shown(state()))
+    await dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })
     expect(api.answers).toEqual([{ messageId: 'm-1', fingerprint: 'fp-1', decision: 'accept', content: { confirmed: true } }])
     api.answerFails = new Error('POST elicitation/response: HTTP 500')
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'decline' }, shown(state()))).rejects.toThrow('HTTP 500')
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'decline' })).rejects.toThrow('HTTP 500')
     // The failed answer is not retried.
     expect(api.answers).toHaveLength(2)
     expect(api.answers[1]).toMatchObject({ decision: 'decline' })
@@ -426,19 +431,19 @@ describe('the dot adapter, connected', () => {
     const { acceptContent: _, ...asks } = state()
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     api.states.set('m-1', asks)
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, shown(asks))).rejects.toThrow(DOT_ANSWER_IN_CHATGPT)
+    await expect(dot.answer('run-1', rid('m-1', asks), { kind: 'approval', decision: 'accept' })).rejects.toThrow(DOT_ANSWER_IN_CHATGPT)
     expect(api.answers).toEqual([])
     // Decline still answers it.
-    await dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'decline' }, shown(asks))
+    await dot.answer('run-1', rid('m-1', asks), { kind: 'approval', decision: 'decline' })
     expect(api.answers).toMatchObject([{ decision: 'decline' }])
   })
 
   it('reads a confirmation ChatGPT no longer takes as gone, and refuses answers it never offers', async () => {
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     api.states.set('m-1', state({ canRespond: false }))
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('Approve or Decline')
-    await expect(dot.answer('run-1', 'm-1', { kind: 'question', answers: {} })).rejects.toThrow('Approve or Decline')
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('Approve or Decline')
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'question', answers: {} })).rejects.toThrow('Approve or Decline')
     expect(api.answers).toEqual([])
   })
 
@@ -449,7 +454,7 @@ describe('the dot adapter, connected', () => {
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
     sync.emit('typing', true)
     dot.disconnect('off')
-    expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-1'])
+    expect(ofType('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: rid('m-1') }])
     expect(events.at(-1)!.e.type).toBe('turn.completed')
     expect(sync.count('changed') + sync.count('typing')).toBe(0)
     await expect(dot.send('run-1', { text: 'x', images: [] })).rejects.toThrow(DOT_NOT_CONNECTED)
@@ -479,47 +484,50 @@ describe('the dot adapter, review fixes', () => {
     expect([...api.inspects.slice(3)].sort()).toEqual(['m-1', 'm-2'])
   })
 
-  it('refuses an answer to a version it did not show: posts nothing, says it changed, and opens the new version in its place', async () => {
+  it('refuses as gone an answer to a confirmation that changed since its card: posts nothing, and opens the change as another request', async () => {
     await mirror.append([msg(1, { confirmation: confirmation() })])
     api.states.set('m-1', state())
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
-    const card = ofType('request.opened')[0]!.prompt
+    const card = ofType('request.opened')[0]!.providerRequestId
+    expect(card).toBe(rid('m-1'))
     // ChatGPT changed what it asks (a new recipient) before Chad pressed Approve on what he saw.
     const next = state({ fingerprint: 'fp-2', details: [{ label: 'To', value: 'pat@example.com' }] })
     api.states.set('m-1', next)
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, card)).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
+    const refused = dot.answer('run-1', card, { kind: 'approval', decision: 'accept' })
+    await expect(refused).rejects.toBeInstanceOf(RequestGoneError)
+    await expect(refused).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
     expect(api.answers).toEqual([])
-    // The old version closes and the new one opens on the same request, marked as changed.
+    // The card's request closes and the change opens as another request, marked as changed.
     expect(events.slice(-2).map((x) => x.e)).toEqual([
-      { type: 'request.closed', providerRequestId: 'm-1' },
-      { type: 'request.opened', providerRequestId: 'm-1', kind: 'approval', prompt: { dot: { title: 'Send email', ...shown(next).dot, changed: true } } },
+      { type: 'request.closed', providerRequestId: card },
+      { type: 'request.opened', providerRequestId: rid('m-1', next), kind: 'approval', prompt: { dot: { title: 'Send email', ...shown(next).dot, changed: true } } },
     ])
-    // Approve on the new version answers it, with its fingerprint.
-    await dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, ofType('request.opened').at(-1)!.prompt)
+    expect(rid('m-1', next)).not.toBe(card)
+    // Approve on the new request answers it, with its fingerprint.
+    await dot.answer('run-1', rid('m-1', next), { kind: 'approval', decision: 'accept' })
     expect(api.answers).toEqual([{ messageId: 'm-1', fingerprint: 'fp-2', decision: 'accept', content: { confirmed: true } }])
   })
 
-  it('gives a card whose words changed under the same fingerprint a new version, so a click on the old words is refused', async () => {
+  it('gives a confirmation whose words changed under the same fingerprint another request, so a click on the old words is refused', async () => {
     await mirror.append([msg(1, { confirmation: confirmation() })])
     api.states.set('m-1', state())
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
-    const before = ofType('request.opened')[0]!.prompt
-    // ChatGPT rewrites the question under the same fingerprint; the room's message changes, and the card is replaced.
+    const before = ofType('request.opened')[0]!.providerRequestId
+    // ChatGPT rewrites the question under the same fingerprint; the room's message changes, and the request is replaced.
     api.states.set('m-1', state({ message: 'Send the draft to Sam and Pat?' }))
     await mirror.append([msg(1, { confirmation: confirmation(), updatedAt: at(50) })])
     sync.emit('changed')
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(2))
-    const after = ofType('request.opened')[1]!.prompt
-    // The version a card carries (what the supervisor checks a click against) covers what it shows, not the fingerprint alone.
-    expect(promptVersion(after)).not.toBeNull()
-    expect(promptVersion(after)).not.toBe(promptVersion(before))
+    const after = ofType('request.opened')[1]!.providerRequestId
+    expect(after).not.toBe(before)
+    expect(ofType('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: before }])
     // And the adapter itself refuses the old words, sending nothing.
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept', version: promptVersion(before)! }, before)).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
+    await expect(dot.answer('run-1', before, { kind: 'approval', decision: 'accept' })).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
     expect(api.answers).toEqual([])
-    // Changed back to what was shown first is the first version again: the version is the words, nothing else.
-    expect(promptVersion({ dot: { ...shown(state()).dot, changed: true } })).toBe(promptVersion(before))
+    // Changed back to what was shown first, it is the first request again: the request is the words, nothing else.
+    expect(rid('m-1', state())).toBe(before)
   })
 
   it('posts a message with the request id it carries (as its id and idempotency token), so Send again posts once', async () => {
@@ -530,10 +538,92 @@ describe('the dot adapter, review fixes', () => {
     expect(api.sends.map((s) => s.message.requestId)).toEqual(['req-start', 'req-9', 'req-9'])
   })
 
-  it('refuses an answer when the card shows no version at all', async () => {
+  it('a look that replaces an open request marks the new card as changed', async () => {
+    await mirror.append([msg(1, { confirmation: confirmation() })])
+    api.states.set('m-1', state())
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
+    expect(ofType('request.opened')[0]!.prompt).toEqual(shown(state()))
+    const next = state({ details: [{ label: 'To', value: 'pat@example.com' }] })
+    api.states.set('m-1', next)
+    await mirror.append([msg(1, { confirmation: confirmation(), updatedAt: at(50) })])
+    sync.emit('changed')
+    await waitUntil(() => expect(ofType('request.opened')).toHaveLength(2))
+    expect(ofType('request.opened')[1]).toEqual({ type: 'request.opened', providerRequestId: rid('m-1', next), kind: 'approval', prompt: { dot: { ...shown(next).dot, changed: true } } })
+  })
+
+  /**
+   * Answers the first card of m-1 while a look opens its changed content as another request: the answer's POST waits
+   * until the change is open. What the answer came to, and the events after the POST settled.
+   */
+  const answerWhileReplaced = async () => {
+    await mirror.append([msg(1, { confirmation: confirmation() })])
+    api.states.set('m-1', state())
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
+    const posted = deferred()
+    let reached = false
+    const post = api.answerConfirmation.bind(api)
+    api.answerConfirmation = async (...args) => {
+      reached = true
+      await posted.promise
+      return post(...args)
+    }
+    const answering = dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })
+    await waitUntil(() => expect(reached).toBe(true))
+    const next = state({ details: [{ label: 'To', value: 'pat@example.com' }] })
+    api.states.set('m-1', next)
+    await mirror.append([msg(1, { confirmation: confirmation(), updatedAt: at(50) })])
+    sync.emit('changed')
+    await waitUntil(() => expect(ofType('request.opened').at(-1)!.providerRequestId).toBe(rid('m-1', next)))
+    const before = events.length
+    posted.resolve()
+    const outcome = await answering.then(
+      () => null,
+      (e: unknown) => e,
+    )
+    return { outcome, after: events.slice(before).map((x) => x.e) }
+  }
+
+  it('an answer sent while a look replaced its request leaves the change open: only the request answered closes', async () => {
+    expect(await answerWhileReplaced()).toEqual({ outcome: null, after: [] })
+    expect(api.answers).toMatchObject([{ messageId: 'm-1', fingerprint: 'fp-1', decision: 'accept' }])
+  })
+
+  it('an answer that fails after a look replaced its request is gone, so it is expired, never reopened beside the change', async () => {
+    api.answerFails = new Error('POST elicitation/response: HTTP 500')
+    const { outcome, after } = await answerWhileReplaced()
+    expect(outcome).toBeInstanceOf(RequestGoneError)
+    expect((outcome as Error).message).toBe(DOT_CONFIRMATION_CHANGED)
+    expect(after).toEqual([])
+  })
+
+  it('a click on a card a look already replaced leaves the new request as it is, and closes it once ChatGPT no longer takes it', async () => {
+    await mirror.append([msg(1, { confirmation: confirmation() })])
+    api.states.set('m-1', state())
+    await dot.resume({ ...cfg(), nativeRef: ROOM.id })
+    await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
+    // The confirmation changes and a look opens it as another request while the first card is still on screen.
+    const next = state({ details: [{ label: 'To', value: 'pat@example.com' }] })
+    api.states.set('m-1', next)
+    await mirror.append([msg(1, { confirmation: confirmation(), updatedAt: at(50) })])
+    sync.emit('changed')
+    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual([rid('m-1'), rid('m-1', next)]))
+    const before = events.length
+    // A click on the first card: refused, and the request already open for the change is neither closed nor reopened.
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
+    expect(events.slice(before)).toEqual([])
+    // Settled in ChatGPT by the time of another click on the first card: the open request closes too, never left open.
+    api.states.set('m-1', { ...next, canRespond: false })
+    await expect(dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
+    expect(events.slice(before).map((x) => x.e)).toEqual([{ type: 'request.closed', providerRequestId: rid('m-1', next) }])
+    expect(api.answers).toEqual([])
+  })
+
+  it('refuses an answer to a request id that names no content (a bare message id)', async () => {
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     api.states.set('m-1', state())
-    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'decline' }, { dot: { message: 'x', details: [] } })).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
+    await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'decline' })).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
     expect(api.answers).toEqual([])
   })
 
@@ -557,7 +647,7 @@ describe('the dot adapter, review fixes', () => {
     }
     await waitUntil(() => expect(ofType('notice')).toHaveLength(1))
     expect(ofType('notice')[0]!.message).toContain('could not read a confirmation')
-    expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual(['m-1'])
+    expect(msgsOf('request.opened')).toEqual(['m-1'])
     expect(api.inspects.filter((id) => id === 'm-1')).toHaveLength(2)
     // Given up: no more tries until the message changes; the answer itself is never tried again by itself.
     expect(hand.pending()).toBe(0)
@@ -755,7 +845,7 @@ describe('the dot adapter across a connection change', () => {
   it('refuses as gone an answer from a run that is not the attached one, asking ChatGPT nothing', async () => {
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
     api.states.set('m-1', state())
-    await expect(dot.answer('run-9', 'm-1', { kind: 'approval', decision: 'accept' }, shown(state()))).rejects.toBeInstanceOf(RequestGoneError)
+    await expect(dot.answer('run-9', rid('m-1'), { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
     expect(api.inspects).toEqual([])
     expect(api.answers).toEqual([])
   })
@@ -765,7 +855,7 @@ describe('the dot adapter across a connection change', () => {
     api.states.set('m-1', state())
     const held = deferred()
     api.inspectGates.set('m-1', held.promise)
-    const answering = dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, shown(state()))
+    const answering = dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })
     await waitUntil(() => expect(api.inspects).toEqual(['m-1']))
     const otherApi = new FakeApi()
     dot.connect({ api: otherApi, identity: OTHER, room: ROOM2, sync: new FakeSync(), mirror: new DotMirror(root, ROOM2.id) })
@@ -780,7 +870,7 @@ describe('the dot adapter across a connection change', () => {
     api.states.set('m-1', state())
     const held = deferred()
     api.inspectGates.set('m-1', held.promise)
-    const answering = dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, shown(state()))
+    const answering = dot.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })
     await waitUntil(() => expect(api.inspects).toEqual(['m-1']))
     // The same room and account reconnect, and the run is attached again: the request is the new connection's now.
     dot.connect({ api, identity: { ...OWNER }, room: ROOM, sync: new FakeSync(), mirror })
@@ -802,20 +892,41 @@ describe('the dot adapter across a connection change', () => {
     await expect(dot.send('run-1', { text: 'x', images: [] })).rejects.toThrow(DOT_CONNECTION_CHANGED)
   })
 
-  it('refuses as changed an answer to a version whose words changed under the same fingerprint', async () => {
+  it('refuses as changed an answer to a confirmation whose words changed under the same fingerprint', async () => {
     await dot.resume({ ...cfg(), nativeRef: ROOM.id })
-    const card = shown(state())
+    const card = rid('m-1')
     for (const over of [{ title: 'Send it' }, { message: 'Send the draft to Pat?' }, { details: [{ label: 'To', value: 'pat@example.com' }] }, { acceptContent: { approved: true } }]) {
       api.states.set('m-1', state(over))
-      await expect(dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, card)).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
-      expect(ofType('request.opened').at(-1)!.prompt).toEqual({ dot: { ...shown(state(over)).dot, changed: true } })
+      await expect(dot.answer('run-1', card, { kind: 'approval', decision: 'accept' })).rejects.toThrow(DOT_CONFIRMATION_CHANGED)
+      expect(ofType('request.opened').at(-1)).toEqual({ type: 'request.opened', providerRequestId: rid('m-1', state(over)), kind: 'approval', prompt: { dot: { ...shown(state(over)).dot, changed: true } } })
     }
     expect(api.answers).toEqual([])
-    // The same words in another key order are the same version.
-    api.states.set('m-1', state())
-    const reordered = { dot: { acceptContent: { confirmed: true }, details: [{ value: 'sam@example.com', label: 'To' }], message: 'Send the draft to Sam?', fingerprint: 'fp-1', title: 'Send email' } }
-    await dot.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, reordered)
+    // The same words in another key order are the same request.
+    const reordered: DotConfirmationState = { acceptContent: { confirmed: true }, details: [{ value: 'sam@example.com', label: 'To' }], message: 'Send the draft to Sam?', fingerprint: 'fp-1', title: 'Send email', canRespond: true }
+    api.states.set('m-1', reordered)
+    await dot.answer('run-1', card, { kind: 'approval', decision: 'accept' })
     expect(api.answers).toHaveLength(1)
+  })
+})
+
+describe('requestIdOf', () => {
+  it('is the message id and a revision of everything its card shows, so any change, under the same fingerprint or not, is another request', () => {
+    const id = requestIdOf('m-1', state())
+    expect(id).toMatch(/^m-1#[0-9a-f]{64}$/)
+    for (const over of [
+      { fingerprint: 'fp-2' },
+      { title: 'Send mail' },
+      { title: undefined },
+      { message: 'Send it now?' },
+      { details: [{ label: 'To', value: 'pat@example.com' }] },
+      { acceptContent: { confirmed: true, to: 'pat' } },
+      { acceptContent: undefined },
+    ]) {
+      expect(requestIdOf('m-1', state(over))).not.toBe(id)
+    }
+    // What a card does not show is no part of it.
+    expect(requestIdOf('m-1', state({ canRespond: false }))).toBe(id)
+    expect(requestIdOf('m-2', state())).not.toBe(id)
   })
 })
 
@@ -837,7 +948,7 @@ describe('the dot adapter, inspection backoff', () => {
       await mirror.append([msg(id, { confirmation: confirmation() })])
       api.states.set(`m-${id}`, state())
       sync.emit('changed')
-      await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toContain(`m-${id}`))
+      await waitUntil(() => expect(msgsOf('request.opened')).toContain(`m-${id}`))
     }
     await hand.advance(DOT_INSPECT_RETRY_MS - 1)
     await changeWithin(3)
@@ -869,18 +980,18 @@ describe('the dot adapter, inspection backoff', () => {
     await waitUntil(() => expect(api.inspectFails.get('m-3')).toBe(0))
     // The first's retry reads it; nothing else changes in the room, and the second's retry is still armed.
     await hand.advance(DOT_INSPECT_RETRY_MS - 2_000)
-    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual(['m-1']))
+    await waitUntil(() => expect(msgsOf('request.opened')).toEqual(['m-1']))
     expect(hand.pending()).toBe(1)
     expect(hand.dueIn()).toBe(2_000)
     await hand.advance(2_000)
-    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toEqual(['m-1', 'm-3']))
+    await waitUntil(() => expect(msgsOf('request.opened')).toEqual(['m-1', 'm-3']))
     expect(hand.pending()).toBe(0)
   })
 })
 
 describe('the dot adapter, confirmations left open by an earlier launch', () => {
   /** The rows still open for each run, as the store keeps them. */
-  let stored: Map<string, { providerRequestId: string; kind: 'approval' | 'question'; prompt: unknown }[]>
+  let stored: Map<string, DotStoredRequest[]>
   let fresh: DotAdapter
 
   beforeEach(() => {
@@ -891,7 +1002,8 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     fresh.connect(link())
   })
 
-  const open = (id: string, prompt: unknown) => ({ providerRequestId: id, kind: 'approval' as const, prompt })
+  /** A row stored for message `id`'s confirmation as `s` had it; with no state, one stored before request ids carried a revision. */
+  const open = (id: string, s?: DotConfirmationState): DotStoredRequest => ({ providerRequestId: s ? rid(id, s) : id, kind: 'approval' })
   /**
    * The room changes with a new confirmation, which the next look inspects and opens: once it opened, that look is over,
    * so what else it inspected is in api.inspects.
@@ -900,7 +1012,7 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     await mirror.append([msg(i, { confirmation: confirmation() })])
     api.states.set(`m-${i}`, state())
     sync.emit('changed')
-    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId)).toContain(`m-${i}`))
+    await waitUntil(() => expect(msgsOf('request.opened')).toContain(`m-${i}`))
   }
   const inspectedBesides = (probed: string) => api.inspects.filter((id) => id !== probed)
 
@@ -909,10 +1021,10 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     await mirror.append([msg(1, { confirmation: confirmation() }), ...Array.from({ length: CONFIRMATION_WINDOW }, (_, i) => msg(2 + i))])
     api.states.set('m-1', state())
     api.states.set('m-old', state({ fingerprint: 'fp-old', canRespond: false }))
-    stored.set('run-1', [open('m-1', shown(state())), open('m-old', shown(state({ fingerprint: 'fp-old' }))), open('m-gone', shown(state()))])
+    stored.set('run-1', [open('m-1', state()), open('m-old', state({ fingerprint: 'fp-old' })), open('m-gone', state())])
     await fresh.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(api.inspects.sort()).toEqual(['m-1', 'm-gone', 'm-old']))
-    await waitUntil(() => expect(ofType('request.closed').map((e) => e.providerRequestId).sort()).toEqual(['m-gone', 'm-old']))
+    await waitUntil(() => expect(msgsOf('request.closed').sort()).toEqual(['m-gone', 'm-old']))
     // m-1 still asks the same: its card stays as it is.
     expect(ofType('request.opened')).toEqual([])
     // Looked at once, not on every change of the room.
@@ -921,7 +1033,18 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     // Settled later in ChatGPT, it closes.
     await mirror.append([msg(1, { confirmation: confirmation('accepted'), updatedAt: at(80) })])
     sync.emit('changed')
-    await waitUntil(() => expect(ofType('request.closed').map((e) => e.providerRequestId)).toContain('m-1'))
+    await waitUntil(() => expect(msgsOf('request.closed')).toContain('m-1'))
+  })
+
+  it('keeps one request per message: an older stored row for the same message closes', async () => {
+    await mirror.append([msg(1, { confirmation: confirmation() })])
+    api.states.set('m-1', state())
+    stored.set('run-1', [open('m-1'), open('m-1', state())])
+    await fresh.resume({ ...cfg(), nativeRef: ROOM.id })
+    expect(ofType('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: 'm-1' }])
+    await waitUntil(() => expect(api.inspects).toEqual(['m-1']))
+    // The one kept still asks the same: no new card.
+    expect(ofType('request.opened')).toEqual([])
   })
 
   it('inspects a bounded number of them, closing the oldest past the bound', async () => {
@@ -929,11 +1052,11 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     for (const id of ids) api.states.set(id, state())
     stored.set(
       'run-1',
-      ids.map((id) => open(id, shown(state()))),
+      ids.map((id) => open(id, state())),
     )
     await fresh.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(api.inspects).toHaveLength(LEFTOVER_CONFIRMATIONS))
-    expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(ids.slice(0, 3))
+    expect(msgsOf('request.closed')).toEqual(ids.slice(0, 3))
     // A later look inspects none of them again.
     await probe(1)
     expect(inspectedBesides('m-1')).toHaveLength(LEFTOVER_CONFIRMATIONS)
@@ -944,26 +1067,27 @@ describe('the dot adapter, confirmations left open by an earlier launch', () => 
     const now = state({ fingerprint: 'fp-2', details: [{ label: 'To', value: 'pat@example.com' }] })
     api.states.set('m-1', now)
     api.states.set('m-3', state())
-    stored.set('run-1', [open('m-1', shown(state())), open('m-3', shown(state()))])
+    stored.set('run-1', [open('m-1', state()), open('m-3', state())])
     await fresh.resume({ ...cfg(), nativeRef: ROOM.id })
     await waitUntil(() => expect(api.inspects.sort()).toEqual(['m-1', 'm-3']))
     await waitUntil(() => expect(ofType('request.opened')).toHaveLength(1))
-    // Closed first, so the row (still open with the old words) takes the new ones.
+    // The stored request closes, and the confirmation as it is now opens as another.
     expect(events.map((x) => [x.e.type, 'providerRequestId' in x.e ? x.e.providerRequestId : null])).toEqual([
-      ['request.closed', 'm-1'],
-      ['request.opened', 'm-1'],
+      ['request.closed', rid('m-1')],
+      ['request.opened', rid('m-1', now)],
     ])
-    expect(ofType('request.opened')[0]!.prompt).toEqual(shown(now))
+    // Its card says it changed: Chad may have seen the stored one.
+    expect(ofType('request.opened')[0]!.prompt).toEqual({ dot: { ...shown(now).dot, changed: true } })
   })
 
-  it('replaces a card whose words changed under the same fingerprint, and one stored in a shape it cannot read', async () => {
+  it('replaces a card whose words changed under the same fingerprint, and one stored before request ids carried a revision', async () => {
     await mirror.append([msg(1, { confirmation: confirmation() }), msg(3, { confirmation: confirmation() })])
     api.states.set('m-1', state({ message: 'Send the final draft to Sam?' }))
     api.states.set('m-3', state())
-    stored.set('run-1', [open('m-1', shown(state())), open('m-3', { something: 'else' })])
+    stored.set('run-1', [open('m-1', state()), open('m-3')])
     await fresh.resume({ ...cfg(), nativeRef: ROOM.id })
-    await waitUntil(() => expect(ofType('request.opened').map((e) => e.providerRequestId).sort()).toEqual(['m-1', 'm-3']))
-    expect(ofType('request.closed').map((e) => e.providerRequestId).sort()).toEqual(['m-1', 'm-3'])
+    await waitUntil(() => expect(msgsOf('request.opened').sort()).toEqual(['m-1', 'm-3']))
+    expect(msgsOf('request.closed').sort()).toEqual(['m-1', 'm-3'])
   })
 })
 
@@ -1007,7 +1131,7 @@ describe('the dot adapter, review round 4', () => {
     await asking()
     current = 'run-2'
     one.attach('run-2')
-    expect(events.filter((x) => x.e.type === 'request.closed')).toEqual([{ runId: 'run-1', e: { type: 'request.closed', providerRequestId: 'm-1' } }])
+    expect(events.filter((x) => x.e.type === 'request.closed')).toEqual([{ runId: 'run-1', e: { type: 'request.closed', providerRequestId: rid('m-1') } }])
     await waitUntil(() => expect(typesOf('run-2')).toEqual(['request.opened']))
   })
 
@@ -1027,7 +1151,7 @@ describe('the dot adapter, review round 4', () => {
       one.connect(link())
       await asking()
       one.disconnect(reason)
-      expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-1'])
+      expect(msgsOf('request.closed')).toEqual(['m-1'])
     }
   })
 
@@ -1035,14 +1159,14 @@ describe('the dot adapter, review round 4', () => {
     await asking()
     await mirror.append([msg(1, { updatedAt: at(50) })])
     sync.emit('changed')
-    await waitUntil(() => expect(ofType('request.closed').map((e) => e.providerRequestId)).toEqual(['m-1']))
+    await waitUntil(() => expect(msgsOf('request.closed')).toEqual(['m-1']))
     expect(api.inspects).toEqual(['m-1'])
   })
 
-  it('refuses an answer to a changed confirmation with a typed refusal the supervisor reads as changed', async () => {
+  it('refuses an answer to a changed confirmation as gone, so the supervisor expires the card it came from', async () => {
     await asking()
     api.states.set('m-1', state({ fingerprint: 'fp-2' }))
-    await expect(one.answer('run-1', 'm-1', { kind: 'approval', decision: 'accept' }, shown(state()))).rejects.toBeInstanceOf(ConfirmationChangedError)
+    await expect(one.answer('run-1', rid('m-1'), { kind: 'approval', decision: 'accept' })).rejects.toBeInstanceOf(RequestGoneError)
   })
 })
 
