@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot'
-import { agentLabel, choiceForModel, DOT_MODEL, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
+import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
 import { HostMark } from '../board/brands'
@@ -36,17 +36,13 @@ const unavailableProps = (u: Availability['unavailable']) =>
   u ? { count: u.count, 'aria-disabled': true, ...(u.why ? { 'aria-description': u.why } : {}), className: styles.missingOption } : {}
 
 const MORE = '__more__'
-const EFFORT = '__effort__'
 const FAST = '__fast__'
-/** An effort level's row: its effort after this prefix, so it never collides with a model id. */
-const LEVEL = `${EFFORT}:`
 
 /**
  * Picks the agent: a model, in picker order (pickerRows), with the other shown models under More (the model decides the provider
- * and its default effort, see choiceForModel). Under the models, an Effort row opens to the model's levels (effortsFor);
- * picking one leaves the menu open. Under it, a model that offers fast mode gets a Fast row that turns it on or off and
- * leaves the menu open, greyed with why when this Mac's Claude Code is too old for it (read each time the menu opens, so
- * an update shows without a restart). Each provider's availability decides its rows: a model whose agent is not
+ * and its effort, see choiceForModel; the effort itself is EffortPicker's, beside it). Under the models, a model that
+ * offers fast mode gets a Fast row that turns it on or off and leaves the menu open, greyed with why when this Mac's
+ * Claude Code is too old for it (read each time the menu opens, so an update shows without a restart). Each provider's availability decides its rows: a model whose agent is not
  * installed shows dimmed, says so, and cannot be picked; a hidden provider's models are not listed at all. The board's
  * new-session picker (`offerOneConversation`) starts the top group with the ChatGPT dot under its own name (dotRow),
  * dimmed as Unavailable while it has failed, or while it is the pick and cannot start (dotUnavailable): a dot pick is
@@ -74,12 +70,12 @@ export function ModelPicker({
    */
   offerOneConversation?: boolean
 }) {
-  const { model: value, effort, fast } = choice
+  const { model: value, fast } = choice
   const dot = useDot().status
   // The dot's row: while found or failed (dotRow), and whatever its state while it is the pick, so a pick never vanishes
   // from under the trigger; then it says why it cannot start (dotUnavailable).
   const dotShown = dotRow(dot) ?? (offerOneConversation && value === DOT_MODEL ? { label: dotDisplayName(dot), unavailable: true } : null)
-  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(value, fast, effort)
+  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(value, fast)
   const shown = note ? `${named} ${note}` : named
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
   const { detected, hidden } = useAgents()
@@ -108,7 +104,6 @@ export function ModelPicker({
   const top = [DOT_MODEL, ...picker.top].filter(listed)
   const rest = picker.more.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
-  const [effortOpen, setEffortOpen] = useState(false)
   // The window's Claude Code version, read again as the menu opens (main reads `claude --version` only when the
   // install changes or the last read is old).
   const { version: claudeVersion, refresh: refreshClaudeVersion } = useClaudeVersion()
@@ -116,11 +111,8 @@ export function ModelPicker({
     if (open) refreshClaudeVersion()
   }, [open, refreshClaudeVersion])
   const fastBlocked = fastUnavailable(value, claudeVersion)
-  const levels = effortsFor(value)
-  const effortRows = levels.length > 0 ? [EFFORT, ...(effortOpen ? levels.map((l) => LEVEL + l) : [])] : []
   // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable).
-  const settingRows = [...effortRows, ...(supportsFast(value) || fastBlocked ? [FAST] : [])]
-  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...settingRows]
+  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...(supportsFast(value) || fastBlocked ? [FAST] : [])]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
@@ -142,7 +134,7 @@ export function ModelPicker({
     if (!open) return
     setActive(Math.max(0, rows.indexOf(value)))
     listRef.current?.focus()
-    // Only on opening; rows change while open when More or Effort expands.
+    // Only on opening; rows change while open when More expands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -150,14 +142,6 @@ export function ModelPicker({
     if (rowAvailability(row).unavailable) return
     if (row === MORE) {
       setMoreOpen((o) => !o)
-      return
-    }
-    if (row === EFFORT) {
-      setEffortOpen((o) => !o)
-      return
-    }
-    if (row.startsWith(LEVEL)) {
-      onChange({ ...choice, effort: row.slice(LEVEL.length) })
       return
     }
     if (row === FAST) {
@@ -168,7 +152,7 @@ export function ModelPicker({
     close()
   }
   /** The row that opens with ArrowRight and closes with ArrowLeft, with its setter. */
-  const opener = (row: string | undefined) => (row === MORE ? setMoreOpen : row === EFFORT ? setEffortOpen : null)
+  const opener = (row: string | undefined) => (row === MORE ? setMoreOpen : null)
 
   const onKeyDown = (e: KeyboardEvent) => {
     onMenuKeyDown(e) // Escape closes, and goes no further
@@ -223,30 +207,6 @@ export function ModelPicker({
                   blocked={fastBlocked && claudeVersion ? { needs: fastBlocked, has: claudeVersion } : null}
                   id={`${listId}-${i}`}
                   on={fast}
-                  active={i === active}
-                  onPointerEnter={() => setActive(i)}
-                  onClick={() => pick(row)}
-                />
-              ) : row === EFFORT ? (
-                <MenuOption
-                  key={row}
-                  id={`${listId}-${i}`}
-                  label="Effort"
-                  className={styles.settingOption}
-                  count={effort ? effortLabel(effort) : 'Default'}
-                  active={i === active}
-                  expanded={effortOpen}
-                  onExpandedChange={setEffortOpen}
-                  onPointerEnter={() => setActive(i)}
-                  onClick={() => pick(row)}
-                />
-              ) : row.startsWith(LEVEL) ? (
-                <MenuOption
-                  key={row}
-                  id={`${listId}-${i}`}
-                  label={effortLabel(row.slice(LEVEL.length))}
-                  level={1}
-                  selected={row.slice(LEVEL.length) === effort}
                   active={i === active}
                   onPointerEnter={() => setActive(i)}
                   onClick={() => pick(row)}
@@ -318,7 +278,7 @@ function FastRow({
       aria-checked={on && !blocked}
       aria-disabled={blocked ? true : undefined}
       aria-description={hint || undefined}
-      className={blocked ? styles.fastUnavailable : undefined}
+      className={blocked ? `${styles.fastRow} ${styles.fastUnavailable}` : styles.fastRow}
       label="Fast"
       description={blocked ? `Needs Claude Code ${blocked.needs}+` : 'Faster replies, higher cost'}
       count={blocked ? undefined : on ? 'On' : 'Off'}

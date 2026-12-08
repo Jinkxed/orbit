@@ -11,11 +11,11 @@ export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice
 
 /**
  * What a new session or run starts on: the choice, unless its provider is hidden (`hidden`, in effect), when it is the
- * preferred agent's (newSessionChoice) instead, so nothing new starts on a provider Chad hid. Existing runs are never
- * passed through here: they keep their provider.
+ * preferred agent's default model instead, its effort and speed carried as a pick carries them (choiceForModel), so
+ * nothing new starts on a provider Chad hid. Existing runs are never passed through here: they keep their provider.
  */
 export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider): AgentChoice =>
-  hidden.includes(choice.provider) ? newSessionChoice(preferred, choice.fast) : choice
+  hidden.includes(choice.provider) ? choiceForModel(DEFAULT_MODEL[preferred].model, choice.fast, choice) : choice
 
 /**
  * The choice as the catalog has it now: a retired model (its CLI no longer lists it, such as a New run after a run on

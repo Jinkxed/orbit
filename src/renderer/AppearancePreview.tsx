@@ -10,6 +10,7 @@ import { FolderPicker } from './composer/FolderPicker'
 import { BOARD_COLUMNS } from './board/look'
 import { ModelPicker } from './composer/ModelPicker'
 import { PermissionPicker } from './composer/PermissionPicker'
+import { EffortPicker } from './composer/RunSettings'
 import { newSessionChoice } from './composer/send'
 import composer from './composer/SessionComposer.module.css'
 import { inertWhen } from './inert'
@@ -154,6 +155,7 @@ function ComposerPreview() {
         <HStack gap="gap-xs" align="center" className={composer.pickers}>
           <Button hierarchy="ghost" size="sm" iconOnly startIcon={<Paperclip />} aria-label="Attach files" />
           <ModelPicker choice={choice} onChange={noop} />
+          <EffortPicker model={choice.model} effort={choice.effort} onPick={noop} />
           <FolderPicker value="/Users/me/orbit" recent={[]} onChange={noop} onChoose={noop} />
           <PermissionPicker value="auto" onChange={noop} />
         </HStack>

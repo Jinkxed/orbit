@@ -241,8 +241,8 @@ const protectedWhy = (folder: string) =>
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
  * Orbit no longer lists gives way to its provider's default), else the named model (its provider, when none is named),
- * or the named provider's default, picked from the parent's as the + button does (choiceForModel: effort carries within
- * a provider when the model takes it, fast when the model offers it).
+ * or the named provider's default, picked from the parent's as the + button does (choiceForModel: effort carries when the
+ * model takes it, to another provider's too, fast when the model offers it).
  */
 function childChoice(parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
   const provider = args.provider ?? (args.model ? findModel(args.model)?.provider : undefined) ?? parent.provider

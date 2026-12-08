@@ -79,7 +79,7 @@ describe('efforts', () => {
     // Still lenient outside the catalog.
     expect(() => assertEffort('claude-opus-4-1', 'high')).not.toThrow()
     expect(choiceForModel('claude-haiku-4-5-20251001').effort).toBeNull()
-    expect(choiceForModel('claude-haiku-4-5-20251001', false, { provider: 'claude', effort: 'high' }).effort).toBeNull()
+    expect(choiceForModel('claude-haiku-4-5-20251001', false, { effort: 'high' }).effort).toBeNull()
   })
 
   it('changes mid-session only on an Orbit run on a catalog model', () => {
@@ -332,7 +332,7 @@ describe("a model's own default effort", () => {
 
   it("a switch whose carried effort the new model does not take goes to that model's own default, named", () => {
     codexWith({ efforts: ['low', 'medium', 'high'], defaultEffort: 'high' })
-    const luna = choiceForModel('gpt-6-luna', false, { provider: 'codex', effort: 'ultra' })
+    const luna = choiceForModel('gpt-6-luna', false, { effort: 'ultra' })
     expect(luna.effort).toBe('medium')
     // Astra takes medium: it carries.
     expect(choiceForModel('gpt-6.2-astra', false, luna).effort).toBe('medium')
@@ -341,13 +341,14 @@ describe("a model's own default effort", () => {
     expect(choiceForModel('gpt-6.2-astra', false, luna).effort).toBe('high')
   })
 
-  it("without a default of its own, the provider's (defaultEffort), else one it takes; a new pick never names Codex's", () => {
+  it("without a default of its own, the provider's (defaultEffort), else one it takes; a fresh Codex pick names none, a carried one the model takes stays", () => {
     codexWith({ efforts: ['low', 'medium'] })
-    expect(choiceForModel('gpt-6.2-astra', false, { provider: 'codex', effort: 'ultra' }).effort).toBe('medium')
+    expect(choiceForModel('gpt-6.2-astra', false, { effort: 'ultra' }).effort).toBe('medium')
     // A run naming none carries none: the CLI's own default stands.
-    expect(choiceForModel('gpt-6-luna', false, { provider: 'codex', effort: null }).effort).toBeNull()
+    expect(choiceForModel('gpt-6-luna', false, { effort: null }).effort).toBeNull()
     expect(choiceForModel('gpt-6-luna').effort).toBeNull()
-    expect(choiceForModel('gpt-6-luna', false, { provider: 'claude', effort: 'max' }).effort).toBeNull()
+    // Another provider's effort carries too, when the model takes it.
+    expect(choiceForModel('gpt-6-luna', false, { effort: 'max' }).effort).toBe('max')
   })
 
   it('a stored effort the model no longer takes goes to its own default (allowedEffort)', () => {
@@ -359,7 +360,7 @@ describe("a model's own default effort", () => {
 
   it('a default the model does not take is never named', () => {
     setDiscovered({ codex: discovered('codex', [{ id: 'gpt-6-luna', efforts: ['low', 'medium'], defaultEffort: 'ultra' }]) })
-    expect(choiceForModel('gpt-6-luna', false, { provider: 'codex', effort: 'max' }).effort).toBe('medium')
+    expect(choiceForModel('gpt-6-luna', false, { effort: 'max' }).effort).toBe('medium')
   })
 
   it('a model that lists efforts never gets none in place of one it does not take (replacementEffort)', () => {
@@ -374,7 +375,7 @@ describe("a model's own default effort", () => {
       claude: discovered('claude', [{ id: 'claude-opus-5-5' }, { id: 'claude-haiku-5-5', efforts: ['low', 'medium', 'high'] }]),
     })
     expect(replacementEffort('gpt-6-luna')).toBe('medium')
-    expect(choiceForModel('gpt-6-luna', false, { provider: 'codex', effort: 'ultra' }).effort).toBe('medium')
+    expect(choiceForModel('gpt-6-luna', false, { effort: 'ultra' }).effort).toBe('medium')
     expect(allowedEffort('gpt-6-luna', 'ultra')).toBe('medium')
     // No medium: its lowest.
     expect(replacementEffort('gpt-6.2-astra')).toBe('low')

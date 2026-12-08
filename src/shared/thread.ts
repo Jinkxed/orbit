@@ -387,7 +387,7 @@ export interface ChildDefaults {
   model: string
   /** The top session runs in fast mode; a child on a model that offers it starts fast too. */
   fast: boolean
-  /** The top session's effort (null: none Orbit named); a child on the same provider starts at it when its model takes it. */
+  /** The top session's effort (null: none Orbit named); a child starts at it when its model takes it, on any provider. */
   effort: string | null
   /** Absolute; null when the session names none. */
   folder: string | null

@@ -231,6 +231,12 @@ describe('SessionComposer', () => {
 describe("SessionComposer's model picker", () => {
   const picker = () => screen.getByRole('button', { name: /^Model: / })
   const send = () => screen.getByRole('button', { name: 'Send' })
+  const effortMenu = () => screen.getByRole('button', { name: /^Effort: / })
+  /** Picks a level from the box's Effort dropdown. */
+  const pickEffort = (label: string) => {
+    fireEvent.click(effortMenu())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: label }))
+  }
   /** A new-session box, its folder loaded, so a send starts at once. */
   async function ready(mode = startMode(), wrap: (ui: JSX.Element) => JSX.Element = (ui) => ui) {
     render(wrap(<SessionComposer mode={mode} />))
@@ -238,12 +244,11 @@ describe("SessionComposer's model picker", () => {
     return mode
   }
 
-  it('lists the picker order first, the rest under More, then Effort, and Fast last for a model that offers it', async () => {
+  it('lists the picker order first, the rest under More, and Fast last for a model that offers it', async () => {
     await ready()
     fireEvent.click(picker())
-    const effort = 'EffortHigh'
     const fast = 'FastFaster replies, higher costOff'
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More', effort, fast])
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Opus 5.5', 'GPT-6.2 Sol', 'GPT-6.2 Astra', 'More', fast])
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual([
       'Opus 5.5',
@@ -255,7 +260,6 @@ describe("SessionComposer's model picker", () => {
       'Haiku 5.5',
       'GPT-6.1 Terra',
       'Gemini 4 Hydrogen',
-      effort,
       fast,
     ])
   })
@@ -268,15 +272,15 @@ describe("SessionComposer's model picker", () => {
     fireEvent.click(fast())
     // The menu stays open for the toggle; the trigger says the speed.
     expect(fast()).toHaveAttribute('aria-checked', 'true')
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
-    // A Codex model offers fast mode too: it carries over (the effort does not, across providers).
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
+    // A Codex model offers fast mode too: it carries over, as the effort does.
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra · Fast')
     // Haiku has no fast mode: the row is gone and the choice drops it.
     fireEvent.click(picker())
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     fireEvent.click(screen.getByRole('option', { name: 'Haiku 5.5' }))
-    expect(picker()).toHaveAccessibleName('Model: Haiku 5.5 · High')
+    expect(picker()).toHaveAccessibleName('Model: Haiku 5.5')
     fireEvent.click(picker())
     expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
     // Back on Opus, Fast is off until turned on again, here from the keyboard; on, it goes with the start.
@@ -297,38 +301,36 @@ describe("SessionComposer's model picker", () => {
 
   it('a session starts on the model and at the effort picked for it', async () => {
     const mode = await ready()
-    fireEvent.click(picker())
-    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
-    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
-    // A level pick leaves the menu open.
-    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    pickEffort('Max')
     type('Think hard about the pricing draft')
     fireEvent.click(send())
     await waitFor(() =>
       expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max', fast: false })),
     )
     await waitFor(() => expect(box()).toHaveValue(''))
-    // Another model on another provider: the one picked, at Codex's own default effort, which Orbit names none of.
+    // Another model on another provider: the one picked, at the effort carried over (Astra takes Max).
     fireEvent.click(picker())
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    expect(effortMenu()).toHaveAccessibleName('Effort: Max')
     type('Review the pricing draft')
     fireEvent.click(send())
     await waitFor(() =>
-      expect(mode.onStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-astra', effort: null, fast: false, text: 'Review the pricing draft' })),
+      expect(mode.onStart).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-astra', effort: 'max', fast: false, text: 'Review the pricing draft' })),
     )
   })
 
   it('a picked effort or Fast the model no longer offers after discovery goes to its default and off, shown and sent', async () => {
     const bridge = createFixtureBridge({ agents: everyAgent('installed') })
     const mode = await ready(startMode(), (ui) => <ModelsProvider bridge={bridge}>{ui}</ModelsProvider>)
+    pickEffort('Max')
     fireEvent.click(picker())
-    fireEvent.click(screen.getByRole('option', { name: /^Effort/ }))
-    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Max · Fast')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
+    expect(effortMenu()).toHaveAccessibleName('Effort: Max')
     // Discovery now lists Opus 5.5 with fewer levels and no fast mode.
     act(() => bridge.setModels({ claude: [{ id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', efforts: ['low', 'medium', 'high'], current: true }] }))
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5'))
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
     type('Plan the launch')
     fireEvent.click(send())
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus-5-5', effort: 'high', fast: false, text: 'Plan the launch' })))
@@ -342,19 +344,19 @@ describe("SessionComposer's model picker", () => {
     )
     fireEvent.click(picker())
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High · Fast')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
     // Fast on Opus carries nowhere it cannot run: Fable on this install drops it, even when picked before the
     // version read lands.
     fireEvent.click(screen.getByRole('option', { name: 'More' }))
     fireEvent.click(screen.getByRole('option', { name: 'Fable 5.2' }))
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Fable 5.2'))
     fireEvent.click(picker())
     const fast = await screen.findByRole('option', { name: /^Fast.*Needs Claude Code 2\.1\.321\+$/ })
     expect(fast).toHaveAttribute('aria-disabled', 'true')
     expect(fast).toHaveAttribute('aria-description', 'This Mac has Claude Code 2.1.319. Update it to use fast mode here.')
     fireEvent.click(fast)
     expect(fast).toHaveAttribute('aria-checked', 'false')
-    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High')
+    expect(picker()).toHaveAccessibleName('Model: Fable 5.2')
   })
 
   it('Fast is offered on Fable 5.2 once Claude Code is new enough', async () => {
@@ -365,7 +367,7 @@ describe("SessionComposer's model picker", () => {
     fireEvent.click(picker())
     await waitFor(() => expect(screen.getByRole('option', { name: /^Fast/ })).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(screen.getByRole('option', { name: /^Fast/ }))
-    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · High · Fast')
+    expect(picker()).toHaveAccessibleName('Model: Fable 5.2 · Fast')
   })
 
   describe('Fable 5.2 as an older Claude Code lists it, without fast mode', () => {
@@ -395,10 +397,10 @@ describe("SessionComposer's model picker", () => {
     it('under a Claude Code at that version that still lists none, the picker shows no Fast', async () => {
       listedWithoutFast()
       await ready(startMode(), withVersion('2.1.321'))
-      // Once the version read has landed: Effort shows, and Fast never does.
+      // Once the version read has landed, Fast never shows.
       await act(async () => {})
       pickFable()
-      expect(screen.getByRole('option', { name: /^Effort/ })).toBeInTheDocument()
+      expect(screen.getByRole('option', { name: 'Fable 5.2' })).toBeInTheDocument()
       expect(screen.queryByRole('option', { name: /^Fast/ })).toBeNull()
     })
   })
@@ -472,13 +474,14 @@ describe('SessionComposer for a new session under a card', () => {
   it('a child of a fast session starts fast on its model', async () => {
     const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', fast: true }), onCancel: vi.fn() } })
     render(<SessionComposer mode={mode} />)
-    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · High · Fast' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Fast' })).toBeInTheDocument()
   })
 
   it('a child starts at its top session’s effort', async () => {
     const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max' }), onCancel: vi.fn() } })
     render(<SessionComposer mode={mode} />)
-    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5 · Max' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Model: Opus 5.5' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Effort: Max' })).toBeInTheDocument()
   })
 
   it("a top session on a model its CLI no longer lists starts the child on the provider's available default, never the retired model", async () => {
@@ -493,7 +496,8 @@ describe('SessionComposer for a new session under a card', () => {
     render(<SessionComposer mode={mode} />)
     await screen.findByRole('button', { name: 'Folder: parent-app' })
     const picker = screen.getByRole('button', { name: /^Model: / })
-    expect(picker).toHaveAccessibleName('Model: GPT-6.2 Sol · High')
+    expect(picker).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    expect(screen.getByRole('button', { name: 'Effort: High' })).toBeInTheDocument()
     fireEvent.click(picker)
     fireEvent.click(screen.getByRole('option', { name: /^More/ }))
     expect(screen.queryByRole('option', { name: 'GPT-6 Sol' })).toBeNull()
@@ -583,7 +587,7 @@ describe('SessionComposer for a new session under a card', () => {
     await screen.findByRole('button', { name: 'Folder: parent-app' })
     fireEvent.click(forkChoice())
     expect(forkChoice()).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5 · High' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5' }))
     fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
     expect(freshChoice()).toHaveAttribute('aria-checked', 'true')
     expect(forkChoice()).toBeDisabled()

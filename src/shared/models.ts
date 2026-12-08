@@ -280,14 +280,15 @@ export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'>)
 
 /**
  * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
- * picked from (`from`) carries over within the same provider when the model takes it; one it does not take becomes the
- * model's own default (replacementEffort), named. Fast mode carries over to a model that offers it and drops on one that
- * does not. A run switching model mid-session (setModel) moves to the same.
+ * picked from (`from`) carries over, to another provider's model too (Opus at High to a Codex model stays at High),
+ * when the model takes it; one it does not take becomes the model's own default (replacementEffort), named. Fast mode
+ * carries over to a model that offers it and drops on one that does not. A run switching model mid-session (setModel)
+ * moves to the same.
  */
-export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'provider' | 'effort'>): AgentChoice {
+export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'effort'>): AgentChoice {
   const model = findModel(modelId)
   if (!model) throw new Error(`Unknown model ${modelId}`)
-  const carrying = from?.provider === model.provider ? from.effort : null
+  const carrying = from?.effort ?? null
   const effort = carrying === null ? defaultEffort(model.id) : effortsFor(model.id).includes(carrying) ? carrying : replacementEffort(model.id)
   return { provider: model.provider, model: model.id, effort, fast: fast && supportsFast(model.id) }
 }

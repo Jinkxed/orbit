@@ -21,7 +21,7 @@ import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession }
 import { appendEvent, getRun, openPending } from '../../../src/main/store/runs'
 import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import { DEFAULT_MODEL, defaultEffort, supportsFast } from '../../../src/shared/models'
+import { DEFAULT_MODEL, supportsFast } from '../../../src/shared/models'
 import { isObserved } from '../../../src/shared/outside'
 import { runDisplayTitle, runState } from '../../../src/shared/runs'
 import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
@@ -97,7 +97,8 @@ describe('start_side_session', () => {
     const parent = await session({ fast: true, effort: 'low' })
     await start(parent.id, { prompt: 'Review this with Codex', provider: 'codex' })
     const codexModel = DEFAULT_MODEL.codex.model
-    expect(newestRun()).toMatchObject({ provider: 'codex', model: codexModel, effort: defaultEffort(codexModel), fast: supportsFast(codexModel) })
+    // The parent's effort carries to another provider's model that takes it, as it does within one.
+    expect(newestRun()).toMatchObject({ provider: 'codex', model: codexModel, effort: 'low', fast: supportsFast(codexModel) })
     expect(parentRefOf(newestRun().id)).toBe(`claude:${parent.nativeRef}`)
     // Within its provider the effort carries over to a model that takes it; fast only to one that offers it.
     await start(parent.id, { prompt: 'x', model: 'claude-sonnet-5-5' })

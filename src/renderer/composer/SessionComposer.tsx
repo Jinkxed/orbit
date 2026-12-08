@@ -36,7 +36,7 @@ import { PermissionPicker } from './PermissionPicker'
 import { updateDraft, useDraft, useDraftHolder, useDraftValue, type Draft } from './drafts'
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
-import { RunSettings, type RunAgent } from './RunSettings'
+import { EffortPicker, RunSettings, type RunAgent } from './RunSettings'
 import { newSessionChoice, PROVIDER_LABEL, useShownChoice } from './send'
 import shared from '../shared.module.css'
 import styles from './SessionComposer.module.css'
@@ -245,6 +245,12 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
         <>
           {/* A child session never runs on a provider that keeps one conversation of its own (the dot). */}
           <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} />
+          <EffortPicker
+            model={picks.choice.model}
+            effort={picks.choice.effort}
+            disabled={sending}
+            onPick={(effort) => picks.setPicked({ ...picks.choice, effort })}
+          />
           {traits.local && (
             <>
               <FolderPicker

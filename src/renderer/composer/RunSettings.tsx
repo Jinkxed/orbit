@@ -93,7 +93,7 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   return (
     <>
       <RunModelPicker model={model} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
-      {effortsFor(model).length > 0 && <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />}
+      <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
       {(supportsFast(model) || blocked || fast) && (
         <span
           className={styles.slot}
@@ -152,9 +152,14 @@ function RunModelPicker({ model, models, disabled, onPick }: { model: string; mo
   return <RunMenu name="Model" shown={modelLabel(model)} items={items} disabled={disabled} />
 }
 
-/** The run's effort: the trigger names it ("Default effort" when Orbit names none), the menu lists the model's levels. */
-function EffortPicker({ model, effort, disabled, onPick }: { model: string; effort: string | null; disabled?: boolean; onPick(effort: string): void }) {
-  const items = effortsFor(model).map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
+/**
+ * The effort, a running session's or a new one's (the start box's, beside its ModelPicker): the trigger names it
+ * ("Default effort" when Orbit names none), the menu lists the model's levels. Nothing on a model that takes none.
+ */
+export function EffortPicker({ model, effort, disabled, onPick }: { model: string; effort: string | null; disabled?: boolean; onPick(effort: string): void }) {
+  const levels = effortsFor(model)
+  if (levels.length === 0) return null
+  const items = levels.map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
   return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} />
 }
 
