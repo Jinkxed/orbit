@@ -7,7 +7,7 @@ import { exists, statOf, subdirs } from '../fsErrors'
 import type { AppState } from '../outside/sources/types'
 import { nonEmpty } from '../outside/sources/util'
 import { joinByKey } from '../serial'
-import { coworkOrgDirs, coworkSessionsDir, coworkVmRoot, LOCAL_SESSION_ID_RE } from './paths'
+import { COWORK_AGENT_FOLDER, coworkOrgDirs, coworkSessionFolder, coworkSessionsDir, coworkVmRoot, LOCAL_SESSION_ID_RE } from './paths'
 
 /** A Cowork session's transcript as last found: where it is, and its size and mtime then. */
 export interface CoworkTranscript {
@@ -22,7 +22,7 @@ export interface CoworkRecord {
   desktopSessionId: string
   /** The Claude Code session the VM ran, which names its transcript. */
   cliSessionId: string
-  /** `<account>/<org>/local_<id>/`: the session's outputs, uploads and `.claude` on the host. */
+  /** The session's own folder (coworkSessionFolder): its outputs, uploads and `.claude` on the host. */
   sessionDir: string
   /** The root the VM ran it in (`/sessions/<vm>`): from its VM process name, else its cwd; null when it names neither. */
   vmRoot: string | null
@@ -38,7 +38,7 @@ export interface CoworkRecord {
   scheduled: boolean
   /** When Cowork created it (epoch ms); null when the record has no time. */
   createdAt: number | null
-  /** Its transcript (`local_<id>/.claude/projects/<vm folder>/<cliSessionId>.jsonl`); null while none exists. */
+  /** Its transcript (`<session folder>/.claude/projects/<vm folder>/<cliSessionId>.jsonl`); null while none exists. */
   transcript: CoworkTranscript | null
   /**
    * Its session folder could not be read before and reads now, and no listing took it since (coworkListed): its
@@ -48,7 +48,10 @@ export interface CoworkRecord {
   recovered: boolean
 }
 
-type Parsed = Omit<CoworkRecord, 'transcript' | 'recovered'>
+/** A record file's own fields: the session's folder is found afresh each read (recordFiles), never cached with them. */
+type Parsed = Omit<CoworkRecord, 'transcript' | 'recovered' | 'sessionDir'>
+/** A record with the folder this read found for its session. */
+type Located = Parsed & Pick<CoworkRecord, 'sessionDir'>
 
 /**
  * Record files by path: the mtime they were read at, what they held (null: not a usable record), and the transcript
@@ -63,7 +66,7 @@ const lastRead = new Map<string, Map<string, CoworkRecord>>()
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
 /** One record file's fields (its session id is its file name's); null when it is not JSON or names no CLI session. */
-async function readRecord(path: string, desktopSessionId: string, sessionDir: string): Promise<Parsed | null> {
+async function readRecord(path: string, desktopSessionId: string): Promise<Parsed | null> {
   let raw: unknown
   try {
     raw = JSON.parse(await readFile(path, 'utf8'))
@@ -79,7 +82,6 @@ async function readRecord(path: string, desktopSessionId: string, sessionDir: st
   return {
     desktopSessionId,
     cliSessionId,
-    sessionDir,
     vmRoot: vmProcessName ? coworkVmRoot(vmProcessName) : nonEmpty(raw['cwd']),
     title: nonEmpty(raw['title']),
     folders,
@@ -104,20 +106,28 @@ async function transcriptAt(path: string): Promise<CoworkTranscript | null> {
   return s?.isFile() ? { path, mtimeMs: s.mtimeMs, size: s.size } : null
 }
 
-/** The record files in one `<account>/<org>` folder; none when it cannot be read. */
+/**
+ * The record files in one `<account>/<org>` folder and in its agent folder, each with its session's own folder
+ * (coworkSessionFolder, from the same listing); none from a folder that cannot be read.
+ */
 async function recordFiles(org: string): Promise<{ path: string; desktopSessionId: string; sessionDir: string }[]> {
-  const names = await readdir(org).catch(() => [] as string[])
-  return names.flatMap((name) => {
-    const desktopSessionId = name.endsWith('.json') ? name.slice(0, -'.json'.length) : ''
-    return LOCAL_SESSION_ID_RE.test(desktopSessionId) ? [{ path: join(org, name), desktopSessionId, sessionDir: join(org, desktopSessionId) }] : []
-  })
+  const inParent = async (parent: string) => {
+    const names = new Set(await readdir(parent).catch(() => [] as string[]))
+    return [...names].flatMap((name) => {
+      const desktopSessionId = name.endsWith('.json') ? name.slice(0, -'.json'.length) : ''
+      return LOCAL_SESSION_ID_RE.test(desktopSessionId)
+        ? [{ path: join(parent, name), desktopSessionId, sessionDir: join(parent, coworkSessionFolder(names, desktopSessionId)) }]
+        : []
+    })
+  }
+  return (await Promise.all([inParent(org), inParent(join(org, COWORK_AGENT_FOLDER))])).flat()
 }
 
 const readJoined = joinByKey<string>()
 
 /**
- * Read-only: every Cowork session record (`<account>/<org>/local_<id>.json` under coworkSessionsDir), with its transcript
- * when one exists. Only those two levels are read, never a session's own folder beyond its transcript (its outputs and
+ * Read-only: every Cowork session record (`<account>/<org>/[agent/]local_<id>.json` under coworkSessionsDir), with its transcript
+ * when one exists. Only the org folders and their agent folders are listed, never a session's own folder beyond its transcript (its outputs and
  * uploads can be large). Records and transcripts are stat'd all at once; a record is parsed again only when its mtime
  * moved, one at a time, yielding to the event loop after each, and its transcript looked for again only when the one
  * last found is gone. A record that is not JSON, names no CLI session, or cannot be read is skipped; one whose session
@@ -132,18 +142,20 @@ async function scanRecords(root: string): Promise<CoworkRecord[]> {
   const files = (await Promise.all((await coworkOrgDirs(root)).map(recordFiles))).flat()
   const mtimes = await Promise.all(files.map((f) => statOf(f.path).then((s) => s?.mtimeMs ?? null, () => null)))
   const seen = new Set<string>()
-  const usable: { record: Parsed; cached: { transcript: string | null } }[] = []
+  const usable: { record: Located; cached: { transcript: string | null } }[] = []
   for (const [i, { path, desktopSessionId, sessionDir }] of files.entries()) {
     const mtimeMs = mtimes[i]
     if (mtimeMs == null) continue
     seen.add(path)
     let cached = recordCache.get(path)
     if (cached?.mtimeMs !== mtimeMs) {
-      cached = { mtimeMs, record: await readRecord(path, desktopSessionId, sessionDir), transcript: null }
+      cached = { mtimeMs, record: await readRecord(path, desktopSessionId), transcript: null }
       recordCache.set(path, cached)
       await yieldToEventLoop()
     }
-    if (cached.record) usable.push({ record: cached.record, cached })
+    // The session's folder is resolved afresh each read, never cached with the record: a new session's record is written
+    // before the app makes its folder, and the record need not change again once the folder appears.
+    if (cached.record) usable.push({ record: { ...cached.record, sessionDir }, cached })
   }
   for (const path of recordCache.keys()) if (path.startsWith(root + sep) && !seen.has(path)) recordCache.delete(path)
   const dirs = new Set(usable.map(({ record }) => record.sessionDir))
@@ -155,8 +167,15 @@ async function scanRecords(root: string): Promise<CoworkRecord[]> {
       return { ...record, transcript, recovered: recovered.has(record.sessionDir) }
     }),
   )
-  lastRead.set(root, new Map(records.map((r) => [r.cliSessionId, r])))
-  return records
+  // One record per Claude Code session: two records naming the same one (a record the app moved between an org and its
+  // agent folder, say) list once, by the newest transcript.
+  const byRef = new Map<string, CoworkRecord>()
+  for (const r of records) {
+    const kept = byRef.get(r.cliSessionId)
+    if (!kept || (r.transcript?.mtimeMs ?? -1) > (kept.transcript?.mtimeMs ?? -1)) byRef.set(r.cliSessionId, r)
+  }
+  lastRead.set(root, byRef)
+  return [...byRef.values()]
 }
 
 /** Each session folder whose transcript could not be looked for, with why: logged once while it fails the same way. */
@@ -174,7 +193,7 @@ export function coworkListed(sessionDir: string): void {
  * read (EACCES, say) is a session with no transcript, logged once, so one such folder never fails the whole read; once it
  * reads again it is recovered.
  */
-async function transcriptOf(record: Parsed, known: string | null): Promise<CoworkTranscript | null> {
+async function transcriptOf(record: Located, known: string | null): Promise<CoworkTranscript | null> {
   try {
     const transcript = (known ? await transcriptAt(known) : null) ?? (await findCoworkTranscript(record.sessionDir, record.cliSessionId))
     if (unreadable.delete(record.sessionDir)) recovered.add(record.sessionDir)

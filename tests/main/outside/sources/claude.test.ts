@@ -469,8 +469,9 @@ describe('claudeSource: Cowork sessions', () => {
   const REF = '3c000000-0000-4000-8000-000000000001'
 
   it('lists under a new listing version, so an install that listed before Cowork lists the first-scan window once more', () => {
-    // Version 2's cursor is past every Cowork transcript older than it; version 3 starts without one.
-    expect(make().listingVersion).toBe(3)
+    // Version 2's cursor is past every Cowork transcript older than it, and version 3's past every one in the Claude app's
+    // current layout (it found none); version 4 starts without one.
+    expect(make().listingVersion).toBe(4)
   })
 
   it('lists a Cowork session read from its transcript in place: started in Cowork, in its first selected folder, with its title', async () => {

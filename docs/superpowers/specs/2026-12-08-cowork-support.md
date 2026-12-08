@@ -12,8 +12,11 @@ Root: `~/Library/Application Support/Claude/local-agent-mode-sessions` (`coworkS
 - `<acct>/<org>/local_<id>.json`: one per session. Fields used: `sessionId` (`local_<id>`), `cliSessionId`, `title`,
   `model`, `createdAt`, `lastActivityAt` (epoch ms), `isArchived`, `userSelectedFolders` (host paths), `vmProcessName`,
   `cwd` (`/sessions/<vm>`), `scheduledTaskId`, `sessionType` (`'scheduled'` for task runs).
-- `<acct>/<org>/local_<id>/.claude/projects/-sessions-<vm>/<cliSessionId>.jsonl`: the transcript, a standard Claude
-  Code transcript with `entrypoint: 'local-agent'` and `cwd: /sessions/<vm>`.
+- `<acct>/<org>/<session folder>/.claude/projects/-sessions-<vm>/<cliSessionId>.jsonl`: the transcript, a standard
+  Claude Code transcript with `entrypoint: 'local-agent'` and `cwd: /sessions/<vm>`. The session folder is `local_<id>`
+  for sessions made before late 2026; the Claude app (18.35363) names every new one by its uuid's first 8 hex digits
+  (`<acct>/<org>/a1b2c3d4/`) and keeps reading `local_<id>` where that exists. Agent sessions (`sessionType: 'agent'`)
+  sit one folder down: `<acct>/<org>/agent/local_<id>.json` and `<acct>/<org>/agent/<session folder>/`.
 - In the VM, `/sessions/<vm>/mnt/<basename of a selected folder>` is that folder; `/sessions/<vm>/mnt/outputs`,
   `/mnt/uploads`, `/mnt/.claude` are `local_<id>/outputs`, `/uploads`, `/.claude` on the host.
 - `<acct>/<org>/scheduled-tasks.json`: `[{id, cronExpression, enabled, filePath, createdAt, lastRunAt, userSelectedFolders, ...}]`,

@@ -517,7 +517,9 @@ export function claudeSource(deps: {
     // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before). 3: Cowork's
     // sessions are listed; version 2's cursor is past every one older than it. The first scan under 3 lists the first-
     // scan window once (heads are read once, yielding per file); rows already stored keep their state, dismissed too.
-    listingVersion: 3,
+    // 4: Cowork sessions in the Claude app's current layout (short folders, agent sessions) are found; version 3's cursor
+    // is past every one of them, as it found none.
+    listingVersion: 4,
     // The scan's app state, read first, holds what the listing needs from both surfaces.
     list: (since, { appState }) => {
       const scanned = appState instanceof ClaudeAppState ? appState : undefined

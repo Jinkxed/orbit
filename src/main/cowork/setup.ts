@@ -12,7 +12,7 @@ import { isInside } from '../paths'
 import { claudeConfigDir } from '../providers/claude/configDir'
 import type { Ran } from '../shell'
 import { frontmatter } from '../skills/discover'
-import { coworkOrgDirs, coworkSessionsDir } from './paths'
+import { COWORK_AGENT_FOLDER, coworkOrgDirs, coworkSessionsDir, LOCAL_SESSION_ID_RE } from './paths'
 
 const TASKS_FILE = 'scheduled-tasks.json'
 const PLUGINS_FILE = 'installed_plugins.json'
@@ -50,10 +50,12 @@ async function coworkOrgs(env: NodeJS.ProcessEnv): Promise<Org[]> {
   return (await coworkOrgDirs(root)).map((dir) => ({ rel: relative(root, dir), dir }))
 }
 
-/** Whether an org folder holds anything Cowork leaves: a session record, its tasks file or its plugins folder. */
+/** Whether an org folder holds anything Cowork leaves: a session record (its own or in its agent folder), its tasks file or its plugins folder. */
 async function hasCoworkData(org: Org): Promise<boolean> {
+  const isRecord = (n: string) => n.endsWith('.json') && LOCAL_SESSION_ID_RE.test(n.slice(0, -'.json'.length))
   const names = await readdir(org.dir).catch(() => [] as string[])
-  return names.some((n) => n === TASKS_FILE || n === 'cowork_plugins' || /^local_.+\.json$/.test(n))
+  if (names.some((n) => n === TASKS_FILE || n === 'cowork_plugins' || isRecord(n))) return true
+  return names.includes(COWORK_AGENT_FOLDER) && (await readdir(join(org.dir, COWORK_AGENT_FOLDER)).catch(() => [] as string[])).some(isRecord)
 }
 
 // ---- plugins ----
