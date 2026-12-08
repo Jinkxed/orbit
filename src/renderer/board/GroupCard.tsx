@@ -183,7 +183,7 @@ function MemberRow({
   onSetDone(row: OutsideRow, done: boolean): void
   onLeave(cardKey: string): void
 }) {
-  const { row, placement, ownPlacement, children, ownDone } = member
+  const { row, placement, ownPlacement, children } = member
   const line = rowTitle(row)
   const [open, setOpen] = useState(false)
   return (
@@ -207,13 +207,13 @@ function MemberRow({
       below={
         open && children.length > 0 && (
           <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
-            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} />
+            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
           </ul>
         )
       }
       actions={
         <>
-          <DoneCheck title={line} done={ownDone} disabled={busy} onToggle={() => onSetDone(row, !ownDone)} />
+          <DoneCheck title={line} done={ownPlacement.done} disabled={busy} onToggle={() => onSetDone(row, !ownPlacement.done)} />
           <HoverTooltip content="Remove from group" focusable={false}>
             <Button
               hierarchy="ghost"

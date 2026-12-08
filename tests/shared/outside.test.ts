@@ -349,22 +349,22 @@ describe('sessionFamilies', () => {
   it('a done parent stays done itself but its family returns to Recent · Idle when a child has worked since', () => {
     const done = { markedDoneAt: at(300_000), lastActivityAt: at(600_000), recordActivityAt: at(600_000) }
     const [family] = sessionFamilies([row('p', done), row('c', { parentId: 'p', seenAt: null })], NOW)
-    expect(family).toMatchObject({ ownDone: true, placement: { column: 'recent', done: false, unseen: true } })
+    expect(family).toMatchObject({ ownPlacement: { done: true }, placement: { column: 'recent', done: false, unseen: true } })
     // Side sessions active within the day but before the done mark leave the family in Previous work with the parent.
     const before = { lastActivityAt: at(400_000), recordActivityAt: at(400_000) }
     const [finished] = sessionFamilies([row('p', done), row('c', { parentId: 'p', ...before }), row('g', { parentId: 'c', ...before })], NOW)
-    expect(finished).toMatchObject({ ownDone: true, placement: { column: 'previous', done: true } })
+    expect(finished).toMatchObject({ ownPlacement: { done: true }, placement: { column: 'previous', done: true } })
     // Mixed: only the side session after the mark lifts it, and only it counts toward unseen.
     const after = { lastActivityAt: at(200_000), recordActivityAt: at(200_000) }
     const [mixed] = sessionFamilies([row('p', done), row('c', { parentId: 'p', ...after, seenAt: at(100_000) }), row('o', { parentId: 'p', ...before, seenAt: null })], NOW)
-    expect(mixed).toMatchObject({ ownDone: true, placement: { column: 'recent', done: false, unseen: false } })
+    expect(mixed).toMatchObject({ ownPlacement: { done: true }, placement: { column: 'recent', done: false, unseen: false } })
     // Active at the very moment of the mark is not after it; listed activity after the mark is, as for the parent itself.
     const [edge] = sessionFamilies([row('p', done), row('c', { parentId: 'p', lastActivityAt: at(300_000), recordActivityAt: at(300_000) })], NOW)
     expect(edge.placement).toMatchObject({ column: 'previous', done: true })
     const [listed] = sessionFamilies([row('p', done), row('c', { parentId: 'p', lastActivityAt: at(200_000), recordActivityAt: at(400_000) })], NOW)
     expect(listed.placement).toMatchObject({ column: 'recent', done: false })
     const [quiet] = sessionFamilies([row('p', { markedDoneAt: at(0) }), row('c', { parentId: 'p', markedDoneAt: at(0) })], NOW)
-    expect(quiet).toMatchObject({ ownDone: true, placement: { column: 'previous', done: true } })
+    expect(quiet).toMatchObject({ ownPlacement: { done: true }, placement: { column: 'previous', done: true } })
   })
 
   it('a parent waiting on Chad itself stays in Needs you without naming a child', () => {

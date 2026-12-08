@@ -32,7 +32,6 @@ const family: SessionFamily = {
   row: row('p', 'Placeholder parent', 30),
   placement: at('needs_you'),
   ownPlacement: at('recent'),
-  ownDone: false,
   at: 0,
   children: [
     { row: row('c1', 'Placeholder waiting child', 5), placement: at('needs_you') },

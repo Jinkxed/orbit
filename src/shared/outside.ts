@@ -205,10 +205,8 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
 export interface SessionFamily {
   row: OutsideRow
   placement: Placement
-  /** Where the session itself would sit, its side sessions aside. */
+  /** Where the session itself would sit, its side sessions aside; its done is the session's own (each member has its own). */
   ownPlacement: Placement
-  /** Chad marked the session itself done (the family may still sit elsewhere, lifted by a child). */
-  ownDone: boolean
   /** The newest activity (epoch ms) of the session or any of its side sessions. */
   at: number
   /** Its side sessions on the board, at any depth, newest first. */
@@ -300,7 +298,7 @@ export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: Ou
           ? { ...lifted('recent'), unseen: recent.some((c) => c.placement.unseen) }
           : placement
     const waitingOn = waiting && waiting.row !== row ? waiting.row : null
-    return { row, at, children, waitingOn, placement: family, ownPlacement: placement, ownDone: placement.done }
+    return { row, at, children, waitingOn, placement: family, ownPlacement: placement }
   })
 }
 

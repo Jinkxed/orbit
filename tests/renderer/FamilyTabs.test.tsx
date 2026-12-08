@@ -33,7 +33,6 @@ function family(children: [OutsideRow, Placement][]): SessionFamily {
     // The card is lifted to Needs you by a child; the parent itself is working.
     placement: at('needs_you'),
     ownPlacement: at('working'),
-    ownDone: false,
     at: 0,
     children: children.map(([r, placement]) => ({ row: r, placement })),
     waitingOn: null,

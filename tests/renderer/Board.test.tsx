@@ -642,6 +642,36 @@ describe('Board tracks outside sessions', () => {
     await waitFor(() => expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm' }), false))
   })
 
+  it('each side session has its own check: marking one marks only it, and each shows its own done', async () => {
+    const onSetRowDone = vi.fn(async () => {})
+    render(
+      <BoardOf
+        now={NOW}
+        onSetRowDone={onSetRowDone}
+        outside={[
+          session({ id: 'p', firstMessage: 'Parent ask' }),
+          session({ id: 'c1', firstMessage: 'First side', parentId: 'p', markedDoneAt: at(1) }),
+          session({ id: 'c2', firstMessage: 'Second side', parentId: 'p' }),
+          session({ id: 'g', firstMessage: 'Grandchild', parentId: 'c2' }),
+        ]}
+      />,
+    )
+    const card = within(screen.getByRole('region', { name: 'Recent · Idle' })).getByRole('listitem', { name: 'Parent ask' })
+    fireEvent.click(within(card).getByRole('button', { name: '3 side sessions' }))
+    const list = within(within(card).getByRole('list', { name: 'Side sessions' }))
+    const pressed = (name: string) => within(card).getByRole('button', { name: `Mark ${name} done` }).getAttribute('aria-pressed')
+    // The card's own check is its top session's; each side session's says its own.
+    expect(['Parent ask', 'First side', 'Second side', 'Grandchild'].map(pressed)).toEqual(['false', 'true', 'false', 'false'])
+    fireEvent.click(list.getByRole('button', { name: 'Mark Grandchild done' }))
+    await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(1))
+    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'g' }), true)
+    fireEvent.click(list.getByRole('button', { name: 'Mark First side done' }))
+    await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(2))
+    expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c1' }), false)
+    // No button nests in another.
+    for (const b of within(card).getAllByRole('button')) expect(b.querySelector('button')).toBeNull()
+  })
+
   it('the rename button says what it does on hover', () => {
     const { col } = setup()
     const trigger = within(col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })).getByRole('button', { name: 'Rename Finished ask' })
@@ -1152,6 +1182,28 @@ describe('Board card tools: pin and group', () => {
     // The group's line times the side session's turn; Alpha's own row, stale itself, keeps its family's age.
     expect(within(group).getAllByText('Working 9s')).toHaveLength(1)
     expect(within(group).getByRole('listitem', { name: 'Alpha' })).toHaveTextContent('Alpha+12m ago')
+  })
+
+  it("a group member's side sessions each have their own check, apart from the member's", async () => {
+    const onSetRowDone = vi.fn(async () => {})
+    render(
+      <BoardOf
+        now={NOW}
+        outside={[session('a', 'Alpha'), session('k', 'Alpha side', { parentId: 'a', markedDoneAt: at(1) }), session('b', 'Beta')]}
+        layout={ops}
+        onSetRowDone={onSetRowDone}
+        {...actions()}
+      />,
+    )
+    const alpha = within(screen.getByRole('listitem', { name: 'Ops' })).getByRole('listitem', { name: 'Alpha' })
+    fireEvent.click(within(alpha).getByRole('button', { name: '+1 side session' }))
+    const sides = within(within(alpha).getByRole('list', { name: 'Side sessions of Alpha' }))
+    expect(within(alpha).getByRole('button', { name: 'Mark Alpha done' })).toHaveAttribute('aria-pressed', 'false')
+    const sideCheck = sides.getByRole('button', { name: 'Mark Alpha side done' })
+    expect(sideCheck).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(sideCheck)
+    await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(1))
+    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'k' }), false)
   })
 
   it('a failed drop says why over the columns', async () => {

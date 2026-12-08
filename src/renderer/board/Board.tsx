@@ -236,7 +236,7 @@ export function Board({
                       />
                     )
                   }
-                  const { row, children, waitingOn, ownDone } = c.family
+                  const { row, children, waitingOn, ownPlacement } = c.family
                   // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
                   // groups onto it.
                   const target = c.lead ? null : drag.target({ kind: 'session', row })
@@ -249,9 +249,9 @@ export function Board({
                       column={c.column}
                       reason={c.reason}
                       unseen={c.unseen}
-                      done={ownDone}
+                      done={ownPlacement.done}
                       activeAt={new Date(c.at).toISOString()}
-                      ownPlacement={c.family.ownPlacement}
+                      ownPlacement={ownPlacement}
                       background={c.background}
                       jobs={c.jobs}
                       now={now}

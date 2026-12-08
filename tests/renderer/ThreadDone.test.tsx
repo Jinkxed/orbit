@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
@@ -38,13 +38,31 @@ describe('Mark done from a session thread', () => {
     expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it("from a side session's tab, marks the card's top session done, not the side session", async () => {
+  it("from a side session's tab, marks only that side session done and stays on its thread", async () => {
     const side = outsideRow({ id: 'c', firstMessage: 'Side ask', parentId: 't' })
     const { setDone } = await openOn('c', [top, side])
     fireEvent.click(screen.getByRole('button', { name: 'Mark done' }))
-    await waitFor(() => expect(setDone).toHaveBeenCalledWith('t', true))
-    expect(setDone).not.toHaveBeenCalledWith('c', expect.anything())
-    await waitFor(() => expect(onThread('Side ask')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(setDone.mock.calls).toEqual([['c', true]])
+    expect(onThread('Side ask')).toBeInTheDocument()
+    // The top session is untouched: its own tab's check is still clear.
+    fireEvent.click(screen.getByRole('tab', { name: /Tree ask/ }))
+    await screen.findByRole('heading', { name: 'Tree ask' })
+    expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it("each session's check shows its own done: a done top leaves its side session's clear, and the reverse", async () => {
+    const active = new Date(Date.now() - 60_000).toISOString()
+    const marked = { lastActivityAt: active, recordActivityAt: active, markedDoneAt: new Date().toISOString() }
+    const side = outsideRow({ id: 'c', firstMessage: 'Side ask', parentId: 't', lastActivityAt: active, recordActivityAt: active })
+    await openOn('c', [{ ...top, ...marked }, side])
+    expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
+    cleanup()
+    await openOn('c', [{ ...top, lastActivityAt: active, recordActivityAt: active }, { ...side, ...marked }])
+    expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('tab', { name: /Tree ask/ }))
+    await screen.findByRole('heading', { name: 'Tree ask' })
+    expect(screen.getByRole('button', { name: 'Mark done' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('a session already done shows its check pressed; pressing it reopens and stays on the thread', async () => {

@@ -282,9 +282,15 @@ export function SessionCard({
         </div>
       </div>
       {sideSessions.length > 0 && (
-        // Side sessions carry no card actions of their own.
         <FoldedRows count={sideCount(sideSessions.length)} label="Side sessions" rows={sideSessions}>
-          <SideRows rows={sideSessions} now={now} busy={busy} onView={onView} onOpen={(id) => void run(() => onOpen(id))} />
+          <SideRows
+            rows={sideSessions}
+            now={now}
+            busy={busy}
+            onView={onView}
+            onOpen={(id) => void run(() => onOpen(id))}
+            onSetDone={(side, sideDone) => void run(() => onSetDone(side, sideDone))}
+          />
         </FoldedRows>
       )}
       {error && (
@@ -379,22 +385,43 @@ export function FoldToggle({
   )
 }
 
-/** Side sessions as compact rows (SessionRow), newest first; they carry no card actions of their own. */
+/**
+ * Side sessions as compact rows (SessionRow), newest first. Given onSetDone (on a card), each has its own done check:
+ * marking one done marks only it, never its card's top session or another side session.
+ */
 export function SideRows({
   rows,
   now,
   busy,
   onView,
   onOpen,
+  onSetDone,
 }: {
   rows: SessionFamily['children']
   now: number
   busy: boolean
   onView(row: OutsideRow): void
   onOpen(id: string): void
+  onSetDone?(row: OutsideRow, done: boolean): void
 }) {
   return rows.map(({ row, placement }) => (
-    <SessionRow key={row.id} row={row} placement={placement} at={activityAt(row)} now={now} busy={busy} onView={onView} onOpen={onOpen} />
+    <SessionRow
+      key={row.id}
+      row={row}
+      placement={placement}
+      at={activityAt(row)}
+      now={now}
+      busy={busy}
+      onView={onView}
+      onOpen={onOpen}
+      // The dot is never done (sessionPlacement): a dot row shows no check, as its own card does not.
+      actions={
+        onSetDone &&
+        !PROVIDER_TRAITS[row.provider].oneConversation && (
+          <DoneCheck title={rowTitle(row)} done={placement.done} disabled={busy} onToggle={() => onSetDone(row, !placement.done)} />
+        )
+      }
+    />
   ))
 }
 

@@ -94,8 +94,9 @@ export interface ThreadViewProps {
 }
 
 interface ThreadCard {
+  /** This session itself is marked done: each session on a card has its own done, a side session's apart from its top's. */
   done: boolean
-  /** Marks the card done or not; absent for a card that is never done (the dot's), which then shows no check. */
+  /** Marks this session done, or not; absent (no check) for one never done (the dot) or not listed yet (just started). */
   onSetDone?(done: boolean): Promise<unknown>
   /** What the pin names when it is not this session: the group whose card the session sits on. */
   pinTitle?: string
@@ -282,6 +283,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const openChild = (top: SessionRef) => void newSession.run(async () => setChild(await bridge.sessions.childDefaults(top)))
   // The card's pin and done check share one action, so its error is always the latest of the two.
   const cardAction = useAction()
+  const setCardDone = card?.onSetDone
   const barError = newSession.error ?? cardAction.error
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
@@ -446,11 +448,11 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                   onToggle={() => void cardAction.run(() => card.onPin(!card.pinned))}
                   accent
                 />
-                {card.onSetDone && (
+                {setCardDone && (
                   <DoneCheck
                     done={card.done}
                     disabled={cardAction.busy}
-                    onToggle={() => void cardAction.run(() => card.onSetDone!(!card.done))}
+                    onToggle={() => void cardAction.run(() => setCardDone(!card.done))}
                     accent
                   />
                 )}
