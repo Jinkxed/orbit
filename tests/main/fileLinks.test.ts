@@ -47,6 +47,7 @@ describe('openLink', () => {
     openPath: vi.fn(async () => openResult),
     reveal: vi.fn(),
     openWeb: vi.fn(async () => {}),
+    openSession: vi.fn(),
   })
 
   it('sends a web link to the browser and touches no file', async () => {
@@ -55,6 +56,20 @@ describe('openLink', () => {
     expect(d.openWeb).toHaveBeenCalledWith('https://docs.google.com/document/d/1/edit?usp=drivesdk')
     expect(d.realpath).not.toHaveBeenCalled()
     expect(d.openPath).not.toHaveBeenCalled()
+  })
+
+  it("shows a session's orbit:// link in Orbit and touches no file or browser", async () => {
+    const d = deps({})
+    const url = 'orbit://session/claude/861b72b9-647e-4c1d-9902-2dae233feda9'
+    await openLink(url, '~/work', d)
+    expect(d.openSession).toHaveBeenCalledWith(url)
+    expect(d.openWeb).not.toHaveBeenCalled()
+    expect(d.realpath).not.toHaveBeenCalled()
+    // Its failure (no such session) is the link's failure, for the thread to show.
+    d.openSession.mockImplementation(() => {
+      throw new Error('Orbit lists no claude session x')
+    })
+    await expect(openLink('orbit://session/claude/x', null, d)).rejects.toThrow('Orbit lists no claude session x')
   })
 
   it('opens a document or source file in its default app', async () => {

@@ -118,6 +118,21 @@ describe('parseInline', () => {
     expect(parseInline('the file: field')).toEqual([{ t: 'text', v: 'the file: field' }])
   })
 
+  it("links a session's orbit:// link bare, bracketed or in code, and leaves other orbit:// text alone", () => {
+    const url = 'orbit://session/claude/861b72b9-647e-4c1d-9902-2dae233feda9'
+    const link = { t: 'link', href: url, c: [{ t: 'text', v: url }] }
+    expect(parseInline(`It's running now: ${url}. It will:`)).toEqual([{ t: 'text', v: "It's running now: " }, link, { t: 'text', v: '. It will:' }])
+    expect(parseInline(`<${url}>`)).toEqual([link])
+    expect(parseInline(`see \`${url}\``)).toEqual([{ t: 'text', v: 'see ' }, link])
+    expect(parseInline(`[the fork](${url})`)).toEqual([{ t: 'link', href: url, c: [{ t: 'text', v: 'the fork' }] }])
+    // Code that is not a session link stays code; inside a link's words nothing links again.
+    expect(parseInline('`orbit://settings`')).toEqual([{ t: 'code', v: 'orbit://settings' }])
+    expect(parseInline(`[\`${url}\`](https://ex.com)`)).toEqual([{ t: 'link', href: 'https://ex.com', c: [{ t: 'code', v: url }] }])
+    // Inside a word it is text, and so is bare orbit:// text that names no session (a placeholder, another page).
+    expect(parseInline(`xorbit://session/claude/abc`)).toEqual([{ t: 'text', v: 'xorbit://session/claude/abc' }])
+    for (const v of ['see orbit://settings now', 'like orbit://session/claude/<id>', 'at <orbit://settings>']) expect(parseInline(v), v).toEqual([{ t: 'text', v }])
+  })
+
   it('reads escapes and hard breaks, and never turns HTML into anything but text', () => {
     expect(parseInline('\\*not em\\* line  \nnext\\\nlast <b>x</b>')).toEqual([
       { t: 'text', v: '*not em* line' },
@@ -184,6 +199,11 @@ describe('isOpenableHref', () => {
     expect(isOpenableHref('README.md:12', false)).toBe(false)
     expect(isOpenableHref('README.md:12-20', true)).toBe(true)
     expect(isOpenableHref('a.ts:L12', true)).toBe(true)
+    for (const href of ['orbit://session/claude/861b72b9-647e', 'orbit://session/gemini/abc_1']) expect(isOpenableHref(href, false), href).toBe(true)
+    // An orbit:// link to anything but a session Orbit can name is text.
+    for (const href of ['orbit://settings', 'orbit://session/cursor/abc', 'orbit://session/claude/a/b', 'orbit://session/claude/abc?x=1', 'orbit://session/claude/a%20b']) {
+      expect(isOpenableHref(href, true), href).toBe(false)
+    }
     for (const href of ['mailto:a@b.co', 'javascript:alert(1)', 'javascript:alert(1):1', 'vscode://file/a', 'tel:12', '#top', ' #top', '', ' ']) {
       expect(isOpenableHref(href, true), href).toBe(false)
     }

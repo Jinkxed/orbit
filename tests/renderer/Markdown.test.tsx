@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { Markdown } from '../../src/renderer/thread/Markdown'
+import { SessionNames } from '../../src/renderer/sessionNames'
+import type { OrbitLink } from '../../src/shared/orbitLinks'
 
 const RULINGS = '<details><summary>Rulings I made, in order</summary>\n\n1. First **item**\n2. Second item\n   - a detail\n</details>'
 
@@ -79,5 +81,48 @@ describe('Markdown file links', () => {
     render(<Markdown text={`Here's the link:\n\n**${url}**`} onOpenLink={(href, folder) => opened.push([href, folder])} />)
     fireEvent.click(screen.getByRole('link', { name: url }))
     expect(opened).toEqual([[url, null]])
+  })
+})
+
+describe('Markdown session links', () => {
+  const REF = '861b72b9-647e-4c1d-9902-2dae233feda9'
+  const url = `orbit://session/claude/${REF}`
+  const names = (link: OrbitLink) => (link.provider === 'claude' && link.ref === REF ? 'agy fork session' : null)
+
+  it("shows a bare session link by the session's name and opens it through the shell", () => {
+    const opened: string[] = []
+    render(
+      <SessionNames.Provider value={names}>
+        <Markdown text={`**agy fork session:** it's running now: ${url}. It will:`} onOpenLink={(href) => opened.push(href)} />
+      </SessionNames.Provider>,
+    )
+    const link = screen.getByRole('link', { name: 'agy fork session' })
+    expect(link.getAttribute('title')).toBe(url)
+    expect(screen.queryByText(url)).toBeNull()
+    fireEvent.click(link)
+    expect(opened).toEqual([url])
+  })
+
+  it("cuts a long name (an untitled session's first message) to one short line", () => {
+    const long = `Refactor the billing\nwebhooks ${'and more '.repeat(20)}`
+    render(
+      <SessionNames.Provider value={() => long}>
+        <Markdown text={`Started ${url}`} />
+      </SessionNames.Provider>,
+    )
+    const words = screen.getByRole('link').textContent ?? ''
+    expect(words.startsWith('Refactor the billing webhooks and more')).toBe(true)
+    expect(Array.from(words)).toHaveLength(60)
+    expect(words.endsWith('…')).toBe(true)
+  })
+
+  it('names a session the board does not list by its provider and id, and keeps a link its own words', () => {
+    render(
+      <SessionNames.Provider value={names}>
+        <Markdown text={`Started \`orbit://session/codex/019a7c3e-55d1-7f20\`; see [the fork](${url}).`} />
+      </SessionNames.Provider>,
+    )
+    expect(screen.getByRole('link', { name: 'ChatGPT session 019a7c3e' }).getAttribute('title')).toBe('orbit://session/codex/019a7c3e-55d1-7f20')
+    expect(screen.getByRole('link', { name: 'the fork' }).getAttribute('title')).toBe(url)
   })
 })

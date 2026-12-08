@@ -1,3 +1,5 @@
+import { parseOrbitUrl } from './orbitLinks'
+
 /** The URL when `s` parses as an http or https URL, else null. */
 export function httpUrl(s: unknown): URL | null {
   if (typeof s !== 'string') return null
@@ -17,14 +19,16 @@ export const LINE_SUFFIX = new RegExp(`:${LINE}$`)
 const BARE_FILE_AT_LINE = new RegExp(`^[^:/]*\\.[^:/]+:${LINE}$`)
 
 /**
- * What a link in an agent's message names: a web page (http, https), a local file (`file:`, absolute or `~/`), a file
- * relative to the message's folder, or nothing Orbit opens (another scheme, an in-page anchor). The renderer decides
- * what shows as a link and main what it opens from this one rule, so a link never shows that main would refuse.
+ * What a link in an agent's message names: a web page (http, https), a session in Orbit (`orbit://session/...`), a
+ * local file (`file:`, absolute or `~/`), a file relative to the message's folder, or nothing Orbit opens (another
+ * scheme, an in-page anchor). The renderer decides what shows as a link and main what it opens from this one rule, so a
+ * link never shows that main would refuse.
  */
-export function linkKind(href: string): 'web' | 'file' | 'relative' | null {
+export function linkKind(href: string): 'web' | 'session' | 'file' | 'relative' | null {
   const h = href.trim()
   if (!h || h.startsWith('#')) return null
   if (httpUrl(h)) return 'web'
+  if (parseOrbitUrl(h)) return 'session'
   // A file on another host (`file://server/a.md`, `file://~/a.md`) is not one Orbit can open.
   if (/^file:/i.test(h)) return localFileUrl(h) ? 'file' : null
   if (SCHEME.test(h) && !BARE_FILE_AT_LINE.test(h)) return null

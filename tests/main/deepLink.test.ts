@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DeepLinks, linkInArgv, parseOrbitUrl, resolveLink, type DeepLinkDeps, type LinkWindow } from '../../src/main/deepLink'
+import { DeepLinks, linkInArgv, resolveLink, type DeepLinkDeps, type LinkWindow } from '../../src/main/deepLink'
+import { parseOrbitUrl } from '../../src/shared/orbitLinks'
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
@@ -212,12 +213,28 @@ describe('DeepLinks', () => {
     expect(links.take()).toBe('run:r1')
   })
 
+  it("follow opens a message's link like one from outside, and throws why instead of logging when it cannot", () => {
+    const w = fakeWindow()
+    const { deps, log } = linkDeps({ window: () => w.win })
+    const links = new DeepLinks()
+    expect(() => links.follow(`orbit://session/codex/${CODEX_REF}`)).toThrow('Orbit is not ready to open sessions yet')
+    links.ready(deps)
+    links.follow(`orbit://session/codex/${CODEX_REF}`)
+    expect(w.sent).toEqual([[NAVIGATE_CHANNEL]])
+    expect(links.take()).toBe('run:r1')
+    expect(() => links.follow('orbit://session/claude/unknown-ref')).toThrow('Orbit lists no claude session unknown-ref')
+    expect(() => links.follow('orbit://session/cursor/abc')).toThrow('not orbit://session/')
+    expect(w.sent).toEqual([[NAVIGATE_CHANNEL]])
+    expect(links.take()).toBeNull()
+    expect(log).not.toHaveBeenCalled()
+  })
+
   it('ignores and logs a malformed link', () => {
     const { deps, log } = linkDeps()
     const links = new DeepLinks()
     links.ready(deps)
     links.open('orbit://session/cursor/abc')
-    expect(log).toHaveBeenCalledWith('[orbit] ignored link orbit://session/cursor/abc: not orbit://session/<claude|codex|gemini>/<session id>')
+    expect(log).toHaveBeenCalledWith('[orbit] ignored link orbit://session/cursor/abc: not orbit://session/<provider>/<session id>')
     expect(links.take()).toBeNull()
   })
 

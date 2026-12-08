@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { httpUrl, isEvidenceUrl } from '../../src/shared/urls'
+import { httpUrl, isEvidenceUrl, linkKind } from '../../src/shared/urls'
 
 describe('isEvidenceUrl', () => {
   it('keeps only https URLs on the connector hosts', () => {
@@ -46,5 +46,13 @@ describe('httpUrl', () => {
     for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'mailto:a@b.c', 'not a url', '', 42, null]) {
       expect(httpUrl(bad)).toBeNull()
     }
+  })
+})
+
+describe('linkKind', () => {
+  it("names a session's orbit:// link, and no other orbit:// link", () => {
+    expect(linkKind('orbit://session/codex/019a7c3e-55d1')).toBe('session')
+    expect(linkKind(' orbit://session/claude/abc ')).toBe('session')
+    for (const href of ['orbit://settings', 'orbit://session/claude', 'orbit://session/claude/abc#x', 'orbit://session/x/abc']) expect(linkKind(href), href).toBeNull()
   })
 })

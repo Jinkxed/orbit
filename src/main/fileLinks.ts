@@ -1,7 +1,7 @@
 import { extname, isAbsolute, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expandHome } from '../shared/outside'
-import { LINE_SUFFIX, httpUrl, linkKind } from '../shared/urls'
+import { LINE_SUFFIX, linkKind } from '../shared/urls'
 
 /**
  * File types a click opens in their default app: documents, media and source code, none of which macOS runs on
@@ -65,15 +65,21 @@ export interface LinkDeps {
   reveal: (path: string) => void
   /** openExternalUrl: a web link in the default browser. */
   openWeb: (url: string) => Promise<void>
+  /** Shows the session an orbit:// link names in Orbit (DeepLinks.follow); throws why when Orbit lists none. */
+  openSession: (url: string) => void
 }
 
 /**
- * Opens a link in an agent's message: a web link in the browser, a document or source file in its default app, a plain
+ * Opens a link in an agent's message: a web link in the browser, a session's orbit:// link in Orbit, a document or source file in its default app, a plain
  * folder in Finder, and anything that could run on opening (an app or other bundle, an executable, an unknown type)
  * revealed in Finder rather than opened.
  */
 export async function openLink(href: unknown, folder: unknown, deps: LinkDeps): Promise<void> {
-  if (typeof href === 'string' && httpUrl(href)) return deps.openWeb(href)
+  if (typeof href === 'string') {
+    const kind = linkKind(href)
+    if (kind === 'web') return deps.openWeb(href)
+    if (kind === 'session') return deps.openSession(href)
+  }
   // The real file decides: a `notes.md` symlink to an app or script is that app or script, which macOS would open.
   const { real, info } = await realFile(href, folder, deps)
   const ext = extname(real).slice(1).toLowerCase()

@@ -1571,7 +1571,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       window.open(url, '_blank', 'noopener')
     },
     openLink: async (href) => {
-      if (linkKind(href) !== 'web') throw new Error('A browser preview has no files to open')
+      const kind = linkKind(href)
+      if (kind === 'session') throw new Error('A browser preview has no sessions to open')
+      if (kind !== 'web') throw new Error('A browser preview has no files to open')
       window.open(href.trim(), '_blank', 'noopener')
     },
     // A browser has no Finder to show a file in.

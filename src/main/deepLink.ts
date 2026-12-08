@@ -2,46 +2,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
 import { NAVIGATE_CHANNEL } from '../shared/navigate'
 import { type SessionRef, sessionKey } from '../shared/thread'
-import { isProvider, type Provider } from '../shared/types'
-import { SESSION_ID } from './approvals/protocol'
+import { ORBIT_SCHEME, type OrbitLink, parseOrbitUrl } from '../shared/orbitLinks'
 import { stmt } from './store/db'
-
-/** The scheme Orbit registers: `orbit://session/<claude|codex|gemini>/<nativeRef>` opens that session's thread. */
-export const ORBIT_SCHEME = 'orbit'
 
 /**
  * The orbit:// link on a second launch's command line, or null. macOS hands a link to the running app as open-url; a
  * second launch's arguments carry one only when it was started with the link (`open -n`, a script).
  */
 export const linkInArgv = (argv: readonly string[]): string | null => argv.find((arg) => arg.startsWith(`${ORBIT_SCHEME}://`)) ?? null
-
-/** The orbit:// link that opens a provider session in Orbit (parseOrbitUrl reads it back). */
-export const sessionLink = (provider: Provider, nativeRef: string): string => `${ORBIT_SCHEME}://session/${provider}/${nativeRef}`
-
-/** What an orbit:// link names: a provider session by its native ref. */
-export interface OrbitLink {
-  provider: Provider
-  ref: string
-}
-
-/**
- * The session an `orbit://session/<claude|codex|gemini>/<nativeRef>` URL names; null for anything else (another scheme or
- * host, an unknown provider, a ref that is not a plain session id, a missing or extra path segment, a query or hash).
- */
-export function parseOrbitUrl(url: string): OrbitLink | null {
-  let u: URL
-  try {
-    u = new URL(url)
-  } catch {
-    return null
-  }
-  if (u.protocol !== `${ORBIT_SCHEME}:` || u.host !== 'session' || u.username || u.password || u.search || u.hash) return null
-  const parts = u.pathname.split('/')
-  if (parts.length !== 3) return null
-  const [, provider, ref] = parts
-  if (!isProvider(provider) || !ref || !SESSION_ID.test(ref)) return null
-  return { provider, ref }
-}
 
 /** The board session a link names: its outside row when Orbit lists one, else the newest run on that ref; null when neither. */
 export function resolveLink(db: DatabaseSync, link: OrbitLink): SessionRef | null {
@@ -124,17 +92,34 @@ export class DeepLinks {
     return win
   }
 
+  /**
+   * Opens the session a link in an agent's message names (a click inside Orbit). Throws why when it names none Orbit
+   * lists, so the thread shows it, where a link from outside is only logged.
+   */
+  follow(url: string): void {
+    if (!this.deps) throw new Error('Orbit is not ready to open sessions yet')
+    const failed = this.navigate(this.deps, url)
+    if (failed) throw new Error(failed)
+  }
+
   private handle(deps: DeepLinkDeps, url: string): void {
     try {
-      const link = parseOrbitUrl(url)
-      if (!link) return deps.log(`[orbit] ignored link ${url}: not orbit://session/<claude|codex|gemini>/<session id>`)
-      const ref = deps.resolve(link)
-      if (!ref) return deps.log(`[orbit] ignored link ${url}: Orbit lists no ${link.provider} session ${link.ref}`)
-      this.pending = sessionKey(ref)
-      // A page still loading has no listener yet; it takes the link once its first load is in.
-      this.bringForward(deps).webContents.send(NAVIGATE_CHANNEL)
+      const failed = this.navigate(deps, url)
+      if (failed) deps.log(`[orbit] ignored link ${url}: ${failed}`)
     } catch (err) {
       deps.log(`[orbit] could not open link ${url}: ${errorMessage(err)}`)
     }
+  }
+
+  /** Shows the session the link names; why not when it names none Orbit lists, else null. */
+  private navigate(deps: DeepLinkDeps, url: string): string | null {
+    const link = parseOrbitUrl(url)
+    if (!link) return 'not orbit://session/<provider>/<session id>'
+    const ref = deps.resolve(link)
+    if (!ref) return `Orbit lists no ${link.provider} session ${link.ref}`
+    this.pending = sessionKey(ref)
+    // A page still loading has no listener yet; it takes the link once its first load is in.
+    this.bringForward(deps).webContents.send(NAVIGATE_CHANNEL)
+    return null
   }
 }

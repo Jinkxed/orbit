@@ -6,6 +6,7 @@
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
 import { basename } from '../../shared/text'
+import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { httpUrl, linkKind } from '../../shared/urls'
 
 export type Inline =
@@ -291,14 +292,15 @@ function cells(row: string): string[] {
 }
 
 /**
- * A web or `file:` URL from the sticky position it is matched at; main decides what a `file:` one opens (openLink). A
- * new scheme here also needs its first letters in URL_START and its colon in parseInline's check.
+ * A web, `file:` or `orbit:` URL from the sticky position it is matched at; main decides what a `file:` one opens
+ * (openLink), and an `orbit:` one is a link only when it names a session (linkKind). A new scheme here also needs its
+ * first letters in URL_START and its colon in parseInline's check.
  */
-const URL_SOURCE = String.raw`(?:https?|file):\/\/[^\s<>]+`
+const URL_SOURCE = String.raw`(?:https?|file|orbit):\/\/[^\s<>]+`
 const URL_AT = new RegExp(URL_SOURCE, 'iy')
 const AUTOLINK_AT = new RegExp(`<(${URL_SOURCE})>`, 'iy')
 /** The letters a bare URL_AT URL starts with. */
-const URL_START = 'hHfF'
+const URL_START = 'hHfFoO'
 const ESCAPABLE = '\\`*_{}[]()#+-.!|~<>'
 /** The characters where inline syntax can start; everything else is plain text. */
 const SPECIAL = new Set(['\\', '\n', '`', '<', '!', '[', ...URL_START, '~', '*', '_', ':'])
@@ -321,6 +323,8 @@ function codeSpan(s: string, i: number): { run: number; close: number } {
 }
 
 const urlLink = (href: string): Inline => ({ t: 'link', href, c: [{ t: 'text', v: href }] })
+/** Whether a matched URL is a link: an `orbit:` one only when it names a session, so other orbit:// text stays prose. */
+const linksTo = (href: string): boolean => !/^orbit:/i.test(href) || parseOrbitUrl(href) !== null
 
 /** A directive's quoted `key="value"` attributes (`\"` is a quote); an unquoted one (`start=10`) is skipped. */
 const attributesOf = (attributes: string): Record<string, string | undefined> =>
@@ -407,7 +411,9 @@ export function parseInline(s: string, inLink = false): Inline[] {
       if (end !== -1) {
         let v = s.slice(i + run, end).replace(/\n/g, ' ')
         if (v.length > 1 && v.startsWith(' ') && v.endsWith(' ') && v.trim()) v = v.slice(1, -1)
-        i = push({ t: 'code', v }, i, end + run)
+        // Agents put a session's orbit:// link in backticks like any URL, but its id means nothing to read: it is the
+        // session's link (named by Markdown), where any other code stays code.
+        i = push(!inLink && parseOrbitUrl(v) ? urlLink(v.trim()) : { t: 'code', v }, i, end + run)
         continue
       }
       i += run
@@ -416,7 +422,7 @@ export function parseInline(s: string, inLink = false): Inline[] {
 
     if (ch === '<' && !inLink) {
       const auto = matchAt(AUTOLINK_AT, s, i)
-      if (auto) {
+      if (auto && linksTo(auto[1]!)) {
         i = push(urlLink(auto[1]!), i, i + auto[0].length)
         continue
       }
@@ -449,11 +455,11 @@ export function parseInline(s: string, inLink = false): Inline[] {
       }
     }
 
-    // The scheme's colon (`http:`, `file:`, `https:`) first: most words starting with an h or f end the test there.
+    // The scheme's colon (`http:`, `file:`, `https:`, `orbit:`) first: most words starting with an h or f end the test there.
     if (URL_START.includes(ch) && (s[i + 4] === ':' || s[i + 5] === ':') && !inLink && !/[\w/]/.test(s[i - 1] ?? '')) {
       const url = matchAt(URL_AT, s, i)
-      if (url) {
-        const href = trimUrl(url[0])
+      const href = url && trimUrl(url[0])
+      if (href && linksTo(href)) {
         i = push(urlLink(href), i, i + href.length)
         continue
       }
@@ -563,10 +569,11 @@ function trimUrl(url: string): string {
 }
 
 /**
- * Links a message opens (linkKind): a web link in the browser and a local file, a relative one only when the message
- * has a folder to find it in. Another scheme (mailto:, an app's own) and an in-page `#anchor` show as text.
+ * Links a message opens (linkKind): a web link in the browser, a session's orbit:// link in Orbit and a local file, a
+ * relative one only when the message has a folder to find it in. Another scheme (mailto:, an app's own) and an in-page
+ * `#anchor` show as text.
  */
 export const isOpenableHref = (href: string, hasFolder: boolean): boolean => {
   const kind = linkKind(href)
-  return kind === 'web' || kind === 'file' || (kind === 'relative' && hasFolder)
+  return kind === 'web' || kind === 'session' || kind === 'file' || (kind === 'relative' && hasFolder)
 }

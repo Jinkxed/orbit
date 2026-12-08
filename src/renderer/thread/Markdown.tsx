@@ -4,6 +4,7 @@ import { Fragment, memo, useContext, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
+import { parseOrbitUrl, type OrbitLink } from '../../shared/orbitLinks'
 import { basename } from '../../shared/text'
 import { highlight } from './highlight'
 import { LocalImageRow } from './LocalImages'
@@ -11,6 +12,7 @@ import { isOpenableHref, parseInline, parseMarkdown } from './parseMarkdown'
 import type { Block, Inline } from './parseMarkdown'
 import shared from '../goal/shared.module.css'
 import { OpenLink } from '../openExternal'
+import { SessionNames, sessionLinkLabel } from '../sessionNames'
 import { useCopy } from '../state/useCopy'
 import styles from './Markdown.module.css'
 
@@ -252,7 +254,7 @@ function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[]
               links.open(n.href, links.folder)
             }}
           >
-            {renderInline(n.c, links, rowed)}
+            {linkWords(n, links, rowed)}
           </a>
         ) : (
           <span key={i} className={styles.unlinked} title={n.href}>
@@ -261,6 +263,21 @@ function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[]
         )
     }
   })
+}
+
+/**
+ * A link's words. A session's orbit:// link written bare (its words are its URL) shows the session's name instead, so
+ * a message reads "Fix the login bug", not `orbit://session/claude/861b72b9-...`; one with its own words keeps them.
+ */
+function linkWords(n: Extract<Inline, { t: 'link' }>, links: Links, rowed: boolean): ReactNode {
+  const only = n.c.length === 1 ? n.c[0] : undefined
+  const session = only?.t === 'text' && only.v === n.href ? parseOrbitUrl(n.href) : null
+  return session ? <SessionLinkWords link={session} /> : renderInline(n.c, links, rowed)
+}
+
+/** A bare session link's words: the board's name for it, read here so a board change re-renders only these. */
+function SessionLinkWords({ link }: { link: OrbitLink }) {
+  return sessionLinkLabel(link, useContext(SessionNames)(link))
 }
 
 /**

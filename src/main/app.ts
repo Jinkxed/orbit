@@ -69,7 +69,8 @@ import { siteCollectionsReader } from './sites/mcp/reader'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub } from './standing/index'
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
-import { DeepLinks, linkInArgv, ORBIT_SCHEME, resolveLink } from './deepLink'
+import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
+import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
 import { guardNavigation, onAppReload } from './navigation'
@@ -792,6 +793,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     commands,
     grantFolder: (root) => folderGrants.grant(root),
     folderChecks,
+    openSession: (url) => deepLinks.follow(url),
     // Showing a provider again reads its usage and models now; hiding one drops its usage at once. A Phone setting
     // reaches its provider's sessions at once: off disconnects running ones.
     onSetting: (key) => {
@@ -1123,7 +1125,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-// orbit:// links: `orbit://session/<claude|codex|gemini>/<nativeRef>` shows that session's thread. The listener is added while
+// orbit:// links: `orbit://session/<provider>/<nativeRef>` shows that session's thread. The listener is added while
 // the module loads, before ready, so a link that launches Orbit is not lost (Electron's docs: one added on ready misses
 // it); links open once the launch above has the database and the window.
 const deepLinks = new DeepLinks()

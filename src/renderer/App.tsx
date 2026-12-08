@@ -4,6 +4,8 @@ import { isProvider, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { HostFilter, useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
+import { SessionNames } from './sessionNames'
+import type { OrbitLink } from '../shared/orbitLinks'
 import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
 import { CommandList, FileList } from './composer/useSlashMenu'
@@ -11,7 +13,7 @@ import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard } from '../shared/board'
+import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
 import { familyOf, rowTitle, sessionFamilies, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
@@ -132,6 +134,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
   // The board tracks outside sessions and goal-less runs side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
+  // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
+  const sessionName = useMemo(() => {
+    const names = new Map(boardRows.map((r) => [r.cardKey, rowTitle(r).trim() || null]))
+    return (link: OrbitLink) => names.get(sessionCardKey(link.provider, link.ref)) ?? null
+  }, [boardRows])
   // A minute tick, so cards (and their pinned tabs) age into their next column with nothing else changing.
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -269,6 +276,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     // failure shows on the error line.
     <OpenExternal.Provider value={orbit.openExternal}>
     <OpenLink.Provider value={orbit.openLink}>
+    <SessionNames.Provider value={sessionName}>
       {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
       <SetupCovers.Provider value={asking}>
         {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
@@ -594,6 +602,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         </div>
         </ImageViewer>
       </SetupCovers.Provider>
+    </SessionNames.Provider>
     </OpenLink.Provider>
     </OpenExternal.Provider>
   )

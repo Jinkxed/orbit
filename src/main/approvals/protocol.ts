@@ -5,6 +5,7 @@ import { expandHome, homeRelative } from '../../shared/outside'
 import { plural } from '../../shared/text'
 import { TOOL_TARGET_KEYS } from '../../shared/toolTarget'
 import { type HookProvider, isHookProvider } from '../../shared/approvalHook'
+import { SESSION_ID } from '../../shared/orbitLinks'
 
 /** The most a forwarder may send: a request bigger than this is dropped and the app's own prompt decides. */
 export const MAX_REQUEST_BYTES = 1_000_000
@@ -19,9 +20,6 @@ const MAX_GRANT_CHARS = 300
 
 /** Claude tools whose PermissionRequest is really a question or a plan for Chad: their own dialog answers them. */
 const PASS_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
-
-/** A provider session id as Orbit accepts one from outside (a forwarded request, an orbit:// link). */
-export const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
 
 /** A permission update entry as Claude suggests it, passed back unchanged for Always allow. */
 export type PermissionSuggestion = Record<string, unknown>

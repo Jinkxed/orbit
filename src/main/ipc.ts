@@ -245,6 +245,8 @@ export interface IpcOptions {
    * Without it the dot reads as off.
    */
   dot?: { status(): DotStatus; refresh(): Promise<DotStatus>; board?(): DotBoard | null; taskIds?(): ReadonlySet<string> }
+  /** Shows the session an orbit:// link in a message names (DeepLinks.follow); without it such a link fails to open. */
+  openSession?: (url: string) => void
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
   onSetting?: (key: string) => void
   /** Check again finished its fresh detection, before it is answered (usage and models are read again for what it found). */
@@ -290,6 +292,9 @@ export function registerIpc(
     onClaudeVersion,
     remoteControl,
     dot,
+    openSession = () => {
+      throw new Error('Orbit cannot open sessions from links here')
+    },
   }: IpcOptions,
 ): void {
   // A session with a tool approval open in Orbit shows Needs you on the board.
@@ -971,6 +976,7 @@ export function registerIpc(
       openPath: (p) => shell.openPath(p),
       reveal: (p) => shell.showItemInFolder(p),
       openWeb: (u) => openExternalUrl(u, (url) => shell.openExternal(url)),
+      openSession,
     }),
   )
   handle('orbit:revealLink', (_e, href: unknown, folder: unknown) =>
