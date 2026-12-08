@@ -56,8 +56,11 @@ CREATE TABLE IF NOT EXISTS events (
 );
 -- A run's events of given types (its thread's notices, its last turn's end) without reading the rest of the run's.
 CREATE INDEX IF NOT EXISTS idx_events_run_type ON events(run_id, type, seq);
--- A run's turn starts by time, for the week's agent hours (drivenTurnMs, and outsideTurnMs's check for turns Orbit drove).
-CREATE INDEX IF NOT EXISTS idx_events_turn_started ON events(run_id, at) WHERE type = 'turn.started';
+-- A run's turn starts by the time the work began, including starts replayed after a reporting week ended (startAt).
+DROP INDEX IF EXISTS idx_events_turn_started;
+CREATE INDEX IF NOT EXISTS idx_events_turn_work_start ON events(
+  run_id, coalesce(CAST(unixepoch(json_extract(payload, '$.startedAt'), 'subsec') * 1000 AS INTEGER), at)
+) WHERE type = 'turn.started';
 
 CREATE TABLE IF NOT EXISTS pending_requests (
   id TEXT PRIMARY KEY,
@@ -183,6 +186,15 @@ CREATE TABLE IF NOT EXISTS agent_turn_reads (
   native_ref TEXT NOT NULL,
   activity INTEGER NOT NULL,
   PRIMARY KEY (provider, native_ref)
+);
+
+-- One reporting week and its frozen comparison. The current ratio still comes from runs and agent_turns.
+CREATE TABLE IF NOT EXISTS weekly_hours (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  week_start INTEGER NOT NULL,
+  schedule TEXT NOT NULL,
+  reset_provider TEXT,
+  previous_ratio REAL
 );
 
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and

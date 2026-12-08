@@ -32,7 +32,7 @@ const timesProblem = (start: string, end: string) => {
 }
 
 /** This week's hours as one line: "Agents 61h · You 24h · 2.5x", the ratio "n/a" before any scheduled time passed. */
-const hoursLine = (h: WeekHours) => `${hoursSummary(h)} · ${formatRatio(h)}`
+const hoursLine = (h: WeekHours) => `${hoursSummary(h)} · ${formatRatio(h.ratio)}`
 
 /**
  * The Schedule section of Settings: the days and hours Chad works, in a timezone (the system's unless he picks one),

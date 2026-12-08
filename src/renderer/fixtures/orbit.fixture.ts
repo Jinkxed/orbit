@@ -45,7 +45,7 @@ import { offUnlessOn } from '../../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS } from '../../shared/remoteControl'
 import type { RemoteControlDevices, RemoteControlProvider, RemoteControlStatus } from '../../shared/remoteControl'
 import type { UsageSnapshot } from '../../shared/usage'
-import type { WeekHours } from '../../shared/schedule'
+import { weekHours, type WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
 import { CLOSED_LIST_MS, checkDate, checkText, foldText, GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, stateForClose, undoKind, unsentInGroup } from '../../shared/todos'
 import { trimmedText } from '../../shared/guards'
@@ -302,7 +302,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
     return clone(Object.fromEntries(visible.flatMap((p) => (byProvider[p] ? [[p, byProvider[p]]] : []))))
   }
-  const hours: WeekHours = seed.hours ?? { weekStart: Date.now(), agentMs: 0, humanMs: 0, ratio: null }
+  const hours: WeekHours = seed.hours ?? weekHours(0, 0, Date.now())
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
   const threads = new Map(Object.entries(clone(seed.threads ?? {})))
   const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
@@ -2313,7 +2313,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         checkedAt: ago(3),
       },
     },
-    hours: { weekStart: now - 2.5 * 86_400_000, agentMs: 61 * 3_600_000, humanMs: 24 * 3_600_000, ratio: 61 / 24 },
+    hours: weekHours(61 * 3_600_000, 24 * 3_600_000, now - 2.5 * 86_400_000, 1.8),
     standing: sampleStanding(now),
     sites: sampleSites(now),
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.

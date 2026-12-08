@@ -536,7 +536,19 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const hours = createHours({
     db,
     schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
-    weeklyResetsAt: () => weeklyResetsAt(usageService.snapshot()[readPreferredAgent(db, agents.current())]),
+    calendar: () => {
+      const detected = agents.current()
+      const provider = readPreferredAgent(db, detected)
+      const reading = usageService.snapshot()[provider]
+      const awaitingUsage = !reading || reading.state === 'error'
+      const pending = awaitingUsage && readsUsage(process.env, SMOKE) && (!detected || detected[provider] !== 'missing')
+      return { provider, resetsAt: pending ? undefined : weeklyResetsAt(reading) }
+    },
+    discoverOutsideSessions: async () => {
+      const detected = agents.current()
+      const providers = (['claude', 'codex'] as const).filter((p) => detected?.[p] !== 'missing')
+      return (await watcher?.discoverForHours(new Set(providers))) ?? true
+    },
     // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open.
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
   })

@@ -220,6 +220,8 @@ describe('drivenTurnMs', () => {
     )
 
     expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(40 * MIN)
+    // The closing read runs after the week ended, once the launch has replayed the start and the end.
+    expect(drivenTurnMs(db, DAY.from, at(10, 30), at(23))).toBe(30 * MIN)
     // Stored after the range starts, it still counts only its part inside the range.
     expect(drivenTurnMs(db, at(10, 30), DAY.to, at(23))).toBe(10 * MIN)
   })
@@ -317,6 +319,18 @@ describe('outsideTurnMs', () => {
 
     expect(outsideTurnMs(db, DAY.from, DAY.to, at(23))).toBe(0)
     expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(30 * MIN)
+  })
+
+  it('counts a turn replayed after the reporting period only from its Orbit run', () => {
+    const run = newRun({ nativeRef: 's1' })
+    upsertOutsideTurns(db, 'claude', 's1', [{ startedAt: at(10), endedAt: at(11) }])
+    events(
+      run,
+      ['turn.started', at(25), { startedAt: new Date(at(10)).toISOString(), replayed: true }],
+      ['turn.completed', at(25), { completedAt: new Date(at(11)).toISOString(), replayed: true }],
+    )
+    expect(drivenTurnMs(db, DAY.from, DAY.to, at(25))).toBe(HOUR)
+    expect(outsideTurnMs(db, DAY.from, DAY.to, at(25))).toBe(0)
   })
 
   it("leaves out a Codex turn its record starts in the whole second before Orbit's turn start", () => {

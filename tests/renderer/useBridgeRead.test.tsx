@@ -96,7 +96,7 @@ describe('useBridgeRead', () => {
 })
 
 describe('WeekHoursProvider', () => {
-  const HOURS: WeekHours = { weekStart: 0, agentMs: 1, humanMs: 1, ratio: 1 }
+  const HOURS: WeekHours = { weekStart: 0, agentMs: 1, humanMs: 1, ratio: 1, previousRatio: null }
 
   it('reads the hours again on a usage or schedule change, not on a session change or another setting', async () => {
     const { onChange, emit } = channel()

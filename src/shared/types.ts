@@ -834,7 +834,7 @@ export interface OrbitBridge {
     get(): Promise<DiscoveredModels>
   }
   hours: {
-    /** This week's agent hours, scheduled human hours elapsed so far and their ratio. */
+    /** This week's agent hours, elapsed scheduled human hours and ratio, plus last week's final ratio. */
     get(): Promise<WeekHours>
   }
   /** A session's terminal panel (shared/terminal.ts). */

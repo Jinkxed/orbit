@@ -2,8 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { msFromIso } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
-import { scheduledMs, weekHours, weekStart, type WeekHours, type WorkSchedule } from '../shared/schedule'
-import type { Provider } from '../shared/types'
+import { parseSchedule, scheduledMs, weekHours, weekStart, type WeekHours, type WorkSchedule } from '../shared/schedule'
+import type { CliProvider, Provider } from '../shared/types'
 import { inBatches, watchedLastTurn } from './outside/observe'
 import type { ProviderHistory } from './providers/types'
 import {
@@ -16,13 +16,11 @@ import {
   type OutsideTurn,
   type SessionToScan,
 } from './store/agentTurns'
-import { transaction } from './store/db'
+import { stmt, transaction } from './store/db'
 
 /**
- * How far back the hours scan reads outside sessions and the ledger keeps their turns: a week (the most a week start is
- * ever behind now) and a day to spare (a daylight-saving shift). The week start moves (it follows the default agent's
- * weekly reset, and is Monday before the first usage read), so the ledger is kept against this fixed horizon and the
- * week start only bounds the sums.
+ * The normal ledger horizon covers a full week plus a day for daylight-saving shifts. A late rollover temporarily
+ * extends the scan through the closing week, then restores normal retention once its ratio is saved.
  */
 export const HOURS_HORIZON_MS = 8 * 24 * 60 * 60_000
 
@@ -62,31 +60,42 @@ function ledgerTurns(record: TurnsRecord, activity: number): OutsideTurn[] {
 }
 
 /**
- * Reads into the ledger the turns of every Claude and Codex session (listed, or one Orbit has a run on) active within
- * HOURS_HORIZON_MS of `now` whose activity moved past its last read (or that was never read; sessionsToScan); records
+ * Reads into the ledger the turns of every Claude and Codex session (listed, or one Orbit has a run on) active since
+ * the horizon (normally HOURS_HORIZON_MS before `now`) whose activity moved past its last read (or that was never read; sessionsToScan); records
  * are read a few at a time (inBatches). A session
  * whose record cannot be read is logged and skipped, and one with no record found is skipped: neither is marked read, so
  * the next scan reads it again. The others are still stored. Then, in one transaction: every read session's turns and
  * read mark, and the pruning of what is past the horizon. Gemini's outside sessions are not listed by Orbit, so none are
- * read.
+ * read. False when a record needed for the closing week failed to read and the comparison must wait.
  */
 export async function scanOutsideTurns(deps: {
   db: DatabaseSync
   readHistory: ReadTurns
   now?: number
+  horizon?: number
+  closing?: { start: number; end: number }
   log?: (message: string) => void
-}): Promise<void> {
+}): Promise<boolean> {
   const { db, readHistory } = deps
   const now = deps.now ?? Date.now()
-  const horizon = now - HOURS_HORIZON_MS
+  const horizon = deps.horizon ?? now - HOURS_HORIZON_MS
   const log = deps.log ?? console.warn
+  let closingComplete = true
   const read: { session: SessionToScan; turns: OutsideTurn[] }[] = []
   await inBatches(sessionsToScan(db, horizon), () => false, async (session) => {
     try {
-      // No record found (not written yet, or looked for before the shell's environment named its folder): read again.
+      // Missing records may never appear. Leave those sessions due for live reads, and close the week with the
+      // evidence available. A thrown read error is retriable and can defer closing.
       const record = await readHistory(session.provider, session.nativeRef)
       if (record) read.push({ session, turns: ledgerTurns(record, session.activity) })
     } catch (err) {
+      const closing = deps.closing
+      if (closing && session.activity >= closing.start) {
+        // A session known to have begun this week can't change last week's ratio. An unknown start may reach back.
+        const row = stmt(db, 'SELECT session_started_at FROM external_sessions WHERE provider = ? AND native_ref = ?')
+          .get(session.provider, session.nativeRef)
+        if (!row?.session_started_at || Number(row.session_started_at) < closing.end) closingComplete = false
+      }
       log(`[orbit] agent hours: could not read the ${session.provider} session ${session.nativeRef}: ${errorMessage(err)}`)
     }
   })
@@ -97,28 +106,40 @@ export async function scanOutsideTurns(deps: {
     }
     pruneAgentTurns(db, horizon)
   })
+  return closingComplete
 }
 
-/** What a get() result is for: the schedule and the week start it was summed against. */
-interface HoursKey {
-  schedule: WorkSchedule
+interface ReportingWeek {
   start: number
+  schedule: WorkSchedule
+  resetProvider: CliProvider | null
 }
 
-const sameKey = (a: HoursKey, b: HoursKey): boolean => a.start === b.start && isDeepStrictEqual(a.schedule, b.schedule)
+interface SavedWeek extends ReportingWeek {
+  previousRatio: number | null
+}
+
+function savedWeek(db: DatabaseSync): SavedWeek | null {
+  const row = db.prepare('SELECT week_start, schedule, reset_provider, previous_ratio FROM weekly_hours WHERE id = 1').get()
+  return row ? {
+    start: Number(row.week_start),
+    schedule: parseSchedule(String(row.schedule)),
+    resetProvider: row.reset_provider as CliProvider | null,
+    previousRatio: row.previous_ratio as number | null,
+  } : null
+}
 
 /**
- * This week's agent hours against the user's scheduled hours. A get() first brings the outside-session ledger up to
- * date (reading only sessions whose activity moved since their last read), then sums Orbit's runs and the ledger over
- * the week for its own schedule and week start. Calls made while a scan runs share it, so two scans never run at once.
- * A call within HOURS_REUSE_MS of the last result, with the same schedule and week start, answers that result. A scan
- * that fails is logged and the sums still come from what the ledger holds, so get() resolves whenever the database can
- * be read.
+ * On the first read after a week ends, count through the boundary using that week's last schedule. Keep just the
+ * closing ratio alongside the new week. A change of reporting calendar or a skipped week has no comparable snapshot.
+ * Reads take turns so rollover, pruning, and a concurrent schedule change happen in order.
  */
 export function createHours(deps: {
   db: DatabaseSync
   schedule(): WorkSchedule
-  weeklyResetsAt(): number | null
+  /** Undefined while waiting for the first successful usage read; keep the saved boundary until it answers. */
+  calendar(): { provider: CliProvider; resetsAt: number | null | undefined }
+  discoverOutsideSessions?(): Promise<boolean>
   readHistory: ReadTurns
   now?: () => number
   log?: (message: string) => void
@@ -126,23 +147,59 @@ export function createHours(deps: {
   const { db } = deps
   const clock = deps.now ?? Date.now
   const log = deps.log ?? console.warn
-  let scan: Promise<void> | null = null
-  let last: (HoursKey & { at: number; hours: WeekHours }) | null = null
+  let saved = savedWeek(db)
+  let pending: Promise<WeekHours> | null = null
+  let last: { at: number; week: ReportingWeek; hours: WeekHours } | null = null
+
+  function hoursBetween({ start, schedule }: ReportingWeek, end: number, now: number, previousRatio: number | null = null): WeekHours {
+    const agentMs = drivenTurnMs(db, start, end, now) + outsideTurnMs(db, start, end, now)
+    return weekHours(agentMs, scheduledMs(schedule, start, end), start, previousRatio)
+  }
+
+  async function read(now: number, week: ReportingWeek, reset: number | null): Promise<WeekHours> {
+    const { schedule, start } = week
+    const previousStart = weekStart(start - 1, schedule, reset)
+    const closing = saved?.start === previousStart ? saved : null
+    const horizon = now - HOURS_HORIZON_MS
+    let previousRatio = saved?.start === start ? saved.previousRatio : null
+    try {
+      // A late reopening can put the beginning of the closing week outside the normal scan and prune horizon.
+      const discovered = !closing || (await deps.discoverOutsideSessions?.()) !== false
+      const complete = await scanOutsideTurns({
+        db, readHistory: deps.readHistory, now, horizon: Math.min(horizon, closing?.start ?? horizon), log,
+        ...(closing ? { closing: { start: closing.start, end: start } } : {}),
+      })
+      const ready = !closing || (discovered && complete)
+      if (closing && ready) previousRatio = hoursBetween(closing, start, now).ratio
+      const next = { ...week, previousRatio }
+      if (ready && !isDeepStrictEqual(saved, next)) {
+        transaction(db, () => {
+          stmt(db, 'INSERT OR REPLACE INTO weekly_hours (id, week_start, schedule, reset_provider, previous_ratio) VALUES (1, ?, ?, ?, ?)')
+            .run(start, JSON.stringify(schedule), next.resetProvider, previousRatio)
+          if (closing && closing.start < horizon) pruneAgentTurns(db, horizon)
+        })
+        saved = next
+      }
+    } catch (err) {
+      // Reads still answer from whatever the ledger holds. An unfinished rollover retries on the next read.
+      log(`[orbit] agent hours: could not refresh weekly hours: ${errorMessage(err)}`)
+    }
+    const hours = hoursBetween(week, now, now, previousRatio)
+    last = { at: now, week, hours }
+    return hours
+  }
 
   return {
     async get() {
       const now = clock()
       const schedule = deps.schedule()
-      const key: HoursKey = { schedule, start: weekStart(now, schedule, deps.weeklyResetsAt()) }
-      if (last && now - last.at < HOURS_REUSE_MS && sameKey(last, key)) return last.hours
-      scan ??= scanOutsideTurns({ db, readHistory: deps.readHistory, now, log })
-        .catch((err: unknown) => log(`[orbit] agent hours: the outside-session scan failed: ${errorMessage(err)}`))
-        .finally(() => (scan = null))
-      await scan
-      const agentMs = drivenTurnMs(db, key.start, now, now) + outsideTurnMs(db, key.start, now, now)
-      const hours = weekHours(agentMs, scheduledMs(key.schedule, key.start, now), key.start)
-      last = { ...key, at: now, hours }
-      return hours
+      const { provider, resetsAt } = deps.calendar()
+      while (pending) await pending
+      const reset = resetsAt === undefined && saved?.resetProvider === provider ? saved.start : (resetsAt ?? null)
+      const week = { start: weekStart(now, schedule, reset), schedule, resetProvider: reset === null ? null : provider }
+      if (last && now >= last.at && now - last.at < HOURS_REUSE_MS && isDeepStrictEqual(week, last.week)) return last.hours
+      pending = read(now, week, reset).finally(() => (pending = null))
+      return pending
     },
   }
 }

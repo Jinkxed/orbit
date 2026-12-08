@@ -48,7 +48,7 @@ describe('CostChip', () => {
 
   /** Both composers beside a week's hours, so the ratio chip shows too. */
   function renderComposers(ui: ReactNode) {
-    const bridge = createFixtureBridge({ agents: everyAgent('installed'), hours: { weekStart: Date.now() - 3_600_000, agentMs: 1, humanMs: 1, ratio: 1 } })
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), hours: { weekStart: Date.now() - 3_600_000, agentMs: 1, humanMs: 1, ratio: 1, previousRatio: null } })
     render(
       <AgentsProvider bridge={bridge}>
         <WeekHoursProvider bridge={bridge}>{ui}</WeekHoursProvider>
