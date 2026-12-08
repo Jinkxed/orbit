@@ -157,7 +157,13 @@ describe('TicketChip', () => {
     fireEvent.click(chip)
     expect(chip).toHaveAttribute('aria-expanded', 'true')
     const items = within(screen.getByRole('menu', { name: 'Linear tickets' })).getAllByRole('menuitem')
-    expect(items.map((i) => i.textContent)).toEqual(['INT-1 · In Progress · INT-1 title', 'INT-2 · Backlog · INT-2 title'])
+    // Named by id, state and title; each row shows what the hover list shows (id, state, description), read too.
+    expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['INT-1 · In Progress · INT-1 title', 'INT-2 · Backlog · INT-2 title'])
+    expect(items.map((i) => i.textContent)).toEqual(['INT-1In ProgressINT-1 description', 'INT-2BacklogINT-2 description'])
+    expect(items[0]).toHaveAccessibleDescription('INT-1 description')
+    // Shown on the row, so no hover tooltip repeats it.
+    fireEvent.mouseEnter(items[0]!)
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     fireEvent.click(items[1]!)
     expect(openExternal).toHaveBeenCalledWith('https://linear.app/sectionai/issue/INT-2/slug')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()

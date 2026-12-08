@@ -86,3 +86,8 @@
 .chip .id {
   color: inherit;
 }
+
+/* In the click menu a row wraps, so its description shows two lines as in the hover list (a menu row is one line). */
+.menu .item {
+  white-space: normal;
+}

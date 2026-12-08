@@ -1,11 +1,14 @@
 import { DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption } from '@orbit/design-system'
 import { useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './MenuList.module.css'
 
 export interface MenuItem {
+  /** Its text, and its name while `content` shows instead. */
   label: string
-  /** What the item does, shown on hover. */
+  /** What the row shows in place of its label (marks, a second line); `label` stays its name. */
+  content?: ReactNode
+  /** What the item does: read to the keyboard, and shown on hover unless `content` already shows it. */
   tooltip?: string
   disabled?: boolean
   /** Set on every item of a menu that picks one value: the current one is checked (menuitemradio), and active first. */
@@ -76,7 +79,8 @@ export function MenuList({
               aria-checked={item.selected}
               selected={item.selected}
               aria-disabled={item.disabled || undefined}
-              label={item.label}
+              label={item.content ?? item.label}
+              aria-label={item.content ? item.label : undefined}
               active={i === active}
               aria-description={item.tooltip}
               className={[styles.fill, item.disabled && disabledClassName].filter(Boolean).join(' ')}
@@ -85,7 +89,7 @@ export function MenuList({
             />
           )
           // Hover-only: the list owns focus, so the row's tooltip never takes it; aria-description carries it to the keyboard.
-          return item.tooltip ? (
+          return item.tooltip && !item.content ? (
             <HoverTooltip key={item.label} content={item.tooltip} focusable={false} fill>
               {option}
             </HoverTooltip>

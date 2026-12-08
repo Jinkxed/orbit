@@ -90,29 +90,36 @@ export function TicketMark({ tickets, className, iconOnly }: { tickets?: LinearT
   )
 }
 
-/** The hover list: each ticket's mark, id and state, and its description (its title when it has none) in two lines. */
+/** One ticket as the hover list and the menu show it: its mark, id and state, and its description (its title when it has none) in two lines. */
+function TicketLine({ ticket: t }: { ticket: LinearTicket }) {
+  const { Icon, color, struck } = ticketLook(t)
+  return (
+    <span className={styles.item}>
+      <span className={styles.head}>
+        <Icon size={12} color={color} aria-hidden />
+        <Text variant="body-xs" as="span" tone="inherit" className={struck ? styles.struck : undefined}>
+          {t.id}
+        </Text>
+        <Text variant="body-xs" as="span" tone="secondary">
+          {stateName(t)}
+        </Text>
+      </span>
+      <Text variant="body-xs" as="span" tone="tertiary" className={styles.clamp}>
+        {t.description ?? t.title}
+      </Text>
+    </span>
+  )
+}
+
+/** The hover list: one TicketLine per ticket. */
 function TicketList({ tickets }: { tickets: LinearTicket[] }) {
   return (
     <ul className={styles.list}>
-      {tickets.map((t) => {
-        const { Icon, color, struck } = ticketLook(t)
-        return (
-          <li key={t.id} className={styles.item}>
-            <span className={styles.head}>
-              <Icon size={12} color={color} aria-hidden />
-              <Text variant="body-xs" as="span" tone="inherit" className={struck ? styles.struck : undefined}>
-                {t.id}
-              </Text>
-              <Text variant="body-xs" as="span" tone="secondary">
-                {stateName(t)}
-              </Text>
-            </span>
-            <Text variant="body-xs" as="span" tone="tertiary" className={styles.clamp}>
-              {t.description ?? t.title}
-            </Text>
-          </li>
-        )
-      })}
+      {tickets.map((t) => (
+        <li key={t.id}>
+          <TicketLine ticket={t} />
+        </li>
+      ))}
     </ul>
   )
 }
@@ -174,7 +181,7 @@ function OneTicketChip({ tickets }: { tickets: LinearTicket[] }) {
   )
 }
 
-/** Several tickets: a click opens them as a menu whose items open each ticket in Linear. */
+/** Several tickets: a click opens them as a menu, each row as the hover list shows it, whose items open each ticket in Linear. */
 function TicketsMenuChip({ tickets }: { tickets: LinearTicket[] }) {
   const open = useContext(OpenExternal)
   const menu = useDropdown()
@@ -193,6 +200,8 @@ function TicketsMenuChip({ tickets }: { tickets: LinearTicket[] }) {
           label="Linear tickets"
           items={tickets.map((t) => ({
             label: `${t.id} · ${stateName(t)} · ${t.title}`,
+            // Each row looks as the hover list does; its name keeps the title, and the description it shows is read too.
+            content: <TicketLine ticket={t} />,
             tooltip: t.description ?? undefined,
             disabled: t.url === null,
             onSelect: () => {

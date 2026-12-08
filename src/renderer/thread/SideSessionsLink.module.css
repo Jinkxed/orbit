@@ -21,3 +21,9 @@
   width: 380px;
   padding: var(--padding-md) var(--padding-lg);
 }
+
+/* A row's own menu (a ticket chip's, opened by a click) opens past the panel's edge instead of being cut off by it.
+   Doubled to outrank the menu's own overflow, whatever order the two sheets load in. */
+.panel.panel {
+  overflow: visible;
+}
