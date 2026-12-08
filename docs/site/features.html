@@ -53,6 +53,7 @@
         <p class="eyebrow">The board</p>
         <h3>One board for every session</h3>
         <p>Sessions sit in four columns by what they need: <strong>Needs you</strong> (an approval or a question is waiting), <strong>Working</strong>, <strong>Recent · Idle</strong> (finished in the last day) and <strong>Previous work</strong> (kept for 30 days unless you pin it). A card shows the session's folder, the latest update, how long it has been working, its git branch and state (read from your local repo, never fetched), and any Linear tickets it touched. Click a provider's mark to show only its sessions, and press <kbd>⌘K</kbd> to search titles, first messages and folders.</p>
+        <p>Sessions you started elsewhere are on it too: in the Claude desktop app, Claude Cowork, the ChatGPT app's Codex or a terminal.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture></div>
     </article>
@@ -66,6 +67,17 @@
         <p>It works through ChatGPT's unpublished interface on your Codex sign-in, so it may stop working; Settings › Experimental turns it off.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip pinned as a tab, and its card first in Needs you, waiting on an approval"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Claude Cowork</p>
+        <h3>Bring your Cowork work along</h3>
+        <p>Cowork sessions show on the board with everything else, and Cowork's scheduled tasks in Agents. Reply to one and it carries on in Orbit as a Claude Code session, with all of its history, in the folder it worked in (or a fresh Scratch folder when it had none). The Cowork original stays as it was.</p>
+        <p>One click adds your Cowork plugins to Claude Code, and another moves your Cowork scheduled tasks to Claude Code's scheduler, turning each off in Cowork so it never runs twice.</p>
+        <p>New to agents? Orbit installs Claude Code, the ChatGPT app (for Codex) or Antigravity's CLI for you, and a session can start in Scratch, with no project folder at all.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cowork-light.avif"><img loading="lazy" src="media/cowork-dark.avif" data-no-zoom data-dark="media/cowork-dark.avif" data-light="media/cowork-light.avif" width="1360" height="960" alt="Orbit's welcome: Claude Code and Codex found, Gemini with an Install button, and a Cowork user's plugins and scheduled tasks ready to bring into Claude Code"></picture></div>
     </article>
 
     <article class="feature flip">
@@ -126,7 +138,7 @@
       <div class="feature-text">
         <p class="eyebrow">Agents</p>
         <h3>What runs without you</h3>
-        <p>One read-only list of Claude scheduled tasks and routines, Codex automations and Codex Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.</p>
+        <p>One read-only list of Claude scheduled tasks and routines, Cowork scheduled tasks, Codex automations and Codex Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
     </article>
@@ -260,7 +272,8 @@
           <tr><th scope="row">Claude Code</th><td><code>~/.claude/projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code></td><td>Open in Claude adds one to the Claude desktop app. <code>claude --resume &lt;id&gt;</code> in the session's folder.</td></tr>
           <tr><th scope="row">Codex</th><td><code>~/.codex/sessions</code> and Codex's own index</td><td>Already in the ChatGPT app's Codex sidebar; <code>codex resume</code> lists them.</td></tr>
           <tr><th scope="row">Gemini</th><td><code>~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code></td><td><code>agy --resume &lt;id&gt;</code> in a terminal.</td></tr>
-          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs.</td></tr>
+          <tr><th scope="row">Claude Cowork</th><td>Kept by the Claude app in <code>~/Library/Application Support/Claude/local-agent-mode-sessions</code>; Orbit reads it in place</td><td>In the Claude app's Cowork. One you continue in Orbit becomes a Claude Code session, saved as above.</td></tr>
+          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs, and, once you bring a Cowork setup over, copies of plugins you had uploaded to Cowork (<code>cowork-marketplaces</code>) and a record of the scheduled tasks moved (<code>cowork-moves.json</code>).</td></tr>
         </tbody>
       </table></div>
       <div class="prose measure">

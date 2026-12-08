@@ -49,11 +49,12 @@ including how to add your own.
 
   | Agent | What Orbit runs | Where Orbit looks for it |
   | --- | --- | --- |
-  | Claude Code | `claude` | the first `claude` on your shell's `PATH`, or `ORBIT_CLAUDE_BIN` |
+  | Claude Code | `claude` | the first `claude` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_CLAUDE_BIN` |
   | Codex | the Codex CLI that ships inside the ChatGPT app | `/Applications/ChatGPT.app`, or `ORBIT_CODEX_BIN` |
-  | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH`, or `ORBIT_GEMINI_BIN` |
+  | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_GEMINI_BIN` |
 
-  On first launch Orbit shows which ones it found and links to the install page of any that are missing.
+  On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
+  their own installers, the ChatGPT app from OpenAI.
 
 ## Install
 

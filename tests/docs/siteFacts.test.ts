@@ -118,8 +118,10 @@ describe('website', () => {
     }
     for (const p of PROVIDERS) expect(mark(p), p).toContain(`d="${PATHS[p]}"`)
     const platforms = block(home, '<div class="platforms">', '</div>')
-    // Every agent Orbit runs, the ChatGPT dot (experimental) last.
-    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...PROVIDERS])
+    // Every agent Orbit runs, the ChatGPT dot (experimental) last, and Claude Cowork beside Claude Code under Claude's mark.
+    const [first, ...rest] = PROVIDERS
+    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([first, 'claude', ...rest])
+    expect(platforms).toMatch(/<use href="#m-claude"\/><\/svg>Claude Cowork<\/li>/)
     const models = block(home, '<ul class="models">', '</ul>')
     expect([...models.matchAll(/href="#m-(\w+)"\/><\/svg>(\w+) on /g)].map((m) => [m[1], m[2]])).toEqual(
       HOUSEKEEPING_BACKENDS.map((b) => [b, MODEL_NAME[b]]),
@@ -129,10 +131,10 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage"]
+    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'Agent installers', "Your Cowork plugins' marketplaces"]
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
-    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)']) {
+    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)', 'persistent.oaistatic.com', 'The Cowork original is never written', "outside Cowork's sandboxed VM, in Claude Code's auto mode", 'turned off in Cowork so it never runs twice']) {
       expect(privacy, fact).toContain(fact)
     }
     // What the dot's socket is sent and what it brings that Orbit has no use for; and every time the dot is looked for.

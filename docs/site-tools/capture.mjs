@@ -17,7 +17,7 @@ const port = Number(process.env.ORBIT_SITE_PORT ?? 5199)
 mkdirSync(out, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome' })
 
-async function open({ scale = 2, query = '' } = {}) {
+async function open({ scale = 2, query = '', fold = true } = {}) {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: scale })
   const page = await context.newPage()
   page.on('pageerror', (e) => console.log('pageerror', e.message))
@@ -40,8 +40,10 @@ async function open({ scale = 2, query = '' } = {}) {
     new MutationObserver(hide).observe(document.body, { childList: true, subtree: true })
   })
   // Folded through the board's own control, which keeps it folded for every view after.
-  await page.getByRole('button', { name: 'Collapse Previous work' }).click()
-  await page.waitForTimeout(500)
+  if (fold) {
+    await page.getByRole('button', { name: 'Collapse Previous work' }).click()
+    await page.waitForTimeout(500)
+  }
   return { context, page }
 }
 
@@ -166,6 +168,15 @@ const scenes = {
     await page.mouse.move(5, 890)
     await page.waitForTimeout(700)
     await still(page, 'dot', { x: 0, y: 0, width: 1440, height: 470 })
+    await context.close()
+  },
+  // Onboarding for a Cowork user: the agents found or to install, and the Cowork setup to bring into Claude Code.
+  async cowork() {
+    const { context, page } = await open({ query: '?agents=choose', fold: false })
+    await page.getByText('Welcome to Orbit').waitFor()
+    await page.mouse.move(5, 890)
+    await page.waitForTimeout(500)
+    await still(page, 'cowork', { x: 380, y: 150, width: 680, height: 480 })
     await context.close()
   },
   async sites() { const { context, page } = await open(); await tab(page, 'Sites'); await page.waitForTimeout(1300); await still(page, 'sites'); await context.close() },
