@@ -156,14 +156,15 @@ export class FakeAdapter implements ProviderAdapter {
 
   /** Runs inside terminalLaunch(), before it resolves (awaited). */
   beforeTerminalLaunch?: () => void | Promise<void>
-  /** Each launch's nativeRef, and each one ended (terminalEnded), in order. */
+  /** Each launch's nativeRef, each one ended (terminalEnded), and each whose own setup ended (its `end`), in order. */
   readonly terminalsLaunched: string[] = []
   readonly terminalsEnded: string[] = []
+  readonly launchesEnded: string[] = []
 
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
     await this.beforeTerminalLaunch?.()
     this.terminalsLaunched.push(cfg.nativeRef)
-    return { file: `/fake/${this.provider}`, args: ['resume', cfg.nativeRef], env: { FAKE: '1' } }
+    return { file: `/fake/${this.provider}`, args: ['resume', cfg.nativeRef], env: { FAKE: '1' }, end: () => void this.launchesEnded.push(cfg.nativeRef) }
   }
 
   terminalEnded(nativeRef: string): void {

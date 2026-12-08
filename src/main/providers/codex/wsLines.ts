@@ -3,7 +3,7 @@ import WebSocket from 'ws'
 import { lineSplitter } from '../../lines'
 
 /** How long connecting to the app-server socket may take, the WebSocket handshake included. */
-const CONNECT_TIMEOUT_MS = 10_000
+export const CONNECT_TIMEOUT_MS = 10_000
 /**
  * How long close() waits for the socket to close before dropping it. The app-server never sends a close frame back,
  * so a graceful close ends when it drops the connection.
@@ -16,7 +16,7 @@ const CLOSE_GRACE_MS = 1000
  * still sends, and one turn, which turn/completed carries, to 49 MiB. Below V8's string limit (about 512 MiB), which a
  * message must fit to be read as text.
  */
-const MAX_MESSAGE_BYTES = 256 * 1024 * 1024
+export const MAX_MESSAGE_BYTES = 256 * 1024 * 1024
 const NEWLINE = 0x0a
 
 /** How the socket closed: the error that closed it, if one did. */

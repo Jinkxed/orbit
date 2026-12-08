@@ -192,6 +192,8 @@ export interface TerminalLaunch {
   args: string[]
   /** Its whole environment, as the provider's own children get it; the terminal drops Orbit's own variables (ptyEnv). */
   env: NodeJS.ProcessEnv
+  /** Ends what the launch set up for it (Codex's relay), once the terminal's program ended or could not start. */
+  end?: () => void
 }
 
 /** An adapter's own process for a run's session (ProviderAdapter.hold). */

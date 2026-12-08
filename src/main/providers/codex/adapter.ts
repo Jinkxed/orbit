@@ -14,6 +14,7 @@ import { rolloutOpenTurn } from './rollout'
 import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
+import { isRecord } from '../../../shared/guards'
 import { effortsFor, findModel, replacementEffort } from '../../../shared/models'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
@@ -22,11 +23,15 @@ import {
   codexServerLogSince,
   codexServerLogSize,
   codexServerSocket,
+  codexTerminalSocket,
   connectCodexServer,
   ensureCodexServer,
   NO_THREAD_RE,
+  removeStaleTerminalSockets,
   stopCodexServer,
+  trustedCodexSocket,
 } from './server'
+import { startTerminalRelay, type RelayAnswer, type RelayGate, type TerminalRelay } from './terminalRelay'
 import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './watcher'
 import type { WsLines } from './wsLines'
 import { serialByKey } from '../../serial'
@@ -242,6 +247,16 @@ const TIMED_METHODS = new Set([
   'thread/settings/update',
 ])
 const CALL_TIMEOUT_MS = 30_000
+/** The calls that start or steer a turn whatever their params (startsTurn): a queued message started, too. */
+const TURN_METHODS: ReadonlySet<string> = new Set(['turn/start', 'turn/steer', 'review/start', 'thread/compact/start', 'thread/queue/start'])
+
+/**
+ * Whether a call can start or steer a turn, so it runs under its folder's skill roots (withRoots, landing): Orbit's own
+ * commands and the Codex TUI's in Orbit's terminal alike. A goal set starts one unless it only settles the goal (a
+ * pause, say), with no turn to follow.
+ */
+const startsTurn = (method: string, params: unknown): boolean =>
+  TURN_METHODS.has(method) || (method === 'thread/goal/set' && (!isRecord(params) || params['status'] == null || params['status'] === 'active'))
 /** How thread/archive refuses a thread whose rollout is gone: already archived (archiving moves it), or removed. */
 const NO_ROLLOUT_RE = /^no rollout found for thread id\b/
 /** How long to wait for a dying child's stderr before deciding why its handshake failed. */
@@ -265,6 +280,9 @@ export const OWN_TURN_MS = 10_000
 
 /** How a `/` menu list fails while another folder's turn may still land under the roots it was sent with (the catalog lists from disk). */
 const ROOTS_LANDING = "Codex's skill roots are held for another folder's turn still landing"
+
+/** The answer to the Codex terminal's own skills/extraRoots/set (terminalGate). */
+export const TERMINAL_ROOTS = 'Orbit sets the skill roots of its Codex app-server; the terminal cannot set them'
 
 /** How a turn fails on a Codex too old to take skill roots (it has no skills/extraRoots/set). */
 export const NO_SKILL_ROOTS = 'This Codex cannot load skills for Orbit (it has no skills/extraRoots/set). Update the ChatGPT app for a newer Codex.'
@@ -434,21 +452,19 @@ const userInput = (message: UserMessage): UserInput[] => {
 type CommandTurn = { follow: string } | 'own' | null
 
 /**
- * A Codex command (CODEX_COMMANDS) as the app-server call it makes on a thread: `roots` when it can start a turn, which
- * then runs under the folder's roots so it loads the folder's skills, and `after`, what its answer says of the turn.
+ * A Codex command (CODEX_COMMANDS) as the app-server call it makes on a thread, and `after`, what its answer says of the
+ * turn. One that can start a turn (startsTurn) runs under the folder's roots, so it loads the folder's skills.
  */
 interface CommandCall {
   method: string
   params: unknown
-  roots: boolean
   after?: (res: unknown) => CommandTurn
 }
 
 /** A command's call, `after` reading its answer as the method's response type. */
-const commandCall = <R>(method: string, params: unknown, roots: boolean, after?: (res: R) => CommandTurn): CommandCall => ({
+const commandCall = <R>(method: string, params: unknown, after?: (res: R) => CommandTurn): CommandCall => ({
   method,
   params,
-  roots,
   ...(after ? { after: (res: unknown) => after(res as R) } : {}),
 })
 
@@ -458,19 +474,18 @@ function codexCommand({ name, args }: SlashCall): ((threadId: string) => Command
     case 'goal':
       if (!args) throw new Error('Type an objective after /goal')
       return args === 'clear'
-        ? (threadId) => commandCall('thread/goal/clear', { threadId, origin: 'user' } satisfies ThreadGoalClearParams, false)
+        ? (threadId) => commandCall('thread/goal/clear', { threadId, origin: 'user' } satisfies ThreadGoalClearParams)
         : (threadId) =>
-            commandCall('thread/goal/set', { threadId, objective: args, origin: 'user' } satisfies ThreadGoalSetParams, true, (res: ThreadGoalSetResponse) =>
+            commandCall('thread/goal/set', { threadId, objective: args, origin: 'user' } satisfies ThreadGoalSetParams, (res: ThreadGoalSetResponse) =>
               res.goal.status === 'active' ? 'own' : null,
             )
     case 'compact':
-      return (threadId) => commandCall('thread/compact/start', { threadId } satisfies ThreadCompactStartParams, true, () => 'own')
+      return (threadId) => commandCall('thread/compact/start', { threadId } satisfies ThreadCompactStartParams, () => 'own')
     case 'review':
       return (threadId) =>
         commandCall(
           'review/start',
           { threadId, target: args ? { type: 'custom', instructions: args } : { type: 'uncommittedChanges' } } satisfies ReviewStartParams,
-          true,
           (res: ReviewStartResponse) => ({ follow: res.turn.id }),
         )
     default:
@@ -714,17 +729,126 @@ export class CodexAdapter implements ProviderAdapter {
    * there are recorded on the run (startedEvent).
    */
   private readonly terminalThreads = new Map<string, number>()
+  /**
+   * The turns a terminal started or steered on each thread (by the ids Codex answered with) that have not completed:
+   * prompts there are recorded on the run while one is, as while a terminal is open there (terminalThreads), so a prompt
+   * a terminal sent whose item Orbit has not heard yet when it ends is still the run's.
+   */
+  private readonly terminalTurns = new Map<string, Set<string>>()
+  /** The relays of the terminals open now (terminalLaunch); each closed when its terminal ends or Orbit quits. */
+  private readonly relays = new Set<TerminalRelay>()
 
   /**
    * The Codex TUI on the run's thread, as a client of Orbit's own app-server (`--remote`), never a server of its own:
-   * two servers writing one thread's rollout would diverge. The server is started first when it is not running.
+   * two servers writing one thread's rollout would diverge. The server is started first when it is not running. The
+   * TUI reaches it through a relay of its own (terminalGate), so a turn it starts loads its folder's skills, as one
+   * Orbit starts does: the server has one set of skill roots for every client. Relay sockets a crash left are removed.
    */
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
     if (this.opts.spawn) throw new Error('This Codex connection has no app-server for a terminal to join')
     await this.connect()
     const bin = this.opts.binPath ?? codexBinPath(this.env)
+    await removeStaleTerminalSockets(new Set([...this.relays].map((r) => r.path)))
+    const relay = await startTerminalRelay(codexTerminalSocket(), () => trustedCodexSocket(codexServerSocket()), this.terminalGate(cfg))
+    if (!relay) throw new Error('Orbit could not open a socket for the Codex terminal (another process answers on its path); try again')
+    this.relays.add(relay)
     this.terminalThreads.set(cfg.nativeRef, (this.terminalThreads.get(cfg.nativeRef) ?? 0) + 1)
-    return { file: bin, args: ['resume', cfg.nativeRef, '--remote', `unix://${codexServerSocket()}`], env: { ...process.env, ...this.env } }
+    return {
+      file: bin,
+      args: ['resume', cfg.nativeRef, '--remote', `unix://${relay.path}`],
+      env: { ...process.env, ...this.env },
+      end: () => {
+        if (this.relays.delete(relay)) relay.close()
+      },
+    }
+  }
+
+  /**
+   * `send`, a terminal's call that starts or steers a turn on `thread`: the turn Codex answers it started or steered
+   * (turn/start's and review/start's `turn`, on the review's thread; turn/steer's `turnId`) goes in terminalTurns until it
+   * completes. A call whose answer names none (a refusal, a goal Codex did not start) holds the thread for nothing.
+   * Not async: a terminal that went before it was sent throws at once (RelayEndedError), never as a late answer.
+   */
+  private terminalTurn(thread: string, send: () => Promise<RelayAnswer>): Promise<RelayAnswer> {
+    return send().then((answer) => {
+      const res = 'result' in answer && isRecord(answer.result) ? answer.result : {}
+      const turn = isRecord(res['turn']) ? res['turn']['id'] : res['turnId']
+      const on = typeof res['reviewThreadId'] === 'string' ? res['reviewThreadId'] : thread
+      // Its end can come first, on Orbit's own connection: a turn of a run's thread that already ended is none.
+      const ended = this.sessions.get(this.threadToRun.get(on) ?? '')?.finishedTurns.has(turn as string)
+      if (typeof turn === 'string' && !ended) this.terminalTurns.set(on, (this.terminalTurns.get(on) ?? new Set()).add(turn))
+      return answer
+    })
+  }
+
+  /** A turn on `thread` completed: it is no longer one a terminal has outstanding (terminalTurns). */
+  private terminalTurnEnded(thread: string, turn: string): void {
+    const turns = this.terminalTurns.get(thread)
+    if (turns?.delete(turn) && !turns.size) this.terminalTurns.delete(thread)
+  }
+
+  /**
+   * What the terminal's relay holds back: each call that starts or steers a turn (startsTurn) runs under its thread's
+   * folder's roots and stays afloat as Orbit's own do (underTurnRoots), and skills/list under its folder's (the first it
+   * names: the TUI names one, its own). A list waits for no turn still landing with other roots: it fails at once, as
+   * Orbit's own menu list does, so the TUI is never held behind it. Once the terminal's connection ended (`ended`),
+   * nothing more is sent or connected for it. A skills/extraRoots/set of its own is refused: the roots are Orbit's to
+   * set (withRoots), and one it set would leave Orbit's record of them wrong.
+   */
+  private terminalGate(cfg: RunConfig & { nativeRef: string }): RelayGate {
+    return {
+      gated: (method, params) => method === 'skills/list' || method === 'skills/extraRoots/set' || startsTurn(method, params),
+      run: async (method, params, send, ended) => {
+        if (method === 'skills/extraRoots/set') throw new Error(TERMINAL_ROOTS)
+        const p = isRecord(params) ? params : {}
+        if (method === 'skills/list') {
+          const cwd = Array.isArray(p['cwds']) && typeof p['cwds'][0] === 'string' ? p['cwds'][0] : cfg.folder
+          await this.withRoots(cwd === cfg.folder ? skillsFolder(cfg) : cwd, null, () => this.terminalAnswer(method, send), ended)
+          return
+        }
+        const thread = p['threadId']
+        // A call with no thread is the server's to refuse.
+        if (typeof thread !== 'string') return void (await send())
+        const folder = await this.threadFolder(thread, p, cfg, ended)
+        await this.underTurnRoots(folder, thread, () => this.terminalAnswer(method, () => this.terminalTurn(thread, send)), ended)
+      },
+    }
+  }
+
+  /**
+   * Whose skills a turn the terminal starts on `thread` loads (terminalGate): the folder the call names (the first of
+   * its `environments`, the turn's own, else its `cwd`), else the one Codex works in for the thread now (its selected
+   * environment's, else its cwd: a turn's folder stays for the turns after it), read from Codex. Of a thread Orbit runs, or the run's own, a tool-less run's load
+   * none (skillsFolder). A read Codex refuses refuses the turn.
+   */
+  private async threadFolder(thread: string, p: Record<string, unknown>, cfg: RunConfig & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
+    const env = Array.isArray(p['environments']) && isRecord(p['environments'][0]) ? p['environments'][0]['cwd'] : undefined
+    const named = typeof env === 'string' ? env : p['cwd']
+    let folder: string
+    if (typeof named === 'string') folder = named
+    else {
+      const params: ThreadReadParams = { threadId: thread, includeTurns: false }
+      // Within the call deadline; not asked, or given up, once the terminal went.
+      const res = (await this.request(await this.connect(), 'thread/read', params, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, ended)) as ThreadReadResponse
+      // A turn that names none works in the thread's selected environment, as its turns before it did.
+      folder = res.thread.environments?.[0]?.cwd ?? res.thread.cwd
+    }
+    const run = [...this.sessions.values()].find((s) => s.threadId === thread) ?? (thread === cfg.nativeRef ? cfg : null)
+    return run ? skillsFolder({ folder, tools: run.tools }) : folder
+  }
+
+  /**
+   * A relayed call's answer (`send`), within the call timeout. Past it, or once the terminal went after sending it, a
+   * CallTimeoutError, as a call of Orbit's own: the turn may still land (landing). A call the terminal went before
+   * sending throws at once (RelayEndedError).
+   */
+  private terminalAnswer<T>(method: string, send: () => Promise<T>): Promise<T> {
+    const answer = send()
+    const limit = this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS
+    const message = timeoutMessage(method, limit)
+    return withDeadline(answer, limit, message).catch(() => {
+      throw new CallTimeoutError(message)
+    })
   }
 
   /** A terminal terminalLaunch opened on the thread ended: once none is left, no prompt there is a terminal's. */
@@ -955,9 +1079,9 @@ export class CodexAdapter implements ProviderAdapter {
       // reaches the thread.
       this.assertStillSending(session, signal)
       const turnId = session.activeTurnId
-      if (!turnId) return this.landing(session, roots, () => this.startTurn(session, input))
+      if (!turnId) return this.landing(session.threadId, roots, () => this.startTurn(session, input))
       try {
-        await this.landing(session, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input }))
+        await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input }))
       } catch (err) {
         // Codex refused the steer because the turn finished between our check and the steer, so the message starts the
         // next turn. A steer that timed out may still land: it fails, rather than risk sending the message twice.
@@ -965,11 +1089,16 @@ export class CodexAdapter implements ProviderAdapter {
         if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
           // A Stop that came while the steer was answered: the message starts no turn after it.
           this.assertStillSending(session, signal)
-          return this.landing(session, roots, () => this.startTurn(session, input))
+          return this.landing(session.threadId, roots, () => this.startTurn(session, input))
         }
         throw err
       }
     })
+  }
+
+  /** `send`, a call that starts or steers a turn on `thread`, under `folder`'s roots (withRoots), afloat until it lands (landing). */
+  private underTurnRoots<T>(folder: string | null, thread: string, send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.withRoots(folder, thread, (roots) => this.landing(thread, roots, send), signal)
   }
 
   /**
@@ -978,8 +1107,7 @@ export class CodexAdapter implements ProviderAdapter {
    * LANDING_MS, and meanwhile withRoots sets no other roots and sends nothing more on its thread. Then its roots are
    * set again next time (the lock holder cannot know what the server has).
    */
-  private async landing<T>(session: Session, roots: string, send: () => Promise<T>): Promise<T> {
-    const { threadId } = session
+  private async landing<T>(threadId: string, roots: string, send: () => Promise<T>): Promise<T> {
     let land!: () => void
     const told = new Promise<void>((r) => (land = r))
     const landing: Landing = { roots, land }
@@ -1024,7 +1152,7 @@ export class CodexAdapter implements ProviderAdapter {
    * for it to land, and a `/` menu list (no thread) that needs others fails at once (ROOTS_LANDING), so the catalog
    * lists from disk. A call whose own turn passed its deadline fails once that turn landed, as before (landing).
    */
-  private async withRoots<T>(folder: string | null, thread: string | null, fn: (roots: string) => Promise<T>): Promise<T> {
+  private async withRoots<T>(folder: string | null, thread: string | null, fn: (roots: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const injected = folder === null ? null : await this.injected(folder)
     const extraRoots = injected ? [injected.dir] : []
     const roots = JSON.stringify(extraRoots)
@@ -1035,6 +1163,8 @@ export class CodexAdapter implements ProviderAdapter {
     }
     for (;;) {
       const held = await this.rootsLock('roots', async (): Promise<{ value: T } | { wait: Promise<unknown> }> => {
+        // Its caller let go while the lock waited (a terminal that closed, a quit): nothing is connected or set for it.
+        signal?.throwIfAborted()
         await this.connect()
         const conn = this.conn!
         const waits = [...this.landings]
@@ -1129,14 +1259,14 @@ export class CodexAdapter implements ProviderAdapter {
    * goal set that is not active. A turn already running ends the send itself.
    */
   private async runCommand(session: Session, command: (threadId: string) => CommandCall, signal?: AbortSignal): Promise<void> {
-    const { method, params, roots, after } = command(session.threadId)
+    const { method, params, after } = command(session.threadId)
     const send = () => {
       // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the command never
       // reaches the thread.
       this.assertStillSending(session, signal)
       return this.call(method, params)
     }
-    const res = await (roots ? this.withRoots(skillsFolder(session), session.threadId, (r) => this.landing(session, r, send)) : send())
+    const res = await (startsTurn(method, params) ? this.underTurnRoots(skillsFolder(session), session.threadId, send) : send())
     if (method === 'thread/goal/clear') this.goalSettled(session)
     const turn = after?.(res) ?? null
     // Codex runs a turn of its own for it, answered first: until it starts, a message sent waits to steer into it.
@@ -1642,6 +1772,8 @@ export class CodexAdapter implements ProviderAdapter {
     if (conn && steps) {
       await waitAtMost(conn.link.connecting, left(DISPOSE_CONNECT_MS))
     }
+    for (const relay of this.relays) relay.close()
+    this.relays.clear()
     const titles = this.watchTitles()
     const startingHere = this.activeThreads().length > 0 || this.turnStarts > 0
     if (this.conn) {
@@ -2010,6 +2142,7 @@ export class CodexAdapter implements ProviderAdapter {
       case 'turn/completed': {
         const { threadId, turn } = n.params
         this.landed(threadId)
+        this.terminalTurnEnded(threadId, turn.id)
         const runId = this.threadToRun.get(threadId)
         const finished = runId ? this.sessions.get(runId)?.finishedTurns : undefined
         // A turn a reattach's replay already ended (it ended while the thread was read).
@@ -2031,7 +2164,8 @@ export class CodexAdapter implements ProviderAdapter {
         this.flushHeldAnswer(s)
         // A prompt of Orbit's spends its id. On a thread the Codex TUI in Orbit's terminal joined, a prompt Orbit did not
         // send is one typed there, whichever client's turn it lands in: it is the run's too.
-        const foreign = item.type === 'userMessage' && !this.spentOwn(s, item) && this.terminalThreads.has(n.params.threadId)
+        const foreign =
+          item.type === 'userMessage' && !this.spentOwn(s, item) && (this.terminalThreads.has(n.params.threadId) || this.terminalTurns.has(n.params.threadId))
         const e = startedEvent(item, foreign)
         if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
         else this.heartbeat(s)
