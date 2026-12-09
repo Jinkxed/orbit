@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findRollout, ROLLOUT_TAIL_BYTES, rolloutOpenTurn } from '../../../src/main/providers/codex/rollout'
+import { findRollout, ROLLOUT_TAIL_BYTES, rolloutOpenTurn, rolloutTurnSpans } from '../../../src/main/providers/codex/rollout'
 
 let dir: string
 beforeEach(() => {
@@ -194,5 +194,74 @@ describe('findRollout', () => {
     expect(await findRollout(ID, { CODEX_HOME: join(dir, 'none') })).toBeNull()
     expect(await findRollout('../x', { CODEX_HOME: dir })).toBeNull()
     expect(await findRollout('', { CODEX_HOME: dir })).toBeNull()
+  })
+})
+
+describe('rolloutTurnSpans', () => {
+  const at = (type: string, time: string) => JSON.stringify({ timestamp: time, type: 'event_msg', payload: { type } })
+
+  it("gives every turn from its start to its end, completed or aborted, and a last one still open with the rollout's last write", async () => {
+    const path = write([
+      at('task_started', '2026-11-30T10:00:00.000Z'), said('user', 'Review it'), at('task_complete', '2026-11-30T10:20:00.000Z'),
+      at('task_started', '2026-11-30T11:00:00.000Z'), at('turn_aborted', '2026-11-30T11:05:00.000Z'),
+      at('task_started', '2026-11-30T12:00:00.000Z'), call('exec_command', { cmd: 'pnpm test' }),
+    ])
+    const written = new Date('2026-11-30T12:30:00.000Z')
+    const own = (startedAt: string) => ({ id: `rollout.jsonl@${startedAt}`, startedAt, ownRecord: true })
+    expect((await rolloutTurnSpans(path, written.getTime()))?.spans).toEqual([
+      { ...own('2026-11-30T10:00:00.000Z'), endedAt: '2026-11-30T10:20:00.000Z' },
+      { ...own('2026-11-30T11:00:00.000Z'), endedAt: '2026-11-30T11:05:00.000Z' },
+      { ...own('2026-11-30T12:00:00.000Z'), endedAt: null, lastAt: written.toISOString() },
+    ])
+  })
+
+  it('ends a turn that never ended (Codex stopped under it) at its last line, not at the end of the turn after it', async () => {
+    const line = (time: string) => JSON.stringify({ timestamp: time, type: 'response_item', payload: { type: 'message', role: 'assistant', content: [] } })
+    const path = write([
+      at('task_started', '2026-11-30T09:00:00.000Z'), line('2026-11-30T09:20:00.000Z'),
+      at('task_started', '2026-11-30T14:00:00.000Z'), at('task_complete', '2026-11-30T14:10:00.000Z'),
+    ])
+    expect((await rolloutTurnSpans(path, Date.now()))?.spans).toEqual([
+      { id: 'rollout.jsonl@2026-11-30T09:00:00.000Z', startedAt: '2026-11-30T09:00:00.000Z', endedAt: '2026-11-30T09:20:00.000Z', ownRecord: true },
+      { id: 'rollout.jsonl@2026-11-30T14:00:00.000Z', startedAt: '2026-11-30T14:00:00.000Z', endedAt: '2026-11-30T14:10:00.000Z', ownRecord: true },
+    ])
+  })
+
+  it('reads a rollout larger than one chunk whole, and gives none for a file that is gone', async () => {
+    const filler = said('assistant', 'x'.repeat(4096))
+    const path = write([
+      at('task_started', '2026-11-30T10:00:00.000Z'),
+      ...Array.from({ length: Math.ceil((ROLLOUT_TAIL_BYTES * 2.5) / filler.length) }, () => filler),
+      at('task_complete', '2026-11-30T10:40:00.000Z'),
+    ])
+    expect((await rolloutTurnSpans(path, Date.now()))?.spans).toEqual([
+      { id: 'rollout.jsonl@2026-11-30T10:00:00.000Z', startedAt: '2026-11-30T10:00:00.000Z', endedAt: '2026-11-30T10:40:00.000Z', ownRecord: true },
+    ])
+    unlinkSync(path)
+    expect(await rolloutTurnSpans(path, Date.now())).toBeNull()
+  })
+
+  it('goes on from where the last read stopped, reading a line Codex was still writing again once it ends', async () => {
+    const path = write([at('task_started', '2026-11-30T10:00:00.000Z'), at('task_complete', '2026-11-30T10:10:00.000Z')])
+    const first = await rolloutTurnSpans(path, Date.now())
+    appendFileSync(path, at('task_started', '2026-11-30T11:00:00.000Z') + '\n' + at('task_complete', '2026-11-30T11:25:00.000Z').slice(0, 30))
+    const written = new Date('2026-11-30T11:30:00.000Z')
+    const second = await rolloutTurnSpans(path, written.getTime(), first!.read)
+    const own = (startedAt: string, endedAt: string | null) => ({ id: `rollout.jsonl@${startedAt}`, startedAt, endedAt, ownRecord: true })
+    // The half-written last line does not parse: the turn is open, and its line is read again by the next read.
+    expect(second?.spans).toEqual([
+      own('2026-11-30T10:00:00.000Z', '2026-11-30T10:10:00.000Z'),
+      { ...own('2026-11-30T11:00:00.000Z', null), lastAt: written.toISOString() },
+    ])
+    appendFileSync(path, at('task_complete', '2026-11-30T11:25:00.000Z').slice(30) + '\n')
+    const third = await rolloutTurnSpans(path, Date.now(), second!.read)
+    expect(third?.spans).toEqual([
+      own('2026-11-30T10:00:00.000Z', '2026-11-30T10:10:00.000Z'),
+      own('2026-11-30T11:00:00.000Z', '2026-11-30T11:25:00.000Z'),
+    ])
+    // Read from the start, the whole file gives the same.
+    expect((await rolloutTurnSpans(path, Date.now()))?.spans).toEqual(third?.spans)
+    truncateSync(path, 0)
+    expect((await rolloutTurnSpans(path, Date.now()))?.spans).toEqual([])
   })
 })

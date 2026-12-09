@@ -7,13 +7,13 @@ import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
 import { isRecord, trimmedText } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
 import { isMissing } from '../../fsErrors'
-import type { ProviderHistory, ProviderHistoryTurn } from '../types'
+import type { BackgroundSpan, ProviderHistory, ProviderHistoryTurn } from '../types'
 import { writesOwnRecords } from '../../../shared/jobs'
 import { LEADING_COMMAND_TAG } from '../../../shared/outside'
 import { liveBackgroundJobs } from '../../../shared/status'
 import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
-import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
+import { applyEntry, finishTailScan, newJobScan, resumeScan, tailScan, type JobScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
 import { describeJobs, stepOf } from './jobs'
 import { isStopLoopText } from './stopLoop'
@@ -773,11 +773,15 @@ async function readClaudeHistoryAt(path: string): Promise<ProviderHistory> {
     // a later one only what was written since it.
     const jobs = tailScan(path, size)
     const whole = lines.length - 1
-    const onEntry = jobs
-      ? (e: Entry, i: number) => {
-          if (i < whole) applyEntry(e as ScanEntry, jobs)
-        }
-      : undefined
+    // The background work that finished within the window, for the agent hours: a scan of its own, from the window's
+    // start, so a job counts only when both its start and its end are read.
+    const ended: BackgroundSpan[] = []
+    const spans: JobScan = { ...newJobScan(), ended }
+    const onEntry = (e: Entry, i: number) => {
+      if (i >= whole) return
+      if (jobs) applyEntry(e as ScanEntry, jobs)
+      applyEntry(e as ScanEntry, spans)
+    }
     const { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, step } = parseTranscript(lines, start > 0, onEntry)
     // A window that holds no whole line (all of it one line, cut at both ends) finishes at its start.
     const scannedTo = lines.length ? size - Buffer.byteLength(lines.at(-1)!) : start
@@ -799,6 +803,7 @@ async function readClaudeHistoryAt(path: string): Promise<ProviderHistory> {
     // Claude's transcript stamps carry milliseconds.
     // Each running job by name, with a running agent's latest step from its own transcript.
     const named = started.length ? await describeJobs(path, started) : []
+    const background = [...ended, ...runningSpans(named)]
     return {
       turns,
       lastActivityAt,
@@ -807,12 +812,17 @@ async function readClaudeHistoryAt(path: string): Promise<ProviderHistory> {
       ...(model ? { model } : {}),
       ...(awaitingUser ? { awaitingUser } : {}),
       ...(named.length ? { jobs: named } : {}),
+      ...(background.length ? { background } : {}),
       ...(step ? { step } : {}),
     }
   } finally {
     await handle.close()
   }
 }
+
+/** The running jobs that are work (a loop waiting to fire is not), as open spans with a running agent's latest step. */
+const runningSpans = (jobs: readonly BackgroundJob[]): BackgroundSpan[] =>
+  jobs.flatMap((j) => (j.kind === 'loop' || j.startedAt === null ? [] : [{ id: `${j.id}@${j.startedAt}`, startedAt: j.startedAt, endedAt: null, lastAt: j.activity?.at ?? null }]))
 
 /**
  * The rest of a line cut at byte `from`: `cut` (its bytes before `from`) and what follows, read in head-sized chunks up

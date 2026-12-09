@@ -369,6 +369,46 @@ describe('background jobs in a Claude history read', () => {
     expect((await readClaudeHistory(session, env()))?.jobs).toBeUndefined()
   })
 
+  it('gives the agent hours its background work: each finished agent, shell or workflow from start to end, a running one open, never a loop', async () => {
+    const t0 = Date.parse(T) - 60 * 60_000
+    const at = (s: string, min: number) => s.replaceAll(T, new Date(t0 + min * 60_000).toISOString())
+    const iso = (min: number) => new Date(t0 + min * 60_000).toISOString()
+    writeFileSync(
+      path,
+      at(prompt, 0) + at(shellStarted('b1'), 1) + at(agentStarted('a1'), 2) + at(workflowStarted('w1a2b3c4d', 'wf_0a1b2c3d-4e5'), 3) +
+        at(loopCreated('2ba80af3', 'say LOOP-TICK'), 4) + at(ended, 5) + at(notified('b1'), 10) + at(stopped('w1a2b3c4d'), 20),
+    )
+    const history = await readClaudeHistory(session, env())
+    expect(history?.background).toEqual([
+      { id: `b1@${iso(1)}`, startedAt: iso(1), endedAt: iso(10) },
+      { id: `w1a2b3c4d@${iso(3)}`, startedAt: iso(3), endedAt: iso(20) },
+      { id: `a1@${iso(2)}`, startedAt: iso(2), endedAt: null, lastAt: null },
+    ])
+    // Its report ends the agent too: nothing runs, and its span is closed.
+    appendFileSync(path, at(notified('a1'), 30))
+    expect((await readClaudeHistory(session, env()))?.background).toEqual([
+      { id: `b1@${iso(1)}`, startedAt: iso(1), endedAt: iso(10) },
+      { id: `w1a2b3c4d@${iso(3)}`, startedAt: iso(3), endedAt: iso(20) },
+      { id: `a1@${iso(2)}`, startedAt: iso(2), endedAt: iso(30) },
+    ])
+  })
+
+  it('gives each run of an agent SendMessage resumed a span of its own', async () => {
+    const t0 = Date.parse(T) - 60 * 60_000
+    const at = (s: string, min: number) => s.replaceAll(T, new Date(t0 + min * 60_000).toISOString())
+    const iso = (min: number) => new Date(t0 + min * 60_000).toISOString()
+    writeFileSync(path, at(prompt, 0) + at(agentStarted('a1'), 1) + at(ended, 2) + at(notified('a1'), 10) + at(resumed('a1'), 20) + at(notified('a1'), 30))
+    expect((await readClaudeHistory(session, env()))?.background).toEqual([
+      { id: `a1@${iso(1)}`, startedAt: iso(1), endedAt: iso(10) },
+      { id: `a1@${iso(20)}`, startedAt: iso(20), endedAt: iso(30) },
+    ])
+  })
+
+  it('a session with no background work gives none', async () => {
+    writeFileSync(path, prompt + loopCreated('2ba80af3', 'say LOOP-TICK') + ended)
+    expect((await readClaudeHistory(session, env()))?.background).toBeUndefined()
+  })
+
   it('a scheduled loop starts a loop job and its delete ends it', async () => {
     writeFileSync(path, prompt + loopCreated('2ba80af3', 'say LOOP-TICK\nevery time') + ended + loopFired('say LOOP-TICK\nevery time'))
     // Named by its prompt on one line; it keeps running through its firings.

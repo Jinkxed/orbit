@@ -570,7 +570,7 @@ describe('sessionsToScan', () => {
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(12), run)
     markTurnsRead(db, 'codex', 's1', at(10))
 
-    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(12) }])
+    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(12), mark: at(12), processGone: false }])
     markTurnsRead(db, 'codex', 's1', at(12))
     expect(sessionsToScan(db, at(2))).toEqual([])
     // Not before the horizon, not while it runs, and once for a session listed too, at its newer activity.
@@ -580,7 +580,7 @@ describe('sessionsToScan', () => {
     expect(sessionsToScan(db, at(2))).toEqual([])
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run)
     outside('s1', null, 'codex', at(14))
-    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(14) }])
+    expect(sessionsToScan(db, at(2))).toEqual([{ provider: 'codex', nativeRef: 's1', activity: at(14), mark: at(14), processGone: false }])
   })
 
   it('skips a session whose run is active, leaving its read mark, and lists it once the run goes idle', () => {

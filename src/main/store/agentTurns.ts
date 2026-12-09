@@ -9,6 +9,17 @@ import { sqlList, stmt, transaction } from './db'
  * part of each turn inside the range asked about.
  */
 
+/** One block of an outside session's background work (hours.ts backgroundBlocks), from start to end. */
+export interface BackgroundBlock {
+  /** Its earliest span's identity (BackgroundSpan.id), which a fork's copy of it shares. */
+  key: string
+  startedAt: number
+  endedAt: number
+}
+
+/** SQL for the ISO time `iso` (an expression) as epoch ms, null when it is null or no time. */
+const isoMs = (iso: string) => `CAST(unixepoch(${iso}, 'subsec') * 1000 AS INTEGER)`
+
 /** One turn of an outside session as its record shows it; endedAt null while it runs. */
 export interface OutsideTurn {
   startedAt: number
@@ -27,6 +38,30 @@ export function upsertOutsideTurns(db: DatabaseSync, provider: Provider, nativeR
      WHERE agent_turns.ended_at IS NOT excluded.ended_at`
   transaction(db, () => {
     for (const t of turns) stmt(db, sql).run(provider, nativeRef, t.startedAt, t.endedAt, t.turnKey ?? '')
+  })
+}
+
+/**
+ * Records an outside session's background blocks. The rows a block overlaps or touches are that work as an earlier read
+ * saw it, so they give way to one row: from the earliest start and to the latest end any of them knew (a span read
+ * before may have left the record's read window since), named by the block that starts there. A block read again
+ * unchanged writes nothing.
+ */
+export function upsertBackground(db: DatabaseSync, provider: Provider, nativeRef: string, blocks: BackgroundBlock[]): void {
+  const overlap = 'provider = ? AND native_ref = ? AND started_at <= ? AND ended_at >= ?'
+  transaction(db, () => {
+    for (const b of blocks) {
+      const rows = stmt(db, `SELECT started_at, ended_at, block_key FROM agent_background WHERE ${overlap} ORDER BY started_at`)
+        .all(provider, nativeRef, b.endedAt, b.startedAt) as { started_at: number; ended_at: number; block_key: string }[]
+      const first = rows[0]
+      const [startedAt, key] = first && first.started_at < b.startedAt ? [first.started_at, first.block_key] : [b.startedAt, b.key]
+      const endedAt = Math.max(b.endedAt, ...rows.map((r) => r.ended_at))
+      if (rows.length === 1 && first!.started_at === startedAt && first!.ended_at === endedAt && first!.block_key === key) continue
+      stmt(db, `DELETE FROM agent_background WHERE ${overlap}`).run(provider, nativeRef, b.endedAt, b.startedAt)
+      stmt(db, 'INSERT INTO agent_background (provider, native_ref, started_at, ended_at, block_key) VALUES (?, ?, ?, ?, ?)').run(
+        provider, nativeRef, startedAt, endedAt, key,
+      )
+    }
   })
 }
 
@@ -60,15 +95,16 @@ const LAST_ACTIVITY = `max(
 const PROCESS_RUNNING = `(SELECT es.desktop_running FROM external_sessions es WHERE es.provider = t.provider AND es.native_ref = t.native_ref)`
 
 /**
- * Drops what the ledger no longer needs before `horizon` (epoch ms): turns that ended before it, open turns whose session
- * was last active before it (LAST_ACTIVITY: however long one still runs, it no longer reaches the week) unless a live
- * process holds it (PROCESS_RUNNING: turnEnd counts that one to now), and the read marks of sessions last active before
- * it (sessionsToScan lists none of them again).
+ * Drops what the ledger no longer needs before `horizon` (epoch ms): turns and background blocks that ended before it,
+ * open turns whose session was last active before it (LAST_ACTIVITY: however long one still runs, it no longer reaches
+ * the week) unless a live process holds it (PROCESS_RUNNING: turnEnd counts that one to now), and the read marks of
+ * sessions last active before it (sessionsToScan lists none of them again).
  */
 export function pruneAgentTurns(db: DatabaseSync, horizon: number): void {
   stmt(db, `DELETE FROM agent_turns AS t WHERE coalesce(t.ended_at, ${LAST_ACTIVITY}) < ? AND (t.ended_at IS NOT NULL OR ${PROCESS_RUNNING} IS NOT 1)`).run(
     horizon,
   )
+  stmt(db, 'DELETE FROM agent_background WHERE ended_at < ?').run(horizon)
   stmt(db, 'DELETE FROM agent_turn_reads WHERE activity < ?').run(horizon)
 }
 
@@ -92,7 +128,7 @@ const BOUND_SEQ = `(SELECT min(v.column1) FROM (VALUES ${['turn.started', 'turn.
  * else when Orbit stored it.
  */
 const workAt = (e: string) =>
-  `coalesce(CAST(unixepoch(json_extract(${e}.payload, '$.completedAt'), 'subsec') * 1000 AS INTEGER), CASE WHEN json_extract(${e}.payload, '$.replayed') IS NULL THEN ${e}.at END)`
+  `coalesce(${isoMs(`json_extract(${e}.payload, '$.completedAt')`)}, CASE WHEN json_extract(${e}.payload, '$.replayed') IS NULL THEN ${e}.at END)`
 
 /**
  * When the turn.started `s` says its turn began, by the same rule as workAt: the provider's start time its payload
@@ -100,7 +136,7 @@ const workAt = (e: string) =>
  * when Orbit stored it. A replayed start with no time of its own starts at its storing: only what Orbit saw from then on
  * counts, and the time before it, unknown, never does.
  */
-const startAt = (s: string) => `coalesce(CAST(unixepoch(json_extract(${s}.payload, '$.startedAt'), 'subsec') * 1000 AS INTEGER), ${s}.at)`
+const startAt = (s: string) => `coalesce(${isoMs(`json_extract(${s}.payload, '$.startedAt')`)}, ${s}.at)`
 
 /**
  * SQL true when the event `l` is a sign of its turn's own work: a tool call, a subagent's file write, an assistant
@@ -168,9 +204,9 @@ const turnEnd = (ended: string, activity: string, running: string, now: string, 
   `coalesce(${ended}, CASE WHEN coalesce(${running} = 1, ${now} - ${activity} < ${staleMs}) THEN ${now} ELSE ${activity} END)`
 
 /**
- * Time outside sessions spent in turns between `from` and `to`, from the ledger; a turn still open runs until `now` while
- * it is live by turnLive's rule, and otherwise to its last known activity (turnEnd), and never past the start of the next turn
- * of its session: a row read open whose prompt then fell out of Claude's read window is never closed by a later read,
+ * Time outside sessions spent working between `from` and `to`, from the ledger: in turns, and in background work outside
+ * them. A turn still open runs until `now` while it is live by turnLive's rule, and otherwise to its last known activity
+ * (turnEnd), and never past the start of the next turn of its session: a row read open whose prompt then fell out of Claude's read window is never closed by a later read,
  * which no longer lists it. A turn Orbit drove is counted from Orbit's
  * events, so a ledger turn is left out when a turn.started of its session's run (the run its listing is filed as, or a
  * run Orbit started on it) falls within it: from DRIVEN_SLACK_MS before its start to its end (now while open). Turns
@@ -178,11 +214,17 @@ const turnEnd = (ended: string, activity: string, running: string, now: string, 
  * earlier turns under its own ref, each with the provider's identity for it (turn_key), so the copies of a turn are
  * counted once, and all left out when Orbit drove any of them. A turn with no identity is never merged with another:
  * unrelated sessions' turns can share their times (Codex records whole seconds).
+ *
+ * A background block (agent_background) counts where it falls outside its own session's turns, Orbit's included (their
+ * ledger rows, each to where it ends as above), so a session counts once while it works, however many jobs run in it,
+ * and sessions working side by side add up. Orbit's events never count background work, so a block is never left out
+ * as driven. The copies of a block in a fork (one block_key) count once, as the least of any of them: a fork copies a job
+ * its parent started but never sees it end, so its copy can only run on past the parent's.
  */
 export function outsideTurnMs(db: DatabaseSync, from: number, to: number, now: number): number {
   // Materialized so each open turn's LAST_ACTIVITY is worked out once, not again for each use in turnEnd.
   const sql = `WITH copies AS MATERIALIZED (
-      SELECT t.provider, CASE WHEN t.turn_key = '' THEN 'r:' || t.rowid ELSE 'k:' || t.turn_key END AS ident, t.started_at, t.ended_at,
+      SELECT t.provider, t.native_ref, CASE WHEN t.turn_key = '' THEN 'r:' || t.rowid ELSE 'k:' || t.turn_key END AS ident, t.started_at, t.ended_at,
         CASE WHEN t.ended_at IS NULL THEN ${LAST_ACTIVITY} END AS activity,
         CASE WHEN t.ended_at IS NULL THEN ${PROCESS_RUNNING} END AS running,
         CASE WHEN t.ended_at IS NULL THEN (SELECT min(n.started_at) FROM agent_turns n
@@ -195,29 +237,66 @@ export function outsideTurnMs(db: DatabaseSync, from: number, to: number, now: n
       WHERE t.started_at < ?2 AND (t.ended_at IS NULL OR t.ended_at > ?1)
     ),
     ends AS (
-      SELECT provider, ident, started_at, driven, next_start, ${turnEnd('ended_at', 'activity', 'running', '?3', '?5')} AS ended_at FROM copies
+      SELECT provider, native_ref, ident, started_at, driven, next_start, ${turnEnd('ended_at', 'activity', 'running', '?3', '?5')} AS ended_at FROM copies
+    ),
+    -- Materialized: each background block below reads its session's rows of it.
+    clipped AS MATERIALIZED (
+      SELECT provider, native_ref, ident, started_at, driven, CASE WHEN next_start < ended_at THEN next_start ELSE ended_at END AS ended_at FROM ends
     ),
     turns AS (
-      SELECT min(started_at) AS started_at, max(CASE WHEN next_start < ended_at THEN next_start ELSE ended_at END) AS ended_at FROM ends
+      SELECT min(started_at) AS started_at, max(ended_at) AS ended_at FROM clipped
       GROUP BY provider, ident
       HAVING max(driven) = 0
+    ),
+    background AS (
+      SELECT min(max(0, min(b.ended_at, ?2) - max(b.started_at, ?1) - coalesce((
+          SELECT sum(max(0, min(b.ended_at, c.ended_at, ?2) - max(b.started_at, c.started_at, ?1))) FROM clipped c
+          WHERE c.provider = b.provider AND c.native_ref = b.native_ref), 0))) AS ms
+      FROM agent_background b
+      WHERE b.started_at < ?2 AND b.ended_at > ?1
+      GROUP BY b.provider, b.block_key
     )
-    SELECT coalesce(sum(max(0, min(ended_at, ?2) - max(started_at, ?1))), 0) AS ms FROM turns`
+    SELECT coalesce((SELECT sum(max(0, min(ended_at, ?2) - max(started_at, ?1))) FROM turns), 0)
+      + coalesce((SELECT sum(ms) FROM background), 0) AS ms`
   return Number((stmt(db, sql).get(from, to, now, DRIVEN_SLACK_MS, OUTSIDE_STALE_AFTER_MS) as { ms: number }).ms)
 }
 
-/** An outside session whose record the hours scan reads, with its newest known activity (epoch ms). */
+/**
+ * The newest step (epoch ms) of the background jobs the listed session `es` was last seen running (background_job_list),
+ * which the watcher reads again while they run; null when none shows one, when the list does not read as one, or once
+ * its process is gone (PROCESS_GONE: liveJobs' rule, the jobs died with it). A session whose record stays quiet while its
+ * jobs work (a Codex sub-agent writes its own rollout) is read again as they move, so its background blocks keep up.
+ */
+const JOBS_ACTIVITY = (es: string) =>
+  `CASE WHEN ${PROCESS_GONE(es)} OR NOT json_valid(${es}.background_job_list) THEN NULL
+    WHEN json_type(${es}.background_job_list) = 'array'
+    THEN (SELECT max(${isoMs(`json_extract(j.value, '$.activity.at')`)}) FROM json_each(${es}.background_job_list) j) END`
+
+/**
+ * Whether the listed session `es`'s desktop process is known gone (liveJobs' "process gone means no jobs" rule): never
+ * for a session Orbit drives, whose jobs run in Orbit's own process.
+ */
+const PROCESS_GONE = (es: string) => `(coalesce(${es}.desktop_running, 1) = 0 AND ${es}.driven_at IS NULL)`
+
+/** An outside session whose record the hours scan reads. */
 export interface SessionToScan {
   provider: Provider
   nativeRef: string
+  /** Its newest known activity (epoch ms): its listing's and its runs', which the ledger's turns are read against. */
   activity: number
+  /** What its read is marked at (markTurnsRead): that activity, or its running jobs' newest step when later. */
+  mark: number
+  /** Its desktop process is known gone (PROCESS_GONE): the background jobs its record shows still running died with it. */
+  processGone: boolean
 }
 
 /**
  * The Claude and Codex sessions whose turns may have changed: their newest activity is at or after `horizon` and past the
  * activity their turns were last read at (markTurnsRead), or they were never read. A session's activity is the newest of
- * its listing's (SESSION_ACTIVITY) and the last event of each run Orbit has on it: the watcher lists no session Orbit
- * runs, so one Orbit started and Chad continued in a terminal (`claude --resume`) is known to have moved only by the
+ * its listing's (SESSION_ACTIVITY) and the last event of each run Orbit has on it, and it is due again, and marked read
+ * (`mark`), by that or its running jobs' newest step (JOBS_ACTIVITY) when later: the record is read against its own
+ * activity, never stretched to a job's. (A mark past it feeds LAST_ACTIVITY too, which an open turn alone uses: that
+ * session's jobs are working while it runs.) The watcher lists no session Orbit runs, so one Orbit started and Chad continued in a terminal (`claude --resume`) is known to have moved only by the
  * answers imported into its run as events. Activity recorded late is still past the mark, so it is read whenever it
  * lands. An open turn alone is no reason to read again: whether it counts to now follows its process, else its session's
  * activity (turnEnd). outsideTurnMs leaves out the turns Orbit drove. A session with an active run (the one its listing is filed
@@ -226,19 +305,21 @@ export interface SessionToScan {
  */
 export function sessionsToScan(db: DatabaseSync, horizon: number): SessionToScan[] {
   const sql = `WITH s AS (
-      SELECT provider, native_ref, max(activity) AS activity FROM (
-        SELECT es.provider, es.native_ref, ${SESSION_ACTIVITY('es')} AS activity
+      SELECT provider, native_ref, max(activity) AS activity, max(max(activity), max(jobs)) AS mark, max(gone) AS gone FROM (
+        SELECT es.provider, es.native_ref, ${SESSION_ACTIVITY('es')} AS activity, coalesce(${JOBS_ACTIVITY('es')}, 0) AS jobs,
+          ${PROCESS_GONE('es')} AS gone
         FROM external_sessions es WHERE es.provider IN ('claude', 'codex')
         UNION ALL
-        SELECT o.provider, o.native_ref, o.last_event_at FROM runs o
+        SELECT o.provider, o.native_ref, o.last_event_at, 0, 0 FROM runs o
         WHERE o.provider IN ('claude', 'codex') AND o.native_ref IS NOT NULL AND o.last_event_at >= ?1
       ) GROUP BY provider, native_ref
     )
-    SELECT s.provider, s.native_ref AS nativeRef, s.activity
+    SELECT s.provider, s.native_ref AS nativeRef, s.activity, s.mark, s.gone
     FROM s LEFT JOIN agent_turn_reads r ON r.provider = s.provider AND r.native_ref = s.native_ref
-    WHERE s.activity >= ?1 AND (r.activity IS NULL OR s.activity > r.activity)
+    WHERE s.mark >= ?1 AND (r.activity IS NULL OR s.mark > r.activity)
       AND NOT EXISTS (SELECT 1 FROM external_sessions es JOIN runs o ON o.id = es.run_id
         WHERE es.provider = s.provider AND es.native_ref = s.native_ref AND o.status IN (${ACTIVE}))
       AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.provider = s.provider AND o.native_ref = s.native_ref AND o.status IN (${ACTIVE}))`
-  return stmt(db, sql).all(horizon) as unknown as SessionToScan[]
+  const rows = stmt(db, sql).all(horizon) as unknown as (Omit<SessionToScan, 'processGone'> & { gone: number })[]
+  return rows.map(({ gone, ...s }) => ({ ...s, processGone: gone === 1 }))
 }

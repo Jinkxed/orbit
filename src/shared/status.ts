@@ -12,6 +12,12 @@ export const OUTSIDE_STALE_AFTER_MS = 30 * 60_000
 export const BACKGROUND_STALE_AFTER_MS = 6 * 3_600_000
 
 /**
+ * Whether background work last seen alive at `at` (epoch ms) still counts at `now`: within BACKGROUND_STALE_AFTER_MS. The
+ * board (liveBackgroundJobs) asks it of the present; the agent hours ask it of each sign of life after the one before.
+ */
+export const backgroundFresh = (at: number, now: number): boolean => now - at < BACKGROUND_STALE_AFTER_MS
+
+/**
  * The newest sign of life of a session's background work (epoch ms): its record's newest write or any running agent's
  * latest step, whichever is later; null when neither is known.
  */
@@ -31,7 +37,7 @@ export function jobsActiveAt(jobs: readonly BackgroundJob[], recordActivityAt: s
 export function liveBackgroundJobs(jobs: readonly BackgroundJob[] | undefined, recordActivityAt: string | null, now: number): BackgroundJob[] {
   if (!jobs?.length) return []
   const at = jobsActiveAt(jobs, recordActivityAt)
-  const fresh = at !== null && now - at < BACKGROUND_STALE_AFTER_MS
+  const fresh = at !== null && backgroundFresh(at, now)
   return jobs.filter((j) => (j.kind === 'loop' ? j.until === undefined || now < Date.parse(j.until) : fresh))
 }
 

@@ -4,10 +4,10 @@ import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
 import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
-import { findRollout, rolloutFinder, rolloutThreadSource } from '../../providers/codex/rollout'
+import { findRollout, rolloutFinder, rolloutThreadSource, rolloutTurnSpans, type RolloutTurnsRead } from '../../providers/codex/rollout'
 import { isCompressedRecord } from '../thread/tail'
 import { codexSubagentJobs, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
-import type { ProviderHistory } from '../../providers/types'
+import type { BackgroundSpan, ProviderHistory } from '../../providers/types'
 import type { Thread } from '../../providers/codex/protocol/v2/Thread'
 import type { ThreadListParams } from '../../providers/codex/protocol/v2/ThreadListParams'
 import type { ThreadListResponse } from '../../providers/codex/protocol/v2/ThreadListResponse'
@@ -231,6 +231,49 @@ export async function listCodexSubRecords(codex: CodexCaller, recordPath: string
     left = left.filter((t) => !lineage.has(t.id))
   }
   return [...new Set(paths)].sort()
+}
+
+/** The most sub-agent rollouts whose turns codexSubagentSpans keeps, newest read last; past it the oldest is dropped. */
+const SPAN_CACHE_MAX = 512
+
+/**
+ * Each sub-agent rollout's turns as last read, by its listed path, with the write time and size they were read at and
+ * where that read stopped (RolloutTurnsRead), which the next read of the same rollout goes on from.
+ */
+const spanCache = new Map<string, { mtimeMs: number; size: number; spans: BackgroundSpan[]; read: RolloutTurnsRead }>()
+
+/**
+ * Read only: the turns of the sub-agent threads Codex session `nativeRef` spawned (listCodexSubRecords, found on disk by
+ * recordOnDisk), as the agent hours count its background work: each plain rollout written since `since` (epoch ms),
+ * read (rolloutTurnSpans) only when its write time or size moved since the last read, and then only what Codex appended
+ * since (from the start again should it have shrunk), a few at a time. A rollout
+ * Codex compressed (only once its thread finished) is never streamed, which can take GBs: it gives the turns read while
+ * it was plain, or none. A sub-agent listing that fails throws: the hours scan reads the session again later rather
+ * than mark it read without its background work. Empty when the session has no rollout.
+ */
+export async function codexSubagentSpans(
+  codex: CodexCaller,
+  nativeRef: string,
+  since: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<BackgroundSpan[]> {
+  const own = await findRollout(nativeRef, env)
+  if (!own) return []
+  const listed = await listCodexSubRecords(codex, own, nativeRef)
+  const read = await mapLimited(listed, 4, async (path) => {
+    const cached = spanCache.get(path)
+    const found = await recordOnDisk(path)
+    if (isCompressedRecord(found.path) || found.mtimeMs === null || found.size === null) return cached?.spans ?? []
+    if (found.mtimeMs < since) return []
+    if (cached?.mtimeMs === found.mtimeMs && cached.size === found.size) return cached.spans
+    const result = await rolloutTurnSpans(found.path, found.mtimeMs, cached && found.size >= cached.size ? cached.read : undefined)
+    spanCache.delete(path)
+    if (!result) return []
+    spanCache.set(path, { mtimeMs: found.mtimeMs, size: found.size, ...result })
+    if (spanCache.size > SPAN_CACHE_MAX) spanCache.delete(spanCache.keys().next().value!)
+    return result.spans
+  })
+  return read.flat()
 }
 
 /** At most this many thread ids per archived check (thread/list's includedThreadIds limit). */

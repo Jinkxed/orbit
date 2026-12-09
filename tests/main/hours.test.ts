@@ -6,13 +6,13 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHours, HOURS_HORIZON_MS, HOURS_REUSE_MS, scanOutsideTurns } from '../../src/main/hours'
 import { dbPath } from '../../src/main/paths'
-import type { ProviderHistoryTurn } from '../../src/main/providers/types'
+import type { BackgroundSpan, ProviderHistoryTurn } from '../../src/main/providers/types'
 import { markTurnsRead, outsideTurnMs, upsertOutsideTurns } from '../../src/main/store/agentTurns'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
 import { createRun } from '../../src/main/store/runs'
 import type { WorkSchedule } from '../../src/shared/schedule'
-import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
+import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { CliProvider, Provider, Run, RunStatus } from '../../src/shared/types'
 
 let root: string
@@ -78,7 +78,7 @@ const turn = (
 })
 
 /** What a record read gives the scan: its turns, and whether another process still runs its last turn. */
-type Record = { turns: ProviderHistoryTurn[]; openElsewhere?: boolean }
+type Record = { turns: ProviderHistoryTurn[]; openElsewhere?: boolean; background?: BackgroundSpan[]; readAgain?: true }
 
 const ledger = () => db.prepare('SELECT provider, native_ref, started_at, ended_at FROM agent_turns ORDER BY native_ref, started_at').all()
 
@@ -347,6 +347,280 @@ describe('scanOutsideTurns', () => {
     expect(ledger()).toEqual([{ provider: 'claude', native_ref: 'edge', started_at: at(2, 11), ended_at: null }])
     expect(outsideTurnMs(db, at(2, 0), stale, stale - 1)).toBe(stale - 1 - at(2, 11))
     expect(outsideTurnMs(db, at(2, 0), stale, stale)).toBe(30 * MIN)
+  })
+})
+
+describe('background work', () => {
+  /**
+   * A background span from `start` to `end` (null: still running), with its own newest step `lastAt` when given, named
+   * by its start unless `id` says otherwise.
+   */
+  const span = (start: number, end: number | null, lastAt?: number, id = `job-${start}`): BackgroundSpan => ({
+    id, startedAt: iso(start), endedAt: end === null ? null : iso(end), ...(lastAt === undefined ? {} : { lastAt: iso(lastAt) }),
+  })
+  const scan = (readHistory: ReturnType<typeof records>['readHistory'], now: number) => scanOutsideTurns({ db, readHistory, now, log: () => {} })
+  const blocks = () => db.prepare('SELECT native_ref, started_at, ended_at, block_key FROM agent_background ORDER BY native_ref, started_at').all()
+
+  it('keeps one row for a block read again after its earliest span left the read window, from the earliest start known', async () => {
+    outside('claude', 'c1', at(2, 12))
+    const both = records({ 'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 5))], background: [span(at(2, 10), at(2, 10, 20)), span(at(2, 10, 15), at(2, 12))] } })
+    await scan(both.readHistory, at(2, 12, 1))
+    touchOutside('c1', at(2, 12, 30))
+    // The window moved past the first span; the second still reads.
+    const later = records({ 'claude:c1': { turns: [], background: [span(at(2, 10, 15), at(2, 12))] } })
+    await scan(later.readHistory, at(2, 13))
+
+    expect(blocks()).toEqual([{ native_ref: 'c1', started_at: at(2, 10), ended_at: at(2, 12), block_key: `job-${at(2, 10)}` }])
+    expect(outsideTurnMs(db, at(2, 0), at(2, 13), at(2, 13))).toBe(5 * MIN + 2 * HOUR)
+  })
+
+  it('keeps the end of a block a later read sees less of, never giving back time already counted', async () => {
+    outside('claude', 'c1', at(2, 12))
+    const first = records({ 'claude:c1': { turns: [], background: [span(at(2, 10), at(2, 12))] } })
+    await scan(first.readHistory, at(2, 12, 1))
+    touchOutside('c1', at(2, 12, 30))
+    // The long job left the window (both its start and end are needed); a short one inside it still reads.
+    const later = records({ 'claude:c1': { turns: [], background: [span(at(2, 11), at(2, 11, 10))] } })
+    await scan(later.readHistory, at(2, 13))
+
+    expect(blocks()).toEqual([{ native_ref: 'c1', started_at: at(2, 10), ended_at: at(2, 12), block_key: `job-${at(2, 10)}` }])
+  })
+
+  it('counts a finished job as the board showed it: on for BACKGROUND_STALE_AFTER_MS past its last sign of life, however quiet', async () => {
+    outside('claude', 'c1', at(3, 2))
+    // Started at 18:00 beside a turn, and reported at 01:30 with nothing written between.
+    const { readHistory } = records({ 'claude:c1': { turns: [turn(at(2, 17, 50), at(2, 18))], background: [span(at(2, 18), at(3, 1, 30))] } })
+
+    await scan(readHistory, at(3, 3))
+
+    expect(outsideTurnMs(db, at(2, 0), at(3, 3), at(3, 3))).toBe(10 * MIN + BACKGROUND_STALE_AFTER_MS)
+  })
+
+  it("counts a fork's copy of a job it never saw end no further than the parent's copy that did", async () => {
+    outside('claude', 'parent', at(2, 10, 30))
+    outside('claude', 'fork', at(2, 15))
+    const { readHistory } = records({
+      'claude:parent': { turns: [turn(at(2, 9, 55), at(2, 10))], background: [span(at(2, 10), at(2, 10, 30), undefined, 'j')] },
+      // The fork copied the job's start but not its end, and is used every hour after.
+      'claude:fork': {
+        turns: [turn(at(2, 9, 55), at(2, 10)), ...[11, 12, 13, 14].map((h) => turn(at(2, h), at(2, h, 5)))],
+        background: [span(at(2, 10), null, undefined, 'j')],
+      },
+    })
+
+    await scan(readHistory, at(2, 16))
+
+    // Each session's own turns (the copied turn has no identity, so it counts in both), and the job once, as it ran.
+    expect(outsideTurnMs(db, at(2, 0), at(2, 16), at(2, 16))).toBe(5 * MIN + 5 * MIN + 4 * 5 * MIN + 30 * MIN)
+  })
+
+  it('marks a session read at its newest activity of all, its runs included, so a later run event makes it due again', async () => {
+    const run = newRun({ origin: 'orbit', nativeRef: 'c1' })
+    outside('claude', 'c1', at(2, 10))
+    db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(2, 11), run)
+    const { readHistory, reads } = records({ 'claude:c1': [turn(at(2, 9), at(2, 9, 30))] })
+
+    await scan(readHistory, at(2, 12))
+    expect(db.prepare("SELECT activity FROM agent_turn_reads WHERE native_ref = 'c1'").get()).toEqual({ activity: at(2, 11) })
+    db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(2, 11, 30), run)
+    await scan(readHistory, at(2, 12, 1))
+    expect(reads).toEqual(['claude:c1', 'claude:c1'])
+  })
+
+  it("hands each record read the scan's horizon, so a late closing week reads background work that far back", async () => {
+    outside('codex', 'x1', at(2, 10))
+    const { readHistory } = records({})
+
+    await scanOutsideTurns({ db, readHistory, now: at(2, 12), horizon: at(0, 0), log: () => {} })
+
+    expect(readHistory).toHaveBeenCalledWith('codex', 'x1', at(0, 0))
+  })
+
+  it("counts a sub-agent turn its own record times as it says, never kept alive by its session's later activity", async () => {
+    outside('codex', 'x1', at(2, 17))
+    const { readHistory } = records({
+      // A sub-agent that died mid-turn at 9:30 (its rollout last written then), under a session used every hour after.
+      'codex:x1': {
+        turns: [9, 10, 11, 12, 13, 14, 15, 16].map((h) => turn(at(2, h), at(2, h, 5))),
+        background: [{ ...span(at(2, 9, 10), null, at(2, 9, 30)), ownRecord: true }, { ...span(at(2, 16, 10), at(2, 16, 40)), ownRecord: true }],
+      },
+    })
+
+    await scan(readHistory, at(2, 18))
+
+    expect(outsideTurnMs(db, at(2, 0), at(2, 18), at(2, 18))).toBe(8 * 5 * MIN + 20 * MIN + 30 * MIN)
+  })
+
+  it('never merges the blocks of unrelated sessions that start at the same moment', async () => {
+    outside('codex', 'x1', at(2, 10))
+    outside('codex', 'x2', at(2, 10))
+    const { readHistory } = records({
+      'codex:x1': { turns: [], background: [span(at(2, 9), at(2, 9, 30), undefined, 'a')] },
+      'codex:x2': { turns: [], background: [span(at(2, 9), at(2, 10), undefined, 'b')] },
+    })
+
+    await scan(readHistory, at(2, 12))
+
+    expect(outsideTurnMs(db, at(2, 0), at(2, 12), at(2, 12))).toBe(30 * MIN + HOUR)
+  })
+
+  it("reads a session's turns against its own activity, never stretched to its jobs' later steps", async () => {
+    outside('claude', 'c1', at(2, 10))
+    const jobs = JSON.stringify([{ id: 'a1', kind: 'agent', name: 'Review', startedAt: iso(at(2, 9, 30)), activity: { tool: null, text: null, at: iso(at(2, 20)) } }])
+    db.prepare("UPDATE external_sessions SET background_job_list = ? WHERE native_ref = 'c1'").run(jobs)
+    // The last turn was cut off with no end at 9:00; its record was last written at 10:00.
+    const { readHistory } = records({ 'claude:c1': [turn(at(2, 9), null, 'interrupted')] })
+
+    await scan(readHistory, at(2, 21))
+
+    expect(ledger()).toEqual([{ provider: 'claude', native_ref: 'c1', started_at: at(2, 9), ended_at: at(2, 10) }])
+    expect(db.prepare("SELECT activity FROM agent_turn_reads WHERE native_ref = 'c1'").get()).toEqual({ activity: at(2, 20) })
+  })
+
+  it("counts a session's background work outside its turns once, however many jobs overlap, and sessions side by side add up", async () => {
+    outside('claude', 'c1', at(2, 10, 10))
+    outside('codex', 'x1', at(2, 10))
+    const { readHistory } = records({
+      // Turns 9:00-9:20 and 10:00-10:10; an agent 9:10-10:00 and a shell 9:15-9:50 beside it: working 9:00-10:10.
+      'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 20)), turn(at(2, 10), at(2, 10, 10))], background: [span(at(2, 9, 10), at(2, 10)), span(at(2, 9, 15), at(2, 9, 50))] },
+      // Another session working 9:00-10:00 at the same time, its sub-agent's turn inside its own.
+      'codex:x1': { turns: [turn(at(2, 9), at(2, 10))], background: [span(at(2, 9, 30), at(2, 9, 40))] },
+    })
+
+    await scan(readHistory, at(2, 12))
+
+    expect(outsideTurnMs(db, at(2, 0), at(2, 12), at(2, 12))).toBe(70 * MIN + 60 * MIN)
+    // Only the part inside the range asked about counts.
+    expect(outsideTurnMs(db, at(2, 9, 30), at(2, 9, 45), at(2, 12))).toBe(15 * MIN + 15 * MIN)
+  })
+
+  it("counts background work beside a session Orbit drives, whose turns Orbit's events count", async () => {
+    const run = newRun({ origin: 'orbit', nativeRef: 'c1' })
+    events(run, ['turn.started', at(2, 9)], ['turn.completed', at(2, 9, 20)])
+    outside('claude', 'c1', at(2, 9, 50), run)
+    const { readHistory } = records({ 'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 20))], background: [span(at(2, 9, 10), at(2, 9, 50))] } })
+
+    const result = await createHours({ db, schedule: () => SCHEDULE, calendar: () => ({ provider: 'claude', resetsAt: null }), readHistory, now: () => at(2, 12), log: () => {} }).get()
+
+    expect(result.agentMs).toBe(50 * MIN)
+  })
+
+  it('counts a running job to its newest sign of life, and closes it at its end once read again', async () => {
+    outside('claude', 'c1', at(2, 9, 20))
+    const running = records({ 'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 20))], background: [span(at(2, 9, 10), null, at(2, 9, 45))] } })
+    await scan(running.readHistory, at(2, 9, 50))
+    expect(outsideTurnMs(db, at(2, 0), at(2, 12), at(2, 9, 50))).toBe(45 * MIN)
+
+    touchOutside('c1', at(2, 10, 30))
+    const finished = records({ 'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 20))], background: [span(at(2, 9, 10), at(2, 10, 30))] } })
+    await scan(finished.readHistory, at(2, 11))
+    expect(outsideTurnMs(db, at(2, 0), at(2, 12), at(2, 11))).toBe(90 * MIN)
+    expect(db.prepare('SELECT started_at, ended_at FROM agent_background').all()).toEqual([{ started_at: at(2, 9, 10), ended_at: at(2, 10, 30) }])
+  })
+
+  it('stops counting a job once it shows no sign of life for BACKGROUND_STALE_AFTER_MS, though the session is used again later', async () => {
+    outside('claude', 'c1', at(3, 10, 10))
+    const { readHistory } = records({
+      // A shell started at 9:10 on Wednesday that never reported; the session is used again Thursday at 10:00.
+      'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 20)), turn(at(3, 10), at(3, 10, 10))], background: [span(at(2, 9, 10), null)] },
+    })
+
+    await scan(readHistory, at(3, 12))
+
+    // Its stretch ends at the turn's end, the last sign of life within the bound: nothing more than the turns.
+    expect(at(3, 10) - at(2, 9, 20)).toBeGreaterThan(BACKGROUND_STALE_AFTER_MS)
+    expect(outsideTurnMs(db, at(2, 0), at(3, 12), at(3, 12))).toBe(30 * MIN)
+  })
+
+  it('counts the copies of a block in a fork once, as it counts the copies of a turn', async () => {
+    outside('claude', 'parent', at(2, 9, 50))
+    outside('claude', 'fork', at(2, 9, 50))
+    const record = { turns: [{ ...turn(at(2, 9), at(2, 9, 20)), turnId: 't1' }], background: [span(at(2, 9, 10), at(2, 9, 50))] }
+    const { readHistory } = records({ 'claude:parent': record, 'claude:fork': record })
+
+    await scan(readHistory, at(2, 12))
+
+    expect(outsideTurnMs(db, at(2, 0), at(2, 12), at(2, 12))).toBe(50 * MIN)
+  })
+
+  it('reads a session again as its running jobs move, though its own record stays quiet', async () => {
+    outside('codex', 'x1', at(2, 9, 20))
+    const jobs = (step: number) => JSON.stringify([{ id: 'a1', kind: 'agent', name: 'Review', startedAt: iso(at(2, 9, 10)), activity: { tool: null, text: null, at: iso(step) } }])
+    db.prepare("UPDATE external_sessions SET background_job_list = ? WHERE native_ref = 'x1'").run(jobs(at(2, 9, 30)))
+    const { readHistory, reads } = records({ 'codex:x1': { turns: [turn(at(2, 9), at(2, 9, 20))], background: [span(at(2, 9, 10), null, at(2, 9, 30))] } })
+
+    await scan(readHistory, at(2, 9, 31))
+    await scan(readHistory, at(2, 9, 32))
+    expect(reads).toEqual(['codex:x1'])
+
+    db.prepare("UPDATE external_sessions SET background_job_list = ? WHERE native_ref = 'x1'").run(jobs(at(2, 9, 40)))
+    await scan(readHistory, at(2, 9, 41))
+    expect(reads).toEqual(['codex:x1', 'codex:x1'])
+  })
+
+  it("counts a job its record still shows running only to its own newest step once the session's process is gone, keeping what was counted while it ran", async () => {
+    const running = (value: number) => db.prepare("UPDATE external_sessions SET desktop_running = ? WHERE native_ref = 'c1'").run(value)
+    const shell = span(at(2, 9), null)
+    outside('claude', 'c1', at(2, 10, 30))
+    running(1)
+    const first = records({ 'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 5)), turn(at(2, 10, 25), at(2, 10, 30))], background: [shell] } })
+    await scan(first.readHistory, at(2, 10, 31))
+    expect(blocks()).toEqual([{ native_ref: 'c1', started_at: at(2, 9), ended_at: at(2, 10, 30), block_key: shell.id }])
+
+    // The shell died with the process (no end line); the session was used again later, then its process ended too.
+    running(0)
+    touchOutside('c1', at(2, 15, 5))
+    const later = records({
+      'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 5)), turn(at(2, 10, 25), at(2, 10, 30)), turn(at(2, 13), at(2, 13, 5)), turn(at(2, 15), at(2, 15, 5))], background: [shell] },
+    })
+    await scan(later.readHistory, at(2, 16))
+
+    expect(blocks()).toEqual([{ native_ref: 'c1', started_at: at(2, 9), ended_at: at(2, 10, 30), block_key: shell.id }])
+    expect(outsideTurnMs(db, at(2, 0), at(2, 16), at(2, 16))).toBe(90 * MIN + 10 * MIN)
+  })
+
+  it('counts a running job through the session\'s later signs while its process holds it', async () => {
+    outside('claude', 'c1', at(2, 15, 5))
+    db.prepare("UPDATE external_sessions SET desktop_running = 1 WHERE native_ref = 'c1'").run()
+    const { readHistory } = records({
+      'claude:c1': { turns: [turn(at(2, 9), at(2, 9, 5)), turn(at(2, 13), at(2, 13, 5)), turn(at(2, 15), at(2, 15, 5))], background: [span(at(2, 9), null)] },
+    })
+
+    await scan(readHistory, at(2, 16))
+
+    expect(outsideTurnMs(db, at(2, 0), at(2, 16), at(2, 16))).toBe(6 * HOUR + 5 * MIN)
+  })
+
+  it("leaves no jobs' step to read a session again by once its process is gone, and a job list that is not JSON never stops the scan", async () => {
+    outside('claude', 'gone', at(2, 9, 20))
+    outside('claude', 'bad', at(2, 9, 20))
+    const jobs = JSON.stringify([{ id: 'a1', kind: 'agent', name: 'Review', startedAt: iso(at(2, 9, 10)), activity: { tool: null, text: null, at: iso(at(2, 9, 40)) } }])
+    db.prepare("UPDATE external_sessions SET background_job_list = ?, desktop_running = 0 WHERE native_ref = 'gone'").run(jobs)
+    db.prepare("UPDATE external_sessions SET background_job_list = '[{\"id\":' WHERE native_ref = 'bad'").run()
+    const { readHistory } = records({ 'claude:gone': [turn(at(2, 9), null, 'interrupted')], 'claude:bad': [turn(at(2, 9), at(2, 9, 20))] })
+
+    await scan(readHistory, at(2, 10))
+
+    expect(db.prepare('SELECT native_ref, activity FROM agent_turn_reads ORDER BY native_ref').all()).toEqual([
+      { native_ref: 'bad', activity: at(2, 9, 20) },
+      { native_ref: 'gone', activity: at(2, 9, 20) },
+    ])
+    // The cut-off turn ends at the record's own last write, not the dead job's step.
+    expect(ledger()).toContainEqual({ provider: 'claude', native_ref: 'gone', started_at: at(2, 9), ended_at: at(2, 9, 20) })
+  })
+
+  it('stores the turns of a session whose background work was only partly read, reads it again, and never holds up the closing week for it', async () => {
+    outside('codex', 'x1', at(2, 9, 20))
+    const { readHistory, reads } = records({ 'codex:x1': { turns: [turn(at(2, 9), at(2, 9, 20))], readAgain: true } })
+    const closing = { start: at(2, 0), end: at(3, 0) }
+
+    expect(await scanOutsideTurns({ db, readHistory, now: at(2, 10), closing, log: () => {} })).toBe(true)
+    expect(ledger()).toEqual([{ provider: 'codex', native_ref: 'x1', started_at: at(2, 9), ended_at: at(2, 9, 20) }])
+    expect(db.prepare('SELECT * FROM agent_turn_reads').all()).toEqual([])
+
+    await scan(readHistory, at(2, 11))
+    expect(reads).toEqual(['codex:x1', 'codex:x1'])
+    expect(ledger()).toHaveLength(1)
   })
 })
 

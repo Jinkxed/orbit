@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { CODEX_ARCHIVED_CHECK, codexSource, DOT_ROLLOUT_MISS_MS, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
+import { CODEX_ARCHIVED_CHECK, codexSource, codexSubagentSpans, DOT_ROLLOUT_MISS_MS, SUBAGENT_CODEX_SOURCES } from '../../../../src/main/outside/sources/codex'
 import { COMPRESSED_SUFFIX, readThread } from '../../../../src/main/outside/thread/tail'
 import { rolloutThreadSource } from '../../../../src/main/providers/codex/rollout'
 import type { Thread } from '../../../../src/main/providers/codex/protocol/v2/Thread'
@@ -509,4 +509,51 @@ describe('rolloutThreadSource', () => {
       expect(await rolloutThreadSource(compressed)).toBeUndefined()
       expect(await rolloutThreadSource(join(dir, 'gone.jsonl'))).toBeUndefined()
     }))
+})
+
+describe('codexSubagentSpans', () => {
+  const lifecycle = (type: string, time: string) => JSON.stringify({ timestamp: time, type: 'event_msg', payload: { type } })
+
+  it("gives the turns of the session's sub-agent rollouts written since the time asked, leaving out compressed ones", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'orbit-codex-spans-'))
+    try {
+      const folder = join(home, 'sessions', '2026', '12', '01')
+      mkdirSync(folder, { recursive: true })
+      const file = (id: string, lines: string[], written: number, suffix = '') => {
+        const path = join(folder, `rollout-2026-12-01T09-00-00-${id}.jsonl${suffix}`)
+        writeFileSync(path, lines.join('\n') + '\n')
+        utimesSync(path, new Date(written), new Date(written))
+        return path
+      }
+      const since = Date.parse('2026-12-01T00:00:00.000Z')
+      file('session', [lifecycle('task_started', '2026-12-01T09:00:00.000Z'), lifecycle('task_complete', '2026-12-01T09:10:00.000Z')], since + 1)
+      const fresh = file('sub-a', [lifecycle('task_started', '2026-12-01T09:05:00.000Z'), lifecycle('task_complete', '2026-12-01T09:40:00.000Z')], since + 2)
+      const old = file('sub-old', [lifecycle('task_started', '2026-11-20T09:00:00.000Z'), lifecycle('task_complete', '2026-11-20T10:00:00.000Z')], since - 1)
+      // Codex lists a compressed rollout by the plain path its state keeps.
+      const packed = file('sub-zst', [], since + 3, COMPRESSED_SUFFIX).slice(0, -COMPRESSED_SUFFIX.length)
+      const children = [fresh, old, packed].map((path, i) => ({ ...thread(`sub-${i}`, 1_000), source: { subAgent: 'review' }, parentThreadId: 'session', path }))
+      let failing = false
+      const codex = {
+        async call<T>(_method: string, params: unknown): Promise<T> {
+          if (failing) throw new Error('no app-server')
+          const listed = (params as ThreadListParams).archived ? [] : children
+          return { data: listed, nextCursor: null, backwardsCursor: null, readStates: null } as ThreadListResponse as T
+        },
+      }
+      const read = () => codexSubagentSpans(codex as never, 'session', since, { CODEX_HOME: home })
+      const subA = { id: 'rollout-2026-12-01T09-00-00-sub-a.jsonl@2026-12-01T09:05:00.000Z', startedAt: '2026-12-01T09:05:00.000Z', endedAt: '2026-12-01T09:40:00.000Z', ownRecord: true }
+
+      expect(await read()).toEqual([subA])
+      // Once Codex compressed a rollout read before, its turns as read then still count, never streamed again.
+      renameSync(fresh, fresh + COMPRESSED_SUFFIX)
+      expect(await read()).toEqual([subA])
+      // A listing that fails throws, so the hours scan reads the session again rather than mark it read without them.
+      failing = true
+      await expect(read()).rejects.toThrow('no app-server')
+      // A session with no rollout has none.
+      expect(await codexSubagentSpans(codex as never, 'missing', since, { CODEX_HOME: home })).toEqual([])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

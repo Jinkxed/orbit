@@ -180,6 +180,21 @@ CREATE TABLE IF NOT EXISTS agent_turns (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_turns_started ON agent_turns(started_at);
 
+-- Each outside session's background work beside its turns (Claude's background agents, shells and workflows, Codex's
+-- sub-agent threads' turns), its spans merged into blocks (epoch ms): the agent hours count a block where it falls
+-- outside its session's turns. A block read again merges into the rows it overlaps, so one row stands for it.
+CREATE TABLE IF NOT EXISTS agent_background (
+  provider TEXT NOT NULL,
+  native_ref TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  -- The identity of the block's earliest span (a Claude job id, a Codex sub-agent rollout's name and turn start), which a
+  -- fork's copy of the block shares: copies are counted once by it.
+  block_key TEXT NOT NULL,
+  PRIMARY KEY (provider, native_ref, started_at)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_background_ended ON agent_background(ended_at);
+
 -- The activity (epoch ms) each outside session's turns were last read into agent_turns at: the hours scan reads a
 -- session again only once its activity moves past it. It is also the last known activity that ends a turn left open once
 -- its session goes quiet, when the session's listing is gone.

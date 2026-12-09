@@ -4,6 +4,7 @@ import { textLine } from '../../../shared/text'
 import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
 import { serialByKey } from '../../serial'
+import type { BackgroundSpan } from '../types'
 import { blocks, NEWLINE, textOf, type Entry } from './history'
 import { WAKEUP_JOB_ID } from './stopLoop'
 
@@ -64,6 +65,11 @@ export interface JobScan {
   pendingCalls: Map<string, PendingCall>
   /** When each one-shot loop not fired yet is due (`nextFireAt`, epoch ms), by job id: the first firing after it ends it. */
   oneShots: Map<string, number>
+  /**
+   * When given, each job that ends with both its start and its end read (a loop's aside: waiting to fire is not work)
+   * is added here: what the agent hours count of a session's finished background work.
+   */
+  ended?: BackgroundSpan[]
 }
 
 export const newJobScan = (): JobScan => ({ jobs: new Map(), pendingCalls: new Map(), oneShots: new Map() })
@@ -106,6 +112,7 @@ const scans = new Map<string, ScanState>()
  */
 export function applyEntry(e: ScanEntry, scan: JobScan): void {
   if (e.isSidechain) return
+  const at = timeOf(e)
   if (e.type === 'user') {
     const result = blocks(e.message?.content).find((b) => b.type === 'tool_result')
     if (result) {
@@ -114,26 +121,24 @@ export function applyEntry(e: ScanEntry, scan: JobScan): void {
       if (call) scan.pendingCalls.delete(callId!)
       // A CronDelete ends its job once it worked: one declined or failed (an error result) leaves the job running.
       if (call?.tool === 'delete') {
-        if (result.is_error !== true) end(call.jobId, scan)
+        if (result.is_error !== true) end(call.jobId, scan, at)
         return
       }
       const prompt = call?.prompt
-      const startedAt = timeOf(e)
-      if (wokeUp(e.toolUseResult, prompt, startedAt, scan)) return
+      if (wokeUp(e.toolUseResult, prompt, at, scan)) return
       const started = startedJob(e.toolUseResult, prompt)
       if (!started || scan.jobs.has(started.id)) return
       const { dueAt, ...job } = started
       const launchId = job.kind === 'shell' ? callId : undefined
-      const until = job.kind === 'loop' ? loopUntil(dueAt, startedAt, e.version) : undefined
-      scan.jobs.set(job.id, { ...job, startedAt, ...(until ? { until } : {}), ...(launchId ? { launchId } : {}) })
+      const until = job.kind === 'loop' ? loopUntil(dueAt, at, e.version) : undefined
+      scan.jobs.set(job.id, { ...job, startedAt: at, ...(until ? { until } : {}), ...(launchId ? { launchId } : {}) })
       if (dueAt !== undefined) scan.oneShots.set(job.id, dueAt)
       return
     }
-    const firedAt = e.wakeupSource === LOOP_FIRED ? timeOf(e) : null
-    if (firedAt !== null) endFired(Date.parse(firedAt), scan)
-    endNotified(textOf(e.message?.content), scan)
+    if (e.wakeupSource === LOOP_FIRED && at !== null) endFired(at, scan)
+    endNotified(textOf(e.message?.content), scan, at)
   } else if (e.type === 'queue-operation' && typeof e.content === 'string') {
-    endNotified(e.content, scan)
+    endNotified(e.content, scan, at)
   } else if (e.type === 'assistant') {
     for (const b of blocks(e.message?.content)) {
       if (b.type !== 'tool_use' || typeof b.name !== 'string') continue
@@ -147,7 +152,7 @@ export function applyEntry(e: ScanEntry, scan: JobScan): void {
         continue
       }
       const named = STOP_TOOLS.has(b.name) ? (input.task_id ?? input.shell_id) : null
-      if (typeof named === 'string') end(named, scan)
+      if (typeof named === 'string') end(named, scan, at)
     }
   }
 }
@@ -174,7 +179,7 @@ function wokeUp(result: unknown, prompt: string | undefined, at: string | null, 
   const r = (result ?? {}) as { scheduledFor?: unknown; clampedDelaySeconds?: unknown; stopped?: unknown }
   if (typeof r.scheduledFor !== 'number' || typeof r.clampedDelaySeconds !== 'number') return false
   if (r.stopped === true) {
-    end(WAKEUP_JOB_ID, scan)
+    end(WAKEUP_JOB_ID, scan, at)
     return true
   }
   const known = scan.jobs.get(WAKEUP_JOB_ID)
@@ -230,20 +235,23 @@ function startedJob(
   return resumed ? { id: resumed, kind: 'agent', name: null } : null
 }
 
-/** Ends a job: it no longer runs, nor waits to fire. */
-function end(id: string, scan: JobScan): void {
+/** Ends a job at `at` (ISO; null when the line has no time): it no longer runs, nor waits to fire. */
+function end(id: string, scan: JobScan, at: string | null): void {
+  const job = scan.jobs.get(id)
+  if (scan.ended && job && job.kind !== 'loop' && job.startedAt !== null && at !== null) scan.ended.push({ id: `${id}@${job.startedAt}`, startedAt: job.startedAt, endedAt: at })
   scan.jobs.delete(id)
   scan.oneShots.delete(id)
 }
 
-/** Ends every job a task-notification in this text names. */
-function endNotified(text: string, scan: JobScan): void {
-  if (text.includes('<task-notification>')) for (const m of text.matchAll(TASK_ID_RE)) end(m[1]!, scan)
+/** Ends, at `at`, every job a task-notification in this text names. */
+function endNotified(text: string, scan: JobScan, at: string | null): void {
+  if (text.includes('<task-notification>')) for (const m of text.matchAll(TASK_ID_RE)) end(m[1]!, scan, at)
 }
 
-/** A scheduled prompt fired at `at` (epoch ms): every one-shot loop due by then has run, and the CLI deleted it. */
-function endFired(at: number, scan: JobScan): void {
-  for (const [id, dueAt] of scan.oneShots) if (dueAt <= at) end(id, scan)
+/** A scheduled prompt fired at `at` (ISO): every one-shot loop due by then has run, and the CLI deleted it. */
+function endFired(at: string, scan: JobScan): void {
+  const firedAt = Date.parse(at)
+  for (const [id, dueAt] of scan.oneShots) if (dueAt <= firedAt) end(id, scan, at)
 }
 
 /** Whether a raw line can start or end a job; only those are parsed when a resumed scan reads new bytes. */

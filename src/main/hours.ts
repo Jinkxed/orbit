@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { msFromIso } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { parseSchedule, scheduledMs, weekHours, weekStart, type WeekHours, type WorkSchedule } from '../shared/schedule'
+import { BACKGROUND_STALE_AFTER_MS, backgroundFresh } from '../shared/status'
 import type { CliProvider, Provider } from '../shared/types'
 import { inBatches, watchedLastTurn } from './outside/observe'
 import type { ProviderHistory } from './providers/types'
@@ -12,7 +13,9 @@ import {
   outsideTurnMs,
   pruneAgentTurns,
   sessionsToScan,
+  upsertBackground,
   upsertOutsideTurns,
+  type BackgroundBlock,
   type OutsideTurn,
   type SessionToScan,
 } from './store/agentTurns'
@@ -27,11 +30,20 @@ export const HOURS_HORIZON_MS = 8 * 24 * 60 * 60_000
 /** How long a get() answers with the last result, while the schedule and the week's start are unchanged. */
 export const HOURS_REUSE_MS = 30_000
 
-/** What the hours scan reads of a session's record: its turns, oldest first, and whether another process runs its last. */
-export type TurnsRecord = Pick<ProviderHistory, 'turns' | 'openElsewhere'>
+/**
+ * What the hours scan reads of a session's record: its turns, oldest first, whether another process runs its last, and
+ * the background work it ran beside them.
+ */
+export type TurnsRecord = Pick<ProviderHistory, 'turns' | 'openElsewhere' | 'background'> & {
+  /** Its background work could not all be read (a Codex sub-agent listing failed): what was read is stored, unmarked. */
+  readAgain?: true
+}
 
-/** Reads a provider's record of an outside session; null when no record is found for it. */
-export type ReadTurns = (provider: Provider, nativeRef: string) => Promise<TurnsRecord | null>
+/**
+ * Reads a provider's record of an outside session, with what it knows of its work since `since` (epoch ms, the scan's
+ * horizon); null when no record is found for it.
+ */
+export type ReadTurns = (provider: Provider, nativeRef: string, since: number) => Promise<TurnsRecord | null>
 
 /**
  * A session's turns as ledger rows: only what the record says. A turn its record shows no start for is left out. Each
@@ -60,12 +72,65 @@ function ledgerTurns(record: TurnsRecord, activity: number): OutsideTurn[] {
 }
 
 /**
- * Reads into the ledger the turns of every Claude and Codex session (listed, or one Orbit has a run on) active since
+ * The session's background work (TurnsRecord.background) as ledger rows: its spans merged where they overlap or touch,
+ * one row per merged block, named by its earliest span's identity, which a fork's copy of it shares (outsideTurnMs counts
+ * a block only where it falls outside its session's turns). A span its own record times (ownRecord: a Codex sub-agent's
+ * turn) counts as that record says: to its end, or while it runs, to its own last write. Any other counts as the board
+ * shows it Working, by liveBackgroundJobs' rule: from its start, through each sign of life the record shows (its turns' starts, last lines
+ * and ends, its own newest step, the session's last activity, its end) that comes within BACKGROUND_STALE_AFTER_MS of
+ * the one before, and once finished, on for BACKGROUND_STALE_AFTER_MS past the last of those (up to its end), as the
+ * board kept showing it; while it runs, up to its last such sign. So a job that died without a word never counts past
+ * that stretch, however much later the session is used again. Once the session's process is known gone (`processGone`),
+ * one its record still shows running died with it, as the board no longer shows it (liveJobs): it counts only to its own
+ * newest step, and what an earlier read counted while the process ran stays (upsertBackground keeps a block's end).
+ */
+function backgroundBlocks(record: TurnsRecord, activity: number, processGone: boolean): BackgroundBlock[] {
+  if (!record.background?.length) return []
+  const signs = [activity]
+  for (const t of record.turns) {
+    for (const v of [t.startedAt, t.lastAt, t.endedAt]) {
+      const ms = msFromIso(v)
+      if (ms !== null) signs.push(ms)
+    }
+  }
+  const spans: BackgroundBlock[] = []
+  for (const span of record.background) {
+    const start = msFromIso(span.startedAt)
+    if (start === null) continue
+    // A finished span's end is its last sign of life: what comes after it only runs the chain past the end it is held to.
+    const end = msFromIso(span.endedAt)
+    const last = end ?? msFromIso(span.lastAt)
+    let reached = start
+    if (span.ownRecord || (end === null && processGone)) reached = last ?? start
+    else {
+      for (const sign of (last === null ? [...signs] : [...signs, last]).sort((a, b) => a - b)) {
+        if (sign <= reached) continue
+        if (!backgroundFresh(reached, sign)) break
+        reached = sign
+      }
+      // A finished job showed Working for BACKGROUND_STALE_AFTER_MS past its last sign of life, however quiet.
+      if (end !== null) reached = Math.min(end, reached + BACKGROUND_STALE_AFTER_MS)
+    }
+    if (reached > start) spans.push({ key: span.id, startedAt: start, endedAt: reached })
+  }
+  spans.sort((a, b) => a.startedAt - b.startedAt)
+  const blocks: BackgroundBlock[] = []
+  for (const span of spans) {
+    const open = blocks.at(-1)
+    if (open && span.startedAt <= open.endedAt) open.endedAt = Math.max(open.endedAt, span.endedAt)
+    else blocks.push(span)
+  }
+  return blocks
+}
+
+/**
+ * Reads into the ledger the turns and background blocks of every Claude and Codex session (listed, or one Orbit has a run on) active since
  * the horizon (normally HOURS_HORIZON_MS before `now`) whose activity moved past its last read (or that was never read; sessionsToScan); records
  * are read a few at a time (inBatches). A session
  * whose record cannot be read is logged and skipped, and one with no record found is skipped: neither is marked read, so
- * the next scan reads it again. The others are still stored. Then, in one transaction: every read session's turns and
- * read mark, and the pruning of what is past the horizon. Gemini's outside sessions are not listed by Orbit, so none are
+ * the next scan reads it again. The others are still stored, and marked read unless their background work was only partly
+ * read (TurnsRecord.readAgain: due again, yet never holding up the closing week). Then, in one transaction: every read
+ * session's turns, blocks and read mark, and the pruning of what is past the horizon. Gemini's outside sessions are not listed by Orbit, so none are
  * read. False when a record needed for the closing week failed to read and the comparison must wait.
  */
 export async function scanOutsideTurns(deps: {
@@ -81,13 +146,16 @@ export async function scanOutsideTurns(deps: {
   const horizon = deps.horizon ?? now - HOURS_HORIZON_MS
   const log = deps.log ?? console.warn
   let closingComplete = true
-  const read: { session: SessionToScan; turns: OutsideTurn[] }[] = []
+  const read: { session: SessionToScan; turns: OutsideTurn[]; blocks: BackgroundBlock[]; readAgain: boolean }[] = []
   await inBatches(sessionsToScan(db, horizon), () => false, async (session) => {
     try {
       // Missing records may never appear. Leave those sessions due for live reads, and close the week with the
       // evidence available. A thrown read error is retriable and can defer closing.
-      const record = await readHistory(session.provider, session.nativeRef)
-      if (record) read.push({ session, turns: ledgerTurns(record, session.activity) })
+      const record = await readHistory(session.provider, session.nativeRef, horizon)
+      if (record) {
+        const blocks = backgroundBlocks(record, session.activity, session.processGone)
+        read.push({ session, turns: ledgerTurns(record, session.activity), blocks, readAgain: record.readAgain === true })
+      }
     } catch (err) {
       const closing = deps.closing
       if (closing && session.activity >= closing.start) {
@@ -100,9 +168,10 @@ export async function scanOutsideTurns(deps: {
     }
   })
   transaction(db, () => {
-    for (const { session: s, turns } of read) {
+    for (const { session: s, turns, blocks, readAgain } of read) {
       upsertOutsideTurns(db, s.provider, s.nativeRef, turns)
-      markTurnsRead(db, s.provider, s.nativeRef, s.activity)
+      upsertBackground(db, s.provider, s.nativeRef, blocks)
+      if (!readAgain) markTurnsRead(db, s.provider, s.nativeRef, s.mark)
     }
     pruneAgentTurns(db, horizon)
   })

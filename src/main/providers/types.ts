@@ -96,6 +96,26 @@ export interface ProviderHistoryTurn {
   lastAt?: string | null
 }
 
+/**
+ * A stretch of background work: from its start to its end (null while it still runs), with its newest sign of life the
+ * record shows (a running agent's latest step, a sub-agent rollout's last write); lastAt absent or null when none.
+ */
+export interface BackgroundSpan {
+  /**
+   * Its identity, which a fork's copy of it shares and no other run has: a Claude job's id and start (a resumed agent
+   * keeps its id), a Codex sub-agent rollout's name and turn start.
+   */
+  id: string
+  startedAt: string
+  endedAt: string | null
+  lastAt?: string | null
+  /**
+   * Its own record times it (a Codex sub-agent's turn, from the rollout it writes): it counts from start to end as is, and
+   * while it runs to its own last write, never kept alive by its session's signs.
+   */
+  ownRecord?: true
+}
+
 /** A provider's own record of a session, oldest turn first. */
 /**
  * The longest a provider history read or a reattach may take at launch, timed once the provider is connected
@@ -167,6 +187,12 @@ export interface ProviderHistory {
    * from an earlier read stand, where an absent or empty `jobs` alone means none run.
    */
   jobsUnread?: boolean
+  /**
+   * The background work the session ran beside its turns, as the agent hours count it: Claude's background agents,
+   * shells and workflows (a loop waiting to fire is not work; each firing is a turn), and Codex's sub-agent threads'
+   * turns. Absent when none is known, or for providers that do not record it.
+   */
+  background?: BackgroundSpan[]
   /**
    * While the last turn is in progress (openElsewhere included): its latest step, as the thread view shows it (its
    * newest tool call, else its newest line of text); absent once it ended, or while it shows no step yet. Codex gives

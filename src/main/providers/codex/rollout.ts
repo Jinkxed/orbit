@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs'
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isPlainRef } from '../../../shared/runs'
@@ -5,7 +6,8 @@ import { sessionStep } from '../../../shared/thread'
 import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
 import { parseCodexThread } from '../../outside/thread/codex'
-import { COMPRESSED_SUFFIX, isCompressedRecord, readTailLines, type RecordLine } from '../../outside/thread/tail'
+import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLines, type RecordLine } from '../../outside/thread/tail'
+import type { BackgroundSpan } from '../types'
 import { escapeRegExp } from '../../../shared/text'
 import { NEWLINE } from '../claude/history'
 import { codexHome } from './lockdown'
@@ -53,8 +55,8 @@ function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | 
   let step: SessionStep | null | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
-    const kind = lifecycle(line.text)
-    if (kind) return { lifecycle: kind, step }
+    const event = lifecycle(line.text)
+    if (event) return { lifecycle: event.kind, step }
     if (step !== undefined) continue
     const item = parseCodexThread([line]).items[0]
     if (item) step = item.kind === 'tools' ? sessionStep(item.calls.at(-1), null) : item.kind === 'assistant' ? sessionStep(null, item.text) : null
@@ -62,12 +64,74 @@ function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | 
   return { lifecycle: null, step }
 }
 
-function lifecycle(line: string): 'start' | 'end' | null {
+/**
+ * Where a read of a rollout's turns (rolloutTurnSpans) stopped, for the next to go on from: the byte after its last whole
+ * line, the turns that ended before it, the turn still open there (its start) and the last line's time.
+ */
+export interface RolloutTurnsRead {
+  offset: number
+  ended: BackgroundSpan[]
+  open: string | null
+  lastLine: string | null
+}
+
+/**
+ * Read only: every turn of the plain rollout at `path` as a span its own record times (BackgroundSpan.ownRecord), from
+ * its `task_started` to its `task_complete` or `turn_aborted` (at each line's time), oldest first, each named by the
+ * rollout's file name and its start. A turn that never ended (Codex was stopped under it) and that a later one follows
+ * ends at its last line before that one; a last turn with no end yet is open, with the rollout's last write (`mtimeMs`)
+ * as its newest sign of life. Streamed a chunk at a time: only lifecycle lines are parsed, and every line's leading time
+ * is read off its text. Codex only appends to a rollout, so a read goes on from where the last one stopped (`from`,
+ * the `read` it returned), never reading a byte twice while a sub-agent's rollout grows. Null when the file is gone.
+ */
+export async function rolloutTurnSpans(
+  path: string,
+  mtimeMs: number,
+  from?: RolloutTurnsRead,
+): Promise<{ spans: BackgroundSpan[]; read: RolloutTurnsRead } | null> {
+  const name = basename(path)
+  const start = from?.offset ?? 0
+  const spans: BackgroundSpan[] = [...(from?.ended ?? [])]
+  let open: string | null = from?.open ?? null
+  let lastLine: string | null = from?.lastLine ?? null
+  const close = (endedAt: string | null, lastAt?: string) => {
+    spans.push({ id: `${name}@${open}`, startedAt: open!, endedAt, ...(lastAt ? { lastAt } : {}), ownRecord: true })
+    open = null
+  }
+  const lines = new LineSplitter(({ text }) => {
+    const event = lifecycle(text)
+    if (event?.at) {
+      if (event.kind === 'start') {
+        if (open !== null) close(lastLine ?? open)
+        open = event.at
+      } else if (open !== null) close(event.at)
+    }
+    lastLine = LINE_TIME_RE.exec(text)?.[1] ?? lastLine
+  })
+  try {
+    for await (const chunk of createReadStream(path, { start, highWaterMark: ROLLOUT_TAIL_BYTES }) as AsyncIterable<Buffer>) lines.push(chunk)
+  } catch (err) {
+    if (isMissing(err)) return null
+    throw err
+  }
+  // The next read starts at the line not yet ended, which Codex may still be writing; this one reads it as it stands.
+  const read: RolloutTurnsRead = { offset: start + lines.next, ended: [...spans], open, lastLine }
+  lines.end()
+  if (open !== null) close(null, new Date(mtimeMs).toISOString())
+  return { spans, read }
+}
+
+/** A rollout line's time, which Codex writes first on every line. */
+const LINE_TIME_RE = /^\{"timestamp":"([^"]+)"/
+
+/** The lifecycle event a rollout line is, with its time (null when it has none that reads); null for any other line. */
+function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null } | null {
   if (!line.includes('task_') && !line.includes('turn_aborted')) return null
   try {
-    const o = JSON.parse(line) as { type?: unknown; payload?: { type?: unknown } }
-    const kind = o.type === 'event_msg' ? o.payload?.type : undefined
-    return typeof kind === 'string' ? (LIFECYCLE[kind] ?? null) : null
+    const o = JSON.parse(line) as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown } }
+    const type = o.type === 'event_msg' ? o.payload?.type : undefined
+    const kind = typeof type === 'string' ? LIFECYCLE[type] : undefined
+    return kind ? { kind, at: isoAt(o.timestamp) } : null
   } catch {
     return null
   }

@@ -83,7 +83,7 @@ import { guardNavigation, onAppReload } from './navigation'
 import type { ClaudeLiveness } from './outside/liveness'
 import { liveReplies } from './outside/liveReplies'
 import { claudeSource } from './outside/sources/claude'
-import { codexSource } from './outside/sources/codex'
+import { codexSource, codexSubagentSpans } from './outside/sources/codex'
 import { geminiSource } from './outside/sources/gemini'
 import type { AppState } from './outside/sources/types'
 import { SessionWatcher } from './outside/watcher'
@@ -558,8 +558,21 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       const providers = (['claude', 'codex'] as const).filter((p) => detected?.[p] !== 'missing')
       return (await watcher?.discoverForHours(new Set(providers))) ?? true
     },
-    // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open.
-    readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
+    // The whole record: a Codex last turn another process runs reads interrupted, and openElsewhere keeps it open. A
+    // Codex session's background work is its sub-agent threads' turns, read from their own rollouts, listed by Codex's
+    // app-server: when that listing fails the turns still count, and the session is read again (readAgain); with Codex
+    // gone from this Mac there is nothing to list them by.
+    readHistory: async (provider, nativeRef, since) => {
+      const history = await supervisor.readHistory(provider, nativeRef)
+      if (!history || provider !== 'codex' || agents.current()?.codex === 'missing') return history
+      try {
+        const background = await codexSubagentSpans(codexAdapter, nativeRef, since)
+        return background.length ? { ...history, background } : history
+      } catch (err) {
+        console.warn(`[orbit] agent hours: could not list the sub-agents of the codex session ${nativeRef}: ${errorMessage(err)}`)
+        return { ...history, readAgain: true }
+      }
+    },
   })
   // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
   // that just started writes its first).
