@@ -1034,12 +1034,13 @@ describe('sessionThread', () => {
     expect((await sessionThread(deps, { type: 'outside', id })).status.text).toBe(before)
   })
 
-  it('reads a run: status by runState, its open pending, its record, continue', async () => {
+  it('reads a run: status by runState, Waiting for you while its pending is open, its record, continue', async () => {
     const run = await startSession(deps, valid())
     setThread(run.nativeRef!)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).status).toEqual({ text: 'Working', tone: 'tertiary' })
     openPending(db, run.id, { providerRequestId: 'p1', kind: 'approval', prompt: { tool: 'Bash' } })
     const t = await sessionThread(deps, { type: 'run', id: run.id })
-    expect(t).toMatchObject({ ref: { type: 'run', id: run.id }, title: 'Placeholder task', working: true, thread: THREAD, status: { text: 'Working' } })
+    expect(t).toMatchObject({ ref: { type: 'run', id: run.id }, title: 'Placeholder task', working: true, thread: THREAD, status: { text: 'Waiting for you' } })
     expect(t.run?.id).toBe(run.id)
     expect(t.pending.map((p) => p.providerRequestId)).toEqual(['p1'])
     expect(t.reply).toEqual({ mode: 'continue', message: null })
@@ -1067,7 +1068,7 @@ describe('sessionThread', () => {
     expect(await sessionThread(deps, { type: 'run', id: run.id })).not.toHaveProperty('step')
   })
 
-  it("carries a run's step only while its header says Working: not while an approval waits on Chad, nor while it stops", async () => {
+  it("carries a run's step only while its header says Working: not while an approval or a question waits on Chad, nor while it stops", async () => {
     const run = await startSession(deps, valid())
     setThread(run.nativeRef!)
     appendEvent(db, run.id, { type: 'turn.started' })
@@ -1086,14 +1087,18 @@ describe('sessionThread', () => {
     const free = await sessionThread(deps, { type: 'run', id: run.id })
     expect(free.status).toEqual({ text: 'Working', tone: 'tertiary' })
     expect(free.step).toMatchObject({ tool: { name: 'Bash', summary: 'git push' }, thought: 'Checking the layout constraints' })
-    // A question the agent asked waits on Chad too: no live step while it is open, though the header still says Working.
+    // A question the agent asked waits on Chad too: the header says so, as its board row does, with no live step.
     const asked = openPending(db, run.id, { providerRequestId: 'q1', kind: 'question', prompt: { question: 'Which branch?' } })
     const asking = await sessionThread(deps, { type: 'run', id: run.id })
-    expect(asking.status.text).toBe('Working')
+    expect(asking.status).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
+    expect(runRows(db, root, deps.sources).find((r) => r.id === run.id)).toMatchObject({ needsYou: true, waitingReason: 'question' })
     expect(asking.pending.map((p) => p.providerRequestId)).toEqual(['q1'])
     expect(asking).not.toHaveProperty('step')
+    // Answered, it says Working again, with its step.
     answerPending(db, asked.id)
-    expect((await sessionThread(deps, { type: 'run', id: run.id })).step).toMatchObject({ tool: { name: 'Bash', summary: 'git push' } })
+    const answered = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(answered.status).toEqual({ text: 'Working', tone: 'tertiary' })
+    expect(answered.step).toMatchObject({ tool: { name: 'Bash', summary: 'git push' } })
     setRunStopping(db, run.id, true)
     const stopping = await sessionThread(deps, { type: 'run', id: run.id })
     expect(stopping.status.text).toBe(STOPPING)

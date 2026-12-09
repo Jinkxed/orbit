@@ -12,7 +12,8 @@ import { resolveLink } from '../deepLink'
 import { MAX_QUERY, searchSessions } from '../outside/sessionSearch'
 import { outsideTurnLive, resolveSession, type SessionsDeps, sessionThread } from '../sessions'
 import { runTurnLive } from '../../shared/runs'
-import { openKinds, standing } from './standing'
+import { openKinds } from '../../shared/status'
+import { standing } from './standing'
 
 /** The most of a transcript one read returns, in characters; `before` pages back through the rest. */
 export const TRANSCRIPT_CHARS = 60_000

@@ -12,13 +12,13 @@ import { sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { openDeliveryIndex, resumeCommand, runDisplayTitle, runState } from '../../shared/runs'
+import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
 import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, NOTICE_EVENT_TYPES, sessionKey, withFiles, withNotices } from '../../shared/thread'
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
-import { isActive, runWaitingReason } from '../../shared/status'
+import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
 import { searchLists } from '../../shared/search'
@@ -709,6 +709,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     if (ref.type === 'run') {
       const r = run(ref.id)
       const row = runRow(r)
+      const approvals = approvalsOf(r.provider, r.nativeRef)
+      const open = openPending(r.id)
       return {
         ref,
         provider: r.provider,
@@ -718,15 +720,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // Like main: a provider that runs nowhere on this Mac (the dot) has no folder.
         folder: PROVIDER_TRAITS[r.provider].local ? row.folder : null,
         extraFolders: row.extraFolders,
-        status: runState(r, Date.now()),
+        status: runHeader(r, openKinds(open.map((p) => p.kind), approvals.length), Date.now()),
         working: isActive(r.status),
         stoppable: PROVIDER_TRAITS[r.provider].stoppable,
         shell: PROVIDER_TRAITS[r.provider].shell,
         thread: runThread(r),
         ...undelivered(r.id),
         run: clone(r),
-        pending: clone(openPending(r.id)),
-        approvals: approvalsOf(r.provider, r.nativeRef),
+        pending: clone(open),
+        approvals,
         opensIn: row.opensIn,
         resumeCommand: row.resumeCommand,
         reply: { mode: 'continue', message: null },
@@ -762,9 +764,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // Like main (outside/file.ts): the board row's step, only while its turn runs.
       ...(working && o.step ? { step: clone(o.step) } : {}),
       status: working
-        ? { text: 'Working', tone: 'tertiary' }
+        ? WORKING
         : o.needsYou
-          ? { text: 'Waiting for you', tone: 'tertiary' }
+          ? WAITING_FOR_YOU
           : { text: `Finished in ${placeOf(o)}`, tone: 'tertiary' },
       working: false,
       stoppable: PROVIDER_TRAITS[o.provider].stoppable,

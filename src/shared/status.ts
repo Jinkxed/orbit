@@ -79,7 +79,7 @@ const NEEDS_YOU_REASONS = ['approval', 'question', 'text'] as const satisfies re
 export const needsYouReason = (...reasons: (NeedsYouReason | false | null | undefined)[]): NeedsYouReason | undefined =>
   NEEDS_YOU_REASONS.find((r) => reasons.includes(r))
 
-type PendingKind = 'approval' | 'question'
+export type PendingKind = 'approval' | 'question'
 
 /**
  * The one rule for whether, and why, a run needs Chad: the kinds of its open requests (approval, question), or a
@@ -88,6 +88,13 @@ type PendingKind = 'approval' | 'question'
  */
 export const runWaitingReason = (r: { status: RunStatus; waitsOnYou: boolean }, openKinds: readonly PendingKind[]): NeedsYouReason | undefined =>
   needsYouReason(...openKinds, waitsOnYou(r) && 'text')
+
+/**
+ * The kinds of request a run waits on: its `pending` open ones, and an approval when the permission hook holds `held`
+ * for its session (a session Orbit does not drive), so the thread view and the orbit tools read it alike.
+ */
+export const openKinds = (pending: readonly PendingKind[], held: number): readonly PendingKind[] =>
+  held > 0 ? [...pending, 'approval'] : pending
 
 /** Not heard from in `after` ms; never without a time. `lastEventAt` is ISO text or epoch ms. */
 export function isStale(lastEventAt: string | number | null, now: Date | number, after: number): boolean {

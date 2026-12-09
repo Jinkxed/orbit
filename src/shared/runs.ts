@@ -1,5 +1,5 @@
 import { isObserved, OUTSIDE_PLACE } from './outside'
-import { isActive, liveBackgroundJobs, turnWorking, waitsOnYou } from './status'
+import { isActive, liveBackgroundJobs, turnWorking, waitsOnYou, type PendingKind } from './status'
 import type { NormalizedEvent, Provider, Run } from './types'
 
 /** A run's final answer: an assistant message marked final. */
@@ -61,6 +61,9 @@ export const STOPPING = 'Stopping'
  */
 export const WORKING: { readonly text: 'Working'; readonly tone: 'tertiary' } = { text: 'Working', tone: 'tertiary' }
 
+/** What a session says while it waits on Chad: an approval, a question, a reply that asks him something, or its turn ended. */
+export const WAITING_FOR_YOU: { readonly text: 'Waiting for you'; readonly tone: 'tertiary' } = { text: 'Waiting for you', tone: 'tertiary' }
+
 /** A run's turn works now, as the board reads it (turnWorking): for one Orbit only observes, while its turn is live. */
 export const runTurnLive = (run: Pick<Run, 'status' | 'outside'>, now: number): boolean =>
   turnWorking({ status: run.status, liveness: isObserved(run) ? run.outside : undefined }, now)
@@ -74,7 +77,7 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
     return { text: 'Working in background', tone: 'tertiary' }
   }
   // A question written as text, like its card in Needs you (an observed one included).
-  if (waitsOnYou(run)) return { text: 'Waiting for you', tone: 'tertiary' }
+  if (waitsOnYou(run)) return WAITING_FOR_YOU
   // An outside session Orbit only observes that is not working finished its turn where it runs, not in Orbit.
   if (run.status === 'idle' && isObserved(run)) return { text: `Finished in ${OUTSIDE_PLACE[run.outside.startedIn]}`, tone: 'tertiary' }
   switch (run.status) {
@@ -87,7 +90,7 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
       }
       return WORKING
     case 'idle':
-      return { text: run.hasOutput ? 'Waiting for you' : 'Idle', tone: 'tertiary' }
+      return run.hasOutput ? WAITING_FOR_YOU : { text: 'Idle', tone: 'tertiary' }
     case 'completed':
       return { text: 'Finished', tone: 'tertiary' }
     case 'interrupted':
@@ -96,3 +99,11 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
       return { text: 'Failed', tone: 'system-destructive' }
   }
 }
+
+/**
+ * A run's thread header, by the board's rule (runWaitingReason): Waiting for you while an approval or question is open
+ * (`openKinds`, its open requests' kinds with any held approval), unless Chad's Stop is under way; otherwise its
+ * runState, which places a question written as text after work still going on in the background.
+ */
+export const runHeader = (run: Run, openKinds: readonly PendingKind[], now: number): ReturnType<typeof runState> =>
+  openKinds.length > 0 && !run.stopping ? WAITING_FOR_YOU : runState(run, now)

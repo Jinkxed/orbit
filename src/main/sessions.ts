@@ -11,10 +11,10 @@ import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
-import { runDisplayTitle, runState, runTurnLive, STOPPING, WORKING } from '../shared/runs'
+import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
-import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
+import { isActive, isTerminal, liveBackgroundJobs, openKinds, turnLive } from '../shared/status'
 import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
@@ -870,12 +870,6 @@ async function deliveredLive(
 }
 
 /**
- * A thread's status while it waits on Chad. A tool approval the permission hook holds for its session counts as the
- * board counts it (BoardRowOptions.waiting), whatever its record or run says.
- */
-const WAITING_FOR_YOU: SessionThread['status'] = { text: 'Waiting for you', tone: 'tertiary' }
-
-/**
  * An outside session's status line: waiting on Chad (by its record, or with a hook-held approval, `held`), working while
  * its turn is live, or how its last turn ended where it runs.
  */
@@ -1020,14 +1014,13 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const blocked = probe && named.length > 0 ? await blockedPromptly(deps, named, key) : []
   const access = threadAccess(deps, at, opened)
   const working = isActive(run.status) && !isObserved(run)
-  // While its turn runs, the step its card shows (runStep), read for this run alone rather than with the whole board;
-  // Orbit's events are read only while it drives that turn and the run's record does not already say.
-  const status = approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now)
   const pending = listOpenPendingForRun(db, run.id)
-  // The live block shows exactly while the header says Working and nothing waits on Chad: not while an approval or a
-  // question the agent asked waits for an answer, and not for an observed turn that stopped where it ran.
-  const step =
-    status === WORKING && pending.length === 0 ? runStep(run, working && !run.outside?.step ? runTurnStep(db, run.id) : null) : undefined
+  // A tool approval the permission hook holds for its session counts as the board counts it (BoardRowOptions.waiting).
+  const status = runHeader(run, openKinds(pending.map((p) => p.kind), approvals.length), now)
+  // While its turn runs, the step its card shows (runStep), read for this run alone rather than with the whole board;
+  // Orbit's events are read only while it drives that turn and the run's record does not already say. It shows exactly
+  // while the header says Working: never while something waits on Chad, nor for an observed turn that stopped where it ran.
+  const step = status === WORKING ? runStep(run, working && !run.outside?.step ? runTurnStep(db, run.id) : null) : undefined
   return {
     ref: { type: 'run', id: run.id },
     provider: run.provider,

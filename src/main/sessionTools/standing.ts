@@ -14,13 +14,6 @@ export const WAITING: Record<NeedsYouReason, string> = {
   text: 'Waiting on the user (its reply asks something)',
 }
 
-/**
- * The kinds of request a run waits on: its `pending` open ones, and an approval when the permission hook holds `held`
- * for its session (a session Orbit does not drive), so both tools see what its thread view sees.
- */
-export const openKinds = (pending: readonly PendingRequest['kind'][], held: number): readonly PendingRequest['kind'][] =>
-  held > 0 ? [...pending, 'approval'] : pending
-
 /** How run `run` stands: as its thread view says, except a turn it ended with output is said so. */
 export function standing(run: Run, kinds: readonly PendingRequest['kind'][], now: number): string {
   const reason = runWaitingReason(run, kinds)
