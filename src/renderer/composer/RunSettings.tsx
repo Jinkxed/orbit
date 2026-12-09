@@ -1,4 +1,4 @@
-import { Button, Dropdown, HoverTooltip, Text, useDropdown } from '@orbit/design-system'
+import { Button, Dropdown, HoverTooltip, Text, useDropdown, type DropdownHierarchy, type DropdownSize } from '@orbit/design-system'
 import { Zap } from 'lucide-react'
 import { useState } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
@@ -93,7 +93,7 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
   return (
     <>
       <RunModelPicker model={model} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
-      {effortsFor(model).length > 0 && <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />}
+      <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
       {(supportsFast(model) || blocked || fast) && (
         <span
           className={styles.slot}
@@ -152,21 +152,46 @@ function RunModelPicker({ model, models, disabled, onPick }: { model: string; mo
   return <RunMenu name="Model" shown={modelLabel(model)} items={items} disabled={disabled} />
 }
 
-/** The run's effort: the trigger names it ("Default effort" when Orbit names none), the menu lists the model's levels. */
-function EffortPicker({ model, effort, disabled, onPick }: { model: string; effort: string | null; disabled?: boolean; onPick(effort: string): void }) {
-  const items = effortsFor(model).map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
-  return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} />
+/**
+ * The effort, a running session's or a new one's (the start box's, beside its ModelPicker): the trigger names it
+ * ("Default effort" when Orbit names none), the menu lists the model's levels. Nothing on a model that takes none.
+ */
+export function EffortPicker({
+  model,
+  effort,
+  disabled,
+  look,
+  onPick,
+}: {
+  model: string
+  effort: string | null
+  disabled?: boolean
+  /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
+  look?: DropdownLook
+  onPick(effort: string): void
+}) {
+  const levels = effortsFor(model)
+  if (levels.length === 0) return null
+  const items = levels.map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
+  return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} look={look} />
 }
 
-/** One of the run's settings as a ghost dropdown named "`name`: `shown`", opening a menu of its values. */
-function RunMenu({ name, shown, items, disabled }: { name: string; shown: string; items: MenuItem[]; disabled?: boolean }) {
+/** A trigger's hierarchy and size (Dropdown's); a prompt box's pickers are ghost, small. */
+export interface DropdownLook {
+  hierarchy: DropdownHierarchy
+  size: DropdownSize
+}
+export const PROMPT_BOX_LOOK: DropdownLook = { hierarchy: 'ghost', size: 'sm' }
+
+/** One of the run's settings as a dropdown named "`name`: `shown`" (ghost unless `look` says), opening a menu of its values. */
+function RunMenu({ name, shown, items, disabled, look = PROMPT_BOX_LOOK }: { name: string; shown: string; items: MenuItem[]; disabled?: boolean; look?: DropdownLook }) {
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   return (
     <div ref={rootRef} className={dialogStyles.menuRoot}>
       <Dropdown
         ref={triggerRef}
-        hierarchy="ghost"
-        size="sm"
+        hierarchy={look.hierarchy}
+        size={look.size}
         label={shown}
         aria-label={`${name}: ${shown}`}
         aria-haspopup="menu"

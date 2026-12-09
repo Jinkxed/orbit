@@ -116,16 +116,17 @@ const isWork = (l: string) =>
  * active, it runs until `now`. Otherwise (the next turn.started came first, the run is no longer active, or its end has
  * no time) it ends at its last work (isWork) after it, before that boundary, that has a time, and counts nothing when it
  * has none. Only runs heard from since `from` (or still active) are read, and of each only the turn starts from its last
- * one stored before `from`: every earlier turn ended by the next start, before `from`. So the cost follows the week, not
+ * one that began before `from`: every earlier turn ended by the next start, before `from`. So the cost follows the week, not
  * the whole history.
  */
 export function drivenTurnMs(db: DatabaseSync, from: number, to: number, now: number): number {
   const sql = `WITH starts AS (
       SELECT s.run_id, s.seq, ${startAt('s')} AS started_at, r.status IN (${ACTIVE}) AS active
-      -- CROSS JOIN keeps the runs outer, so only the turn starts of the runs read are sought (idx_events_turn_started),
-      -- from the run's last one stored before ?1 (one seek on the same index).
-      FROM runs r CROSS JOIN events s ON s.run_id = r.id AND s.type = 'turn.started' AND s.at < ?2
-        AND s.at >= coalesce((SELECT p.at FROM events p WHERE p.run_id = r.id AND p.type = 'turn.started' AND p.at < ?1 ORDER BY p.at DESC LIMIT 1), ?1)
+      -- CROSS JOIN keeps the runs outer, so only the turn starts of the runs read are sought (idx_events_turn_work_start),
+      -- from the run's last one that began before ?1 (one seek on the same index).
+      FROM runs r CROSS JOIN events s ON s.run_id = r.id AND s.type = 'turn.started' AND ${startAt('s')} < ?2
+        AND ${startAt('s')} >= coalesce((SELECT ${startAt('p')} FROM events p WHERE p.run_id = r.id AND p.type = 'turn.started'
+          AND ${startAt('p')} < ?1 ORDER BY ${startAt('p')} DESC LIMIT 1), ?1)
       WHERE r.status IN (${ACTIVE}) OR r.last_event_at >= ?1 OR r.ended_at >= ?1
     ),
     -- Materialized so each turn's boundary is looked up once, not again for every use of bound_seq below.
@@ -187,7 +188,7 @@ export function outsideTurnMs(db: DatabaseSync, from: number, to: number, now: n
         CASE WHEN t.ended_at IS NULL THEN (SELECT min(n.started_at) FROM agent_turns n
           WHERE n.provider = t.provider AND n.native_ref = t.native_ref AND n.started_at > t.started_at) END AS next_start,
         EXISTS (SELECT 1 FROM events d
-          WHERE d.type = 'turn.started' AND d.at BETWEEN t.started_at - ?4 AND coalesce(t.ended_at, ?3)
+          WHERE d.type = 'turn.started' AND ${startAt('d')} BETWEEN t.started_at - ?4 AND coalesce(t.ended_at, ?3)
             AND d.run_id IN (SELECT es.run_id FROM external_sessions es WHERE es.provider = t.provider AND es.native_ref = t.native_ref
               UNION ALL SELECT o.id FROM runs o WHERE o.provider = t.provider AND o.native_ref = t.native_ref)) AS driven
       FROM agent_turns t

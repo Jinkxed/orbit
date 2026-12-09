@@ -2,7 +2,7 @@
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
  * absent and ORBIT_FIXTURES=1; the app labels it "Fixture data" whenever it is in use.
  */
-import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey } from '../../shared/board'
+import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
 import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
@@ -45,9 +45,9 @@ import { offUnlessOn } from '../../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS } from '../../shared/remoteControl'
 import type { RemoteControlDevices, RemoteControlProvider, RemoteControlStatus } from '../../shared/remoteControl'
 import type { UsageSnapshot } from '../../shared/usage'
-import type { WeekHours } from '../../shared/schedule'
+import { weekHours, type WeekHours } from '../../shared/schedule'
 import type { StorageKind } from '../../shared/storage'
-import { CLOSED_LIST_MS, checkDate, checkText, foldText, GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, stateForClose, undoKind, unsentInGroup } from '../../shared/todos'
+import { CLOSED_LIST_MS, checkDate, checkKind, checkText, foldText, GROUP_NEEDS_HOUSEKEEPING, isUnsent, NOT_SCREENED_OFF, stateForClose, undoKind, unsentInGroup } from '../../shared/todos'
 import { trimmedText } from '../../shared/guards'
 import { GROUP_SIMILAR_MAX, planGrouping, SCREEN_CHUNK } from '../../shared/taskGroups'
 import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
@@ -133,7 +133,7 @@ export type FixtureBridge = OrbitBridge & {
 }
 
 /** A task group as a seed gives it: its open and sent counts are read from the todos. */
-export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount'>
+export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount' | 'kind'>
 
 /** The running Orbit's version in the fixture. */
 export const FIXTURE_VERSION = '0.1.0'
@@ -262,9 +262,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const todos = clone(seed.todos ?? [])
   const suggestions = clone(seed.suggestions ?? [])
   /** What undo restores: the todo's fields before and after each change (a seeded lastEvent has no before: it was an add). */
-  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'groupId' | 'state' | 'closedAt' | 'closedBy'> & { deleted: boolean }
+  type TodoFields = Pick<Todo, 'text' | 'dueOn' | 'groupId' | 'state' | 'closedAt' | 'closedBy' | 'kind'> & { deleted: boolean }
   const todoFields = (t: Todo, deleted = false): TodoFields => ({
-    text: t.text, dueOn: t.dueOn, groupId: t.groupId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, deleted,
+    text: t.text, dueOn: t.dueOn, groupId: t.groupId, state: t.state, closedAt: t.closedAt, closedBy: t.closedBy, kind: t.kind, deleted,
   })
   /** Each change's fields before and after, and the batch it was made in (undoBatch reverses a batch's changes). */
   const todoEvents = new Map<string, { todoId: string; before: TodoFields | null; after: TodoFields; batchId: string | null }>(
@@ -302,7 +302,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const visible = installedAgents(withHidden(agents, parseHidden(settings.get(HIDDEN_KEY) ?? null)))
     return clone(Object.fromEntries(visible.flatMap((p) => (byProvider[p] ? [[p, byProvider[p]]] : []))))
   }
-  const hours: WeekHours = seed.hours ?? { weekStart: Date.now(), agentMs: 0, humanMs: 0, ratio: null }
+  const hours: WeekHours = seed.hours ?? weekHours(0, 0, Date.now())
   const blockedFolders = new Map(Object.entries(clone(seed.blockedFolders ?? {})))
   const threads = new Map(Object.entries(clone(seed.threads ?? {})))
   const taskLists = new Map(Object.entries(clone(seed.taskLists ?? {})))
@@ -322,6 +322,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const emit = (e: ChangeEvent) => {
     for (const cb of [...listeners]) cb(e)
+  }
+
+  /** A board row with its session's open checks (OutsideRow.checks, oldest first), as main's checksField adds them; none, no field. */
+  const withChecks = (row: OutsideRow): OutsideRow => {
+    const { checks: _, ...rest } = row
+    const open = todos
+      .filter((t) => t.kind === 'check' && t.state === 'open' && !removedTodos.has(t.id) && t.source && sessionRefKey(t.source.provider, t.source.nativeRef) === row.cardKey)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    return open.length ? { ...rest, checks: open.map(({ id, text }) => ({ id, text })) } : rest
   }
 
   /** Like main: a run's change is a sessions broadcast and its thread's. */
@@ -355,6 +364,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     todoEvents.set(id, { todoId: t.id, before, after: todoFields(t, removedTodos.has(t.id)), batchId })
     t.lastEvent = { id, by, kind }
     if (tell) emit({ kind: 'todos' })
+    // Like main, which reloads the board's rows on a todos change: a check's change shows on its session's card.
+    if (tell && (before?.kind === 'check' || t.kind === 'check')) emit({ kind: 'outside' })
     return id
   }
 
@@ -416,6 +427,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       boardGroupId: group.boardGroupId !== null && boardGroups.some((b) => b.id === group.boardGroupId) ? group.boardGroupId : null,
       openCount: members.filter((t) => t.state === 'open').length,
       sentCount: members.filter((t) => !isUnsent(t)).length,
+      kind: members.find((t) => t.state === 'open')?.kind ?? null,
     }
   }
   const liveTaskGroups = () => taskGroups.filter((g) => !g.deleted).map((g) => shownGroup(g.group))
@@ -441,6 +453,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     return { ready: recent.filter((s) => s.verdict === 'ready').length, screened: recent.length }
   }
 
+  /** Applies an edit's fields like main: a new kind takes the todo out of its group (a group holds one kind). */
+  const setEdited = (x: Todo, next: Pick<Todo, 'text' | 'dueOn' | 'kind'>) => {
+    if (next.kind !== x.kind) x.groupId = null
+    Object.assign(x, next)
+  }
   const isOpenTodo = (id: string) => todos.some((t) => t.id === id && !removedTodos.has(t.id) && t.state === 'open')
   const closeAs = (x: Todo, state: Todo['state'], by: TodoActor) => {
     x.state = state
@@ -463,7 +480,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       case 'add': {
         const t: Todo = {
           id: nextId('todo'), text: checkText(op.text), dueOn: checkDate(op.due), origin: 'session', source: null,
-          state: 'open', createdBy: by, createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+          state: 'open', kind: op.kind, createdBy: by, createdAt: new Date().toISOString(), closedAt: null, closedBy: null, closeWhy: null, lastEvent: null,
           groupId: null, sent: null, screen: null,
         }
         todos.unshift(t)
@@ -478,8 +495,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return
       case 'edit': {
         const t = todo(op.id)
-        const next = { text: op.text === undefined ? t.text : checkText(op.text), dueOn: op.due === undefined ? t.dueOn : checkDate(op.due) }
-        if (next.text !== t.text || next.dueOn !== t.dueOn) changeTodo(t, 'edited', by, (x) => Object.assign(x, next), false)
+        const next = { text: op.text === undefined ? t.text : checkText(op.text), dueOn: op.due === undefined ? t.dueOn : checkDate(op.due), kind: op.kind ?? t.kind }
+        if (next.text !== t.text || next.dueOn !== t.dueOn || next.kind !== t.kind) changeTodo(t, 'edited', by, (x) => setEdited(x, next), false)
       }
     }
   }
@@ -841,7 +858,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     outside: {
-      list: async () => clone(outside).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      list: async () => clone(outside.map(withChecks)).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
       setDone: async (id, done) => {
         const o = outside.find((x) => x.id === id)
         if (!o) throw new Error(`Unknown outside session ${id}`)
@@ -888,7 +905,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       create: async (input) => {
         const t: Todo = {
           id: nextId('todo'), text: checkText(input.text), dueOn: checkDate(input.dueOn), origin: 'manual', source: null,
-          state: 'open', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, lastEvent: null,
+          state: 'open', kind: input.kind ?? 'yours', createdBy: 'chad', createdAt: new Date().toISOString(), closedAt: null, closedBy: null, closeWhy: null, lastEvent: null,
           groupId: null, sent: null, screen: null,
         }
         todos.unshift(t)
@@ -900,10 +917,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const next = {
           text: patch.text === undefined ? t.text : checkText(patch.text),
           dueOn: patch.dueOn === undefined ? t.dueOn : checkDate(patch.dueOn),
+          kind: patch.kind === undefined ? t.kind : checkKind(patch.kind),
         }
         // Like main, a patch that changes nothing writes no event.
-        if (next.text === t.text && next.dueOn === t.dueOn) return
-        changeTodo(t, 'edited', 'chad', (x) => Object.assign(x, next))
+        if (next.text === t.text && next.dueOn === t.dueOn && next.kind === t.kind) return
+        changeTodo(t, 'edited', 'chad', (x) => setEdited(x, next))
       },
       close: async (id, kind = 'closed') => {
         const t = todo(id)
@@ -958,6 +976,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // Like main: the todos move into the new group in the same change; an unknown one refuses it all.
       createGroup: async (name, todoIds = []) => {
         const moving = todoIds.map(todo)
+        if (new Set(moving.map((t) => t.kind)).size > 1) throw new Error('A task can only join a group of its own kind')
         const g = addTaskGroup(name, 'chad')
         for (const t of moving) if (t.groupId !== g.id) changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = g.id), false)
         emit({ kind: 'todos' })
@@ -987,15 +1006,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       move: async (todoId, groupId) => {
         const t = todo(todoId)
-        const next = groupId === null ? null : liveTaskGroup(groupId).group.id
-        if (t.groupId === next) return
-        changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = next))
+        const next = groupId === null ? null : shownGroup(liveTaskGroup(groupId).group)
+        if (t.groupId === (next?.id ?? null)) return
+        if (next?.kind && next.kind !== t.kind) throw new Error('A task can only join a group of its own kind')
+        changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = next?.id ?? null))
       },
-      groupSimilar: async () => {
+      groupSimilar: async (kind) => {
         if (housekeepingOff()) throw new Error(GROUP_NEEDS_HOUSEKEEPING)
         // Like main: the GROUP_SIMILAR_MAX newest open tasks in no group, and only groups with open tasks to join.
         const all = todos
-          .filter((x) => isOpenTodo(x.id) && x.groupId === null)
+          .filter((x) => isOpenTodo(x.id) && x.groupId === null && x.kind === kind)
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
           .map((x) => x.id)
         const ungrouped = all.slice(0, GROUP_SIMILAR_MAX)
@@ -1007,7 +1027,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           buckets.set(name, [...(buckets.get(name) ?? []), id])
         }
         // The buckets stand in for the housekeeping answer, applied by main's own rules.
-        const targets = liveTaskGroups().filter((g) => g.openCount > 0)
+        const targets = liveTaskGroups().filter((g) => g.kind === kind)
         const plan = planGrouping({ groups: [...buckets].map(([name, ids]) => ({ name, ids, existing: null })) }, new Set(ungrouped), targets)
         if (!plan.create.length && !plan.join.length) return { batchId: null, created: 0, joined: 0, ...counts }
         const batchId = nextId('batch')
@@ -1877,21 +1897,48 @@ export function withAgentPreview(seed: FixtureSeed, name: string | null): Fixtur
 }
 
 /**
- * Task groups in every state, over the sample (`?tasks=groups` in the fixture preview): "Retry and release" sent
- * (two of its tasks went to sessions gathered in a live Home group, one waits with Needs detail), "iOS checks" with a
- * Manual task and one Only you, and "Docs cleanup" with one Not needed and one not screened yet; beside the sample's
- * Due and Open tasks, one more Manual task in no group. Kept out of sampleSeed, whose tests pin its two todos.
+ * The Tasks tab's previews over the sample (`?tasks=` in the fixture preview), kept out of sampleSeed, whose tests pin
+ * its two todos.
+ *
+ * `groups`: task groups in every state. "Retry and release" sent (two of its tasks went to sessions gathered in a live
+ * Home group, one waits with Needs detail), "iOS checks" with a Manual task and one Only you, and "Docs cleanup" with one
+ * Not needed and one not screened yet; beside the sample's Due and Open tasks, one more Manual task in no group.
+ *
+ * `kinds`: tasks of every kind. The Agent backlog with three tasks (two from one session, one Manual), Checks under two
+ * sessions and one check with no session.
  */
-export function withTaskGroupsPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
-  if (name !== 'groups') return seed
+export function withTasksPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name !== 'groups' && name !== 'kinds') return seed
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
-  const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
   const source = (nativeRef: string, title: string): Todo['source'] => ({ provider: 'claude', nativeRef, title, runId: null, opens: true })
   const task = (id: string, text: string, over: Partial<Todo>): Todo => ({
-    id, text, dueOn: null, origin: 'session', source: null, state: 'open', createdBy: 'for_you', createdAt: ago(240),
-    closedAt: null, closedBy: null, lastEvent: null, groupId: null, sent: null, screen: null, ...over,
+    id, text, dueOn: null, origin: 'session', source: null, state: 'open', kind: 'yours', createdBy: 'for_you', createdAt: ago(240),
+    closedAt: null, closedBy: null, closeWhy: null, lastEvent: null, groupId: null, sent: null, screen: null, ...over,
   })
   const manual = { origin: 'manual' as const, createdBy: 'chad' as const }
+  if (name === 'kinds') {
+    const made = (kind: Todo['kind'], min: number): Partial<Todo> => ({ kind, createdAt: ago(min) })
+    const retry = source('fixture-retry', 'Retry logic for the pricing sync')
+    const seats = source('fixture-seats', 'Reconcile the seat counts against billing')
+    const children = source('fixture-children', 'Orbit: child sessions')
+    return {
+      ...seed,
+      todos: [
+        ...(seed.todos ?? []),
+        task('k1', 'Add retry with backoff to the pricing sync client', { ...made('agent', 200), source: retry }),
+        task('k2', 'Cover the 429 path in the sync client tests', { ...made('agent', 190), source: retry }),
+        task('k3', 'Rename the webhook handler files to match the new names', { ...made('agent', 400), ...manual }),
+        task('k4', 'After the release, check the seat counts in the November workbook', { ...made('check', 120), source: seats }),
+        task('k5', 'Confirm the December reconcile run matches billing', { ...made('check', 110), source: seats }),
+        task('k6', 'Check that a side session nests under its parent card', { ...made('check', 300), source: children }),
+        task('k7', 'Look at the push copy on an iPhone after the update', { ...made('check', 500), ...manual }),
+        task('k8', 'Check the widget after the release', {
+          ...made('check', 3000), source: children, state: 'dismissed', closedAt: ago(60), closedBy: 'for_you', closeWhy: 'stale',
+        }),
+      ],
+    }
+  }
+  const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
   const sentRun = (id: string, title: string, generatedTitle: string): Run => ({
     id, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
     permissionProfile: 'auto', folder: '~/work/orbit', nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
@@ -2278,6 +2325,12 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   // o9 stands for a desktop session that started side sessions o10 to o12 (one working, one that asked Chad something in
   // its last message, one done).
   const side = (row: OutsideRow, title: string, over: Partial<OutsideRow> = {}): OutsideRow => ({ ...row, title, parentId: 'o9', ...over })
+  /** A check a sample session left (row `rowId`, so its native ref is `fixture-<rowId>`), made `min` minutes ago. */
+  const check = (id: string, text: string, provider: Provider, rowId: string, title: string, min: number): Todo => ({
+    id, text, dueOn: null, origin: 'session', source: { provider, nativeRef: `fixture-${rowId}`, title, runId: null, opens: true },
+    state: 'open', kind: 'check', createdBy: 'for_you', createdAt: ago(min), closedAt: null, closedBy: null, closeWhy: null,
+    lastEvent: { id: `te-${id}`, by: 'for_you', kind: 'added' }, groupId: null, sent: null, screen: null,
+  })
 
   const day = todayLocal(now)
   return {
@@ -2313,23 +2366,28 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         checkedAt: ago(3),
       },
     },
-    hours: { weekStart: now - 2.5 * 86_400_000, agentMs: 61 * 3_600_000, humanMs: 24 * 3_600_000, ratio: 61 / 24 },
+    hours: weekHours(61 * 3_600_000, 24 * 3_600_000, now - 2.5 * 86_400_000, 1.8),
     standing: sampleStanding(now),
     sites: sampleSites(now),
     // The docs-site run's tools were kept from ~/Documents, so its thread shows the folder notice.
     blockedFolders: { l2: ['~/Documents'] },
     todos: [
       {
-        id: 't1', text: 'Follow up with Elvex', dueOn: day, origin: 'manual', source: null, state: 'open',
-        createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
+        id: 't1', text: 'Follow up with Elvex', dueOn: day, origin: 'manual', source: null, state: 'open', kind: 'yours',
+        createdBy: 'chad', createdAt: ago(60 * 20), closedAt: null, closedBy: null, closeWhy: null, lastEvent: { id: 'te1', by: 'chad', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },
       {
         id: 't2', text: 'Separate PR for the retry logic', dueOn: null, origin: 'session',
         source: { provider: 'claude', nativeRef: '6f1c2a90-4b7e-4d2c-9a51-2e8f0c3d7b14', title: 'Rename the billing webhook handlers', runId: 'l1', opens: true },
-        state: 'open', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
+        state: 'open', kind: 'yours', createdBy: 'for_you', createdAt: ago(35), closedAt: null, closedBy: null, closeWhy: null, lastEvent: { id: 'te2', by: 'for_you', kind: 'added' },
         groupId: null, sent: null, screen: null,
       },
+      // The checks on the o8 and o9 cards (the fixture's sessions use `fixture-<id>` as their native ref): the cards list
+      // them while they are open.
+      check('c-o8-1', 'After the update, open the November workbook and confirm the seat counts match billing', 'codex', 'o8', 'Reconcile the seat counts against billing', 70),
+      check('c-o8-2', 'Try the reconcile script on December once it lands', 'codex', 'o8', 'Reconcile the seat counts against billing', 70),
+      check('c-o9-1', 'After the release, start a side session from a card and check it nests under its parent', 'claude', 'o9', 'Orbit: child sessions', 25),
     ],
     suggestions: [
       {
@@ -2383,7 +2441,11 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         tickets: [linearTicket('INT-2601', 'Seat counts drift from billing', 'started', 'In Progress', 'Billing counts seats at invoice time; the workbook counts them at month end.')],
         git: pricingGit,
       },
-      { ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20), title: 'Orbit: child sessions', git: orbitGit },
+      {
+        ...o('o9', 'claude', '~/work/orbit', 'Build child sessions on the board', 20),
+        title: 'Orbit: child sessions',
+        git: orbitGit,
+      },
       side(
         { ...o('o10', 'claude', '~/work/orbit', 'Collapse the Previous work column', 2, 'in_progress'), step: { tool: null, text: 'The column folds now; checking the empty state next.', startedAt: ago(64) } },
         'Orbit: collapsible Previous work',

@@ -1,14 +1,15 @@
 // @vitest-environment node
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
-import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
+import { CodexAdapter, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
 import { KEEPER_ANSWER_MS } from '../../../src/main/keeper/trust'
 import { CODEX_DISPOSE_MS, QUIT_LET_GO_MS } from '../../../src/main/providers/types'
 import { codexOrbitsDir, orbitRunning } from '../../../src/main/keeper/codexWatch'
@@ -524,6 +525,316 @@ describe('CodexAdapter on the socket', () => {
     track()
     await expect(adapter.call('fake/crash', {})).rejects.toThrow(/fake codex crashed on request/)
     await waitUntil(() => expect(adapter.connectionGen).toBeNull())
+  })
+})
+
+describe("the Codex terminal's relay", () => {
+  /** Each folder's injection names its folder, so the roots set say whose skills a turn loads. */
+  const inject = async (folder: string) => ({ dir: `/inject${folder}`, skills: [{ name: 'x', dir: `${folder}/x` }] })
+  const runCfg = (extra: Partial<RunConfig> = {}): RunConfig & { nativeRef: string } => ({
+    runId: 'r1',
+    folder: '/w/a',
+    model: 'gpt-6.1-terra',
+    permissionProfile: 'auto',
+    nativeRef: 'thr-a',
+    ...extra,
+  })
+  const adapterWith = (injectSkills = inject) => new CodexAdapter({ injectSkills, binPath: FAKE, env: { FAKE_CODEX_VERSION: '1.0.0' } })
+  const ends: (() => void)[] = []
+  afterEach(() => {
+    for (const end of ends.splice(0)) end()
+  })
+
+  /**
+   * A thread Codex has, working in `cwd` (or the first of its selected `environments`); `turnError` makes Codex refuse
+   * a turn/start on it.
+   */
+  const thread = (adapter: CodexAdapter, id: string, cwd: string, more: { turnError?: string; environments?: { cwd: string }[] } = {}) =>
+    adapter.call('fake/thread', {
+      thread: { id, cwd, status: { type: 'idle' }, turns: [], environments: (more.environments ?? []).map((e) => ({ environmentId: 'local', runtimeWorkspaceRoots: [], ...e })) },
+      turnError: more.turnError,
+    })
+
+  /**
+   * The terminal's Codex on the relay terminalLaunch made, on the run's thread (in the run's folder unless `cwd` says
+   * otherwise): a request goes there and resolves with its answer. `close` ends its terminal as Orbit does (the launch's
+   * own end, then terminalEnded).
+   */
+  async function tui(adapter: CodexAdapter, cfg: RunConfig & { nativeRef: string }, cwd = cfg.folder) {
+    await thread(adapter, cfg.nativeRef, cwd)
+    const launch = await adapter.terminalLaunch(cfg)
+    started.add(readCodexServerRecord()!.pid)
+    ends.push(() => launch.end?.())
+    const remote = launch.args[launch.args.indexOf('--remote') + 1]!
+    const lines = await connectWsLines(remote.replace(/^unix:\/\//, ''))
+    const rpc = new JsonRpcClient(lines.stdout, lines.stdin, 'tui')
+    ends.push(() => {
+      rpc.close(new Error('done'))
+      lines.close()
+    })
+    const close = () => {
+      launch.end!()
+      adapter.terminalEnded(cfg.nativeRef)
+    }
+    return { launch, remote, rpc, close }
+  }
+
+  /** A request of the terminal's, whatever the fake answers (of the turn methods it has only turn/start and thread/goal/set). */
+  const ask = (rpc: JsonRpcClient, method: string, params: unknown) => rpc.request(method, params).catch(() => {})
+
+  /** What the server got, as `set <roots>` for each skill roots set and the method for the calls named. */
+  const trail = async (adapter: CodexAdapter, shown: string[]) =>
+    (await adapter.call<{ method: string; params: Record<string, unknown> }[]>('fake/log', {}))
+      .filter((m) => m.method === 'skills/extraRoots/set' || shown.includes(m.method))
+      .map((m) => (m.method === 'skills/extraRoots/set' ? `set ${(m.params['extraRoots'] as string[]).join(',') || '[]'}` : m.method))
+
+  it("runs the terminal's turn under its own folder's skills, whichever folder's roots the server had", async () => {
+    const adapter = adapterWith()
+    const { launch, remote, rpc } = await tui(adapter, runCfg())
+    expect(launch.args.slice(0, 2)).toEqual(['resume', 'thr-a'])
+    // Its own socket in Orbit's run folder, never the server's.
+    expect(remote).toMatch(/\/run\/t\d+\.sock$/)
+    expect(remote.startsWith(`unix://${join(home, 'run')}/`)).toBe(true)
+    // Never a longer path than the server's: any data root the server's socket fits, the terminal's fits.
+    expect(remote.length).toBeLessThanOrEqual(`unix://${codexServerSocket()}`.length)
+    // Another folder's skills listed first: the server now has /w/b's roots.
+    await ask(rpc, 'skills/list', { cwds: ['/w/b'] })
+    await ask(rpc, 'turn/start', { threadId: 'thr-a', input: [] })
+    await ask(rpc, 'turn/steer', { threadId: 'thr-a', input: [], expectedTurnId: 'x' })
+    expect(await trail(adapter, ['skills/list', 'turn/start', 'turn/steer'])).toEqual([
+      'set /inject/w/b',
+      'skills/list',
+      'set /inject/w/a',
+      'turn/start',
+      // Already /w/a's: not set again.
+      'turn/steer',
+    ])
+    await adapter.dispose()
+  })
+
+  it("loads the folder Codex has for another thread the terminal moved to, and a turn's own cwd over it", async () => {
+    const adapter = adapterWith()
+    await thread(adapter, 'thr-c', '/w/c')
+    const { rpc } = await tui(adapter, runCfg())
+    await rpc.request('turn/start', { threadId: 'thr-c', input: [] })
+    // A review names no folder (review/start has no cwd): the thread's.
+    await ask(rpc, 'review/start', { threadId: 'thr-a', target: { type: 'uncommittedChanges' } })
+    await rpc.request('turn/start', { threadId: 'thr-a', cwd: '/w/d', input: [] })
+    expect(await trail(adapter, ['turn/start', 'review/start'])).toEqual([
+      'set /inject/w/c',
+      'turn/start',
+      'set /inject/w/a',
+      'review/start',
+      'set /inject/w/d',
+      'turn/start',
+    ])
+    await adapter.dispose()
+  })
+
+  it("loads the folder of the environment the thread has selected for a turn that names none", async () => {
+    const adapter = adapterWith()
+    await thread(adapter, 'thr-g', '/w/a', { environments: [{ cwd: '/w/g' }] })
+    const { rpc } = await tui(adapter, runCfg())
+    await rpc.request('turn/start', { threadId: 'thr-g', input: [] })
+    expect(await trail(adapter, ['turn/start'])).toEqual(['set /inject/w/g', 'turn/start'])
+    await adapter.dispose()
+  })
+
+  it("holds no roots for a turn its terminal went before it was sent: another folder's list goes on at once", async () => {
+    const adapter = adapterWith()
+    const { launch, rpc } = await tui(adapter, runCfg())
+    const other = await tui(adapter, runCfg({ runId: 'r2', nativeRef: 'thr-b' }))
+    await adapter.call('fake/hold', { method: 'skills/extraRoots/set' })
+    void ask(rpc, 'turn/start', { threadId: 'thr-a', input: [] })
+    await waitUntil(async () => expect(await trail(adapter, [])).toEqual(['set /inject/w/a']))
+    // The terminal goes while its folder's roots are being set: its turn is never sent.
+    launch.end!()
+    await adapter.call('fake/release', { method: 'skills/extraRoots/set' })
+    await ask(other.rpc, 'skills/list', { cwds: ['/w/b'] })
+    expect(await trail(adapter, ['turn/start', 'skills/list'])).toEqual(['set /inject/w/a', 'set /inject/w/b', 'skills/list'])
+    await adapter.dispose()
+  })
+
+  it("loads the folder of the environment a turn selects, over its cwd and the thread's", async () => {
+    const adapter = adapterWith()
+    const { rpc } = await tui(adapter, runCfg())
+    await ask(rpc, 'turn/start', { threadId: 'thr-a', input: [], cwd: '/w/c', environments: [{ environmentId: 'local', cwd: '/w/f' }] })
+    // An empty list selects none: the thread's folder.
+    await ask(rpc, 'turn/start', { threadId: 'thr-a', input: [], environments: [] })
+    expect(await trail(adapter, ['turn/start'])).toEqual(['set /inject/w/f', 'turn/start', 'set /inject/w/a', 'turn/start'])
+    await adapter.dispose()
+  })
+
+  it("refuses the terminal's own skill roots, which would leave Orbit's record of the server's wrong", async () => {
+    const adapter = adapterWith()
+    const { rpc } = await tui(adapter, runCfg())
+    await ask(rpc, 'skills/list', { cwds: ['/w/a'] })
+    await expect(rpc.request('skills/extraRoots/set', { extraRoots: ['/w/b'] })).rejects.toThrow(TERMINAL_ROOTS)
+    await ask(rpc, 'turn/start', { threadId: 'thr-a', input: [] })
+    // The server never had /w/b's: /w/a's, set for the list, still stand for the turn.
+    expect(await trail(adapter, ['skills/list', 'turn/start'])).toEqual(['set /inject/w/a', 'skills/list', 'turn/start'])
+    await adapter.dispose()
+  })
+
+  it("loads the folder the run's thread works in now, after a turn moved it from the run's", async () => {
+    const adapter = adapterWith()
+    const { rpc } = await tui(adapter, runCfg(), '/w/e')
+    await ask(rpc, 'thread/queue/start', { threadId: 'thr-a' })
+    expect(await trail(adapter, ['thread/queue/start'])).toEqual(['set /inject/w/e', 'thread/queue/start'])
+    await adapter.dispose()
+  })
+
+  it('refuses a turn on a thread Codex cannot read, sending nothing', async () => {
+    const adapter = adapterWith()
+    await adapter.call('fake/thread', { thread: { id: 'thr-x', status: { type: 'idle' }, turns: [] }, readError: 'internal error' })
+    const { rpc } = await tui(adapter, runCfg())
+    await expect(rpc.request('turn/start', { threadId: 'thr-x', input: [] })).rejects.toThrow(/internal error/)
+    expect(await trail(adapter, ['turn/start'])).toEqual([])
+    await adapter.dispose()
+  })
+
+  it('removes the relay sockets a crash left, keeping any something answers on and any file of such a name', async () => {
+    const run = join(home, 'run')
+    mkdirSync(run, { recursive: true, mode: 0o700 })
+    const stale = join(run, 't9876.sock')
+    const live = join(run, 't5432.sock')
+    const file = join(run, 't1234.sock')
+    writeFileSync(file, '')
+    // A socket nothing answers on, as a crashed relay leaves: listened on elsewhere, moved, then closed.
+    const crashed = createNetServer()
+    await new Promise<void>((r) => crashed.listen(join(run, 'gone.sock'), r))
+    renameSync(join(run, 'gone.sock'), stale)
+    await new Promise((r) => crashed.close(r))
+    const answeringThere = createServer()
+    await new Promise<void>((r) => answeringThere.listen(live, r))
+    try {
+      const adapter = adapterWith()
+      await tui(adapter, runCfg())
+      expect(existsSync(stale)).toBe(false)
+      expect(existsSync(live)).toBe(true)
+      expect(existsSync(file)).toBe(true)
+      await adapter.dispose()
+    } finally {
+      await new Promise((r) => answeringThere.close(r))
+    }
+  })
+
+  it("loads no folder's skills for a tool-less run's turn", async () => {
+    const adapter = adapterWith()
+    const { rpc } = await tui(adapter, runCfg({ tools: 'none' }))
+    await ask(rpc, 'skills/list', { cwds: ['/w/b'] })
+    await ask(rpc, 'thread/compact/start', { threadId: 'thr-a' })
+    expect(await trail(adapter, ['thread/compact/start'])).toEqual(['set /inject/w/b', 'set []', 'thread/compact/start'])
+    await adapter.dispose()
+  })
+
+  it("sets no roots for a goal the terminal only pauses, and the folder's for one it sets going", async () => {
+    const adapter = adapterWith()
+    const { rpc } = await tui(adapter, runCfg())
+    await ask(rpc, 'skills/list', { cwds: ['/w/b'] })
+    await ask(rpc, 'thread/goal/set', { threadId: 'thr-a', status: 'paused' })
+    await ask(rpc, 'thread/goal/set', { threadId: 'thr-a', objective: 'ship it' })
+    expect(await trail(adapter, ['thread/goal/set'])).toEqual(['set /inject/w/b', 'thread/goal/set', 'set /inject/w/a', 'thread/goal/set'])
+    await adapter.dispose()
+  })
+
+  it("refuses the terminal's turn when its folder's skills cannot be prepared, sending nothing", async () => {
+    const adapter = adapterWith(async (folder) => {
+      if (folder === '/w/a') throw new Error('disk full')
+      return inject(folder)
+    })
+    const { rpc } = await tui(adapter, runCfg())
+    await expect(rpc.request('turn/start', { threadId: 'thr-a', input: [] })).rejects.toThrow(/disk full/)
+    expect(await trail(adapter, ['turn/start'])).toEqual([])
+    await adapter.dispose()
+  })
+
+  it("records a prompt typed in the terminal on the run while it is open, and after it went only while a turn it sent is outstanding", async () => {
+    const adapter = adapterWith()
+    const typed: string[] = []
+    adapter.onEvent((_runId, e) => {
+      if (e.type === 'message' && e.role === 'user') typed.push(e.text)
+    })
+    const cfg = runCfg()
+    const quiet = await tui(adapter, cfg)
+    await adapter.resume(cfg)
+    const emit = (method: string, params: Record<string, unknown>) => adapter.call('fake/emit', { threadId: 'thr-a', message: { method, params: { threadId: 'thr-a', ...params } } })
+    const prompt = (text: string, turnId: string) =>
+      emit('item/started', { turnId, item: { type: 'userMessage', id: `item-${text}`, content: [{ type: 'text', text, text_elements: [] }] } })
+    const completed = (turnId: string) => emit('turn/completed', { turn: { id: turnId, status: 'completed', items: [], error: null } })
+    /** A prompt on the thread now that is another client's: never recorded (the fake answers in order). */
+    const notRecorded = async (text: string) => {
+      await prompt(text, `turn-${text}`)
+      await adapter.call('fake/echo', {})
+      expect(typed).not.toContain(text)
+    }
+    const turn = async (rpc: JsonRpcClient) => (await rpc.request('turn/start', { threadId: 'thr-a', input: [] })) as { turn: { id: string } }
+
+    await prompt('one', 'turn-1')
+    await waitUntil(() => expect(typed).toEqual(['one']))
+    // A terminal that started no turn: once it went, a prompt on the thread is another client's.
+    quiet.close()
+    await notRecorded('elsewhere')
+
+    // One whose turn Codex refused has none outstanding.
+    const refused = await tui(adapter, cfg)
+    await thread(adapter, 'thr-a', cfg.folder, { turnError: 'thread busy' })
+    await expect(turn(refused.rpc)).rejects.toThrow(/thread busy/)
+    refused.close()
+    await notRecorded('after-refused')
+
+    // One whose turn completed while it was open has none either.
+    const finished = await tui(adapter, cfg)
+    await completed((await turn(finished.rpc)).turn.id)
+    finished.close()
+    await notRecorded('after-finished')
+
+    // One whose goal Codex took but started no turn for has none either.
+    const goal = await tui(adapter, cfg)
+    await goal.rpc.request('thread/goal/set', { threadId: 'thr-a', objective: 'ship it' })
+    goal.close()
+    await notRecorded('after-goal')
+
+    // One whose turn ended before its answer reached Orbit (the end comes on Orbit's own connection) has none either.
+    const early = await tui(adapter, cfg)
+    const turnStarts = async () => (await trail(adapter, ['turn/start'])).filter((m) => m === 'turn/start').length
+    const sent = await turnStarts()
+    await adapter.call('fake/hold', { method: 'turn/start' })
+    const answered = turn(early.rpc)
+    await waitUntil(async () => expect(await turnStarts()).toBe(sent + 1))
+    await completed('turn-early')
+    await adapter.call('fake/release', { method: 'turn/start', result: { turn: { id: 'turn-early', items: [], status: 'completed', error: null } } })
+    expect((await answered).turn.id).toBe('turn-early')
+    early.close()
+    await notRecorded('after-early')
+
+    // One that went with turns still running: what it sent is the run's until each of them ended.
+    const busy = await tui(adapter, cfg)
+    const first = await turn(busy.rpc)
+    const second = await turn(busy.rpc)
+    busy.close()
+    await prompt('two', second.turn.id)
+    await waitUntil(() => expect(typed).toEqual(['one', 'two']))
+    // The first's end, however late, leaves the second the terminal's.
+    await completed(first.turn.id)
+    await prompt('three', second.turn.id)
+    await waitUntil(() => expect(typed).toEqual(['one', 'two', 'three']))
+    await completed(second.turn.id)
+    await notRecorded('later')
+    expect(typed).toEqual(['one', 'two', 'three'])
+    await adapter.dispose()
+  })
+
+  it('ends the relay with the terminal, and with a quit', async () => {
+    const adapter = adapterWith()
+    const first = await tui(adapter, runCfg())
+    const second = await tui(adapter, runCfg({ runId: 'r2', nativeRef: 'thr-b' }))
+    const path = (r: { remote: string }) => r.remote.replace(/^unix:\/\//, '')
+    first.launch.end!()
+    expect(existsSync(path(first))).toBe(false)
+    expect(existsSync(path(second))).toBe(true)
+    await adapter.dispose()
+    expect(existsSync(path(second))).toBe(false)
   })
 })
 

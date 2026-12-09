@@ -12,7 +12,7 @@ import { useSettingsChoice } from './state/useSettingsChoice'
 export const DOT_DISCLOSURE = "Uses ChatGPT's unpublished interface, so it may stop working at any time."
 
 /** What the updates line says it sends. */
-export const DOT_UPDATES_NOTE = 'Tells your dot when a session needs you or is done, by title only.'
+export const DOT_UPDATES_NOTE = 'Tells your dot, by title, when a session needs you or is done, and the text of new agent tasks.'
 
 /** The dot's state line while its setting is on. */
 export function dotStatusLine(status: DotStatus): string {

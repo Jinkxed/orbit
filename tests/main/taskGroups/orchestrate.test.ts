@@ -143,7 +143,7 @@ describe('groupSimilar', () => {
       }),
     )
 
-    const result = await groupSimilar(deps(hk))
+    const result = await groupSimilar(deps(hk), 'yours')
 
     expect(hk.calls).toHaveLength(1)
     expect(hk.calls[0]!.task).toBe('group_tasks')
@@ -186,7 +186,7 @@ describe('groupSimilar', () => {
     })
 
     // Only c is left free, and a new group of one is dropped: nothing is applied.
-    expect(await groupSimilar(deps(hk))).toEqual({ batchId: null, created: 0, joined: 0, considered: 3, total: 3 })
+    expect(await groupSimilar(deps(hk), 'yours')).toEqual({ batchId: null, created: 0, joined: 0, considered: 3, total: 3 })
     expect(todo(a)!.groupId).toBe(mine)
     expect(todo(c)!.groupId).toBeNull()
     expect(listTaskGroups(db).map((g) => g.name)).toEqual(['Mine'])
@@ -195,8 +195,32 @@ describe('groupSimilar', () => {
   it('makes no call when every open task is in a group', async () => {
     grouped('All', task('Placed'))
     const hk = new FakeHousekeeper(() => ({ groups: [] }))
-    expect(await groupSimilar(deps(hk))).toEqual({ batchId: null, created: 0, joined: 0, considered: 0, total: 0 })
+    expect(await groupSimilar(deps(hk), 'yours')).toEqual({ batchId: null, created: 0, joined: 0, considered: 0, total: 0 })
     expect(hk.calls).toEqual([])
+  })
+
+  it('sorts one kind at a time: an agent pass sends only open agent tasks and offers only agent groups', async () => {
+    const [a1, a2, y] = [task('Fix retry A'), task('Fix retry B'), task('Call Jack')]
+    updateTodo(db, a1, { kind: 'agent' }, 'chad')
+    updateTodo(db, a2, { kind: 'agent' }, 'chad')
+    const [a3, a4] = [task('Docs one'), task('Docs two')]
+    updateTodo(db, a3, { kind: 'agent' }, 'chad')
+    updateTodo(db, a4, { kind: 'agent' }, 'chad')
+    const agentGroup = grouped('Agent docs', a3)
+    grouped('Yours stuff', y)
+    const hk = new FakeHousekeeper((): GroupTasksOutput => ({ groups: [{ name: 'Retry', ids: [a1, a2, y], existing: null }, { name: 'Docs', ids: [a4], existing: 'agent docs' }] }))
+
+    const result = await groupSimilar(deps(hk), 'agent')
+
+    const input = hk.calls[0]!.input as { groups: string[]; tasks: { id: string }[] }
+    expect(input.groups).toEqual(['Agent docs'])
+    expect(input.tasks.map((t) => t.id).sort()).toEqual([a1, a2, a4].sort())
+    expect(result).toMatchObject({ created: 1, joined: 3, considered: 3, total: 3 })
+    expect(todo(y)!.groupId).not.toBeNull()
+    expect(todo(a4)!.groupId).toBe(agentGroup)
+    expect(todo(a1)!.groupId).toBe(todo(a2)!.groupId)
+    // Nothing of another kind was asked about: no yours task is left once the agent ones are gone.
+    expect((await groupSimilar(deps(hk), 'check')).considered).toBe(0)
   })
 
   it('asks about only the 80 newest open tasks in no group, says how many of how many, and never moves one not asked about', async () => {
@@ -209,7 +233,7 @@ describe('groupSimilar', () => {
       return { groups: [{ name: 'Everything', ids: [...asked.slice(0, 2), oldest[0]!], existing: null }] }
     })
 
-    const result = await groupSimilar(deps(hk))
+    const result = await groupSimilar(deps(hk), 'yours')
 
     const asked = (hk.calls[0]!.input as { tasks: { id: string }[] }).tasks.map((t) => t.id)
     expect(asked).toHaveLength(80)
@@ -234,7 +258,7 @@ describe('groupSimilar', () => {
       }),
     )
 
-    const result = await groupSimilar(deps(hk))
+    const result = await groupSimilar(deps(hk), 'yours')
 
     expect((hk.calls[0]!.input as { groups: string[] }).groups).toEqual(['Retry work'])
     expect(todo(b)!.groupId).toBe(live)
@@ -246,7 +270,7 @@ describe('groupSimilar', () => {
 
   it('rejects with the exact copy when housekeeping is off, writing nothing', async () => {
     task('Lonely')
-    await expect(groupSimilar(deps(null))).rejects.toThrow(GROUP_NEEDS_HOUSEKEEPING)
+    await expect(groupSimilar(deps(null), 'yours')).rejects.toThrow(GROUP_NEEDS_HOUSEKEEPING)
     expect(GROUP_NEEDS_HOUSEKEEPING).toBe('Group similar needs housekeeping (Settings > General)')
     expect(listTaskGroups(db)).toEqual([])
   })

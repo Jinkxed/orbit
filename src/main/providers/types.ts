@@ -192,6 +192,8 @@ export interface TerminalLaunch {
   args: string[]
   /** Its whole environment, as the provider's own children get it; the terminal drops Orbit's own variables (ptyEnv). */
   env: NodeJS.ProcessEnv
+  /** Ends what the launch set up for it (Codex's relay), once the terminal's program ended or could not start. */
+  end?: () => void
 }
 
 /** An adapter's own process for a run's session (ProviderAdapter.hold). */
@@ -342,6 +344,8 @@ export interface ProviderAdapter {
   archive?(nativeRef: string): Promise<void>
   /** The live process's own command list for the run; null when the adapter holds no live process for it. Absent: not reported. */
   commands?(runId: string): Promise<ReportedCommand[] | null>
+  /** Updates the provider's installed plugins before a second menu listing. */
+  refreshPlugins?(): Promise<void>
   /** A command list without a live session (Codex only). Absent: only a live process reports commands. */
   folderCommands?(folder: string): Promise<ReportedCommand[]>
 }

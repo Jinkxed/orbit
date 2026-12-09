@@ -4,7 +4,7 @@ import { ForYou } from '../../src/renderer/foryou/ForYou'
 import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
 import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
-import { newSessionChoice } from '../../src/renderer/composer/send'
+import { startingChoice } from '../../src/shared/models'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
 import { dt, todo } from './helpers'
@@ -35,6 +35,7 @@ const taskGroup = (over: Partial<TaskGroup> & Pick<TaskGroup, 'id' | 'name'>): T
   createdAt: '2026-11-30T10:00:00.000Z',
   boardGroupId: null,
   openCount: 1,
+  kind: 'yours',
   sentCount: 0,
   ...over,
 })
@@ -70,7 +71,7 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     onScreen: vi.fn(async () => ({})),
     onPreviewSend: vi.fn(async () => ({ rows: [], groupFolderGone: false })),
     onSend: vi.fn(async () => ({ started: [], failed: [], boardGroupId: null })),
-    sendChoice: newSessionChoice('claude'),
+    sendChoice: startingChoice('claude'),
     readPermission: vi.fn(async () => 'auto' as const),
     readFolder: vi.fn(async () => null),
     folders: vi.fn(async () => ['/Users/chad/github/orbit']),
@@ -449,7 +450,7 @@ describe('ForYou', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close Separate PR for the retry logic' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The store is locked')
   })
-  it('the More menu on an open row lists Move to, Dismiss and Delete; Dismiss calls onDismissTodo(id)', async () => {
+  it('the More menu on an open row lists Move to, the other kinds, Dismiss and Delete; Dismiss calls onDismissTodo(id)', async () => {
     const p = props({ todos: [openOne] })
     render(<ForYou {...p} />)
     const more = screen.getByRole('button', { name: 'More actions for Separate PR for the retry logic' })
@@ -459,7 +460,7 @@ describe('ForYou', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('More')
     fireEvent.click(more)
     const menu = screen.getByRole('menu', { name: 'Actions for Separate PR for the retry logic' })
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Dismiss', 'Delete'])
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Move to Agent backlog', 'Move to Checks', 'Dismiss', 'Delete'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Dismiss' }))
     expect(p.onDismissTodo).toHaveBeenCalledWith('open')
     expect(p.onDeleteTodo).not.toHaveBeenCalled()
@@ -533,7 +534,7 @@ describe('ForYou', () => {
     render(<ForYou {...p} />)
     fireEvent.contextMenu(screen.getByRole('listitem', { name: 'Separate PR for the retry logic' }), { clientX: 120, clientY: 80 })
     const menu = screen.getByRole('menu', { name: 'Actions for Separate PR for the retry logic' })
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Dismiss', 'Delete'])
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Move to Agent backlog', 'Move to Checks', 'Dismiss', 'Delete'])
     // The positioned anchor around the menu sits at the pointer.
     let anchor: HTMLElement | null = menu
     while (anchor && !anchor.style.left) anchor = anchor.parentElement
@@ -728,6 +729,15 @@ describe('ForYou task groups', () => {
     const line = card('Retry and release').getByRole('button', { name: `Edit ${auto.text}` }).parentElement!
     expect(within(line).getByText('Auto')).toBeInTheDocument()
     expect(within(line).getByText(/Watcher work/)).toBeInTheDocument()
+  })
+
+  it('every grouped task shows its own source, not only the first in the card', () => {
+    const from = (id: string, text: string, title: string) =>
+      todo({ id, text, origin: 'session', groupId: 'g1', source: { provider: 'claude', nativeRef: id, title, runId: null, opens: true } })
+    const todos = [from('a', 'Rerun the export', 'Export job'), from('b', 'Rerun the import', 'Import job')]
+    render(<ForYou {...props({ todos, taskGroups: [{ ...release, openCount: 2 }] })} />)
+    expect(card('Retry and release').getByRole('button', { name: 'Open Export job' })).toBeInTheDocument()
+    expect(card('Retry and release').getByRole('button', { name: 'Open Import job' })).toBeInTheDocument()
   })
 
   it('a task whose group is not in the loaded list shows under Open as ungrouped, never vanishing', () => {
@@ -1186,5 +1196,180 @@ describe('ForYou dragging tasks to group them', () => {
     render(<ForYou {...p} />)
     await dragOnto(rowOf('Call the vendor'), rowOf('Write the retry test'))
     expect(screen.getByRole('alert')).toHaveTextContent('Unknown todo t1')
+  })
+})
+
+describe('ForYou by kind', () => {
+  const src = (nativeRef: string, title: string | null) => ({ provider: 'claude' as const, nativeRef, title, runId: null, opens: false })
+  const mine = todo({ id: 'm1', text: 'Call the vendor' })
+  const agentA = todo({ id: 'a1', text: 'Add the retry', kind: 'agent', origin: 'session', source: src('s-a', 'Retry logic') })
+  const agentB = todo({ id: 'a2', text: 'Cover the 429 path', kind: 'agent' })
+  const checkA = todo({ id: 'c1', text: 'Open the workbook', kind: 'check', origin: 'session', source: src('s-seats', 'Seat counts') })
+  const checkB = todo({ id: 'c2', text: 'Try December', kind: 'check', origin: 'session', source: src('s-seats', 'Seat counts') })
+  const checkNone = todo({ id: 'c3', text: 'Look at the push copy', kind: 'check' })
+  const all = [mine, agentA, agentB, checkA, checkB, checkNone]
+  const openSection = (name: string) => fireEvent.click(section(name).getByRole('button', { name: new RegExp(name) }))
+
+  it('Due and Open list only Yours; the Agent backlog and Checks are collapsed sections with their counts', () => {
+    render(<ForYou {...props({ todos: all })} />)
+    expect(regions()).toEqual(['Open', 'Agent backlog', 'Checks'])
+    expect(section('Open').getByText('Call the vendor')).toBeInTheDocument()
+    expect(section('Open').queryByText('Add the retry')).toBeNull()
+    for (const [name, count] of [['Agent backlog', '2'], ['Checks', '3']] as const) {
+      const toggle = section(name).getByRole('button', { name: new RegExp(name) })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(toggle).toHaveTextContent(count)
+    }
+    expect(screen.queryByText('Add the retry')).toBeNull()
+    expect(screen.queryByText('Open the workbook')).toBeNull()
+  })
+
+  it('a section with nothing in it renders nothing', () => {
+    render(<ForYou {...props({ todos: [agentA, { ...checkA, state: 'done', closedAt: '2026-11-30T18:00:00.000Z' }] })} />)
+    expect(regions()).toEqual(['Open', 'Done this week', 'Agent backlog'])
+  })
+
+  it('the Agent backlog opens to its tasks, each with Play', () => {
+    const p = props({ todos: all })
+    render(<ForYou {...p} />)
+    openSection('Agent backlog')
+    expect(section('Agent backlog').getByText('Add the retry')).toBeInTheDocument()
+    expect(section('Agent backlog').getByText('Cover the 429 path')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start a session on Add the retry' }))
+    expect(p.onStartTask).toHaveBeenCalledWith('Add the retry')
+  })
+
+  it('Checks opens to the checks under their session titles, with a No session group last', () => {
+    render(<ForYou {...props({ todos: all })} />)
+    openSection('Checks')
+    const groups = section('Checks').getAllByRole('list')
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual(['Seat counts', 'No session'])
+    expect(within(groups[0]!).getByText('Try December')).toBeInTheDocument()
+    expect(within(groups[0]!).getByText('Open the workbook')).toBeInTheDocument()
+    expect(within(groups[1]!).getByText('Look at the push copy')).toBeInTheDocument()
+    // The session is named once, in its heading, not on every check.
+    expect(screen.getAllByText('Seat counts')).toHaveLength(1)
+  })
+
+  it('a session heading that fails to open says why', async () => {
+    const opens = { ...checkA, source: { ...checkA.source!, opens: true } }
+    const p = props({ todos: [opens], onOpenSource: vi.fn(async () => Promise.reject(new Error('Session not found'))) })
+    render(<ForYou {...p} />)
+    openSection('Checks')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Seat counts' })))
+    expect(p.onOpenSource).toHaveBeenCalledWith('c1')
+    expect(screen.getByRole('alert')).toHaveTextContent('Session not found')
+  })
+
+  it('a check has tick and dismiss', async () => {
+    const p = props({ todos: [checkA] })
+    render(<ForYou {...p} />)
+    openSection('Checks')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close Open the workbook' })))
+    expect(p.onClose).toHaveBeenCalledWith('c1')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Open the workbook' }))
+    expect(p.onDismissTodo).toHaveBeenCalledWith('c1')
+  })
+
+  it('a tick or dismiss that fails on a check shows its error on the row', async () => {
+    const p = props({
+      todos: [checkA, checkB],
+      onClose: vi.fn(async () => Promise.reject(new Error('Close failed'))),
+      onDismissTodo: vi.fn(async () => Promise.reject(new Error('Dismiss failed'))),
+    })
+    render(<ForYou {...p} />)
+    openSection('Checks')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close Open the workbook' })))
+    expect(await within(screen.getByRole('listitem', { name: 'Open the workbook' })).findByRole('alert')).toHaveTextContent('Close failed')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss Try December' })))
+    expect(await within(screen.getByRole('listitem', { name: 'Try December' })).findByRole('alert')).toHaveTextContent('Dismiss failed')
+  })
+
+  it('More > Move to Agent backlog changes the kind; a task offers the kinds it is not', () => {
+    const p = props({ todos: all })
+    render(<ForYou {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Call the vendor' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Agent backlog' }))
+    expect(p.onUpdate).toHaveBeenCalledWith('m1', { kind: 'agent' })
+    openSection('Agent backlog')
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Add the retry' }))
+    expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move to', 'Move to Yours', 'Move to Checks', 'Dismiss', 'Delete'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Yours' }))
+    expect(p.onUpdate).toHaveBeenCalledWith('a1', { kind: 'yours' })
+  })
+
+  it('Group similar in the Agent backlog groups the agent kind; the head groups Yours', async () => {
+    const p = props({ todos: all })
+    render(<ForYou {...p} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Group similar' })))
+    expect(p.onGroupSimilar).toHaveBeenLastCalledWith('yours')
+    openSection('Agent backlog')
+    await act(async () => fireEvent.click(section('Agent backlog').getByRole('button', { name: 'Group similar' })))
+    expect(p.onGroupSimilar).toHaveBeenLastCalledWith('agent')
+  })
+
+  it('a group card lists in the section of its kind (TaskGroup.kind, as main reads it)', () => {
+    const group = taskGroup({ id: 'g-agent', name: 'Retry work', openCount: 2, kind: 'agent' })
+    const grouped = [{ ...agentA, groupId: 'g-agent' }, { ...agentB, groupId: 'g-agent' }]
+    render(<ForYou {...props({ todos: [mine, ...grouped], taskGroups: [group] })} />)
+    expect(screen.queryByRole('listitem', { name: 'Retry work' })).toBeNull()
+    openSection('Agent backlog')
+    expect(within(section('Agent backlog').getByRole('list', { name: 'Agent task groups' })).getByRole('listitem', { name: 'Retry work' })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Task groups' })).toBeNull()
+  })
+
+  it('Move to offers only the groups of the task kind', () => {
+    const yoursGroup = taskGroup({ id: 'g-y', name: 'Mine group' })
+    const agentGroup = taskGroup({ id: 'g-a', name: 'Agent group', kind: 'agent' })
+    const todos = [mine, { ...agentA, groupId: 'g-a' }, { ...todo({ id: 'm2', text: 'Another' }), groupId: 'g-y' }, agentB]
+    render(<ForYou {...props({ todos, taskGroups: [yoursGroup, agentGroup] })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Call the vendor' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    expect(within(screen.getByRole('menu')).getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['Mine group', 'New group...', 'No group'])
+  })
+
+  it('a task is not dropped across kinds: on a task, or a group card, of another kind', async () => {
+    const group = taskGroup({ id: 'g-a', name: 'Agent group', kind: 'agent' })
+    const p = props({ todos: [mine, { ...agentA, groupId: 'g-a' }, agentB, todo({ id: 'm2', text: 'Another' })], taskGroups: [group] })
+    render(<ForYou {...p} />)
+    openSection('Agent backlog')
+    const dataTransfer = dt()
+    const drop = async (from: string, to: HTMLElement) => {
+      fireEvent.dragStart(screen.getByRole('listitem', { name: from }), { dataTransfer })
+      fireEvent.dragOver(to, { dataTransfer })
+      await act(async () => fireEvent.drop(to, { dataTransfer }))
+      fireEvent.dragEnd(screen.getByRole('listitem', { name: from }), { dataTransfer })
+    }
+    // Yours onto an Agent group card, an agent task onto a Yours task: neither groups.
+    await drop('Call the vendor', screen.getByRole('listitem', { name: 'Agent group' }))
+    await drop('Cover the 429 path', screen.getByRole('listitem', { name: 'Another' }))
+    expect(p.onMove).not.toHaveBeenCalled()
+    expect(p.onCreateGroup).not.toHaveBeenCalled()
+    // An agent task onto the Agent group joins it.
+    await drop('Cover the 429 path', screen.getByRole('listitem', { name: 'Agent group' }))
+    expect(p.onMove).toHaveBeenCalledExactlyOnceWith('a2', 'g-a')
+  })
+
+  it('Done this week shows why a task closed, of any kind', () => {
+    const stale = todo({ id: 'x1', text: 'Stale check', kind: 'check', state: 'dismissed', closedAt: '2026-11-30T18:00:00.000Z', closedBy: 'for_you', closeWhy: 'stale' })
+    const marked = todo({ id: 'x2', text: 'Finished in its session', kind: 'agent', state: 'done', closedAt: '2026-11-29T18:00:00.000Z', closedBy: 'for_you', closeWhy: 'session marked done' })
+    render(<ForYou {...props({ todos: [stale, marked] })} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done this week/ }))
+    expect(within(screen.getByRole('listitem', { name: 'Stale check' })).getByText('stale')).toBeInTheDocument()
+    expect(within(screen.getByRole('listitem', { name: 'Finished in its session' })).getByText('session marked done')).toBeInTheDocument()
+  })
+
+  it('a landing on a task in a collapsed section opens that section only', () => {
+    render(<ForYou {...props({ todos: all, focus: { key: 'c3' } })} />)
+    expect(section('Checks').getByText('Look at the push copy')).toBeInTheDocument()
+    expect(section('Agent backlog').getByRole('button', { name: /Agent backlog/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('a suggested add with no kind (stored before kinds) reads as Yours, never undefined', () => {
+    const old = { id: 's9', op: { op: 'add', text: 'Email the vendor', due: null, from: null }, targetId: null, state: 'pending', createdAt: '2026-11-30T20:00:00.000Z' } as unknown as TodoSuggestion
+    const added: TodoSuggestion = { ...old, id: 's10', op: { op: 'add', text: 'Open the workbook later', due: null, from: null, kind: 'check' } }
+    render(<ForYou {...props({ suggestions: [old, added] })} />)
+    expect(section('Suggested').getByText('Add "Email the vendor" as yours')).toBeInTheDocument()
+    expect(section('Suggested').getByText('Add "Open the workbook later" as a check')).toBeInTheDocument()
   })
 })

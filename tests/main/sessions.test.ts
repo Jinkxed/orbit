@@ -22,6 +22,7 @@ import { NO_TOKENS } from '../../src/main/cost/types'
 import { writeGitProgress } from '../../src/main/store/gitProgress'
 import { setWorkFolder } from '../../src/main/store/workFolders'
 import { recordTickets } from '../../src/main/store/tickets'
+import { createTodo } from '../../src/main/store/todos'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
 import { dbPath, scratchRoot } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
@@ -354,6 +355,16 @@ describe('sessionThread', () => {
     expect((await sessionThread(deps, { type: 'outside', id })).tickets).toEqual([linearTicket('INT-1'), linearTicket('INT-2')])
     const run = await fileOutsideSession(db, id, { readHistory: async () => null })
     expect((await sessionThread(deps, { type: 'run', id: run.id })).tickets?.map((t) => t.id)).toEqual(['INT-1', 'INT-2'])
+  })
+
+  it("leaves its checks to its board row: the thread carries none, as an outside session or once filed as a run", async () => {
+    const ref = '00000000-0000-4000-8000-0000000000fd'
+    const id = outsideSession('claude', ref)
+    createTodo(db, { text: 'Try the export', by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'claude', nativeRef: ref } })
+    expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)!.checks?.map((c) => c.text)).toEqual(['Try the export'])
+    expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('checks')
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
+    expect(await sessionThread(deps, { type: 'run', id: run.id })).not.toHaveProperty('checks')
   })
 
   it('carries what its own work cost, as its board row does, as an outside session and once filed as a run', async () => {

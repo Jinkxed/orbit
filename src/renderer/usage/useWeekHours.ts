@@ -16,7 +16,7 @@ const changesHours = (e: ChangeEvent): boolean => e.kind === 'usage' || (e.kind 
 
 /** Whether two reads say the same, so a minute's read that changed nothing re-renders nothing. */
 const sameHours = (a: WeekHours, b: WeekHours): boolean =>
-  a.weekStart === b.weekStart && a.agentMs === b.agentMs && a.humanMs === b.humanMs && a.ratio === b.ratio
+  a.weekStart === b.weekStart && a.agentMs === b.agentMs && a.humanMs === b.humanMs && a.ratio === b.ratio && a.previousRatio === b.previousRatio
 
 /** Undefined outside a WeekHoursProvider; null inside one until its first read answers. */
 const WeekHoursContext = createContext<WeekHours | null | undefined>(undefined)

@@ -12,6 +12,7 @@ import type { DotPrimary, DotRoom } from '../providers/dot/types'
 import { dotStanding } from '../standing/dot'
 import type { StandingReader } from '../standing/types'
 import { getSetting } from '../store/settings'
+import { agentWork } from '../store/todos'
 import { dotRunOf, listOpenPendingForRun } from '../store/runs'
 import { observeAppTitle } from '../store/sessionTitles'
 import { coalesced } from '../serial'
@@ -266,14 +267,17 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
     ...(deps.clock ? { clock: deps.clock } : {}),
   })
 
+  /** Whether Orbit's updates are wanted: `dot.updates` on and the dot not off or gone. */
+  const updatesOn = (): boolean => dotUpdatesOn(getSetting(deps.db, DOT_UPDATES_KEY)) && !['off', 'none'].includes(service.status().state)
   const updates = new DotUpdates({
     rows: deps.rows,
     send: async (text, requestId) => {
       await deps.adapter.postText(text, requestId)
       service.warn('updates', null)
     },
+    agentWork: () => agentWork(deps.db),
     // Dropped only when turned off, or the dot is off or gone; looking again or a passing failure keeps the queue.
-    enabled: () => dotUpdatesOn(getSetting(deps.db, DOT_UPDATES_KEY)) && !['off', 'none'].includes(service.status().state),
+    enabled: updatesOn,
     ready: () => service.status().state === 'ready',
     onError: (err) => service.warn('updates', `Orbit could not send your dot an update: ${errorMessage(err)}`),
     // What is queued is for one account's dot and room: another drops it.
@@ -326,7 +330,8 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
     taskIds: () => taskIds,
     onChange(e) {
       if (disposed) return
-      if (e.kind === 'outside' || e.kind === 'sessions' || e.kind === 'dot') checkSoon()
+      // A todos change matters only for the agent-work lines, so it reads nothing while updates are off.
+      if (e.kind === 'outside' || e.kind === 'sessions' || e.kind === 'dot' || (e.kind === 'todos' && updatesOn())) checkSoon()
       if (e.kind === 'dot' || (e.kind === 'sessions' && runChanged())) standingChanged()
     },
     onSettingChanged(key) {

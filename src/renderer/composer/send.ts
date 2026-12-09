@@ -1,21 +1,32 @@
+import { useMemo } from 'react'
 import type { VoiceStart } from '../views'
-import { allowedEffort, availableDefault, choiceForModel, DEFAULT_MODEL, findModel, supportsFast } from '../../shared/models'
+import { allowedEffort, availableDefault, choiceForModel, findModel, startingChoice, supportsFast } from '../../shared/models'
+import type { AgentDefault } from '../../shared/agents'
 import type { AgentChoice, OrbitBridge, Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
 
 export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', dot: 'dot' }
 
-/** A new session's starting choice: the preferred agent on its default model and effort, at standard speed unless `fast`. */
-export const newSessionChoice = (preferred: Provider, fast = false): AgentChoice => choiceForModel(DEFAULT_MODEL[preferred].model, fast)
+/**
+ * What a new session starts on now (startingChoice): the preferred agent and the Settings default (useAgents), read again
+ * when the catalog changes (useModels), since a default saved on a model only discovery lists starts there once main has
+ * listed it. The same object until one of those changes.
+ */
+export function useStartingChoice(): AgentChoice {
+  const { version } = useModels()
+  const { preferred, saved } = useAgents()
+  return useMemo(() => startingChoice(preferred, saved), [preferred, saved, version])
+}
 
 /**
  * What a new session or run starts on: the choice, unless its provider is hidden (`hidden`, in effect), when it is the
- * preferred agent's (newSessionChoice) instead, so nothing new starts on a provider Chad hid. Existing runs are never
- * passed through here: they keep their provider.
+ * preferred agent's starting model (startingChoice) instead, its effort and speed carried as a pick carries them
+ * (choiceForModel), so nothing new starts on a provider Chad hid. Existing runs are never passed through here: they keep
+ * their provider.
  */
-export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider): AgentChoice =>
-  hidden.includes(choice.provider) ? newSessionChoice(preferred, choice.fast) : choice
+export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider, saved: AgentDefault | null): AgentChoice =>
+  hidden.includes(choice.provider) ? choiceForModel(startingChoice(preferred, saved).model, choice.fast, choice) : choice
 
 /**
  * The choice as the catalog has it now: a retired model (its CLI no longer lists it, such as a New run after a run on
@@ -38,8 +49,8 @@ export function fitChoice(choice: AgentChoice): AgentChoice {
  */
 export function useShownChoice(choice: AgentChoice): AgentChoice {
   useModels()
-  const { hidden, preferred } = useAgents()
-  return fitChoice(shownChoice(choice, hidden, preferred))
+  const { hidden, preferred, saved } = useAgents()
+  return fitChoice(shownChoice(choice, hidden, preferred, saved))
 }
 
 /** Whether a session started from a composer opens its thread ('open', the default) or stays where Chad is ('stay'). */

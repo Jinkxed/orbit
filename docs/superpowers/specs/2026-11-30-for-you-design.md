@@ -155,15 +155,15 @@ The session replies with one JSON object (fenced or bare); anything else is a fa
 ```json
 { "reply": "string or null",
   "ops": [
-    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
+    { "op": "add", "text": "...", "kind": "yours|agent|check", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
     { "op": "close", "id": "<todo id>", "why": "..." },
     { "op": "merge", "keep": "<todo id>", "drop": ["<todo id>"] },
-    { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted" }
+    { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted", "kind": "yours|agent|check, or omitted" }
   ] }
 ```
 
 - Validation: ids exist and are open; `add` text 1 to 200 characters; at most 20 ops per batch; an `add` whose text matches an open item (case and spacing folded) is dropped. Invalid ops are dropped and logged; valid ones in the same batch still apply.
-- **Follow-up, not Needs you**: the prompt tells it to add only things Chad would come back to later (deferred work, separate PRs, checks only he can do, people to follow up with), never the agent's own step list, and never a question the session is waiting on him for right now (that is Needs you on the board).
+- **Follow-up, not Needs you**: the prompt tells it to add only things Chad would come back to later (deferred work, separate PRs, checks of a change, people to follow up with), never the agent's own step list, and never a question the session is waiting on Chad for right now (that is Needs you on the board).
 - **Manual todos are Chad's**: the session may edit text or due dates of manual todos only when Chad asks through Tell For You; it may never close, merge or dismiss them on its own. When it thinks one is done it proposes a close, shown as a suggestion in either mode.
 
 ### Settings

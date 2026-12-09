@@ -1,20 +1,22 @@
-import type { Todo } from '../../shared/types'
+import { createHash } from 'node:crypto'
+import type { Todo, TodoKind } from '../../shared/types'
 import type { TodoInputRow } from '../store/followups'
 import type { ScreenedOut } from '../store/taskGroups'
+import { KIND_DEFINITIONS } from './kinds'
 import { MAX_OPS, MAX_TEXT } from './ops'
 
 /** The reply shape, verbatim from the spec (section 7, Output contract). */
 const OUTPUT_CONTRACT = `{ "reply": "string or null",
   "ops": [
-    { "op": "add", "text": "...", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
+    { "op": "add", "text": "...", "kind": "yours|agent|check", "due": "YYYY-MM-DD or null", "from": "<todo_input id or null>" },
     { "op": "close", "id": "<todo id>", "why": "..." },
     { "op": "merge", "keep": "<todo id>", "drop": ["<todo id>"] },
-    { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted" }
+    { "op": "edit", "id": "<todo id>", "text": "... or omitted", "due": "YYYY-MM-DD, null, or omitted", "kind": "yours|agent|check, or omitted" }
   ] }`
 
 /** What a follow-up is, verbatim from the spec (section 7, Output contract, "Follow-up, not Needs you"). */
 const FOLLOW_UP =
-  "add only things Chad would come back to later (deferred work, separate PRs, checks only he can do, people to follow up with), never the agent's own step list, and never a question the session is waiting on him for right now (that is Needs you on the board)."
+  "add only things Chad would come back to later (deferred work, separate PRs, checks of a change, people to follow up with), never the agent's own step list, and never a question the session is waiting on Chad for right now (that is Needs you on the board)."
 
 /**
  * The Tasks session's system prompt, the same for both providers: what it keeps, what a follow-up is, which todos
@@ -23,16 +25,20 @@ const FOLLOW_UP =
  */
 export const FOR_YOU_SYSTEM_PROMPT = `You keep Chad's follow-up list in Orbit. You have no tools; you only read and reply.
 
-Each message is JSON. A batch message holds the open list ("open": id, text, due, origin, source) and the turn endings of Chad's agent sessions that just finished ("turnEndings": id, provider, session, folder, finalText, appSummary, wrapUp). A message from Chad holds his words ("fromChad") and the open list; do what he asks, and say what you did in "reply". Your first message also carries "recentEvents", the latest changes to the list (oldest first), as context only.
+Each message is JSON. A batch message holds the open list ("open": id, text, kind, due, origin, source) and the turn endings of Chad's agent sessions that just finished ("turnEndings": id, provider, session, folder, finalText, appSummary, wrapUp). A message from Chad holds Chad's words ("fromChad") and the open list; do what Chad asks, and say what you did in "reply". Your first message also carries "recentEvents", the latest changes to the list (oldest first), as context only.
 
 What to add: ${FOLLOW_UP}
+
+Every task has a kind, and every add sets one (an add without a valid kind is dropped):
+${KIND_DEFINITIONS}
+Merge and close within a kind: do not merge a "check" into a "yours" task or the reverse. An edit may change a task's kind when the label is wrong. Each entry on the open list carries its "kind". An entry whose "kind" is null was made before kinds existed: Orbit labels those itself, so leave their kind alone.
 
 Rules Orbit enforces; an op that breaks one is dropped:
 - Every id names a todo on the open list.
 - An add's text is 1 to ${MAX_TEXT} characters, written as a short task for Chad, and must not repeat an open item.
 - An add taken from a turn ending sets "from" to that turn ending's id.
 - At most ${MAX_OPS} ops per reply.
-- Todos with origin "manual" are Chad's own. Never edit, close or merge them unless Chad asks in his message. When one looks done, you may propose a close; Orbit shows it to him as a suggestion.
+- Todos with origin "manual" are Chad's own. Never edit, close or merge them unless Chad's message asks for it. When one looks done, you may propose a close; Orbit shows it to Chad as a suggestion.
 - Close a todo only when a turn ending shows it was done, and say why in "why" (1 to ${MAX_TEXT} characters). Merge todos that say the same thing.
 - When nothing needs to change, reply with no ops.
 
@@ -47,11 +53,33 @@ ${OUTPUT_CONTRACT}
 
 "reply" is one short line for Chad, or null. For a batch of turn endings it is usually null.`
 
-/** The open list as the session sees it: id, text, due, origin and source (provider and title), open todos only. */
-const openEntries = (list: Todo[]) =>
-  list
+/** A system prompt's version: a short hash of its text, so any change to the prompt is a new version. */
+export const promptVersion = (prompt: string): string => createHash('sha256').update(prompt).digest('hex').slice(0, 16)
+
+/**
+ * Which system prompt a stored Tasks session was seeded with. A session seeded with another is retired before its next
+ * exchange (the runner), because a resumed session keeps the prompt it started with.
+ */
+export const FOR_YOU_PROMPT_VERSION = promptVersion(FOR_YOU_SYSTEM_PROMPT)
+
+/**
+ * A todo as a message lists it: its kind is null when it never had one (unlabeledTodoIds: made before kinds existed),
+ * so the session leaves it to the relabel pass rather than racing it.
+ */
+export type PromptTodo = Omit<Todo, 'kind'> & { kind: TodoKind | null }
+
+/** The open list as the session sees it: id, text, kind, due, origin and source (provider and title), open todos only. */
+const openEntries = (todos: PromptTodo[]) =>
+  todos
     .filter((t) => t.state === 'open')
-    .map((t) => ({ id: t.id, text: t.text, due: t.dueOn, origin: t.origin, source: t.source ? { provider: t.source.provider, title: t.source.title } : null }))
+    .map((t) => ({
+      id: t.id,
+      text: t.text,
+      kind: t.kind,
+      due: t.dueOn,
+      origin: t.origin,
+      source: t.source ? { provider: t.source.provider, title: t.source.title } : null,
+    }))
 
 /** A stored app summary as JSON, or null when there is none or it does not parse (one bad row must not fail every batch). */
 function summaryOf(stored: string | null): unknown {
@@ -72,7 +100,7 @@ export interface BatchExtra {
 }
 
 /** A batch message: the open list, the queued turn endings (each from a sent session with its todos) and the screened-out tasks, as JSON. */
-export function batchMessage(openList: Todo[], inputs: TodoInputRow[], extra: BatchExtra): string {
+export function batchMessage(openList: PromptTodo[], inputs: TodoInputRow[], extra: BatchExtra): string {
   return JSON.stringify({
     open: openEntries(openList),
     turnEndings: inputs.map((i) => ({
@@ -90,7 +118,7 @@ export function batchMessage(openList: Todo[], inputs: TodoInputRow[], extra: Ba
 }
 
 /** A Tell Tasks message: Chad's words and the open list, as JSON; never mixed with turn endings. */
-export function tellMessage(openList: Todo[], text: string): string {
+export function tellMessage(openList: PromptTodo[], text: string): string {
   return JSON.stringify({ fromChad: text, open: openEntries(openList) })
 }
 

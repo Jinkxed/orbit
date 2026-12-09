@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { HTMLAttributes, MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import { dueLabel } from '../../shared/dates'
-import type { TaskGroup, Todo, TodoPatch } from '../../shared/types'
+import { TODO_KINDS, type TaskGroup, type Todo, type TodoKind, type TodoPatch } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
@@ -47,6 +47,18 @@ export interface TodoRowProps {
   drag?: HTMLAttributes<HTMLElement>
   /** Makes it a drop target (useTaskDrag), lit while a dragged task held over it would be taken. */
   drop?: DropSpot
+  /** Leaves the session it came from out of the row: its section already names it (the Checks section's session heads). */
+  hideSource?: boolean
+}
+
+/**
+ * A kind in words: where it lists, as a row's Move to entry names it (`place`), and what the task is, as a waiting
+ * suggestion names it (`phrase`).
+ */
+export const KIND_WORDS: Record<TodoKind, { place: string; phrase: string }> = {
+  yours: { place: 'Yours', phrase: 'yours' },
+  agent: { place: 'Agent backlog', phrase: 'an agent task' },
+  check: { place: 'Checks', phrase: 'a check' },
 }
 
 /**
@@ -55,7 +67,8 @@ export interface TodoRowProps {
  * cancels), then its due day (click to set, change or clear it), where it
  * came from when a session left it, a quiet "by Tasks" with Undo when Tasks made the latest change, on an
  * open task a play button that puts its text in the prompt box (shown on the row's hover or focus, like More), and
- * a More menu (Move to, Dismiss and Delete while open, Delete once closed) that also opens at the pointer on a
+ * a More menu (Move to, Move to Yours, Agent backlog or Checks for the kinds it is not, Dismiss and Delete while open,
+ * Delete once closed) that also opens at the pointer on a
  * right-click. Move to turns the menu into its groups, New group... (a name field under the row) and No group. Tags
  * follow the text: Auto or Manual, an Auto task's current screen verdict, and Sent with the session it went to. An
  * open task drags onto another task, a group or a list to group it (useTaskDrag), through `drag` and `drop`.
@@ -78,6 +91,7 @@ export function TodoRow({
   onStart,
   drag,
   drop,
+  hideSource = false,
 }: TodoRowProps) {
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(todo.text, (text) => void run(() => onUpdate(todo.id, { text })))
@@ -98,6 +112,12 @@ export function TodoRow({
     : [
         // Picking Move to closes the menu (MenuList closes before it runs the item), so it opens again on the groups.
         ...(open ? [{ label: 'Move to', onSelect: () => reopenMoving() }] : []),
+        ...(open
+          ? TODO_KINDS.filter((k) => k !== todo.kind).map((k) => ({
+              label: `Move to ${KIND_WORDS[k].place}`,
+              onSelect: () => void run(() => onUpdate(todo.id, { kind: k })),
+            }))
+          : []),
         ...(open ? [{ label: 'Dismiss', onSelect: () => void run(() => onDismiss(todo.id)) }] : []),
         { label: 'Delete', onSelect: () => void run(() => onDelete(todo.id)) },
       ]
@@ -178,6 +198,11 @@ export function TodoRow({
               dismissed
             </Text>
           )}
+          {!open && todo.closeWhy && (
+            <Text variant="body-xs" tone="tertiary" as="span">
+              {todo.closeWhy}
+            </Text>
+          )}
           {open ? (
             <DueDate todo={todo} today={today} overdue={overdue} onSet={(dueOn) => void run(() => onUpdate(todo.id, { dueOn }))} />
           ) : (
@@ -187,7 +212,7 @@ export function TodoRow({
               </Text>
             )
           )}
-          <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />
+          {!hideSource && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
           {todo.lastEvent?.by === 'for_you' && (
             <span className={styles.byForYou}>
               <Text variant="body-xs" tone="tertiary" as="span">
@@ -344,7 +369,7 @@ function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; o
  * Orbit lists it) opens its thread in Orbit, titled as Orbit shows it; else it opens in its app when it has one, and is
  * plain text when it does not (a terminal session). One Chad added names no source; its due date takes the slot.
  */
-function Source({
+export function Source({
   todo,
   runTitle,
   onOpenRun,

@@ -1,0 +1,84 @@
+/* A session's open checks on its card: a mark and a count in the foot line's own quiet color, no fill or border.
+   The chip is HoverTooltip's inline trigger, so it flows in the line's text like the git chip beside it. */
+.chip {
+  position: relative;
+  vertical-align: bottom;
+  flex: none;
+  white-space: nowrap;
+}
+
+.face {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-tertiary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.face > svg {
+  flex-shrink: 0;
+}
+
+.face:hover .words {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.face:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thick);
+  border-radius: var(--border-radius-2xs);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  max-width: 360px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.menu {
+  left: 0;
+  right: auto;
+  min-width: 260px;
+  max-width: 420px;
+}
+
+.line {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+}
+
+/* One check per row: its text (two lines at most) and the two icon buttons. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  padding: var(--padding-xs) var(--padding-sm);
+  list-style: none;
+}
+
+.row .line {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Why a tick or dismiss failed, beside the chip: one line, cut short, the whole message on hover. */
+.error {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

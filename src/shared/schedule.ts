@@ -167,11 +167,13 @@ export interface WeekHours {
   humanMs: number
   /** Agent time per unit of human time; null until some scheduled human time has elapsed. */
   ratio: number | null
+  /** The final ratio for the preceding week, or null when unavailable. */
+  previousRatio: number | null
 }
 
 /** Pairs agent and human time for the week starting at `weekStart`; the ratio is null when there is no human time. */
-export function weekHours(agentMs: number, humanMs: number, weekStart: number): WeekHours {
-  return { weekStart, agentMs, humanMs, ratio: humanMs > 0 ? agentMs / humanMs : null }
+export function weekHours(agentMs: number, humanMs: number, weekStart: number, previousRatio: number | null = null): WeekHours {
+  return { weekStart, agentMs, humanMs, ratio: humanMs > 0 ? agentMs / humanMs : null, previousRatio }
 }
 
 /** A duration as whole hours ("61h"), or whole minutes under an hour ("45m"); what rounds to 60 minutes reads "1h". */

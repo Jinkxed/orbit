@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CLOSED_VISIBLE_DAYS, checkDate, checkText, closedThisWeek, kindForState, sectionTodos, stateForClose, undoKind } from '../../src/shared/todos'
+import { CHECK_STALE_MS, CLOSED_VISIBLE_DAYS, checkDate, checkText, checksBySession, closedThisWeek, kindForState, kindTodos, sectionTodos, stateForClose, undoKind } from '../../src/shared/todos'
 import { todo } from '../renderer/helpers'
 
 const originalTz = process.env.TZ
@@ -51,6 +51,39 @@ describe('shared todo rules', () => {
     expect(ids(s.done)).toEqual(['dismissed', 'overdue-done', 'done-old'])
   })
 
+  it('sectionTodos lists only Yours tasks as due and open, and every kind as done', () => {
+    const today = '2026-11-30'
+    const todos = [
+      todo({ id: 'mine', text: 'Mine' }),
+      todo({ id: 'agent', text: 'Agent work', kind: 'agent', dueOn: today }),
+      todo({ id: 'check', text: 'A check', kind: 'check' }),
+      todo({ id: 'closed-check', text: 'A stale check', kind: 'check', state: 'dismissed', closedAt: '2026-11-30T18:00:00.000Z', closeWhy: 'stale' }),
+    ]
+    const s = sectionTodos(todos, today)
+    expect([s.due.map((t) => t.id), s.open.map((t) => t.id), s.done.map((t) => t.id)]).toEqual([[], ['mine'], ['closed-check']])
+    expect(kindTodos(todos, 'agent').map((t) => t.id)).toEqual(['agent'])
+  })
+
+  it('checksBySession groups open checks by session, newest first, with the no-session group last', () => {
+    const src = (nativeRef: string, title: string | null) => ({ provider: 'claude' as const, nativeRef, title, runId: null, opens: true })
+    const todos = [
+      todo({ id: 'n1', text: 'No session', kind: 'check', createdAt: '2026-11-29T10:00:00.000Z' }),
+      todo({ id: 'a1', text: 'A, old', kind: 'check', source: src('a', 'Billing'), createdAt: '2026-11-26T10:00:00.000Z' }),
+      todo({ id: 'b1', text: 'B', kind: 'check', source: src('b', null), createdAt: '2026-11-28T10:00:00.000Z' }),
+      todo({ id: 'a2', text: 'A, new', kind: 'check', source: src('a', 'Billing'), createdAt: '2026-11-30T10:00:00.000Z' }),
+      todo({ id: 'closed', text: 'Closed', kind: 'check', source: src('a', 'Billing'), state: 'done', closedAt: '2026-11-30T10:00:00.000Z' }),
+      todo({ id: 'mine', text: 'Yours', source: src('a', 'Billing') }),
+    ]
+    const groups = checksBySession(todos)
+    expect(groups.map((g) => [g.key, g.title, g.checks.map((t) => t.id)])).toEqual([
+      ['claude:a', 'Billing', ['a2', 'a1']],
+      ['claude:b', null, ['b1']],
+      ['none', null, ['n1']],
+    ])
+    expect(groups[2]!.source).toBeNull()
+    expect(checksBySession([])).toEqual([])
+  })
+
   it('maps states to event kinds, and says what an undo records', () => {
     expect([kindForState('open'), kindForState('done'), kindForState('dismissed')]).toEqual(['reopened', 'closed', 'dismissed'])
     expect([stateForClose('closed'), stateForClose('dismissed')]).toEqual(['done', 'dismissed'])
@@ -61,5 +94,9 @@ describe('shared todo rules', () => {
     expect(undoKind(open, open)).toBe('edited')
     // Bringing a deleted todo back is an edit unless its state changes too.
     expect(undoKind({ state: 'open', deleted: true }, open)).toBe('edited')
+  })
+
+  it('CHECK_STALE_MS is seven days', () => {
+    expect(CHECK_STALE_MS).toBe(7 * 24 * 60 * 60 * 1000)
   })
 })

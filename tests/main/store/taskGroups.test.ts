@@ -214,16 +214,16 @@ describe('task groups store', () => {
     deleteTodo(db, sentDeleted!)
     const empty = createTaskGroup(db, { name: 'Empty', by: 'chad' })
 
-    expect(getTaskGroup(db, g.id)).toMatchObject({ openCount: 3, sentCount: 2 })
-    expect(listTaskGroups(db).map((x) => [x.name, x.openCount, x.sentCount])).toEqual([
-      ['Release', 3, 2],
-      ['Empty', 0, 0],
+    expect(getTaskGroup(db, g.id)).toMatchObject({ openCount: 3, sentCount: 2, kind: 'yours' })
+    expect(listTaskGroups(db).map((x) => [x.name, x.openCount, x.sentCount, x.kind])).toEqual([
+      ['Release', 3, 2, 'yours'],
+      ['Empty', 0, 0, null],
     ])
     closeTodo(db, open!, 'chad', 'closed')
     closeTodo(db, sentOpen!, 'chad', 'closed')
     closeTodo(db, held!, 'chad', 'dismissed')
-    expect(getTaskGroup(db, g.id)).toMatchObject({ openCount: 0, sentCount: 2 })
-    expect(getTaskGroup(db, empty.id)).toMatchObject({ openCount: 0, sentCount: 0 })
+    expect(getTaskGroup(db, g.id)).toMatchObject({ openCount: 0, sentCount: 2, kind: null })
+    expect(getTaskGroup(db, empty.id)).toMatchObject({ openCount: 0, sentCount: 0, kind: null })
   })
 
   it('a deleted member of a dissolved group comes back in no group', () => {
@@ -422,5 +422,38 @@ describe('the Tasks session feed', () => {
     expect(out).toHaveLength(10)
     expect(out[0]!.text).toBe('Vague 11')
     expect(out[9]!.text).toBe('Vague 2')
+  })
+
+  it('undoing a dissolve leaves out of the group a task whose kind changed since, whichever member it is', () => {
+    for (const moved of [0, 1]) {
+      const g = createTaskGroup(db, { name: `Agent work ${moved}`, by: 'chad' })
+      const members = ['Fix A', 'Fix B'].map((text) => createTodo(db, { text: `${text} ${moved}`, by: 'chad', origin: 'manual', kind: 'agent' }).id)
+      for (const id of members) moveTodo(db, id, g.id, 'chad')
+      const batch = dissolveTaskGroup(db, g.id, 'chad')
+      // Move to Yours on one member.
+      expect(updateTodo(db, members[moved]!, { kind: 'yours' }, 'chad')).toBe(true)
+
+      expect(undoBatch(db, batch)).toBe(true)
+      const stayed = members[1 - moved]!
+      expect(todo(members[moved]!)).toMatchObject({ kind: 'yours', groupId: null })
+      expect(todo(stayed)).toMatchObject({ kind: 'agent', groupId: g.id })
+    }
+  })
+
+  it('moveTodo refuses a group whose open members are of another kind', () => {
+    const group = createTaskGroup(db, { name: 'Agent work', by: 'chad' })
+    const agent = createTodo(db, { text: 'Fix it', by: 'chad', origin: 'manual', kind: 'agent' })
+    const mine = createTodo(db, { text: 'Call Dana', by: 'chad', origin: 'manual' })
+    moveTodo(db, agent.id, group.id, 'chad')
+    expect(() => moveTodo(db, mine.id, group.id, 'chad')).toThrow('A task can only join a group of its own kind')
+    expect(todo(mine.id)!.groupId).toBeNull()
+    const another = createTodo(db, { text: 'Fix that too', by: 'chad', origin: 'manual', kind: 'agent' })
+    expect(moveTodo(db, another.id, group.id, 'chad')).toBe(true)
+    // Every write that puts a task in a group keeps the rule: a new task starting there, and a new group of mixed kinds.
+    expect(() => createTodo(db, { text: 'Call Lee', by: 'chad', origin: 'manual', groupId: group.id })).toThrow('A task can only join a group of its own kind')
+    expect(() => createTaskGroup(db, { name: 'Mixed', by: 'chad', todoIds: [mine.id, createTodo(db, { text: 'Fix more', by: 'chad', origin: 'manual', kind: 'agent' }).id] })).toThrow(
+      'A task can only join a group of its own kind',
+    )
+    expect(listTaskGroups(db).map((g) => g.name)).toEqual(['Agent work'])
   })
 })

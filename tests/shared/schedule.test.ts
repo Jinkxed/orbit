@@ -203,7 +203,7 @@ describe('weekHours', () => {
   const ws = at('2026-11-30T08:00:00Z')
 
   it('divides agent hours by human hours', () => {
-    expect(weekHours(60 * HOUR, 24 * HOUR, ws)).toEqual({ weekStart: ws, agentMs: 60 * HOUR, humanMs: 24 * HOUR, ratio: 2.5 })
+    expect(weekHours(60 * HOUR, 24 * HOUR, ws)).toEqual({ weekStart: ws, agentMs: 60 * HOUR, humanMs: 24 * HOUR, ratio: 2.5, previousRatio: null })
   })
 
   it('has no ratio before any human hours have elapsed, and keeps the agent hours', () => {

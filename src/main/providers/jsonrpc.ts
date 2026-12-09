@@ -7,7 +7,7 @@ export type RequestId = string | number
 type NotificationCb = (method: string, params: unknown) => void
 type ServerRequestCb = (id: RequestId, method: string, params: unknown) => void
 
-const isRequestId = (v: unknown): v is RequestId => typeof v === 'string' || typeof v === 'number'
+export const isRequestId = (v: unknown): v is RequestId => typeof v === 'string' || typeof v === 'number'
 
 // Plain fields, not constructor parameter properties: scripts/acceptance.ts loads this file through Node's
 // type stripping, which does not support them.

@@ -11,8 +11,10 @@ import { getRun, listEventsForRun } from '../../../src/main/store/runs'
 import { WriterHeldError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { isObserved } from '../../../src/shared/outside'
-import { TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS } from '../../../src/shared/terminal'
+import { TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CANCELLED, TERMINAL_CODEX_APP, TERMINAL_HOLDS } from '../../../src/shared/terminal'
 import { msg } from '../helpers'
+import type { TerminalManager } from '../../../src/main/terminal/manager'
+import { SessionTerminals } from '../../../src/main/terminal/sessionTerminals'
 
 let root: string
 let db: DatabaseSync
@@ -47,7 +49,7 @@ describe('RunSupervisor terminals', () => {
   it('opens a shared TUI (Codex) on the session as it is: no hold, no step aside, sends still go', async () => {
     const run = await idleRun(codex)
     const launch = await sup.openTerminal(run.id)
-    expect(launch).toEqual({ file: '/fake/codex', args: ['resume', run.nativeRef], env: { FAKE: '1' } })
+    expect(launch).toEqual({ file: '/fake/codex', args: ['resume', run.nativeRef], env: { FAKE: '1' }, end: expect.any(Function) })
     expect(codex.steppedAside).toEqual([])
     expect(sup.terminalHolds(run.id)).toBe(false)
     await sup.continueRun(run.id, msg('and this'))
@@ -163,7 +165,7 @@ describe('RunSupervisor terminals', () => {
     expect(claude.callsOf('send').map((c) => c.text)).toContain('back to Orbit')
   })
 
-  it('a launch that comes back after its cancel is ended at once, so no terminal is counted that never opened', async () => {
+  it('a launch that comes back after its cancel is ended at once, with what it set up, so no terminal is counted that never opened', async () => {
     const run = await idleRun(codex)
     let launched!: () => void
     // Codex's launch waits on its app-server.
@@ -176,6 +178,7 @@ describe('RunSupervisor terminals', () => {
     expect(codex.terminalsEnded).toEqual([])
     launched()
     await vi.waitFor(() => expect(codex.terminalsEnded).toEqual([run.nativeRef]))
+    expect(codex.launchesEnded).toEqual([run.nativeRef])
     expect(codex.terminalsLaunched).toEqual([run.nativeRef])
   })
 
@@ -265,5 +268,54 @@ describe('RunSupervisor terminals', () => {
     codex.sendError = new WriterHeldError('thread already has an active writer')
     await expect(sup.continueRun(run.id, msg('more'))).rejects.toBeInstanceOf(WriterHeldError)
     await expect(sup.openTerminal(run.id)).rejects.toThrow(TERMINAL_CODEX_APP)
+  })
+})
+
+describe('SessionTerminals.open', () => {
+  it("ends what the launch set up (Codex's relay) when its terminal ends, then lets the session go", async () => {
+    const run = await idleRun(codex)
+    const order: string[] = []
+    let release!: () => void
+    const terminals = {
+      find: () => undefined,
+      open: vi.fn((_key: string, _kind: string, _spec: unknown, _size: unknown, onEnd: () => void) => {
+        release = onEnd
+        return { id: 't1', key: 'k', kind: 'agent', running: true }
+      }),
+    } as unknown as TerminalManager
+    const supervisor = {
+      openTerminal: async (id: string, signal?: AbortSignal) => ({ ...(await sup.openTerminal(id, signal)), end: () => void order.push('end') }),
+      releaseTerminal: async () => void order.push('release'),
+    }
+    const panel = new SessionTerminals({ db, supervisor, terminals })
+    await panel.open({ type: 'run', id: run.id }, 'agent', { cols: 80, rows: 24 })
+    expect(order).toEqual([])
+    release()
+    expect(order).toEqual(['end', 'release'])
+  })
+
+  it("ends what the launch set up when its start is cancelled as the launch came back, then lets the session go", async () => {
+    const run = await idleRun(codex)
+    const order: string[] = []
+    let comeBack!: () => void
+    const terminals = { find: () => undefined, open: vi.fn() } as unknown as TerminalManager
+    const supervisor = {
+      openTerminal: async (id: string, signal?: AbortSignal) => {
+        const launch = await sup.openTerminal(id, signal)
+        await new Promise<void>((r) => (comeBack = r))
+        return { ...launch, end: () => void order.push('end') }
+      },
+      releaseTerminal: async () => void order.push('release'),
+    }
+    const panel = new SessionTerminals({ db, supervisor, terminals })
+    const ref = { type: 'run' as const, id: run.id }
+    const opening = panel.open(ref, 'agent', { cols: 80, rows: 24 })
+    await vi.waitFor(() => expect(comeBack).toBeTypeOf('function'))
+    // Cancelled while the launch is coming back: the start sees it only once the launch is in hand.
+    panel.cancel(ref)
+    comeBack()
+    await expect(opening).rejects.toThrow(TERMINAL_CANCELLED)
+    expect(order).toEqual(['end', 'release'])
+    expect(terminals.open).not.toHaveBeenCalled()
   })
 })

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { HostFilter } from '../../src/renderer/board/HostFilter'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
-import { DefaultAgentPicker } from '../../src/renderer/DefaultAgentPicker'
+import { DefaultModelPicker } from '../../src/renderer/DefaultModelPicker'
 import { useAgents } from '../../src/renderer/state/useAgents'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import type { CommandListing, CommandTarget } from '../../src/shared/commands'
@@ -39,12 +39,14 @@ describe('hidden providers', () => {
     await waitFor(() => expect(hosts().getByRole('button', { name: 'OpenAI only' })).toBeInTheDocument())
   })
 
-  it('the default agent picker leaves out a hidden provider and follows another installed one', async () => {
-    renderWithAgents(ALL, () => <DefaultAgentPicker />, { 'agent.preferred': 'codex', [HIDDEN_KEY]: '["codex"]' })
-    const picker = await screen.findByRole('button', { name: /^Default agent:/ })
-    expect(picker).toHaveAccessibleName('Default agent: Claude')
+  it('the default model picker leaves out a hidden provider and follows another installed one, its stored default included', async () => {
+    const saved = JSON.stringify({ model: 'gpt-6.2-astra', effort: 'max', fast: false })
+    renderWithAgents(ALL, () => <DefaultModelPicker />, { 'agent.preferred': 'codex', 'agent.default': saved, [HIDDEN_KEY]: '["codex"]' })
+    const picker = await screen.findByRole('button', { name: /^Model: / })
+    await waitFor(() => expect(picker).toHaveAccessibleName('Model: Opus 5.5'))
+    expect(screen.getByRole('button', { name: /^Effort: / })).toHaveAccessibleName('Effort: High')
     fireEvent.click(picker)
-    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude', 'Gemini'])
+    expect(screen.queryByRole('option', { name: /^GPT/ })).toBeNull()
   })
 
   it('exposes the raw detection and the hidden set, and follows a change of the setting at once', async () => {

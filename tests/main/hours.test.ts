@@ -13,7 +13,7 @@ import { upsertExternalSession } from '../../src/main/store/external'
 import { createRun } from '../../src/main/store/runs'
 import type { WorkSchedule } from '../../src/shared/schedule'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
-import type { Provider, Run, RunStatus } from '../../src/shared/types'
+import type { CliProvider, Provider, Run, RunStatus } from '../../src/shared/types'
 
 let root: string
 let db: DatabaseSync
@@ -146,7 +146,7 @@ describe('scanOutsideTurns', () => {
     // Orbit's own turn, then one run in a terminal after Orbit handed the session back.
     const { readHistory } = records({ 'claude:c1': [turn(at(2, 9), at(2, 9, 20)), turn(at(2, 10), at(2, 10, 30))] })
 
-    const result = await createHours({ db, schedule: () => SCHEDULE, weeklyResetsAt: () => null, readHistory, now: () => at(2, 12), log: () => {} }).get()
+    const result = await createHours({ db, schedule: () => SCHEDULE, calendar: () => ({ provider: 'claude', resetsAt: null }), readHistory, now: () => at(2, 12), log: () => {} }).get()
 
     expect(readHistory).toHaveBeenCalledTimes(1)
     expect(result.agentMs).toBe(50 * MIN)
@@ -159,7 +159,7 @@ describe('scanOutsideTurns', () => {
     db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(2, 10, 40), run)
     const { readHistory } = records({ 'claude:c1': [turn(at(2, 9), at(2, 9, 20)), turn(at(2, 10), at(2, 10, 30))] })
 
-    const result = await createHours({ db, schedule: () => SCHEDULE, weeklyResetsAt: () => null, readHistory, now: () => at(2, 12), log: () => {} }).get()
+    const result = await createHours({ db, schedule: () => SCHEDULE, calendar: () => ({ provider: 'claude', resetsAt: null }), readHistory, now: () => at(2, 12), log: () => {} }).get()
 
     expect(readHistory).toHaveBeenCalledTimes(1)
     expect(result.agentMs).toBe(50 * MIN)
@@ -354,13 +354,16 @@ describe('createHours', () => {
   const hours = (over: {
     now: () => number
     readHistory?: ReturnType<typeof records>['readHistory']
-    weeklyResetsAt?: () => number | null
+    weeklyResetsAt?: () => number | null | undefined
+    provider?: () => CliProvider
+    discoverOutsideSessions?: () => Promise<boolean>
     schedule?: () => WorkSchedule
   }) =>
     createHours({
       db,
       schedule: over.schedule ?? (() => SCHEDULE),
-      weeklyResetsAt: over.weeklyResetsAt ?? (() => null),
+      calendar: () => ({ provider: over.provider?.() ?? 'claude', resetsAt: over.weeklyResetsAt ? over.weeklyResetsAt() : null }),
+      ...(over.discoverOutsideSessions ? { discoverOutsideSessions: over.discoverOutsideSessions } : {}),
       readHistory: over.readHistory ?? records({}).readHistory,
       now: over.now,
       log: () => {},
@@ -369,7 +372,7 @@ describe('createHours', () => {
   it('reports no ratio before any scheduled time has elapsed, and still the agent hours', async () => {
     events(newRun(), ['turn.started', at(0, 7)], ['turn.completed', at(0, 7, 30)])
 
-    expect(await hours({ now: () => at(0, 8) }).get()).toEqual({ weekStart: MONDAY, agentMs: 30 * MIN, humanMs: 0, ratio: null })
+    expect(await hours({ now: () => at(0, 8) }).get()).toEqual({ weekStart: MONDAY, agentMs: 30 * MIN, humanMs: 0, ratio: null, previousRatio: null })
   })
 
   it('sums Orbit runs and outside sessions over the week against the scheduled hours so far', async () => {
@@ -382,7 +385,7 @@ describe('createHours', () => {
     // Tuesday 13:00: Monday's 8 hours and Tuesday's 4.
     const result = await hours({ now: () => at(1, 13), readHistory }).get()
 
-    expect(result).toEqual({ weekStart: MONDAY, agentMs: 4 * HOUR, humanMs: 12 * HOUR, ratio: 4 / 12 })
+    expect(result).toEqual({ weekStart: MONDAY, agentMs: 4 * HOUR, humanMs: 12 * HOUR, ratio: 4 / 12, previousRatio: null })
   })
 
   it('starts the week at the default agent\'s weekly reset when it has one', async () => {
@@ -395,6 +398,85 @@ describe('createHours', () => {
     expect(result.agentMs).toBe(HOUR)
     // Tuesday 16:00 to 17:00, then Wednesday 09:00 to 10:00.
     expect(result.humanMs).toBe(2 * HOUR)
+  })
+
+  it('freezes the full week before pruning on a late reopening and replaces only that comparison at the next reset', async () => {
+    let now = at(0, 12)
+    let schedule = SCHEDULE
+    const { readHistory } = records({
+      'claude:early': [turn(at(0, 9), at(0, 11))],
+      'codex:late': [turn(at(2, 9), at(2, 11))],
+    })
+    const service = () => hours({ now: () => now, schedule: () => schedule, readHistory })
+    outside('claude', 'early', at(0, 11))
+    expect(await service().get()).toMatchObject({ ratio: 2 / 3, previousRatio: null })
+
+    // Both an unread outside session and an Orbit turn that crosses the boundary arrived after the last read.
+    outside('codex', 'late', at(2, 11))
+    events(newRun(), ['turn.started', at(6, 23)], ['turn.completed', at(7, 2)])
+    now = at(12, 12)
+    schedule = { ...SCHEDULE, end: '13:00' }
+    expect(await service().get()).toMatchObject({ ratio: 2 / 20, previousRatio: 5 / 40 })
+    expect(ledger()).toEqual([])
+
+    // A restart and later record changes cannot revise last week's frozen ratio.
+    events(newRun(), ['turn.started', at(3, 9)], ['turn.completed', at(3, 11)])
+    expect((await service().get()).previousRatio).toBe(5 / 40)
+    now = at(14, 0)
+    expect((await service().get()).previousRatio).toBe(2 / 20)
+    expect(db.prepare('SELECT count(*) AS n FROM weekly_hours').get()).toEqual({ n: 1 })
+  })
+
+  it('uses the saved provider boundary until usage arrives after restart, and drops the comparison on a realignment or skipped week', async () => {
+    let now = at(3, 12)
+    let reset: number | null | undefined = at(8, 16)
+    const service = () => hours({ now: () => now, weeklyResetsAt: () => reset })
+    await service().get()
+    now = at(9, 12)
+    reset = undefined
+    expect(await service().get()).toMatchObject({ weekStart: at(8, 16), previousRatio: 0 })
+    reset = at(15, 16)
+    expect((await service().get()).previousRatio).toBe(0)
+    reset = null
+    expect(await service().get()).toMatchObject({ weekStart: at(7, 0), previousRatio: null })
+    now = at(28, 12)
+    expect((await service().get()).previousRatio).toBeNull()
+  })
+
+  it('waits for discovery and retries an unreadable closing record before freezing its ratio', async () => {
+    let now = at(1, 12)
+    let discovered = false
+    const map: Parameters<typeof records>[0] = { 'claude:found': new Error('record busy') }
+    const { readHistory } = records(map)
+    const discoverOutsideSessions = vi.fn(async () => {
+      if (discovered) outside('claude', 'found', at(0, 11))
+      return discovered
+    })
+    const h = hours({ now: () => now, readHistory, discoverOutsideSessions })
+    await h.get()
+    expect(discoverOutsideSessions).not.toHaveBeenCalled()
+    events(newRun(), ['turn.started', at(8, 9)], ['turn.completed', at(8, 11)])
+    now = at(10, 17)
+    expect(await h.get()).toMatchObject({ agentMs: 2 * HOUR, previousRatio: null })
+    discovered = true
+    now += HOURS_REUSE_MS
+    expect((await h.get()).previousRatio).toBeNull()
+    map['claude:found'] = [turn(at(0, 10), at(0, 11))]
+    now += HOURS_REUSE_MS
+    expect((await h.get()).previousRatio).toBe(1 / 40)
+    now += HOURS_REUSE_MS
+    await h.get()
+    expect(discoverOutsideSessions).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses Monday while the newly preferred provider has no weekly reset of its own', async () => {
+    let provider: CliProvider = 'claude'
+    let reset: number | undefined = at(8, 16)
+    const h = hours({ now: () => at(3, 12), provider: () => provider, weeklyResetsAt: () => reset })
+    expect((await h.get()).weekStart).toBe(at(1, 16))
+    provider = 'codex'
+    reset = undefined
+    expect((await h.get()).weekStart).toBe(MONDAY)
   })
 
   it('reads a session again only once its record has moved', async () => {
@@ -584,7 +666,7 @@ describe('createHours', () => {
     const { readHistory } = records({ 'claude:c1': [turn(at(2, 9), at(2, 9, 20))] })
     const log = vi.fn()
 
-    const result = await createHours({ db, schedule: () => SCHEDULE, weeklyResetsAt: () => null, readHistory, now: () => at(2, 12), log }).get()
+    const result = await createHours({ db, schedule: () => SCHEDULE, calendar: () => ({ provider: 'claude', resetsAt: null }), readHistory, now: () => at(2, 12), log }).get()
 
     expect(result.agentMs).toBe(90 * MIN)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('disk full'))

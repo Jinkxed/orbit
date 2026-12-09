@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkGroupLabel } from '../../shared/board'
 import { trimmedText } from '../../shared/guards'
-import type { Provider, ScreenVerdict, TaskGroup, TaskScreen, TodoActor } from '../../shared/types'
+import type { Provider, ScreenVerdict, TaskGroup, TaskScreen, TodoActor, TodoKind } from '../../shared/types'
 import { renameGroup } from './board'
 import { iso, stmt, transaction } from './db'
-import { undoEvent, updateTodo } from './todos'
+import { groupKindSql, undoEvent, updateTodo } from './todos'
 
 /** A live task group as read, its Home group joined in only while that is live. */
 interface TaskGroupRow {
@@ -17,6 +17,7 @@ interface TaskGroupRow {
   live_board_group_id: string | null
   open_count: number
   sent_count: number
+  kind: TodoKind | null
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
@@ -25,13 +26,14 @@ const MONTH_MS = 30 * 24 * 60 * 60 * 1000
 const SCREENED_OUT_MAX = 10
 
 /**
- * The live task groups, each with its Home group only while that is not dissolved, its open tasks counted, and its
- * tasks ever sent (open or closed, not deleted), less those whose session failed (they count as unsent).
+ * The live task groups, each with its Home group only while that is not dissolved, its open tasks counted and their
+ * kind, and its tasks ever sent (open or closed, not deleted), less those whose session failed (they count as unsent).
  */
 const LIVE_GROUPS = `SELECT g.id, g.name, g.folder, g.created_by, g.created_at, b.id AS live_board_group_id,
     (SELECT count(*) FROM todos t WHERE t.group_id = g.id AND t.state = 'open' AND t.deleted_at IS NULL) AS open_count,
     (SELECT count(*) FROM todos t WHERE t.group_id = g.id AND t.sent_at IS NOT NULL AND t.deleted_at IS NULL
-       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = t.run_id AND r.status = 'failed')) AS sent_count
+       AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = t.run_id AND r.status = 'failed')) AS sent_count,
+    ${groupKindSql('g.id')} AS kind
   FROM task_groups g LEFT JOIN board_groups b ON b.id = g.board_group_id AND b.dissolved_at IS NULL
   WHERE g.deleted_at IS NULL`
 
@@ -44,6 +46,7 @@ const toTaskGroup = (r: TaskGroupRow): TaskGroup => ({
   boardGroupId: r.live_board_group_id,
   openCount: r.open_count,
   sentCount: r.sent_count,
+  kind: r.kind,
 })
 
 /** The live (not dissolved) task group, or a thrown error naming it. */
@@ -59,7 +62,8 @@ export function listTaskGroups(db: DatabaseSync): TaskGroup[] {
 }
 
 /**
- * Adds a task group and moves the live todos `todoIds` into it, as one change (an unknown todo refuses it all). Its
+ * Adds a task group and moves the live todos `todoIds` into it, as one change (an unknown todo, or todos of more than one
+ * kind, refuse it all). Its
  * name is trimmed and 1 to GROUP_LABEL_MAX characters; `batchId` lets undoBatch remove it and undo the moves.
  */
 export function createTaskGroup(
@@ -125,7 +129,10 @@ export function dissolveTaskGroup(db: DatabaseSync, id: string, by: TodoActor): 
   return batchId
 }
 
-/** Moves a live todo into a live task group, or out of any with null. Returns whether anything changed. */
+/**
+ * Moves a live todo into a live task group, or out of any with null. A group holds one kind: a todo whose kind differs
+ * from the group's open members' is refused (updateTodo). Returns whether anything changed.
+ */
 export function moveTodo(db: DatabaseSync, todoId: string, groupId: string | null, by: TodoActor, batchId?: string | null): boolean {
   return updateTodo(db, todoId, { groupId }, by, batchId)
 }

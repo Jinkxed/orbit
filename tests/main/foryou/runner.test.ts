@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FOR_YOU_SYSTEM_PROMPT } from '../../../src/main/foryou/prompt'
+import { FOR_YOU_PROMPT_VERSION, FOR_YOU_SYSTEM_PROMPT, promptVersion } from '../../../src/main/foryou/prompt'
 import { ForYouRunner } from '../../../src/main/foryou/runner'
 import { readForYouSettings } from '../../../src/main/foryou/settings'
 import { dbPath, forYouHome } from '../../../src/main/paths'
@@ -12,7 +12,8 @@ import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../../../src/m
 import { openDb } from '../../../src/main/store/db'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { recordScreen, recordSend } from '../../../src/main/store/taskGroups'
-import { createTodo } from '../../../src/main/store/todos'
+import { upsertExternalSession } from '../../../src/main/store/external'
+import { closeChecksOfDoneSessions, createTodo, setSessionDone } from '../../../src/main/store/todos'
 import { AGENT_PREFERRED_KEY, type DetectedAgents } from '../../../src/shared/agents'
 import { FOR_YOU_DEFAULTS, FOR_YOU_MODE_KEY, FOR_YOU_MODEL_KEY, FOR_YOU_PROVIDER_KEY, isForYouProvider } from '../../../src/shared/foryou'
 import { HOUSEKEEPING_KEY } from '../../../src/shared/housekeeping'
@@ -137,6 +138,7 @@ let runner: ForYouRunner | null
 let changes: number
 let statuses: number
 let idles: number
+let logged: string[]
 let window: boolean
 
 beforeEach(() => {
@@ -155,6 +157,7 @@ beforeEach(() => {
   changes = 0
   statuses = 0
   idles = 0
+  logged = []
   window = true
 })
 afterEach(() => {
@@ -173,7 +176,7 @@ function start(): ForYouRunner {
     onChange: () => void changes++,
     onStatus: () => void statuses++,
     onIdle: () => void idles++,
-    log: () => {},
+    log: (message) => void logged.push(message),
   })
   runner.start()
   return runner
@@ -330,7 +333,7 @@ describe('ForYouRunner', () => {
     start()
     await tick(15_000)
     expect(queued()).toEqual(ids)
-    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', due: null, from: ids[0] }] }))
+    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', kind: 'check', due: null, from: ids[0] }] }))
     await tick(0)
     expect(queued()).toEqual([])
     const todo = db.prepare('SELECT text, origin, created_by FROM todos').get() as { text: string; origin: string; created_by: string }
@@ -338,6 +341,52 @@ describe('ForYouRunner', () => {
     expect(changes).toBe(1)
     // Rows are consumed, never deleted: an accepted suggestion looks up its source later.
     expect((db.prepare('SELECT count(*) AS n FROM todo_inputs').get() as { n: number }).n).toBe(10)
+  })
+
+  it('a check the batch adds for a session marked done while its turn waited closes after the batch, as the mark closes it', async () => {
+    const session = upsertExternalSession(db, {
+      provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cc01', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1,
+    }).id
+    claude.auto = null
+    const ids = queue(10)
+    setSessionDone(db, { type: 'outside', id: session }, true)
+    start()
+    await tick(15_000)
+    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', kind: 'check', due: null, from: ids[0] }] }))
+    await tick(0)
+    const row = db.prepare("SELECT t.state, e.why FROM todos t JOIN todo_events e ON e.todo_id = t.id AND e.kind = 'closed'").get() as { state: string; why: string }
+    expect(row).toEqual({ state: 'done', why: 'session marked done' })
+    expect(changes).toBe(1)
+  })
+
+  it('a done-session close that fails after the batch committed is logged; the batch and a Tell still succeed, and the sweep closes it later', async () => {
+    const session = upsertExternalSession(db, {
+      provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cc01', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1,
+    }).id
+    claude.auto = null
+    const ids = queue(10)
+    setSessionDone(db, { type: 'outside', id: session }, true)
+    db.exec(`CREATE TRIGGER no_mark_close BEFORE INSERT ON todo_events WHEN NEW.why = 'session marked done' BEGIN SELECT RAISE(ABORT, 'disk gone'); END`)
+    start()
+    await tick(15_000)
+    claude.reply(JSON.stringify({ reply: null, ops: [{ op: 'add', text: 'Check the rollout', kind: 'check', due: null, from: ids[0] }] }))
+    await tick(0)
+    const check = () => db.prepare("SELECT id, state FROM todos WHERE text = 'Check the rollout'").get() as { id: string; state: string }
+    // The batch committed: its add stands, its turn endings are consumed, and the windows are told.
+    expect(check().state).toBe('open')
+    expect(queued()).toEqual([])
+    expect(changes).toBe(1)
+    expect(logged).toEqual([expect.stringMatching(/^\[orbit\] .*disk gone/)])
+    // A Tell whose close takes effect resolves with its reply though the close after it fails again.
+    const mine = createTodo(db, { text: 'Placeholder manual item', by: 'chad', origin: 'manual' }).id
+    claude.auto = JSON.stringify({ reply: 'Closed it.', ops: [{ op: 'close', id: mine, why: 'Chad asked' }] })
+    await expect(runner!.tell('close the manual item')).resolves.toEqual({ reply: 'Closed it.' })
+    expect(changes).toBe(2)
+    expect(logged.filter((m) => m.includes('batch failed'))).toEqual([])
+    // The sweep's backstop closes it once the write works again.
+    db.exec('DROP TRIGGER no_mark_close')
+    expect(closeChecksOfDoneSessions(db)).toBe(1)
+    expect(check().state).toBe('done')
   })
 
   it('a timeout keeps the items queued', async () => {
@@ -635,7 +684,7 @@ describe('ForYouRunner', () => {
 
   it('a session that cannot be resumed rotates to a fresh one seeded with the open list', async () => {
     createTodo(db, { text: 'Placeholder open item', by: 'chad', origin: 'manual' })
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     claude.resumeError = new Error('No conversation found')
     queue(10)
     start()
@@ -649,8 +698,37 @@ describe('ForYouRunner', () => {
     expect(sessions().map((s) => s.native_ref)).toEqual(['claude-old', 'claude-thread-1'])
   })
 
+  it('the prompt version is a hash of the system prompt, so any change to the prompt is a new version', () => {
+    expect(FOR_YOU_PROMPT_VERSION).toBe(promptVersion(FOR_YOU_SYSTEM_PROMPT))
+    expect(promptVersion(`${FOR_YOU_SYSTEM_PROMPT} `)).not.toBe(FOR_YOU_PROMPT_VERSION)
+  })
+
+  it.each([null, promptVersion('An older Tasks prompt')])('a stored session seeded with prompt version %s is retired before the next exchange and a fresh one seeded', async (version) => {
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, version)
+    queue(10)
+    start()
+    await tick(15_000)
+    expect(claude.resumes).toHaveLength(0)
+    expect(retired()).toEqual(['claude-old'])
+    expect(claude.starts).toHaveLength(1)
+    expect(claude.starts[0]!.message.startsWith(FOR_YOU_SYSTEM_PROMPT)).toBe(true)
+    expect(db.prepare('SELECT prompt_version FROM for_you_session WHERE native_ref = ?').get('claude-thread-1')).toEqual({ prompt_version: FOR_YOU_PROMPT_VERSION })
+  })
+
+  it('lists a task that never had a kind (made before kinds) as kind null in the open list it sends', async () => {
+    const old = createTodo(db, { text: 'Made before kinds', by: 'for_you', origin: 'session' }).id
+    db.prepare('UPDATE todos SET kind_at = NULL WHERE id = ?').run(old)
+    const fresh = createTodo(db, { text: 'Made since kinds', by: 'for_you', origin: 'session' }).id
+    queue(10)
+    start()
+    await tick(15_000)
+    const message = claude.starts[0]!.message
+    const batch = JSON.parse(message.slice(message.lastIndexOf('\n\n') + 2)) as { open: { id: string; kind: string | null }[] }
+    expect(Object.fromEntries(batch.open.map((t) => [t.id, t.kind]))).toEqual({ [old]: null, [fresh]: 'yours' })
+  })
+
   it('resumes the stored session after a restart', async () => {
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     queue(10)
     start()
     await tick(15_000)
@@ -748,7 +826,7 @@ describe('ForYouRunner', () => {
 
   it('a resumed session whose first turn fails before it says anything is retired, and the next batch starts fresh', async () => {
     // The real Claude adapter's resume only spawns --resume; a missing conversation shows up as the turn failing.
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     claude.auto = null
     queue(10)
     start()
@@ -767,7 +845,7 @@ describe('ForYouRunner', () => {
   })
 
   it('a resumed session that fails after saying something is kept', async () => {
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     claude.auto = null
     queue(10)
     start()
@@ -783,7 +861,7 @@ describe('ForYouRunner', () => {
   })
 
   it('a resume that never answers is given up on and a fresh session starts', async () => {
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     let finish!: () => void
     claude.resumeGate = new Promise<void>((resolve) => (finish = resolve))
     queue(10)
@@ -834,7 +912,7 @@ describe('ForYouRunner', () => {
   })
 
   it('a runner disposed while resuming sends nothing', async () => {
-    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at) VALUES (?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000)
+    db.prepare('INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) VALUES (?, ?, ?, ?, ?)').run('claude', 'claude-haiku-5-5', 'claude-old', Date.now() - 60_000, FOR_YOU_PROMPT_VERSION)
     let finish!: () => void
     claude.resumeGate = new Promise<void>((resolve) => (finish = resolve))
     queue(10)

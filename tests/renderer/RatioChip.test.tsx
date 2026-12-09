@@ -3,10 +3,8 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
 import { RatioChip } from '../../src/renderer/usage/RatioChip'
 import { WeekHoursProvider } from '../../src/renderer/usage/useWeekHours'
-import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SCHEDULE_KEY, type WeekHours } from '../../src/shared/schedule'
 import type { FixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { pollUntil, tooltipOf } from './tooltip'
@@ -18,21 +16,11 @@ start.setDate(start.getDate() - 2)
 start.setHours(16, 0, 0, 0)
 const WEEK_START = start.getTime()
 const SINCE = `since ${start.toLocaleDateString('en-US', { weekday: 'short' })} 4:00 PM`
-const HOURS: WeekHours = { weekStart: WEEK_START, agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24 }
+const HOURS: WeekHours = { weekStart: WEEK_START, agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24, previousRatio: 1.8 }
 
-function Detected({ children }: { children: ReactNode }) {
-  return useAgents().detected ? <>{children}</> : null
-}
-
-function renderChip(hours: WeekHours, settings: Record<string, string> = {}, ui: ReactNode = <RatioChip />) {
-  const bridge = createFixtureBridge({ settings, agents: everyAgent('installed'), hours })
-  render(
-    <AgentsProvider bridge={bridge}>
-      <WeekHoursProvider bridge={bridge}>
-        <Detected>{ui}</Detected>
-      </WeekHoursProvider>
-    </AgentsProvider>,
-  )
+function renderChip(hours: WeekHours, ui: ReactNode = <RatioChip />) {
+  const bridge = createFixtureBridge({ hours })
+  render(<WeekHoursProvider bridge={bridge}>{ui}</WeekHoursProvider>)
   return bridge
 }
 
@@ -44,28 +32,24 @@ describe('RatioChip', () => {
     await pollUntil(() => expect(chip()).toHaveTextContent('2.5x'))
     expect(chip()).toHaveAccessibleName('Agents worked 2.5x your hours this week')
     const tip = tooltipOf(chip())!
-    expect(tip).toContain(`Agents 61h · You 24h this week, ${SINCE}`)
+    expect(tip).toContain('This week 2.5x · Last week 1.8x')
+    expect(tip).toContain(`Agents 61h · You 24h ${SINCE}`)
+    expect(tip).not.toContain('Gemini')
   })
 
   it('shows n/a before any scheduled time has passed, and agent hours still', async () => {
-    renderChip({ weekStart: WEEK_START, agentMs: 3 * HOUR, humanMs: 0, ratio: null })
+    renderChip({ weekStart: WEEK_START, agentMs: 3 * HOUR, humanMs: 0, ratio: null, previousRatio: null })
     await pollUntil(() => expect(chip()).toHaveTextContent('n/a'))
     expect(chip()).toHaveAccessibleName('Agents and your hours this week: no ratio yet')
     const tip = tooltipOf(chip())!
-    expect(tip).toContain(`Agents 3h · You 0m this week, ${SINCE}`)
+    expect(tip).toContain('This week n/a · Last week n/a')
+    expect(tip).toContain(`Agents 3h · You 0m ${SINCE}`)
     expect(tip).toContain('None of your scheduled work time has passed yet this week.')
   })
 
-  it('says Gemini sessions outside Orbit are not counted while Gemini shows', async () => {
-    renderChip(HOURS)
-    await pollUntil(() => expect(chip()).toHaveTextContent('2.5x'))
-    expect(tooltipOf(chip())).toContain('Gemini sessions outside Orbit are not counted.')
-  })
-
-  it('leaves out the Gemini line when Gemini is hidden', async () => {
-    renderChip(HOURS, { [HIDDEN_KEY]: '["gemini"]' })
-    await pollUntil(() => expect(chip()).toHaveTextContent('2.5x'))
-    expect(tooltipOf(chip())).not.toContain('Gemini')
+  it('keeps a zero last-week ratio visible before scheduled time starts this week', async () => {
+    renderChip({ ...HOURS, humanMs: 0, ratio: null, previousRatio: 0 })
+    await pollUntil(() => expect(tooltipOf(chip())).toContain('This week n/a · Last week 0.0x'))
   })
 
   it('reads the hours again on a usage or schedule change, and every minute', async () => {
@@ -92,7 +76,6 @@ describe('RatioChip', () => {
     const settings = createFixtureBridge().settings
     renderChip(
       HOURS,
-      {},
       <>
         <SessionComposer mode={{ kind: 'start', onStart: async () => {}, folders: async () => ['/w'], chooseFolder: async () => null, settings }} />
         <SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {} }} />

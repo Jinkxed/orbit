@@ -369,7 +369,7 @@ describe('RunSupervisor', () => {
       ],
       codex: [
         { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true, current: true },
-        { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], current: true },
+        { id: 'gpt-6-luna', provider: 'codex', label: 'GPT-6 Luna', efforts: ['low', 'medium', 'xhigh', 'max'], current: true },
       ],
     })
     const told: [string, string | null][] = []
@@ -378,7 +378,7 @@ describe('RunSupervisor', () => {
     const opus = await sup.startRun('claude', msg('Go'), { folder: root, model: 'claude-opus-5-5', effort: 'high' })
     await sup.setModel(opus.id, 'claude-haiku-4-5-20251001')
     expect(getRun(db, opus.id)?.effort).toBeNull()
-    // A saved Luna lists efforts but no default of its own, and Codex names none: switched from Sol at ultra, which Luna
+    // A saved Luna lists efforts but no default of its own, nor Codex's (high): switched from Sol at ultra, which Luna
     // does not take, it is stored and told a level it takes (replacementEffort), never none.
     const sol = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra' })
     await sup.setModel(sol.id, 'gpt-6-luna')
@@ -569,10 +569,10 @@ describe('RunSupervisor', () => {
     expect(warn.mock.calls.some(([m]) => String(m).includes('stays on model claude-opus-5-5: refused'))).toBe(true)
   })
 
-  it("a new run starts at its provider's default effort (none for Codex, whose own applies), and refuses one its model does not take before any row", async () => {
-    expect((await sup.startRun('codex', msg('Sol'), { folder: root, model: 'gpt-6.2-sol' })).effort).toBeNull()
+  it("a new run starts at its provider's default effort (Codex's named too), and refuses one its model does not take before any row", async () => {
+    expect((await sup.startRun('codex', msg('Sol'), { folder: root, model: 'gpt-6.2-sol' })).effort).toBe('high')
     expect((await sup.startRun('claude', msg('Opus'), { folder: root, model: 'claude-opus-5-5' })).effort).toBe('high')
-    expect(codex.callsOf('start').map((c) => c.cfg.effort)).toEqual([undefined])
+    expect(codex.callsOf('start').map((c) => c.cfg.effort)).toEqual(['high'])
     expect((await sup.startRun('codex', msg('Chosen'), { folder: root, model: 'gpt-6.2-sol', effort: 'ultra' })).effort).toBe('ultra')
     expect((await sup.startRun('claude', msg('Own default'), { folder: root, model: 'claude-opus-5-5', effort: null })).effort).toBeNull()
     const before = runCount()

@@ -10,7 +10,8 @@ import { FOR_YOU_SYSTEM_PROMPT, batchMessage, tellMessage } from '../../../src/m
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { createTaskGroup, dissolveTaskGroup, moveTodo, recordSend } from '../../../src/main/store/taskGroups'
-import { closeTodo, createTodo, listTodos } from '../../../src/main/store/todos'
+import { upsertExternalSession } from '../../../src/main/store/external'
+import { closeChecksOfDoneSessions, closeTodo, createTodo, listTodos, setSessionDone, updateTodo } from '../../../src/main/store/todos'
 import type { ForYouOp } from '../../../src/shared/types'
 
 let root: string
@@ -55,7 +56,7 @@ function queueInput(over: Partial<TodoInputRow> = {}): TodoInputRow {
   return row
 }
 
-const add = (text: string, over: Partial<Extract<ForYouOp, { op: 'add' }>> = {}): ForYouOp => ({ op: 'add', text, due: null, from: null, ...over })
+const add = (text: string, over: Partial<Extract<ForYouOp, { op: 'add' }>> = {}): ForYouOp => ({ op: 'add', text, due: null, from: null, kind: 'yours', ...over })
 const ctx = (fromChad = false, rows: TodoInputRow[] = []) => ({
   fromChad,
   batchId: 'batch-1',
@@ -143,6 +144,28 @@ describe('validateOps', () => {
     expect(opsOf(valid)).toEqual([{ op: 'close', id: open, why: 'done in the session' }])
     expect(dropped.map((d) => d.op)).toEqual([ops[0], ops[1], ops[2], ops[3], ops[4], ops[5], ops[7], ops[8]])
     for (const d of dropped) expect(d.why).toMatch(/\S/)
+  })
+
+  it('drops a merge across kinds, keeping one within a kind', () => {
+    const yours = fromSession('Send the deck')
+    const check = fromSession('Look at the deck export')
+    const otherCheck = fromSession('Look at the deck export again')
+    db.prepare("UPDATE todos SET kind = 'check' WHERE id IN (?, ?)").run(check, otherCheck)
+    const across = { op: 'merge', keep: yours, drop: [check] }
+    const within = { op: 'merge', keep: check, drop: [otherCheck] }
+    const { valid, dropped } = validateOps(db, [across, within], { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual([within])
+    expect(dropped).toEqual([{ op: across, why: 'merges tasks of different kinds' }])
+  })
+
+  it('drops a merge across kinds made by an earlier edit in the same batch', () => {
+    const a = fromSession('Look at the deck export')
+    const b = fromSession('Send the deck')
+    const edit = { op: 'edit', id: a, kind: 'check' }
+    const merge = { op: 'merge', keep: b, drop: [a] }
+    const { valid, dropped } = validateOps(db, [edit, merge], { fromChad: false, mode: 'edits' })
+    expect(opsOf(valid)).toEqual([edit])
+    expect(dropped).toEqual([{ op: merge, why: 'merges tasks of different kinds' }])
   })
 
   it('drops ops that are not of the contract', () => {
@@ -238,6 +261,63 @@ describe('applyBatch', () => {
       expect(state(mine)).toBe('done')
     }
     expect(suggestionRows()).toEqual([])
+  })
+
+  describe('task kinds', () => {
+    const todoNamed = (text: string) => listTodos(db, Date.now(), []).todos.find((t) => t.text === text)!
+
+    it('an add with a kind creates a todo of that kind', () => {
+      const { valid } = validateOps(db, [add('Look at the iOS build', { kind: 'check' })], { fromChad: false, mode: 'edits' })
+      expect(applyBatch(db, valid, ctx())).toEqual({ applied: 1, suggested: 0 })
+      expect(todoNamed('Look at the iOS build').kind).toBe('check')
+    })
+
+    it('a turn add with no kind or an unknown kind is dropped, naming the kind', () => {
+      const noKind = { op: 'add', text: 'No kind', due: null, from: null }
+      const urgent = { op: 'add', text: 'Urgent kind', due: null, from: null, kind: 'urgent' }
+      const { valid, dropped } = validateOps(db, [noKind, urgent], { fromChad: false, mode: 'edits' })
+      expect(valid).toEqual([])
+      expect(dropped.map((d) => d.why)).toEqual(['Invalid todo kind undefined', 'Invalid todo kind urgent'])
+    })
+
+    it('a Tell add with no kind is yours, and one with a bad kind is still dropped', () => {
+      const bare = { op: 'add', text: 'Call the bank', due: null, from: null }
+      const bad = { op: 'add', text: 'Bad kind', due: null, from: null, kind: 'urgent' }
+      const { valid, dropped } = validateOps(db, [bare, bad], { fromChad: true, mode: 'edits' })
+      expect(opsOf(valid)).toEqual([{ op: 'add', text: 'Call the bank', due: null, from: null, kind: 'yours' }])
+      expect(dropped).toHaveLength(1)
+    })
+
+    it('an edit with a kind changes the kind', () => {
+      const id = fromSession('Verify the release')
+      expect(todoNamed('Verify the release').kind).toBe('yours')
+      const { valid } = validateOps(db, [{ op: 'edit', id, kind: 'agent' }], { fromChad: false, mode: 'edits' })
+      expect(applyBatch(db, valid, ctx())).toEqual({ applied: 1, suggested: 0 })
+      expect(todoNamed('Verify the release').kind).toBe('agent')
+    })
+
+    it('an edit with kind null changes no kind and keeps its text and due changes; a Tell add with kind null is yours', () => {
+      const id = fromSession('Verify the release')
+      const edit = { op: 'edit', id, text: 'Verify the release notes', due: '2026-12-10', kind: null }
+      const onlyNull = { op: 'edit', id, kind: null }
+      const { valid, dropped } = validateOps(db, [edit, onlyNull], { fromChad: false, mode: 'edits' })
+      expect(opsOf(valid)).toEqual([{ op: 'edit', id, text: 'Verify the release notes', due: '2026-12-10' }])
+      expect(dropped).toEqual([{ op: onlyNull, why: 'changes nothing' }])
+      expect(applyBatch(db, valid, ctx())).toEqual({ applied: 1, suggested: 0 })
+      expect(todoNamed('Verify the release notes')).toMatchObject({ kind: 'yours', dueOn: '2026-12-10' })
+
+      const tell = validateOps(db, [{ op: 'add', text: 'Call the bank', due: null, from: null, kind: null }], { fromChad: true, mode: 'edits' })
+      expect(opsOf(tell.valid)).toEqual([{ op: 'add', text: 'Call the bank', due: null, from: null, kind: 'yours' }])
+      const turn = validateOps(db, [{ op: 'add', text: 'Call the bank', due: null, from: null, kind: null }], { fromChad: false, mode: 'edits' })
+      expect(turn.dropped.map((d) => d.why)).toEqual(['Invalid todo kind null'])
+    })
+
+    it("a close op's why is stored as the todo's closeWhy", () => {
+      const id = fromSession('Ship the fix')
+      const { valid } = validateOps(db, [{ op: 'close', id, why: 'merged in the session' }], { fromChad: false, mode: 'edits' })
+      expect(applyBatch(db, valid, ctx())).toEqual({ applied: 1, suggested: 0 })
+      expect(todoNamed('Ship the fix').closeWhy).toBe('merged in the session')
+    })
   })
 
   it("a Tell add is manual, so a later turn batch's close of it becomes a proposal", () => {
@@ -336,6 +416,64 @@ describe('follow-ups from a sent session', () => {
     expect(added.groupId).toBe(group)
   })
 
+  it("an add joins the sent task's group only when it is of the group's kind", () => {
+    const { todo, group } = sentInGroup('Fix the retry', SENT_REF)
+    db.prepare("UPDATE todos SET kind = 'agent' WHERE id = ?").run(todo)
+    const input = queueInput({ native_ref: SENT_REF })
+    const ops = [add('Look at the retry on iOS', { from: input.id, kind: 'check' }), add('Fix the backoff too', { from: input.id, kind: 'agent' })]
+    const { valid } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(applyBatch(db, valid, ctx(false, [input]))).toEqual({ applied: 2, suggested: 0 })
+    const todos = listTodos(db, Date.now(), []).todos
+    expect(todos.find((t) => t.text === 'Look at the retry on iOS')!.groupId).toBeNull()
+    expect(todos.find((t) => t.text === 'Fix the backoff too')!.groupId).toBe(group)
+  })
+
+  it('a check added from a turn of a session marked done before the batch applied stays open in the batch; the reconcile after closes it', () => {
+    const ref = '019a0000-0000-7000-8000-00000000cc09'
+    const session = upsertExternalSession(db, { provider: 'codex', nativeRef: ref, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+    const input = queueInput({ native_ref: ref })
+    // Chad marks the session done while its finished turn still waits in the batch queue.
+    expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(0)
+    const ops = [add('Try the build on iOS', { from: input.id, kind: 'check' }), add('Fix the backoff too', { from: input.id, kind: 'agent' })]
+    const { valid } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(applyBatch(db, valid, ctx(false, [input]))).toEqual({ applied: 2, suggested: 0 })
+    const added = () => listTodos(db, Date.now(), []).todos.find((t) => t.text === 'Try the build on iOS')!
+    expect(added().state).toBe('open')
+    expect(closeChecksOfDoneSessions(db)).toBe(1)
+    expect(added()).toMatchObject({ state: 'done', closeWhy: 'session marked done', closedBy: 'for_you' })
+    expect(listTodos(db, Date.now(), []).todos.find((t) => t.text === 'Fix the backoff too')!.state).toBe('open')
+  })
+
+  it('an edit that makes a task a check of a done session, then a merge that drops it, applies as one batch: it ends merged', () => {
+    const ref = '00000000-0000-4000-8000-00000000cc01'
+    const session = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+    const x = fromSession('Look at the release build')
+    const y = createTodo(db, { text: 'Look at the release', by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000cc02' } }).id
+    expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(0)
+    const ops: ForYouOp[] = [{ op: 'edit', id: x, kind: 'check' }, { op: 'merge', keep: y, drop: [x] }]
+    const { valid, dropped } = validateOps(db, ops, { fromChad: false, mode: 'edits' })
+    expect(dropped).toEqual([])
+    expect(applyBatch(db, valid, ctx())).toEqual({ applied: 2, suggested: 0 })
+    expect(closeChecksOfDoneSessions(db)).toBe(0)
+    const merged = listTodos(db, Date.now(), []).todos.find((t) => t.id === x)!
+    expect(merged).toMatchObject({ kind: 'check', state: 'dismissed', lastEvent: { kind: 'merged' } })
+  })
+
+  it("an accepted add stored before kinds (no kind) is yours, and joins the sent task's group only when that group is yours", () => {
+    const { todo, group } = sentInGroup('Fix the retry', SENT_REF)
+    db.prepare("UPDATE todos SET kind = 'agent' WHERE id = ?").run(todo)
+    const input = queueInput({ native_ref: SENT_REF })
+    applyBatch(db, [suggested(add('Stored before kinds', { from: input.id }))], ctx(false, [input]))
+    db.prepare("UPDATE todo_suggestions SET op = json_remove(op, '$.kind')").run()
+    const [row] = db.prepare('SELECT id, op FROM todo_suggestions').all() as { id: string; op: string }[]
+    expect(JSON.parse(row!.op)).not.toHaveProperty('kind')
+    expect(acceptSuggestion(db, row!.id)).toBe(true)
+    const added = listTodos(db, Date.now(), []).todos.find((t) => t.text === 'Stored before kinds')!
+    expect(added.kind).toBe('yours')
+    expect(added.groupId).toBeNull()
+    expect(groupOf(todo)).toBe(group)
+  })
+
   it('an add from an unrelated turn, or with no turn, is in no group', () => {
     sentInGroup('Fix the retry', SENT_REF)
     const other = queueInput()
@@ -415,6 +553,18 @@ describe('suggestions', () => {
     expect(listTodos(db, Date.now(), []).suggestions).toEqual([])
   })
 
+  it('a merge whose dropped task changed kind since it was suggested goes stale on accept', () => {
+    const x = fromSession('Look at the deck export')
+    const y = fromSession('Send the deck')
+    applyBatch(db, [suggested({ op: 'merge', keep: y, drop: [x] })], ctx())
+    const id = pendingId()
+    updateTodo(db, x, { kind: 'check' }, 'chad')
+    expect(acceptSuggestion(db, id)).toBe(true)
+    expect(suggestionState(id)).toBe('stale')
+    expect(state(x)).toBe('open')
+    expect(listTodos(db, Date.now(), []).todos.find((t) => t.id === x)!.kind).toBe('check')
+  })
+
   it('an add that now matches an open item goes stale on accept', () => {
     applyBatch(db, [suggested(add('Ping the vendor'))], ctx())
     const id = pendingId()
@@ -455,7 +605,7 @@ describe('the prompt', () => {
 
     const batch = JSON.parse(batchMessage(list, [input], NO_EXTRA)) as { open: { id: string; origin: string }[]; turnEndings: Record<string, unknown>[] }
     expect(batch.open.map((t) => t.id).sort()).toEqual([mine, theirs].sort())
-    expect(batch.open.find((t) => t.id === mine)).toEqual({ id: mine, text: 'Call the vendor', due: null, origin: 'manual', source: null })
+    expect(batch.open.find((t) => t.id === mine)).toEqual({ id: mine, text: 'Call the vendor', kind: 'yours', due: null, origin: 'manual', source: null })
     expect(batch.turnEndings).toEqual([
       {
         id: input.id, provider: 'codex', session: 'Placeholder session', folder: '/placeholder/folder',
@@ -472,6 +622,27 @@ describe('the prompt', () => {
 
     const tell = JSON.parse(tellMessage(list, 'Close the vendor one, I called them')) as Record<string, unknown>
     expect(tell).toEqual({ fromChad: 'Close the vendor one, I called them', open: batch.open })
+  })
+
+  it('sends a task whose kind is null (never had one) as kind null, and tells the session Orbit labels those itself', () => {
+    const old = fromSession('Made before kinds')
+    const fresh = fromSession('Made since kinds')
+    const list = listTodos(db, Date.now(), []).todos.map((t) => (t.id === old ? { ...t, kind: null } : t))
+    const kinds = (open: { id: string; kind: string | null }[]) => Object.fromEntries(open.map((t) => [t.id, t.kind]))
+    const batch = JSON.parse(batchMessage(list, [], NO_EXTRA)) as { open: { id: string; kind: string | null }[] }
+    expect(kinds(batch.open)).toEqual({ [old]: null, [fresh]: 'yours' })
+    const tell = JSON.parse(tellMessage(list, 'Anything new?')) as { open: { id: string; kind: string | null }[] }
+    expect(kinds(tell.open)).toEqual({ [old]: null, [fresh]: 'yours' })
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain(
+      'An entry whose "kind" is null was made before kinds existed: Orbit labels those itself, so leave their kind alone.',
+    )
+  })
+
+  it('words follow-ups and kinds role-neutrally, with no pronoun for the user, and keeps yours for real doubt', () => {
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain('checks of a change')
+    expect(FOR_YOU_SYSTEM_PROMPT).not.toMatch(/\b(he|him|his|she|her)\b/i)
+    expect(FOR_YOU_SYSTEM_PROMPT).not.toContain('When unsure between yours and either, it is yours.')
+    expect(FOR_YOU_SYSTEM_PROMPT).toContain('it is yours only in real doubt')
   })
 
   it('tells the session about screened-out tasks and turn endings from sent sessions', () => {

@@ -13,9 +13,9 @@ import { getSetting } from '../store/settings'
 import { consumeInput, pendingInputs, type TodoInputRow } from '../store/followups'
 import { withDeadline } from '../timeout'
 import { recentScreenedOut, tasksForRef } from '../store/taskGroups'
-import { listTodos } from '../store/todos'
+import { closeChecksOfDoneSessions, listTodos, unlabeledTodoIds } from '../store/todos'
 import { applyBatch, parseReply, validateOps } from './ops'
-import { type BatchExtra, batchMessage, type RecentEvent, seedMessage, tellMessage } from './prompt'
+import { type BatchExtra, batchMessage, FOR_YOU_PROMPT_VERSION, type PromptTodo, type RecentEvent, seedMessage, tellMessage } from './prompt'
 import { type ForYouSettings, pinForYouProvider, readForYouMode, readForYouSettings } from './settings'
 
 /** A batch goes out as soon as this many turn endings are queued. */
@@ -44,6 +44,8 @@ interface SessionRow {
   model: string
   native_ref: string
   started_at: number
+  /** The prompt version (promptVersion) it was seeded with; null on a row from before versions. */
+  prompt_version: string | null
 }
 
 /**
@@ -326,7 +328,16 @@ export class ForYouRunner {
       for (const id of ctx.inputs?.keys() ?? []) consumeInput(this.db, id, this.now())
       return result
     })
-    if (applied + suggested > 0) this.deps.onChange()
+    // A check the batch made, or made a check, for a session already marked done closes now, in its own write. The
+    // batch has committed whatever happens here, so a failed close is logged, not the batch's failure: the sweep closes
+    // it later.
+    let closed = 0
+    try {
+      closed = closeChecksOfDoneSessions(this.db)
+    } catch (err) {
+      this.log(`[orbit] Tasks could not close the checks of sessions marked done: ${errorMessage(err)}`)
+    }
+    if (applied + suggested + closed > 0) this.deps.onChange()
     return parsed.reply
   }
 
@@ -346,9 +357,10 @@ export class ForYouRunner {
     return { screenedOut: recentScreenedOut(this.db, this.now()), forTasks }
   }
 
-  /** The follow-ups, as the session's open list is built from them. */
-  private openList() {
-    return listTodos(this.db, this.now(), []).todos
+  /** The follow-ups, as the session's open list is built from them: one that never had a kind goes as kind null. */
+  private openList(): PromptTodo[] {
+    const unlabeled = unlabeledTodoIds(this.db)
+    return listTodos(this.db, this.now(), []).todos.map((t) => (unlabeled.has(t.id) ? { ...t, kind: null } : t))
   }
 
   /** The list's latest changes, oldest first, for a fresh session. */
@@ -363,7 +375,7 @@ export class ForYouRunner {
   private current(): SessionRow | null {
     return (stmt(
       this.db,
-      'SELECT provider, model, native_ref, started_at FROM for_you_session WHERE retired_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
+      'SELECT provider, model, native_ref, started_at, prompt_version FROM for_you_session WHERE retired_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1',
     ).get() as unknown as SessionRow | undefined) ?? null
   }
 
@@ -390,7 +402,7 @@ export class ForYouRunner {
 
   /**
    * Sends one message to the session and resolves to its reply. Between batches the session rotates when the
-   * provider or model setting changed or it started on an earlier local day; a stored session Orbit does not hold is
+   * provider or model setting changed, it was seeded with an older prompt version or it started on an earlier local day; a stored session Orbit does not hold is
    * resumed. A session that cannot be resumed or started, or whose run never says anything before it fails (Claude
    * reports a missing conversation only then), is retired, so the next batch starts a fresh one. A fresh session's
    * first message is seeded with the system prompt and the list's recent changes.
@@ -399,7 +411,7 @@ export class ForYouRunner {
     // Not awaited: a provider that never answers must not hold up the exchange.
     this.archiveRetry ??= this.archiveRetired()
     let row = this.current()
-    if (row && (row.provider !== settings.provider || row.model !== settings.model || todayLocal(row.started_at) < todayLocal(this.now()))) {
+    if (row && (row.provider !== settings.provider || row.model !== settings.model || row.prompt_version !== FOR_YOU_PROMPT_VERSION || todayLocal(row.started_at) < todayLocal(this.now()))) {
       await this.retireSession(row)
       row = null
     }
@@ -547,8 +559,8 @@ export class ForYouRunner {
   private record(run: RunState, nativeRef: string): void {
     const inserted = stmt(
       this.db,
-      'INSERT INTO for_you_session (provider, model, native_ref, started_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM for_you_session WHERE native_ref = ?)',
-    ).run(run.provider, run.model, nativeRef, this.now(), nativeRef)
+      'INSERT INTO for_you_session (provider, model, native_ref, started_at, prompt_version) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM for_you_session WHERE native_ref = ?)',
+    ).run(run.provider, run.model, nativeRef, this.now(), FOR_YOU_PROMPT_VERSION, nativeRef)
     if (Number(inserted.changes) > 0) this.pinIfSettled(run.provider)
   }
 

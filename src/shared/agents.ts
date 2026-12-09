@@ -1,7 +1,30 @@
-import { CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
+import { isRecord, trimmedText } from './guards'
+import { type AgentChoice, CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
 
 /** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > General. */
 export const AGENT_PREFERRED_KEY = 'agent.preferred'
+
+/**
+ * The setting that holds the default model, effort and speed new sessions start on (Settings > General), as JSON. Its
+ * model's provider is the preferred agent, stored beside it (AGENT_PREFERRED_KEY), which detection and setup keep using.
+ */
+export const AGENT_DEFAULT_KEY = 'agent.default'
+
+/** The default model, effort and speed as stored (AGENT_DEFAULT_KEY). */
+export type AgentDefault = Omit<AgentChoice, 'provider'>
+
+/** The stored default, or null when none is stored or it does not read as one. */
+export function parseAgentDefault(raw: string | null): AgentDefault | null {
+  if (!raw) return null
+  try {
+    const v: unknown = JSON.parse(raw)
+    if (!isRecord(v)) return null
+    const model = trimmedText(v.model)
+    return model ? { model, effort: trimmedText(v.effort), fast: v.fast === true } : null
+  } catch {
+    return null
+  }
+}
 
 /** What detection found for one agent CLI. `unknown`: the lookup failed, so it says nothing either way. */
 export type AgentPresence = 'installed' | 'missing' | 'unknown'

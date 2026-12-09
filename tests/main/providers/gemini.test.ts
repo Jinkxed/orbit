@@ -11,13 +11,13 @@ import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/typ
 import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
-import { ownOrbitHome } from '../../processes'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { answerMcp, INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
+import { useTempOrbitHome } from '../../processes'
+
+useTempOrbitHome()
 
 type Json = Record<string, unknown>
-
-ownOrbitHome()
 
 /** Every tool the orbit MCP server lists, as agy names it (`mcp_<server>_<tool>`): auto lets each through, a new one too. */
 const ORBIT_TOOL_NAMES = await (async () => {

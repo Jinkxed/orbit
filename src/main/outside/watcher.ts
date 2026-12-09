@@ -313,7 +313,9 @@ export class SessionWatcher {
     this.inFlightProviders = providers
     this.inFlight = this.runScan(providers)
       .catch((err: unknown) => {
-        this.log(`[orbit] scanning outside sessions failed: ${errorMessage(err)}`)
+        const why = `[orbit] scanning outside sessions failed: ${errorMessage(err)}`
+        for (const provider of providers) this.lastError.set(provider, why)
+        this.log(why)
         return 0
       })
       .finally(() => {
@@ -323,6 +325,19 @@ export class SessionWatcher {
         if (again.size > 0 && !this.disposed) void this.scan(again)
       })
     return this.inFlight
+  }
+
+  /** Join a pass covering every hours source before a weekly snapshot. A failed listing leaves the snapshot pending. */
+  async discoverForHours(providers: ReadonlySet<Provider>): Promise<boolean> {
+    if (!providers.size) return true
+    if (this.inFlight && [...providers].some((provider) => !this.inFlightProviders.has(provider))) {
+      // The next pass covers all the requested providers, even if their file watches keep queuing narrower scans.
+      for (const provider of providers) this.queued.add(provider)
+      await this.inFlight
+    }
+    if (this.disposed) return false
+    await this.scan(providers)
+    return !this.disposed && [...providers].every((provider) => !this.lastError.has(provider))
   }
 
   /**

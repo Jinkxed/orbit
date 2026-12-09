@@ -28,6 +28,16 @@
   white-space: nowrap;
 }
 
+.tools {
+  display: flex;
+  padding: var(--padding-xs) 0;
+}
+
+/* A session's name over its checks in the Checks section. */
+.sessionHead {
+  padding: var(--padding-md) 0 var(--padding-xs);
+}
+
 .groupSimilar {
   display: flex;
   align-items: center;

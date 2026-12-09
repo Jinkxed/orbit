@@ -1,6 +1,6 @@
 import { Button, HStack, Text } from '@orbit/design-system'
 import { ArrowUp, Mic, Paperclip } from 'lucide-react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useState } from 'react'
 import type { BoardColumn } from '../shared/outside'
 import type { NeedsYouReason, OutsideRow, Provider } from '../shared/types'
 import board from './board/Board.module.css'
@@ -9,11 +9,11 @@ import { ColumnHead, ColumnIcon } from './board/status'
 import { FolderPicker } from './composer/FolderPicker'
 import { BOARD_COLUMNS } from './board/look'
 import { ModelPicker } from './composer/ModelPicker'
+import { useStartingChoice } from './composer/send'
 import { PermissionPicker } from './composer/PermissionPicker'
-import { newSessionChoice } from './composer/send'
+import { EffortPicker } from './composer/RunSettings'
 import composer from './composer/SessionComposer.module.css'
 import { inertWhen } from './inert'
-import { useAgents } from './state/useAgents'
 import { Markdown } from './thread/Markdown'
 import { FileChips } from './thread/SentAttachments'
 import thread from './thread/ThreadView.module.css'
@@ -143,10 +143,9 @@ export const AppearancePreview = memo(function AppearancePreview() {
   )
 })
 
-/** The prompt box as SessionComposer lays it out, its own pickers at rest on the preferred agent, text in the box. */
+/** The prompt box as SessionComposer lays it out, its own pickers at rest on the default, text in the box. */
 function ComposerPreview() {
-  const { preferred } = useAgents()
-  const choice = useMemo(() => newSessionChoice(preferred), [preferred])
+  const choice = useStartingChoice()
   return (
     <div className={composer.surface}>
       <textarea aria-label="Message" rows={1} readOnly className={composer.input} value={TYPED} />
@@ -154,6 +153,7 @@ function ComposerPreview() {
         <HStack gap="gap-xs" align="center" className={composer.pickers}>
           <Button hierarchy="ghost" size="sm" iconOnly startIcon={<Paperclip />} aria-label="Attach files" />
           <ModelPicker choice={choice} onChange={noop} />
+          <EffortPicker model={choice.model} effort={choice.effort} onPick={noop} />
           <FolderPicker value="/Users/me/orbit" recent={[]} onChange={noop} onChoose={noop} />
           <PermissionPicker value="auto" onChange={noop} />
         </HStack>

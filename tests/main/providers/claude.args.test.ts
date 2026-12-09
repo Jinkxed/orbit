@@ -3,9 +3,9 @@ import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { claudeChildEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
-import { ownOrbitHome } from '../../processes'
+import { useTempOrbitHome } from '../../processes'
 
-ownOrbitHome()
+useTempOrbitHome()
 
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',

@@ -10,10 +10,10 @@ import { DotProvider } from '../../src/renderer/state/useDot'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
-import { newSessionChoice, shownChoice } from '../../src/renderer/composer/send'
+import { shownChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } from '../../src/shared/dot'
-import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, switchableModels } from '../../src/shared/models'
+import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, startingChoice, switchableModels } from '../../src/shared/models'
 import { SCRATCH, type ChildDefaults } from '../../src/shared/thread'
 import type { AgentChoice, OrbitBridge } from '../../src/shared/types'
 import { run } from './helpers'
@@ -121,7 +121,7 @@ describe('ModelPicker with detection', () => {
     fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }))
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
     await act(() => settings.set(HIDDEN_KEY, '["codex"]'))
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5'))
     fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Go' } })
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Message' }), { key: 'Enter' })
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'claude', model: 'claude-opus-5-5' })))
@@ -129,9 +129,32 @@ describe('ModelPicker with detection', () => {
 
   it('a pick on a hidden provider falls back to the preferred agent; any other pick stays', () => {
     const sol = choiceForModel('gpt-6.2-sol')
-    expect(shownChoice(sol, ['codex'], 'gemini')).toEqual(newSessionChoice('gemini'))
-    expect(shownChoice(sol, ['gemini'], 'claude')).toBe(sol)
-    expect(shownChoice(sol, [], 'claude')).toBe(sol)
+    expect(shownChoice(sol, ['codex'], 'gemini', null)).toEqual(startingChoice('gemini'))
+    expect(shownChoice(sol, ['gemini'], 'claude', null)).toBe(sol)
+    expect(shownChoice(sol, [], 'claude', null)).toBe(sol)
+    // The fallback keeps a picked effort its model takes, as a pick does.
+    expect(shownChoice({ ...sol, effort: 'low' }, ['codex'], 'gemini', null)).toEqual({ ...startingChoice('gemini'), effort: 'low' })
+    expect(shownChoice({ ...sol, effort: 'ultra' }, ['codex'], 'claude', null)).toEqual(startingChoice('claude'))
+    // The fallback lands on the stored default when it is the preferred agent's.
+    const saved = { model: 'claude-sonnet-5-5', effort: 'max', fast: false }
+    expect(shownChoice(sol, ['codex'], 'claude', saved).model).toBe('claude-sonnet-5-5')
+  })
+
+  it("a new session starts on the stored default while it is the preferred agent's listed model, else the provider's own", () => {
+    const saved = { model: 'gpt-6.2-astra', effort: 'ultra', fast: true }
+    expect(startingChoice('codex', saved)).toEqual({ provider: 'codex', model: 'gpt-6.2-astra', effort: 'ultra', fast: true })
+    // Another provider preferred (setup or detection moved it): that provider's own default.
+    expect(startingChoice('claude', saved)).toEqual(startingChoice('claude'))
+    // An effort the model no longer takes goes to its default; Fast drops where the model has none.
+    expect(startingChoice('claude', { model: 'claude-sonnet-5-5', effort: 'ultra', fast: true })).toEqual({
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      fast: false,
+    })
+    // A model no longer in the catalog: the provider's own default.
+    expect(startingChoice('codex', { model: 'gpt-gone', effort: 'low', fast: false })).toEqual(startingChoice('codex'))
+    expect(startingChoice('codex')).toEqual({ provider: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: false })
   })
 
   it('without detection marks nothing', () => {
@@ -173,27 +196,36 @@ describe('new sessions start on the preferred agent', () => {
   it("without a preferred agent and no detection, it starts on Claude's", async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: {}, agents: undefined })} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
+    expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5')
   })
 
   it("a new session's choice is the preferred agent's default model", () => {
-    expect(newSessionChoice('gemini')).toEqual(choiceForModel(DEFAULT_MODEL.gemini.model))
-    expect(newSessionChoice('claude')).toEqual(choiceForModel(DEFAULT_MODEL.claude.model))
-    expect(newSessionChoice('codex')).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model, fast: false })
+    expect(startingChoice('gemini')).toEqual(choiceForModel(DEFAULT_MODEL.gemini.model))
+    expect(startingChoice('claude')).toEqual(choiceForModel(DEFAULT_MODEL.claude.model))
+    expect(startingChoice('codex')).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model, fast: false })
   })
 })
 
+/** The new-session box's model trigger, and a pick from its menu. */
+const picker = () => screen.getByRole('button', { name: /^Model: / })
+const pickModel = (name: string) => {
+  fireEvent.click(picker())
+  fireEvent.click(screen.getByRole('option', { name }))
+}
+
 describe('an untouched composer follows the preferred agent; a picked model stays', () => {
-  const picker = () => screen.getByRole('button', { name: /^Model: / })
-  const pickModel = (name: string) => {
-    fireEvent.click(picker())
-    fireEvent.click(screen.getByRole('option', { name }))
-  }
-  /** Settings > General > Default agent set to `name`, then Back to the board under it. */
-  const setDefaultAgent = async (name: string) => {
-    fireEvent.click(await within(await openSettingsSection('General')).findByRole('button', { name: /^Default agent:/ }))
-    fireEvent.click(screen.getByRole('option', { name }))
-    await screen.findByRole('button', { name: `Default agent: ${name}` })
+  /** Settings > General > Default model set to `model` (under More when `more`), at `effort` when given, then Back to the board. */
+  const setDefaultModel = async (model: string, { more = false, effort }: { more?: boolean; effort?: string } = {}) => {
+    const general = await openSettingsSection('General')
+    fireEvent.click(await within(general).findByRole('button', { name: /^Model: / }))
+    if (more) fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    fireEvent.click(screen.getByRole('option', { name: model }))
+    await within(general).findByRole('button', { name: `Model: ${model}` })
+    if (effort) {
+      fireEvent.click(within(general).getByRole('button', { name: /^Effort: / }))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: effort }))
+      await within(general).findByRole('button', { name: `Effort: ${effort}` })
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     await screen.findByRole('region', { name: 'Needs you' })
   }
@@ -204,28 +236,32 @@ describe('an untouched composer follows the preferred agent; a picked model stay
     const release = holdDetection(bridge)
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High')
+    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
     release()
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Opus 5.5'))
     expect(await bridge.settings.get('agent.preferred')).toBe('claude')
   })
 
-  it('a new Default agent in Settings shows on the untouched board composer on Back', async () => {
+  it('a new Default model and effort in Settings show on the untouched board composer on Back, and a new session starts on them', async () => {
     const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'claude' }, agents: everyAgent('installed') })} />)
+    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'claude' }, agents: everyAgent('installed') })
+    render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · High')
-    await setDefaultAgent('Gemini')
-    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5')
+    await setDefaultModel('Gemini 4 Hydrogen', { more: true })
+    expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
+    await setDefaultModel('GPT-6.2 Astra', { effort: 'Ultra' })
+    expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
+    expect(screen.getByRole('button', { name: /^Effort: / })).toHaveAccessibleName('Effort: Ultra')
   })
 
-  it('a model picked in the board composer stays when the Default agent changes', async () => {
+  it('a model picked in the board composer stays when the Default model changes', async () => {
     const seed = sampleSeed()
     render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'claude' }, agents: everyAgent('installed') })} />)
     await screen.findByRole('region', { name: 'Needs you' })
     pickModel('GPT-6.2 Astra')
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
-    await setDefaultAgent('Gemini')
+    await setDefaultModel('Gemini 4 Hydrogen', { more: true })
     expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
   })
 
@@ -243,10 +279,10 @@ describe('an untouched composer follows the preferred agent; a picked model stay
 
   it('a mounted new-session composer follows the preferred agent until a model is picked, keeping its draft', async () => {
     const { unmount } = renderWithAgents(everyAgent('installed'), (s) => <StartComposer settings={s} />, { 'agent.preferred': 'claude' })
-    expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5 · High')
+    expect(await screen.findByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: Opus 5.5')
     fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'kept draft' } })
     fireEvent.click(screen.getByRole('button', { name: 'Prefer Gemini' }))
-    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen · High'))
+    await waitFor(() => expect(picker()).toHaveAccessibleName('Model: Gemini 4 Hydrogen'))
     expect(screen.getByRole('combobox', { name: 'Message' })).toHaveValue('kept draft')
     unmount()
 
@@ -260,120 +296,75 @@ describe('an untouched composer follows the preferred agent; a picked model stay
 })
 
 describe('effort', () => {
-  /** The picker holding its own choice, as the composers do, reporting each change to `onChange`. */
-  function Held({ initial, onChange }: { initial: AgentChoice; onChange(next: AgentChoice): void }) {
-    const [choice, setChoice] = useState(initial)
-    return (
-      <ModelPicker
-        choice={choice}
-        onChange={(next) => {
-          onChange(next)
-          setChoice(next)
-        }}
-      />
+  const effortMenu = () => screen.getByRole('button', { name: /^Effort: / })
+  /** The board's new-session box on the preferred agent, as Home shows it. */
+  async function startBox(preferred: string) {
+    const onStart = vi.fn().mockResolvedValue(undefined)
+    renderWithAgents(
+      everyAgent('installed'),
+      (settings) => <SessionComposer mode={{ kind: 'start', onStart, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings }} />,
+      { 'agent.preferred': preferred },
     )
+    await screen.findByRole('button', { name: /^Model: / })
+    return onStart
   }
-  const picker = () => screen.getByRole('button', { name: /^Model: / })
-  const effortRow = () => screen.getByRole('option', { name: /^Effort/ })
-  const LEVEL_LABELS = ['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra']
-  /** The open menu's level rows, by label. */
-  const levels = () =>
-    screen
-      .getAllByRole('option')
-      .map((o) => o.textContent ?? '')
-      .filter((text) => LEVEL_LABELS.includes(text))
 
-  it("a model picks its provider's default effort (none for Codex); a carried one stays only within its provider, on a model that takes it", () => {
+  it("a model picks its provider's default effort (High on all three); a carried one stays on any model that takes it, across providers too", () => {
     expect(choiceForModel('claude-opus-5-5')).toEqual({ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false })
-    expect(choiceForModel('gpt-6.2-sol').effort).toBeNull()
-    expect(choiceForModel('gpt-6.2-astra').effort).toBeNull()
+    expect(choiceForModel('gpt-6.2-sol').effort).toBe('high')
+    expect(choiceForModel('gpt-6.2-astra').effort).toBe('high')
     expect(choiceForModel('gemini-4-hydrogen').effort).toBe('high')
-    // Within a provider the effort carries; across providers the new model's default stands.
-    expect(choiceForModel('claude-fable-5-2', false, { provider: 'claude', effort: 'max' }).effort).toBe('max')
-    expect(choiceForModel('gpt-6.2-astra', false, { provider: 'codex', effort: 'ultra' }).effort).toBe('ultra')
-    expect(choiceForModel('gpt-6.2-sol', false, { provider: 'claude', effort: 'max' }).effort).toBeNull()
-    expect(choiceForModel('gemini-4-hydrogen', false, { provider: 'codex', effort: 'low' }).effort).toBe('high')
+    expect(choiceForModel('claude-fable-5-2', false, { effort: 'max' }).effort).toBe('max')
+    expect(choiceForModel('gpt-6.2-astra', false, { effort: 'ultra' }).effort).toBe('ultra')
+    // Opus at High to a Codex model stays at High; Codex at Low to Gemini stays at Low.
+    expect(choiceForModel('gpt-6.2-astra', false, { effort: 'high' }).effort).toBe('high')
+    expect(choiceForModel('gpt-6.2-sol', false, { effort: 'max' }).effort).toBe('max')
+    expect(choiceForModel('gemini-4-hydrogen', false, { effort: 'low' }).effort).toBe('low')
     // One the model does not take, or none (the CLI's default), gives way to the model's default.
-    expect(choiceForModel('claude-opus-5-5', false, { provider: 'claude', effort: 'ultra' }).effort).toBe('high')
-    expect(choiceForModel('gemini-4-hydrogen', false, { provider: 'gemini', effort: null }).effort).toBe('high')
+    expect(choiceForModel('claude-opus-5-5', false, { effort: 'ultra' }).effort).toBe('high')
+    expect(choiceForModel('gemini-4-hydrogen', false, { effort: 'ultra' }).effort).toBe('high')
+    expect(choiceForModel('gemini-4-hydrogen', false, { effort: null }).effort).toBe('high')
   })
 
-  it('shows an Effort row with the current level, collapsed, between the models and Fast; the trigger says the level', () => {
-    render(<ModelPicker choice={{ ...choiceForModel('claude-opus-5-5'), effort: 'xhigh' }} onChange={() => {}} />)
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Extra high')
+  it('the model menu holds no effort: the trigger names the model (and Fast), and the menu ends in Fast', () => {
+    render(<ModelPicker choice={{ ...choiceForModel('claude-opus-5-5', true), effort: 'xhigh' }} onChange={() => {}} />)
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
     fireEvent.click(picker())
-    expect(effortRow()).toHaveAttribute('aria-expanded', 'false')
-    const names = screen.getAllByRole('option').map((o) => o.textContent)
-    expect(names.slice(-2)).toEqual(['EffortExtra high', 'FastFaster replies, higher costOff'])
-    expect(levels()).toEqual([])
+    expect(screen.queryByRole('option', { name: /^Effort/ })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('option').map((o) => o.textContent).at(-1)).toBe('FastFaster replies, higher costOn')
   })
 
-  it("expanding lists the model's levels per provider, the current one selected", () => {
-    const cases: [string, string, string[]][] = [
-      ['claude-opus-5-5', 'High', ['Low', 'Medium', 'High', 'Extra high', 'Max']],
-      ['gpt-6.2-sol', 'Medium', ['Low', 'Medium', 'High', 'Extra high', 'Max', 'Ultra']],
-      ['gemini-4-hydrogen', 'High', ['Low', 'Medium', 'High', 'Extra high']],
-    ]
-    for (const [model, current, expected] of cases) {
-      const effort = current.toLowerCase()
-      const view = render(<ModelPicker choice={{ ...choiceForModel(model), effort }} onChange={() => {}} />)
-      fireEvent.click(picker())
-      fireEvent.click(effortRow())
-      expect(effortRow()).toHaveAttribute('aria-expanded', 'true')
-      expect(levels()).toEqual(expected)
-      expect(screen.getByRole('option', { name: current })).toHaveAttribute('aria-selected', 'true')
-      view.unmount()
-    }
+  it("the new-session box has its own Effort dropdown, as a session's reply box does, listing the model's levels", async () => {
+    await startBox('claude')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5')
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
+    fireEvent.click(effortMenu())
+    expect(screen.getAllByRole('menuitemradio').map((o) => o.textContent)).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
+    expect(screen.getByRole('menuitemradio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Max' }))
+    expect(effortMenu()).toHaveAccessibleName('Effort: Max')
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5')
   })
 
-  it('picking a level changes only the effort and leaves the menu open', () => {
-    const onChange = vi.fn()
-    render(<Held initial={choiceForModel('claude-opus-5-5', true)} onChange={onChange} />)
-    fireEvent.click(picker())
-    fireEvent.click(effortRow())
-    fireEvent.click(screen.getByRole('option', { name: 'Max' }))
-    expect(onChange).toHaveBeenCalledWith({ provider: 'claude', model: 'claude-opus-5-5', effort: 'max', fast: true })
-    expect(screen.getByRole('listbox', { name: 'Model' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'Max' })).toHaveAttribute('aria-selected', 'true')
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Max · Fast')
+  it('switching from Opus at High to a ChatGPT model keeps High, and the start sends it', async () => {
+    const onStart = await startBox('claude')
+    pickModel('GPT-6.2 Astra')
+    expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Astra')
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
+    fireEvent.click(effortMenu())
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ultra' }))
+    // Back to Claude: Ultra is not a Claude level, so Opus's default.
+    pickModel('Opus 5.5')
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
+    pickModel('GPT-6.2 Sol')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'go' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex', model: 'gpt-6.2-sol', effort: 'high' })))
   })
 
-  it('from the keyboard, ArrowRight opens Effort, ArrowLeft closes it, and Enter picks a level', () => {
-    const onChange = vi.fn()
-    render(<Held initial={choiceForModel('claude-opus-5-5')} onChange={onChange} />)
-    fireEvent.click(picker())
-    const list = screen.getByRole('listbox', { name: 'Model' })
-    // Opus, Sol, Astra, More, then Effort.
-    for (let i = 0; i < 4; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
-    expect(list).toHaveAttribute('aria-activedescendant', effortRow().id)
-    fireEvent.keyDown(list, { key: 'ArrowRight' })
-    expect(levels()).toEqual(['Low', 'Medium', 'High', 'Extra high', 'Max'])
-    fireEvent.keyDown(list, { key: 'ArrowLeft' })
-    expect(levels()).toEqual([])
-    fireEvent.keyDown(list, { key: 'ArrowRight' })
-    // Down through Low, Medium and High to Extra high.
-    for (let i = 0; i < 4; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
-    fireEvent.keyDown(list, { key: 'Enter' })
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'xhigh' }))
-    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Extra high')
-    // Fast is still the last row, below the open levels.
-    for (let i = 0; i < 12; i++) fireEvent.keyDown(list, { key: 'ArrowDown' })
-    fireEvent.keyDown(list, { key: 'Enter' })
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'xhigh', fast: true }))
-  })
-
-  it("a model switch carries the effort within its provider and resets it to the new model's default across providers", () => {
-    const onChange = vi.fn()
-    render(<Held initial={{ ...choiceForModel('claude-opus-5-5'), effort: 'max' }} onChange={onChange} />)
-    fireEvent.click(picker())
-    fireEvent.click(screen.getByRole('option', { name: 'More' }))
-    fireEvent.click(screen.getByRole('option', { name: 'Sonnet 5.5' }))
-    expect(onChange).toHaveBeenLastCalledWith({ provider: 'claude', model: 'claude-sonnet-5-5', effort: 'max', fast: false })
-    expect(picker()).toHaveAccessibleName('Model: Sonnet 5.5 · Max')
-    fireEvent.click(picker())
-    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Sol' }))
-    expect(onChange).toHaveBeenLastCalledWith({ provider: 'codex', model: 'gpt-6.2-sol', effort: null, fast: false })
-    expect(picker()).toHaveAccessibleName('Model: GPT-6.2 Sol')
+  it('a new Codex session names its effort, as Claude and Gemini do: never "Default effort"', async () => {
+    await startBox('codex')
+    expect(effortMenu()).toHaveAccessibleName('Effort: High')
   })
 })
 

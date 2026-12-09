@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { CommandList, FILE_ROWS, FileList, filterFiles, triggerAt, useSlashMenu } from '../../src/renderer/composer/useSlashMenu'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
@@ -73,6 +74,22 @@ describe('the / menu', () => {
     expect(options[2]).toHaveTextContent('Built-in')
     expect(box()).toHaveAttribute('aria-expanded', 'true')
     expect(box()).toHaveAttribute('aria-controls', listbox.id)
+  })
+
+  it('shows existing commands while plugins refresh and adds new commands under the current filter', async () => {
+    const refreshed = deferred<CommandListing>()
+    const initial = { commands: COMMANDS, heldElsewhere: false, canRefreshPlugins: true as const }
+    const list = vi.fn(async (_target: CommandTarget, refreshPlugins?: boolean) => refreshPlugins ? refreshed.promise : initial)
+    renderReply({ list })
+    type('/')
+    await menu()
+    expect(names()).toContain('/compact')
+    expect(list).toHaveBeenCalledWith({ session: SESSION }, true)
+    type('/linear-workflow')
+    const plugin: SlashCommand = { name: 'linear-workflow:linear-check', description: '', source: 'codex' }
+    await act(async () => refreshed.resolve({ commands: [...COMMANDS, plugin], heldElsewhere: false }))
+    expect(names()).toEqual(['/linear-workflow:linear-check'])
+    expect(list).toHaveBeenCalledTimes(2)
   })
 
   it('opens above the box, whatever the room under it', async () => {

@@ -54,7 +54,7 @@ export function checkedLine(checkedAt: string, now: number): string {
 }
 
 /** The week's agents-to-you ratio to one decimal ("2.5x"), or "n/a" before any scheduled time has passed. */
-export const formatRatio = (h: WeekHours): string => (h.ratio === null ? 'n/a' : `${h.ratio.toFixed(1)}x`)
+export const formatRatio = (ratio: number | null): string => (ratio === null ? 'n/a' : `${ratio.toFixed(1)}x`)
 
 /** The week's agent and human hours: "Agents 61h · You 24h". */
 export const hoursSummary = (h: WeekHours): string => `Agents ${formatHours(h.agentMs)} · You ${formatHours(h.humanMs)}`

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { newSessionChoice } from '../../src/renderer/composer/send'
+import { startingChoice } from '../../src/shared/models'
 import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { SendDialog } from '../../src/renderer/foryou/SendDialog'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
@@ -18,6 +18,7 @@ const group: TaskGroup = {
   createdAt: '2026-11-30T10:00:00.000Z',
   boardGroupId: null,
   openCount: 5,
+  kind: 'yours',
   sentCount: 0,
 }
 const auto = (id: string, text: string): Todo =>
@@ -57,7 +58,7 @@ function props(over: Partial<SendDialogProps> = {}): SendDialogProps {
   return {
     group,
     todos: [ready, vague, done, off, manual],
-    choice: newSessionChoice('claude'),
+    choice: startingChoice('claude'),
     readPermission: vi.fn(async () => 'auto' as const),
     readFolder: vi.fn(async () => null),
     onScreen: vi.fn(async () => screens),
@@ -151,7 +152,7 @@ describe('SendDialog', () => {
     fireEvent.click(tick(manual.text))
     fireEvent.click(tick(done.text))
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send 2 sessions' })))
-    const choice = newSessionChoice('claude')
+    const choice = startingChoice('claude')
     expect(p.onSend).toHaveBeenCalledWith({
       groupId: 'g1',
       todoIds: ['a1', 'a3'],

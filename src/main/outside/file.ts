@@ -11,7 +11,7 @@ import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
-import type { BackgroundJob, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
+import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
 import type { ProviderHistory } from '../providers/types'
@@ -23,6 +23,7 @@ import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
 import { createRun, getRun, listBoardRuns } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
+import { openChecks } from '../store/todos'
 import { workFolderIn, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
 import { folderFields } from './worktree'
@@ -87,11 +88,12 @@ export interface DotBoard {
 }
 
 /**
- * How board rows are built: the rows by provider session (built once per board read), open approvals, and the dot's
- * tasks while the dot is connected.
+ * How board rows are built: the rows by provider session and the open checks by session (each built once per board
+ * read), open approvals, and the dot's tasks while the dot is connected.
  */
 export interface BoardRowOptions {
   rowByRef?: Map<string, string>
+  checks?: Map<string, CheckRef[]>
   /** Whether a tool approval of this session is open in Orbit (it needs Chad too); absent, none is. */
   waiting?: (provider: Provider, nativeRef: string) => boolean
   dot?: DotBoard | null
@@ -171,7 +173,7 @@ export function outsideRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
+  { rowByRef = boardRowsByRef(db), checks = openChecks(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const costs = costsBySession(db)
@@ -206,6 +208,7 @@ export function outsideRows(
       ...(dotOwnWork(s.provider, s.nativeRef, parentKey, parentId, dotWork) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...ticketsField(tickets.get(sessionRefKey(s.provider, s.nativeRef))),
+      ...checksField(checks.get(sessionRefKey(s.provider, s.nativeRef))),
       ...costField(rowCost(costs, s.provider, s.nativeRef)),
       ...gitField(at ? git.get(at) : undefined),
     }
@@ -226,7 +229,7 @@ export function runRows(
   db: DatabaseSync,
   home: string,
   sources: SessionLinks[],
-  { rowByRef = boardRowsByRef(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
+  { rowByRef = boardRowsByRef(db), checks = openChecks(db), waiting, dot, dotTaskIds }: BoardRowOptions = {},
 ): OutsideRow[] {
   const tickets = ticketsBySession(db)
   const costs = costsBySession(db)
@@ -272,6 +275,7 @@ export function runRows(
       ...(jobs?.length ? { jobs } : {}),
       ...(step ? { step } : {}),
       ...ticketsField(run.nativeRef ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
+      ...checksField(run.nativeRef ? checks.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
       ...costField(runCost(costs, run)),
       ...gitField(at ? git.get(at) : undefined),
     }
@@ -294,7 +298,7 @@ export function boardRows(
   sources: SessionLinks[],
   { home = homedir(), only, ...opts }: BoardRowOptions & { home?: string; only?: 'outside' | 'runs' } = {},
 ): OutsideRow[] {
-  const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db) }
+  const options = { ...opts, rowByRef: opts.rowByRef ?? boardRowsByRef(db), checks: opts.checks ?? openChecks(db) }
   return [...(only === 'runs' ? [] : outsideRows(db, home, sources, options)), ...(only === 'outside' ? [] : runRows(db, home, sources, options))]
 }
 
@@ -431,3 +435,6 @@ export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' |
   const source = run.nativeRef ? sources.find((s) => s.provider === run.provider) : undefined
   return source && run.nativeRef ? source.open({ nativeRef: run.nativeRef, desktopSessionId: null, startedIn: null, ofRun: true }) : { url: null, resume: null }
 }
+
+/** A board row's `checks` field: present only when the session made open checks (tasks of kind check). */
+export const checksField = (checks: CheckRef[] | undefined): Pick<OutsideRow, 'checks'> => (checks?.length ? { checks } : {})

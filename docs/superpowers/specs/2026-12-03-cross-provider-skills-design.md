@@ -100,6 +100,10 @@ foreign set (adds new, removes stale), so a removed or renamed skill disappears 
   another folder's skills. Risk the build must test first: a running turn keeps the skills it started with when
   another session sets different roots. If it does not, that is a stop for Chad (the alternative is one app-server
   per folder), not a silent widening.
+  The Codex TUI in Orbit's terminal (TOOL-302) is another client of the same server, so it reaches it through a relay
+  of its own (`terminalRelay.ts`, TOOL-364): its turn-starting calls and `skills/list` wait there for the same lock
+  and roots, set for the turn's folder (its environment's, else its cwd, else the thread's), as Orbit's own turns
+  do, and a `skills/extraRoots/set` of its own is refused, since the roots are Orbit's to set.
 - **Antigravity:** `<key>/.agents/skills/<name>` real folders, cloned file by file with APFS copy-on-write
   (`copyFile` with `COPYFILE_FICLONE`, a plain copy on other volumes) and made read-only, so an agent's attempt to
   edit a foreign skill there fails loudly instead of changing a copy. `session/new` passes

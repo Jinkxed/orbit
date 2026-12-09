@@ -25,6 +25,7 @@
 //   `fake/redeliver` { threadId, newIds? } sends the thread's pending requests again (with new ids when asked).
 //   `fake/responses` returns the responses clients sent to server requests; one to a pending request resolves it.
 //   `fake/clients` { threadId } returns how many connections are subscribed to the thread (thread/unsubscribe drops one).
+//   `fake/log` returns every request any connection sent but the fake/ ones, in the order they came, as { method, params }.
 import { existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 
 const args = process.argv.slice(2)
@@ -103,6 +104,12 @@ const threads = new Map()
 const connections = new Set()
 let nextRequestId = 0
 const responses = []
+const log = []
+/**
+ * Methods held (fake/hold): a request for one is answered only at fake/release, with the release's `result` when it
+ * gives one.
+ */
+const held = new Map()
 const send = (ws, m) => ws.send(JSON.stringify(m))
 const toSubscribers = (threadId, m) => {
   for (const ws of threads.get(threadId)?.clients ?? []) send(ws, m)
@@ -118,6 +125,7 @@ const answer = (method, params, ws) => {
         afterResume: params.afterResume ?? [],
         readError: params.readError,
         resumeError: params.resumeError,
+        turnError: params.turnError,
         clients: threads.get(params.thread.id)?.clients ?? new Set(),
       }
       t.pending = (params.pending ?? []).map((r) => ({ ...r, id: nextRequestId++ }))
@@ -143,6 +151,8 @@ const answer = (method, params, ws) => {
       return responses
     case 'fake/clients':
       return { clients: threads.get(params.threadId)?.clients.size ?? 0 }
+    case 'fake/log':
+      return log
     case 'thread/unsubscribe':
       scripted?.clients.delete(ws)
       return { status: 'unsubscribed' }
@@ -180,6 +190,24 @@ const answer = (method, params, ws) => {
       const from = params.cursor ? Number(params.cursor) : 0
       const to = from + (params.limit ?? all.length)
       return { data: all.slice(from, to), nextCursor: to < all.length ? String(to) : null, backwardsCursor: null }
+    }
+    case 'turn/start':
+      // A scripted thread takes a turn (running, as the real server answers), unless told to refuse it.
+      if (!scripted) return undefined
+      if (scripted.turnError) return new RpcError(scripted.turnError)
+      return { turn: { id: `turn-${log.length}`, items: [], status: 'inProgress', error: null } }
+    case 'thread/goal/set':
+      // A goal Codex takes but starts no turn for (its budget is spent), as a real one can answer.
+      if (!scripted) return undefined
+      return { goal: { threadId: params.threadId, objective: params.objective ?? '', status: 'budgetLimited' } }
+    case 'fake/hold':
+      held.set(params.method, [])
+      return {}
+    case 'fake/release': {
+      const waiting = held.get(params.method) ?? []
+      held.delete(params.method)
+      for (const release of waiting) release(params.result)
+      return {}
     }
     case 'fake/echo':
       return params
@@ -219,10 +247,16 @@ wss.on('connection', (ws) => {
       console.error('fake codex crashed on request')
       process.exit(3)
     }
+    if (!m.method.startsWith('fake/')) log.push({ method: m.method, params: m.params })
     if (m.method === 'fake/notify') ws.send(JSON.stringify({ method: 'fake/note', params: m.params }))
+    if (held.has(m.method)) {
+      held.get(m.method).push((result) => ws.send(JSON.stringify({ id: m.id, result: result ?? answer(m.method, m.params ?? {}, ws) })))
+      return
+    }
     const result = answer(m.method, m.params ?? {}, ws)
-    if (result instanceof RpcError) ws.send(JSON.stringify({ id: m.id, error: { code: -32600, message: result.message } }))
-    else ws.send(JSON.stringify(result === undefined ? { id: m.id, error: { code: -32601, message: `fake: no ${m.method}` } } : { id: m.id, result }))
+    // As the real one writes them (codex 0.173): a result id first, an error error first.
+    if (result instanceof RpcError) ws.send(JSON.stringify({ error: { code: -32600, message: result.message }, id: m.id }))
+    else ws.send(JSON.stringify(result === undefined ? { error: { code: -32601, message: `fake: no ${m.method}` }, id: m.id } : { id: m.id, result }))
   })
 })
 const exit = () => {

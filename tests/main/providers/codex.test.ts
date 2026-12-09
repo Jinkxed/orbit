@@ -8,9 +8,9 @@ import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppSer
 import { msg } from '../helpers'
 import { SESSION_TOOLS_CLIENT_TIMEOUT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
-import { ownOrbitHome } from '../../processes'
+import { useTempOrbitHome } from '../../processes'
 
-ownOrbitHome()
+useTempOrbitHome()
 
 type Json = Record<string, unknown>
 
@@ -700,9 +700,9 @@ describe('CodexAdapter', () => {
     await kept.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f7' })
     expect(kept.server().sent('thread/settings/update')).toEqual([])
 
-    // A saved Luna with no default of its own (and Codex's provider naming none) is brought to a level it takes all the
-    // same (replacementEffort), never left at one it refuses.
-    setDiscovered({ codex: [luna] })
+    // A saved Luna with no default of its own, nor Codex's (high), is brought to a level it takes all the same
+    // (replacementEffort), never left at one it refuses.
+    setDiscovered({ codex: [{ ...luna, efforts: ['low', 'medium', 'xhigh', 'max'] }] })
     const saved = setup('simple', {}, atUltra)
     await saved.adapter.resume({ ...cfg({ model: 'gpt-6-luna' }), nativeRef: '019a0000-0000-7000-8000-00000000e0f8' })
     expect(saved.server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId: '019a0000-0000-7000-8000-00000000e0f8', effort: 'medium' }])
@@ -2154,6 +2154,23 @@ describe('CodexAdapter skills and commands', () => {
     expect(order().slice(-2)).toEqual(['turn/start thr-1', 'list /w/a'])
     expect(order().filter((o) => o.startsWith('set ')).at(-1)).toBe('set /inject/w/a')
     expect(await adapter.commands('nope')).toBeNull()
+  })
+
+  it('discovers a plugin installed while the card is open and keeps its commands if the next refresh fails', async () => {
+    const skills = [PROBE]
+    const { adapter, server } = skillSetup(skills)
+    await adapter.start(cfg({ folder: '/w/a' }), msg('hi'))
+    const plugin = { ...PROBE, name: 'linear-workflow:linear-check' }
+    expect(await adapter.commands('run-1')).not.toContainEqual(expect.objectContaining({ name: plugin.name }))
+    server().handlers.set('plugin/reconcile', () => {
+      skills.push(plugin)
+      return { changedPlugins: [], failedRemotePluginIds: [], failedMaterializationRemotePluginIds: [] }
+    })
+    await adapter.refreshPlugins()
+    expect(await adapter.commands('run-1')).toContainEqual(expect.objectContaining({ name: plugin.name }))
+    server().handlers.set('plugin/reconcile', () => new Reject('offline'))
+    await adapter.refreshPlugins()
+    expect(await adapter.folderCommands('/w/a')).toContainEqual(expect.objectContaining({ name: plugin.name }))
   })
 
   it('folderCommands works with no thread', async () => {

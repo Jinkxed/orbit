@@ -31,7 +31,7 @@ export interface SendDialogProps {
   group: TaskGroup
   /** The group's open tasks not yet sent, kept current while the dialog is open (their screens land live). */
   todos: Todo[]
-  /** What Home's prompt box starts a new session with (newSessionChoice of the preferred agent). */
+  /** What Home's prompt box starts a new session with (startingChoice of the preferred agent). */
   choice: AgentChoice
   /** The remembered composer permission, else auto; a failed read shows in the dialog and keeps Send off. */
   readPermission(): Promise<PermissionProfile>

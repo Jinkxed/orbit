@@ -94,7 +94,11 @@ export class SessionTerminals {
     }
     assertFolder(run.folder)
     const launch = await supervisor.openTerminal(run.id, signal)
-    const release = () => void supervisor.releaseTerminal(run.id).catch((err: unknown) => console.warn(`[orbit] letting run ${run.id}'s terminal go failed: ${errorMessage(err)}`))
+    // The launch's own setup (Codex's relay) ends with the terminal, then the session goes back to Orbit.
+    const release = () => {
+      launch.end?.()
+      void supervisor.releaseTerminal(run.id).catch((err: unknown) => console.warn(`[orbit] letting run ${run.id}'s terminal go failed: ${errorMessage(err)}`))
+    }
     try {
       // Cancelled as the launch came back: the session it took goes back to Orbit.
       signal.throwIfAborted()

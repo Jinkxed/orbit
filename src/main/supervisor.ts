@@ -979,14 +979,22 @@ export class RunSupervisor {
 
   /**
    * The adapter's TUI launch, its wait ended at once by `signal` (Codex's waits on its app-server with no limit). One that
-   * comes back after the cancel is ended there and then (terminalEnded): no terminal runs it.
+   * comes back after the cancel is ended there and then, with what it set up (`end`, terminalEnded): no terminal runs it.
    */
   private async terminalLaunch(adapter: ProviderAdapter, cfg: RunConfig & { nativeRef: string }, signal: AbortSignal | undefined): Promise<TerminalLaunch> {
     const launching = adapter.terminalLaunch!(cfg)
     try {
       return await unlessAborted(launching, signal)
     } catch (err) {
-      if (signal?.aborted) launching.then(() => adapter.terminalEnded?.(cfg.nativeRef), () => {})
+      if (signal?.aborted) {
+        launching.then(
+          (launch) => {
+            launch.end?.()
+            adapter.terminalEnded?.(cfg.nativeRef)
+          },
+          () => {},
+        )
+      }
       throw err
     }
   }

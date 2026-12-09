@@ -10,6 +10,7 @@ import { errorMessage } from '../shared/errors'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
+import { checkKind } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import { type CliProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
@@ -21,7 +22,7 @@ import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hoo
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
-import { getRun, markOutputSeen, setRunDone } from './store/runs'
+import { getRun, markOutputSeen } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
@@ -56,10 +57,10 @@ import type { TerminalManager } from './terminal/manager'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
-import { externalSessionOfRun, getExternalSession, markSeen, setMarkedDone } from './store/external'
+import { externalSessionOfRun, getExternalSession, markSeen } from './store/external'
 import { dropWorkFoldersIn, setWorkFolder, startedInCowork, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
-import { closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
+import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, setSessionDone, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
@@ -121,9 +122,9 @@ const isString = (v: unknown): v is string => typeof v === 'string'
  * checks the values. A task moves between groups only through orbit:tasks:move.
  */
 function parseTodoPatch(v: unknown): TodoPatch {
-  const p = (v ?? {}) as { text?: unknown; dueOn?: unknown }
+  const p = (v ?? {}) as { text?: unknown; dueOn?: unknown; kind?: unknown }
   if (p.text !== undefined && !isString(p.text)) throw new Error('Invalid todo text')
-  return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date') }
+  return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date'), kind: p.kind === undefined ? undefined : checkKind(p.kind) }
 }
 
 /** A folder from the renderer: an absolute path, or null for none. */
@@ -182,8 +183,8 @@ export type PushRename = (provider: Provider, nativeRef: string) => Promise<Rena
 function parseNewTodo(v: unknown): NewTodo {
   const text = (v as { text?: unknown } | null)?.text
   if (!isString(text)) throw new Error('Invalid todo text')
-  const { dueOn } = parseTodoPatch(v)
-  return { text, dueOn }
+  const { dueOn, kind } = parseTodoPatch(v)
+  return { text, dueOn, kind }
 }
 
 /** What Settings > Providers > Phone reads from main: each provider's phone connection, and Codex's phones. */
@@ -557,7 +558,8 @@ export function registerIpc(
     broadcast({ kind: 'outside' })
   })
   handle('orbit:outside:setDone', (_e, sessionId: unknown, done: unknown) => {
-    setMarkedDone(db, id(sessionId, 'session'), done === true)
+    // Its checks close with it (or reopen): Tasks and the cards then reload.
+    if ((setSessionDone(db, { type: 'outside', id: id(sessionId, 'session') }, done === true) ?? 0) > 0) notifyTodos()
     broadcast({ kind: 'outside' })
     if (done === true) closeIdleTerminals({ type: 'outside', id: sessionId as string })
   })
@@ -744,10 +746,10 @@ export function registerIpc(
     }
   }))
   // The `/` menu's commands for a run, a session, or a new session's provider and folder.
-  handle('orbit:commands:list', (_e, target: unknown) => {
+  handle('orbit:commands:list', (_e, target: unknown, refreshPlugins: unknown) => {
     const parsed = parseCommandTarget(target)
     if (!commands) throw new Error('Slash commands are not available')
-    return oneDiscoveryPerAction(() => commands.list(parsed))
+    return oneDiscoveryPerAction(() => commands.list(parsed, refreshPlugins === true))
   })
   // The `@` menu's files, from the folder the same targets work in. A new Scratch session's folder is made only when it
   // starts, so it has no files yet (the scratch root holds other sessions' folders); an outside session whose folder is
@@ -792,7 +794,9 @@ export function registerIpc(
   })
   handle('orbit:sessions:setDone', (_e, runId: unknown, done: unknown) => {
     if (typeof done !== 'boolean') throw new Error('Invalid done')
-    if (!setRunDone(db, id(runId, 'run'), done)) throw new Error('Unknown run')
+    const checks = setSessionDone(db, { type: 'run', id: id(runId, 'run') }, done)
+    if (checks === null) throw new Error('Unknown run')
+    if (checks > 0) notifyTodos()
     broadcast({ kind: 'sessions' })
     if (done) closeIdleTerminals({ type: 'run', id: runId as string })
   })
@@ -819,7 +823,13 @@ export function registerIpc(
   todoMutate('orbit:todos:create', (input: unknown) =>
     createTodo(db, { ...parseNewTodo(input), by: 'chad', origin: 'manual' }, outside.sources),
   )
-  todoMutate('orbit:todos:update', (todoId: unknown, patch: unknown) => updateTodo(db, id(todoId, 'todo'), parseTodoPatch(patch), 'chad'))
+  todoMutate('orbit:todos:update', (todoId: unknown, patch: unknown) => {
+    const todo = id(todoId, 'todo')
+    const changed = updateTodo(db, todo, parseTodoPatch(patch), 'chad')
+    // Moved to Checks for a session already marked done: it closes after the edit, as the done mark's close (a change
+    // the windows hear of even when the edit itself changed nothing).
+    return closeChecksOfDoneSessions(db, [todo]) > 0 || changed
+  })
   todoMutate('orbit:todos:close', (todoId: unknown, kind: unknown) => {
     if (kind !== undefined && kind !== 'closed' && kind !== 'dismissed') throw new Error('Invalid close kind')
     return closeTodo(db, id(todoId, 'todo'), 'chad', kind ?? 'closed')
@@ -828,7 +838,12 @@ export function registerIpc(
   todoMutate('orbit:todos:undo', (eventId: unknown) => undoEvent(db, id(eventId, 'event')))
   todoMutate('orbit:todos:remove', (todoId: unknown) => deleteTodo(db, id(todoId, 'todo')))
   // Accepting applies Tasks' proposed change (or marks it stale when it no longer applies); dismissing drops it.
-  todoMutate('orbit:todos:suggestions:accept', (suggestionId: unknown) => acceptSuggestion(db, id(suggestionId, 'suggestion')))
+  todoMutate('orbit:todos:suggestions:accept', (suggestionId: unknown) => {
+    const changed = acceptSuggestion(db, id(suggestionId, 'suggestion'))
+    // A check it adds, or makes, for a session already marked done closes after it, as the done mark's close (a change
+    // the windows hear of even when the accept itself changed nothing).
+    return closeChecksOfDoneSessions(db) > 0 || changed
+  })
   todoMutate('orbit:todos:suggestions:dismiss', (suggestionId: unknown) => dismissSuggestion(db, id(suggestionId, 'suggestion')))
   // Task groups. Every change is Chad's and tells the tab, as a todo change does; a send also tells the board (its Home
   // group) and the sessions (the runs it started).
@@ -862,8 +877,8 @@ export function registerIpc(
   )
   todoMutate('orbit:tasks:undoBatch', (batchId: unknown) => undoBatch(db, id(batchId, 'batch')))
   // Group similar tells the tab only when it placed something (a batch to undo).
-  handle('orbit:tasks:groupSimilar', async () => {
-    const result = await groupSimilar(taskDeps)
+  handle('orbit:tasks:groupSimilar', async (_e, kind: unknown) => {
+    const result = await groupSimilar(taskDeps, checkKind(kind))
     if (result.batchId !== null) notifyTodos()
     return result
   })

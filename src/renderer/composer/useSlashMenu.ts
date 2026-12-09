@@ -8,7 +8,7 @@ import { basename } from '../../shared/text'
 import { useCaretAfter } from './caret'
 import { composing } from './keys'
 
-export type ListCommands = (target: CommandTarget) => Promise<CommandListing>
+export type ListCommands = (target: CommandTarget, refreshPlugins?: boolean) => Promise<CommandListing>
 type ListFiles = (target: CommandTarget) => Promise<FileListing>
 
 const NO_COMMANDS: CommandListing = { commands: [], heldElsewhere: false }
@@ -147,10 +147,10 @@ function useTargetList<T>(
   const latest = useRef({ target, targetKey, fetch })
   latest.current = { target, targetKey, fetch }
   const inflight = useRef<{ key: string; promise: Promise<Loaded<T>> } | null>(null)
-  const load = (key: string): Promise<Loaded<T>> => {
+  const load = (key: string, fetch = latest.current.fetch): Promise<Loaded<T>> => {
     if (inflight.current?.key === key) return inflight.current.promise
     if (loaded?.key === key && !loaded.error && Date.now() - loaded.at < freshMs) return Promise.resolve(loaded)
-    const promise = latest.current.fetch(latest.current.target!).then(
+    const promise = fetch(latest.current.target!).then(
       (value): Loaded<T> => ({ key, value, error: null, at: Date.now() }),
       (err: unknown): Loaded<T> => ({ key, value: empty, error: errorMessage(err), at: Date.now() }),
     )
@@ -215,8 +215,14 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, orbit
   const folderFiles = useTargetList(files, NO_FILES, fileTarget, fileKey, mounted, FILES_FRESH_MS)
   const showingKind = showing?.kind ?? null
   useEffect(() => {
-    if (showingKind === '/' && targetKey) void commands.load(targetKey)
+    let closed = false
+    if (showingKind === '/' && targetKey) {
+      void commands.load(targetKey).then(({ value }) => {
+        if (!closed && value.canRefreshPlugins) void commands.load(targetKey, (t) => list(t, true))
+      })
+    }
     if (showingKind === '@' && fileKey) void folderFiles.load(fileKey)
+    return () => { closed = true }
   }, [showingKind, targetKey, fileKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = commands.mine

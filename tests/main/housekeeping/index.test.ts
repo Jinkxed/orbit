@@ -11,9 +11,9 @@ import { TASKS, validate } from '../../../src/main/housekeeping/prompts'
 import { judgeWaiting } from '../../../src/main/housekeeping/waiting'
 import type { Housekeeper } from '../../../src/main/housekeeping/types'
 import { AGENT_MESSAGE_CHARS } from '../../../src/shared/untrusted'
-import { ownOrbitHome } from '../../processes'
+import { useTempOrbitHome } from '../../processes'
 
-ownOrbitHome()
+useTempOrbitHome()
 
 // A ticket refresh as Claude answers it: stream-json with a Linear read that returned (see claude.test.ts).
 const TICKETS_STDOUT = [
@@ -28,8 +28,10 @@ const TICKETS_STDOUT = [
 let home: string
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'orbit-housekeeping-index-'))
+  vi.stubEnv('ORBIT_HOME', home)
 })
 afterAll(() => {
+  vi.unstubAllEnvs()
   rmSync(home, { recursive: true, force: true })
 })
 

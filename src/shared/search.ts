@@ -87,11 +87,11 @@ function matching<T>(items: T[], terms: string[], fields: (item: T) => (string |
 /** Searches the tasks, sites and agents for `query` (searchTerms: words split on whitespace). */
 export function searchLists(query: string, { todos, today, sites, standing }: SearchLists): ListHits {
   const terms = searchTerms(query)
-  // Only what the tab shows (todos.list sends a day more of closed ones than Done this week keeps), so a picked task
-  // is always there to land on; open ones before closed ones, in todos.list's order.
-  const { due, open, done } = sectionTodos(todos, today)
-  const shown = new Set([...due, ...open, ...done])
-  const tasks = matching(todos.filter((t) => shown.has(t)), terms, (t) => [t.text, t.source?.title ?? null]).map(
+  // Only what the tab shows: every open task of any kind (Yours, Agent work, Checks) and those closed this week
+  // (todos.list sends a day more of closed ones than Done this week keeps), so a picked task is always there to land
+  // on; open ones before closed ones, in todos.list's order.
+  const done = new Set(sectionTodos(todos, today).done)
+  const tasks = matching(todos.filter((t) => t.state === 'open' || done.has(t)), terms, (t) => [t.text, t.source?.title ?? null]).map(
     (t): TaskHit => ({ id: t.id, text: t.text, state: t.state, dueOn: t.dueOn }),
   )
   const siteItems: SiteHit[] = [

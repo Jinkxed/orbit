@@ -130,6 +130,25 @@ function watcher(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps = {}
   return { w, changes }
 }
 
+describe('discoverForHours', () => {
+  it('waits for both hours sources when a narrower pass is running and retries a failed listing', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const listing = vi.fn(async () => [codex()])
+    listing.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    const { w } = watcher({ listClaude: async () => { await gate; return [] }, listCodex: listing })
+    const partial = w.scan(new Set(['claude']))
+    const providers = new Set(['claude', 'codex'] as const)
+    const first = w.discoverForHours(providers)
+    release()
+    await partial
+    expect(await first).toBe(false)
+    expect(await w.discoverForHours(providers)).toBe(true)
+    expect(listing).toHaveBeenCalledTimes(2)
+    expect(listExternalSessions(db)).toHaveLength(1)
+  })
+})
+
 describe('SessionWatcher exclusions', () => {
   it('orbit runs are never listed', async () => {
     const orbitClaude = claude()

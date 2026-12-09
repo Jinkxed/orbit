@@ -138,7 +138,7 @@ describe('consumed task input text', () => {
     input('waiting')
     pruneDatabase(db, EDGE)
     // A suggestion accepted long after its batch still names the session and turn its todo came from.
-    applyBatch(db, [{ op: { op: 'add', text: 'Send the export', due: null, from: id }, disposition: 'apply' }], { fromChad: false, batchId: 'b' })
+    applyBatch(db, [{ op: { op: 'add', text: 'Send the export', due: null, from: id, kind: 'yours' }, disposition: 'apply' }], { fromChad: false, batchId: 'b' })
     expect(db.prepare('SELECT source_provider, source_ref, source_turn FROM todos').all()).toEqual([
       { source_provider: 'claude', source_ref: INPUT_SESSION, source_turn: 'turn-1' },
     ])

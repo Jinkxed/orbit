@@ -1,18 +1,10 @@
 import { HoverTooltip, Text } from '@orbit/design-system'
-import { useAgents } from '../state/useAgents'
 import { formatMoment, formatRatio, hoursSummary } from './format'
 import { useWeekHours } from './useWeekHours'
 
-/**
- * This week's agent hours per hour of Chad's scheduled time, as quiet words at the end of a composer's picker row:
- * "2.5x", or "n/a" before any scheduled time has passed. Hovering it gives both totals and when the week began, and
- * says Gemini's sessions outside Orbit are not counted while Gemini shows (the hours read only Claude's and Codex's
- * transcripts). Holds its place, unseen, until the first read answers, so nothing in the row moves when it arrives;
- * nothing outside a WeekHoursProvider. The composer places it (`className`).
- */
+/** The composer's live ratio, with this week's hours and last week's final ratio on hover. */
 export function RatioChip({ className }: { className?: string }) {
   const hours = useWeekHours()
-  const { detected } = useAgents()
   if (hours === undefined) return null
   if (hours === null) {
     return (
@@ -21,8 +13,7 @@ export function RatioChip({ className }: { className?: string }) {
       </Text>
     )
   }
-  const ratio = formatRatio(hours)
-  const geminiShown = detected !== null && detected.gemini !== 'missing'
+  const ratio = formatRatio(hours.ratio)
   return (
     <HoverTooltip
       inline
@@ -30,9 +21,11 @@ export function RatioChip({ className }: { className?: string }) {
       aria-label={hours.ratio === null ? 'Agents and your hours this week: no ratio yet' : `Agents worked ${ratio} your hours this week`}
       content={
         <>
-          <div>{`${hoursSummary(hours)} this week, since ${formatMoment(hours.weekStart, Date.now())}`}</div>
+          <div>{`This week ${ratio} · Last week ${formatRatio(hours.previousRatio)}`}</div>
+          <div>
+            {hoursSummary(hours)} since <span style={{ whiteSpace: 'nowrap' }}>{formatMoment(hours.weekStart, Date.now())}</span>
+          </div>
           {hours.ratio === null && <div>None of your scheduled work time has passed yet this week.</div>}
-          {geminiShown && <div>Gemini sessions outside Orbit are not counted.</div>}
         </>
       }
     >

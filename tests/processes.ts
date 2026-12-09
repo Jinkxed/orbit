@@ -1,5 +1,4 @@
-import { randomBytes } from 'node:crypto'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { afterAll, beforeAll, expect, onTestFailed, onTestFinished } from 'vitest'
 import { pidAlive } from '../src/main/outside/liveness'
 
@@ -11,27 +10,20 @@ export const alive = pidAlive
  * app-server's) must stay under macOS's 104-byte path limit, which a tmpdir() path would break.
  */
 export function shortOrbitHome(): string {
-  const home = `/tmp/ob-${randomBytes(4).toString('hex')}`
-  mkdirSync(home, { recursive: true })
-  return home
+  return mkdtempSync('/tmp/ob-')
 }
 
-/**
- * Gives every test in the calling file its own ORBIT_HOME (shortOrbitHome), removed after the file: code that names a
- * path under Orbit's data root (a relay, a keeper's folder) refuses one without it (paths.ts orbitHome), and must not
- * pass only because the shell running the suite happens to export one. Restores what was set before.
- */
-export function ownOrbitHome(): void {
-  let home = ''
-  let before: string | undefined
+/** Gives a provider test suite its own data root for relay paths and session state. */
+export function useTempOrbitHome(): void {
+  let home: string
+  const previous = process.env['ORBIT_HOME']
   beforeAll(() => {
-    before = process.env['ORBIT_HOME']
     home = shortOrbitHome()
     process.env['ORBIT_HOME'] = home
   })
   afterAll(() => {
-    if (before === undefined) delete process.env['ORBIT_HOME']
-    else process.env['ORBIT_HOME'] = before
+    if (previous === undefined) delete process.env['ORBIT_HOME']
+    else process.env['ORBIT_HOME'] = previous
     rmSync(home, { recursive: true, force: true })
   })
 }

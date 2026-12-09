@@ -8,7 +8,7 @@ import type { WeekHours } from '../../src/shared/schedule'
 
 const HOUR = 3_600_000
 const SYSTEM_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
-const HOURS: WeekHours = { weekStart: Date.parse('2026-11-30T08:00:00Z'), agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24 }
+const HOURS: WeekHours = { weekStart: Date.parse('2026-11-30T08:00:00Z'), agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24, previousRatio: null }
 
 function setup(settings: Record<string, string> = {}, hours: WeekHours = HOURS) {
   const bridge = createFixtureBridge({ settings, hours })
@@ -91,7 +91,7 @@ describe('ScheduleSettings', () => {
   })
 
   it('shows n/a for the ratio before any scheduled time has passed', async () => {
-    setup({}, { weekStart: HOURS.weekStart, agentMs: 3 * HOUR, humanMs: 0, ratio: null })
+    setup({}, { weekStart: HOURS.weekStart, agentMs: 3 * HOUR, humanMs: 0, ratio: null, previousRatio: null })
     expect(await group().findByText('Agents 3h · You 0m · n/a')).toBeInTheDocument()
   })
 })

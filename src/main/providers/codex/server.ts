@@ -4,7 +4,7 @@
  */
 import { type ChildProcess, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
 import { pidAlive } from '../../outside/liveness'
@@ -14,6 +14,7 @@ import { isMissing } from '../../fsErrors'
 import { orbitHome, unixSocketPath } from '../../paths'
 import { parseJsonObject, readTextSync } from '../../jsonl'
 import { retryWhile, sleep, unlessAborted, withDeadline } from '../../timeout'
+import { answering } from '../../unixSocket'
 import { readLastLines, STDERR_TAIL } from '../common'
 import { JsonRpcClient } from '../jsonrpc'
 import { allPages } from './pages'
@@ -79,6 +80,43 @@ export interface CodexServerOptions {
  */
 export function codexServerSocket(): string {
   return unixSocketPath(join(orbitHome(), 'run', 'codex.sock'), 'Codex app-server socket')
+}
+
+/** A new socket for one terminal's relay to the app-server (startTerminalRelay), beside the server's own. */
+export function codexTerminalSocket(): string {
+  // Never longer than codex.sock (macOS caps a socket path at 104 bytes), so any data root the server's socket fits, this
+  // fits. One Orbit runs per data root, so a count is unique among the sockets that answer.
+  terminalSockets = (terminalSockets % 9999) + 1
+  return unixSocketPath(join(orbitHome(), 'run', `t${terminalSockets}.sock`), 'Codex terminal relay socket')
+}
+let terminalSockets = 0
+
+/** A terminal relay socket's name (codexTerminalSocket). */
+const TERMINAL_SOCKET_RE = /^t\d{1,4}\.sock$/
+
+/**
+ * Removes the terminal relay sockets in Orbit's run folder that nothing answers on (a crash left them), but those in
+ * `keep`. Only sockets: a file or link of such a name is left alone.
+ */
+export async function removeStaleTerminalSockets(keep: ReadonlySet<string>): Promise<void> {
+  const dir = join(orbitHome(), 'run')
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch (err) {
+    if (isMissing(err)) return
+    throw err
+  }
+  const isSocket = (p: string) => lstatSync(p, { throwIfNoEntry: false })?.isSocket() === true
+  const stale = names
+    .filter((n) => TERMINAL_SOCKET_RE.test(n))
+    .map((n) => join(dir, n))
+    .filter((p) => !keep.has(p) && isSocket(p))
+  await Promise.all(
+    stale.map(async (p) => {
+      if (!(await answering(p))) rmSync(p, { force: true })
+    }),
+  )
 }
 
 export const codexServerRecordPath = (): string => join(orbitHome(), 'codex-server.json')
@@ -326,6 +364,11 @@ function missingSocket(sock: string): NodeJS.ErrnoException {
  * that cannot be read) reads as a socket that does not answer.
  */
 export async function connectCodexServer(sock: string, timeoutMs?: number): Promise<WsLines> {
+  return connectWsLines(trustedCodexSocket(sock), timeoutMs)
+}
+
+/** The real socket `sock` leads to, checked as connectCodexServer checks it; throws as it rejects. */
+export function trustedCodexSocket(sock: string): string {
   let real: string
   try {
     real = realpathSync(sock)
@@ -337,7 +380,7 @@ export async function connectCodexServer(sock: string, timeoutMs?: number): Prom
   if (refused) {
     throw new UntrustedSocketError(`refusing the codex app-server socket ${real}: its folder must be owned by this user with mode 0700 (${refused})`)
   }
-  return connectWsLines(real, timeoutMs)
+  return real
 }
 
 /**

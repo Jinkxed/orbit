@@ -19,9 +19,9 @@ import {
 } from '../../../src/main/keeper/mode'
 // @ts-expect-error: a plain .mjs packaging hook, without types.
 import { keeperBundleNames, keeperInfo } from '../../../scripts/after-pack.mjs'
-import { ownOrbitHome } from '../../processes'
+import { useTempOrbitHome } from '../../processes'
 
-ownOrbitHome()
+useTempOrbitHome()
 
 const ROOT = resolve(__dirname, '../../..')
 const ORBIT = '/Applications/Orbit.app/Contents/MacOS/Orbit'
@@ -127,6 +127,7 @@ describe('keeper mode', () => {
   })
 
   it('a keeper command line readies Electron for a keeper first, then runs only the keeper: the app never starts', () => {
+    vi.stubEnv('ORBIT_HOME', '/h')
     const switches = 'in-process-gpu disable-gpu enable-features=NetworkServiceInProcess2 disable-software-rasterizer disable-gpu-shader-disk-cache'
     const packaged = dispatch([KEEPER, ...keeperArgs(orbitKeeperLaunch({ execPath: ORBIT, packaged: true, appPath: '' }), 'claude', '/h/keepers/r/g')])
     expect(packaged).toEqual({ took: 'keeper', calls: [`prepareKeeper /h/keepers/r/g/chromium ${switches}`, 'runKeeper'], keeper: { mode: 'claude', folder: '/h/keepers/r/g' } })

@@ -7,7 +7,7 @@ import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
   commands: {
-    list: (target) => ipcRenderer.invoke('orbit:commands:list', target),
+    list: (target, refreshPlugins) => ipcRenderer.invoke('orbit:commands:list', target, refreshPlugins),
   },
   files: {
     list: (target) => ipcRenderer.invoke('orbit:files:list', target),
@@ -128,7 +128,7 @@ const orbit: OrbitBridge = {
     setGroupFolder: (id, folder) => ipcRenderer.invoke('orbit:tasks:setGroupFolder', id, folder),
     dissolveGroup: (id) => ipcRenderer.invoke('orbit:tasks:dissolveGroup', id),
     move: (todoId, groupId) => ipcRenderer.invoke('orbit:tasks:move', todoId, groupId),
-    groupSimilar: () => ipcRenderer.invoke('orbit:tasks:groupSimilar'),
+    groupSimilar: (kind) => ipcRenderer.invoke('orbit:tasks:groupSimilar', kind),
     undoBatch: (batchId) => ipcRenderer.invoke('orbit:tasks:undoBatch', batchId),
     screen: (groupId) => ipcRenderer.invoke('orbit:tasks:screen', groupId),
     sendPreview: (groupId) => ipcRenderer.invoke('orbit:tasks:sendPreview', groupId),

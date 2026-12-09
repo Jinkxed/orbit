@@ -241,7 +241,7 @@ describe('hours channel', () => {
   it("holds a call until the launch's start is done, so the scan reads records with the shell's environment in", async () => {
     let release!: () => void
     const ready = new Promise<void>((r) => (release = r))
-    const hours = { get: vi.fn(async () => ({ weekStart: 0, agentMs: 0, humanMs: 0, ratio: null })) }
+    const hours = { get: vi.fn(async () => ({ weekStart: 0, agentMs: 0, humanMs: 0, ratio: null, previousRatio: null })) }
     // Only the hours channel is exercised here: the usage side is a stand-in.
     registerUsageIpc({ snapshot: () => ({}) } as never, hours, ready)
 
@@ -582,6 +582,142 @@ describe('outside session channels', () => {
       vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
     }
   })
+  it("marking a session done closes its own checks (why: session marked done), not its side session's or a yours task, and tells the windows; un-marking reopens them", async () => {
+    const { BrowserWindow } = await import('electron')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const { setNativeRef } = await import('../../src/main/store/runs')
+    const { boardRun } = await import('./outside/builders')
+    const sent: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
+    try {
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+      registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+      const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+      const parent = upsertExternalSession(db, { provider: 'claude', nativeRef: 'parent-ref', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+      upsertExternalSession(db, { provider: 'claude', nativeRef: 'side-ref', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 })
+      const check = (nativeRef: string) => createTodo(db, { text: `Try ${nativeRef}`, by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'claude', nativeRef } }).id
+      const own = check('parent-ref')
+      const side = check('side-ref')
+      const yours = createTodo(db, { text: 'Mine', by: 'chad', origin: 'session', source: { provider: 'claude', nativeRef: 'parent-ref' } }).id
+      const state = (id: string) => ({
+        state: (db.prepare('SELECT state FROM todos WHERE id = ?').get(id) as { state: string }).state,
+        why: (db.prepare("SELECT why FROM todo_events WHERE todo_id = ? AND kind = 'closed'").get(id) as { why: string } | undefined)?.why ?? null,
+      })
+
+      await call('orbit:outside:setDone', parent, true)
+      expect(state(own)).toEqual({ state: 'done', why: 'session marked done' })
+      expect(state(side)).toEqual({ state: 'open', why: null })
+      expect(state(yours)).toEqual({ state: 'open', why: null })
+      expect(sent).toContainEqual({ kind: 'todos' })
+
+      // Un-marking reopens the checks the mark closed, their stale clock restarted, but not one closed by hand since (the
+      // write that makes a check never closes it; Chad closes this one himself before the reconcile runs).
+      const mine = check('parent-ref')
+      expect(state(mine)).toEqual({ state: 'open', why: null })
+      const { closeTodo } = await import('../../src/main/store/todos')
+      closeTodo(db, mine, 'chad', 'closed')
+      db.prepare('UPDATE todos SET kind_at = 1 WHERE id = ?').run(own)
+      sent.length = 0
+      await call('orbit:outside:setDone', parent, false)
+      expect(state(own).state).toBe('open')
+      expect((db.prepare('SELECT kind_at FROM todos WHERE id = ?').get(own) as { kind_at: number }).kind_at).toBeGreaterThan(1)
+      expect(state(mine).state).toBe('done')
+      expect(sent).toContainEqual({ kind: 'todos' })
+
+      // A run's done closes the checks of its native ref the same way, and un-marking it reopens them.
+      const run = boardRun(db)
+      setNativeRef(db, run.id, 'side-ref')
+      sent.length = 0
+      await call('orbit:sessions:setDone', run.id, true)
+      expect(state(side)).toEqual({ state: 'done', why: 'session marked done' })
+      expect(sent).toContainEqual({ kind: 'todos' })
+      sent.length = 0
+      await call('orbit:sessions:setDone', run.id, false)
+      expect(state(side).state).toBe('open')
+      expect(sent).toContainEqual({ kind: 'todos' })
+      // Marking it done again with no checks to close tells nothing about todos.
+      closeTodo(db, side, 'chad', 'closed')
+      sent.length = 0
+      await call('orbit:sessions:setDone', run.id, true)
+      expect(sent).not.toContainEqual({ kind: 'todos' })
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
+  })
+
+  it("an edit that makes a task a check for a session already marked done closes it after the edit, as the done mark's close", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const session = upsertExternalSession(db, { provider: 'claude', nativeRef: 'done-ref', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+    await call('orbit:outside:setDone', session, true)
+    const task = createTodo(db, { text: 'Try the build', by: 'chad', origin: 'session', source: { provider: 'claude', nativeRef: 'done-ref' } }).id
+    await call('orbit:todos:update', task, { kind: 'check' })
+    const events = db.prepare('SELECT kind, why, batch_id FROM todo_events WHERE todo_id = ? ORDER BY rowid').all(task) as { kind: string; why: string | null; batch_id: string | null }[]
+    expect(events.map((e) => e.kind)).toEqual(['added', 'edited', 'closed'])
+    expect(events[2]).toMatchObject({ why: 'session marked done', batch_id: expect.stringMatching(`^session-done:outside:${session}:`) })
+    // Un-marking reopens it with the mark's other closes.
+    await call('orbit:outside:setDone', session, false)
+    expect((db.prepare('SELECT state FROM todos WHERE id = ?').get(task) as { state: string }).state).toBe('open')
+  })
+
+  it('a request that changes nothing itself still tells the windows when the done-session close after it closed checks', async () => {
+    const { BrowserWindow } = await import('electron')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const sent: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
+    try {
+      const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+      registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+      const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+      const session = upsertExternalSession(db, { provider: 'claude', nativeRef: 'done-ref', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+      await call('orbit:outside:setDone', session, true)
+      // Checks made for the done session whose reconcile has not run yet (Orbit stopped after the write).
+      const make = (text: string) => createTodo(db, { text, by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'claude', nativeRef: 'done-ref' } }).id
+      const first = make('Try the build')
+      const second = make('Try the deploy')
+      const stateOf = (id: string) => (db.prepare('SELECT state FROM todos WHERE id = ?').get(id) as { state: string }).state
+      sent.length = 0
+      // An edit to the same text changes nothing, but the close after it does.
+      expect(await call('orbit:todos:update', first, { text: 'Try the build' })).toBe(true)
+      expect(stateOf(first)).toBe('done')
+      expect(sent).toEqual([{ kind: 'todos' }])
+      // Accepting a suggestion already accepted changes nothing either; the close after it does.
+      const { applyBatch } = await import('../../src/main/foryou/ops')
+      const mine = createTodo(db, { text: 'Call the vendor', by: 'chad', origin: 'manual' }).id
+      applyBatch(db, [{ op: { op: 'close', id: mine, why: 'called' }, disposition: 'suggest' }], { fromChad: false, batchId: 'batch-ipc' })
+      const suggestion = (db.prepare('SELECT id FROM todo_suggestions').get() as { id: string }).id
+      db.prepare("UPDATE todo_suggestions SET state = 'accepted' WHERE id = ?").run(suggestion)
+      sent.length = 0
+      expect(await call('orbit:todos:suggestions:accept', suggestion)).toBe(true)
+      expect(stateOf(second)).toBe('done')
+      expect(sent).toEqual([{ kind: 'todos' }])
+      // Nothing to close and nothing changed: nothing told.
+      sent.length = 0
+      expect(await call('orbit:todos:suggestions:accept', suggestion)).toBe(false)
+      expect(sent).toEqual([])
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
+  })
+
+  it('marking done a session that is no longer on the board (filed or dismissed) closes none of its checks', async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createTodo } = await import('../../src/main/store/todos')
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const gone = upsertExternalSession(db, { provider: 'claude', nativeRef: 'gone-ref', folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
+    db.prepare("UPDATE external_sessions SET state = 'dismissed' WHERE id = ?").run(gone)
+    const check = createTodo(db, { text: 'Try it', by: 'for_you', origin: 'session', kind: 'check', source: { provider: 'claude', nativeRef: 'gone-ref' } }).id
+    await call('orbit:outside:setDone', gone, true)
+    expect((db.prepare('SELECT state FROM todos WHERE id = ?').get(check) as { state: string }).state).toBe('open')
+  })
+
   it('orbit:todos:suggestions:* accept or dismiss a suggestion and tell the windows only on a change', async () => {
     const { BrowserWindow } = await import('electron')
     const { createTodo, closeTodo } = await import('../../src/main/store/todos')
@@ -597,7 +733,7 @@ describe('outside session channels', () => {
       const ctx = { fromChad: false, batchId: 'batch-ipc' }
       const suggest = (op: ForYouOp) => ({ op, disposition: 'suggest' as const })
       applyBatch(db, [suggest({ op: 'close', id: mine, why: 'called' }), suggest({ op: 'merge', keep: mine, drop: [gone] })], ctx)
-      applyBatch(db, [suggest({ op: 'add', text: 'Ping the vendor', due: null, from: null })], ctx)
+      applyBatch(db, [suggest({ op: 'add', text: 'Ping the vendor', due: null, from: null, kind: 'yours' })], ctx)
       const [close, merge, addition] = (db.prepare('SELECT id FROM todo_suggestions ORDER BY rowid').all() as { id: string }[]).map((r) => r.id)
 
       await call('orbit:todos:suggestions:accept', close)
@@ -716,7 +852,7 @@ describe('outside session channels', () => {
     it('groupSimilar and screen read housekeeping off from main; screen answers per task', async () => {
       const { createTodo } = await import('../../src/main/store/todos')
       const call = setup()
-      await expect(call('orbit:tasks:groupSimilar')).rejects.toThrow('Group similar needs housekeeping (Settings > General)')
+      await expect(call('orbit:tasks:groupSimilar', 'yours')).rejects.toThrow('Group similar needs housekeeping (Settings > General)')
       const g = (await call('orbit:tasks:createGroup', 'Auto ones')) as { id: string }
       const auto = createTodo(db, { text: 'Retry logic', by: 'for_you', origin: 'session' }).id
       await call('orbit:tasks:move', auto, g.id)
@@ -761,7 +897,7 @@ describe('outside session channels', () => {
         },
       })
       const sent = await windowEvents()
-      const out = (await call('orbit:tasks:groupSimilar')) as { batchId: string; created: number; joined: number }
+      const out = (await call('orbit:tasks:groupSimilar', 'yours')) as { batchId: string; created: number; joined: number }
       expect(out).toMatchObject({ created: 1, joined: 2, batchId: expect.any(String) })
       expect(slotted).toEqual(['call'])
       expect(sent).toEqual([{ kind: 'todos' }])
@@ -2166,11 +2302,11 @@ describe('command channel', () => {
 
     expect(await call('orbit:commands:list', { runId: 'run-1', extra: true })).toEqual({ commands: [compact], heldElsewhere: false })
     await call('orbit:commands:list', { session: { type: 'outside', id: 'o-1' } })
-    await call('orbit:commands:list', { provider: 'codex', folder: root })
+    await call('orbit:commands:list', { provider: 'codex', folder: root }, true)
     expect(list.mock.calls).toEqual([
-      [{ runId: 'run-1' }],
-      [{ session: { type: 'outside', id: 'o-1' } }],
-      [{ provider: 'codex', folder: root }],
+      [{ runId: 'run-1' }, false],
+      [{ session: { type: 'outside', id: 'o-1' } }, false],
+      [{ provider: 'codex', folder: root }, true],
     ])
   })
 })
