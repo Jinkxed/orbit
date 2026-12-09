@@ -20,6 +20,23 @@
   padding-top: var(--padding-3xl);
 }
 
+/*
+ * The color theme step: wide enough for the theme list beside its preview, as Settings > Appearance lays them out, and
+ * the window's height, so Continue stays on screen under them.
+ */
+.panel:has(.themes) {
+  box-sizing: border-box;
+  max-width: 1040px;
+  height: 100%;
+}
+
+/* The list and preview scroll on their own (as in Settings), in what the window has left. */
+.themes {
+  display: flex;
+  flex: 1;
+  min-height: 320px;
+}
+
 .panel h1 {
   margin: 0;
 }

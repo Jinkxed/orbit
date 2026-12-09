@@ -38,6 +38,7 @@ import {
   wasOnboarded,
   withHidden,
 } from '../../shared/agents'
+import { APPEARANCE_KEY, SYSTEM_COLOR } from '../../shared/themes'
 import type { AgentActionResult, AgentAuth, UpdatableProvider } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
@@ -260,6 +261,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let claudeAuth: AgentAuth = seed.claudeAuth ?? 'signed-in'
   // As main reads it: before any detection auto-picks a preferred agent.
   const onboardedAtLaunch = wasOnboarded(settings.get(ONBOARDED_KEY) ?? null, settings.get(AGENT_PREFERRED_KEY) ?? null, settings.get(ONBOARDING_PENDING_KEY) ?? null)
+  // As main's startThemes: a first run with no color theme stored starts on Orbit's own of the "Mac's" light or dark,
+  // here the browser's (dark where there is no matchMedia, as in jsdom).
+  if (!onboardedAtLaunch && !settings.has(APPEARANCE_KEY)) {
+    const light = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches
+    settings.set(APPEARANCE_KEY, JSON.stringify({ color: SYSTEM_COLOR[light ? 'light' : 'dark'] }))
+  }
   const outside = clone(seed.outside ?? [])
   const todos = clone(seed.todos ?? [])
   const suggestions = clone(seed.suggestions ?? [])

@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const windows: { setBackgroundColor: (c: string) => void }[] = []
-vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => windows }, nativeTheme: { themeSource: 'system' } }))
+vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => windows }, nativeTheme: { themeSource: 'system', shouldUseDarkColors: true } }))
 
-const { readThemeFiles, watchThemes, savedGround, setGround } = await import('../../src/main/themes')
+const { readThemeFiles, watchThemes, savedGround, setGround, startThemes } = await import('../../src/main/themes')
+const { getSetting, setSetting } = await import('../../src/main/store/settings')
 const { themesDir, dbPath } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
 const { nativeTheme } = await import('electron')
@@ -71,6 +72,75 @@ describe('watchThemes', () => {
     await step(() => unlinkSync(join(themesDir(), 'ink.json')))
     expect(readThemeFiles(themesDir()).themes).toEqual([])
   }, 30_000)
+})
+
+describe('startThemes', () => {
+  const theme = nativeTheme as { themeSource: string; shouldUseDarkColors: boolean }
+  /** A launch on a Mac in `kind` over a store holding `settings`: what it leaves stored, and the native theme it pins. */
+  function launch(kind: 'light' | 'dark', settings: Record<string, string> = {}) {
+    const db = openDb(dbPath())
+    try {
+      for (const [key, value] of Object.entries(settings)) setSetting(db, key, value)
+      theme.themeSource = 'system'
+      theme.shouldUseDarkColors = kind === 'dark'
+      startThemes(db)
+      return { appearance: getSetting(db, 'appearance'), ground: savedGround(db), themeSource: theme.themeSource }
+    } finally {
+      theme.shouldUseDarkColors = true
+      db.close()
+    }
+  }
+
+  it("a first run starts on Orbit's own theme of the Mac's light or dark, the window opening on its ground", () => {
+    expect(launch('light')).toEqual({ appearance: '{"color":"light"}', ground: { kind: 'light', background: '#ffffff' }, themeSource: 'light' })
+  })
+
+  it('a first run on a dark Mac starts on Default dark', () => {
+    expect(launch('dark')).toEqual({ appearance: '{"color":"default"}', ground: { kind: 'dark', background: '#181818' }, themeSource: 'dark' })
+  })
+
+  it("quitting a first run's setup keeps the theme it picked: a stored Appearance is never replaced", () => {
+    const picked = '{"color":"slate"}'
+    const ground = '{"kind":"dark","background":"#1e222a"}'
+    expect(launch('light', { appearance: picked, 'window.ground': ground })).toEqual({
+      appearance: picked,
+      ground: { kind: 'dark', background: '#1e222a' },
+      themeSource: 'dark',
+    })
+  })
+
+  it('a finished setup that never chose a color theme keeps the one it draws, whatever the Mac', () => {
+    const ground = '{"kind":"dark","background":"#181818"}'
+    expect(launch('light', { 'onboarding.done': '1', 'window.ground': ground })).toEqual({ appearance: null, ground: { kind: 'dark', background: '#181818' }, themeSource: 'dark' })
+  })
+
+  it('an Orbit from before setup was stored (a preferred agent, no setup pending) is a finished setup too', () => {
+    expect(launch('light', { 'agent.preferred': 'claude' }).appearance).toBeNull()
+  })
+
+  it('a seed that cannot be stored is logged, and the launch goes on, on the default dark', () => {
+    const db = openDb(dbPath())
+    try {
+      theme.shouldUseDarkColors = false
+      const set = db.prepare.bind(db)
+      // Every write fails, as on a read-only data root; reads still answer.
+      vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+        if (/^\s*(INSERT|UPDATE|REPLACE)/i.test(sql)) throw new Error('attempt to write a readonly database')
+        return set(sql)
+      })
+      expect(() => startThemes(db)).not.toThrow()
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('not stored, starting on the default: attempt to write a readonly database'))
+      expect(theme.themeSource).toBe('dark')
+    } finally {
+      theme.shouldUseDarkColors = true
+      vi.mocked(db.prepare).mockRestore()
+      db.close()
+    }
+  })
+
+  it("a first run whose auto-pick stored an agent (setup still pending) is still a first run", () => {
+    expect(launch('light', { 'agent.preferred': 'claude', 'onboarding.pending': '1' }).appearance).toBe('{"color":"light"}')
+  })
 })
 
 describe('window ground', () => {

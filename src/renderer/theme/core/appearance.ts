@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { errorMessage } from '../../../shared/errors'
-import { APPEARANCE_KEY, DEFAULT_GROUND, GROUND_COLOR, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
+import { APPEARANCE_KEY, type Appearance, GROUND_COLOR, GROUNDS, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
 import type { OrbitBridge } from '../../../shared/types'
 import { activeTheme, applyAppearance, chosenAppearance, colorBytes, registerFileThemes } from '.'
 
@@ -8,8 +8,8 @@ type Bridge = Pick<OrbitBridge, 'settings' | 'themes' | 'onChange'>
 
 export const readAppearance = async (settings: OrbitBridge['settings']) => parseAppearance(await settings.get(APPEARANCE_KEY))
 
-/** A theme's background that cannot be painted as is (a transparent one, say) is drawn as the plain ground of its kind. */
-const PLAIN: Record<ThemeKind, string> = { light: '#ffffff', dark: DEFAULT_GROUND.background }
+/** The settings row an Appearance is stored as. */
+export const appearanceRow = (appearance: Partial<Appearance>): [string, string] => [APPEARANCE_KEY, JSON.stringify(appearance)]
 
 /**
  * The page background in a form the window takes: computed colors stay in their own space (oklch(), lab(),
@@ -17,15 +17,15 @@ const PLAIN: Record<ThemeKind, string> = { light: '#ffffff', dark: DEFAULT_GROUN
  */
 function groundColor(computed: string, kind: ThemeKind): string {
   let color = computed
-  if (!color) return PLAIN[kind]
+  if (!color) return GROUNDS[kind].background
   if (!GROUND_COLOR.test(color)) {
     const bytes = colorBytes(computed)
-    if (!bytes) return PLAIN[kind]
+    if (!bytes) return GROUNDS[kind].background
     const [r, g, b, a] = bytes
     color = `rgba(${r}, ${g}, ${b}, ${a / 255})`
   }
   const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(color)
-  return alpha && Number(alpha[1]) === 0 ? PLAIN[kind] : color
+  return alpha && Number(alpha[1]) === 0 ? GROUNDS[kind].background : color
 }
 
 let lastGround = ''

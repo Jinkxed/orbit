@@ -1,12 +1,12 @@
 import { InputControlItem, RadioGroup, Text } from '@orbit/design-system'
-import { APPEARANCE_KEY, type Appearance, type ThemeLevel } from '../shared/themes'
+import type { Appearance, ThemeLevel } from '../shared/themes'
 import type { OrbitBridge } from '../shared/types'
 import { AppearancePreview } from './AppearancePreview'
 import styles from './Settings.module.css'
 import { SettingsError } from './HousekeepingPicker'
 import { useSettingsChoice } from './state/useSettingsChoice'
 import { chosenAppearance, isBuiltIn, type ThemeDef, type ThemeKind, useTheme, useThemeRegistry } from './theme/core'
-import { readAppearance } from './theme/core/appearance'
+import { appearanceRow, readAppearance } from './theme/core/appearance'
 
 const NONE: Partial<Appearance> = {}
 
@@ -27,16 +27,18 @@ const offered = (level: ThemeLevel, themes: ThemeDef[], ground: ThemeKind | unde
  * themes, darks then lights, beside the preview, so clicking down a list (or arrowing through it) shows each theme
  * there at once. A pick is saved at once (keeping the other levels' choices) and the app restyles when the setting
  * changes; a failed write shows the choice as it still is, with why. Every rejected theme file is listed by name.
+ * `only` lists one level alone (first-run setup's color themes).
  */
-export function AppearanceSettings({ settings }: { settings: OrbitBridge['settings'] }) {
-  const { levels, fileErrors } = useThemeRegistry()
+export function AppearanceSettings({ settings, only }: { settings: OrbitBridge['settings']; only?: ThemeLevel }) {
+  const { levels: all, fileErrors } = useThemeRegistry()
+  const levels = only ? all.filter((l) => l.level === only) : all
   const { value, ready, write, error } = useSettingsChoice(settings, NONE, readAppearance)
   const ground = useTheme('color')?.kind
   if (levels.length === 0 && fileErrors.length === 0) return null
   const pick = (level: ThemeLevel, id: string) => {
     // Before the stored row has been read, build on what is applied, so the other levels' choices are kept.
     const next = { ...(ready ? value : chosenAppearance()), [level]: id }
-    write(next, [[APPEARANCE_KEY, JSON.stringify(next)]])
+    write(next, [appearanceRow(next)])
   }
   return (
     <div className={styles.appearance}>

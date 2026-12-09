@@ -95,7 +95,11 @@ export interface WindowGround {
   background: string
 }
 export const WINDOW_GROUND_KEY = 'window.ground'
-export const DEFAULT_GROUND: WindowGround = { kind: 'dark', background: '#181818' }
+/** The color theme a first run starts on: Orbit's own of the Mac's light or dark (ids of the built-in color themes). */
+export const SYSTEM_COLOR: Record<ThemeKind, string> = { dark: 'default', light: 'light' }
+
+/** Each kind's plain ground: Orbit's default dark, and light's white page. */
+export const GROUNDS: Record<ThemeKind, WindowGround> = { dark: { kind: 'dark', background: '#181818' }, light: { kind: 'light', background: '#ffffff' } }
 /** The color forms the window's background takes (Electron's setBackgroundColor): hex, rgb() or rgba(). */
 export const GROUND_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d.,\s%]+\))$/i
 

@@ -637,7 +637,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {setupShown && (
                 <div className={styles.settingsLayer}>
                   {errorLine}
-                  <SetupPage state={setupShown} cowork={bridge.cowork} />
+                  <SetupPage state={setupShown} cowork={bridge.cowork} settings={bridge.settings} />
                 </div>
               )}
             </main>

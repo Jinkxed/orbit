@@ -6,6 +6,7 @@ import { declaredVars, HIGHLIGHTS } from '../../src/renderer/theme/color/light'
 import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { EDITOR_TEXT } from '../../src/renderer/theme/text/editors'
 import { TEXT_VARS, type TextVar, textVar } from '../../src/shared/textTheme'
+import { SYSTEM_COLOR } from '../../src/shared/themes'
 import { contrast, deltaE, onGround, over, painted, parse, ratio, resolve, rootBlock, tokensOf } from './contrast'
 
 const byId = (id: string) => COLOR_THEMES.find((t) => t.id === id)!
@@ -51,6 +52,10 @@ const LABEL_PAIRS: [fg: string, bg: string][] = [
 ]
 
 describe('color themes', () => {
+  it("SYSTEM_COLOR, the theme a first run starts on, names a built-in color theme of each of the Mac's kinds", () => {
+    for (const kind of ['light', 'dark'] as const) expect(byId(SYSTEM_COLOR[kind])?.kind).toBe(kind)
+  })
+
   it('ship the default, Slate and the editor darks, then Light and the editor lights', () => {
     expect(COLOR_THEMES.map((t) => [t.id, t.kind])).toEqual([
       ['default', 'dark'],

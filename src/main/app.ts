@@ -3,8 +3,8 @@ import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, protocol, shell } from 'electron'
-import { savedGround, watchThemes } from './themes'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, protocol, shell } from 'electron'
+import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/approvalHook'
@@ -417,8 +417,8 @@ function createWindow(): void {
 function openOrbit(ready: Promise<void>): () => Promise<void> {
   protocol.handle(ATTACHMENT_SCHEME, serveAttachment)
   db = openDb(dbPath())
-  // Native scrollbars, menus and controls follow the color theme's light or dark, as last drawn.
-  nativeTheme.themeSource = savedGround(db).kind
+  // A first run starts on the Mac's light or dark; native scrollbars, menus and controls follow the color theme's.
+  startThemes(db)
   // Theme files added, edited or removed show up live.
   try {
     watchThemes(themesDir(), () => broadcast({ kind: 'themes' }))
