@@ -10,13 +10,13 @@ import styles from './SessionComposer.module.css'
 
 type TellComposerMode = Extract<ComposerMode, { kind: 'tell' }>
 
-/** No `/` or `@` menu: the Tasks session reads no files and runs no commands, so neither would mean anything to it. */
+/** No `/` or `@` menu: the Tasks session opens no files and runs no commands, so neither would mean anything to it. */
 const NO_COMMANDS = { target: null, orbit: [] }
 
 /**
  * Tasks' composer, which talks to the Tasks session. That session has no tools, so the box offers only what it can use:
- * text, voice dictation and attached images (the only files it reads); no model or permission picker, and no `/`, `!` or `@` (a `!` message goes
- * as typed). No week's ratio either (the dock beside it shows one), and Up recalls only what was told to Tasks. The
+ * text, voice dictation and attached files, as every box takes them (a file its agent does not read inline reaches it
+ * as its saved path); no model or permission picker, and no `/`, `!` or `@` (a `!` message goes as typed). No week's ratio either (the dock beside it shows one), and Up recalls only what was told to Tasks. The
  * session's one-line reply (or "Sent." when it has none) shows above the box until the next message, which clears it
  * at once; while a message is out the line says Tasks is reading it. A failed message stays in the box with its error.
  * Its folder chips are the Tasks default extra folders, saved as they change: the sessions a Tasks send starts get
@@ -67,7 +67,6 @@ export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellCompos
         )
       }
       label="Tell Tasks"
-      imagesOnly
       folders={folders.menu}
       pickers={folders.chips}
     />

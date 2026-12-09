@@ -60,8 +60,6 @@ export const FILE_TOO_LARGE = `Files over ${mb(MAX_FILE_BYTES)} MB cannot be att
 export const FILES_TOO_LARGE = `At most ${mb(MAX_MESSAGE_FILE_BYTES)} MB of files per message`
 export const NOT_A_PDF = 'That file is not a PDF'
 export const EMPTY_MESSAGE = 'Write a message or attach a file'
-/** Why Tasks refuses a file that is not an inline image: its session has no tools, so it reads only what arrives inline. */
-export const TASKS_IMAGES_ONLY = 'Tasks reads only images: attach a PNG, JPEG, GIF or WebP file'
 
 /** A message to an agent once main has saved its attachments: what every send path carries. */
 export interface UserMessage {

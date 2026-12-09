@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
-import { EMPTY_MESSAGE, TASKS_IMAGES_ONLY, UNREADABLE_FILE } from '../../src/shared/attachments'
+import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { type AgentActionResult, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
@@ -1244,17 +1244,17 @@ describe('Tasks channels', () => {
     expect(existsSync(saved[0]!)).toBe(false)
   })
 
-  it('tell refuses a file that is not an image, before saving anything or reaching the runner', async () => {
+  it('tell takes any file, as a session reply does: a log and a PDF reach the runner saved, beside an image', async () => {
     const runner = { tell: vi.fn(async () => ({ reply: null })), status: vi.fn(), resume: vi.fn() }
     const call = setup(runner)
     const png = { mediaType: 'image/png', data: Buffer.from('png').toString('base64') }
     const log = { mediaType: 'text/plain', name: 'run.log', data: Buffer.from('log').toString('base64') }
-    const pdf = { mediaType: 'application/pdf', name: 'spec.pdf', data: Buffer.from('%PDF').toString('base64') }
-    await expect(call('orbit:foryou:tell', 'read this', [png, log])).rejects.toThrow(new Error(TASKS_IMAGES_ONLY))
-    await expect(call('orbit:foryou:tell', '', [pdf])).rejects.toThrow(new Error(TASKS_IMAGES_ONLY))
-    expect(TASKS_IMAGES_ONLY).toBe('Tasks reads only images: attach a PNG, JPEG, GIF or WebP file')
-    expect(runner.tell).not.toHaveBeenCalled()
-    expect(existsSync(attachmentsDir()) ? readdirSync(attachmentsDir()) : []).toEqual([])
+    const pdf = { mediaType: 'application/pdf', name: 'spec.pdf', data: Buffer.from('%PDF-1.7').toString('base64') }
+    await call('orbit:foryou:tell', 'read this', [png, log, pdf])
+    expect(runner.tell).toHaveBeenCalledTimes(1)
+    const sent = (runner.tell.mock.calls[0] as unknown as [string, { mediaType: string; path: string }[]])[1]
+    expect(sent.map((f) => f.mediaType)).toEqual(['image/png', 'text/plain', 'application/pdf'])
+    for (const f of sent) expect(existsSync(f.path)).toBe(true)
   })
 
   it('a tell refused after the runner sent it keeps the images it saved, with the message it recorded', async () => {

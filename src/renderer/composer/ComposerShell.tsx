@@ -86,8 +86,6 @@ export interface ComposerShellProps extends ShellProps {
    * buttons name it too (labelled). Absent: "Message", with the plain button names.
    */
   label?: string
-  /** Attaches images only, refusing any other file (Tasks: useAttachments). */
-  imagesOnly?: boolean
 }
 
 /**
@@ -126,11 +124,10 @@ export function ComposerShell({
   draft,
   folders,
   label,
-  imagesOnly = false,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
   const [text, setText] = useDraft(kept)
-  const attachments = useAttachments(kept, { imagesOnly })
+  const attachments = useAttachments(kept)
   const { run, busy, error } = action
   // A send from this box's draft is going out, perhaps from an earlier mount (Home left and come back while it went):
   // this box waits on it too, so the same message cannot go twice.

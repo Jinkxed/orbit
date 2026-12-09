@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { EXTRA_FOLDERS_MAX, extraFolderGone, folderList } from '../shared/extraFolders'
 import { homeRelative } from '../shared/outside'
 import { tooBroad } from './approvals/protocol'
@@ -13,6 +13,20 @@ const TOO_MANY = `A session takes at most ${EXTRA_FOLDERS_MAX} extra folders`
 
 /** Why an extra folder whose path, as given or resolved, holds a line break or null character is refused. */
 const LINE_BREAK = "An extra folder's path cannot hold a line break: choose another folder"
+
+/**
+ * Whether a real path is a system folder or another user's, which no session takes as an extra folder: one directly
+ * under the root (/Library, /private, /Applications, /Volumes), anything under /System (its Data volume spells every
+ * folder a second way, /System/Volumes/Data/Users among them, which realpath leaves as given), one directly under
+ * /private (/private/tmp, /private/var), or one beside the home folder (another user's home, /Users/Shared). Folders
+ * inside the others pass: a project on another drive, or in a temp folder.
+ */
+export function systemFolder(path: string, home: string): boolean {
+  if (path === '/System' || path.startsWith('/System/')) return true
+  const parent = dirname(path)
+  if (parent === '/' || parent === '/private') return true
+  return parent === dirname(home) && path !== home
+}
 
 /** Whether a path holds a line break or null character, which no launch argument carries. */
 const breaksLine = (path: string): boolean => /[\0\r\n]/.test(path)
@@ -123,6 +137,7 @@ export async function validateExtraFolders(
     const where = homeRelative(path, home)
     if (!found.directory) throw new Error(`Extra folder ${where} is not a folder`)
     if (tooBroad(path, home)) throw new Error(`Extra folder ${where} is too broad to share with a session`)
+    if (systemFolder(path, home)) throw new Error(`Extra folder ${where} is a system folder or another user's, which a session cannot take`)
     if (isProtectedFolder(protectedSegments(path, home))) throw new Error(`Extra folder ${where} is a protected folder`)
     if (kept.includes(path) || keeps.includes(path)) continue
     if (opts.dropMain && path === mainReal) continue
@@ -141,9 +156,9 @@ export async function validateExtraFolders(
  * The extra folders a new session's `@` menu may list, of those its composer holds (not validated yet: Start checks
  * them): a list of too many spellings, or an entry no check would let through by its shape, is refused before anything
  * is read, and one naming more folders than a session takes once read. One that resolves to a folder a session may not
- * take (too broad, protected, a line break in its real path, or overlapping the main folder, whose files are listed
- * already) is left out, so the menu never lists what Start would refuse. One that is gone or cannot be read stays, as
- * given, so the listing names it as such (listSessionFiles).
+ * take (too broad, a system folder or another user's, protected, a line break in its real path, or overlapping the main
+ * folder, whose files are listed already) is left out, so the menu never lists what Start would refuse. One that is
+ * gone or cannot be read stays, as given, so the listing names it as such (listSessionFiles).
  */
 export async function listableExtraFolders(main: string | null, folders: unknown, opts: { home?: string } = {}): Promise<string[]> {
   const given = folderList(folders)
@@ -169,6 +184,7 @@ export async function listableExtraFolders(main: string | null, folders: unknown
     return (
       !breaksLine(path) &&
       !tooBroad(path, home) &&
+      !systemFolder(path, home) &&
       !isProtectedFolder(protectedSegments(path, home)) &&
       !(mainReal !== null && overlaps(mainReal, path))
     )

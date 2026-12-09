@@ -19,7 +19,7 @@ import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRe
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
 import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
-import { isImageMediaType, mentioned, TASKS_IMAGES_ONLY } from '../shared/attachments'
+import { mentioned } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
@@ -945,8 +945,6 @@ export function registerIpc(
   handle('orbit:foryou:tell', async (_e, text: unknown, images: unknown) => {
     if (typeof text !== 'string' || (!text.trim() && !(Array.isArray(images) && images.length > 0))) throw new Error('Invalid message')
     if (text.length > MAX_TELL) throw new Error(`A message to Tasks is at most ${MAX_TELL} characters`)
-    // The tool-less Tasks session reads only what reaches it inline: a picture, never a file sent by its path.
-    if (Array.isArray(images) && images.some((i) => !isImageMediaType((i as { mediaType?: unknown } | null)?.mediaType))) throw new Error(TASKS_IMAGES_ONLY)
     const runner = forYou()
     if (!runner) throw new Error('Tasks is not running')
     const message = await acceptMessage(text, images)

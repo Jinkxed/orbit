@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { goneFolders, listableExtraFolders, usableExtraFolders, validateExtraFolders } from '../../src/main/extraFolders'
+import { goneFolders, listableExtraFolders, systemFolder, usableExtraFolders, validateExtraFolders } from '../../src/main/extraFolders'
 import { EXTRA_FOLDERS_MAX, sameFolders } from '../../src/shared/extraFolders'
 
 let base: string
@@ -62,6 +62,31 @@ describe('validateExtraFolders', () => {
   it('refuses a relative path and one starting with a dash', async () => {
     await expect(ok(['work/a'])).rejects.toThrow(/absolute/)
     await expect(ok(['-rf'])).rejects.toThrow(/dash/)
+  })
+
+  it("refuses a system folder and another user's home: top-level folders, a drive's root, /private's folders, a folder beside home", async () => {
+    const other = dir('bob')
+    await expect(ok([other])).rejects.toThrow(`Extra folder ${other} is a system folder or another user's, which a session cannot take`)
+    await expect(ok(['/Library'])).rejects.toThrow("Extra folder /Library is a system folder or another user's, which a session cannot take")
+    // /tmp is a link to /private/tmp: judged by where it leads.
+    await expect(ok(['/tmp'])).rejects.toThrow("Extra folder /private/tmp is a system folder or another user's, which a session cannot take")
+    // The Data volume's second spelling of /Users, which realpath keeps as given.
+    await expect(ok(['/System/Volumes/Data/Users/Shared'])).rejects.toThrow(/is a system folder or another user's/)
+    // A folder inside another user's, or inside a system folder, still goes.
+    const inside = dir('bob', 'project')
+    expect(await ok([inside])).toEqual([inside])
+    // The @ menu leaves them out as Start would refuse them, and keeps what is inside.
+    expect(await listableExtraFolders(main, [other, '/Library', inside], { home })).toEqual([inside])
+  })
+
+  it("systemFolder: the root's folders, all of /System, /private's folders and home's siblings; never a drive's root, what sits inside the others, or home itself", () => {
+    const me = '/Users/me'
+    for (const path of ['/Library', '/Applications', '/private', '/opt', '/Volumes', '/private/tmp', '/private/var', '/Users/bob', '/Users/Shared', '/System/Volumes/Data', '/System/Volumes/Data/Users/bob', '/System/Volumes/Data/Users/me/code']) {
+      expect(systemFolder(path, me), path).toBe(true)
+    }
+    for (const path of ['/Users/me', '/Users/me/code', '/Users/bob/project', '/Volumes/Backup', '/Volumes/Backup/repo', '/private/var/folders/x', '/opt/homebrew/lib']) {
+      expect(systemFolder(path, me), path).toBe(false)
+    }
   })
 
   it('refuses the home folder, a folder above it, and the filesystem root as too broad', async () => {

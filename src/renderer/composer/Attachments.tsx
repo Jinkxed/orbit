@@ -59,7 +59,6 @@ export function useFilePicker(attachments: PendingAttachments): { open(): void; 
         ref={input}
         type="file"
         multiple
-        accept={attachments.accept}
         hidden
         data-testid="attach-input"
         onChange={(e) => {

@@ -18,7 +18,6 @@ import { dotDisplayName } from '../../src/shared/dot'
 import { everyAgent } from '../../src/shared/agents'
 import { CODEX_COMMANDS, ORBIT_COMMANDS } from '../../src/shared/commands'
 import { extraFolderGone } from '../../src/shared/extraFolders'
-import { TASKS_IMAGES_ONLY } from '../../src/shared/attachments'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import { setDiscovered } from '../../src/shared/models'
 import { pasteFiles } from './helpers'
@@ -1422,16 +1421,19 @@ describe('SessionComposer in tell mode (Tasks)', () => {
     expect(screen.queryByRole('button', { name: 'Remove image 1' })).not.toBeInTheDocument()
   })
 
-  it('attaches images only: another file is refused with why, and the picker offers images', async () => {
+  it('attaches any file, as the other boxes do: a PDF goes with the message beside an image, and the picker offers every type', async () => {
     const onTell = vi.fn<TellMode['onTell']>(async () => ({ reply: null }))
     render(<SessionComposer mode={tell({ onTell })} />)
-    expect(document.querySelector('input[type="file"]')).toHaveAttribute('accept', 'image/png,image/jpeg,image/gif,image/webp')
+    expect(document.querySelector('input[type="file"]')).not.toHaveAttribute('accept')
     pasteFiles(box(), [new File(['%PDF-1.7'], 'report.pdf', { type: 'application/pdf' }), new File(['shot-one'], 'shot.png', { type: 'image/png' })])
     await screen.findByRole('button', { name: 'Remove image 1' })
-    expect(screen.getByRole('alert')).toHaveTextContent(TASKS_IMAGES_ONLY)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     type('see this')
     fireEvent.keyDown(box(), { key: 'Enter' })
-    await waitFor(() => expect(onTell).toHaveBeenCalledWith('see this', [{ mediaType: 'image/png', data: btoa('shot-one') }]))
+    await waitFor(() => expect(onTell).toHaveBeenCalledTimes(1))
+    const [text, files] = onTell.mock.calls[0]!
+    expect(text).toBe('see this')
+    expect(files.map((f) => f.mediaType)).toEqual(['application/pdf', 'image/png'])
   })
 
   it('offers no model, folder or permission picker, and no / or @ menu; a ! message goes as typed', async () => {
