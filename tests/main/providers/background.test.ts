@@ -124,7 +124,7 @@ describe('background jobs in a Claude history read', () => {
   let root: string
   let dir: string
   let n = 0
-  const env = () => ({ CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })
+  const env = () => ({ CLAUDE_PROJECTS_DIR: root })
   /** A fresh session per test: the scan state is kept by transcript path for the life of the process. */
   let session: string
   let path: string

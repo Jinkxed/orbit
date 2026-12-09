@@ -48,8 +48,8 @@ describe('geminiSource', () => {
   })
 
   it('opens in a terminal with agy --resume, never in an app', () => {
-    expect(source().open({ nativeRef: REF, desktopSessionId: null, startedIn: null })).toEqual({ url: null, resume: `agy --resume ${REF}` })
-    expect(source().open({ nativeRef: 'a b', desktopSessionId: null, startedIn: null }).resume).toBeNull()
+    expect(source().open({ nativeRef: REF, desktopSessionId: null })).toEqual({ url: null, resume: `agy --resume ${REF}` })
+    expect(source().open({ nativeRef: 'a b', desktopSessionId: null }).resume).toBeNull()
   })
 
   it("shows an image prompt with the image agy saved in the session's upload folder", async () => {

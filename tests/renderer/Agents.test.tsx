@@ -206,14 +206,6 @@ describe('Agents', () => {
     expect(screen.queryByRole('list', { name: 'Recent runs of Morning brief' })).not.toBeInTheDocument()
   })
 
-  it('a run whose source records no outcome (a Cowork task’s) reads as having run, never Done', () => {
-    const lastRun = { id: 'local_run', at: ago(60), result: 'unknown' as const, opens: true }
-    renderAgents({ standing: { agents: [agent({ key: 'claude-cowork:t', name: 'Cowork task', source: 'claude-cowork', lastRun, runs: [lastRun] })], problems: [] } })
-    const row = within(region('Scheduled')).getByRole('listitem', { name: 'Cowork task' })
-    expect(row).toHaveTextContent('Ran 1h ago')
-    expect(row).not.toHaveTextContent('Done')
-  })
-
   it('Open asks main for the agent by key, and a failure shows why under its row', async () => {
     const onOpen = vi.fn(async (key: string) => {
       if (key === 'b') throw new Error('No link for this routine')

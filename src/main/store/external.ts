@@ -347,27 +347,6 @@ export function markDismissed(db: DatabaseSync, id: string): boolean {
   return Number(stmt(db, "UPDATE external_sessions SET state = 'dismissed' WHERE id = ? AND state = 'new'").run(id).changes) === 1
 }
 
-/**
- * Hides a new session Orbit continues as another one made from it (a converted Cowork session), whose own row is filed
- * as run `runId`: what reaches it from now goes to that run (continuedRunOf). False when it is not new.
- */
-export function markContinuedAs(db: DatabaseSync, id: string, runId: string): boolean {
-  const sql = "UPDATE external_sessions SET state = 'dismissed', continued_run_id = ? WHERE id = ? AND state = 'new'"
-  return Number(stmt(db, sql).run(runId, id).changes) === 1
-}
-
-/** The run a session Orbit continues as another one continues it in (markContinuedAs); null when it is none. */
-export function continuedRunOf(db: DatabaseSync, id: string): string | null {
-  const row = stmt(db, "SELECT continued_run_id FROM external_sessions WHERE id = ? AND state = 'dismissed'").get(id) as { continued_run_id: string | null } | undefined
-  return row?.continued_run_id ?? null
-}
-
-/** The session run `runId` continues as another one (continuedRunOf's inverse); null when it continues none. */
-export function continuedFromOf(db: DatabaseSync, runId: string): string | null {
-  const row = stmt(db, "SELECT id FROM external_sessions WHERE continued_run_id = ? AND state = 'dismissed'").get(runId) as { id: string } | undefined
-  return row?.id ?? null
-}
-
 /** What the watcher keeps about a filed session's record. */
 export interface ObservedRecord {
   lastTurn: string | null

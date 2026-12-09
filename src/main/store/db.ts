@@ -2,7 +2,11 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
+import { sessionCardKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
+import type { Provider } from '../../shared/types'
+// board.ts imports this module too; dropCoworkEra only calls into it once both have loaded.
+import { dropCard } from './board'
 import schema from './schema.sql?raw'
 
 /** A stored epoch-ms time as ISO text; null stays null. */
@@ -125,7 +129,6 @@ const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
   { column: 'desktop_running', decl: 'INTEGER' },
   { column: 'background_job_list', decl: 'TEXT' },
   { column: 'session_step', decl: 'TEXT' },
-  { column: 'continued_run_id', decl: 'TEXT REFERENCES runs(id)' },
 ]
 
 /** The table's column names; none for a table it does not have. */
@@ -220,6 +223,29 @@ function dropGoalEra(db: DatabaseSync): void {
   })
 }
 
+/**
+ * Takes out what Claude Cowork support left in a database made while Orbit had it (TOOL-354, removed 2026-12-09): the
+ * sessions listed from Cowork (started_in 'cowork') and the column that pointed a converted one at the run continuing
+ * it. Each such session leaves the board as a dismissed one does (dropCard: out of its group, unpinned) and its row is
+ * deleted; one filed as a run keeps its row and card, which are the run's, now marked started in Claude. The runs those
+ * sessions were continued as are ordinary Claude Code runs and stay. It runs last in migrate, on the current schema,
+ * since it calls into the board (dropCard). A database without that column has nothing to take out, so this runs once.
+ */
+function dropCoworkEra(db: DatabaseSync): void {
+  if (!hasTable(db, 'external_sessions') || !columnNames(db, 'external_sessions').has('continued_run_id')) return
+  transaction(db, () => {
+    const rows = db.prepare("SELECT provider, native_ref, state FROM external_sessions WHERE started_in = 'cowork'").all() as {
+      provider: Provider
+      native_ref: string
+      state: string
+    }[]
+    for (const r of rows) if (r.state !== 'filed') dropCard(db, sessionCardKey(r.provider, r.native_ref))
+    db.exec("DELETE FROM external_sessions WHERE started_in = 'cowork' AND state != 'filed'")
+    db.exec("UPDATE external_sessions SET started_in = 'claude' WHERE started_in = 'cowork'")
+    dropColumns(db, 'external_sessions', ['continued_run_id'])
+  })
+}
+
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
   db.exec(schema)
@@ -257,6 +283,7 @@ export function migrate(db: DatabaseSync): void {
     WHERE r.provider = 'claude' AND r.origin = 'orbit' AND r.native_ref IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM external_sessions e WHERE e.run_id = r.id OR (e.provider = r.provider AND e.native_ref = r.native_ref))
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
+  dropCoworkEra(db)
 }
 
 /**

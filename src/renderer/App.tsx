@@ -623,7 +623,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}
-                    cowork={bridge.cowork}
                     remoteControl={bridge}
                     voice={bridge.voice}
                     storage={bridge.storage}
@@ -637,7 +636,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {setupShown && (
                 <div className={styles.settingsLayer}>
                   {errorLine}
-                  <SetupPage state={setupShown} cowork={bridge.cowork} settings={bridge.settings} />
+                  <SetupPage state={setupShown} settings={bridge.settings} />
                 </div>
               )}
             </main>

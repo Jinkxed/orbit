@@ -15,7 +15,6 @@ import type { NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, resumeScan, tailScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
-import { coworkTranscriptPath, isKnownCoworkSession } from '../../cowork/records'
 import { describeJobs, stepOf } from './jobs'
 import { isStopLoopText } from './stopLoop'
 
@@ -101,7 +100,7 @@ function cliHash(s: string): number {
  * The project folder name the CLI gives a cwd, as Claude Code 2.1.319 does: every character but an ASCII letter or digit
  * as '-', and past PROJECT_NAME_MAX characters, the first PROJECT_NAME_MAX and the path's hash in base 36.
  */
-export function claudeProjectName(path: string): string {
+function claudeProjectName(path: string): string {
   const name = path.replace(/[^a-zA-Z0-9]/g, '-')
   return name.length > PROJECT_NAME_MAX ? `${name.slice(0, PROJECT_NAME_MAX)}-${Math.abs(cliHash(path)).toString(36)}` : name
 }
@@ -112,18 +111,6 @@ export function claudeProjectName(path: string): string {
  */
 export const claudeTranscriptFile = (projectsDir: string, cwd: string, sessionId: string): string =>
   join(projectsDir, claudeProjectName(cwd), `${sessionId}.jsonl`)
-
-/**
- * A Claude session's transcript wherever the CLI wrote it: under the projects folder (findTranscript), or in the Cowork
- * session that ran it (coworkTranscriptPath), read in place; null when neither has it. A session the last read of
- * Cowork's records knows is looked for there first, sparing a pass over every project folder.
- */
-export async function findClaudeTranscript(nativeRef: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const projects = () => findTranscript(claudeProjectsDir(env), nativeRef)
-  const cowork = () => coworkTranscriptPath(nativeRef, env)
-  const [first, then] = isKnownCoworkSession(nativeRef, env) ? [cowork, projects] : [projects, cowork]
-  return (await first()) ?? (await then())
-}
 
 /**
  * Bytes [start, end) followed by `carry` (the cut head of the chunk after it), split where its whole lines begin:
@@ -771,7 +758,7 @@ export async function readClaudeHistory(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ProviderHistory | null> {
   if (!SESSION_ID_RE.test(nativeRef)) return null
-  const path = await findClaudeTranscript(nativeRef, env)
+  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
   return path ? readClaudeHistoryAt(path) : null
 }
 
@@ -973,7 +960,7 @@ export async function readClaudeHead(path: string): Promise<ClaudeHead> {
  */
 export async function pendingClaudeJobs(nativeRef: string, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<BackgroundJob[]> {
   if (!SESSION_ID_RE.test(nativeRef)) return []
-  const path = await findClaudeTranscript(nativeRef, env)
+  const path = await findTranscript(claudeProjectsDir(env), nativeRef)
   if (!path) return []
   const handle = await open(path, 'r')
   let started: JobStart[]

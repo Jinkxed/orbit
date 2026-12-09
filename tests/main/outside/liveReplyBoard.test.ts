@@ -25,7 +25,7 @@ let env: NodeJS.ProcessEnv
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-live-board-'))
   process.env['ORBIT_HOME'] = root
-  env = { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(root, 'projects') }
+  env = { CLAUDE_PROJECTS_DIR: join(root, 'projects') }
   mkdirSync(join(root, 'projects', '-tmp-placeholder'), { recursive: true })
   transcript = join(root, 'projects', '-tmp-placeholder', `${REF}.jsonl`)
   db = openDb(dbPath())

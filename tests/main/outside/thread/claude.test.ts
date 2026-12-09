@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { claudeTranscriptPath, parseClaudeThread } from '../../../../src/main/outside/thread/claude'
-import { readCoworkRecords } from '../../../../src/main/cowork/records'
 import { forgetOrbitPosters, trustOrbitPosters } from '../../../../src/main/providers/claude/history'
 import { renameRequestText } from '../../../../src/main/rename/request'
 import { stopLoopText } from '../../../../src/main/providers/claude/stopLoop'
@@ -820,7 +819,7 @@ describe('claudeTranscriptPath', () => {
     mkdirSync(join(root, '-Users-placeholder-fixture'))
     const path = join(root, '-Users-placeholder-fixture', `${SESSION}.jsonl`)
     writeFileSync(path, FIXTURE)
-    expect(await claudeTranscriptPath(SESSION, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })).toBe(path)
+    expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: root })).toBe(path)
   })
 
   it('remembers a found transcript, and looks again once it is gone', async () => {
@@ -828,50 +827,17 @@ describe('claudeTranscriptPath', () => {
     mkdirSync(join(root, 'b'))
     const first = join(root, 'a', `${SESSION}.jsonl`)
     writeFileSync(first, FIXTURE)
-    expect(await claudeTranscriptPath(SESSION, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })).toBe(first)
+    expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: root })).toBe(first)
     rmSync(first)
     const moved = join(root, 'b', `${SESSION}.jsonl`)
     writeFileSync(moved, FIXTURE)
-    expect(await claudeTranscriptPath(SESSION, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })).toBe(moved)
+    expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: root })).toBe(moved)
   })
 
   it('is null for an unknown session or an id with a path character in it', async () => {
-    expect(await claudeTranscriptPath(SESSION, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })).toBeNull()
-    expect(await claudeTranscriptPath('../escape', { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: root })).toBeNull()
-    expect(await claudeTranscriptPath(SESSION, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: join(root, 'none') })).toBeNull()
-  })
-
-  it("finds a Cowork session's transcript in its session folder by the last read of Cowork's records, and none once it is gone", async () => {
-    const cowork = join(root, 'cowork')
-    const env = { CLAUDE_COWORK_SESSIONS_DIR: cowork, CLAUDE_PROJECTS_DIR: join(root, 'projects') }
-    mkdirSync(join(cowork, 'acct', 'org'), { recursive: true })
-    writeFileSync(join(cowork, 'acct', 'org', 'local_cw.json'), JSON.stringify({ sessionId: 'local_cw', cliSessionId: SESSION, title: 'Placeholder' }))
-    // The first lookup in this process reads the records: this one has no transcript yet.
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
-    const dir = join(cowork, 'acct', 'org', 'local_cw', '.claude', 'projects', '-sessions-placeholder-vm')
-    mkdirSync(dir, { recursive: true })
-    const path = join(dir, `${SESSION}.jsonl`)
-    writeFileSync(path, FIXTURE)
-    // A miss reads nothing again: the transcript written since is found once a read (the watcher's scan) finds it.
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
-    await readCoworkRecords(env)
-    expect(await claudeTranscriptPath(SESSION, env)).toBe(path)
-    rmSync(path)
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
-  })
-
-  it('reads the records once for any number of lookups of a session the last read did not find', async () => {
-    const cowork = join(root, 'cowork')
-    const env = { CLAUDE_COWORK_SESSIONS_DIR: cowork, CLAUDE_PROJECTS_DIR: join(root, 'projects') }
-    mkdirSync(join(cowork, 'acct', 'org'), { recursive: true })
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
-    // Its record and transcript, written after that read: a lookup that read the records again would find them.
-    const dir = join(cowork, 'acct', 'org', 'local_cw', '.claude', 'projects', '-sessions-placeholder-vm')
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, `${SESSION}.jsonl`), FIXTURE)
-    writeFileSync(join(cowork, 'acct', 'org', 'local_cw.json'), JSON.stringify({ sessionId: 'local_cw', cliSessionId: SESSION, title: 'Placeholder' }))
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
-    expect(await claudeTranscriptPath(SESSION, env)).toBeNull()
+    expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: root })).toBeNull()
+    expect(await claudeTranscriptPath('../escape', { CLAUDE_PROJECTS_DIR: root })).toBeNull()
+    expect(await claudeTranscriptPath(SESSION, { CLAUDE_PROJECTS_DIR: join(root, 'none') })).toBeNull()
   })
 })
 

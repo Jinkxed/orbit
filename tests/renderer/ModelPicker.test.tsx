@@ -637,7 +637,7 @@ describe('the ChatGPT dot in new-session pickers', () => {
     const defaults: ChildDefaults = {
       parent: { type: 'run', id: 'r1' },
       provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: 'high', folder: '/Users/me/work',
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, forkMode: { claude: 'native', codex: 'context', gemini: 'context', dot: 'context' }, live: false,
+      forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false,
     }
     renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, settings, child: { defaults, onCancel: () => {} } }} />)
     await act(async () => {})

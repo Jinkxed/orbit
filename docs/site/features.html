@@ -53,7 +53,8 @@
         <p class="eyebrow">The board</p>
         <h3>One board for every session</h3>
         <p>Sessions sit in four columns by what they need: <strong>Needs you</strong> (an approval or a question is waiting), <strong>Working</strong>, <strong>Recent · Idle</strong> (finished in the last day) and <strong>Previous work</strong> (kept for 30 days unless you pin it). A card shows the session's folder, the latest update, how long it has been working, its git branch and state (read from your local repo, never fetched), and any Linear tickets it touched. Click a provider's mark to show only its sessions, and press <kbd>⌘K</kbd> to search titles, first messages and folders.</p>
-        <p>Sessions you started elsewhere are on it too: in the Claude desktop app, Claude Cowork, the ChatGPT app's Codex or a terminal.</p>
+        <p>Sessions you started elsewhere are on it too: in the Claude desktop app, the ChatGPT app's Codex or a terminal.</p>
+        <p>New to agents? Orbit installs Claude Code, the ChatGPT app (for Codex) or Antigravity's CLI for you, and a session can start in Scratch, with no project folder at all.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture></div>
     </article>
@@ -71,18 +72,6 @@
 
     <article class="feature">
       <div class="feature-text">
-        <p class="eyebrow">Claude Cowork</p>
-        <h3>Bring your Cowork work along</h3>
-        <p>Cowork sessions show on the board with everything else, and Cowork's scheduled tasks in Agents. Reply to one and it carries on in Orbit as a Claude Code session, with all of its history, in the folder it worked in (or a fresh Scratch folder when it had none). The Cowork original stays as it was.</p>
-        <p>One click adds your Cowork plugins to Claude Code, and another moves your Cowork scheduled tasks to Claude Code's scheduler, turning each off in Cowork so it never runs twice.</p>
-        <p>New to agents? Orbit installs Claude Code, the ChatGPT app (for Codex) or Antigravity's CLI for you, and a session can start in Scratch, with no project folder at all.</p>
-        <a class="more" href="cowork.html">Cowork FAQ →</a>
-      </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cowork-light.avif"><img loading="lazy" src="media/cowork-dark.avif" data-no-zoom data-dark="media/cowork-dark.avif" data-light="media/cowork-light.avif" width="1360" height="960" alt="Orbit's welcome: Claude Code and Codex found, Gemini with an Install button, and a Cowork user's plugins and scheduled tasks ready to bring into Claude Code"></picture></div>
-    </article>
-
-    <article class="feature flip">
-      <div class="feature-text">
         <p class="eyebrow">Groups</p>
         <h3>Group sessions across projects</h3>
         <p>Drag one session card onto another and the two become a group, named after the folder they share or "New group", ready for you to type over.</p>
@@ -96,7 +85,7 @@
       <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/drag-to-group-dark.mp4" data-light="media/drag-to-group-light.mp4" data-dark-poster="media/drag-to-group-dark-poster.avif" data-light-poster="media/drag-to-group-light-poster.avif" aria-label="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/drag-to-group-light-poster.avif"><img src="media/drag-to-group-dark-poster.avif" width="1440" height="900" alt="Dragging a Codex session from one project onto a session from another makes a group named Pricing launch, and a third session joins it"></picture></noscript></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Side sessions</p>
         <h3>Split the work, keep one card</h3>
@@ -107,7 +96,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sessions-light.avif"><img loading="lazy" src="media/sessions-dark.avif" data-dark="media/sessions-dark.avif" data-light="media/sessions-light.avif" width="1800" height="1125" alt="A session's thread with its card's other sessions listed from the top bar: one finished, one working, one idle"></picture></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Agent handoffs</p>
         <h3>Agents hand work back and forth</h3>
@@ -115,15 +104,14 @@
         <ul>
           <li><code>start_side_session</code> and <code>send_to_session</code> can wait for the side session's turn to end and return its whole reply. A follow-up goes to the same session, so it remembers what it did.</li>
           <li><code>wait_for_session</code> collects a side session started without waiting, so an agent can start three at once, then gather each reply.</li>
-          <li><code>read_session</code> reads any session Orbit tracks on your Mac (Orbit's own, or one from the Claude app, Cowork, the Codex app, Antigravity or a terminal): its latest answer or its transcript, by its orbit:// link or words from its title. Nothing is fetched from the web.</li>
+          <li><code>read_session</code> reads any session Orbit tracks on your Mac (Orbit's own, or one from the Claude app, the Codex app, Antigravity or a terminal): its latest answer or its transcript, by its orbit:// link or words from its title. Nothing is fetched from the web.</li>
         </ul>
         <p>When a side session needs you for an approval or a question, the wait returns early, so the loop never sits blocked on you. The side session limits still hold: up to 8 running per card, only folders the parent may reach, never more permissions than the parent, and the card's cost counts every session in the loop.</p>
-        <p>Agents can read Cowork sessions but not hand them work: Orbit can't drive Cowork.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/handoff-light.avif"><img loading="lazy" src="media/handoff-dark.avif" data-dark="media/handoff-dark.avif" data-light="media/handoff-light.avif" width="1800" height="1125" alt="A Claude session's thread: it starts a Codex side session, relays Codex's reply, sends a fix back to the same session, and lists that Codex session under its card"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">One composer</p>
         <h3>Three providers, one starting point</h3>
@@ -133,7 +121,7 @@
       <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Approvals</p>
         <h3>Answer without switching apps</h3>
@@ -142,7 +130,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Tasks</p>
         <h3>Follow-ups that don't get lost</h3>
@@ -151,16 +139,16 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Agents</p>
         <h3>What runs without you</h3>
-        <p>One read-only list of Claude scheduled tasks and routines, Cowork scheduled tasks, Codex automations and Codex Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.</p>
+        <p>One read-only list of Claude scheduled tasks and routines, Codex automations and Codex Cloud tasks, and the side sessions running right now. Each row opens in the app that owns it.</p>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Sites</p>
         <h3>Everything you've published</h3>
@@ -170,7 +158,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="The Sites tab listing Claude artifacts, ChatGPT Sites and a site host's pages"></picture></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Cost and hours</p>
         <h3>See what the work is worth</h3>
@@ -236,9 +224,6 @@
 <tr><th scope="row">Approvals for sessions started outside Orbit</th><td>Yes</td><td>After a one-time trust step</td><td>No</td></tr>
 <tr><th scope="row">Reach sessions from your phone (off until you turn it on)</th><td>Yes, in the Claude app</td><td>Yes, in the ChatGPT app, when the ChatGPT app's Control this Mac is off</td><td>No</td></tr>
 <tr><th scope="row">Sessions from other apps on the board</th><td>Yes</td><td>Yes</td><td>No</td></tr>
-<tr><th scope="row">Claude Cowork sessions on the board, its scheduled tasks in Agents</th><td>Yes</td><td>No</td><td>No</td></tr>
-<tr><th scope="row">Continue a Cowork session in Orbit</th><td>Yes; as a Claude Code session</td><td>No</td><td>No</td></tr>
-<tr><th scope="row">Bring Cowork plugins and scheduled tasks to Claude Code</th><td>Yes</td><td>No</td><td>No</td></tr>
 <tr><th scope="row">Reply into a session another app holds</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Open in Claude, Open in Codex</th><td>Yes; the Claude app adds one Orbit started</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Child sessions (fresh or fork)</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
@@ -263,7 +248,7 @@
 </ul>
 <h3>Not supported</h3>
 <ul>
-<li>Other providers or surfaces: ChatGPT or Claude chat</li>
+<li>Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork</li>
 <li>Windows and Linux: Orbit is macOS only</li>
 <li>Starting or applying ChatGPT or Claude cloud tasks, and sync across machines</li>
 <li>Creating worktrees or branches (Orbit only cleans them up)</li>
@@ -290,8 +275,7 @@
           <tr><th scope="row">Claude Code</th><td><code>~/.claude/projects/&lt;folder&gt;/&lt;id&gt;.jsonl</code></td><td>Open in Claude adds one to the Claude desktop app. <code>claude --resume &lt;id&gt;</code> in the session's folder.</td></tr>
           <tr><th scope="row">Codex</th><td><code>~/.codex/sessions</code> and Codex's own index</td><td>Already in the ChatGPT app's Codex sidebar; <code>codex resume</code> lists them.</td></tr>
           <tr><th scope="row">Gemini</th><td><code>~/.gemini/antigravity-cli/brain/&lt;id&gt;/</code></td><td><code>agy --resume &lt;id&gt;</code> in a terminal.</td></tr>
-          <tr><th scope="row">Claude Cowork</th><td>Kept by the Claude app in <code>~/Library/Application Support/Claude/local-agent-mode-sessions</code>; Orbit reads it in place</td><td>In the Claude app's Cowork. One you continue in Orbit becomes a Claude Code session, saved as above.</td></tr>
-          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs, and, once you bring a Cowork setup over, copies of plugins you had uploaded to Cowork (<code>cowork-marketplaces</code>) and a record of the scheduled tasks moved (<code>cowork-moves.json</code>).</td></tr>
+          <tr><th scope="row">Orbit's own</th><td><code>~/Library/Application Support/Orbit/Data</code></td><td>One plain SQLite file, <code>orbit.db</code> (the board, tasks, settings and Orbit's copy of each session's messages), plus your attachments, theme files and the helpers' logs.</td></tr>
         </tbody>
       </table></div>
       <div class="prose measure">
@@ -326,7 +310,7 @@ pnpm package:local                 # build an ad hoc signed Orbit.app</pre>
 <footer class="site-footer">
   <div class="wrap">
     <span>Orbit is MIT licensed. Not affiliated with Anthropic, OpenAI or Google.</span>
-    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="cowork.html">Cowork FAQ</a><a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/blob/main/SECURITY.md">Security</a></nav>
+    <nav aria-label="Footer"><a href="features.html">Features</a><a href="themes.html">Themes</a><a href="https://github.com/Jinkxed/orbit">GitHub</a><a href="https://github.com/Jinkxed/orbit/blob/main/SECURITY.md">Security</a></nav>
   </div>
 </footer>
 

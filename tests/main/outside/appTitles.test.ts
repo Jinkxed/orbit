@@ -35,7 +35,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   projects = join(root, 'claude-projects')
   desktop = join(root, 'claude-desktop')
-  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CLAUDE_COWORK_SESSIONS_DIR: join(root, 'no-cowork'), CODEX_HOME: join(root, 'codex-home') }
+  env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CODEX_HOME: join(root, 'codex-home') }
   mkdirSync(join(projects, '-tmp-orbit-fixture-rename'), { recursive: true })
   mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
   mkdirSync(join(root, 'codex-home'), { recursive: true })

@@ -16,23 +16,9 @@ export function serialByKey<K>(): <T>(key: K, fn: () => Promise<T>) => Promise<T
 }
 
 /**
- * Calls joined per key: a call while one for its key runs answers that run's promise instead of starting another, and a
- * key is forgotten once its run settles, so the next call starts afresh.
+ * Runs joined per key that each have a Stop: a call while one for its key runs answers that run's promise instead of
+ * starting another, and the run is handed an AbortSignal that Stop aborts.
  */
-export function joinByKey<K>(): <T>(key: K, fn: () => Promise<T>) => Promise<T> {
-  const running = new Map<K, Promise<unknown>>()
-  return <T>(key: K, fn: () => Promise<T>): Promise<T> => {
-    const current = running.get(key) as Promise<T> | undefined
-    if (current) return current
-    const next = fn().finally(() => {
-      if (running.get(key) === next) running.delete(key)
-    })
-    running.set(key, next)
-    return next
-  }
-}
-
-/** Runs joined per key, as joinByKey, that each have a Stop: the run is handed an AbortSignal that Stop aborts. */
 export interface StoppableByKey<K> {
   /** Joins the run for `key` while one runs, else starts `fn` with a new signal. */
   run<T>(key: K, fn: (stop: AbortSignal) => Promise<T>): Promise<T>
@@ -49,7 +35,7 @@ export interface StoppableByKey<K> {
   stopAll(): Promise<void>
 }
 
-/** joinByKey whose runs can be stopped (StoppableByKey). */
+/** Runs joined per key that can be stopped (StoppableByKey). */
 export function stoppableByKey<K>(): StoppableByKey<K> {
   const running = new Map<K, { promise: Promise<unknown>; controller: AbortController }>()
   /** Runs stopped by key that have not settled yet: no longer joinable, but still awaited by stopAll. */
@@ -84,10 +70,17 @@ export function stoppableByKey<K>(): StoppableByKey<K> {
   }
 }
 
-/** One call at a time: a call while one runs answers that run's promise (joinByKey with a single key). */
+/** One call at a time: a call while one runs answers that run's promise; once it settles, the next call starts afresh. */
 export function joinInFlight<T>(fn: () => Promise<T>): () => Promise<T> {
-  const join = joinByKey<null>()
-  return () => join(null, fn)
+  let running: Promise<T> | null = null
+  return () => {
+    if (running) return running
+    const next = fn().finally(() => {
+      if (running === next) running = null
+    })
+    running = next
+    return next
+  }
 }
 
 export interface CoalescedOptions {

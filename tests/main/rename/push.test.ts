@@ -134,18 +134,6 @@ describe('pushing to Claude', () => {
     expect(row()).toMatchObject({ sync: null })
   })
 
-  it('a Cowork session is renamed in Orbit only: its Claude app id is never a desktop inbox to queue for', async () => {
-    upsertExternalSession(db, { provider: 'claude', nativeRef: REF, folder: null, title: 'Listed title', firstMessage: 'Placeholder ask', lastActivityAt: 1_000, startedIn: 'cowork' })
-    setAppStates(db, 'claude', new Map([[REF, { desktopSessionId: DESKTOP, lastFocusedAt: null, awaitingPerson: false, parentRef: null }]]))
-    renameInOrbit(db, 'claude', REF, 'Cowork session')
-    const liveness = live()
-    const { push, post } = pusher({ liveness })
-    expect(await push.push('claude', REF)).toEqual({ orbitOnly: true, why: 'Cowork takes no renames from Orbit' })
-    expect(liveness.refresh).not.toHaveBeenCalled()
-    expect(post).not.toHaveBeenCalled()
-    expect(row()).toMatchObject({ title: 'Cowork session', sync: null })
-  })
-
   it("records the request as Orbit's own post before posting it, so the thread view can hide the rename turn", async () => {
     claudeSession()
     renameInOrbit(db, 'claude', REF, 'Vale release notes')

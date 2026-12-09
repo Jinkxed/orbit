@@ -2234,7 +2234,7 @@ describe('ClaudeAdapter.hasRecord', () => {
   it('is true only once a transcript for the session id is in a project folder', async () => {
     const projects = mkdtempSync(join(tmpdir(), 'orbit-claude-projects-'))
     try {
-      const { adapter } = setup([], {}, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: projects })
+      const { adapter } = setup([], {}, { CLAUDE_PROJECTS_DIR: projects })
       const id = 'a717fc75-529f-4dd1-8956-63a31a62a8de'
       expect(await adapter.hasRecord(id)).toBe(false)
       mkdirSync(join(projects, '-Users-someone-repo'))

@@ -12,10 +12,6 @@ registerLevels()
 // worker is gone (tests/fixtures/codex/fake-codex.mjs).
 process.env['ORBIT_TEST_OWNER_PID'] = String(process.pid)
 
-// A Claude transcript lookup that misses the projects folder looks in Cowork's sessions next; a test never reads the
-// user's own. A test that lists Cowork sessions passes its own folder in the env it hands the code.
-process.env['CLAUDE_COWORK_SESSIONS_DIR'] = '/nonexistent/orbit-test-cowork'
-
 // Real installs, sign-ins and plugin changes refuse in tests (src/main/install/agents.ts NO_REAL_INSTALLS_ENV): a test that
 // forgets to inject a fake fails instead of changing the machine (a real Claude Code install ran once, 2026-12-08).
 process.env['ORBIT_TEST_NO_REAL_INSTALLS'] = '1'

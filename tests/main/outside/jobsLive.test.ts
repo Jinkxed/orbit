@@ -51,7 +51,7 @@ async function until(check: () => boolean, ms: number): Promise<void> {
 
 describe('background jobs follow their own records live', () => {
   it("a subagent's new step reaches the stored session within about a second, the session's transcript untouched", async () => {
-    const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'no-desktop'), CLAUDE_COWORK_SESSIONS_DIR: join(root, 'no-cowork') }
+    const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'no-desktop') }
     let changes = 0
     watcher = new SessionWatcher(db, {
       sources: [claudeSource({ env, readHistory: (ref) => readClaudeHistory(ref, env), live: async () => null, log: () => {} })],

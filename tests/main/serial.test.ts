@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { coalesced, joinByKey, joinInFlight, serialByKey, stoppableByKey } from '../../src/main/serial'
+import { coalesced, joinInFlight, serialByKey, stoppableByKey } from '../../src/main/serial'
 import { deferred } from '../deferred'
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -86,32 +86,29 @@ describe('serialByKey', () => {
   })
 })
 
-describe('joinByKey', () => {
-  it('a call while its key runs answers that run, another key runs apart, and a settled key starts afresh', async () => {
-    const join = joinByKey<string>()
-    const a = deferred<number>()
-    const b = deferred<number>()
+describe('joinInFlight', () => {
+  it('a call while one runs answers that run, and a call after it settled starts afresh', async () => {
+    const held = deferred<number>()
     let started = 0
-    const first = join('a', () => (started++, a.promise))
-    const joined = join('a', () => (started++, Promise.resolve(99)))
-    const other = join('b', () => (started++, b.promise))
+    const join = joinInFlight(() => (++started === 1 ? held.promise : Promise.resolve(started)))
+    const first = join()
+    const joined = join()
+    expect(started).toBe(1)
+    held.resolve(1)
+    expect([await first, await joined]).toEqual([1, 1])
+    expect(await join()).toBe(2)
     expect(started).toBe(2)
-    a.resolve(1)
-    b.resolve(2)
-    expect([await first, await joined, await other]).toEqual([1, 1, 2])
-    expect(await join('a', async () => (started++, 3))).toBe(3)
-    expect(started).toBe(3)
   })
 
   it('a rejected run rejects every joined caller and is forgotten', async () => {
+    let runs = 0
     const join = joinInFlight(async () => {
-      throw new Error('boom')
+      if (++runs === 1) throw new Error('boom')
+      return 'again'
     })
     await expect(Promise.all([join(), join()])).rejects.toThrow('boom')
-    let ran = false
-    const again = joinInFlight(async () => (ran = true))
-    await again()
-    expect(ran).toBe(true)
+    expect(await join()).toBe('again')
+    expect(runs).toBe(2)
   })
 })
 
@@ -202,7 +199,7 @@ describe('stoppableByKey', () => {
     })
   const never = new Promise<never>(() => {})
 
-  it('joins a call to the run for its key, as joinByKey', async () => {
+  it('joins a call to the run for its key', async () => {
     const runs = stoppableByKey<string>()
     const held = deferred()
     let starts = 0
@@ -251,7 +248,7 @@ describe('stoppableByKey', () => {
 
   it('stopAll (the quit) stops every run, whatever its key', async () => {
     const runs = stoppableByKey<string>()
-    const all = ['install:claude', 'signIn:claude', 'cowork:importPlugins'].map((k) => runs.run(k, until(never)))
+    const all = ['install:claude', 'signIn:claude', 'install:codex'].map((k) => runs.run(k, until(never)))
     runs.stopAll()
     expect(await Promise.all(all)).toEqual(['stopped', 'stopped', 'stopped'])
   })

@@ -150,7 +150,7 @@ const TOOLS = [
     name: READ_TOOL,
     title: 'Read a session',
     description:
-      'Reads another session on this Mac that Orbit tracks (one Orbit runs, or one from the Claude app, Cowork, the ' +
+      'Reads another session on this Mac that Orbit tracks (one Orbit runs, or one from the Claude app, the ' +
       'Codex app, Antigravity or a terminal): its latest answer, or its transcript (messages and tool calls, newest ' +
       'page first). Name it by its orbit:// link, or search by words from its title, first message or folder; a search ' +
       'that matches several lists them with their links. Read only, and local: nothing is fetched from the web.',

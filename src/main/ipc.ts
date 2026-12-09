@@ -51,7 +51,7 @@ import type { TurnWaits } from './sessionTools/waits'
 import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
-import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
+import { type StoppableByKey, stoppableByKey } from './serial'
 import { terminalKey } from '../shared/terminal'
 import { cleanUpWithTerminals } from './terminal/cleanup'
 import type { TerminalManager } from './terminal/manager'
@@ -59,7 +59,7 @@ import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { HeldReplies, SessionsDeps, SessionWatches } from './sessions'
 import type { SessionSource } from './outside/sources/types'
 import { externalSessionOfRun, getExternalSession, markSeen } from './store/external'
-import { dropWorkFoldersIn, setWorkFolder, startedInCowork, workFolderOf } from './store/workFolders'
+import { dropWorkFoldersIn, setWorkFolder, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, setSessionDone, todoSource, undoEvent, updateTodo } from './store/todos'
 import type { ForYouRunner } from './foryou/runner'
@@ -76,8 +76,6 @@ import type { createHours } from './hours'
 import type { SitesHub } from './sites'
 import { TITLE_EDIT_MAX } from '../shared/siteCollections'
 import { openableLink, standingLink, type StandingHub } from './standing'
-import { claudeAppRunning, importCoworkPlugins, moveCoworkTasks, readCoworkSetup } from './cowork/setup'
-import { newScratchFolder } from './sessions'
 import { orbitHome } from './paths'
 
 type Hours = ReturnType<typeof createHours>
@@ -254,7 +252,7 @@ export interface IpcOptions {
   /** Check again finished its fresh detection, before it is answered (usage and models are read again for what it found). */
   onAgentsChecked?: () => void
   /**
-   * The installs, Claude Code's sign-in and the Cowork plugin import Orbit runs, each with a Stop (orbit:agents:stop);
+   * The installs and Claude Code's sign-in Orbit runs, each with a Stop (orbit:agents:stop);
    * the app's quit stops every one (stopAll), killing their process groups. A new set when none is given.
    */
   agentRuns?: StoppableByKey<string>
@@ -516,20 +514,6 @@ export function registerIpc(
     const failed = await shell.openPath(storageDir(kind))
     if (failed) throw new Error(failed)
   })
-  // Bring my Cowork setup (setup, Settings > Providers): what Cowork has, then its plugins and its scheduled tasks
-  // brought into Claude Code. Each bringing runs once at a time, a second call joining the first.
-  handle('orbit:cowork:setup', () => readCoworkSetup(orbitHome()))
-  // The plugin import's claude runs are stoppable, so the quit (stopAll) kills any still running.
-  const coworkImport = () =>
-    agentRuns.run('cowork:importPlugins', async (stop) => {
-      await env
-      return importCoworkPlugins({ orbitHome: orbitHome(), runClaude: (args) => runClaude(args, { stop }), stop })
-    })
-  const coworkMove = joinInFlight(() =>
-    moveCoworkTasks({ orbitHome: orbitHome(), claudeRunning: () => claudeAppRunning(), newScratchFolder: () => newScratchFolder() }),
-  )
-  handle('orbit:cowork:importPlugins', () => coworkImport())
-  handle('orbit:cowork:moveTasks', () => coworkMove())
   // An answer to a tool approval an outside session waits on, written back to its hook, and the whole input of one
   // whose preview is cut. Without the approval socket (a launch that does not manage the hooks) there is none.
   handle('orbit:approvals:answer', (_e, approvalId: unknown, answer: unknown, sawFull: unknown) => {
@@ -632,8 +616,7 @@ export function registerIpc(
    * gone (no longer followed), missing (never read while background work could not) or stale (it moved meanwhile).
    * What the read finds is stored for the badge, both lists told when that changed; a folder it names that is gone (a
    * worktree since removed) means it works where it started again. A read that finds nothing, or fails (logged),
-   * leaves the stored folder, else the one it started in. A Cowork session's is the folder Chad selected for it: its
-   * transcript names one in Cowork's VM.
+   * leaves the stored folder, else the one it started in.
    */
   const rowFolder = async (kind: unknown, rowId: unknown): Promise<string | null> => {
     if (kind !== 'outside' && kind !== 'run') throw new Error('Invalid row kind')
@@ -642,7 +625,7 @@ export function registerIpc(
     if (!row) throw new Error('Unknown session')
     const { provider, nativeRef } = row
     const folder = row.folder || null
-    if (!folder || !nativeRef || provider !== 'claude' || startedInCowork(db, nativeRef)) return folder
+    if (!folder || !nativeRef || provider !== 'claude') return folder
     const stored = workFolderOf(db, provider, nativeRef, folder)
     try {
       const read = await readWorkFolder(nativeRef, folder, stored)

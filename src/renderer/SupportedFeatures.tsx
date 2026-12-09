@@ -59,9 +59,6 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
     support: { claude: 'Yes, in the Claude app', codex: "Yes, in the ChatGPT app, when the ChatGPT app's Control this Mac is off", gemini: 'No' },
   },
   { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
-  { name: 'Claude Cowork sessions on the board, its scheduled tasks in Agents', support: { claude: 'Yes', codex: 'No', gemini: 'No' } },
-  { name: 'Continue a Cowork session in Orbit', support: { claude: 'Yes; as a Claude Code session', codex: 'No', gemini: 'No' } },
-  { name: 'Bring Cowork plugins and scheduled tasks to Claude Code', support: { claude: 'Yes', codex: 'No', gemini: 'No' } },
   { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
   { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes', gemini: 'No' } },
   { name: 'Child sessions (fresh or fork)', support: all },
@@ -91,7 +88,7 @@ export const EXPERIMENTAL: string[] = [
 
 /** What Orbit does not do, so nobody has to ask. */
 export const NOT_SUPPORTED: string[] = [
-  'Other providers or surfaces: ChatGPT or Claude chat',
+  'Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork',
   'Windows and Linux: Orbit is macOS only',
   'Starting or applying ChatGPT or Claude cloud tasks, and sync across machines',
   'Creating worktrees or branches (Orbit only cleans them up)',

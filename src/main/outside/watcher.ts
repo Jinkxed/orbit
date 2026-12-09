@@ -44,26 +44,13 @@ export const WAITING_PER_SCAN = 10
 export const STORE_BATCH = 50
 
 /**
- * Watches a folder tree and calls back on any change, with the changed path relative to `dir` when known, and with the
- * error a watch that fails once started reports (EMFILE, say); read only. One that cannot start throws.
+ * Watches a folder tree and calls back on any change, and with the error a watch that fails once started reports (EMFILE,
+ * say); read only. One that cannot start throws.
  */
-export type FolderWatch = (dir: string, onChange: (relativePath?: string) => void, onError: (err: Error) => void) => { close(): void }
+export type FolderWatch = (dir: string, onChange: () => void, onError: (err: Error) => void) => { close(): void }
 
 /** fs.watch over the whole tree (FSEvents on macOS); never keeps the process alive. */
-const watchTree: FolderWatch = (dir, onChange, onError) =>
-  fsWatch(dir, { recursive: true, persistent: false }, (_event, changed) => onChange(changed === null ? undefined : String(changed))).on('error', onError)
-
-/** `watch` calling back only for the writes `accepts` takes (and any whose path is not known). */
-const watchOnly =
-  (watch: FolderWatch, accepts: (relativePath: string) => boolean): FolderWatch =>
-  (dir, onChange, onError) =>
-    watch(
-      dir,
-      (changed) => {
-        if (changed === undefined || accepts(changed)) onChange(changed)
-      },
-      onError,
-    )
+const watchTree: FolderWatch = (dir, onChange, onError) => fsWatch(dir, { recursive: true, persistent: false }, () => onChange()).on('error', onError)
 
 /** Watches one file and calls back on any change to it, and with the error a watch that fails once started reports; read only. */
 export type FileWatch = (file: string, onChange: () => void, onError: (err: Error) => void) => { close(): void }
@@ -263,7 +250,7 @@ export class SessionWatcher {
     const watchFile = this.deps.watchFile ?? watchInFolder
     for (const { provider, folders, appTitles } of this.deps.sources) {
       const targets = [
-        ...folders().map((f) => (typeof f === 'string' ? { path: f, start: watch } : { path: f.path, start: watchOnly(watch, f.accepts) })),
+        ...folders().map((path) => ({ path, start: watch })),
         ...(appTitles ? [{ path: appTitles.file(), start: watchFile }] : []),
       ]
       for (const { path, start } of targets) {

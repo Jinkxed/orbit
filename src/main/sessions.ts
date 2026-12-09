@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
@@ -19,7 +18,7 @@ import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import { FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
-import type { ChildDefaults, ForkMode, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, UndeliveredMessage, WaitingMessage } from '../shared/thread'
+import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, UndeliveredMessage, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
@@ -28,10 +27,9 @@ import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { scratchRoot } from './paths'
-import { convertCoworkSession, removeIfEmpty, type ConvertedCowork } from './cowork/convert'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
-import { costField, fileOutsideSession, type FileDeps, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
+import { costField, fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields, workFolderField } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
@@ -39,7 +37,7 @@ import { WriterHeldError } from './providers/types'
 import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
-import { continuedFromOf, continuedRunOf, externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
+import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
 import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { gitProgressOf } from './store/gitProgress'
@@ -56,11 +54,6 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
   db: DatabaseSync
-  /**
-   * Converts a Cowork session (its `local_` id) into a Claude Code session Orbit continues, before it is filed:
-   * convertCoworkSession into a new Scratch folder when Chad picked none, by default.
-   */
-  convertCowork?: (desktopSessionId: string) => Promise<ConvertedCowork>
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds' | 'appHolds'>>
   sources: SessionSource[]
   /** The home folder, for folders shown from ~. */
@@ -402,8 +395,6 @@ interface ParentFacts {
   fast: boolean
   /** The effort Orbit runs it at; null when it names none (an outside session's is its own app's). */
   effort: string | null
-  /** A Cowork session not continued in Orbit: its session id is its VM's, which no CLI here can resume or fork. */
-  cowork: boolean
 }
 
 function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
@@ -418,7 +409,6 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
       model: r.model,
       fast: r.fast,
       effort: r.effort,
-      cowork: false,
     }
   }
   const o = parent.outside
@@ -431,32 +421,28 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
     model: null,
     fast: false,
     effort: null,
-    cowork: isCowork(o),
   }
 }
 
-/** Whether a fork from the parent into `provider` is that provider's native fork: the parent's own provider, never a Cowork session. */
-const nativeFork = (p: ParentFacts, provider: Provider): boolean => p.provider === provider && !p.cowork
-
 /**
- * Why a new `provider` session may not fork from the parent now, without reading anything: a native fork (nativeFork)
- * is not mid-turn (it would copy a half-written turn); a parent still starting has
+ * Why a new `provider` session may not fork from the parent now, without reading anything: on the parent's own
+ * provider the fork is native, so not mid-turn (it would copy a half-written turn); a parent still starting has
  * nothing to fork. Nothing forks into the dot (its one conversation).
  */
 function forkBlockedNow(p: ParentFacts, provider: Provider): string | null {
   if (PROVIDER_TRAITS[provider].oneConversation) return FORK_INTO_DOT
   if (!p.nativeRef) return PARENT_NOT_STARTED
-  if (!nativeFork(p, provider)) return null
+  if (p.provider !== provider) return null
   return p.live ? FORK_MID_TURN : null
 }
 
 /**
- * Why a new `provider` session may not fork from the parent, or null when it may: forkBlockedNow, and for a context fork
+ * Why a new `provider` session may not fork from the parent, or null when it may: forkBlockedNow, and across providers
  * the parent's record must read (its context is built from it). `readable` reads it, once for every provider asking.
  */
 async function forkBlockedReason(p: ParentFacts, provider: Provider, readable: () => Promise<boolean>): Promise<string | null> {
   const now = forkBlockedNow(p, provider)
-  if (now || nativeFork(p, provider)) return now
+  if (now || p.provider === provider) return now
   return (await readable()) ? null : FORK_UNREADABLE
 }
 
@@ -465,15 +451,15 @@ type ForkStart = { kind: 'native'; from: { provider: Provider; nativeRef: string
 
 /**
  * A forked child's start. On the parent's own provider it is that provider's native fork (Claude's --fork-session,
- * Codex's thread/fork, agy's ACP session/fork), which never writes the parent's record. Across providers, or from a
- * Cowork session not continued in Orbit (nativeFork), it starts fresh with the parent's title, folder, first message and last answer from its record as the thread view reads it.
+ * Codex's thread/fork, agy's ACP session/fork), which never writes the parent's record. Across providers it starts
+ * fresh with the parent's title, folder, first message and last answer from its record as the thread view reads it.
  * Rejects with why when it cannot fork.
  */
 async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider): Promise<ForkStart> {
   const blocked = forkBlockedNow(p, provider)
   if (blocked) throw new Error(blocked)
   const nativeRef = p.nativeRef!
-  if (nativeFork(p, provider)) return { kind: 'native', from: { provider, nativeRef } }
+  if (p.provider === provider) return { kind: 'native', from: { provider, nativeRef } }
   const thread = await threadOf(deps, p.provider, nativeRef)
   if (!thread) throw new Error(FORK_UNREADABLE)
   return { kind: 'context', context: sessionContextOf({ title: p.title, folder: p.folder, thread }) }
@@ -481,8 +467,7 @@ async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider)
 
 /**
  * What a new session under a card starts with: its top session's provider, model, speed, effort and absolute folder, and whether a
- * new session on each provider may fork from it (null) or why not, and how it would (natively or by context). Rejects
- * an unknown session.
+ * new session on each provider may fork from it (null) or why not. Rejects an unknown session.
  */
 export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promise<ChildDefaults> {
   const p = parentFacts(deps, resolveSession(deps.db, ref))
@@ -496,13 +481,7 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
     forkBlockedReason(p, 'gemini', readable),
     forkBlockedReason(p, 'dot', readable),
   ])
-  const forkMode = (provider: Provider): ForkMode => (nativeFork(p, provider) ? 'native' : 'context')
-  return {
-    parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder,
-    forkBlocked: { claude, codex, gemini, dot },
-    forkMode: { claude: forkMode('claude'), codex: forkMode('codex'), gemini: forkMode('gemini'), dot: forkMode('dot') },
-    live: p.live,
-  }
+  return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini, dot }, live: p.live }
 }
 
 /** A run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
@@ -536,10 +515,8 @@ export function resolveSession(db: DatabaseSync, ref: SessionRef): ResolvedSessi
   }
   const outside = getExternalSession(db, ref.id)
   if (!outside) throw new Error(`Unknown outside session ${ref.id}`)
-  // Filed, it is its run; continued as another session (a converted Cowork one), it is the run continuing that.
-  const runId = outside.state === 'filed' ? outside.runId : continuedRunOf(db, outside.id)
-  const run = runId ? getRun(db, runId) : null
-  return run ? { run } : { outside }
+  const filed = outside.state === 'filed' && outside.runId ? getRun(db, outside.runId) : null
+  return filed ? { run: filed } : { outside }
 }
 
 /** The session's thread from its record; null when it has none or the read failed (logged, and the view says so). */
@@ -601,49 +578,24 @@ function outsideReply(s: ExternalSession, now: number): ReplyMode {
       return { mode: 'hold', message: `Waiting for you in ${OUTSIDE_PLACE[where]}: your reply sends once you answer there` }
     }
   }
-  // A Cowork session is copied, never written (fileCowork): no turn it left open, and no job it started, can run beside
-  // the copy, so only a write in the last 2 minutes holds the reply (the copy then has it).
-  const cowork = isCowork(s)
   const outside = {
     startedIn: where,
     driven: false,
     lastTurn: s.lastTurn as NonNullable<Run['outside']>['lastTurn'],
     recordActivityAt: iso(s.recordActivityAt),
     sessionStartedAt: iso(s.startedAt ?? null),
-    processRunning: cowork ? false : s.processRunning,
-    jobs: cowork ? [] : s.jobs,
+    processRunning: s.processRunning,
+    jobs: s.jobs,
   }
   const block = continueBlock({ outside }, now)
-  // Working or just active: it will be quiet soon, so the reply waits for that.
-  if (block && block.reason !== 'unreadable') return { mode: 'hold', message: `${block.message}: your reply sends when it is quiet` }
-  // A Cowork session is converted from its own transcript when the reply goes, which refuses then if it cannot be read.
-  if (cowork) return { mode: 'continue', message: coworkNote(s.folder) }
-  // An unreadable record never clears.
-  return block ? { mode: 'blocked', message: block.message } : { mode: 'continue', message: null }
+  if (!block) return { mode: 'continue', message: null }
+  // Working or just active: it will be quiet soon, so the reply waits for that. An unreadable record never clears.
+  if (block.reason === 'unreadable') return { mode: 'blocked', message: block.message }
+  return { mode: 'hold', message: `${block.message}: your reply sends when it is quiet` }
 }
 
-/**
- * A Cowork session: it runs in the Claude app's VM, so Orbit never replies into it or resumes it there; a reply converts
- * it to a Claude Code session Orbit continues (fileCowork).
- */
-const isCowork = (s: Partial<Pick<ExternalSession, 'startedIn'>>): boolean => s.startedIn === 'cowork'
-
-/**
- * What a Cowork card's reply notice says: replying continues it in Orbit, in its picked folder or a new Scratch one, and
- * the Cowork original stays in Cowork, its later changes never reaching Orbit's copy.
- */
-export const coworkNote = (folder: string | null): string =>
-  `Replying continues this session in Orbit, in ${folder ? basename(folder) : 'a new Scratch folder'}. ` +
-  "The original stays in Cowork, and later changes there won't show in Orbit"
-
-/** A session's row as the live-process checks read it. */
-type Holding = Pick<ExternalSession, 'provider' | 'processRunning'> & Partial<Pick<ExternalSession, 'startedIn'>>
-
-/**
- * A Claude session a live process held when last read: a reply goes into that process. Never a Cowork one (isCowork),
- * whatever its app's state reads: it runs in Cowork's VM.
- */
-const heldLive = (s: Holding): boolean => s.provider === 'claude' && s.processRunning === true && !isCowork(s)
+/** A Claude session a live process held when last read: a reply goes into that process. */
+const heldLive = (s: Pick<ExternalSession, 'provider' | 'processRunning'>): boolean => s.provider === 'claude' && s.processRunning === true
 
 /** Why a Claude run cannot go to the Claude app now: Orbit is running a turn in it. */
 export const CLAUDE_HANDOFF_BUSY = `Open it in ${OUTSIDE_PLACE.claude} once this turn ends, or stop the turn first: one app writes a session at a time.`
@@ -659,7 +611,7 @@ export const CLAUDE_HANDOFF_TERMINAL = `This session is open in ${OUTSIDE_PLACE.
  */
 export function claudeHandoffRefusal(
   run: Pick<Run, 'provider' | 'status' | 'outside'>,
-  filed: (Holding & Pick<ExternalSession, 'desktopSessionId'>) | null,
+  filed: Pick<ExternalSession, 'provider' | 'processRunning' | 'desktopSessionId'> | null,
   now = Date.now(),
 ): string | null {
   if (run.provider !== 'claude') return null
@@ -675,7 +627,7 @@ export const TERMINAL_HELD_ELSEWHERE = `This session is open in ${OUTSIDE_PLACE.
  * Why a run's session cannot open in Orbit's terminal, beyond what the supervisor checks (openTerminal): the run's
  * filed Claude session (`filed`) a live process outside Orbit holds, as last read. Null when nothing here stands in the way.
  */
-export function agentTerminalRefusal(filed: Holding | null): string | null {
+export function agentTerminalRefusal(filed: Pick<ExternalSession, 'provider' | 'processRunning'> | null): string | null {
   return filed && heldLive(filed) ? TERMINAL_HELD_ELSEWHERE : null
 }
 
@@ -1192,7 +1144,7 @@ export async function resolveCommandTarget(
  */
 export function refuseReplyEarly(deps: SessionsDeps, ref: SessionRef): void {
   const resolved = resolveSession(deps.db, ref)
-  if (!('outside' in resolved) || (resolved.outside.provider === 'claude' && !isCowork(resolved.outside))) return
+  if (!('outside' in resolved) || resolved.outside.provider === 'claude') return
   const reply = outsideReply(resolved.outside, (deps.now ?? Date.now)())
   if (reply.mode === 'blocked') throw new Error(reply.message)
 }
@@ -1243,32 +1195,24 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     return ref
   }
   if ('run' in resolved) {
+    const run = resolved.run
     if (own && deps.held?.waiting(own.id)) return queueBehind(own.id)
+    // A turn Orbit runs in it now: the supervisor owns that process. Otherwise another live process holding it (the
+    // registry never counts Orbit's own children, running or just stopped) takes the reply; Orbit's idle child never
+    // writes beside it.
+    const filed = filedLive(deps.db, run)
     // Once the reply is sent (or recorded before a refusal), the held reply's commands went with it.
     const carriedHeld = () => {
       if (heldShells.length) deps.held?.dropShells(own!.id)
     }
-    const send = async (): Promise<SessionRef> => {
-      // Read when it goes: a reply that waited behind a Cowork reply finds the run that one took over.
-      const run = getRun(deps.db, resolved.run.id) ?? resolved.run
-      // A turn Orbit runs in it now: the supervisor owns that process. Otherwise another live process holding it (the
-      // registry never counts Orbit's own children, running or just stopped) takes the reply; Orbit's idle child never
-      // writes beside it.
-      const filed = filedLive(deps.db, run)
-      try {
-        const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message)
-        carriedHeld()
-        return to
-      } catch (err) {
-        if (err instanceof RecordedReplyError) carriedHeld()
-        throw err
-      }
+    try {
+      const to = filed && (await deliveredLive(deps, filed, message, ref, !isObserved(run), run.origin === 'orbit' && !isObserved(run))) ? ref : await continueAndMap(deps, run.id, message)
+      carriedHeld()
+      return to
+    } catch (err) {
+      if (err instanceof RecordedReplyError) carriedHeld()
+      throw err
     }
-    // The run a Cowork session was filed as while that session's first reply is still on its way (filed, not yet taken
-    // over): this one waits behind it, never overtaking it or refused for the takeover under way.
-    // Looked up only while some Cowork reply is under way: an ordinary reply never pays for it.
-    const cowork = coworkReplying.size ? continuedFromOf(deps.db, resolved.run.id) : null
-    return cowork && coworkReplying.has(cowork) ? inCoworkQueue(cowork, send) : send()
   }
   let s = resolved.outside
   if (deps.held?.waiting(s.id)) {
@@ -1277,7 +1221,7 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
     if (mode.mode === 'blocked') throw new Error(mode.message)
     return queueBehind(s.id)
   }
-  if (s.provider === 'claude' && !isCowork(s)) {
+  if (s.provider === 'claude') {
     if (await deliveredLive(deps, s, message, ref)) {
       clearHeld(s.id)
       return ref
@@ -1293,74 +1237,16 @@ export async function replyToSession(deps: SessionsDeps, ref: SessionRef, reply:
   }
   clearHeld(s.id)
   try {
-    if (isCowork(s)) return await replyCowork(deps, s, message)
-    const run = await fileOutsideSession(deps.db, s.id, fileDeps(deps))
+    const run = await fileOutsideSession(deps.db, s.id, {
+      readHistory: (provider, nativeRef) => deps.supervisor.readHistory(provider, nativeRef),
+      ...(deps.log ? { log: deps.log } : {}),
+    })
     return await continueAndMap(deps, run.id, message)
   } catch (err) {
     // Refused before the session recorded it: the held reply's commands wait for the next message instead.
     if (!(err instanceof RecordedReplyError)) deps.shells?.restore(sessionKey({ type: 'outside', id: s.id }), heldShells)
     throw err
   }
-}
-
-const fileDeps = (deps: SessionsDeps): FileDeps => ({
-  readHistory: (provider, nativeRef) => deps.supervisor.readHistory(provider, nativeRef),
-  ...(deps.log ? { log: deps.log } : {}),
-})
-
-/** Replies to Cowork sessions, one at a time per outside id. */
-const oneCoworkReplyAtATime = serialByKey<string>()
-/** How many replies wait or go in oneCoworkReplyAtATime, by Cowork outside id; none listed when none does. */
-const coworkReplying = new Map<string, number>()
-
-/** `fn` in the Cowork session's reply queue, counted in coworkReplying while it waits or runs. */
-function inCoworkQueue<T>(id: string, fn: () => Promise<T>): Promise<T> {
-  coworkReplying.set(id, (coworkReplying.get(id) ?? 0) + 1)
-  return oneCoworkReplyAtATime(id, fn).finally(() => {
-    const left = coworkReplying.get(id)! - 1
-    if (left > 0) coworkReplying.set(id, left)
-    else coworkReplying.delete(id)
-  })
-}
-
-/**
- * A reply to a Cowork session: filed (fileCowork) and continued, one reply at a time per session, so a second reply
- * sent meanwhile goes to the run the first made, once the first has taken it over, never converting it again. One sent
- * to that run (the Cowork row resolves to it once filed) while any waits here joins the queue too (replyToSession).
- */
-const replyCowork = (deps: SessionsDeps, s: ExternalSession, message: UserMessage): Promise<SessionRef> =>
-  inCoworkQueue(s.id, async () => continueAndMap(deps, (await fileCowork(deps, s)).id, message))
-
-/**
- * Files a Cowork session as the Claude Code session it converts to (convertCowork), converted first, outside any
- * transaction: the run continues that session in its folder, never the Cowork original in its VM (fileOutsideSession
- * `prepared`). One no longer new (converted by an earlier reply, or filed or dismissed meanwhile) converts nothing: it
- * is filed as it stands. A conversion the run did not take (it changed while converting, or filing refused) is removed
- * with what it made (dropConversion), so it never shows as a session of its own.
- */
-async function fileCowork(deps: SessionsDeps, s: ExternalSession): Promise<Run> {
-  if (getExternalSession(deps.db, s.id)?.state !== 'new') return fileOutsideSession(deps.db, s.id, fileDeps(deps))
-  if (!s.desktopSessionId) throw new Error('Orbit cannot find this Cowork session in the Claude app')
-  const convert = deps.convertCowork ?? ((id: string) => convertCoworkSession(id, { newScratchFolder: () => newScratchFolder() }))
-  const converted = await convert(s.desktopSessionId)
-  let run: Run | null = null
-  try {
-    run = await fileOutsideSession(deps.db, s.id, { ...fileDeps(deps), prepared: { nativeRef: converted.nativeRef, folder: converted.folder } })
-    return run
-  } finally {
-    if (run?.nativeRef !== converted.nativeRef) {
-      await dropConversion(converted).catch((err: unknown) => (deps.log ?? console.warn)(`[orbit] removing an unused Cowork conversion failed: ${errorMessage(err)}`))
-    }
-  }
-}
-
-/**
- * Removes a conversion no run took: its transcript, its project folder once that holds nothing else, and the Scratch
- * folder the conversion made for it while it is still empty. A folder that holds anything is left as it is.
- */
-async function dropConversion({ path, folder, madeFolder }: ConvertedCowork): Promise<void> {
-  await rm(path, { force: true })
-  for (const dir of [dirname(path), ...(madeFolder ? [folder] : [])]) await removeIfEmpty(dir)
 }
 
 /** How often held replies are checked while any waits: the quiet a hold waits for passes without any record write. */

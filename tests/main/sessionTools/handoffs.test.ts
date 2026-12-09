@@ -523,18 +523,6 @@ describe('read_session', () => {
     expect(probed).not.toEqual([])
   })
 
-  it('reads a Cowork session Orbit only mirrors', async () => {
-    const reader = await session()
-    upsertExternalSession(db, { provider: 'claude', nativeRef: 'cowork-1', folder: null, title: 'Q3 pricing memo', firstMessage: 'Draft the memo', lastActivityAt: Date.now(), startedIn: 'cowork' })
-    records.set('cowork-1', [
-      { kind: 'user', id: 'u1', text: 'Draft the memo', at: null },
-      { kind: 'assistant', id: 'a1', text: 'Here is the memo.', at: null },
-    ])
-    const text = await tools.read(reader.id, { session: sessionLink('claude', 'cowork-1') })
-    expect(text).toContain('"Q3 pricing memo" on claude')
-    expect(text.endsWith('Here is the memo.')).toBe(true)
-  })
-
   it('says when a session outside Orbit is still mid-turn, so an interim message is never read as its answer', async () => {
     const reader = await session()
     const { id } = upsertExternalSession(db, { provider: 'codex', nativeRef: 'busy-1', folder, title: 'Test run', firstMessage: 'x', lastActivityAt: Date.now(), startedIn: 'codex_app' })

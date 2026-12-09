@@ -207,29 +207,6 @@ describe('a forked child session', () => {
     expect(claude.callsOf('start')[0]!.cfg.forkFrom).toBe(ref)
   })
 
-  it('a Cowork session not yet continued in Orbit forks by its context: its VM session is never handed to the CLI', async () => {
-    const ref = '00000000-0000-4000-8000-0000000000c9'
-    const { id: parent } = upsertExternalSession(db, {
-      provider: 'claude', nativeRef: ref, folder, title: 'Cowork parent', firstMessage: 'Placeholder parent ask', lastActivityAt: NOW - 3_600_000, startedIn: 'cowork',
-    })
-    // A Cowork turn left open (its VM ended mid-turn) never blocks the copy a context fork makes.
-    setTrackedRecord(db, parent, { lastTurn: 'in_progress', recordActivityAt: NOW - 60_000, awaitingUser: false, jobsText: null, sig: 's' })
-    setThread(ref, PARENT_THREAD)
-    // The view is told it forks by context even on Claude, its own provider: no command menu, the context note shown.
-    expect(await childDefaults(deps, { type: 'outside', id: parent })).toMatchObject({
-      forkBlocked: { claude: null },
-      forkMode: { claude: 'context', codex: 'context', gemini: 'context', dot: 'context' },
-    })
-    await startSession(deps, input({ parent: { ref: { type: 'outside', id: parent }, fork: true } }))
-    const sent = claude.callsOf('start').at(-1)!
-    expect(sent.cfg.forkFrom).toBeUndefined()
-    expect(sent.firstMessage).toContain('Placeholder child ask')
-    expect(sent.firstMessage).toContain('Placeholder last answer')
-    // Unreadable, it refuses as any context fork does.
-    rmSync(recordOf(ref))
-    await expect(startSession(deps, input({ parent: { ref: { type: 'outside', id: parent }, fork: true } }))).rejects.toThrow(FORK_UNREADABLE)
-  })
-
   it('refuses a native fork mid-turn, writing nothing', async () => {
     const parent = await parentRun()
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(parent.id)
@@ -379,7 +356,6 @@ describe('childDefaults', () => {
       effort: null,
       folder,
       forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT },
-      forkMode: { claude: 'native', codex: 'context', gemini: 'context', dot: 'context' },
       live: false,
     })
     setThread(parent.nativeRef!, PARENT_THREAD)

@@ -460,7 +460,6 @@ describe('SessionComposer for a new session under a card', () => {
     effort: null,
     folder: '/Users/me/work/parent-app',
     forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null, dot: FORK_INTO_DOT },
-    forkMode: { claude: 'context', codex: 'native', gemini: 'context', dot: 'context' },
     live: false,
     ...over,
   })
@@ -563,15 +562,6 @@ describe('SessionComposer for a new session under a card', () => {
     expect(screen.getByText(FORK_CONTEXT_AS_OF)).toBeInTheDocument()
     fireEvent.click(freshChoice())
     expect(screen.queryByText(FORK_CONTEXT_AS_OF)).not.toBeInTheDocument()
-  })
-
-  it('a fork from a Cowork parent carries its context on its own provider too, so a working one shows the note', async () => {
-    const context = { claude: 'context', codex: 'context', gemini: 'context', dot: 'context' } as const
-    const { mode } = childMode(defaults({ provider: 'claude', model: 'claude-opus-5-5', live: true, forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT }, forkMode: context }))
-    render(<SessionComposer mode={mode} />)
-    await screen.findByRole('button', { name: 'Folder: parent-app' })
-    fireEvent.click(forkChoice())
-    expect(screen.getByText(FORK_CONTEXT_AS_OF)).toBeInTheDocument()
   })
 
   it('a native fork from a working parent is off, so it never shows the context note', async () => {
@@ -764,9 +754,9 @@ describe("SessionComposer's / menu", () => {
   })
 
   it('a child forked across providers has no menu: its first message is never read as a command (A4)', async () => {
-    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', forkBlocked: { claude: null, codex: 'no', gemini: null, dot: FORK_INTO_DOT }, forkMode: { claude: 'context', codex: 'native', gemini: 'context', dot: 'context' }, live: false } as const
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', forkBlocked: { claude: null, codex: 'no', gemini: null, dot: FORK_INTO_DOT }, live: false } as const
     const fetch = list()
-    const mode = startMode({ child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked }, forkMode: { ...d.forkMode } }, onCancel: vi.fn() } })
+    const mode = startMode({ child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })
     render(
       <CommandList.Provider value={fetch}>
         <SessionComposer mode={mode} />
@@ -784,27 +774,6 @@ describe("SessionComposer's / menu", () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Fresh' }))
     type('/s')
     expect(await commandMenu()).toBeInTheDocument()
-  })
-
-  it('a child forked from a Cowork session has no menu on its own provider: it starts from its context, never a command', async () => {
-    const fetch = list()
-    const defaults: ChildDefaults = {
-      parent: { type: 'outside', id: 'cowork' }, provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null, folder: '/Users/me/work/parent-app',
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
-      forkMode: { claude: 'context', codex: 'context', gemini: 'context', dot: 'context' },
-      live: false,
-    }
-    render(
-      <CommandList.Provider value={fetch}>
-        <SessionComposer mode={startMode({ child: { defaults, onCancel: vi.fn() } })} />
-      </CommandList.Provider>,
-    )
-    await screen.findByRole('button', { name: 'Folder: parent-app' })
-    fireEvent.click(screen.getByRole('radio', { name: 'Fork' }))
-    type('/')
-    await Promise.resolve()
-    expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
-    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('/clear does not run while replying is blocked', async () => {
@@ -848,10 +817,10 @@ describe("SessionComposer's / menu", () => {
 
   it('without a folder there is no target, so no menu', async () => {
     // Only a new session under a card can lack one: its top session names none and nothing is recent.
-    const d = { parent: { type: 'run', id: 'top' }, provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null, folder: null, forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT }, forkMode: { claude: 'native', codex: 'context', gemini: 'context', dot: 'context' }, live: false } as const
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null, folder: null, forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT }, live: false } as const
     render(
       <CommandList.Provider value={list()}>
-        <SessionComposer mode={startMode({ folders: vi.fn(async () => []), child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked }, forkMode: { ...d.forkMode } }, onCancel: vi.fn() } })} />
+        <SessionComposer mode={startMode({ folders: vi.fn(async () => []), child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })} />
       </CommandList.Provider>,
     )
     await screen.findByRole('button', { name: 'Folder: Choose folder' })

@@ -60,11 +60,6 @@ const orbit: OrbitBridge = {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),
     reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),
   },
-  cowork: {
-    setup: () => ipcRenderer.invoke('orbit:cowork:setup'),
-    importPlugins: () => ipcRenderer.invoke('orbit:cowork:importPlugins'),
-    moveTasks: () => ipcRenderer.invoke('orbit:cowork:moveTasks'),
-  },
   approvals: {
     answer: (approvalId, answer, sawFull) => ipcRenderer.invoke('orbit:approvals:answer', approvalId, answer, sawFull === true),
     full: (approvalId) => ipcRenderer.invoke('orbit:approvals:full', approvalId),

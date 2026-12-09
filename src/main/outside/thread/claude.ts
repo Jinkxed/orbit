@@ -7,7 +7,7 @@ import { exists } from '../../fsErrors'
 import {
   blocks,
   claudeProjectsDir,
-  findClaudeTranscript,
+  findTranscript,
   INTERRUPTED_PREFIX,
   isOrbitOrigin,
   isPromptEntry,
@@ -34,14 +34,15 @@ const IMAGE_NOTE_RE = /^\[Image(?: #\d+)?(?::[^\]\n]*)?\]\s*$/gm
 /** Transcripts already found, by projects folder and session id; a remembered path is checked before it is used again. */
 const transcripts = new Map<string, string>()
 
-/** Read only: the CLI's transcript for a Claude session (a Cowork one's too), found by its session id; null when none exists. */
+/** Read only: the CLI's transcript for a Claude session, found by its session id; null when none exists. */
 export async function claudeTranscriptPath(nativeRef: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   if (!SESSION_ID_RE.test(nativeRef)) return null
-  const key = `${claudeProjectsDir(env)}\0${nativeRef}`
+  const dir = claudeProjectsDir(env)
+  const key = `${dir}\0${nativeRef}`
   const known = transcripts.get(key)
   if (known && (await exists(known))) return known
   transcripts.delete(key)
-  const path = await findClaudeTranscript(nativeRef, env)
+  const path = await findTranscript(dir, nativeRef)
   if (path) transcripts.set(key, path)
   return path
 }

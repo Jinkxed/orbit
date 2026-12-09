@@ -13,7 +13,6 @@ import type { ProviderUsage, UsageWindow } from '../shared/usage'
 import { AgentStatus } from './AgentActions'
 import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
-import { CoworkSetupBlock } from './CoworkSetup'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../shared/providerNames'
 import { ModelsSettings } from './ModelsSettings'
@@ -41,17 +40,15 @@ const RESET_TICK_MS = 60_000
  * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
  * Check again looks for Google Chrome again too; then a Phone line (RemoteControlLine), whether their sessions open from
  * the maker's phone app. Every shown, installed provider ends with its Models checklist (ModelsSettings), which models
- * its pickers list; Claude's, on a Mac with Cowork data, with its Cowork line (CoworkSetupBlock).
+ * its pickers list.
  */
 export function ProvidersSettings({
   settings,
   chrome,
-  cowork,
   remoteControl,
 }: {
   settings: OrbitBridge['settings']
   chrome: OrbitBridge['chrome']
-  cowork: OrbitBridge['cowork']
   remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
 }) {
   const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
@@ -116,7 +113,6 @@ export function ProvidersSettings({
               {isChromeProvider(p) && <ChromeLine provider={p} settings={settings} installed={chromeInstalled} />}
               {isRemoteControlProvider(p) && <RemoteControlLine provider={p} settings={settings} phone={remoteControl} />}
               <ModelsSettings provider={p} />
-              {p === 'claude' && <CoworkSetupBlock cowork={cowork} layout="settings" />}
             </Provider>
           )
         })}

@@ -1,7 +1,7 @@
 /**
  * read_session (TOOL-376): a session reads another local session's final answer or transcript, so one agent can pick
  * up what another wrote without the user pasting it across. Any session Orbit tracks: runs it drives, and sessions it
- * only observes (the Claude app, Cowork, the Codex app, a terminal), read from their records on this Mac the way the
+ * only observes (the Claude app, the Codex app, a terminal), read from their records on this Mac the way the
  * thread view reads them (sessionThread). Orbit reads only records on this Mac; what it returns goes to the calling
  * agent, and so to that agent's provider, as any tool result does.
  */

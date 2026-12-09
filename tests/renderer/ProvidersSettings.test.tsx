@@ -48,7 +48,7 @@ function setup(agents: DetectedAgents = everyAgent('installed'), settings: Recor
     <AgentsProvider bridge={bridge}>
       <UsageProvider bridge={bridge}>
         <HostFilter host={null} onChange={() => {}} />
-        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
       </UsageProvider>
     </AgentsProvider>,
   )
@@ -213,7 +213,7 @@ describe('ProvidersSettings', () => {
   })
 })
 
-describe('ProvidersSettings install, sign-in and Cowork', () => {
+describe('ProvidersSettings install and sign-in', () => {
   it('a missing provider has Install, which installs it from Orbit and shows it installed', async () => {
     const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
     const install = vi.spyOn(bridge.agents, 'install')
@@ -231,7 +231,7 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -247,7 +247,7 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -265,7 +265,7 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -285,7 +285,7 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -307,7 +307,7 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -318,15 +318,6 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it("Claude's lines end with Cowork: what is left to bring, and its buttons", async () => {
-    setup()
-    expect(await block('Claude').findByText('1 plugin and 2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
-    expect(block('ChatGPT').queryByText('Cowork')).not.toBeInTheDocument()
-    fireEvent.click(block('Claude').getByRole('button', { name: 'Add plugins to Claude Code' }))
-    expect(await block('Claude').findByText('legal@knowledge-work-plugins: Installed')).toBeInTheDocument()
-    expect(block('Claude').getByText('2 scheduled tasks are not in Claude Code yet.')).toBeInTheDocument()
-    expect(block('Claude').getByRole('button', { name: 'Move scheduled tasks' })).toBeInTheDocument()
-  })
 })
 
 describe('ProvidersSettings Update', () => {
@@ -334,7 +325,7 @@ describe('ProvidersSettings Update', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )
@@ -489,7 +480,7 @@ describe('ProvidersSettings Chrome', () => {
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
-          <ProvidersSettings settings={bridge.settings} chrome={chrome} cowork={bridge.cowork} remoteControl={bridge} />
+          <ProvidersSettings settings={bridge.settings} chrome={chrome} remoteControl={bridge} />
         </UsageProvider>
       </AgentsProvider>,
     )

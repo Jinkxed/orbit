@@ -161,7 +161,7 @@ export const wasOnboarded = (onboarded: string | null, preferred: string | null,
 /**
  * What the setup page shows: setup's own asking (setupAsking), or before onboarding is done, the installed agents to
  * choose from even when setup decided on its own (one agent installed, a stored one), so a first run can install the
- * others and bring Cowork over. Nothing before onboarding when detection found none installed and is undecided.
+ * others. Nothing before onboarding when detection found none installed and is undecided.
  */
 export function setupPage(state: SetupState, d: DetectedAgents | null, onboarded: boolean): SetupAsking | null {
   const asking = setupAsking(state)

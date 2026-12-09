@@ -17,7 +17,7 @@ import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNRE
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
-import type { ChildDefaults, ForkMode, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
+import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { todayLocal } from '../../shared/dates'
@@ -87,21 +87,6 @@ import type {
 } from '../../shared/types'
 import { NO_UPDATE, shouldDownload } from '../../shared/updates'
 import { fixtureTerminals } from './terminals.fixture'
-import type { CoworkResults, CoworkSetup } from '../../shared/cowork'
-
-/** A Cowork user's setup: two plugins (one Claude Code already has) and two scheduled tasks. */
-const FIXTURE_COWORK: CoworkSetup = {
-  found: true,
-  plugins: [
-    { id: 'legal@knowledge-work-plugins', inClaudeCode: false },
-    { id: 'productivity@knowledge-work-plugins', inClaudeCode: true },
-  ],
-  tasks: [
-    { id: 'weekly-podcast-digest', inClaudeCode: false },
-    { id: 'morning-inbox-triage', inClaudeCode: false },
-  ],
-  errors: [],
-}
 
 /** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
 const FIXTURE_JOBS: BackgroundJob[] = [
@@ -201,10 +186,6 @@ export interface FixtureSeed {
   worktreeOf?: Record<string, Worktree>
   /** Storage folders that do not exist yet, so opening one fails as main's would. */
   missingStorage?: StorageKind[]
-  /** What Cowork has (cowork.setup); null: no Cowork data; absent: FIXTURE_COWORK. */
-  cowork?: CoworkSetup | null
-  /** The Claude app is running, so moving Cowork's tasks is refused as main refuses it. */
-  claudeAppRunning?: boolean
   /** The downloaded update's version; absent: none. */
   update?: string
   /** The newest published release a check finds; absent: none newer than the running version. */
@@ -687,7 +668,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const readable = r !== null || threads.has(o!.id)
     const blocked = (to: Run['provider']): string | null =>
       to === 'dot' ? FORK_INTO_DOT : to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
-    const mode = (to: Run['provider']): ForkMode => (to === provider ? 'native' : 'context')
     return {
       parent: ref,
       provider,
@@ -696,7 +676,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
       forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), dot: blocked('dot') },
-      forkMode: { claude: mode('claude'), codex: mode('codex'), gemini: mode('gemini'), dot: mode('dot') },
       live: working,
     }
   }
@@ -1324,24 +1303,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (seed.missingStorage?.includes(kind)) throw new Error('The file couldn’t be opened because it doesn’t exist.')
       },
     },
-    // Like main: bringing an item over marks it in Claude Code, and a second bringing finds it already there.
-    cowork: (() => {
-      const state: CoworkSetup = structuredClone(seed.cowork === undefined ? FIXTURE_COWORK : (seed.cowork ?? { found: false, plugins: [], tasks: [], errors: [] }))
-      const bring = <T extends { id: string; inClaudeCode: boolean }>(items: T[], done: string): CoworkResults =>
-        items.map((item) => {
-          const already = item.inClaudeCode
-          item.inClaudeCode = true
-          return { id: item.id, outcome: already ? ('already' as const) : ('done' as const), message: already ? 'Already in Claude Code' : done }
-        })
-      return {
-        setup: async () => structuredClone(state),
-        importPlugins: async () => bring(state.plugins, 'Installed'),
-        moveTasks: async () => {
-          if (seed.claudeAppRunning) throw new Error('Quit the Claude app to move scheduled tasks')
-          return bring(state.tasks, 'Moved to Claude Code')
-        },
-      }
-    })(),
     // Like main: an answer takes the box away once, and a second answer finds it gone.
     approvals: {
       answer: async (approvalId: string) => {

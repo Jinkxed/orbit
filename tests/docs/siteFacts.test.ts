@@ -49,8 +49,8 @@ const block = (text: string, open: string, close: string) => {
   expect(end, `no ${close} after ${open}`).toBeGreaterThan(start)
   return text.slice(start, end + close.length)
 }
-// Each page, and the header link marked current on it (the Cowork FAQ sits under Features).
-const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html', 'cowork.html': 'features.html' }
+// Each page, and the header link marked current on it.
+const PAGES = { 'index.html': './', 'features.html': 'features.html', 'themes.html': 'themes.html' }
 
 describe('website', () => {
   // The pages share one header and footer, written into each (the site has no build step).
@@ -119,10 +119,9 @@ describe('website', () => {
     }
     for (const p of PROVIDERS) expect(mark(p), p).toContain(`d="${PATHS[p]}"`)
     const platforms = block(home, '<div class="platforms">', '</div>')
-    // Every agent Orbit runs, the ChatGPT dot (experimental) last, and Claude Cowork beside Claude Code under Claude's mark.
-    const [first, ...rest] = PROVIDERS
-    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([first, 'claude', ...rest])
-    expect(platforms).toMatch(/<use href="#m-claude"\/><\/svg>Claude Cowork<\/li>/)
+    // Every agent Orbit runs, the ChatGPT dot (experimental) last; never Claude Cowork, which Orbit does not support.
+    expect([...platforms.matchAll(/href="#m-(\w+)"/g)].map((m) => m[1])).toEqual([...PROVIDERS])
+    expect(platforms).not.toContain('Cowork')
     const models = block(home, '<ul class="models">', '</ul>')
     expect([...models.matchAll(/href="#m-(\w+)"\/><\/svg>(\w+) on /g)].map((m) => [m[1], m[2]])).toEqual(
       HOUSEKEEPING_BACKENDS.map((b) => [b, MODEL_NAME[b]]),
@@ -132,10 +131,10 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'Agent installers', "Your Cowork plugins' marketplaces"]
+    const connections = ['GitHub releases', 'Codex Cloud', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'Agent installers']
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
-    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)', 'persistent.oaistatic.com', 'The Cowork original is never written', "outside Cowork's sandboxed VM, in Claude Code's auto mode", 'turned off in Cowork so it never runs twice']) {
+    for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)', 'persistent.oaistatic.com']) {
       expect(privacy, fact).toContain(fact)
     }
     // What the dot's socket is sent and what it brings that Orbit has no use for; and every time the dot is looked for.
@@ -149,13 +148,13 @@ describe('website', () => {
     expect([DOT_RETRY_MS, DOT_RETRY_MAX_MS]).toEqual([30_000, 10 * 60_000])
   })
 
-  // The Cowork FAQ's promises to someone deciding whether to rely on Orbit, kept as the code keeps them.
-  it('the Cowork FAQ keeps its promises in view', () => {
-    const faq = page('cowork.html')
-    for (const fact of ['Orbit never writes to it', 'never moves to Needs you', "outside Cowork's sandbox, in Claude Code's auto mode", 'switches off in Cowork the ones that were on, so none runs twice', '<code>~/Library/Application Support/Orbit/Data/scratch</code>', "in Claude Code's auto mode, and Orbit doesn't sandbox it", 'Remove them in Settings › Approvals before you delete Orbit\'s data', 'keep that folder where it is', 'Archived sessions and the runs of scheduled tasks stay off the board', '<code>claude --resume &lt;id&gt;</code>', 'The only changes it made are the ones you asked for']) {
-      expect(faq, fact).toContain(fact)
+  // Orbit does not support Claude Cowork: the site says so where it lists what Orbit does not do, and promises nothing of it.
+  it('says Cowork is not supported, and nowhere else mentions it', () => {
+    expect(page('features.html')).toContain('Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork')
+    for (const file of Object.keys(PAGES)) {
+      const mentions = page(file).match(/Cowork/g) ?? []
+      expect(mentions.length, file).toBe(file === 'features.html' ? 1 : 0)
     }
-    expect(page('features.html')).toContain('<a class="more" href="cowork.html">Cowork FAQ →</a>')
   })
 
   // A still or video on both Home and Features is written the same on each (the site has no build step to share it).

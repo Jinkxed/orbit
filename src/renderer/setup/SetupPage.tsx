@@ -8,7 +8,6 @@ import { CLI_PROVIDERS } from '../../shared/types'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
 import { AgentStatus } from '../AgentActions'
 import { AppearanceSettings } from '../AppearanceSettings'
-import { CoworkSetupBlock } from '../CoworkSetup'
 import { SettingsError } from '../HousekeepingPicker'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { useAgents } from '../state/useAgents'
@@ -27,26 +26,25 @@ const AGENT_WHAT: Record<CliProvider, string> = {
  * The setup page, over the content area before the board: on every first run until its Continue (setupPage), and
  * whenever setup must ask. Choose: the installed agents as radios (the first one picked to begin), each marked Found
  * (Claude with Sign in while signed out), the others dimmed with Install, which installs them from Orbit; with ChatGPT
- * picked, whether Chad already has a ChatGPT dot (Yes or No, answered before Continue); with Claude installed and Cowork
- * data on this Mac, bringing Cowork's plugins and scheduled tasks to Claude Code. On a first run, Continue moves on to
- * the color theme (ThemeStep); its Continue, or Continue here when setup asks again later, stores the dot's answer, then
- * the pick as the preferred agent and setup as finished, and the board opens. None: every agent with Install. Both
- * offer Check again, which runs detection again.
+ * picked, whether Chad already has a ChatGPT dot (Yes or No, answered before Continue). On a first run, Continue moves
+ * on to the color theme (ThemeStep); its Continue, or Continue here when setup asks again later, stores the dot's
+ * answer, then the pick as the preferred agent and setup as finished, and the board opens. None: every agent with
+ * Install. Both offer Check again, which runs detection again.
  */
-export function SetupPage({ state, cowork, settings }: { state: SetupAsking; cowork: OrbitBridge['cowork']; settings: OrbitBridge['settings'] }) {
+export function SetupPage({ state, settings }: { state: SetupAsking; settings: OrbitBridge['settings'] }) {
   return (
     <div className={styles.page}>
       <div className={styles.panel}>
         <Text variant="heading-h3" as="h1">
           Welcome to Orbit
         </Text>
-        {state.kind === 'choose' ? <Choose installed={state.installed} stale={state.stale} cowork={cowork} settings={settings} /> : <NoneFound />}
+        {state.kind === 'choose' ? <Choose installed={state.installed} stale={state.stale} settings={settings} /> : <NoneFound />}
       </div>
     </div>
   )
 }
 
-function Choose({ installed, stale, cowork, settings }: { installed: CliProvider[]; stale: CliProvider | null; cowork: OrbitBridge['cowork']; settings: OrbitBridge['settings'] }) {
+function Choose({ installed, stale, settings }: { installed: CliProvider[]; stale: CliProvider | null; settings: OrbitBridge['settings'] }) {
   const { detected, finishSetup, onboarded } = useAgents()
   const [theming, setTheming] = useState(false)
   const [picked, setPicked] = useState<CliProvider>(installed[0]!)
@@ -97,7 +95,6 @@ function Choose({ installed, stale, cowork, settings }: { installed: CliProvider
         ))}
       </div>
       {asksDot && <DotQuestion answer={hasDot} onAnswer={setHasDot} />}
-      {installed.includes('claude') && <CoworkSetupBlock cowork={cowork} layout="setup" />}
       <CheckAgain before={installed} nothingNew="No other agents found.">
         <Button
           hierarchy="primary"

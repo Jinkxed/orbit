@@ -8,6 +8,8 @@ import { runRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
+import { makeGroup, setPinned } from '../../../src/main/store/board'
+import { upsertExternalSession } from '../../../src/main/store/external'
 import { createRun } from '../../../src/main/store/runs'
 import { ensureSessionIndex } from '../../../src/main/store/sessionIndex'
 
@@ -589,10 +591,9 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     [30, 'r-invoices', 'Reconcile the zebracorn invoices'],
   ])
   // Sessions, tasks and what runs own keep every other column.
-  // The filed session of a run that was in a goal waits on no one either; the board run's session still does. A column
-  // added since (continued_run_id) is empty.
+  // The filed session of a run that was in a goal waits on no one either; the board run's session still does.
   expect(db.prepare('SELECT * FROM external_sessions ORDER BY id').all()).toEqual(
-    without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => ({ ...e, continued_run_id: null, ...(e['id'] === 'e-invoices' ? { waits_on_you: 0 } : {}) })),
+    without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => (e['id'] === 'e-invoices' ? { ...e, waits_on_you: 0 } : e)),
   )
   expect(db.prepare("SELECT waits_on_you FROM external_sessions WHERE id = 'e-memo'").get()).toEqual({ waits_on_you: 1 })
   // Their kind (added since) is yours, as every task was before kinds, with no kind_at.
@@ -696,6 +697,48 @@ describe('store', () => {
         'run',
       ])
     })
+  })
+
+  it('a database from while Orbit listed Claude Cowork loses its Cowork sessions, their board places and continued_run_id, once', () => {
+    const made = openDb(dbPath())
+    const run = createRun(made, { instruction: 'Continue the memo', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work' })
+    const session = (nativeRef: string) =>
+      upsertExternalSession(made, { provider: 'claude', nativeRef, folder: null, title: nativeRef, firstMessage: 'Placeholder ask', lastActivityAt: 1_000 }).id
+    const listed = session('cw-listed')
+    const continued = session('cw-continued')
+    const converted = session('converted')
+    const code = session('code')
+    const filedCowork = session('cw-filed')
+    const other = createRun(made, { instruction: 'Carry on', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work' })
+    made.exec('ALTER TABLE external_sessions ADD COLUMN continued_run_id TEXT REFERENCES runs(id)')
+    // As Cowork support left them: two Cowork rows, one hidden and pointing at the run its converted copy is filed as.
+    made.prepare("UPDATE external_sessions SET started_in = 'cowork' WHERE id IN (?, ?)").run(listed, continued)
+    made.prepare("UPDATE external_sessions SET state = 'dismissed', continued_run_id = ? WHERE id = ?").run(run.id, continued)
+    made.prepare("UPDATE external_sessions SET state = 'filed', run_id = ? WHERE id = ?").run(run.id, converted)
+    // A Cowork row filed as a run itself (the first builds filed it so): it is the run's, and stays, as started in Claude.
+    made.prepare("UPDATE external_sessions SET started_in = 'cowork', state = 'filed', run_id = ? WHERE id = ?").run(other.id, filedCowork)
+    // The listed Cowork card is grouped with a Claude Code card; the converted session's card is pinned.
+    const group = makeGroup(made, ['claude:cw-listed', 'claude:code'], 'Memo work', 100)
+    setPinned(made, 'claude:converted', true, 200)
+    made.close()
+
+    const db = openDb(dbPath())
+    expect(columnNames(db, 'external_sessions')).not.toContain('continued_run_id')
+    expect(db.prepare('SELECT id FROM external_sessions ORDER BY native_ref').all()).toEqual([{ id: code }, { id: converted }, { id: filedCowork }])
+    expect(db.prepare('SELECT state, run_id, started_in FROM external_sessions WHERE id = ?').get(filedCowork)).toEqual({ state: 'filed', run_id: other.id, started_in: 'claude' })
+    expect(db.prepare('SELECT state, run_id FROM external_sessions WHERE id = ?').get(converted)).toEqual({ state: 'filed', run_id: run.id })
+    expect(db.prepare('SELECT id FROM runs ORDER BY rowid').all()).toEqual([{ id: run.id }, { id: other.id }])
+    // The group the Cowork card left, under two cards, is dissolved; only the converted session's pin is left.
+    expect(db.prepare('SELECT dissolved_at FROM board_groups WHERE id = ?').get(group.id)).toEqual({ dissolved_at: expect.any(Number) })
+    expect(db.prepare('SELECT card_key, group_id, pinned_at FROM board_cards ORDER BY card_key').all()).toEqual([
+      { card_key: 'claude:converted', group_id: null, pinned_at: 200 },
+    ])
+    // Without the column, a later launch takes nothing out, whatever a row says.
+    db.prepare("UPDATE external_sessions SET started_in = 'cowork' WHERE id = ?").run(code)
+    db.close()
+    const again = openDb(dbPath())
+    expect(again.prepare('SELECT count(*) AS n FROM external_sessions').get()).toEqual({ n: 3 })
+    again.close()
   })
 
   it('external_sessions is indexed by run_id (observed runs and record signatures look up by run)', () => {

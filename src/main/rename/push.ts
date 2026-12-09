@@ -88,7 +88,7 @@ export class RenamePush {
   /**
    * Pushes the session's current Orbit name to its app; resolves once it is sent, queued, or failed (recorded in its
    * sync, never thrown). `orbitOnly`, with why, when the app takes no renames from Orbit (PROVIDER_TRAITS: Gemini, the
-   * dot) or has no copy to rename (a Claude session with no desktop id, or a Cowork one).
+   * dot) or has no copy to rename (a Claude session with no desktop id).
    */
   async push(provider: Provider, ref: string): Promise<RenameReach> {
     const why = PROVIDER_TRAITS[provider].renameStaysInOrbit
@@ -98,7 +98,6 @@ export class RenamePush {
       return { orbitOnly: false }
     }
     const desktopId = desktopIdOf(this.deps.db, ref)
-    if (desktopId === COWORK) return { orbitOnly: true, why: 'Cowork takes no renames from Orbit' }
     if (desktopId === null) return { orbitOnly: true, why: 'this session is not in Claude desktop' }
     await this.pushClaude(ref, desktopId)
     return { orbitOnly: false }
@@ -165,7 +164,7 @@ export class RenamePush {
       // Sent, renamed again or overtaken by the app since it was listed: nothing queued is left to send.
       if (titleOf(this.deps.db, 'claude', ref)?.sync?.state !== 'queued') return
       const desktopId = desktopIdOf(this.deps.db, ref)
-      if (desktopId === null || desktopId === COWORK) {
+      if (desktopId === null) {
         const p = this.begin('claude', ref)
         if (p) this.record(p, 'failed', 'the session is no longer in Claude desktop')
         return
@@ -303,17 +302,10 @@ export class RenamePush {
   }
 }
 
-/** What desktopIdOf gives a Cowork session: the Claude app's id it has is Cowork's, which has no inbox Orbit can post to. */
-const COWORK = Symbol('cowork')
-
-/**
- * Claude desktop's own id (local_…) for a Claude session; null when the session is not in Claude desktop, COWORK when it
- * is a Cowork session (it runs in Cowork's VM, and Cowork takes no renames from Orbit).
- */
-function desktopIdOf(db: DatabaseSync, ref: string): string | typeof COWORK | null {
-  const row = stmt(db, "SELECT desktop_session_id, started_in FROM external_sessions WHERE provider = 'claude' AND native_ref = ?").get(ref) as
-    | { desktop_session_id: string | null; started_in: string | null }
+/** Claude desktop's own id (local_…) for a Claude session; null when the session is not in Claude desktop. */
+function desktopIdOf(db: DatabaseSync, ref: string): string | null {
+  const row = stmt(db, "SELECT desktop_session_id FROM external_sessions WHERE provider = 'claude' AND native_ref = ?").get(ref) as
+    | { desktop_session_id: string | null }
     | undefined
-  if (row?.started_in === 'cowork') return COWORK
   return row?.desktop_session_id ?? null
 }

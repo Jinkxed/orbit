@@ -282,17 +282,6 @@ describe('todos store', () => {
     expect(byText([])['Check the Vale dashboard on iOS']!.source!.opens).toBe(false)
   })
 
-  it('a todo from a Cowork session opens it in Cowork, not as a Claude Code desktop session', () => {
-    const ref = '00000000-0000-4000-8000-00000000cd03'
-    upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: 'Board notes', firstMessage: 'Placeholder', lastActivityAt: 1, startedIn: 'cowork' })
-    setAppStates(db, 'claude', new Map([[ref, { desktopSessionId: 'local_placeholder-cowork', lastFocusedAt: null, awaitingPerson: false, parentRef: null }]]))
-    const t = createTodo(db, { text: 'From Cowork', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: ref } })
-
-    const source = todoSource(db, t.id)!
-    expect(source).toEqual({ provider: 'claude', nativeRef: ref, desktopSessionId: 'local_placeholder-cowork', startedIn: 'cowork' })
-    expect(openWays(sources, source).url).toBe('claude://cowork/local_placeholder-cowork')
-  })
-
   it('falls back to the filed run title when the session has none', () => {
     const ref = '00000000-0000-4000-8000-00000000cd09'
     const { id } = upsertExternalSession(db, { provider: 'claude', nativeRef: ref, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 })

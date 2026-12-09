@@ -10,9 +10,9 @@ write a proposal, Codex build it, Claude review, Codex revise. Four additions to
   orbit:// link), so each agent keeps one conversation across rounds.
 - **`wait_for_session {session}`** waits on one of the caller's side sessions: after a start or send without `wait`
   (to run several at once and collect each), or to keep waiting after a wait returned early.
-- **`read_session {session | query, part?, before?}`** reads any session Orbit tracks on this Mac, Cowork mirrors
-  included: its latest answer, or its transcript in numbered pages. By orbit:// link or by words from its title (the
-  same search as ⌘K). Local only. Cowork is a read source only (TOOL-303).
+- **`read_session {session | query, part?, before?}`** reads any session Orbit tracks on this Mac: its
+  latest answer, or its transcript in numbered pages. By orbit:// link or by words from its title (the
+  same search as ⌘K). Local only. Claude Cowork isn't supported (removed 2026-12-09).
 
 ## How a wait ends
 
@@ -60,7 +60,7 @@ unchanged.
 ## Verification
 
 - `tests/main/sessionTools/handoffs.test.ts`: the real supervisor and waits on fake adapters: each way a wait ends,
-  sends and their refusals, read_session by link, search, Cowork and its errors, transcript paging.
+  sends and their refusals, read_session by link, search, its errors, transcript paging.
 - `tests/main/sessionTools/server.test.ts`: the limit layering, a closed connection aborting its wait, and a
   cancelled call ending only its own wait.
 - `tests/live/handoffs.live.test.ts`: each real CLI as the parent, blocking in Orbit's wait through the real relay:

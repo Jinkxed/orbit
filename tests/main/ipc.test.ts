@@ -1878,22 +1878,16 @@ describe('board channels', () => {
       writeFileSync(path, `${entry(repo)}\n${entry(cwd)}\n`)
     }
     const moved = '00000000-0000-4000-8000-0000000000f3'
-    const cowork = '00000000-0000-4000-8000-0000000000f4'
     const unreadable = '00000000-0000-4000-8000-0000000000f5'
     transcript(moved, wt)
-    // A Cowork session's transcript names a folder in its VM; here one naming the worktree must still not be followed.
-    transcript(cowork, wt)
     // A transcript that cannot be read (a folder where the file should be) leaves the folder the session started in.
     mkdirSync(claudeTranscriptFile(projects, repo, unreadable), { recursive: true })
-    const row = (nativeRef: string, startedIn?: 'cowork') =>
-      upsertExternalSession(db, { provider: 'claude', nativeRef, folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000, ...(startedIn ? { startedIn } : {}) }).id
+    const row = (nativeRef: string) =>
+      upsertExternalSession(db, { provider: 'claude', nativeRef, folder: repo, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
     const id = row(moved)
-    const coworkId = row(cowork, 'cowork')
     const unreadableId = row(unreadable)
     const old = join(repoRoot, 'old')
     await git(repo, 'worktree', 'add', '-q', '-b', 'old', old)
-    // A Cowork session's stored folder (read before it was known as one) is never its working folder.
-    setWorkFolder(db, cowork, repo, wt)
     // An unreadable transcript leaves the folder last stored.
     setWorkFolder(db, unreadable, repo, old)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1901,7 +1895,6 @@ describe('board channels', () => {
     const off = onBroadcast((e) => heard.push(e.kind))
     try {
       await withBoard(async (call) => {
-        expect(await call('orbit:board:worktreeOf', 'outside', coworkId)).toBeNull()
         expect(await call('orbit:board:worktreeOf', 'outside', unreadableId)).toEqual({ name: 'old', path: old })
         expect(warn).toHaveBeenCalledWith(expect.stringContaining(`reading where session ${unreadable} works failed`))
         expect(heard).toEqual([])

@@ -15,7 +15,7 @@ export function isUnreadable(err: unknown): boolean {
 }
 
 /** A path's stat (a symlink counts by what it points to); null when it is missing. Any other failure throws. */
-export async function statOf(path: string): Promise<Stats | null> {
+async function statOf(path: string): Promise<Stats | null> {
   try {
     return await stat(path)
   } catch (err) {

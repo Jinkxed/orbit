@@ -6,8 +6,6 @@ import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { startedIn } from '../../../shared/outside'
 import { isPlainRef, resumeCommand } from '../../../shared/runs'
-import { coworkAppState, coworkListed, readCoworkRecords, type CoworkRecord } from '../../cowork/records'
-import { coworkLink, coworkSessionsDir, isCoworkSessionWrite, LOCAL_SESSION_ID_RE } from '../../cowork/paths'
 import { isMissing, isUnreadable } from '../../fsErrors'
 import { claudeProjectsDir, readClaudeHead, SESSION_ID_RE } from '../../providers/claude/history'
 import { AGENT_RECORD_RE, describeJobs, subagentsDir } from '../../providers/claude/jobs'
@@ -188,7 +186,7 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
     parentDesktopId: nonEmpty(asRecord(meta.spawnedFrom)?.['sessionId']),
     meta: {
       title: nonEmpty(meta.title),
-      desktopSessionId: typeof meta.sessionId === 'string' && LOCAL_SESSION_ID_RE.test(meta.sessionId) ? meta.sessionId : null,
+      desktopSessionId: typeof meta.sessionId === 'string' && /^local_[\w-]+$/.test(meta.sessionId) ? meta.sessionId : null,
       lastFocusedAt: typeof meta.lastFocusedAt === 'number' ? meta.lastFocusedAt : null,
       awaitingPerson: (meta.interruptedAwaitingPerson === true && typeof meta.interruptedByQuitAt === 'number') || endedWaitingOnChad(meta, summary, wrapUp),
       cwd: nonEmpty(meta.cwd),
@@ -210,11 +208,10 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
  * mtime, the same clock as the cursor. A session whose entry point is an SDK's (`sdk-py`, `sdk-ts`, ...) is listed
  * as excluded; one started by the `cli` entry point was started in a terminal. A scheduled task's run is listed as
  * scheduled (which the watcher excludes) only while it does not wait on Chad; one that waits is listed whatever its
- * transcript's mtime, since the app can flag it after the transcript's last write. Cowork's sessions follow
- * (listCoworkSessions). The listing yields to the event loop after each file it reads, so a first scan of hundreds of
- * transcripts never holds the main process; `onFile` is told after each one. `desktop` is the desktop metadata and
- * `cowork` Cowork's records when the caller already read them (readDesktopMetadata, readCoworkRecords); absent, they
- * are read here. A transcript that cannot be read (EACCES, EPERM, EISDIR) is skipped and logged; one removed meanwhile
+ * transcript's mtime, since the app can flag it after the transcript's last write. The listing yields to the event loop
+ * after each file it reads, so a first scan of hundreds of transcripts never holds the main process; `onFile` is told
+ * after each one. `desktop` is the desktop metadata when the caller already read it (readDesktopMetadata); absent, it
+ * is read here. A transcript that cannot be read (EACCES, EPERM, EISDIR) is skipped and logged; one removed meanwhile
  * is skipped.
  */
 export async function listClaudeSessions(
@@ -223,48 +220,11 @@ export async function listClaudeSessions(
     env?: NodeJS.ProcessEnv
     onFile?: (path: string) => void
     desktop?: Map<string, AppState>
-    cowork?: readonly CoworkRecord[]
     log?: (message: string) => void
   } = {},
 ): Promise<OutsideSession[]> {
-  const { env = process.env, onFile, desktop, cowork, log = console.warn } = opts
+  const { env = process.env, onFile, desktop, log = console.warn } = opts
   const skip = (path: string, err: unknown): void => log(`[orbit] skipping unreadable Claude transcript ${path}: ${errorMessage(err)}`)
-  /** A transcript's head, from the cache while it stands; null when it is gone or unreadable (skipped). */
-  const headOf: HeadReader = async (path, size) => {
-    const cached = headCache.get(path)
-    try {
-      const head = cached && size >= cached.size ? cached.head : await readClaudeHead(path)
-      if (head.final) headCache.set(path, { size, head })
-      return head
-    } catch (err) {
-      headCache.delete(path)
-      if (isMissing(err)) return null // removed since the stat
-      if (!isUnreadable(err)) throw err
-      skip(path, err)
-      return null
-    } finally {
-      onFile?.(path)
-      await yieldToEventLoop()
-    }
-  }
-  const sessions = await listCodeSessions(since, env, desktop, headOf, skip)
-  const listed = new Set(sessions.map((s) => s.nativeRef))
-  const records = cowork ?? (await readCoworkRecords(env))
-  for (const s of await listCoworkSessions(since, coworkSessionsDir(env), records, headOf)) if (!listed.has(s.nativeRef)) sessions.push(s)
-  return sessions
-}
-
-/** A transcript's head (readClaudeHead, cached); null when it is gone or unreadable. */
-type HeadReader = (path: string, size: number) => Promise<ClaudeHead | null>
-
-/** The Claude Code sessions under the projects folder (listClaudeSessions). */
-async function listCodeSessions(
-  since: number,
-  env: NodeJS.ProcessEnv,
-  desktop: Map<string, AppState> | undefined,
-  headOf: HeadReader,
-  skip: (path: string, err: unknown) => void,
-): Promise<OutsideSession[]> {
   const projectsDir = claudeProjectsDir(env)
   let dirs: string[]
   try {
@@ -302,10 +262,25 @@ async function listCodeSessions(
   }
   // A transcript gone from disk drops its cached head.
   for (const path of headCache.keys()) if (path.startsWith(projectsDir + sep) && !present.has(path)) headCache.delete(path)
+  if (!changed.length) return []
   const sessions: OutsideSession[] = []
   for (const { path, nativeRef, mtimeMs, size } of changed) {
-    const head = await headOf(path, size)
-    if (!head || head.firstMessage === null) continue
+    let head: ClaudeHead
+    const cached = headCache.get(path)
+    try {
+      head = cached && size >= cached.size ? cached.head : await readClaudeHead(path)
+    } catch (err) {
+      headCache.delete(path)
+      if (isMissing(err)) continue // removed since the stat
+      if (!isUnreadable(err)) throw err
+      skip(path, err)
+      continue
+    } finally {
+      onFile?.(path)
+      await yieldToEventLoop()
+    }
+    if (head.final) headCache.set(path, { size, head })
+    if (head.firstMessage === null) continue
     const known = meta.get(nativeRef)
     sessions.push({
       provider: 'claude',
@@ -324,43 +299,6 @@ async function listCodeSessions(
   }
   return sessions
 }
-
-/**
- * Cowork's sessions whose transcript changed at or after `since`, or that could not be read before and read now
- * (CoworkRecord.recovered): one per Cowork record (readCoworkRecords) whose transcript exists, read in place, never copied. The first prompt comes from the transcript's head; the folder is the
- * first one Chad selected for it (never the VM's `/sessions/<vm>`, which is no host path), and the title, archive and
- * scheduled run come from the record. Its `local-agent` entry point excludes nothing. Cowork records no wait on Chad, so
- * a scheduled task's run is always quiet, as a desktop one that does not wait is. `root` is the Cowork folder the
- * records were read from.
- */
-async function listCoworkSessions(since: number, root: string, records: readonly CoworkRecord[], headOf: HeadReader): Promise<OutsideSession[]> {
-  const present = new Set(records.flatMap((r) => (r.transcript ? [r.transcript.path] : [])))
-  for (const path of headCache.keys()) if (path.startsWith(root + sep) && !present.has(path)) headCache.delete(path)
-  const sessions: OutsideSession[] = []
-  for (const r of records) {
-    if (!r.transcript || (r.transcript.mtimeMs < since && !r.recovered) || !SESSION_ID_RE.test(r.cliSessionId)) continue
-    const head = await headOf(r.transcript.path, r.transcript.size)
-    if (!head) continue
-    coworkListed(r.sessionDir)
-    if (head.firstMessage) sessions.push(coworkSession(r, r.transcript.mtimeMs, head.firstMessage, head.startedAt))
-  }
-  return sessions
-}
-
-const coworkSession = (r: CoworkRecord, mtimeMs: number, firstMessage: string, startedAt: number | null): OutsideSession => ({
-  provider: 'claude',
-  nativeRef: r.cliSessionId,
-  folder: r.folder,
-  title: r.title,
-  firstMessage,
-  lastActivityAt: Math.floor(mtimeMs),
-  startedAt: startedAt ?? r.createdAt,
-  startedIn: 'cowork',
-  excluded: null,
-  archived: r.archived,
-  scheduled: r.scheduled,
-  parentRef: null,
-})
 
 /** A scheduled task's run that does not wait on Chad: the Board leaves it out (a run that waits is a card in Needs you). */
 const isQuietRun = (s: AppState | undefined): boolean => !!s?.scheduled && !s.awaitingPerson
@@ -469,27 +407,7 @@ function withApprovalWaits(state: Map<string, AppState>, waits: Map<string, bool
 }
 
 /**
- * Claude's app state for one scan, by CLI session id: the desktop app's sessions (with the approval waits, and liveness
- * when the scan read it) and Cowork's, where the desktop's entry wins a session both name. Each surface's own map is
- * kept too (their desktop ids and task ids are apart), and `records`, the Cowork records Cowork's map came from, so
- * one scan reads them once.
- */
-export class ClaudeAppState extends Map<string, AppState> {
-  constructor(
-    readonly desktop: Map<string, AppState>,
-    readonly cowork: Map<string, AppState>,
-    readonly records: readonly CoworkRecord[] = [],
-  ) {
-    super([...cowork, ...desktop])
-  }
-}
-
-const claudeAppState = (desktop: Map<string, AppState>, records: readonly CoworkRecord[]): ClaudeAppState =>
-  new ClaudeAppState(desktop, coworkAppState(records), records)
-
-/**
- * The Claude source: Claude Code sessions from the CLI transcripts, with the desktop app's per-session state, and
- * Cowork's sessions from its own records and transcripts (read in place). A
+ * The Claude source: Claude Code sessions from the CLI transcripts, with the desktop app's per-session state. A
  * session the desktop app has archived counts as archived, and so does a scheduled task's run that does not wait on
  * Chad (approval waits included), so a run that waited leaves the Board once it stops.
  */
@@ -510,40 +428,26 @@ export function claudeSource(deps: {
   /** The desktop metadata with the approval waits folded in: who waits on Chad, before liveness. */
   const desktopWaits = async () =>
     withApprovalWaits(...(await Promise.all([readDesktopMetadata(env), signalsDir ? readApprovalSignals(signalsDir) : new Map<string, boolean>()])))
-  /** The app state without liveness: the desktop's with the approval waits, and Cowork's. */
-  const appStateNow = async () => claudeAppState(...(await Promise.all([desktopWaits(), readCoworkRecords(env)])))
   return {
     provider: 'claude',
-    // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before). 3: Cowork's
-    // sessions are listed; version 2's cursor is past every one older than it. The first scan under 3 lists the first-
-    // scan window once (heads are read once, yielding per file); rows already stored keep their state, dismissed too.
-    // 4: Cowork sessions in the Claude app's current layout (short folders, agent sessions) are found; version 3's cursor
-    // is past every one of them, as it found none.
+    // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before). 3 and 4 also listed
+    // sessions from a source Orbit no longer reads; the version stays at 4 so installs keep the cursor they have (going
+    // back would resume an older cursor, and a new version would only list the first-scan window again).
     listingVersion: 4,
-    // The scan's app state, read first, holds what the listing needs from both surfaces.
-    list: (since, { appState }) => {
-      const scanned = appState instanceof ClaudeAppState ? appState : undefined
-      return listClaudeSessions(since, { env, desktop: scanned?.desktop, cowork: scanned?.records, log: deps.log })
-    },
+    list: (since, ctx) => listClaudeSessions(since, { env, desktop: ctx.appState, log: deps.log }),
     // A transcript is stamped by mtime and listed with a 1s margin, so a cursor stays this far behind the listing start.
     cursorCap: (listStart) => listStart - 1000,
     // The signals dir is created at launch, so the folder watch can start on it.
-    folders: () => [
-      claudeProjectsDir(env),
-      claudeDesktopSessionsDir(env),
-      { path: coworkSessionsDir(env), accepts: isCoworkSessionWrite },
-      ...(signalsDir ? [signalsDir] : []),
-    ],
+    folders: () => [claudeProjectsDir(env), claudeDesktopSessionsDir(env), ...(signalsDir ? [signalsDir] : [])],
     appState: async () => {
-      const [desktop, records] = await Promise.all([desktopWaits(), readCoworkRecords(env)])
-      const live = await deps.live([...desktop.values()].flatMap((s) => (s.desktopSessionId ? [s.desktopSessionId] : [])))
-      // Liveness last, so a terminal session the approval hook saw gets it too; on the desktop's sessions only, since
-      // no process check covers Cowork's (they run in Cowork's VM).
-      return claudeAppState(withHostRunning(desktop, live), records)
+      const state = await desktopWaits()
+      const live = await deps.live([...state.values()].flatMap((s) => (s.desktopSessionId ? [s.desktopSessionId] : [])))
+      // Liveness last, so a terminal session the approval hook saw gets it too.
+      return withHostRunning(state, live)
     },
     // The scan's app state when it read one (it is read first), else the same read here.
     archived: async (refs, appState) => {
-      const meta = appState ?? (await appStateNow())
+      const meta = appState ?? (await desktopWaits())
       return new Set(refs.filter((ref) => meta.get(ref)?.archived || isQuietRun(meta.get(ref))))
     },
     readHistory: deps.readHistory,
@@ -556,14 +460,10 @@ export function claudeSource(deps: {
     parseThread: parseClaudeThread,
     // A run's session (Orbit's, or one filed into Orbit) the app may not have yet goes by the resume link, which imports
     // it; Open in Claude first refuses while another process writes it (claudeHandoffRefusal). A listed session not
-    // filed, that the app does not have (one in a terminal, say), has no link: it is that terminal's to hand over. A
-    // Cowork session opens in Cowork, and resumes nowhere else in place: its transcript's folder is a path in Cowork's VM.
-    open: (s) =>
-      s.startedIn === 'cowork'
-        ? { url: s.desktopSessionId ? coworkLink(s.desktopSessionId) : null, resume: null }
-        : {
-            url: s.desktopSessionId ? claudeDesktopLink(s.desktopSessionId) : s.ofRun && isPlainRef(s.nativeRef) ? claudeResumeLink(s.nativeRef) : null,
-            resume: resumeCommand({ provider: 'claude' }, s.nativeRef),
-          },
+    // filed, that the app does not have (one in a terminal, say), has no link: it is that terminal's to hand over.
+    open: (s) => ({
+      url: s.desktopSessionId ? claudeDesktopLink(s.desktopSessionId) : s.ofRun && isPlainRef(s.nativeRef) ? claudeResumeLink(s.nativeRef) : null,
+      resume: resumeCommand({ provider: 'claude' }, s.nativeRef),
+    }),
   }
 }

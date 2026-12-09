@@ -8,7 +8,6 @@ import type { Housekeeper, HousekeepingTask } from '../../../src/main/housekeepi
 import { validate } from '../../../src/main/housekeeping/prompts'
 import { outsideRows } from '../../../src/main/outside/file'
 import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
-import { isCoworkSessionWrite } from '../../../src/main/cowork/paths'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import {
   cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, WAITING_PER_SCAN, type WatcherDeps,
@@ -452,7 +451,7 @@ describe('SessionWatcher scanning', () => {
   describe('watched record folders', () => {
     /** A fake fs.watch and timer pair: `write(dir)` fires a change, `elapse()` runs due debounce timers. */
     function watchedWatcher(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps = {}) {
-      const listeners = new Map<string, (relativePath?: string) => void>()
+      const listeners = new Map<string, () => void>()
       const closed: string[] = []
       let timers: { fn: () => void; cleared: boolean }[] = []
       const calls = { claude: 0, codex: 0, archived: 0, history: [] as string[] }
@@ -475,7 +474,7 @@ describe('SessionWatcher scanning', () => {
         folders: FOLDERS,
         ...over,
       })
-      const write = (dir: string, relativePath?: string) => listeners.get(dir)!(relativePath)
+      const write = (dir: string) => listeners.get(dir)!()
       const elapse = async () => {
         const due = timers.filter((t) => !t.cleared)
         timers = []
@@ -550,33 +549,6 @@ describe('SessionWatcher scanning', () => {
       expect(codexListings).toBe(1)
     })
 
-    it('a folder that takes only some writes scans on those alone (and on a write whose path is not known)', async () => {
-      const { w, calls, write, elapse } = watchedWatcher({
-        folders: [{ provider: 'claude', dir: '/records/cowork', accepts: (rel) => rel.endsWith('.jsonl') }],
-      })
-      w.watchFolders()
-      write('/records/cowork', 'acct/org/local_1/outputs/report.md')
-      await elapse()
-      expect(calls.claude).toBe(0)
-      write('/records/cowork', 'acct/org/local_1/.claude/projects/p/abc.jsonl')
-      await elapse()
-      expect(calls.claude).toBe(1)
-      write('/records/cowork')
-      await elapse()
-      expect(calls.claude).toBe(2)
-    })
-
-    it("Cowork's folder scans on a session record or transcript FSEvents reports, never on Cowork's own churn", async () => {
-      const { w, calls, write, elapse } = watchedWatcher({ folders: [{ provider: 'claude', dir: '/records/cowork', accepts: isCoworkSessionWrite }] })
-      w.watchFolders()
-      write('/records/cowork', 'acct/org/local_x/.claude/backups/state.json')
-      await elapse()
-      expect(calls.claude).toBe(0)
-      write('/records/cowork', 'acct/org/local_x.json')
-      await elapse()
-      expect(calls.claude).toBe(1)
-    })
-
     it('a watch that fails once started (EMFILE) is logged, its provider left to the interval, never thrown', async () => {
       const logs: string[] = []
       let fail!: (err: Error) => void
@@ -649,7 +621,7 @@ describe('SessionWatcher scanning', () => {
       writeFileSync(path, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`)
       utimesSync(path, at, at)
     }
-    const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'none'), CLAUDE_COWORK_SESSIONS_DIR: join(root, 'none') }
+    const env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: join(root, 'none') }
     // A few hundred runs (with native refs and folders) make every exclusion and folder check do real work.
     for (let i = 0; i < 300; i++) run(`/Users/placeholder/fixture/runs/${i}`, NOW - i, { nativeRef: `orbit-run-${i}` })
     let filesRead = 0
@@ -741,7 +713,7 @@ describe('scheduled task runs on the Board', () => {
     desktop = join(root, 'claude-desktop')
     mkdirSync(join(projects, '-tmp-orbit-fixture-outside'), { recursive: true })
     mkdirSync(join(desktop, 'acct', 'org'), { recursive: true })
-    env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop, CLAUDE_COWORK_SESSIONS_DIR: join(root, 'no-cowork') }
+    env = { CLAUDE_PROJECTS_DIR: projects, CLAUDE_DESKTOP_SESSIONS_DIR: desktop }
   })
   const source = () => claudeSource({ env, readHistory: async () => null, live: async () => null })
   const scanner = () => new SessionWatcher(db, { sources: [source()], housekeeper: () => null, onChange: () => {}, now: () => NOW, log: () => {} })

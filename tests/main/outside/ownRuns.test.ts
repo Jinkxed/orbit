@@ -270,7 +270,7 @@ describe('sessions Orbit started, read between its turns', () => {
         at(5 * MIN, { type: 'last-prompt', lastPrompt: text }) +
         lines.map((l) => at(5 * MIN, l)).join(''),
     )
-    const history = (await readClaudeHistory(sessionId, { CLAUDE_COWORK_SESSIONS_DIR: '/nonexistent/orbit-test-cowork', CLAUDE_PROJECTS_DIR: projects }))!
+    const history = (await readClaudeHistory(sessionId, { CLAUDE_PROJECTS_DIR: projects }))!
     expect(history.turns).toHaveLength(1)
     // Orbit stopped its child once that turn ended.
     const id = await orbitRun(history, { releasedAgo: 5 * MIN - RELEASE_SLACK_MS })

@@ -3,19 +3,18 @@ import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
 import { parseCron, STANDING_RUNS_MAX, type AgentRun, type StandingAgent, type StandingState } from '../../shared/standing'
-import { isMissing } from '../fsErrors'
-import { COWORK_TASKS_LINK, coworkLink, coworkOrgDirs, coworkSessionsDir } from '../cowork/paths'
-import { coworkAppState, readCoworkRecords } from '../cowork/records'
-import { ClaudeAppState, claudeDesktopLink, claudeDesktopSessionsDir, readDesktopMetadata } from '../outside/sources/claude'
+import { isMissing, subdirs } from '../fsErrors'
+import { claudeDesktopLink, claudeDesktopSessionsDir, readDesktopMetadata } from '../outside/sources/claude'
 import type { AppState } from '../outside/sources/types'
 import { nonEmpty } from '../outside/sources/util'
 import { scheduledState } from './state'
 import type { StandingReader } from './types'
 
+const SOURCE = 'claude-desktop'
 const TASKS_FILE = 'scheduled-tasks.json'
 
 /** One task as the desktop app's scheduled-tasks.json records it: the fields this reader takes. */
-export interface ScheduledTask {
+interface ScheduledTask {
   id: string
   name: string
   /** A 5-field cron expression in the system's time zone; null for a task that fires once (fireAt). */
@@ -26,7 +25,7 @@ export interface ScheduledTask {
 }
 
 /** What one scheduled-tasks.json holds: its tasks, and by task id the times the app skipped a run (epoch ms). */
-export interface TasksFile {
+interface TasksFile {
   tasks: ScheduledTask[]
   skips: Map<string, number[]>
 }
@@ -35,52 +34,10 @@ export interface ClaudeDesktopDeps {
   env?: NodeJS.ProcessEnv
   now?: () => number
   /**
-   * The Claude app state the session scan read last (SessionSource.appState, a ClaudeAppState: the desktop metadata with
-   * the approval waits folded in, and Cowork's), or null before the first scan. Before it, each surface's own sessions
-   * are read here.
+   * The Claude app state the session scan read last (SessionSource.appState: the desktop metadata with the approval
+   * waits folded in), or null before the first scan. Before it, the desktop metadata is read here.
    */
   appState?: () => Map<string, AppState> | null
-}
-
-/**
- * One of the Claude app's surfaces that keeps scheduled tasks the same way (`<account>/<org>/scheduled-tasks.json` beside
- * its sessions' `local_<id>.json`): the desktop app's Claude Code, or Cowork. Each one's sessions, desktop ids and task
- * ids are its own.
- */
-interface TasksSurface {
-  id: 'claude-desktop' | 'claude-cowork'
-  dir: (env: NodeJS.ProcessEnv) => string
-  /** This surface's sessions in the scan's app state. */
-  scanned: (state: ClaudeAppState) => Map<string, AppState>
-  /** This surface's sessions, read when no scan has read the app state yet. */
-  readSessions: (env: NodeJS.ProcessEnv) => Promise<Map<string, AppState>>
-  /** The link that opens one of its runs, by its desktop id. */
-  runLink: (desktopSessionId: string) => string
-  /** The link that opens its tasks, for a task with no run to open; null: such a task does not open. */
-  tasksLink: string | null
-  /** Whether its app state records how a run went (a summary, an open turn); without it every run's result is unknown. */
-  recordsOutcome: boolean
-}
-
-const DESKTOP: TasksSurface = {
-  id: 'claude-desktop',
-  dir: claudeDesktopSessionsDir,
-  scanned: (state) => state.desktop,
-  readSessions: readDesktopMetadata,
-  runLink: claudeDesktopLink,
-  tasksLink: null,
-  recordsOutcome: true,
-}
-
-const COWORK: TasksSurface = {
-  id: 'claude-cowork',
-  dir: coworkSessionsDir,
-  scanned: (state) => state.cowork,
-  readSessions: async (env) => coworkAppState(await readCoworkRecords(env)),
-  runLink: coworkLink,
-  tasksLink: COWORK_TASKS_LINK,
-  // A Cowork record has no turn state, summary or wait on Chad.
-  recordsOutcome: false,
 }
 
 /**
@@ -91,29 +48,17 @@ const COWORK: TasksSurface = {
  * No sessions folder, or no tasks file in it, is no agents; a tasks file that is not JSON or not the expected shape
  * throws.
  */
-export const claudeDesktopStanding = (deps: ClaudeDesktopDeps = {}): StandingReader => tasksStanding(DESKTOP, deps)
-
-/**
- * Cowork's scheduled tasks (the `claude-cowork` source), read as claudeDesktopStanding reads the desktop app's, from
- * Cowork's sessions folder; a task's runs are the Cowork sessions that name it. A task opens Cowork's tasks
- * (COWORK_TASKS_LINK), a run its own session.
- */
-export const claudeCoworkStanding = (deps: ClaudeDesktopDeps = {}): StandingReader => tasksStanding(COWORK, deps)
-
-function tasksStanding(surface: TasksSurface, { env = process.env, now = Date.now, appState }: ClaudeDesktopDeps): StandingReader {
-  const sessions = async (): Promise<Map<string, AppState>> => {
-    const state = appState?.()
-    return state instanceof ClaudeAppState ? surface.scanned(state) : await surface.readSessions(env)
-  }
+export function claudeDesktopStanding({ env = process.env, now = Date.now, appState }: ClaudeDesktopDeps = {}): StandingReader {
+  const sessions = async (): Promise<Map<string, AppState>> => appState?.() ?? (await readDesktopMetadata(env))
   return {
-    id: surface.id,
+    id: SOURCE,
     read: async () => {
-      const files = await Promise.all((await taskFiles(surface.dir(env))).map(readTasksFile))
+      const files = await Promise.all((await taskFiles(claudeDesktopSessionsDir(env))).map(readTasksFile))
       const runs = runsByTask(await sessions())
       const agents = new Map<string, StandingAgent>()
       for (const { tasks, skips } of files) {
         for (const task of tasks) {
-          const agent = standingAgent(surface, task, runs.get(task.id) ?? [], skips.get(task.id) ?? [], now())
+          const agent = standingAgent(task, runs.get(task.id) ?? [], skips.get(task.id) ?? [], now())
           if (!agents.has(agent.key)) agents.set(agent.key, agent)
         }
       }
@@ -122,8 +67,7 @@ function tasksStanding(surface: TasksSurface, { env = process.env, now = Date.no
     link: async (taskId, runId) => {
       const runs = runsByTask(await sessions()).get(taskId) ?? []
       const run = runId === undefined ? runs[0] : runs.find((r) => r.desktopSessionId === runId)
-      if (run) return surface.runLink(run.desktopSessionId)
-      return runId === undefined ? surface.tasksLink : null
+      return run ? claudeDesktopLink(run.desktopSessionId) : null
     },
   }
 }
@@ -131,7 +75,7 @@ function tasksStanding(surface: TasksSurface, { env = process.env, now = Date.no
 /** A run session as this reader takes it: one the app can open, at a known time. */
 type RunSession = AppState & { desktopSessionId: string; startedAt: number }
 
-/** The sessions that are scheduled tasks' runs, by task id, newest first; ones without a desktop id or a time are left out. */
+/** The desktop sessions that are scheduled tasks' runs, by task id, newest first; ones without a desktop id or a time are left out. */
 function runsByTask(meta: Map<string, AppState>): Map<string, RunSession[]> {
   const byTask = new Map<string, RunSession[]>()
   for (const s of meta.values()) {
@@ -155,19 +99,14 @@ function runResult(s: AppState): AgentRun['result'] {
   return s.summary?.category === 'failed' ? 'failed' : 'ok'
 }
 
-function standingAgent(surface: TasksSurface, task: ScheduledTask, sessions: RunSession[], skips: number[], now: number): StandingAgent {
-  const ran: AgentRun[] = sessions.map((s) => ({
-    id: s.desktopSessionId,
-    at: new Date(s.startedAt).toISOString(),
-    result: surface.recordsOutcome ? runResult(s) : 'unknown',
-    opens: true,
-  }))
+function standingAgent(task: ScheduledTask, sessions: RunSession[], skips: number[], now: number): StandingAgent {
+  const ran: AgentRun[] = sessions.map((s) => ({ id: s.desktopSessionId, at: new Date(s.startedAt).toISOString(), result: runResult(s), opens: true }))
   const skipped: AgentRun[] = skips.map((at) => ({ id: `skipped-${at}`, at: new Date(at).toISOString(), result: 'skipped', opens: false }))
   const runs = [...ran, ...skipped].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, STANDING_RUNS_MAX)
   return {
-    key: `${surface.id}:${task.id}`,
+    key: `${SOURCE}:${task.id}`,
     provider: 'claude',
-    source: surface.id,
+    source: SOURCE,
     name: task.name,
     schedule: task.cron,
     enabled: task.enabled,
@@ -175,7 +114,7 @@ function standingAgent(surface: TasksSurface, task: ScheduledTask, sessions: Run
     lastRun: runs[0] ?? null,
     nextRunAt: task.enabled ? nextRun(task, now) : null,
     runs,
-    opens: ran.length > 0 || surface.tasksLink !== null,
+    opens: ran.length > 0,
     freshness: { kind: 'live' },
   }
 }
@@ -197,19 +136,20 @@ function nextRun(task: ScheduledTask, now: number): string | null {
 }
 
 /**
- * Every `<account>/<org>/scheduled-tasks.json` path under a surface's sessions folder `dir`; none when the folder does not
- * exist. Throws, naming the folder, when it cannot be read.
+ * Where a `<account>/<org>/scheduled-tasks.json` could be under the desktop sessions folder, one per org folder, without
+ * checking that it exists (readTasksFile reads a missing one as empty); none when the folder does not exist.
  */
-export async function taskFiles(dir: string): Promise<string[]> {
+async function taskFiles(dir: string): Promise<string[]> {
   try {
-    return (await coworkOrgDirs(dir)).map((org) => join(org, TASKS_FILE))
+    const orgs = (await Promise.all((await subdirs(dir)).map(subdirs))).flat()
+    return orgs.map((org) => join(org, TASKS_FILE))
   } catch (err) {
-    throw new Error(`${dir} could not be read (${errorMessage(err)})`)
+    throw new Error(`the desktop app's sessions folder could not be read (${errorMessage(err)})`)
   }
 }
 
 /** One tasks file read and checked; a missing one holds nothing. Throws, in a sentence the tab can show, when its shape is not the expected one. */
-export async function readTasksFile(path: string): Promise<TasksFile> {
+async function readTasksFile(path: string): Promise<TasksFile> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
