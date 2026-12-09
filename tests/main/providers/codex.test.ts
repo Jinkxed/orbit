@@ -6,7 +6,7 @@ import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../..
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
-import { SESSION_TOOLS_CLIENT_TIMEOUT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
 
@@ -2203,7 +2203,7 @@ describe('CodexAdapter skills and commands', () => {
 
 describe('Orbit\'s session tools', () => {
   // A call may wait as long as the relay does, past Codex's default tool timeout.
-  const orbitConfig = (runId: string) => ({ mcp_servers: { orbit: { ...sessionToolsServer(runId), tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S } } })
+  const orbitConfig = (runId: string) => ({ mcp_servers: { orbit: { ...sessionToolsServer(runId, 'codex'), tool_timeout_sec: CALL_LIMIT_S.codex } } })
 
   it('a run with tools gets the orbit MCP server for its own run in thread/start and thread/resume config', async () => {
     const { adapter, server } = setup('simple')
@@ -2255,7 +2255,7 @@ describe('Chrome', () => {
     })
     await adapter.start(cfg({ runId: 'run-f', forkFrom: '019a0000-0000-7000-8000-00000000f0a1', sessionTools: true, chrome: false }), msg('hi'))
     expect(server().sent('thread/fork')[0]!['params']).toMatchObject({
-      config: { mcp_servers: { orbit: sessionToolsServer('run-f'), node_repl: { env: { BROWSER_USE_AVAILABLE_BACKENDS: 'iab' } } } },
+      config: { mcp_servers: { orbit: sessionToolsServer('run-f', 'codex'), node_repl: { env: { BROWSER_USE_AVAILABLE_BACKENDS: 'iab' } } } },
     })
   })
 

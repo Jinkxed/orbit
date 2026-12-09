@@ -3,13 +3,14 @@ import { randomBytes } from 'node:crypto'
 import { access, mkdtemp, rename, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { AgentActionResult, AgentAuth, DetectedAgents } from '../../shared/agents'
+import type { AgentActionResult, AgentAuth, DetectedAgents, UpdatableProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import type { CliProvider } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import { ps } from '../outside/liveness'
 import { claudeChildEnv, resolveClaudeBin } from '../providers/claude/binary'
+import { resolveGeminiBin } from '../providers/gemini/binary'
 import type { StoppableByKey } from '../serial'
 import { addToPath, readToEnd, rereadTerminalEnv, type Ran, spawnLoginShell } from '../shell'
 
@@ -183,20 +184,44 @@ export async function installAgent(provider: CliProvider, deps: InstallDeps, sto
   await deps.rereadEnv().catch(() => {})
   addToPath(deps.env, join(deps.home, '.local', 'bin'))
   const found = await deps.detect().catch(() => null)
-  const name = PROVIDER_NAME[provider]
-  if (stop?.aborted) return { ok: false, output: tail(`${ran.output}\n${STOPPED}`) }
-  if (ran.code !== 0) {
-    const ended = ran.code === null ? 'The install was stopped.' : `The install failed (exit ${ran.code}).`
-    return { ok: false, output: tail(`${ran.output}\n${ended}`) }
-  }
-  if (found?.[provider] !== 'installed') return { ok: false, output: tail(`${ran.output}\nThe install finished, but Orbit still cannot find ${name}.`) }
+  const failed = runFailed(ran, 'install', stop)
+  if (failed) return failed
+  if (found?.[provider] !== 'installed') return { ok: false, output: tail(`${ran.output}\nThe install finished, but Orbit still cannot find ${PROVIDER_NAME[provider]}.`) }
   return { ok: true, output: tail(ran.output) }
 }
 
 /**
- * Installing as the app does it: the login shell, the system's curl, hdiutil, ditto and codesign, Orbit's own PATH, and
- * `trash` (Electron's shell.trashItem, passed in so this module does not load Electron).
+ * How an install's or update's run failed, after the output it printed: Stopped once `stop` aborted, else stopped or its
+ * exit code when it did not exit 0. Null when it exited 0.
  */
+function runFailed(ran: Ran, what: 'install' | 'update', stop?: AbortSignal): AgentActionResult | null {
+  if (stop?.aborted) return { ok: false, output: tail(`${ran.output}\n${STOPPED}`) }
+  if (ran.code === 0) return null
+  const ended = ran.code === null ? `The ${what} was stopped.` : `The ${what} failed (exit ${ran.code}).`
+  return { ok: false, output: tail(`${ran.output}\n${ended}`) }
+}
+
+/**
+ * Runs `provider`'s CLI, the one Orbit runs, with `args` to its end in its own process group; `stop` ends it
+ * (readToEnd). Rejects when there is no such CLI or it cannot start. Apart so tests pass a fake.
+ */
+export type RunCli = (provider: UpdatableProvider, args: string[], stop?: AbortSignal) => Promise<Ran>
+
+/**
+ * Updates an installed agent CLI by its own `update` command (Settings > Providers' Update): Claude Code's and
+ * Antigravity's each check for a newer release and install it, or say the CLI is current. Works when it exits 0, with
+ * the end of what it printed; otherwise fails with that and how it ended. `stop` is its Stop, as for an install.
+ */
+export async function updateAgent(provider: UpdatableProvider, run: RunCli, stop?: AbortSignal): Promise<AgentActionResult> {
+  let ran: Ran
+  try {
+    ran = await run(provider, ['update'], stop)
+  } catch (err) {
+    return { ok: false, output: `Could not start the update: ${errorMessage(err)}` }
+  }
+  return runFailed(ran, 'update', stop) ?? { ok: true, output: tail(ran.output) }
+}
+
 /**
  * Set by the test setup (tests/setup.ts): real installs, sign-ins and plugin changes refuse, so a test that forgets to
  * inject a fake can never install or change anything on the machine running it.
@@ -207,6 +232,10 @@ function refuseUnderTest(what: string): void {
   if (process.env[NO_REAL_INSTALLS_ENV]) throw new Error(`${what} refused: real installs are off in tests (${NO_REAL_INSTALLS_ENV})`)
 }
 
+/**
+ * Installing as the app does it: the login shell, the system's curl, hdiutil, ditto and codesign, Orbit's own PATH, and
+ * `trash` (Electron's shell.trashItem, passed in so this module does not load Electron).
+ */
 export function appInstallDeps(detect: () => Promise<DetectedAgents>, trash: (path: string) => Promise<void>): InstallDeps {
   refuseUnderTest('Install')
   const home = homedir()
@@ -230,6 +259,16 @@ export function appInstallDeps(detect: () => Promise<DetectedAgents>, trash: (pa
     env: process.env,
     home,
   }
+}
+
+/** Running a CLI as the app does it: claude through runClaude, agy as found on Orbit's PATH, each in its own group. */
+export const appRunCli: RunCli = async (provider, args, stop) => {
+  refuseUnderTest(`${provider} ${args.join(' ')}`)
+  if (provider === 'claude') return runClaude(args, { stop, detached: true })
+  const bin = await resolveGeminiBin()
+  // Stopped before it started (as runClaude does): nothing starts.
+  if (stop?.aborted) return { code: null, output: '' }
+  return readToEnd(spawn(bin, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'] }), stop)
 }
 
 type AuthStatusJson = { loggedIn?: unknown }

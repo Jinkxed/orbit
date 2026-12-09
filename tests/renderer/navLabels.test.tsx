@@ -349,7 +349,7 @@ describe('The left rail in the app', () => {
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === 'ui.railLabels' ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     const toggles = within(within(await openSettingsSection('General')).getByRole('radiogroup', { name: 'Left nav labels' }))
     fireEvent.click(toggles.getByRole('radio', { name: 'Icons' }))
     expect(await screen.findByText('Not saved: disk full')).toBeInTheDocument()

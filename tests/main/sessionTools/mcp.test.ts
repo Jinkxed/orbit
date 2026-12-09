@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, START_TOOL, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
+  send: vi.fn(async (runId: string, args: Record<string, unknown>) => `sent for ${runId}: ${String(args['prompt'])}`),
+  wait: vi.fn(async (runId: string, args: Record<string, unknown>) => `waited for ${runId}: ${String(args['session'])}`),
+  read: vi.fn(async (runId: string, args: Record<string, unknown>) => `read for ${runId}: ${String(args['session'])}`),
   list: vi.fn(async (runId: string) => `list for ${runId}`),
   cost: vi.fn(async (runId: string) => `cost for ${runId}`),
   notify: vi.fn(async (runId: string, args: Record<string, unknown>) => `notified for ${runId}: ${String(args['title'])}`),
@@ -27,18 +30,30 @@ describe('the orbit MCP server', () => {
     )
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
-      /Skip any step here that calls start_side_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
+      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
     )
+    // The loop (TOOL-376): start with wait, then continue the same session with send_to_session; read any session by link.
+    expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
+    expect(known.result['instructions']).toMatch(/read_session reads any session on this Mac, its latest answer or its transcript, by its orbit:\/\/ link or by words from its title\./)
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
   })
 
-  it('lists the four tools, start taking a required prompt and an optional provider, model and folder', async () => {
+  it('lists its tools, start taking a required prompt and an optional provider, model, folder and wait', async () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL])
-    const [start, list, cost, notify] = res.result.tools
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL])
+    const [start, send, wait, read, list, cost, notify] = res.result.tools
+    expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
+    expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'wait'])
+    expect(send!.annotations['readOnlyHint']).toBe(false)
+    expect(wait!.inputSchema['required']).toEqual(['session'])
+    expect(wait!.annotations['readOnlyHint']).toBe(true)
+    // read_session takes a link or a search, never both required; it only reads, and only on this Mac.
+    expect(read!.inputSchema['required']).toBeUndefined()
+    expect(Object.keys(read!.inputSchema['properties'] as object)).toEqual(['session', 'query', 'part', 'before'])
+    expect(read!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false })
     expect(notify!.inputSchema['required']).toEqual(['title'])
     expect(Object.keys(notify!.inputSchema['properties'] as object)).toEqual(['title', 'body'])
     expect(notify!.annotations['readOnlyHint']).toBe(false)
@@ -51,7 +66,7 @@ describe('the orbit MCP server', () => {
       'What this session cost so far at API list prices, the side sessions it started included, read up to now (this turn too), as text to paste.',
     )
     expect(start!.inputSchema['required']).toEqual(['prompt'])
-    expect(Object.keys(start!.inputSchema['properties'] as object)).toEqual(['prompt', 'provider', 'model', 'folder'])
+    expect(Object.keys(start!.inputSchema['properties'] as object)).toEqual(['prompt', 'provider', 'model', 'folder', 'wait'])
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])
     expect(list!.annotations['readOnlyHint']).toBe(true)
     expect(start!.annotations['readOnlyHint']).toBe(false)
@@ -64,7 +79,7 @@ describe('the orbit MCP server', () => {
       id: 2,
       result: { content: [{ type: 'text', text: 'started for run-1: Fix the build' }] },
     })
-    expect(tools.start).toHaveBeenCalledWith('run-1', { prompt: 'Fix the build' })
+    expect(tools.start).toHaveBeenCalledWith('run-1', { prompt: 'Fix the build' }, undefined)
     expect(await ask({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: LIST_TOOL } }, tools)).toMatchObject({
       result: { content: [{ type: 'text', text: 'list for run-1' }] },
     })
@@ -77,6 +92,22 @@ describe('the orbit MCP server', () => {
     expect(await ask({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: NOTIFY_TOOL, arguments: { title: 'Build done' } } }, tools)).toMatchObject({
       result: { content: [{ type: 'text', text: 'notified for run-1: Build done' }] },
     })
+  })
+
+  it('send, wait and read go to their tools, the waiting ones with the call\'s abort signal', async () => {
+    const tools = handlers()
+    const gone = new AbortController()
+    const call = (id: number, name: string, args: Record<string, unknown>) =>
+      answerMcp('run-1', { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, tools, '1.2.3', gone.signal)
+    const link = 'orbit://session/codex/t1'
+    expect(await call(1, SEND_TOOL, { session: link, prompt: 'Revise it' })).toMatchObject({ result: { content: [{ text: 'sent for run-1: Revise it' }] } })
+    expect(tools.send).toHaveBeenCalledWith('run-1', { session: link, prompt: 'Revise it' }, gone.signal)
+    expect(await call(2, WAIT_TOOL, { session: link })).toMatchObject({ result: { content: [{ text: `waited for run-1: ${link}` }] } })
+    expect(tools.wait).toHaveBeenCalledWith('run-1', { session: link }, gone.signal)
+    expect(await call(3, READ_TOOL, { session: link })).toMatchObject({ result: { content: [{ text: `read for run-1: ${link}` }] } })
+    expect(tools.read).toHaveBeenCalledWith('run-1', { session: link })
+    await call(4, START_TOOL, { prompt: 'x', wait: true })
+    expect(tools.start).toHaveBeenLastCalledWith('run-1', { prompt: 'x', wait: true }, gone.signal)
   })
 
   it('a tool that fails answers its reason as an error result the model reads', async () => {
@@ -105,6 +136,39 @@ describe('the orbit MCP server', () => {
     ])
     expect(await ask([{ jsonrpc: '2.0', method: 'notifications/initialized' }])).toBeNull()
     expect(await ask([])).toMatchObject({ id: null, error: { code: -32600 } })
+  })
+
+  it('tracks each tool call, in a batch too, so a cancellation (alone or in a batch) ends that call\'s wait', async () => {
+    const live = new Map<string | number, AbortController>()
+    const calls: ToolCalls = {
+      track: async (id, _signal, call) => {
+        const own = new AbortController()
+        live.set(id, own)
+        try {
+          return await call(own.signal)
+        } finally {
+          live.delete(id)
+        }
+      },
+      cancel: (id) => live.get(id)?.abort(),
+    }
+    const waiting = (_runId: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+      new Promise<string>((done) => signal!.addEventListener('abort', () => done(`ended ${String(args['session'])}`)))
+    const tools = handlers({ wait: vi.fn(waiting) })
+    const call = (id: number, session: string) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: WAIT_TOOL, arguments: { session } } })
+    const batch = answerMcp('run-1', [call(1, 'a'), call(2, 'b')], tools, '1.2.3', undefined, calls)
+    const alone = answerMcp('run-1', call(3, 'c'), tools, '1.2.3', undefined, calls)
+    await vi.waitFor(() => expect(live.size).toBe(3))
+    // One cancellation alone, two in a batch with another notification: nothing answers them.
+    expect(await answerMcp('run-1', { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } }, tools, '1.2.3', undefined, calls)).toBeNull()
+    expect(await alone).toMatchObject({ id: 3, result: { content: [{ text: 'ended c' }] } })
+    expect(live.size).toBe(2)
+    const cancelBoth = [1, 2].map((requestId) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } }))
+    expect(await answerMcp('run-1', [...cancelBoth, { jsonrpc: '2.0', method: 'notifications/initialized' }], tools, '1.2.3', undefined, calls)).toBeNull()
+    expect(await batch).toMatchObject([
+      { id: 1, result: { content: [{ text: 'ended a' }] } },
+      { id: 2, result: { content: [{ text: 'ended b' }] } },
+    ])
   })
 
   it('answers nothing to a notification, or to a message with no id it could answer', async () => {

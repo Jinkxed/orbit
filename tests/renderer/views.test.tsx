@@ -74,31 +74,37 @@ describe('views', () => {
     return () => act(async () => listeners.forEach((cb) => cb({ kind: 'standing' })))
   }
 
-  it('useOrbit reads standing agents only while Agents shows: once on arriving (a fetch if stale), then on each broadcast', async () => {
+  it('useOrbit reads standing agents on every view: what main holds at once, the list on each broadcast; arriving at Agents lists and fetches if stale', async () => {
     const standing = { agents: [], problems: [{ source: 'codex-app' as const, message: 'no rrule column' }] }
     const bridge = createFixtureBridge({ standing })
     const changed = handBroadcasts(bridge)
     const list = vi.spyOn(bridge.standing, 'list')
+    const heldRead = vi.spyOn(bridge.standing, 'held')
     const refresh = vi.spyOn(bridge.standing, 'refresh')
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.view).toEqual(BOARD)
-    expect(result.current.standing).toBeNull()
+    // On Home: only what main holds, which reads no store, and no fetch.
+    await waitFor(() => expect(result.current.standing).toEqual(standing))
+    expect(heldRead).toHaveBeenCalledTimes(1)
     expect(list).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+    // A broadcast on Home reads the list, still with no fetch.
+    await changed()
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
     expect(refresh).not.toHaveBeenCalled()
 
     await act(() => result.current.select(AGENTS))
     expect(result.current.view).toEqual(AGENTS)
     expect(await bridge.settings.get('ui.selected')).toBe('agents')
-    await waitFor(() => expect(result.current.standing).toEqual(standing))
     // Arriving lists once and asks for a fetch only if the last one is stale; a refresh answers no list of its own.
-    expect(list).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     expect(refresh.mock.calls).toEqual([[false]])
     const held = result.current.standing
 
     // A broadcast reads the list again; with nothing changed the list held stays, so nothing re-renders.
     await changed()
-    await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
     expect(result.current.standing).toBe(held)
     // What a broadcast reads replaces what is held.
     list.mockResolvedValueOnce({ agents: [], problems: [] })
@@ -109,13 +115,15 @@ describe('views', () => {
     // must not stay on screen.
     await act(() => result.current.refreshStanding())
     expect(refresh.mock.calls).toEqual([[false], [true]])
-    expect(list).toHaveBeenCalledTimes(4)
+    expect(list).toHaveBeenCalledTimes(5)
 
-    // Away from the tab, broadcasts read nothing; the list held stays for the next arrival.
+    // Away from the tab, a broadcast still reads the list (the tab's count) and fetches nothing; an unchanged list
+    // keeps what is held.
     const before = result.current.standing
     await act(() => result.current.select(BOARD))
     await changed()
-    expect(list).toHaveBeenCalledTimes(4)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(6))
+    expect(refresh).toHaveBeenCalledTimes(2)
     expect(result.current.standing).toBe(before)
   })
 
@@ -159,6 +167,8 @@ describe('views', () => {
     // The list answers only when the test says so, after the refresh has already failed.
     let answer!: (l: { agents: []; problems: [] }) => void
     const list = vi.spyOn(bridge.standing, 'list').mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    // What main holds never answers here: the list alone sets what shows.
+    vi.spyOn(bridge.standing, 'held').mockReturnValue(new Promise(() => {}))
     vi.spyOn(bridge.standing, 'refresh').mockRejectedValueOnce(new Error('codex cloud list failed'))
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(result.current.standingErrors).toEqual(['codex cloud list failed']))

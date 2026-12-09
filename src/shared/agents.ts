@@ -50,6 +50,14 @@ export interface AgentActionResult {
   output: string
 }
 
+/**
+ * The agent CLIs Orbit updates by their own `update` command (Settings > Providers). Not Codex: Orbit runs the CLI
+ * bundled in the ChatGPT app, which keeps itself current.
+ */
+const UPDATABLE = ['claude', 'gemini'] as const satisfies readonly CliProvider[]
+export type UpdatableProvider = (typeof UPDATABLE)[number]
+export const isUpdatable = (p: CliProvider): p is UpdatableProvider => (UPDATABLE as readonly CliProvider[]).includes(p)
+
 /** Whether an agent CLI says it is signed in; unknown when it cannot say, or its sign-in is not Orbit's to show. */
 export type AgentAuth = 'signed-in' | 'signed-out' | 'unknown'
 

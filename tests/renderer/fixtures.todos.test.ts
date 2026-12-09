@@ -187,13 +187,17 @@ describe('the fixture bridge suggestions', () => {
     expect(seen).toHaveLength(1)
     await expect(bridge.todos.acceptSuggestion('nope')).rejects.toThrow(/Unknown suggestion/)
 
-    // A close of a todo that is no longer open goes stale and changes no todo.
+    // A close of a todo that is no longer open goes stale and changes no todo. The edit moves t1 a day past its seeded
+    // due (today), so it changes the todo whatever day the test runs.
+    const seed = sampleSeed()
+    const seededDue = seed.todos!.find((t) => t.id === 't1')!.dueOn!
+    const newDue = new Date(Date.parse(`${seededDue}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
     const stale = createFixtureBridge({
-      ...sampleSeed(),
+      ...seed,
       suggestions: [
         { id: 's-close', op: { op: 'close', id: 't2', why: 'shipped' }, targetId: 't2', state: 'pending', createdAt: new Date().toISOString() },
         { id: 's-add', op: { op: 'add', text: 'Ping the vendor', due: null, from: null, kind: 'yours' }, targetId: null, state: 'pending', createdAt: new Date().toISOString() },
-        { id: 's-edit', op: { op: 'edit', id: 't1', due: '2026-12-09' }, targetId: 't1', state: 'pending', createdAt: new Date().toISOString() },
+        { id: 's-edit', op: { op: 'edit', id: 't1', due: newDue }, targetId: 't1', state: 'pending', createdAt: new Date().toISOString() },
       ],
     })
     await stale.todos.close('t2')
@@ -206,7 +210,7 @@ describe('the fixture bridge suggestions', () => {
     await stale.todos.acceptSuggestion('s-edit')
     listed = await stale.todos.list()
     expect(listed.todos.find((t) => t.text === 'Ping the vendor')).toMatchObject({ origin: 'session', createdBy: 'for_you', state: 'open' })
-    expect(listed.todos.find((t) => t.id === 't1')).toMatchObject({ dueOn: '2026-12-09', lastEvent: { by: 'for_you', kind: 'edited' } })
+    expect(listed.todos.find((t) => t.id === 't1')).toMatchObject({ dueOn: newDue, lastEvent: { by: 'for_you', kind: 'edited' } })
     expect(listed.suggestions).toEqual([])
   })
 

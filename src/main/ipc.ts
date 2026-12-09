@@ -34,7 +34,7 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
-import { searchSessions } from './outside/sessionSearch'
+import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { readWorkFolder } from './git/workFolders'
@@ -47,9 +47,10 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
+import type { TurnWaits } from './sessionTools/waits'
 import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
-import { appInstallDeps, type ClaudeAuth, createClaudeAuth, installAgent, runClaude } from './install/agents'
+import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
 import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
 import { terminalKey } from '../shared/terminal'
 import { cleanUpWithTerminals } from './terminal/cleanup'
@@ -69,7 +70,8 @@ import { isFolder, isRecorded, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
-import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY } from '../shared/agents'
+import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY, isUpdatable, type UpdatableProvider } from '../shared/agents'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
 import { TITLE_EDIT_MAX } from '../shared/siteCollections'
@@ -81,7 +83,6 @@ import { orbitHome } from './paths'
 type Hours = ReturnType<typeof createHours>
 
 export const CHANGE_CHANNEL = 'orbit:change'
-const MAX_QUERY = 200
 /** The longest Tell Tasks message main sends on. */
 const MAX_TELL = 4_000
 
@@ -215,8 +216,11 @@ export interface IpcOptions {
   /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
   providerShown?: (provider: Provider) => boolean
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting'> | null
-  /** The `orbit` MCP server's socket end, whose tools are bound here once the sessions are. */
-  sessionTools?: Pick<SessionToolsServer, 'bind'>
+  /**
+   * The `orbit` MCP server's socket end, whose tools are bound here once the sessions are, and the side session waits
+   * they block in, told of run changes by the supervisor's owner.
+   */
+  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits }
   /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
   showNotice?: ShowNotice
   pushRename?: PushRename
@@ -261,6 +265,10 @@ export interface IpcOptions {
    * app's deps.
    */
   install?: (provider: CliProvider, detect: () => Promise<DetectedAgents>, stop: AbortSignal) => Promise<AgentActionResult>
+  /** Updates an installed agent CLI by its own `update` command, `stop` being its Stop; without one, updateAgent with the app's deps. */
+  update?: (provider: UpdatableProvider, stop: AbortSignal) => Promise<AgentActionResult>
+  /** An update from Orbit worked: that CLI's models are read again. */
+  onAgentUpdated?: (provider: UpdatableProvider) => void
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
   onClaudeVersion?: (version: string | null) => void
 }
@@ -303,6 +311,8 @@ export function registerIpc(
     agentRuns = stoppableByKey<string>(),
     claudeAuth = createClaudeAuth(runClaude, agentRuns),
     install = (provider, detect, stop) => installAgent(provider, appInstallDeps(detect, (path) => shell.trashItem(path)), stop),
+    update = (provider, stop) => updateAgent(provider, appRunCli, stop),
+    onAgentUpdated,
     onClaudeVersion,
     remoteControl,
     dot,
@@ -435,11 +445,25 @@ export function registerIpc(
     if (!isCliProvider(p)) throw new Error('Invalid provider')
     return p
   }
+  // An install and an update both rewrite the CLI, so they share one run per provider: either started while the other
+  // runs joins it, rather than two writing the same files at once.
+  const cliKey = (provider: CliProvider) => `cli:${provider}`
   handle('orbit:agents:install', (_e, p: unknown) => {
     const provider = providerArg(p)
-    return agentRuns.run(`install:${provider}`, async (stop) => {
+    return agentRuns.run(cliKey(provider), async (stop) => {
       const result = await install(provider, async () => (await detectFresh()).detected, stop)
       onAgentsChecked?.()
+      return result
+    })
+  })
+  // Updating an installed agent CLI (Settings > Providers' Update), in the same run as an install, with the same Stop. One
+  // that worked reads that CLI's models again. Codex has none: the ChatGPT app keeps its bundled CLI current.
+  handle('orbit:agents:update', (_e, p: unknown) => {
+    const provider = providerArg(p)
+    if (!isUpdatable(provider)) throw new Error(`${PROVIDER_NAME[provider]} updates with its own app`)
+    return agentRuns.run(cliKey(provider), async (stop) => {
+      const result = await update(provider, stop)
+      if (result.ok) onAgentUpdated?.(provider)
       return result
     })
   })
@@ -447,7 +471,7 @@ export function registerIpc(
   handle('orbit:agents:claudeSignIn', () => agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop)))
   handle('orbit:agents:stop', (_e, p: unknown) => {
     const provider = providerArg(p)
-    agentRuns.stop(`install:${provider}`)
+    agentRuns.stop(cliKey(provider))
     agentRuns.stop(`signIn:${provider}`)
   })
   // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.
@@ -702,14 +726,20 @@ export function registerIpc(
   }
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
-  // before its runs are reconciled), and its start of a side session is one action for skill discovery, as Chad's is.
-  const tools = sessionToolHandlers(sessions, outside.readUsage, showNotice)
-  sessionTools?.bind({
-    start: (runId, args) => ready.then(() => oneDiscoveryPerAction(() => tools.start(runId, args))),
-    list: (runId) => ready.then(() => tools.list(runId)),
-    cost: (runId) => ready.then(() => tools.cost(runId)),
-    notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
-  })
+  // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
+  // wait after it is not part of it.
+  if (sessionTools) {
+    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice)
+    sessionTools.server.bind({
+      start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
+      send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
+      wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
+      read: (runId, args) => ready.then(() => tools.read(runId, args)),
+      list: (runId) => ready.then(() => tools.list(runId)),
+      cost: (runId) => ready.then(() => tools.cost(runId)),
+      notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
+    })
+  }
   early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
@@ -920,6 +950,7 @@ export function registerIpc(
   // the Refresh button); the hub tells every window when that changed the list. Open takes the link from the agent's
   // reader, built from what its store holds now, never from the renderer, and opens only an app's or a web page's link.
   handle('orbit:standing:list', () => standing()?.list() ?? { agents: [], problems: [] })
+  handle('orbit:standing:held', () => standing()?.held() ?? { agents: [], problems: [] })
   handle('orbit:standing:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
     await standing()?.refresh(force)

@@ -742,11 +742,17 @@ export function expirePending(db: DatabaseSync, runId: string): void {
 
 const marks = (n: number): string => Array(n).fill('?').join(',')
 
+/** An event that is a final assistant message (finalAnswer's), and one that is a message to the run (the user's). */
+const FINAL = `type = 'message' AND json_extract(payload, '$.role') = 'assistant' AND json_extract(payload, '$.final') = 1`
+/** Not said by a child the run has moved on from (an older keeper generation), which a turn's outcome never counts. */
+const CURRENT = `json_extract(payload, '$.historical') IS NULL`
+/** A current message to the run: one a turn answers. */
+const CURRENT_TO_RUN = `type = 'message' AND json_extract(payload, '$.role') = 'user' AND ${CURRENT}`
+
 /** One query for the last stored final assistant message of each of `runIds` (finalAnswer's), by run id; none when it has none. */
 export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, string> {
   const out = new Map<string, string>()
   if (runIds.length === 0) return out
-  const FINAL = `type = 'message' AND json_extract(payload, '$.role') = 'assistant' AND json_extract(payload, '$.final') = 1`
   const rows = stmt(
     db,
     `SELECT run_id, payload FROM events e WHERE run_id IN (${marks(runIds.length)}) AND ${FINAL}
@@ -758,6 +764,30 @@ export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, st
   }
   return out
 }
+
+/** The run's last final answer after its event `afterSeq`, whole; null when it gave none since. */
+export function finalAnswerSince(db: DatabaseSync, runId: string, afterSeq: number): string | null {
+  const row = stmt(db, `SELECT payload FROM events WHERE run_id = ? AND seq > ? AND ${FINAL} AND ${CURRENT} ORDER BY seq DESC LIMIT 1`).get(runId, afterSeq) as
+    | { payload: string }
+    | undefined
+  const e = row && (JSON.parse(row.payload) as NormalizedEvent)
+  return e && isFinalAnswer(e) ? e.text : null
+}
+
+/**
+ * How the latest message to the run after its event `afterSeq` went: `sent` (a current message to it is the latest),
+ * `unsent` (the log says the latest was not sent: refused, or dropped by a Stop, recorded or not), or null (none since).
+ */
+export function deliverySince(db: DatabaseSync, runId: string, afterSeq: number): 'sent' | 'unsent' | null {
+  const row = stmt(db, `SELECT type FROM events WHERE run_id = ? AND seq > ? AND ((${CURRENT_TO_RUN}) OR type = 'delivery.uncertain') ORDER BY seq DESC LIMIT 1`).get(runId, afterSeq) as
+    | { type: string }
+    | undefined
+  return row ? (row.type === 'delivery.uncertain' ? 'unsent' : 'sent') : null
+}
+
+/** The sequence number of the run's latest current message to it, sent or not; null when it has none. */
+export const lastMessageSeq = (db: DatabaseSync, runId: string): number | null =>
+  (stmt(db, `SELECT max(seq) AS seq FROM events WHERE run_id = ? AND ${CURRENT_TO_RUN}`).get(runId) as { seq: number | null }).seq
 
 /** One query for the kinds of the open requests of each of `runIds`, by run id; a run with none is absent. */
 export function openPendingKinds(db: DatabaseSync, runIds: string[]): Map<string, PendingRequest['kind'][]> {

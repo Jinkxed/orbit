@@ -186,7 +186,7 @@ describe('Search: sections', () => {
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Agents' })).toBeNull())
     release()
     vi.mocked(bridge.standing.list).mockImplementation(real)
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
     await screen.findByRole('listitem', { name: 'Atlas weekly digest' })
     expect(document.querySelector('[data-flash]')).toBeNull()
   })

@@ -36,7 +36,7 @@ import { clearOrbitPresence, ensureCodexWatcher, writeOrbitPresence } from './wa
 import type { WsLines } from './wsLines'
 import { joinInFlight, serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
-import { SESSION_TOOLS_CLIENT_TIMEOUT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
+import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
@@ -1397,18 +1397,18 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * The thread's own MCP servers (`config.mcp_servers`, merged over the user's), given to a new thread, a fork (which
    * would otherwise keep its source's) and every resume alike:
-   * - Orbit's session tools for a run with tools, so a thread always calls them as its own run. A call may wait past the
-   *   relay's own wait (SESSION_TOOLS_CLIENT_TIMEOUT_S), past Codex's default tool timeout, since a start waits for its
-   *   side session's CLI to start.
+   * - Orbit's session tools for a run with tools, so a thread always calls them as its own run. A call may take as long
+   *   as CALL_LIMIT_S allows, past Codex's default tool timeout: a start waits for its side session's CLI to start, and a
+   *   wait for its turn to end.
    * - With Chrome off for the run (cfg.chrome false), the ChatGPT browser runtime without Chrome (chromeOffServers, from
    *   the config as the run's folder sees it). Chrome on or unset leaves the user's runtime as it is. A change of the
    *   setting reaches a thread when Orbit next starts or takes it up, as the session tools do. A failed read fails the
    *   start rather than give a thread Chrome it was set not to have.
    */
   private async threadServers(cfg: RunConfig): Promise<Pick<ThreadStartParams, 'config'>> {
-    const tools = sessionToolsFor(cfg)
+    const tools = sessionToolsFor(cfg, 'codex')
     const servers: Record<string, JsonValue> = {}
-    if (tools) servers[SESSION_TOOLS_SERVER] = { ...tools, tool_timeout_sec: SESSION_TOOLS_CLIENT_TIMEOUT_S }
+    if (tools) servers[SESSION_TOOLS_SERVER] = { ...tools, tool_timeout_sec: CALL_LIMIT_S.codex }
     if (cfg.tools !== 'none' && cfg.chrome === false) {
       const read = await this.call<ConfigReadResponse>('config/read', { cwd: cfg.folder } satisfies ConfigReadParams)
       Object.assign(servers, chromeOffServers(read.config))

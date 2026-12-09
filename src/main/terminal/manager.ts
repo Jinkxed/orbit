@@ -10,7 +10,7 @@ import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { isInside } from '../paths'
 import { waitAtMost } from '../timeout'
-import type { TerminalInfo, TerminalKind } from '../../shared/terminal'
+import { TERMINAL_CONFIRM_MS, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { FromHost, ToHost } from './protocol'
 
 /** The terminal host as the manager drives it: a utility process in Orbit, an in-process PtyHost in tests. */
@@ -35,6 +35,8 @@ export interface TerminalEvents {
   changed(key: string, terminals: TerminalInfo[]): void
   /** Output from a terminal, as written. */
   data(id: string, data: string): void
+  /** An agent's TUI (keyed as its session) took a prompt (Enter): a turn may start there (RunSupervisor.terminalSubmitted). */
+  agentSubmit?(key: string): void
 }
 
 /** Each process's current working folder, by pid, as far as it can be read. */
@@ -109,8 +111,6 @@ export const HANGUP_GRACE_MS = 3_000
 const KILL_WAIT_MS = 500
 /** How long the host has to read what the terminals run before Orbit ends idle ones (probe); past it, none ends. */
 const PROBE_MS = 2_000
-/** How long after input the host is asked what the terminals run (confirmSoon): long enough for a typed command to start. */
-const CONFIRM_MS = 250
 
 /** A folder's real path (symlinks resolved, as lsof reports folders), or the folder as given when it cannot be read. */
 const realPath = (folder: string): string => {
@@ -215,7 +215,13 @@ export class TerminalManager {
     const rec = this.recs.get(id)
     if (!rec?.info.running) return
     this.host?.post({ type: 'input', id, data })
-    // What was typed may have started a job: unconfirmed (busy to a quit) until the host reads what it runs again.
+    // What was typed into a shell may have started a job: unconfirmed (busy to a quit) until the host reads what it runs
+    // again. Into an agent's TUI, only a prompt (a bare Enter; Option+Enter or a paste adds a line) starts a turn: its
+    // run counts it (agentSubmit), not busyCount.
+    if (rec.info.kind !== 'shell') {
+      if (data === '\r') this.events.agentSubmit?.(rec.info.key)
+      return
+    }
     rec.unconfirmed = true
     rec.typed++
     this.confirmSoon()
@@ -239,7 +245,7 @@ export class TerminalManager {
         }
         for (const key of keys) this.changed(key)
       })
-    }, CONFIRM_MS)
+    }, TERMINAL_CONFIRM_MS)
     this.confirming.unref?.()
   }
 
@@ -321,10 +327,13 @@ export class TerminalManager {
     return waitAtMost(answered, PROBE_MS).finally(() => this.probed.delete(seq))
   }
 
-  /** How many running terminals are busy (TerminalInfo.busy): what a quit would stop. */
+  /**
+   * How many running shells are busy (TerminalInfo.busy) or just typed in: what a quit would stop. An agent's TUI is
+   * left to its run, whose turn a quit would stop (RunSupervisor.terminalTurnCount): idle, it loses nothing.
+   */
   busyCount(): number {
     let n = 0
-    for (const r of this.recs.values()) if (r.info.running && (r.info.busy || r.unconfirmed)) n++
+    for (const r of this.recs.values()) if (r.info.running && r.info.kind === 'shell' && (r.info.busy || r.unconfirmed)) n++
     return n
   }
 

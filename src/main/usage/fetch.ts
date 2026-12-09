@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { errorMessage } from '../../shared/errors'
+import { firstLine } from '../../shared/text'
 import { removeScratchProject } from '../housekeeping/claude'
 import { KILL_GRACE_MS, scratchFolder, stopper } from '../housekeeping/types'
 import { claudeChildEnv, resolveClaudeBin } from '../providers/claude/binary'
@@ -121,9 +122,6 @@ export type BinLookup = ReturnType<typeof retryingLookup<string>>
 /** Shared by the usage and model reads, so a failed call by either looks the binary up again for both. */
 export const claudeBin: BinLookup = retryingLookup(() => resolveClaudeBin(claudeChildEnv()))
 export const agyBin: BinLookup = retryingLookup(() => resolveGeminiBin())
-
-/** The first line of `text` with anything on it, trimmed; null when none has. */
-export const firstLine = (text: string): string | null => text.split('\n').map((l) => l.trim()).find(Boolean) ?? null
 
 /** A CLI call runInScratch makes. */
 export interface CliCall {

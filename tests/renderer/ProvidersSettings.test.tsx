@@ -329,6 +329,120 @@ describe('ProvidersSettings install, sign-in and Cowork', () => {
   })
 })
 
+describe('ProvidersSettings Update', () => {
+  function renderWith(bridge: ReturnType<typeof createFixtureBridge>) {
+    render(
+      <AgentsProvider bridge={bridge}>
+        <UsageProvider bridge={bridge}>
+          <ProvidersSettings settings={bridge.settings} chrome={bridge.chrome} cowork={bridge.cowork} remoteControl={bridge} />
+        </UsageProvider>
+      </AgentsProvider>,
+    )
+  }
+
+  it('Claude and Gemini installed each have Update; ChatGPT (updated by its app) and a missing CLI have none', async () => {
+    setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    expect(await block('Claude').findByRole('button', { name: 'Update Claude' })).toHaveTextContent(/^Update$/)
+    expect(block('ChatGPT').queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument()
+    expect(block('Gemini').queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument()
+    expect(block('Gemini').getByRole('button', { name: 'Install Gemini' })).toBeInTheDocument()
+  })
+
+  it('Update runs that CLI\'s update and says what it answered last under the row', async () => {
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      usage: USAGE,
+      updates: { gemini: { ok: true, output: 'Checking for updates...\nUpdated agy 1.4.0 -> 1.5.0\n' } },
+    })
+    const update = vi.spyOn(bridge.agents, 'update')
+    renderWith(bridge)
+    fireEvent.click(await block('Gemini').findByRole('button', { name: 'Update Gemini' }))
+    expect(await block('Gemini').findByRole('status')).toHaveTextContent(/^Updated agy 1\.4\.0 -> 1\.5\.0$/)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(update).toHaveBeenCalledWith('gemini')
+    // Only that row: Claude's says nothing.
+    expect(block('Claude').queryByRole('status')).not.toBeInTheDocument()
+    expect(block('Gemini').getByRole('button', { name: 'Update Gemini' })).toHaveTextContent(/^Update$/)
+  })
+
+  it('an update that printed nothing says the CLI is up to date', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE, updates: { claude: { ok: true, output: '  \n' } } })
+    renderWith(bridge)
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Update Claude' }))
+    expect(await block('Claude').findByRole('status')).toHaveTextContent('Claude is up to date.')
+  })
+
+  it('a failed update says why under its row, with the output, and a later one that works clears it', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE })
+    bridge.agents.update = vi
+      .fn<(p: string) => Promise<AgentActionResult>>()
+      .mockResolvedValueOnce({ ok: false, output: 'Error: EACCES writing ~/.local/share/claude\nThe update failed (exit 1).' })
+      .mockResolvedValueOnce({ ok: true, output: 'Claude Code is up to date (2.1.340)' })
+    renderWith(bridge)
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Update Claude' }))
+    const alert = await block('Claude').findByRole('alert')
+    expect(alert).toHaveTextContent('Could not update Claude.')
+    expect(alert).toHaveTextContent('EACCES')
+    expect(alert).toHaveTextContent('The update failed (exit 1).')
+    expect(block('Claude').queryByRole('status')).not.toBeInTheDocument()
+    fireEvent.click(block('Claude').getByRole('button', { name: 'Update Claude' }))
+    expect(await block('Claude').findByRole('status')).toHaveTextContent('Claude Code is up to date (2.1.340)')
+    expect(block('Claude').queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('an update under way says Updating with a Stop: Stop ends it with no failure shown, and Update comes back', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE })
+    let end: (r: AgentActionResult) => void = () => {}
+    bridge.agents.update = vi.fn(() => new Promise<AgentActionResult>((resolve) => (end = resolve)))
+    bridge.agents.stop = vi.fn(async () => end({ ok: false, output: 'Checking for updates...\nStopped' }))
+    renderWith(bridge)
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Update Claude' }))
+    expect(await block('Claude').findByRole('button', { name: 'Update Claude' })).toHaveTextContent('Updating')
+    expect(block('Claude').getByRole('button', { name: 'Update Claude' })).toBeDisabled()
+    fireEvent.click(block('Claude').getByRole('button', { name: 'Stop updating Claude' }))
+    expect(bridge.agents.stop).toHaveBeenCalledWith('claude')
+    await waitFor(() => expect(block('Claude').getByRole('button', { name: 'Update Claude' })).toHaveTextContent(/^Update$/))
+    expect(block('Claude').queryByRole('button', { name: 'Stop updating Claude' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  it('Claude signed out shows Sign in, not Update', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE, claudeAuth: 'signed-out' })
+    renderWith(bridge)
+    expect(await block('Claude').findByRole('button', { name: 'Sign in to Claude' })).toBeInTheDocument()
+    expect(block('Claude').queryByRole('button', { name: 'Update Claude' })).not.toBeInTheDocument()
+  })
+
+  it('an update clicked before the sign-in status answers stays the row\'s action while it runs, even if it says signed out', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE })
+    let answerAuth: (a: 'signed-out') => void = () => {}
+    bridge.agents.claudeAuth = vi.fn(() => new Promise<'signed-out'>((resolve) => (answerAuth = resolve)))
+    let end: (r: AgentActionResult) => void = () => {}
+    bridge.agents.update = vi.fn(() => new Promise<AgentActionResult>((resolve) => (end = resolve)))
+    renderWith(bridge)
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Update Claude' }))
+    await act(async () => answerAuth('signed-out'))
+    expect(block('Claude').getByRole('button', { name: 'Update Claude' })).toHaveTextContent('Updating')
+    expect(block('Claude').getByRole('button', { name: 'Stop updating Claude' })).toBeInTheDocument()
+    expect(block('Claude').queryByRole('button', { name: 'Sign in to Claude' })).not.toBeInTheDocument()
+    await act(async () => end({ ok: true, output: 'Updated to 2.1.341' }))
+    expect(await block('Claude').findByRole('status')).toHaveTextContent('Updated to 2.1.341')
+    // Once it ended, the row offers what now applies: Sign in.
+    expect(block('Claude').getByRole('button', { name: 'Sign in to Claude' })).toBeInTheDocument()
+  })
+
+  it("Check again's fresh detection clears what the last update said", async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), usage: USAGE })
+    renderWith(bridge)
+    fireEvent.click(await block('Claude').findByRole('button', { name: 'Update Claude' }))
+    expect(await block('Claude').findByRole('status')).toHaveTextContent('Already up to date.')
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(block('Claude').queryByRole('status')).not.toBeInTheDocument())
+    expect(await block('Claude').findByRole('button', { name: 'Update Claude' })).toHaveTextContent(/^Update$/)
+  })
+})
+
 describe('ProvidersSettings Chrome', () => {
   const toggle = (provider: 'Claude' | 'ChatGPT') => screen.getByRole('button', { name: new RegExp(`^Chrome in ${provider} sessions:`) })
   const pick = (provider: 'Claude' | 'ChatGPT', label: string) => {

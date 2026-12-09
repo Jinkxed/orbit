@@ -6,7 +6,7 @@
 import { isAbsolute, normalize } from 'node:path'
 import { isRecord } from '../../../shared/guards'
 import { isPermissionProfile, type PermissionProfile } from '../../../shared/types'
-import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
+import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import type { RunConfig } from '../types'
 import { SESSION_ID_RE } from './history'
 
@@ -38,7 +38,7 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   const fork = !opts.resume && cfg.forkFrom !== undefined
   const toolless = cfg.tools === 'none'
   const skillsDir = toolless ? undefined : opts.skillsDir
-  const tools = sessionToolsFor(cfg)
+  const tools = sessionToolsFor(cfg, 'claude')
   // Chrome: a tool-less run never has it, else the run's choice; absent leaves Claude Code's own default (/chrome).
   const chrome = toolless ? false : cfg.chrome
   return [
@@ -60,7 +60,8 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
     // The other providers' skills, as project skills of an added folder (`<dir>/.claude/skills`); a tool-less run has none.
     ...(skillsDir ? ['--add-dir', skillsDir] : []),
     // Orbit's session tools (start and list side sessions), beside the user's own MCP servers; a tool-less run has none.
-    ...(tools ? ['--mcp-config', JSON.stringify({ mcpServers: { [SESSION_TOOLS_SERVER]: { type: 'stdio', ...tools } } })] : []),
+    // Its `timeout` lets a call wait on a side session's turn (CALL_LIMIT_S).
+    ...(tools ? ['--mcp-config', JSON.stringify({ mcpServers: { [SESSION_TOOLS_SERVER]: { type: 'stdio', ...tools, timeout: CALL_LIMIT_S.claude * 1000 } } })] : []),
     // A fork resumes the original into a new session under the id Orbit picked; once started, it resumes as itself.
     ...(opts.resume ? ['--resume', cfg.nativeRef] : fork ? ['--resume', cfg.forkFrom!, '--fork-session', '--session-id', cfg.nativeRef] : ['--session-id', cfg.nativeRef]),
   ]

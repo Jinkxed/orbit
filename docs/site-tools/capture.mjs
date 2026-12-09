@@ -162,6 +162,18 @@ const scenes = {
     await still(page, 'sessions')
     await context.close()
   },
+  // An agent handoff loop: a Claude session's thread with its start_side_session and send_to_session calls opened, and
+  // the Codex side session they went to listed from the top bar.
+  async handoff() {
+    const { context, page } = await open({ query: '?handoff=loop' })
+    await page.locator('li', { hasText: 'Pricing page: proposal to site' }).last().getByText('Pricing page: proposal to site').first().click()
+    await page.waitForTimeout(1500)
+    for (const fold of await page.getByRole('button', { name: 'Used 1 tool' }).all()) await fold.click()
+    await page.getByText(/^\+\d+ side sessions?$/).first().hover()
+    await page.waitForTimeout(900)
+    await still(page, 'handoff')
+    await context.close()
+  },
   // The dot on the board: its pinned tab in the top strip and its card first in its column.
   async dot() {
     const { context, page } = await open()

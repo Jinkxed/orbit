@@ -22,6 +22,7 @@ import { FakeAdapter } from '../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../src/main/sessions'
 import { SessionToolsServer } from '../../src/main/sessionTools/server'
 import { sessionToolHandlers } from '../../src/main/sessionTools/tools'
+import { TurnWaits } from '../../src/main/sessionTools/waits'
 import { openDb } from '../../src/main/store/db'
 import { getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
@@ -48,6 +49,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       calls.push({ runId, args })
       return `Started side session "probe" on claude (claude-haiku-5-5). Link: orbit://session/claude/00000000-0000-4000-8000-000000000001`
     },
+    send: async () => 'Sent.',
+    wait: async () => 'It finished its turn. It gave no reply.',
+    read: async () => 'No session on this Mac matches.',
     list: async () => 'This session has no side sessions.',
     cost: async () => '$0.00 at API list prices (this session)',
   }
@@ -171,7 +175,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     const supervisor = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const deps: SessionsDeps = { db, supervisor, sources: [], home: tmpdir(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
     // This check calls no session_cost, so nothing reads records.
-    const tools = sessionToolHandlers(deps, async () => {})
+    const tools = sessionToolHandlers(deps, async () => {}, new TurnWaits(db, (runId) => supervisor.heldFor(runId).length > 0))
     server.bind(tools)
     const folder = temp()
     const runs: string[] = []

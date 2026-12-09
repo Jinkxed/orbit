@@ -193,7 +193,7 @@ describe('UsageCorner in the shell', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
     await pollUntil(async () => expect((await frame()).className).toMatch(/frame/))
-    for (const tab of ['Agents', 'Sites']) {
+    for (const tab of [/^Agents/, 'Sites']) {
       fireEvent.click(screen.getByRole('tab', { name: tab }))
       await pollUntil(async () => expect((await frame()).className).toMatch(/footer/))
       // The row comes after the view's scroller, so the view ends above it rather than under it.

@@ -29,6 +29,8 @@ export interface NavTabsProps {
   onSelect(view: View): void
   /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
+  /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
+  agentsCount?: number
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
   /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
@@ -52,8 +54,10 @@ const FIXED = [
   { view: SITES, name: 'Sites', Icon: Globe },
 ]
 
-/** A fixed tab's count: Tasks' due follow-ups, nothing on the others. */
-const fixedCount = (tab: (typeof FIXED)[number], forYouCount: number) => (tab.view === FOR_YOU ? forYouCount : 0)
+/** Each fixed tab's count by its view key: Tasks' due follow-ups, Agents' running count; the others have none. */
+type TabCounts = Partial<Record<string, number>>
+
+const fixedCount = (tab: (typeof FIXED)[number], counts: TabCounts) => counts[viewKey(tab.view)] ?? 0
 
 /** The tabs as a top strip or a left rail. Same order and selection in both. */
 export function NavTabs({
@@ -65,6 +69,7 @@ export function NavTabs({
   onRailLabels,
   onSelect,
   forYouCount = 0,
+  agentsCount = 0,
   controls,
   notice,
   title,
@@ -72,6 +77,7 @@ export function NavTabs({
   titleAside,
 }: NavTabsProps) {
   const current = view ? viewKey(view) : ''
+  const counts: TabCounts = { [viewKey(FOR_YOU)]: forYouCount, [viewKey(AGENTS)]: agentsCount }
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
   const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
@@ -81,7 +87,7 @@ export function NavTabs({
   const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
     <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
-      <TopTabs current={current} forYouCount={forYouCount} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
+      <TopTabs current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
       {title ? (
         <div className={styles.stripCenter}>
           <StripTitle title={title} tickets={titleTickets} />
@@ -113,7 +119,7 @@ export function NavTabs({
         onValueChange={(v) => onSelect(viewFromKey(v))}
         items={FIXED.map((t) => ({
           value: viewKey(t.view),
-          label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, forYouCount)} />,
+          label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} />,
           tooltip: tip(t.name),
         }))}
       />
@@ -131,13 +137,13 @@ export function NavTabs({
 /** The horizontal strip: underlined tabs, one tab stop, arrow keys move the selection. */
 function TopTabs({
   current,
-  forYouCount,
+  counts,
   iconOnly,
   onSelect,
 }: {
   /** The selected view's key. */
   current: string
-  forYouCount: number
+  counts: TabCounts
   /** Only the tabs' icons show; each tab's name is its tooltip. */
   iconOnly: boolean
   /** Receives the picked tab's view key. */
@@ -186,7 +192,7 @@ function TopTabs({
             className={styles.tab}
             onClick={() => onSelect(value)}
           >
-            <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, forYouCount)} emphasis />
+            <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} emphasis />
           </TooltipButton>
         )
       })}
@@ -224,8 +230,8 @@ function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[
 }
 
 /**
- * Home's, Tasks', Agents' or Sites' name, or its icon with the name kept for screen readers; Tasks' count of due and overdue follow-ups
- * after it when there are any. The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
+ * Home's, Tasks', Agents' or Sites' name, or its icon with the name kept for screen readers; its count after it when
+ * above zero (Tasks' due and overdue follow-ups, Agents' running count). The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */
 function FixedLabel({

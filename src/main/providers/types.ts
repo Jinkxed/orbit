@@ -385,6 +385,8 @@ export const processAwayMessage = (keeperPid?: number | null): string =>
  */
 export class WriterHeldError extends Error {
   override readonly name = 'WriterHeldError'
+  /** The run's event for the message the hold refused, recorded and not marked unsent yet (RunSupervisor.sendRefused). */
+  messageSeq?: number
 }
 
 /** Why a message cannot go to a run while its Stop is under way. */

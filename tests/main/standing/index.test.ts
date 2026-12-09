@@ -108,6 +108,21 @@ describe('standingHub list', () => {
   })
 })
 
+describe('standingHub held', () => {
+  it('answers what the last reads hold and reads no source: nothing before any read, then what was read', async () => {
+    const app = reader('codex-app', [agent('codex-app', 'nightly', 'running')])
+    const desktop = reader('claude-desktop', [agent('claude-desktop', 'standup', 'scheduled')])
+    const { hub } = hubOf([app, desktop])
+    expect(await hub.held()).toEqual({ agents: [], problems: [] })
+    expect(app.read).not.toHaveBeenCalled()
+    await hub.invalidate('codex-app')
+    expect((await hub.held()).agents.map((a) => a.key)).toEqual(['codex-app:nightly'])
+    expect(desktop.read).not.toHaveBeenCalled()
+    await hub.list()
+    expect((await hub.held()).agents.map((a) => a.key).sort()).toEqual(['claude-desktop:standup', 'codex-app:nightly'])
+  })
+})
+
 describe('standingHub invalidate', () => {
   it('reads only that source again, and tells the windows once only when what it read changed', async () => {
     let agents = [agent('codex-app', 'nightly', 'scheduled')]
@@ -129,6 +144,42 @@ describe('standingHub invalidate', () => {
       ['claude-desktop:standup', 'scheduled'],
     ])
     expect(app.read).toHaveBeenCalledTimes(3)
+  })
+
+  it("tells the windows of a source's first read when the store prompted it, so a window holding no list reads it then", async () => {
+    const app = reader('codex-app', [agent('codex-app', 'nightly', 'running')])
+    const desktop = reader('claude-desktop', [])
+    const { hub, onChange } = hubOf([app, desktop])
+    // A scan's end reads the store first: the windows are told once.
+    await hub.invalidate('codex-app')
+    await waitUntil(() => expect(onChange).toHaveBeenCalledTimes(1))
+    // The window's list then answers from it, first-reading only the source no one read; that read tells no one.
+    expect((await hub.list()).agents.map((a) => a.key)).toEqual(['codex-app:nightly'])
+    expect(app.read).toHaveBeenCalledTimes(1)
+    expect(desktop.read).toHaveBeenCalledTimes(1)
+    // The next read that changes nothing tells no one either.
+    await hub.invalidate('codex-app')
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('tells the windows of a first read a list() began when the store prompts one meanwhile', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const app: StandingReader = {
+      id: 'codex-app',
+      read: vi.fn(async () => {
+        await gate
+        return [agent('codex-app', 'nightly', 'running')]
+      }),
+      link: async () => null,
+    }
+    const { hub, onChange } = hubOf([app])
+    const listed = hub.list()
+    // The scan's end lands while the list's first read is under way.
+    void hub.invalidate('codex-app')
+    release()
+    await listed
+    await waitUntil(() => expect(onChange).toHaveBeenCalledTimes(1))
   })
 
   it('tells the windows when a source starts failing, and when it recovers', async () => {

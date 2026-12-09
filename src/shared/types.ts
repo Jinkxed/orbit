@@ -16,7 +16,7 @@ import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
 import type { StandingList } from './standing'
-import type { AgentActionResult, AgentAuth, AgentDetection } from './agents'
+import type { AgentActionResult, AgentAuth, AgentDetection, UpdatableProvider } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
 import type { UsageSnapshot } from './usage'
 import type { DiscoveredModels } from './models'
@@ -522,6 +522,11 @@ export interface OrbitBridge {
      */
     install(provider: CliProvider): Promise<AgentActionResult>
     /**
+     * Updates an installed agent CLI by its own `update` command (Claude Code and Antigravity; Codex updates with the
+     * ChatGPT app). One per provider at a time: a second call joins the first. Fails with the end of what it printed.
+     */
+    update(provider: UpdatableProvider): Promise<AgentActionResult>
+    /**
      * Whether Claude Code says it is signed in, the only sign-in Orbit shows (Codex and Antigravity sign in on their
      * own). Read once and kept until a sign-in or a fresh detection.
      */
@@ -529,8 +534,8 @@ export interface OrbitBridge {
     /** Signs Claude Code in (`claude auth login`, in the browser), answered when it ends. */
     claudeSignIn(): Promise<AgentActionResult>
     /**
-     * Stops the provider's install or sign-in under way: its processes are killed, it answers ok false with its output
-     * and "Stopped", and the next install or sign-in starts afresh.
+     * Stops the provider's install, update or sign-in under way: its processes are killed, it answers ok false with its
+     * output and "Stopped", and the next one starts afresh.
      */
     stop(provider: CliProvider): Promise<void>
   }
@@ -749,6 +754,11 @@ export interface OrbitBridge {
   standing: {
     /** Every standing agent the local sources know now, with the last cloud fetch's; never fetches. */
     list(): Promise<StandingList>
+    /**
+     * What main holds from its reads so far, reading no store: what a window that just opened shows (the Agents tab's
+     * count) without making a source read its store before the session scan it reuses has run.
+     */
+    held(): Promise<StandingList>
     /**
      * Fetches the cloud sources again (Codex Cloud): always when `force` (the Refresh button), else only when the last
      * fetch is older than STANDING_REFRESH_AFTER_MS (arriving on the tab). A 'standing' change follows when what is

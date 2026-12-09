@@ -69,7 +69,7 @@ mkdir -p "$media/themes" "$media/full/themes"
 # An earlier shoot missing a scene (one from before the scene existed) is refused before anything is encoded, so the
 # media are never left half re-encoded.
 missing=""
-for n in board thread tasks agents sites sessions appearance dot cost cowork drag-to-group composer hero; do
+for n in board thread tasks agents sites sessions handoff appearance dot cost cowork drag-to-group composer hero; do
   for m in dark light; do
     case $n in drag-to-group | composer | hero) f="$raw/$n-$m.mp4" ;; *) f="$raw/$n-$m.png" ;; esac
     [ -f "$f" ] || missing="$missing $(basename "$f")"
@@ -77,7 +77,7 @@ for n in board thread tasks agents sites sessions appearance dot cost cowork dra
 done
 [ -z "$missing" ] || { echo "shoot.sh: $raw lacks$missing; shoot again without --from" >&2; exit 1; }
 # The cost and Cowork crops are shown at their full resolution already, so they have no full-size copy.
-for n in board thread tasks agents sites sessions appearance dot; do
+for n in board thread tasks agents sites sessions handoff appearance dot; do
   for m in dark light; do
     avif "$raw/$n-$m.png" "$media/$n-$m.avif" 1800
     avif "$raw/$n-$m.png" "$media/full/$n-$m.avif" iw 28

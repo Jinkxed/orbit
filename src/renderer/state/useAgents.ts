@@ -13,7 +13,7 @@ import {
   preferredAgent,
   withHidden,
 } from '../../shared/agents'
-import type { AgentActionResult, AgentAuth, AgentDefault, AgentDetection, DetectedAgents } from '../../shared/agents'
+import type { AgentActionResult, AgentAuth, AgentDefault, AgentDetection, DetectedAgents, UpdatableProvider } from '../../shared/agents'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
 
 export interface Agents {
@@ -73,7 +73,9 @@ export interface Agents {
   claudeAuth(): Promise<AgentAuth>
   /** Signs Claude Code in (in the browser), answered when it ends. */
   claudeSignIn(): Promise<AgentActionResult>
-  /** Stops the provider's install or sign-in under way, which then answers ok false. */
+  /** Updates an installed agent CLI by its own `update` command (main joins a second call to one running). */
+  update(p: UpdatableProvider): Promise<AgentActionResult>
+  /** Stops the provider's install, update or sign-in under way, which then answers ok false. */
   stop(p: CliProvider): Promise<void>
 }
 
@@ -93,6 +95,7 @@ const NO_DETECTION: Agents = {
   finishSetup: async () => Promise.reject(new Error('Agents are not available here')),
   setHidden: async () => Promise.reject(new Error('Agents are not available here')),
   install: async () => Promise.reject(new Error('Agents are not available here')),
+  update: async () => Promise.reject(new Error('Agents are not available here')),
   claudeAuth: async () => 'unknown',
   claudeSignIn: async () => Promise.reject(new Error('Agents are not available here')),
   stop: async () => {},
@@ -231,6 +234,7 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       finishSetup,
       setHidden,
       install,
+      update: bridge.agents.update,
       claudeAuth: bridge.agents.claudeAuth,
       claudeSignIn: bridge.agents.claudeSignIn,
       stop: bridge.agents.stop,

@@ -173,7 +173,7 @@ describe('App', () => {
       await backHome()
       expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+      fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
       await screen.findByRole('heading', { name: 'Agents' })
       await backHome()
       expect(attached()).toEqual(['Remove image 1', 'Remove report.pdf'])
@@ -306,7 +306,7 @@ describe('App', () => {
     render(<App bridge={bridge} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     expect(within(screen.getByRole('main')).getByRole('listitem', { name: /Rename the billing webhook handlers/ })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Agents' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^Agents/ })).toBeInTheDocument()
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
@@ -314,7 +314,7 @@ describe('App', () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     const nav = screen.getByRole('tablist', { name: 'Navigation' })
-    expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), 'Agents', 'Sites'])
+    expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites'])
     expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     const main = within(screen.getByRole('main'))
     expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()

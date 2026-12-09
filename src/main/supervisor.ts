@@ -13,7 +13,7 @@ import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import { isCliProvider } from '../shared/types'
 import type { AnswerResult, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
-import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
+import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_CONFIRM_MS, TERMINAL_PROMPT_WAIT_MS, TERMINAL_RECHECK_MAX_MS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
 import { discardKeeper, listKeepers } from './keeper/client'
 import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
@@ -309,6 +309,8 @@ export interface SupervisorOptions {
   providersKnown?: Promise<unknown>
   /** Default RECORD_RETRY_MS; tests shorten it. */
   recordRetryMs?: number
+  /** Default TERMINAL_PROMPT_WAIT_MS; tests shorten it. */
+  terminalPromptWaitMs?: number
   /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
   sessionTools?: () => boolean
   /** A run's Chrome by its provider (RunConfig.chrome), read as each run starts or resumes. Absent: left to the provider. */
@@ -346,6 +348,15 @@ export class RunSupervisor {
   private takingOver = new Set<string>()
   /** Runs whose session Orbit's terminal holds (openTerminal): no send of Orbit's goes there until it lets go. */
   private readonly terminalHeld = new Set<string>()
+  /**
+   * Held runs whose TUI took a prompt its record does not show yet (terminalSubmitted): when, and how many reads looked
+   * for it. Each counts at a quit (terminalTurnCount) until a read finds the record written since.
+   */
+  private readonly terminalSubmits = new Map<string, { at: number; reads: number }>()
+  /** The next record read for the prompts in terminalSubmits, while one is due. */
+  private terminalConfirm: NodeJS.Timeout | null = null
+  /** A read for them runs now: a prompt taken meanwhile waits for the next (confirmTerminalSoon). */
+  private terminalReading = false
   /** A quit is under way (closeForQuit): no run starts, and nothing more is sent to one. */
   private quitting = false
   /**
@@ -802,6 +813,8 @@ export class RunSupervisor {
     this.awayTimer = null
     if (this.unreadTimer) clearInterval(this.unreadTimer)
     this.unreadTimer = null
+    if (this.terminalConfirm) clearTimeout(this.terminalConfirm)
+    this.terminalConfirm = null
   }
 
   private assertOpen(): void {
@@ -876,6 +889,97 @@ export class RunSupervisor {
   /** Whether Orbit's terminal holds the run's session (openTerminal): nothing of Orbit's is sent there until it ends. */
   terminalHolds(runId: string): boolean {
     return this.terminalHeld.has(runId)
+  }
+
+  /**
+   * How many turns a quit would stop in Orbit's terminals: a TUI holding its run's session (terminalHeld) ends with
+   * Orbit. One whose session Orbit reads (observed: filed, as Orbit files Claude's at markContinuedElsewhere) counts
+   * while its record shows a turn in progress (the run's status follows it; its process is the TUI, live while it holds
+   * the session, so no staleness applies), or while a prompt it took is not in its record yet (terminalSubmitted). Any
+   * other held one (a session Orbit does not read, so it cannot see its turns) counts always. A TUI sharing the session
+   * (Codex's) is never held: its turns run in Orbit's app-server, past a quit.
+   */
+  terminalTurnCount(): number {
+    let n = 0
+    for (const runId of this.terminalHeld) {
+      const run = getRun(this.db, runId)
+      if (run && (!isObserved(run) || isActive(run.status) || this.terminalSubmits.has(runId))) n++
+    }
+    return n
+  }
+
+  /** Whether the TUI holding the run's session took a prompt whose turn its record does not show yet (terminalSubmitted). */
+  terminalTurnPending(runId: string): boolean {
+    return this.terminalSubmits.has(runId)
+  }
+
+  /**
+   * The TUI holding the run's session took a prompt (Enter): the turn it starts may not be in its record yet (Claude
+   * writes it once its prompt hooks ran, which can take seconds here). The run counts at a quit until a read finds that
+   * turn (confirmTerminalTurns).
+   */
+  terminalSubmitted(runId: string): void {
+    if (!this.terminalHeld.has(runId) || this.quitting) return
+    this.terminalSubmits.set(runId, { at: Date.now(), reads: 0 })
+    // Read soon for it, unless a read runs now: that one schedules the next as it ends.
+    if (this.terminalReading) return
+    if (this.terminalConfirm) clearTimeout(this.terminalConfirm)
+    this.terminalConfirm = null
+    this.confirmTerminalSoon()
+  }
+
+  /** Schedules the next read for the waiting prompts: TERMINAL_CONFIRM_MS, doubling with each read, at most TERMINAL_RECHECK_MAX_MS. */
+  private confirmTerminalSoon(): void {
+    if (this.terminalConfirm || this.terminalReading || this.terminalSubmits.size === 0 || this.quitting) return
+    const reads = Math.min(...[...this.terminalSubmits.values()].map((p) => p.reads))
+    this.terminalConfirm = setTimeout(
+      () => {
+        this.terminalConfirm = null
+        this.terminalReading = true
+        void this.confirmTerminalTurns().finally(() => {
+          this.terminalReading = false
+          this.confirmTerminalSoon()
+        })
+      },
+      Math.min(TERMINAL_CONFIRM_MS * 2 ** reads, TERMINAL_RECHECK_MAX_MS),
+    )
+    this.terminalConfirm.unref?.()
+  }
+
+  /**
+   * Reads the record of each run with a waiting prompt and applies it (the turn it started reads running). A prompt is
+   * done waiting once the record's last turn began at or after it, to its precision (a line the turn before wrote late
+   * is no sign of it). An Enter that started no turn (an empty line, a local command such as /status) never shows: a
+   * record read and still without one TERMINAL_PROMPT_WAIT_MS after it, well past any prompt hook's delay, lets it go.
+   * Until then, or while reads fail, the run still counts, never taken for idle, and is read again
+   * (confirmTerminalSoon). A quit waiting for idle then looks again (heldChanged).
+   */
+  private async confirmTerminalTurns(): Promise<void> {
+    await Promise.all(
+      [...this.terminalSubmits].map(async ([runId, prompt]) => {
+        prompt.reads++
+        try {
+          const run = getRun(this.db, runId)
+          // Ended, or a session Orbit does not read (counted whatever it does): nothing to wait for.
+          if (!run?.nativeRef || !this.terminalHeld.has(runId) || !isObserved(run)) return void this.terminalSubmits.delete(runId)
+          const history = await this.readHistory(run.provider, run.nativeRef)
+          if (this.quitting || !this.terminalHeld.has(runId)) return
+          if (transaction(this.db, () => applyRecord(this.db, runId, history))) {
+            this.broadcast()
+            this.notify('onThreadChanged', run)
+          }
+          const since = history?.precision === 's' ? Math.floor(prompt.at / 1000) * 1000 : prompt.at
+          const began = history?.turns.at(-1)?.startedAt
+          const shown = began != null && Date.parse(began) >= since
+          const noTurn = Date.now() - prompt.at >= (this.opts.terminalPromptWaitMs ?? TERMINAL_PROMPT_WAIT_MS)
+          // A newer prompt (one taken during the read) waits for a read of its own.
+          if ((shown || noTurn) && this.terminalSubmits.get(runId) === prompt) this.terminalSubmits.delete(runId)
+        } catch (err) {
+          console.warn(`[orbit] reading run ${runId}'s record after a terminal prompt failed: ${errorMessage(err)}`)
+        }
+      }),
+    )
+    this.opts.heldChanged?.()
   }
 
   /**
@@ -965,6 +1069,7 @@ export class RunSupervisor {
   async releaseTerminal(runId: string): Promise<void> {
     const run = getRun(this.db, runId)
     if (run?.nativeRef) this.adapters[run.provider].terminalEnded?.(run.nativeRef)
+    this.terminalSubmits.delete(runId)
     if (!this.terminalHeld.delete(runId)) return
     // A quit ends every terminal: the session stays as the TUI left it, read again at the next launch.
     if (this.quitting || !run) return
@@ -1395,8 +1500,10 @@ export class RunSupervisor {
     if (err instanceof WriterHeldError) {
       if (run.provider === 'codex' && run.nativeRef) this.appHeld.set(run.nativeRef, Date.now())
       // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
-      // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it.
+      // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it. Any
+      // other goes on to the app's queue, or its sender marks it (messageSeq).
       if (entry || message.command) this.recordUncertain(run.id, message.text, unsent)
+      else err.messageSeq = recordedSeq
       undoTakeover()
       restoreRun(this.db, run.id, run)
       this.broadcast()

@@ -16,10 +16,21 @@ export const NOTICE_BODY_CHARS = 500
 
 /** What the tools do for run `runId` (tools.ts): each resolves to the text the agent reads, or rejects with why. */
 export interface SessionToolHandlers {
-  start(runId: string, args: Record<string, unknown>): Promise<string>
+  /** `signal` aborts when the call's connection closes (its relay is gone): a wait under way ends with it. */
+  start(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
+  send(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
+  wait(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
+  read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
+}
+
+/** The tool calls under way for one run, so its CLI cancelling one (MCP notifications/cancelled) ends a wait in it. */
+export interface ToolCalls {
+  /** Runs call `id` with a signal that also aborts when the CLI cancels it (cancel). */
+  track<T>(id: string | number, signal: AbortSignal | undefined, call: (signal: AbortSignal) => Promise<T>): Promise<T>
+  cancel(id: string | number): void
 }
 
 /** The protocol version answered when the client asks for one Orbit does not list. */
@@ -29,6 +40,9 @@ const PROTOCOLS = new Set(['2024-11-05', '2025-03-26', LATEST_PROTOCOL])
 export const START_TOOL = 'start_side_session'
 export const LIST_TOOL = 'list_side_sessions'
 export const COST_TOOL = 'session_cost'
+export const SEND_TOOL = 'send_to_session'
+export const WAIT_TOOL = 'wait_for_session'
+export const READ_TOOL = 'read_session'
 export const NOTIFY_TOOL = 'notify'
 
 /**
@@ -51,13 +65,24 @@ export const INSTRUCTIONS =
   'Orbit runs this session. When the user asks you to start, spin up or hand work to child, side or parallel sessions, ' +
   `call ${START_TOOL} once per session: each runs on its own, shows under this session in Orbit, and starts knowing only ` +
   `the prompt you give it. Use ${LIST_TOOL} to see how the sessions you started are doing and what they answered. ` +
+  'To hand work back and forth between agents (one drafts, another builds, the first reviews), start the side session ' +
+  `with wait set to true, then continue that same session with ${SEND_TOOL} (wait true) for each round: each returns ` +
+  `the side session's whole reply once its turn ends. ${WAIT_TOOL} waits on one you started or sent to without waiting. ` +
+  `${READ_TOOL} reads any session on this Mac, its latest answer or its transcript, by its orbit:// link or by words ` +
+  'from its title. ' +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
   `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${COST_RULE} ` +
   `Call ${NOTIFY_TOOL} when the user asks to be notified, pinged or told when something happens, or when work running ` +
   'without them (a loop, a background job) finishes, fails or needs them; not at the end of an ordinary turn. ' +
   // agy keeps a session's first system-prompt append for good, so a session resumed while Orbit cannot serve its tools
   // still reads this text (providers/gemini/adapter.ts).
-  `Skip any step here that calls ${START_TOOL}, ${LIST_TOOL}, ${COST_TOOL} or ${NOTIFY_TOOL} when that tool is not in your tool list.`
+  `Skip any step here that calls ${START_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL} or ` +
+  `${NOTIFY_TOOL} when that tool is not in your tool list.`
+
+/** What the `wait` flag on start and send does, as both describe it. */
+const WAIT_DESCRIPTION =
+  'True to wait until its turn ends and get its whole reply back in this call; false (default) to return at once ' +
+  `while it works on its own (then ${WAIT_TOOL} or ${LIST_TOOL} for its reply).`
 
 const TOOLS = [
   {
@@ -79,11 +104,67 @@ const TOOLS = [
         provider: { type: 'string', enum: [...CLI_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
         model: { type: 'string', description: 'A model id of that provider. Default: this session\'s model, or the provider\'s default.' },
         folder: { type: 'string', description: 'The absolute folder it works in. Default: this session\'s folder.' },
+        wait: { type: 'boolean', description: WAIT_DESCRIPTION },
       },
       required: ['prompt'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: SEND_TOOL,
+    title: 'Send to a side session',
+    description:
+      'Sends a follow-up message to one of this session\'s side sessions, continuing its conversation (it remembers ' +
+      `what it did), instead of starting a new one: for a draft, review and revise loop with one agent. Takes the side ` +
+      `session's orbit:// link from ${START_TOOL} or ${LIST_TOOL}. Refused while its turn is still running (call ` +
+      `${WAIT_TOOL} first) or while it waits on the user, and for sessions that are not this session's side sessions.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'The side session\'s orbit:// link.' },
+        prompt: { type: 'string', description: 'The message to send it.' },
+        wait: { type: 'boolean', description: WAIT_DESCRIPTION },
+      },
+      required: ['session', 'prompt'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: WAIT_TOOL,
+    title: 'Wait for a side session',
+    description:
+      'Waits until one of this session\'s side sessions ends its current turn, then returns how it ended and its whole ' +
+      'reply. Returns at once with its latest reply when it is not working, and early when it needs the user (an ' +
+      'approval or a question): ask the user to answer it in Orbit, then wait again.',
+    inputSchema: {
+      type: 'object',
+      properties: { session: { type: 'string', description: 'The side session\'s orbit:// link.' } },
+      required: ['session'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: READ_TOOL,
+    title: 'Read a session',
+    description:
+      'Reads another session on this Mac that Orbit tracks (one Orbit runs, or one from the Claude app, Cowork, the ' +
+      'Codex app, Antigravity or a terminal): its latest answer, or its transcript (messages and tool calls, newest ' +
+      'page first). Name it by its orbit:// link, or search by words from its title, first message or folder; a search ' +
+      'that matches several lists them with their links. Read only, and local: nothing is fetched from the web.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'The session\'s orbit:// link.' },
+        query: { type: 'string', description: 'Words to find it by, instead of a link.' },
+        part: { type: 'string', enum: ['answer', 'transcript'], description: 'Its latest answer (default) or its transcript.' },
+        before: { type: 'integer', minimum: 1, description: 'For an earlier transcript page: the first message number to leave out (the page ends just before it).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: LIST_TOOL,
@@ -134,10 +215,10 @@ const text = (id: RequestId, body: string, isError = false) => result(id, { cont
  * The answer to one MCP message from run `runId`'s CLI, or null for a notification (nothing is sent back). A tool that
  * fails answers with its reason as an error result the model reads, never a protocol error.
  */
-export async function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string): Promise<object | null> {
+export async function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
   // A batch (MCP 2025-03-26): its answers as one array, in its order; nothing when it holds only notifications.
   if (Array.isArray(message)) {
-    const answers = (await Promise.all(message.map((m) => answerMcp(runId, m, tools, version)))).filter((a) => a !== null)
+    const answers = (await Promise.all(message.map((m) => answerMcp(runId, m, tools, version, signal, calls)))).filter((a) => a !== null)
     return message.length === 0 ? failure(null, -32600, 'Invalid request') : answers.length ? answers : null
   }
   if (!isRecord(message) || typeof message['method'] !== 'string') {
@@ -145,9 +226,13 @@ export async function answerMcp(runId: string, message: unknown, tools: SessionT
     return typeof id === 'string' || typeof id === 'number' ? failure(id, -32600, 'Invalid request') : null
   }
   const id = message['id']
-  // A notification (initialized, cancelled): nothing to answer.
-  if (typeof id !== 'string' && typeof id !== 'number') return null
   const params = isRecord(message['params']) ? message['params'] : {}
+  // A notification (initialized, cancelled): nothing to answer. One cancelling a call ends a wait under way in it.
+  if (typeof id !== 'string' && typeof id !== 'number') {
+    const cancelled = params['requestId']
+    if (message['method'] === 'notifications/cancelled' && (typeof cancelled === 'string' || typeof cancelled === 'number')) calls?.cancel(cancelled)
+    return null
+  }
   switch (message['method']) {
     case 'initialize': {
       const asked = params['protocolVersion']
@@ -162,20 +247,27 @@ export async function answerMcp(runId: string, message: unknown, tools: SessionT
       return result(id, {})
     case 'tools/list':
       return result(id, { tools: TOOLS })
-    case 'tools/call': {
-      const name = params['name']
-      const args = isRecord(params['arguments']) ? params['arguments'] : {}
-      try {
-        if (name === START_TOOL) return text(id, await tools.start(runId, args))
-        if (name === LIST_TOOL) return text(id, await tools.list(runId))
-        if (name === COST_TOOL) return text(id, await tools.cost(runId))
-        if (name === NOTIFY_TOOL) return text(id, await tools.notify(runId, args))
-      } catch (err) {
-        return text(id, errorMessage(err), true)
-      }
-      return failure(id, -32602, `Unknown tool ${JSON.stringify(name)}`)
-    }
+    case 'tools/call':
+      return calls ? calls.track(id, signal, (s) => callTool(runId, id, params, tools, s)) : callTool(runId, id, params, tools, signal)
     default:
       return failure(id, -32601, `Method not found: ${message['method']}`)
   }
+}
+
+/** Answers tools/call request `id` of run `runId`: the tool's text, or why it refused. */
+async function callTool(runId: string, id: RequestId, params: Record<string, unknown>, tools: SessionToolHandlers, signal: AbortSignal | undefined): Promise<object> {
+  const name = params['name']
+  const args = isRecord(params['arguments']) ? params['arguments'] : {}
+  try {
+    if (name === START_TOOL) return text(id, await tools.start(runId, args, signal))
+    if (name === SEND_TOOL) return text(id, await tools.send(runId, args, signal))
+    if (name === WAIT_TOOL) return text(id, await tools.wait(runId, args, signal))
+    if (name === READ_TOOL) return text(id, await tools.read(runId, args))
+    if (name === LIST_TOOL) return text(id, await tools.list(runId))
+    if (name === COST_TOOL) return text(id, await tools.cost(runId))
+    if (name === NOTIFY_TOOL) return text(id, await tools.notify(runId, args))
+  } catch (err) {
+    return text(id, errorMessage(err), true)
+  }
+  return failure(id, -32602, `Unknown tool ${JSON.stringify(name)}`)
 }

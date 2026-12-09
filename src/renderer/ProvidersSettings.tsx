@@ -32,7 +32,8 @@ const RESET_TICK_MS = 60_000
 
 /**
  * The Providers section of Settings: each provider in order with its brand mark, whether detection found it (with
- * Install while it is missing, and for Claude, Sign in while signed out), a Show
+ * Install while it is missing, for Claude, Sign in while signed out, and Update while Claude Code or Antigravity is
+ * installed: Codex updates with the ChatGPT app), a Show
  * checkbox, and under it the usage its CLI last reported (every window, how much is used, when it resets) or why there
  * is none. Turning Show off stores the provider in `providers.hidden` (useAgents' setHidden), which hides it everywhere
  * at once (pickers, setup, defaults, the usage corner); the last installed provider still shown cannot be hidden, so
@@ -132,8 +133,8 @@ export function ProvidersSettings({
 
 /**
  * One provider's band: its mark, name and what detection found (Checking while unknown or under way), with Install
- * while it is missing or Sign in while Claude is signed out, and its Show box; a failed install or sign-in under the
- * row; then, shown and installed, its usage and its lines (`children`).
+ * while it is missing, Sign in while Claude is signed out, or Update while installed, and its Show box; a failed
+ * install, update or sign-in (or what a finished update said) under the row; then, shown and installed, its usage and its lines (`children`).
  */
 function Provider({
   provider,
@@ -157,7 +158,7 @@ function Provider({
   const name = PROVIDER_NAME[provider]
   return (
     <div role="group" aria-label={name} className={styles.provider}>
-      <AgentStatus provider={provider} presence={presence} fallback={presence ? PRESENCE[presence] : 'Checking'}>
+      <AgentStatus provider={provider} presence={presence} fallback={presence ? PRESENCE[presence] : 'Checking'} noteClassName={styles.providerNote} updatable>
         {(status) => (
           <div className={styles.row}>
             <span className={styles.providerName}>

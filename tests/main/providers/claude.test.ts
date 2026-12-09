@@ -17,7 +17,7 @@ import { noSkills } from './fakeAppServer'
 import { EventHub } from '../../../src/main/providers/common'
 import { msg } from '../helpers'
 import { deferred } from '../../deferred'
-import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { useTempOrbitHome } from '../../processes'
 
 useTempOrbitHome()
@@ -204,7 +204,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     const on = setup('simple')
     await on.adapter.start(cfg({ runId: 'run-9', sessionTools: true }), msg('hi'))
     const args = on.spawned[0]!.args
-    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-9') } } })
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-9', 'claude'), timeout: CALL_LIMIT_S.claude * 1000 } } })
     const off = setup('simple')
     await off.adapter.start(cfg(), msg('hi'))
     expect(off.spawned[0]!.args).not.toContain('--mcp-config')
