@@ -137,6 +137,7 @@ const orbit: OrbitBridge = {
   },
   standing: {
     list: () => ipcRenderer.invoke('orbit:standing:list'),
+    held: () => ipcRenderer.invoke('orbit:standing:held'),
     refresh: (force) => ipcRenderer.invoke('orbit:standing:refresh', force),
     open: (key, runId) => ipcRenderer.invoke('orbit:standing:open', key, runId),
   },

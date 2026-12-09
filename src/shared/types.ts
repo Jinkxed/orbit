@@ -755,6 +755,11 @@ export interface OrbitBridge {
     /** Every standing agent the local sources know now, with the last cloud fetch's; never fetches. */
     list(): Promise<StandingList>
     /**
+     * What main holds from its reads so far, reading no store: what a window that just opened shows (the Agents tab's
+     * count) without making a source read its store before the session scan it reuses has run.
+     */
+    held(): Promise<StandingList>
+    /**
      * Fetches the cloud sources again (Codex Cloud): always when `force` (the Refresh button), else only when the last
      * fetch is older than STANDING_REFRESH_AFTER_MS (arriving on the tab). A 'standing' change follows when what is
      * listed changed; list() then reads it.

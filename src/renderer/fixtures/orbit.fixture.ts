@@ -325,7 +325,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const emit = (e: ChangeEvent) => {
     for (const cb of [...listeners]) cb(e)
   }
-
   /** A board row with its session's open checks (OutsideRow.checks, oldest first), as main's checksField adds them; none, no field. */
   const withChecks = (row: OutsideRow): OutsideRow => {
     const { checks: _, ...rest } = row
@@ -1430,6 +1429,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // now and broadcasts the change; open refuses what has nothing to open.
     standing: {
       list: async () => clone(standing),
+      // The fixture's stores are read at once, so what it holds is the list.
+      held: async () => clone(standing),
       refresh: async (force = false) => {
         const now = Date.now()
         if (!force && now - standingFetchedAt < STANDING_REFRESH_AFTER_MS) return

@@ -1222,8 +1222,19 @@ describe('Agents tab channels', () => {
   it('before the readers exist, list and refresh answer nothing and open refuses', async () => {
     const call = setup()
     await expect(call('orbit:standing:list')).resolves.toEqual({ agents: [], problems: [] })
+    await expect(call('orbit:standing:held')).resolves.toEqual({ agents: [], problems: [] })
     await expect(call('orbit:standing:refresh')).resolves.toBeUndefined()
     await expect(call('orbit:standing:open', 'codex-app:nightly')).rejects.toThrow('No source reads codex-app agents')
+  })
+
+  it('held answers only what was read, reading no store; once listed, the same agents', async () => {
+    const read = vi.fn(async () => [nightly])
+    const call = setup([{ id: 'codex-app', read, link: async () => null }])
+    await expect(call('orbit:standing:held')).resolves.toEqual({ agents: [], problems: [] })
+    expect(read).not.toHaveBeenCalled()
+    await call('orbit:standing:list')
+    await expect(call('orbit:standing:held')).resolves.toEqual({ agents: [nightly], problems: [] })
+    expect(read).toHaveBeenCalledTimes(1)
   })
 
   it("list answers the readers' agents and a failing reader's problem", async () => {

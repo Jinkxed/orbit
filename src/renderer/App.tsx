@@ -18,7 +18,7 @@ import { familyMembers, familyOf, rowTitle, sessionFamilies, sideSessionsUnder }
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
-import { runningNow } from './agents/running'
+import { liveRunningAgents, runningNow } from './agents/running'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchBar } from './search/Search'
@@ -213,7 +213,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
   }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
   // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use.
-  const running = useMemo(() => (view.kind === 'agents' ? runningNow(boardRows, now) : []), [view.kind, boardRows, now])
+  // Read on every view, for the tab's count: those jobs and the standing agents running live.
+  const running = useMemo(() => runningNow(boardRows, now), [boardRows, now])
+  const agentsCount = running.length + liveRunningAgents(orbit.standing, running)
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   /** Opens a board row's thread (a card, its tab, or a row in its side-session list). */
@@ -369,6 +371,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               // Settings.
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               forYouCount={forYouCount}
+              agentsCount={agentsCount}
               layout={layout}
               labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
               railWidth={orbit.railWidth}

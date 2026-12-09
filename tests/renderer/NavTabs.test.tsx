@@ -141,7 +141,7 @@ describe('NavTabs', () => {
   it('switching layout keeps selection and order, and both survive a restart', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
 
     // The layout toggle is on the settings page's General section; Back returns to the tab it was opened from.
@@ -149,14 +149,14 @@ describe('NavTabs', () => {
     fireEvent.click(within(screen.getByRole('tabpanel')).getByRole('radio', { name: 'Left' }))
     await waitFor(() => expect(nav()).toHaveAttribute('aria-orientation', 'vertical'))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
     await waitFor(async () => expect(await bridge.settings.get('ui.layout')).toBe('left'))
 
     first.unmount()
     render(<App bridge={bridge} />)
     await waitFor(() => expect(nav()).toHaveAttribute('aria-orientation', 'vertical'))
-    expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true')
   })
 
   it.each(['top', 'left'] as const)('icon-only labels in the %s layout keep every tab named and tooltipped, but show no names', (layout) => {
@@ -165,7 +165,7 @@ describe('NavTabs', () => {
     // Accessible names and tooltips say what each tab is; the due count still shows.
     expect(tooltipOf(strip.getByRole('tab', { name: 'Home' }))).toBe('Home')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Tasks 2' }))).toBe('Tasks')
-    expect(tooltipOf(strip.getByRole('tab', { name: 'Agents' }))).toBe('Agents')
+    expect(tooltipOf(strip.getByRole('tab', { name: /^Agents/ }))).toBe('Agents')
     expect(tooltipOf(strip.getByRole('tab', { name: 'Sites' }))).toBe('Sites')
     expect(strip.getAllByRole('tab')).toHaveLength(4)
     // Each tab shows an icon, and every name is only in screen-reader text (VisuallyHidden).
@@ -187,7 +187,7 @@ describe('NavTabs', () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
     // The stored view is in first: a view that arrives after the gear is pressed leaves Settings for it.
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     expect(tooltipOf(screen.getByRole('tab', { name: 'Home' }))).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Top nav labels' })).getByRole('radio', { name: 'Icons' }))
@@ -198,8 +198,8 @@ describe('NavTabs', () => {
 
     first.unmount()
     render(<App bridge={bridge} />)
-    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: 'Agents' }))).toBe('Agents'))
-    expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
+    await pollUntil(() => expect(tooltipOf(screen.getByRole('tab', { name: /^Agents/ }))).toBe('Agents'))
+    expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('in the left layout, Top nav and Left nav are set apart: one changes only its own nav', async () => {
@@ -227,7 +227,7 @@ describe('NavTabs', () => {
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === key ? Promise.reject(new Error('disk full')) : set(k, value)))
     render(<App bridge={bridge} />)
     // The stored view is in first: a view that arrives after the gear is pressed leaves Settings for it.
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     const panel = within(await openSettingsSection('General'))
     const toggles = within(panel.getByRole('radiogroup', { name: group }))
     fireEvent.click(toggles.getByRole('radio', { name: pick }))
@@ -260,7 +260,7 @@ describe('NavTabs', () => {
     // Nothing standing: the tab is there all the same, so the tab after it never moves.
     render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
     expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
     expect(onSelect).toHaveBeenCalledWith(AGENTS)
   })
 
@@ -298,7 +298,7 @@ describe('NavTabs', () => {
 
   it('Agents is selected only when it is the selection', () => {
     render(<NavTabs layout="top" {...base} view={AGENTS} />)
-    expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'false')
   })
@@ -306,14 +306,14 @@ describe('NavTabs', () => {
   it('Agents is a persisted selection that survives a restart and shows its page', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents' } })
     const first = render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     expect(screen.getByRole('heading', { name: 'Agents' })).toBeInTheDocument()
     first.unmount()
     render(<App bridge={bridge} />)
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Agents' })).toHaveAttribute('aria-selected', 'true'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('for-you'))
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('agents'))
   })
 
@@ -330,6 +330,16 @@ describe('NavTabs', () => {
     expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toContain('3')
   })
 
+  it.each(['top', 'left'] as const)('the Agents count shows only while something runs, on Agents alone (%s)', (layout) => {
+    const view = render(<NavTabs layout={layout} {...base} agentsCount={0} />)
+    expect(screen.getByRole('tab', { name: /Agents/ }).textContent).toBe('Agents')
+    view.rerender(<NavTabs layout={layout} {...base} agentsCount={4} />)
+    expect(screen.getByRole('tab', { name: /Agents/ }).textContent).toBe('Agents4')
+    // The count is Agents' own: Tasks and the rest show none.
+    expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks')
+    expect(screen.getByRole('tab', { name: /Sites/ }).textContent).toBe('Sites')
+  })
+
   it('Tasks is a persisted selection that survives a restart and never reads as Home', async () => {
     // The stored strings stay 'board', 'for-you', 'agents', 'sites' or a session's.
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'for-you' } })
@@ -340,7 +350,7 @@ describe('NavTabs', () => {
     first.unmount()
     render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'true'))
-    fireEvent.click(screen.getByRole('tab', { name: 'Agents' }))
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('agents'))
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('for-you'))

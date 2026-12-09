@@ -218,13 +218,16 @@ export function useOrbit(bridge: OrbitBridge) {
     }
   }, [bridge])
 
-  // Standing agents are read only while the Agents tab shows: once on arriving there, then on every 'standing'
-  // broadcast until it is left. Arriving also asks main to fetch the cloud sources when its last fetch is stale (Codex
-  // Cloud is fetched when the tab opens, not polled); a fetch that changes the list broadcasts, which rereads it. What
-  // was read stays held for the next arrival, so the tab never paints empty.
+  // Standing agents are read on every view, so the Agents tab's count holds what runs: what main holds when the window
+  // opens (held(), which reads no store: asking for the list sooner than the first session scan would make main read
+  // Claude's sessions before the scan does), then on every 'standing' broadcast, the first of which follows that scan
+  // (main's first read of a store tells the windows). A read answers from main's memory. Arriving at the tab
+  // reads too (a read that failed is tried again) and asks main to fetch the cloud sources when its last fetch is stale
+  // (Codex Cloud is fetched when the tab opens, not polled); a fetch that changes the list broadcasts, which rereads it.
+  // What was read stays held, so the tab never paints empty.
   const readStanding = useCallback(
-    () =>
-      bridge.standing.list().then(
+    (held = false) =>
+      (held ? bridge.standing.held() : bridge.standing.list()).then(
         (next) => {
           setStanding((old) => keep(old ?? undefined, next))
           setStandingReadError(null)
@@ -246,23 +249,27 @@ export function useOrbit(bridge: OrbitBridge) {
     },
     [bridge],
   )
-  const agentsShown = view.kind === 'agents'
   useEffect(() => {
-    if (!agentsShown) return
-    // Listening first, so the refresh's own broadcast is heard.
     const off = bridge.onChange((e) => {
       if (e.kind === 'standing') void readStanding()
     })
+    // What main already holds: a window opened after main's first reads (a reload, reopened from the Dock) hears no
+    // broadcast for them.
+    void readStanding(true)
+    return off
+  }, [bridge, readStanding])
+  const agentsShown = view.kind === 'agents'
+  useEffect(() => {
+    if (!agentsShown) return
     void readStanding()
     void refreshStanding(false)
-    return off
-  }, [bridge, agentsShown, readStanding, refreshStanding])
+  }, [agentsShown, readStanding, refreshStanding])
   const standingErrors = useMemo(
     () => [...new Set([standingRefreshError, standingReadError].filter((e): e is string => e !== null))],
     [standingRefreshError, standingReadError],
   )
 
-  // Published sites follow the standing agents' rules: read only while the Sites tab shows, once on arriving (with a
+  // Published sites are read only while the Sites tab shows (no count needs them elsewhere): once on arriving (with a
   // fetch of ChatGPT Sites when its last one is stale) and on every 'sites' broadcast; what was read stays held for the
   // next arrival.
   const readSites = useCallback(

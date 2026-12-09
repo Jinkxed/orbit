@@ -62,7 +62,12 @@ interface SourceEntry {
 export interface StandingHub {
   /** Every reader's agents as last read, sorted, with each failing reader's problem; a source never read is read first. */
   list(): Promise<StandingList>
-  /** Reads `source` again; when what it read differs from its last read, the windows are told once (onChange). */
+  /** What the last reads hold, reading no source: a source never read adds nothing. */
+  held(): Promise<StandingList>
+  /**
+   * Reads `source` again; when what it read differs from its last read, or it is the source's first read, the windows
+   * are told once (onChange).
+   */
   invalidate(source: StandingSourceId): Promise<void>
   /**
    * Fetches the network sources again (the readers with a refresh), each only when `force` or its last fetch is older
@@ -131,6 +136,19 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
     return changed
   }
 
+  /** Every source's last read, sorted, with each failing source's problem; a source never read adds nothing. */
+  function held(): StandingList {
+    const agents: StandingAgent[] = []
+    const problems: StandingProblem[] = []
+    for (const r of readers) {
+      const result = entries.get(r.id)!.result
+      if (!result) continue
+      if ('agents' in result) agents.push(...result.agents)
+      else problems.push(result.problem)
+    }
+    return { agents: agents.sort(compareAgents), problems }
+  }
+
   function read(source: StandingSourceId): Promise<void> {
     const entry = entries.get(source)
     if (!entry || disposed) return Promise.resolve()
@@ -143,17 +161,17 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
       // A source never read is read first; one whose first read is under way is waited on, not read again.
       const firstReads = [...entries].map(([source, entry]) => (entry.result ? null : (entry.reading ?? read(source))))
       await Promise.all(firstReads)
-      const agents: StandingAgent[] = []
-      const problems: StandingProblem[] = []
-      for (const r of readers) {
-        const result = entries.get(r.id)!.result
-        if (!result) continue
-        if ('agents' in result) agents.push(...result.agents)
-        else problems.push(result.problem)
-      }
-      return { agents: agents.sort(compareAgents), problems }
+      return held()
     },
-    invalidate: read,
+    held: async () => held(),
+    invalidate(source) {
+      // A first read the store prompted (a scan's end, a watch) tells the windows too, even when a list() began it: a
+      // window holding no list (it asked held() before any read) reads it then, the nav's Agents count. A first read a
+      // list() alone asks for answers that list, and tells no one.
+      const entry = entries.get(source)
+      if (entry && entry.text === null) entry.changed = true
+      return read(source)
+    },
     async refresh(force = false) {
       await Promise.all(
         readers.map(async (reader) => {

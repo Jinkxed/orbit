@@ -936,6 +936,7 @@ export function registerIpc(
   // the Refresh button); the hub tells every window when that changed the list. Open takes the link from the agent's
   // reader, built from what its store holds now, never from the renderer, and opens only an app's or a web page's link.
   handle('orbit:standing:list', () => standing()?.list() ?? { agents: [], problems: [] })
+  handle('orbit:standing:held', () => standing()?.held() ?? { agents: [], problems: [] })
   handle('orbit:standing:refresh', async (_e, force: unknown) => {
     if (force !== undefined && typeof force !== 'boolean') throw new Error('Invalid force')
     await standing()?.refresh(force)

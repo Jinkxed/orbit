@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agents } from '../../src/renderer/agents/Agents'
 import type { AgentsProps } from '../../src/renderer/agents/Agents'
-import { runningNow } from '../../src/renderer/agents/running'
+import { liveRunningAgents, runningNow } from '../../src/renderer/agents/running'
 import type { RunningJob } from '../../src/renderer/agents/running'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
@@ -473,12 +473,77 @@ describe('runningNow', () => {
   })
 })
 
+describe('liveRunningAgents', () => {
+  const list = (...agents: StandingAgent[]): StandingList => ({ agents, problems: [] })
+  const runningRun = { id: 'now', at: ago(3), result: 'running' as const, opens: true }
+
+  it('counts each live standing agent mid-run, nothing else', () => {
+    const standing = list(
+      agent({ key: 'live-run', name: 'Live and running', state: 'running', lastRun: runningRun }),
+      agent({ key: 'live-run-2', name: 'Also running', source: 'codex-app', provider: 'codex', state: 'running', lastRun: runningRun }),
+      agent({ key: 'sched', name: 'Only scheduled' }),
+      agent({ key: 'waits', name: 'Waits on Chad', state: 'needs-you' }),
+      agent({ key: 'paused', name: 'Paused', state: 'paused', enabled: false }),
+    )
+    expect(liveRunningAgents(standing, [])).toBe(2)
+  })
+
+  it('leaves out a run known only as of a fetch, which may have ended since', () => {
+    const cloud = agent({ key: 'codex-cloud:t', name: 'Cloud run', source: 'codex-cloud', state: 'running', freshness: { kind: 'as-of', at: ago(240) } })
+    expect(liveRunningAgents(list(cloud), [])).toBe(0)
+  })
+
+  it('counts none before the standing list is read', () => {
+    expect(liveRunningAgents(null, [job({ key: 'a', label: 'one' })])).toBe(0)
+  })
+
+  it('leaves out an agent that is an Orbit session while Running now has its jobs, so the dot counts once', () => {
+    const dot = agent({ key: 'dot:room', name: 'your dot', source: 'dot', provider: 'dot', schedule: null, enabled: null, state: 'running', session: { type: 'run', id: 'dot-run' } })
+    const dotTask = job({ key: 'run:dot-run:t1', label: 'Delegated task', ref: { type: 'run', id: 'dot-run' } })
+    const elsewhere = job({ key: 'outside:o16:j1', label: 'Other job' })
+    // Its task runs: the task is what counts.
+    expect(liveRunningAgents(list(dot), [dotTask, elsewhere])).toBe(0)
+    // Running with no job (the dot typing): the agent itself counts.
+    expect(liveRunningAgents(list(dot), [elsewhere])).toBe(1)
+  })
+})
+
 describe('the Agents tab in the app', () => {
+  it('shows what runs as a count on its tab before the tab is opened: the board’s jobs and live standing runs', async () => {
+    const seed = sampleSeed()
+    seed.outside = []
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    const shell: BackgroundJob = { id: 'j-seats', kind: 'shell', name: 'pnpm test', startedAt: recent, activity: null }
+    seed.runs = [run({ id: 'r-seats', provider: 'claude', title: 'Reconcile seats', nativeRef: 'n-seats', status: 'running', startedAt: recent, lastEventAt: recent })]
+    seed.runJobs = { 'r-seats': [shell] }
+    // One live standing agent mid-run, one cloud run known only as of a fetch, one only scheduled: only the first counts.
+    const now = { id: 'now', at: recent, result: 'running' as const, opens: true }
+    seed.standing = {
+      agents: [
+        agent({ key: 'claude-desktop:brief', name: 'Morning brief', state: 'running', lastRun: now, runs: [now] }),
+        agent({ key: 'codex-cloud:t', name: 'Cloud run', source: 'codex-cloud', provider: 'codex', schedule: null, enabled: null, state: 'running', freshness: { kind: 'as-of', at: recent } }),
+        agent({ key: 'claude-desktop:weekly', name: 'Weekly' }),
+      ],
+      problems: [],
+    }
+    const bridge = createFixtureBridge(seed)
+    const list = vi.spyOn(bridge.standing, 'list')
+    const held = vi.spyOn(bridge.standing, 'held')
+    render(<App bridge={bridge} />)
+    // Home shows; the tab was never opened, and its count says what runs: the run's job and the live agent.
+    const tab = await screen.findByRole('tab', { name: /^Agents/ })
+    await waitFor(() => expect(tab.textContent).toBe('Agents2'))
+    expect(screen.queryByRole('heading', { name: 'Agents' })).not.toBeInTheDocument()
+    // The window asked only for what main holds: no list, which would read a store before the session scan does.
+    expect(held).toHaveBeenCalled()
+    expect(list).not.toHaveBeenCalled()
+  })
+
   it('opens from its tab with the sample: every section, and Go to session shows that session', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const open = vi.spyOn(bridge.standing, 'open')
     render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
     expect(await screen.findByRole('heading', { name: 'Agents' })).toBeInTheDocument()
     await waitFor(() => expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep']))
     expect(region('Scheduled')).toHaveTextContent("Couldn't read Claude scheduled tasks")
@@ -502,7 +567,7 @@ describe('the Agents tab in the app', () => {
     seed.runJobs = { ...seed.runJobs, 'r-seats': [shell] }
     const bridge = createFixtureBridge(seed)
     render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
     const row = await within(await screen.findByRole('region', { name: 'Running now' })).findByRole('listitem', { name: 'pnpm test in Reconcile seats' })
     expect(rowNames('Running now').filter((n) => n === 'pnpm test in Reconcile seats')).toHaveLength(1)
     fireEvent.click(within(row).getByRole('button', { name: 'Go to session Reconcile seats' }))
@@ -513,12 +578,15 @@ describe('the Agents tab in the app', () => {
   it('Refresh reads the list again, so a read that failed clears once one succeeds, though nothing changed', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const list = bridge.standing.list.bind(bridge.standing)
-    vi.spyOn(bridge.standing, 'list').mockRejectedValueOnce(new Error('standing store unreadable')).mockImplementation(list)
+    // The store fails every read (the launch read and the tab's arrival read) until it recovers.
+    let unreadable = true
+    vi.spyOn(bridge.standing, 'list').mockImplementation(() => (unreadable ? Promise.reject(new Error('standing store unreadable')) : list()))
     // A fetch that changes nothing broadcasts nothing.
     vi.spyOn(bridge.standing, 'refresh').mockResolvedValue(undefined)
     render(<App bridge={bridge} />)
-    fireEvent.click(await screen.findByRole('tab', { name: 'Agents' }))
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
     expect(await screen.findByText('standing store unreadable')).toBeInTheDocument()
+    unreadable = false
     fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
     await waitFor(() => expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep']))
     expect(screen.queryByText('standing store unreadable')).not.toBeInTheDocument()
