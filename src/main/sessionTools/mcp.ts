@@ -10,6 +10,10 @@ import type { RequestId } from '../providers/jsonrpc'
 import { SESSION_TOOLS_SERVER } from './launch'
 import { FENCED_PROVIDERS } from './fence'
 
+/** The longest title and body a notify call may pass (longer is refused): a notification shows a line or two. */
+export const NOTICE_TITLE_CHARS = 100
+export const NOTICE_BODY_CHARS = 500
+
 /** What the tools do for run `runId` (tools.ts): each resolves to the text the agent reads, or rejects with why. */
 export interface SessionToolHandlers {
   /** `signal` aborts when the call's connection closes (its relay is gone): a wait under way ends with it. */
@@ -19,6 +23,7 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
+  notify(runId: string, args: Record<string, unknown>): Promise<string>
 }
 
 /** The tool calls under way for one run, so its CLI cancelling one (MCP notifications/cancelled) ends a wait in it. */
@@ -38,6 +43,7 @@ export const COST_TOOL = 'session_cost'
 export const SEND_TOOL = 'send_to_session'
 export const WAIT_TOOL = 'wait_for_session'
 export const READ_TOOL = 'read_session'
+export const NOTIFY_TOOL = 'notify'
 
 /**
  * When a session writes its cost to a ticket (Chad, 2026-12-07, TOOL-296): itself, with its own Linear tool, only for a
@@ -66,9 +72,11 @@ export const INSTRUCTIONS =
   'from its title. ' +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
   `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${COST_RULE} ` +
+  `Call ${NOTIFY_TOOL} when the user asks to be notified, pinged or told when something happens, or when work running ` +
+  'without them (a loop, a background job) finishes, fails or needs them; not at the end of an ordinary turn. ' +
   // agy keeps a session's first system-prompt append for good, so a session resumed while Orbit cannot serve its tools
   // still reads this text (providers/gemini/adapter.ts).
-  `Skip any step here that calls ${START_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL} or ${COST_TOOL} ` +
+  `Skip any step here that calls ${START_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL} or ${NOTIFY_TOOL} ` +
   'when that tool is not in your tool list.'
 
 /** What the `wait` flag on start and send does, as both describe it. */
@@ -176,6 +184,24 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: NOTIFY_TOOL,
+    title: 'Notify the user',
+    description:
+      'Shows the user a desktop notification from this session, which opens this session in Orbit when clicked. Use it ' +
+      'when the user asked to be notified, or when work running without them finishes, fails or needs them. Keep the ' +
+      'title to a few words and the body to a sentence or two: what happened and what, if anything, the user should do.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: `What happened, in a few words (at most ${NOTICE_TITLE_CHARS} characters).` },
+        body: { type: 'string', description: `More detail, a sentence or two (at most ${NOTICE_BODY_CHARS} characters).` },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ] as const
 
 /** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
@@ -239,6 +265,7 @@ async function callTool(runId: string, id: RequestId, params: Record<string, unk
     if (name === READ_TOOL) return text(id, await tools.read(runId, args))
     if (name === LIST_TOOL) return text(id, await tools.list(runId))
     if (name === COST_TOOL) return text(id, await tools.cost(runId))
+    if (name === NOTIFY_TOOL) return text(id, await tools.notify(runId, args))
   } catch (err) {
     return text(id, errorMessage(err), true)
   }

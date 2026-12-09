@@ -48,6 +48,7 @@ import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
 import type { TurnWaits } from './sessionTools/waits'
+import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
 import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
@@ -220,6 +221,8 @@ export interface IpcOptions {
    * they block in, told of run changes by the supervisor's owner.
    */
   sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits }
+  /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
+  showNotice?: ShowNotice
   pushRename?: PushRename
   shells?: ShellRuns
   /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
@@ -296,6 +299,7 @@ export function registerIpc(
     providerShown,
     approvals = null,
     sessionTools,
+    showNotice,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
     terminals,
@@ -725,7 +729,7 @@ export function registerIpc(
   // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
   // wait after it is not part of it.
   if (sessionTools) {
-    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits)
+    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice)
     sessionTools.server.bind({
       start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
       send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
@@ -733,6 +737,7 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
+      notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
     })
   }
   early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)

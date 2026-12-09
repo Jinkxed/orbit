@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
@@ -9,6 +9,7 @@ const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers 
   read: vi.fn(async (runId: string, args: Record<string, unknown>) => `read for ${runId}: ${String(args['session'])}`),
   list: vi.fn(async (runId: string) => `list for ${runId}`),
   cost: vi.fn(async (runId: string) => `cost for ${runId}`),
+  notify: vi.fn(async (runId: string, args: Record<string, unknown>) => `notified for ${runId}: ${String(args['title'])}`),
   ...over,
 })
 
@@ -29,7 +30,7 @@ describe('the orbit MCP server', () => {
     )
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
-      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions or session_cost when that tool is not in your tool list\.$/,
+      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
     )
     // The loop (TOOL-376): start with wait, then continue the same session with send_to_session; read any session by link.
     expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
@@ -42,8 +43,8 @@ describe('the orbit MCP server', () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL])
-    const [start, send, wait, read, list, cost] = res.result.tools
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL])
+    const [start, send, wait, read, list, cost, notify] = res.result.tools
     expect(send!.inputSchema['required']).toEqual(['session', 'prompt'])
     expect(Object.keys(send!.inputSchema['properties'] as object)).toEqual(['session', 'prompt', 'wait'])
     expect(send!.annotations['readOnlyHint']).toBe(false)
@@ -53,6 +54,10 @@ describe('the orbit MCP server', () => {
     expect(read!.inputSchema['required']).toBeUndefined()
     expect(Object.keys(read!.inputSchema['properties'] as object)).toEqual(['session', 'query', 'part', 'before'])
     expect(read!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false })
+    expect(notify!.inputSchema['required']).toEqual(['title'])
+    expect(Object.keys(notify!.inputSchema['properties'] as object)).toEqual(['title', 'body'])
+    expect(notify!.annotations['readOnlyHint']).toBe(false)
+    expect(INSTRUCTIONS).toContain(`Call ${NOTIFY_TOOL} when the user asks to be notified`)
     // session_cost takes nothing and changes nothing; the ticket rule is said once, in the instructions, never repeated
     // in its description.
     expect(cost!.inputSchema).toEqual({ type: 'object', properties: {}, additionalProperties: false })
@@ -84,6 +89,9 @@ describe('the orbit MCP server', () => {
       result: { content: [{ type: 'text', text: 'cost for run-1' }] },
     })
     expect(tools.cost).toHaveBeenCalledWith('run-1')
+    expect(await ask({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: NOTIFY_TOOL, arguments: { title: 'Build done' } } }, tools)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'notified for run-1: Build done' }] },
+    })
   })
 
   it('send, wait and read go to their tools, the waiting ones with the call\'s abort signal', async () => {

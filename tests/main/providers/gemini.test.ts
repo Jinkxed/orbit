@@ -22,7 +22,7 @@ type Json = Record<string, unknown>
 /** Every tool the orbit MCP server lists, as agy names it (`mcp_<server>_<tool>`): auto lets each through, a new one too. */
 const ORBIT_TOOL_NAMES = await (async () => {
   const unused = () => Promise.reject(new Error('not called'))
-  const listed = (await answerMcp('run-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { start: unused, send: unused, wait: unused, read: unused, list: unused, cost: unused }, '0')) as {
+  const listed = (await answerMcp('run-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { start: unused, send: unused, wait: unused, read: unused, list: unused, cost: unused, notify: unused }, '0')) as {
     result: { tools: { name: string }[] }
   }
   return listed.result.tools.map((tool) => `mcp_orbit_${tool.name}`)
@@ -284,7 +284,7 @@ describe('GeminiAdapter', () => {
     }
 
     it('covers each of the server\'s tools', () => {
-      expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost'])
+      expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost', 'mcp_orbit_notify'])
     })
 
     it.each(ORBIT_TOOL_NAMES)('%s goes through with allow_once, asking nothing', async (name) => {

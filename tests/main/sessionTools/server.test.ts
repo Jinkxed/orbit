@@ -39,6 +39,7 @@ const handlers: SessionToolHandlers = {
   read: async (runId) => `read under ${runId}`,
   list: async (runId) => `children of ${runId}`,
   cost: async (runId) => `cost of ${runId}`,
+  notify: async (runId) => `notified for ${runId}`,
 }
 
 /**
@@ -161,6 +162,7 @@ describe('the session tools relay and socket', () => {
       },
       list: async () => 'listed',
       cost: async () => 'cost',
+      notify: async () => 'notified',
     })
     // The start finishes only once the list's answer was printed: had the relay held the list behind it, neither would end.
     const out = await relay(

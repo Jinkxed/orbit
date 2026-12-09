@@ -11,6 +11,9 @@ import { TASKS, validate } from '../../../src/main/housekeeping/prompts'
 import { judgeWaiting } from '../../../src/main/housekeeping/waiting'
 import type { Housekeeper } from '../../../src/main/housekeeping/types'
 import { AGENT_MESSAGE_CHARS } from '../../../src/shared/untrusted'
+import { useTempOrbitHome } from '../../processes'
+
+useTempOrbitHome()
 
 // A ticket refresh as Claude answers it: stream-json with a Linear read that returned (see claude.test.ts).
 const TICKETS_STDOUT = [
