@@ -45,7 +45,7 @@ export const FOR_YOU_DEFAULTS: Record<ForYouProvider, { model: string; effort?: 
  */
 export function forYouEffort(provider: ForYouProvider, model: string): string | null {
   const { effort } = FOR_YOU_DEFAULTS[provider]
-  return effort !== undefined && effortAllowed(model, effort) ? effort : null
+  return effort !== undefined && effortAllowed(model, effort, provider) ? effort : null
 }
 
 /** Whether a stored value names a provider Tasks can run on. */
@@ -70,11 +70,11 @@ export interface ForYouChoice {
 export function forYouChoice(stored: { provider: string | null; model: string | null }, preferred: CliProvider, detected: DetectedAgents | null): ForYouChoice {
   const kept = isForYouProvider(stored.provider) ? stored.provider : null
   const { agent, stale } = agentFor(kept, preferred, detected)
-  const model = stored.model === null ? undefined : findModel(stored.model)
+  const model = findModel(stored.model ?? undefined, kept ?? undefined)
   const modelOf = (p: ForYouProvider) => {
     if (model?.provider === p && !model.retired) return model.id
     const fallback = FOR_YOU_DEFAULTS[p].model
-    return findModel(fallback)?.retired ? availableDefault(p) : fallback
+    return findModel(fallback, p)?.retired ? availableDefault(p) : fallback
   }
   const shown = kept ?? preferred
   return { provider: agent, model: modelOf(agent), shown: { provider: shown, model: modelOf(shown) }, stale }

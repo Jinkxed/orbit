@@ -1,6 +1,6 @@
 import { InputControlItem, Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { modelShown, providerCatalog } from '../shared/models'
+import { modelKey, modelShown, providerCatalog } from '../shared/models'
 import type { ModelInfo } from '../shared/models'
 import type { CliProvider } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
@@ -23,7 +23,7 @@ export function ModelsSettings({ provider }: { provider: CliProvider }) {
   const firstOlder = models.findIndex((m) => m.current === false)
   const toggle = (model: ModelInfo) => {
     setError(null)
-    setShown(model.id, !modelShown(model, shown)).catch((err: unknown) => setError(saveFailed(err)))
+    setShown(modelKey(model.id, model.provider), !modelShown(model, shown)).catch((err: unknown) => setError(saveFailed(err)))
   }
   return (
     <>

@@ -254,7 +254,7 @@ export function SendDialog({
                 </Text>
               </Dialog.Title>
               <Text variant="body-sm" tone="secondary" as="span" className={styles.agent}>
-                {`${PROVIDER_LABEL[choice.provider]} · ${agentLabel(choice.model, choice.fast, choice.effort)}`}
+                {`${PROVIDER_LABEL[choice.provider]} · ${agentLabel(choice.model, choice.fast, choice.effort, choice.provider)}`}
                 <Text variant="body-sm" tone="tertiary" as="span">
                   {' (your default)'}
                 </Text>

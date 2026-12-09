@@ -219,6 +219,7 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     const detected = hidden ? withHidden(raw, hidden) : null
     const storedHidden = hidden ?? []
     const shownHidden = effectiveHidden(raw, storedHidden)
+    const preferred = preferredAgent(detected, stored)
     return {
       detected,
       raw,
@@ -226,10 +227,10 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       storedHidden,
       stored,
       onboarded,
-      preferred: preferredAgent(detected, stored),
+      preferred,
       refresh,
       setPreferred,
-      saved,
+      saved: stored && preferred !== stored ? null : saved,
       setDefault,
       finishSetup,
       setHidden,

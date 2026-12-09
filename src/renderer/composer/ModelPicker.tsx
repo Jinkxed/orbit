@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot'
-import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelLabel as label, pickerRows, supportsFast } from '../../shared/models'
+import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelKey, modelLabel as label, modelShown, otherModelRoute, pickerRows, supportsFast } from '../../shared/models'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
 import { HostMark } from '../board/brands'
@@ -74,12 +74,13 @@ export function ModelPicker({
   /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
   look?: DropdownLook
 }) {
-  const { model: value, fast } = choice
+  const { fast } = choice
+  const value = modelKey(choice.model, choice.provider)
   const dot = useDot().status
   // The dot's row: while found or failed (dotRow), and whatever its state while it is the pick, so a pick never vanishes
   // from under the trigger; then it says why it cannot start (dotUnavailable).
   const dotShown = dotRow(dot) ?? (offerOneConversation && value === DOT_MODEL ? { label: dotDisplayName(dot), unavailable: true } : null)
-  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(value, fast)
+  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(choice.model, fast, null, choice.provider)
   const shown = note ? `${named} ${note}` : named
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
   const { detected, hidden } = useAgents()
@@ -103,8 +104,12 @@ export function ModelPicker({
   // The models Chad's checklist shows, and the chosen one whether shown or not, read again when discovery changes the
   // catalog (useModels' version). The dot's model starts the top group: pickerRows lists only the agent CLIs' models.
   const { shown: checked, version } = useModels()
+  const chosen = findModel(value)
+  const other = chosen && otherModelRoute(chosen)
+  const alternate = other && modelShown(other, checked) ? availability(other.provider) : null
+  const keep = rowAvailability(value).unavailable && alternate?.listed && !alternate.unavailable ? undefined : value
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog pickerRows reads
-  const picker = useMemo(() => pickerRows(checked, value), [checked, value, version])
+  const picker = useMemo(() => pickerRows(checked, keep), [checked, keep, version])
   const top = [DOT_MODEL, ...picker.top].filter(listed)
   const rest = picker.more.filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
@@ -114,7 +119,7 @@ export function ModelPicker({
   useEffect(() => {
     if (open) refreshClaudeVersion()
   }, [open, refreshClaudeVersion])
-  const fastBlocked = fastUnavailable(value, claudeVersion)
+  const fastBlocked = fastUnavailable(choice.model, claudeVersion, choice.provider)
   // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable).
   const rows = [...top, MORE, ...(moreOpen ? rest : []), ...(supportsFast(value) || fastBlocked ? [FAST] : [])]
   const [active, setActive] = useState(0)

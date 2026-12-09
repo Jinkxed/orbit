@@ -247,6 +247,7 @@ function StartComposer({ mode, blocked = null, note = null, ...shell }: ShellPro
           <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} />
           <EffortPicker
             model={picks.choice.model}
+            provider={picks.choice.provider}
             effort={picks.choice.effort}
             disabled={sending}
             onPick={(effort) => picks.setPicked({ ...picks.choice, effort })}
@@ -595,7 +596,7 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
   const dotName = dotDisplayName(useDot().status)
   // The model's name follows the catalog: one discovered later shows its name, not its id.
   useModels()
-  const model = dot ? dotName : mode.model && findModel(mode.model) ? modelLabel(mode.model) : PROVIDER_LABEL[mode.provider]
+  const model = dot ? dotName : mode.model && findModel(mode.model, mode.provider) ? modelLabel(mode.model, mode.provider) : PROVIDER_LABEL[mode.provider]
   return (
     <>
       {mode.agent ? (
@@ -685,7 +686,8 @@ function useStartPicks(mode: StartComposerMode) {
   // the preferred agent's).
   const [picked, setPicked] = useState<AgentChoice | null>(null)
   const choice = useShownChoice(
-    picked ?? (child && findModel(child.model) ? choiceForModel(child.model, child.fast, child) : startingChoice(preferred, saved, child?.fast)),
+    picked ?? (child && findModel(child.model, child.provider) ? choiceForModel(child.model, child.fast, child, child.provider) : startingChoice(preferred, saved, child?.fast)),
+    child !== null,
   )
   // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
   // board's remembered folder.

@@ -130,6 +130,23 @@ const ALLOWED = { outcome: { outcome: 'selected', optionId: 'allow' } }
 const tempDir = (prefix: string, under = tmpdir()) => realpathSync(mkdtempSync(join(under, prefix)))
 
 describe('GeminiAdapter', () => {
+  it('checks Max against the thinking levels returned after choosing Claude on Antigravity', async () => {
+    const model = { id: 'model', type: 'select', options: [{ value: 'claude-opus-5-5' }] }
+    const thought = { id: 'thought_level', type: 'select', options: [{ value: 'high' }] }
+    const { adapter, agent } = setup(WRITE_AND_RUN, {}, (a) => {
+      a.handlers.set('session/new', () => ({ sessionId: SESSION, configOptions: [model, thought] }))
+      a.handlers.set('session/set_config_option', (params) => params['configId'] === 'model'
+        ? { configOptions: [model, { ...thought, options: [...thought.options, { value: 'max' }] }] }
+        : {})
+    })
+    await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'max' }), msg('Go'))
+    expect(configCalls(agent())).toEqual([['model', 'claude-opus-5-5'], ['thought_level', 'max'], ['mode', 'default']])
+    await adapter.setEffort('run-1', 'high')
+    await adapter.setEffort('run-1', 'max')
+    expect(configCalls(agent()).slice(-2)).toEqual([['thought_level', 'high'], ['thought_level', 'max']])
+    adapter.dispose()
+  })
+
   it('starts a session and maps a real turn with two approvals to Orbit events', async () => {
     const { adapter, agent, spawned, events, types, of, waitFor } = setup(WRITE_AND_RUN)
     const { nativeRef } = await adapter.start(cfg({ effort: 'high' }), msg('Create a file hello.txt containing the word orbit'))

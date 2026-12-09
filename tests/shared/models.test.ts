@@ -16,6 +16,7 @@ import {
   fastUnavailable,
   findModel,
   listedModels,
+  modelKey,
   modelShown,
   parseShown,
   pickerRows,
@@ -24,8 +25,10 @@ import {
   SEED_CATALOG,
   setDiscovered,
   speedChangeable,
+  startingChoice,
   supportsFast,
   switchableModels,
+  withModelShown,
   type ModelInfo,
 } from '../../src/shared/models'
 import { markCurrent } from '../../src/shared/modelFamilies'
@@ -447,5 +450,67 @@ describe('retired models', () => {
     // A run on it may keep it, and no other run may switch to it.
     expect(switchableModels({ origin: 'orbit', outside: null, model: 'gpt-6-sol' })).toContain('gpt-6-sol')
     expect(switchableModels({ origin: 'orbit', outside: null, model: 'gpt-6.2-sol' })).not.toContain('gpt-6-sol')
+  })
+})
+
+
+describe('Claude models offered through Gemini', () => {
+  const id = 'claude-opus-5-5'
+  const cloud: ModelInfo = { id, provider: 'gemini', label: 'Claude Opus 5.5', efforts: ['high', 'max'] }
+  const cloudKey = modelKey(id, 'gemini')
+
+  const opusRows = (shown: Record<string, boolean>, keep?: string) => {
+    const { top, more } = pickerRows(shown, keep)
+    return [...top, ...more].filter((key) => key === id || key === cloudKey)
+  }
+
+  it('preserves the selected route when discovery adds, removes or restores the other route', () => {
+    setDiscovered({ claude: [], gemini: [cloud] })
+    const useGemini = withModelShown({}, cloudKey, true)
+    setDiscovered({ gemini: [cloud] })
+    expect(opusRows(useGemini)).toEqual([cloudKey])
+
+    setDiscovered({ gemini: [] })
+    expect(opusRows(useGemini)).toEqual([id])
+    const useClaude = withModelShown(useGemini, id, true)
+    setDiscovered({ gemini: [cloud] })
+    expect(opusRows(useClaude)).toEqual([id])
+  })
+
+  it('keeps the effective choice visible when the checked route cannot be used', () => {
+    setDiscovered({ gemini: [cloud] })
+    const useGemini = withModelShown({}, cloudKey, true)
+    expect(opusRows(useGemini, id)).toEqual([id])
+    expect(opusRows(useGemini, cloudKey)).toEqual([cloudKey])
+  })
+
+  it('can toggle a native alias with no Gemini counterpart', () => {
+    const alias: ModelInfo = { id: 'opus', provider: 'claude', label: 'Opus' }
+    setDiscovered({ claude: [alias] })
+    const hidden = withModelShown({}, alias.id, false)
+    expect(modelShown(alias, hidden)).toBe(false)
+    expect(modelShown(alias, withModelShown(hidden, alias.id, true))).toBe(true)
+  })
+
+  it('preserves a legacy Gemini Max default and resolves its retired model for existing sessions', () => {
+    const legacy = { ...cloud, id: id + '-max' }
+    setDiscovered({ gemini: [legacy] })
+    expect(startingChoice('gemini', { model: legacy.id, effort: 'high', fast: false })).toEqual({
+      provider: 'gemini', model: id, effort: 'max', fast: false,
+    })
+
+    setDiscovered({ claude: [], gemini: [legacy] })
+    expect(opusRows({ [id]: false, [legacy.id]: true })).toEqual([cloudKey])
+
+    setDiscovered({ gemini: [{ ...legacy, retired: true }] })
+    expect(findModel(legacy.id, 'gemini')).toMatchObject({ id, retired: true })
+    expect(opusRows({})).toEqual([id])
+  })
+
+  it('reads the original raw model ID in a saved Gemini default', () => {
+    setDiscovered({ gemini: [cloud] })
+    expect(startingChoice('gemini', { model: id, effort: 'max', fast: false })).toEqual({
+      provider: 'gemini', model: id, effort: 'max', fast: false,
+    })
   })
 })

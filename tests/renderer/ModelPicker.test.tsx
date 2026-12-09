@@ -8,7 +8,7 @@ import { runAgent } from '../../src/renderer/composer/RunSettings'
 import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
 import { DotProvider } from '../../src/renderer/state/useDot'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
-import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { shownChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
@@ -59,6 +59,76 @@ describe('ModelPicker with discovered models', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6 Sol'))
     openMore()
     expect(screen.getByRole('option', { name: 'GPT-6 Sol' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('routes a new session to the chosen provider even when its default used the same model through the other provider', async () => {
+    const sample = sampleModels()
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      models: { ...sample, gemini: [
+        ...sample.gemini!,
+        { id: 'claude-opus-5-5', provider: 'gemini', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'] },
+      ] },
+    })
+    const onStart = vi.fn(async () => {})
+    render(
+      <AgentsProvider bridge={bridge}>
+        <ModelsProvider bridge={bridge}>
+          <SessionComposer mode={{ kind: 'start', onStart, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: bridge.settings }} />
+        </ModelsProvider>
+      </AgentsProvider>,
+    )
+    const model = () => screen.getByRole('button', { name: /^Model: / })
+    await waitFor(() => expect(model()).toHaveAccessibleName('Model: Opus 5.5'))
+    await act(() => bridge.settings.set(MODELS_SHOWN_KEY, '{"claude-opus-5-5":false,"gemini:claude-opus-5-5":true}'))
+    await waitFor(() => expect(model()).toHaveAccessibleName('Model: Claude Opus 5.5'))
+    fireEvent.click(model())
+    openMore()
+    expect(screen.getAllByRole('option', { name: /Opus 5\.5/ })).toHaveLength(1)
+    expect(screen.getByRole('option', { name: 'Claude Opus 5.5' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('option', { name: 'Fast' })).not.toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole('listbox', { name: 'Model' }), { key: 'Escape' })
+    const message = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(message, { target: { value: 'Go' } })
+    fireEvent.keyDown(message, { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'gemini', model: 'claude-opus-5-5', effort: 'high', fast: false,
+    })))
+  })
+
+  it.each(['saved Gemini default', 'Gemini-only install'] as const)('keeps Opus available on a %s', async (scenario) => {
+    const model = 'claude-opus-5-5'
+    const solo = scenario === 'Gemini-only install'
+    const bridge = createFixtureBridge({
+      agents: solo ? { ...everyAgent('installed'), claude: 'missing' } : everyAgent('installed'),
+      settings: {
+        [AGENT_PREFERRED_KEY]: 'gemini',
+        ...(solo ? {} : { [AGENT_DEFAULT_KEY]: JSON.stringify({ model, effort: 'max', fast: false }) }),
+      },
+      models: { gemini: [{ id: model, provider: 'gemini', label: 'Claude Opus 5.5', efforts: ['high', 'max'] }] },
+    })
+    const onStart = vi.fn(async () => {})
+    render(
+      <AgentsProvider bridge={bridge}>
+        <ModelsProvider bridge={bridge}>
+          <SessionComposer mode={{ kind: 'start', onStart, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: bridge.settings }} />
+        </ModelsProvider>
+      </AgentsProvider>,
+    )
+    const trigger = screen.getByRole('button', { name: /^Model: / })
+    await waitFor(() => expect(trigger).toHaveAccessibleName(solo ? 'Model: Gemini 4 Hydrogen' : 'Model: Claude Opus 5.5'))
+    fireEvent.click(trigger)
+    openMore()
+    const opus = await screen.findByRole('option', { name: 'Claude Opus 5.5' })
+    expect(screen.getAllByRole('option', { name: /Opus 5\.5/ })).toHaveLength(1)
+    expect(opus).not.toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(opus)
+    const message = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(message, { target: { value: 'Go' } })
+    fireEvent.keyDown(message, { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'gemini', model, effort: solo ? 'high' : 'max',
+    })))
   })
 
   it('a models change adding a newer Opus puts it first', async () => {

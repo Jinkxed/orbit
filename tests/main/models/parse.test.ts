@@ -150,6 +150,17 @@ describe('parseAgyModels', () => {
     ])
   })
 
+  it('includes Max with the other thinking levels for Claude on Antigravity', () => {
+    const actual = parseAgyModels([
+      'claude-opus-5-5-max\tClaude Opus 5.5 (Max)',
+      'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+      'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+    ].join('\n'))
+    expect(actual).toEqual([
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', provider: 'gemini', current: true, efforts: ['low', 'high', 'max'] },
+    ])
+  })
+
   it('reads two models and their versions, and a line with no level as a model with no efforts of its own', () => {
     const models = parseAgyModels('gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4.1-neon-high\tGemini 4.1 Neon (High)\ngemini-5-argon\tGemini 5 Argon\n')
     expect(models).toEqual([

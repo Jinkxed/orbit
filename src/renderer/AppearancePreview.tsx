@@ -153,7 +153,7 @@ function ComposerPreview() {
         <HStack gap="gap-xs" align="center" className={composer.pickers}>
           <Button hierarchy="ghost" size="sm" iconOnly startIcon={<Paperclip />} aria-label="Attach files" />
           <ModelPicker choice={choice} onChange={noop} />
-          <EffortPicker model={choice.model} effort={choice.effort} onPick={noop} />
+          <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} onPick={noop} />
           <FolderPicker value="/Users/me/orbit" recent={[]} onChange={noop} onChoose={noop} />
           <PermissionPicker value="auto" onChange={noop} />
         </HStack>

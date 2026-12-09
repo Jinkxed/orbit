@@ -9,7 +9,7 @@ import { realpath } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { AGENT_DEFAULT_KEY, parseAgentDefault } from '../../shared/agents'
+import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, parseAgentDefault } from '../../shared/agents'
 import { choiceForModel, findModel, startingChoice } from '../../shared/models'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { isObserved } from '../../shared/outside'
@@ -263,14 +263,17 @@ const protectedWhy = (folder: string) =>
  * provider's too, fast when the model offers it).
  */
 function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provider' | 'model'>) {
-  const provider = args.provider ?? (args.model ? findModel(args.model)?.provider : undefined) ?? parent.provider
+  const provider = args.provider ?? (args.model ? (findModel(args.model, parent.provider) ?? findModel(args.model))?.provider : undefined) ?? parent.provider
   if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('A side session runs on claude, codex or gemini, never the dot')
-  const starting = (p: Provider) => startingChoice(p, parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))).model
-  const own = findModel(parent.model)?.provider === parent.provider ? parent.model : starting(parent.provider)
+  const saved = parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))
+  const preferred = getSetting(db, AGENT_PREFERRED_KEY)
+  const savedModel = saved && (preferred === 'gemini' ? findModel(saved.model, 'gemini') ?? findModel(saved.model) : findModel(saved.model))
+  const starting = (p: Provider) => startingChoice(p, savedModel?.provider === p ? saved : null).model
+  const own = findModel(parent.model, parent.provider)?.id ?? starting(parent.provider)
   const model = args.model ?? (provider === parent.provider ? own : starting(provider))
-  const found = findModel(model)
-  if (!found || found.provider !== provider) throw new Error(`${model} is not a ${provider} model Orbit knows`)
-  return choiceForModel(found.id, parent.fast, parent)
+  const found = findModel(model, provider)
+  if (!found) throw new Error(`${model} is not a ${provider} model Orbit knows`)
+  return choiceForModel(found.id, parent.fast, parent, provider)
 }
 
 /**

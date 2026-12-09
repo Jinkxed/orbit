@@ -1,8 +1,8 @@
 import { useMemo } from 'react'
 import type { VoiceStart } from '../views'
-import { allowedEffort, availableDefault, choiceForModel, findModel, startingChoice, supportsFast } from '../../shared/models'
-import type { AgentDefault } from '../../shared/agents'
-import type { AgentChoice, OrbitBridge, Provider } from '../../shared/types'
+import { allowedEffort, availableDefault, choiceForModel, findModel, modelShown, otherModelRoute, startingChoice, supportsFast } from '../../shared/models'
+import { foundMissing, isHiddenProvider, type AgentDefault } from '../../shared/agents'
+import { isCliProvider, type AgentChoice, type OrbitBridge, type Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
 
@@ -16,7 +16,7 @@ export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', code
 export function useStartingChoice(): AgentChoice {
   const { version } = useModels()
   const { preferred, saved } = useAgents()
-  return useMemo(() => startingChoice(preferred, saved), [preferred, saved, version])
+  return useShownChoice(useMemo(() => startingChoice(preferred, saved), [preferred, saved, version]))
 }
 
 /**
@@ -26,7 +26,7 @@ export function useStartingChoice(): AgentChoice {
  * their provider.
  */
 export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider, saved: AgentDefault | null): AgentChoice =>
-  hidden.includes(choice.provider) ? choiceForModel(startingChoice(preferred, saved).model, choice.fast, choice) : choice
+  hidden.includes(choice.provider) ? choiceForModel(startingChoice(preferred, saved).model, choice.fast, choice, preferred) : choice
 
 /**
  * The choice as the catalog has it now: a retired model (its CLI no longer lists it, such as a New run after a run on
@@ -36,9 +36,9 @@ export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], pr
  * it refuses. Unchanged, the same object.
  */
 export function fitChoice(choice: AgentChoice): AgentChoice {
-  if (findModel(choice.model)?.retired) return choiceForModel(availableDefault(choice.provider), choice.fast, choice)
-  const effort = allowedEffort(choice.model, choice.effort)
-  const fast = choice.fast && supportsFast(choice.model)
+  if (findModel(choice.model, choice.provider)?.retired) return choiceForModel(availableDefault(choice.provider), choice.fast, choice, choice.provider)
+  const effort = allowedEffort(choice.model, choice.effort, choice.provider)
+  const fast = choice.fast && supportsFast(choice.model, choice.provider)
   return effort === choice.effort && fast === choice.fast ? choice : { ...choice, effort, fast }
 }
 
@@ -47,10 +47,19 @@ export function fitChoice(choice: AgentChoice): AgentChoice {
  * to the catalog (fitChoice). A catalog change (useModels) renders the caller again, so a choice it builds from the
  * catalog (choiceForModel), or one picked before the change, is read again on the models main discovered.
  */
-export function useShownChoice(choice: AgentChoice): AgentChoice {
-  useModels()
-  const { hidden, preferred, saved } = useAgents()
-  return fitChoice(shownChoice(choice, hidden, preferred, saved))
+export function useShownChoice(choice: AgentChoice, keepProvider = false): AgentChoice {
+  const { shown, version } = useModels()
+  const { hidden, preferred, saved, detected } = useAgents()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog read by findModel and fitChoice.
+  return useMemo(() => {
+    const available = fitChoice(shownChoice(choice, hidden, preferred, saved))
+    const model = findModel(available.model, available.provider)
+    const other = model && otherModelRoute(model)
+    if (!keepProvider && model && other && !modelShown(model, shown) && modelShown(other, shown) && !isHiddenProvider(hidden, other.provider) && !foundMissing(detected, other.provider)) {
+      return choiceForModel(other.id, available.fast, available, other.provider)
+    }
+    return available
+  }, [choice, hidden, preferred, saved, detected, shown, version, keepProvider])
 }
 
 /** Whether a session started from a composer opens its thread ('open', the default) or stays where Chad is ('stay'). */

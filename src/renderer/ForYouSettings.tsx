@@ -12,7 +12,7 @@ import {
   forYouMode,
   isForYouProvider,
 } from '../shared/foryou'
-import { listedModels } from '../shared/models'
+import { listedModels, modelKey } from '../shared/models'
 import type { OrbitBridge } from '../shared/types'
 import styles from './Settings.module.css'
 import { SettingsError, StaleNote } from './HousekeepingPicker'
@@ -99,7 +99,10 @@ export function ForYouSettings({ settings }: { settings: OrbitBridge['settings']
           name="Model"
           options={modelsOf(shown.provider, modelsShown, shown.model)}
           value={shown.model}
-          onValueChange={(v) => write({ ...stored, model: v }, [[FOR_YOU_MODEL_KEY, v]])}
+          onValueChange={(v) => {
+            const model = modelKey(v, shown.provider)
+            write({ ...stored, model }, [[FOR_YOU_MODEL_KEY, model]])
+          }}
           size="xs"
           hierarchy="secondary"
         />

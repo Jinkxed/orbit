@@ -1,5 +1,6 @@
 import { HStack, Text } from '@orbit/design-system'
 import { useCallback, useState } from 'react'
+import { modelKey } from '../shared/models'
 import { type AgentChoice, isCliProvider } from '../shared/types'
 import { ModelPicker } from './composer/ModelPicker'
 import { EffortPicker, type DropdownLook } from './composer/RunSettings'
@@ -28,7 +29,7 @@ export function DefaultModelPicker() {
     (next: AgentChoice) => {
       if (!isCliProvider(next.provider)) return
       setError(null)
-      setDefault({ model: next.model, effort: next.effort, fast: next.fast }, next.provider).catch((err: unknown) => setError(saveFailed(err)))
+      setDefault({ model: modelKey(next.model, next.provider), effort: next.effort, fast: next.fast }, next.provider).catch((err: unknown) => setError(saveFailed(err)))
     },
     [setDefault],
   )
@@ -40,7 +41,7 @@ export function DefaultModelPicker() {
         </Text>
         <HStack gap="gap-sm" align="center">
           <ModelPicker choice={choice} onChange={pick} look={SETTINGS_LOOK} />
-          <EffortPicker model={choice.model} effort={choice.effort} look={SETTINGS_LOOK} onPick={(effort) => pick({ ...choice, effort })} />
+          <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} look={SETTINGS_LOOK} onPick={(effort) => pick({ ...choice, effort })} />
         </HStack>
       </div>
       {error && <SettingsError error={error} />}

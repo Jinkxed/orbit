@@ -8,7 +8,7 @@ import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
 import { SOURCE_LABEL } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
-import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, speedChangeable, supportsFast, switchableModels } from '../shared/models'
+import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, geminiModelId, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import { isCliProvider } from '../shared/types'
 import type { AnswerResult, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
@@ -1129,8 +1129,8 @@ export class RunSupervisor {
     if (opts.forkFrom && opts.forkFrom.provider !== provider) throw new Error('A session forks only into its own provider')
     const defaults = DEFAULT_MODEL[provider]
     const model = opts.model ?? defaults.model
-    if (opts.fast && !supportsFast(model)) throw new Error(`Fast mode is not available on ${model}`)
-    assertEffort(model, opts.effort)
+    if (opts.fast && !supportsFast(model, provider)) throw new Error(`Fast mode is not available on ${model}`)
+    assertEffort(model, opts.effort, provider)
     const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? instruction })
     const run = transaction(this.db, () => {
       const created = createRun(this.db, {
@@ -1138,7 +1138,7 @@ export class RunSupervisor {
         untitled: attachmentsTitle(message.images),
         provider,
         model,
-        effort: opts.effort === undefined ? defaultEffort(model) : opts.effort,
+        effort: opts.effort === undefined ? defaultEffort(model, provider) : opts.effort,
         fast: opts.fast === true,
         permissionProfile: opts.permissionProfile ?? 'auto',
         folder: opts.folder ?? '',
@@ -1861,21 +1861,19 @@ export class RunSupervisor {
   private async changeEffort(runId: string, effort: string): Promise<void> {
     const run = this.requireRun(runId)
     if (!effortChangeable(run)) throw new Error(`Effort is not available on ${run.model}`)
-    assertEffort(run.model, effort)
-    if (run.effort === effort) return
-    this.storeSettings(run, { effort })
-    await this.tellEffort(run, effort)
-  }
-
-  /**
-   * Tells the run's adapter the effort stored for it (changeEffort). A refusal rejects, and the run goes back to the
-   * effort its session has (`run`'s), unless another change came in meanwhile, which is now the run's.
-   */
-  private async tellEffort(run: Run, effort: string): Promise<void> {
+    assertEffort(run.model, effort, run.provider)
+    const model = run.provider === 'gemini' ? geminiModelId(run.model) : run.model
+    const renamed = model !== run.model
+    if (run.effort === effort && !renamed) return
+    // Commit the base ID with a newly picked effort in a legacy Max run, so resuming honors the new level.
+    this.storeSettings(run, { effort, ...(renamed ? { model } : {}) })
     try {
       await this.adapters[run.provider].setEffort?.(run.id, effort)
     } catch (err) {
-      if (getRun(this.db, run.id)?.effort === effort) this.storeSettings(run, { effort: run.effort })
+      const current = getRun(this.db, run.id)
+      if (current?.effort === effort && current.model === model) {
+        this.storeSettings(run, { effort: run.effort, ...(renamed ? { model: run.model } : {}) })
+      }
       throw err
     }
   }
@@ -1890,7 +1888,7 @@ export class RunSupervisor {
       )
     }
     if (run.model === model) return
-    const next = choiceForModel(model, run.fast, run)
+    const next = choiceForModel(model, run.fast, run, run.provider)
     this.storeSettings(run, next)
     const adapter = this.adapters[run.provider]
     let modelTold = false
@@ -1992,7 +1990,7 @@ export class RunSupervisor {
         console.warn(`[orbit] run ${runId} stays at effort ${cfg.effort ?? 'default'}: ${errorMessage(err)}`)
         // A model switched to meanwhile that does not take the launched effort goes back with it, in the store and the
         // session (changeModel's rule): a run never stays on a model at a level the model does not take.
-        if (wanted.model === launched.model || effortAllowed(wanted.model, launched.effort)) this.storeSettings(run, { effort: launched.effort })
+        if (wanted.model === launched.model || effortAllowed(wanted.model, launched.effort, wanted.provider)) this.storeSettings(run, { effort: launched.effort })
         else await this.revertSwitch(launched, wanted, wanted.fast !== launched.fast)
       }
     })

@@ -1,8 +1,10 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { findModel, MODELS_SHOWN_KEY, parseShown, setDiscovered } from '../../shared/models'
+import { findModel, modelKey, MODELS_SHOWN_KEY, parseShown, providerCatalog, setDiscovered, withModelShown } from '../../shared/models'
+import { foundMissing } from '../../shared/agents'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 import { useBridgeRead } from './useBridgeRead'
+import { useAgents } from './useAgents'
 
 export interface Models {
   /**
@@ -10,7 +12,7 @@ export interface Models {
    * catalog under the provider renders again.
    */
   version: number
-  /** Chad's checklist overrides (`models.shown`): model id to shown or not, only where he changed the default. */
+  /** Chad's checklist overrides (`models.shown`): model key to shown or not, only where he changed the default. */
   shown: Record<string, boolean>
   /**
    * Shows or hides a model in pickers, at once, and stores it. A choice that matches the model's default (current models
@@ -34,17 +36,6 @@ const ModelsContext = createContext<Models>(NO_MODELS)
 
 const modelsChanged = (e: ChangeEvent) => e.kind === 'models'
 const shownChanged = (e: ChangeEvent) => e.kind === 'settings' && e.key === MODELS_SHOWN_KEY
-
-/**
- * The overrides with a model shown or hidden. A choice that matches the model's default (current models shown, older
- * ones not) drops its override, so the model follows the default again.
- */
-function withPick(overrides: Record<string, boolean>, id: string, on: boolean): Record<string, boolean> {
-  const next = { ...overrides, [id]: on }
-  const model = findModel(id)
-  if (model && (model.current !== false) === on) delete next[id]
-  return next
-}
 
 /** A checklist pick not written yet, shown over the stored overrides until its write answers. */
 interface ShownPick {
@@ -98,10 +89,25 @@ export function ModelsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     pending.current = next(pending.current)
     setPicks(pending.current)
   }, [])
+  const { hidden, detected, stored: preferred, saved } = useAgents()
+  const claudeUnavailable = hidden.includes('claude') || foundMissing(detected, 'claude')
+  const geminiUnavailable = hidden.includes('gemini') || foundMissing(detected, 'gemini')
+  const geminiDefault = preferred === 'gemini' && !geminiUnavailable ? saved?.model : undefined
   const shown = useMemo(() => {
     const base = written && (!stored || stored.seq <= written.after) ? written.shown : (stored?.shown ?? NO_OVERRIDES)
-    return picks.reduce((all, p) => withPick(all, p.id, p.on), base)
-  }, [picks, stored, written])
+    const overrides = picks.reduce((all, p) => withModelShown(all, p.id, p.on), base)
+    if (geminiUnavailable || (!claudeUnavailable && !geminiDefault)) return overrides
+    const savedGeminiModel = findModel(geminiDefault, 'gemini')
+    const defaults = providerCatalog('gemini').flatMap((model): [string, true][] => {
+      const key = modelKey(model.id, 'gemini')
+      if (key === model.id || model.retired || overrides[key] !== undefined || overrides[model.id] === false) return []
+      // An old saved Gemini default names its route via agent.preferred. With no usable Claude CLI, offer current cloud models.
+      return model === savedGeminiModel || (claudeUnavailable && model.current !== false) ? [[key, true]] : []
+    })
+    return defaults.length ? { ...overrides, ...Object.fromEntries(defaults) } : overrides
+  // version stands for the catalog read by providerCatalog and findModel.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picks, stored, written, claudeUnavailable, geminiUnavailable, geminiDefault, version])
 
   // The last write asked, which the next one waits on.
   const writes = useRef<Promise<unknown>>(Promise.resolve())
@@ -113,7 +119,7 @@ export function ModelsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
         try {
           // The picks up to this one (each later one has its own write), over the overrides stored now.
           const upTo = pending.current.slice(0, pending.current.indexOf(mine) + 1)
-          const next = upTo.reduce((all, p) => withPick(all, p.id, p.on), await readShown())
+          const next = upTo.reduce((all, p) => withModelShown(all, p.id, p.on), await readShown())
           await bridge.settings.set(MODELS_SHOWN_KEY, JSON.stringify(next))
           setWritten({ after: reads.current, shown: next })
         } finally {

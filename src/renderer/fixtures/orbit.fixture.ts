@@ -684,7 +684,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     return {
       parent: ref,
       provider,
-      model: r && findModel(r.model)?.provider === provider ? r.model : DEFAULT_MODEL[provider].model,
+      model: r ? (findModel(r.model, provider)?.id ?? DEFAULT_MODEL[provider].model) : DEFAULT_MODEL[provider].model,
       fast: r?.fast ?? false,
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
@@ -1096,7 +1096,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       send: async (req) => {
         const { group } = liveTaskGroup(req.groupId)
         const { provider, model } = req.choice
-        if (findModel(model)?.provider !== provider) throw new Error(`Unknown ${provider} model ${model}`)
+        if (!findModel(model, provider)) throw new Error(`Unknown ${provider} model ${model}`)
         const folder = req.folder ?? group.folder
         const out: SendResult = { started: [], failed: [], boardGroupId: null }
         for (const todoId of new Set(req.todoIds)) {
@@ -1178,7 +1178,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // As main moves it (choiceForModel): a level or Fast the new model lacks resets.
       setModel: async (runId, model) => {
         const r = run(runId)
-        const { effort, fast } = choiceForModel(model, r.fast, r)
+        const { effort, fast } = choiceForModel(model, r.fast, r, r.provider)
         relaunchSetting(runId, { model, effort, fast })
       },
       continue: async (runId, text, images) => {

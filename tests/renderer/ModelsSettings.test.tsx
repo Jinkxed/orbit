@@ -44,6 +44,41 @@ describe('ModelsSettings', () => {
     expect(boxes().map((b) => b.getAttribute('aria-checked'))).toEqual([...Array(4).fill('true'), ...Array(9).fill('false')])
   })
 
+  it('selects one route for Anthropic models, including from a cached catalog with Max as a second entry', async () => {
+    const models = sampleModels()
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      settings: { [MODELS_SHOWN_KEY]: '{"claude-opus-5-5":true,"claude-opus-5-5-max":true}' },
+      models: { ...models, gemini: [
+        ...models.gemini!,
+        { id: 'claude-opus-5-5-max', provider: 'gemini', label: 'Claude Opus 5.5' },
+        { id: 'claude-opus-5-5', provider: 'gemini', label: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
+      ] },
+    })
+    render(
+      <ModelsProvider bridge={bridge}>
+        <ModelsSettings provider="claude" />
+        <ModelsSettings provider="gemini" />
+      </ModelsProvider>,
+    )
+    const native = () => list().getByRole('checkbox', { name: 'Opus 5.5' })
+    const google = () => within(screen.getByRole('group', { name: 'Gemini models' })).getByRole('checkbox', { name: 'Claude Opus 5.5' })
+    await waitFor(() => expect(google()).not.toBeChecked())
+    expect(native()).toBeChecked()
+    fireEvent.click(google())
+    expect(native()).not.toBeChecked()
+    expect(google()).toBeChecked()
+    await waitFor(async () => expect(JSON.parse((await bridge.settings.get(MODELS_SHOWN_KEY))!)).toMatchObject({
+      'claude-opus-5-5': false, 'gemini:claude-opus-5-5': true,
+    }))
+    fireEvent.click(native())
+    expect(native()).toBeChecked()
+    expect(google()).not.toBeChecked()
+    await waitFor(async () => expect(JSON.parse((await bridge.settings.get(MODELS_SHOWN_KEY))!)).toMatchObject({
+      'claude-opus-5-5': true, 'gemini:claude-opus-5-5': false,
+    }))
+  })
+
   it('checking an older model writes models.shown with it', async () => {
     const bridge = setup()
     await loaded()

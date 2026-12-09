@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
 import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedModels, modelLabel, supportsFast, switchableModels } from '../../shared/models'
-import type { OrbitBridge, Run } from '../../shared/types'
+import type { OrbitBridge, Provider, Run } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
 import { useAgents } from '../state/useAgents'
@@ -19,6 +19,7 @@ import styles from './RunSettings.module.css'
  * can switch to (switchableModels: its provider's).
  */
 export interface RunAgent {
+  provider?: Provider
   model: string
   fast: boolean
   effort: string | null
@@ -38,9 +39,10 @@ export type RunSettingChanges = Pick<OrbitBridge['runs'], 'setFast' | 'setEffort
  */
 export function runAgent(run: Run | null | undefined, changes: RunSettingChanges, shown: Record<string, boolean> = {}): RunAgent | undefined {
   if (!run || !controllable(run)) return undefined
-  const provider = findModel(run.model)!.provider
+  const { provider } = run
   const listed = new Set(listedModels(provider, shown, run.model).map((m) => m.id))
   return {
+    provider,
     model: run.model,
     fast: run.fast,
     effort: run.effort,
@@ -78,6 +80,7 @@ function fastHint(fast: boolean, blocked: { needs: string; has: string } | null,
 export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: boolean }) {
   useModels()
   const { model, fast, effort, models, onFast, onEffort, onModel } = agent
+  const provider = agent.provider ?? findModel(model)?.provider
   const [error, setError] = useState<string | null>(null)
   const [latest] = useState(() => ({ id: 0 }))
   const run = (work: () => Promise<unknown>) => {
@@ -88,20 +91,21 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
     })
   }
   const { version, refresh } = useClaudeVersion()
-  const needs = fastUnavailable(model, version)
+  const needs = fastUnavailable(model, version, provider)
+  const offersFast = supportsFast(model, provider)
   const blocked = needs ? { needs, has: version! } : null
   return (
     <>
-      <RunModelPicker model={model} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
-      <EffortPicker model={model} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
-      {(supportsFast(model) || blocked || fast) && (
+      <RunModelPicker model={model} provider={provider} models={models} disabled={disabled} onPick={(m) => run(() => onModel(m))} />
+      <EffortPicker model={model} provider={provider} effort={effort} disabled={disabled} onPick={(e) => run(() => onEffort(e))} />
+      {(offersFast || blocked || fast) && (
         <span
           className={styles.slot}
           // A model that needs a recent Claude Code reads it again as the toggle is reached for (on the slot: a disabled
           // button may get no pointer events), so an update shows without a restart.
-          onPointerEnter={findModel(model)?.fastSince ? refresh : undefined}
+          onPointerEnter={findModel(model, provider)?.fastSince ? refresh : undefined}
         >
-          <HoverTooltip content={fastHint(fast, blocked, supportsFast(model))} focusable={false}>
+          <HoverTooltip content={fastHint(fast, blocked, offersFast)} focusable={false}>
             <Button
               hierarchy="ghost"
               size="sm"
@@ -109,9 +113,9 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
               startIcon={<Zap />}
               aria-label="Fast mode"
               aria-pressed={fast}
-              aria-description={fastHint(fast, blocked, supportsFast(model))}
+              aria-description={fastHint(fast, blocked, offersFast)}
               className={`${composer.round} ${styles.toggle}`}
-              disabled={disabled || (!fast && (blocked !== null || !supportsFast(model)))}
+              disabled={disabled || (!fast && (blocked !== null || !offersFast))}
               onClick={() => run(() => onFast(!fast))}
             />
           </HoverTooltip>
@@ -131,25 +135,25 @@ export function RunSettings({ agent, disabled }: { agent: RunAgent; disabled?: b
  * picker decides them (ModelPicker): none of a hidden provider, and greyed while the provider's agent is not installed.
  * With nothing else to switch to (one model left, or its provider hidden), the model shows as plain text.
  */
-function RunModelPicker({ model, models, disabled, onPick }: { model: string; models: readonly string[]; disabled?: boolean; onPick(model: string): void }) {
+function RunModelPicker({ model, provider, models, disabled, onPick }: { model: string; provider: Provider | undefined; models: readonly string[]; disabled?: boolean; onPick(model: string): void }) {
   const { detected, hidden } = useAgents()
-  const provider = findModel(model)?.provider
   const listed = provider && !isHiddenProvider(hidden, provider) ? models : []
   if (listed.length < 2) {
     return (
       <Text variant="body-sm" tone="tertiary" as="span" className={composer.fact}>
-        {modelLabel(model)}
+        {modelLabel(model, provider)}
       </Text>
     )
   }
   const missing = provider !== undefined && foundMissing(detected, provider)
+  const selected = findModel(model, provider)?.id ?? model
   const items = listed.map((id) => ({
-    label: modelLabel(id),
-    selected: id === model,
+    label: modelLabel(id, provider),
+    selected: id === selected,
     ...(missing ? { disabled: true, tooltip: 'Not installed' } : {}),
     onSelect: () => onPick(id),
   }))
-  return <RunMenu name="Model" shown={modelLabel(model)} items={items} disabled={disabled} />
+  return <RunMenu name="Model" shown={modelLabel(model, provider)} items={items} disabled={disabled} />
 }
 
 /**
@@ -158,19 +162,21 @@ function RunModelPicker({ model, models, disabled, onPick }: { model: string; mo
  */
 export function EffortPicker({
   model,
+  provider,
   effort,
   disabled,
   look,
   onPick,
 }: {
   model: string
+  provider?: Provider | undefined
   effort: string | null
   disabled?: boolean
   /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
   look?: DropdownLook
   onPick(effort: string): void
 }) {
-  const levels = effortsFor(model)
+  const levels = effortsFor(model, provider)
   if (levels.length === 0) return null
   const items = levels.map((level) => ({ label: effortLabel(level), selected: level === effort, onSelect: () => onPick(level) }))
   return <RunMenu name="Effort" shown={effort ? effortLabel(effort) : 'Default effort'} items={items} disabled={disabled} look={look} />

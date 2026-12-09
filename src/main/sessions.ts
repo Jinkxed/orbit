@@ -258,11 +258,11 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   const s = (v ?? {}) as Record<string, unknown>
   const provider = s['provider']
   if (!isProvider(provider)) throw new Error('Invalid provider')
-  const model = findModel(s['model'] as string | undefined)
-  if (!model || model.provider !== provider) throw new Error(`Unknown ${String(provider)} model ${String(s['model'])}`)
+  const model = findModel(s['model'] as string | undefined, provider)
+  if (!model) throw new Error(`Unknown ${String(provider)} model ${String(s['model'])}`)
   const effort = s['effort'] ?? null
   if (effort !== null && typeof effort !== 'string') throw new Error('Invalid effort')
-  assertEffort(model.id, effort)
+  assertEffort(model.id, effort, provider)
   const fast = s['fast']
   if (typeof fast !== 'boolean') throw new Error('Invalid fast mode')
   const folder = s['folder']
@@ -486,7 +486,7 @@ async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider)
  */
 export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promise<ChildDefaults> {
   const p = parentFacts(deps, resolveSession(deps.db, ref))
-  const known = findModel(p.model ?? undefined)?.provider === p.provider ? p.model : null
+  const known = findModel(p.model ?? undefined, p.provider)?.id ?? null
   let read: Promise<boolean> | null = null
   const readable = () => (read ??= threadOf(deps, p.provider, p.nativeRef!).then(Boolean))
   const [model, claude, codex, gemini, dot] = await Promise.all([
@@ -1152,8 +1152,8 @@ async function deliverToLiveCodexThread(deps: SessionsDeps, threadId: string, me
 /** The model a session's record names when it is one of its provider's in Orbit's catalog, else that provider's default. */
 async function recordedModel(deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<string> {
   try {
-    const model = findModel((await deps.supervisor.readHistory(provider, nativeRef))?.model)
-    if (model?.provider === provider) return model.id
+    const model = findModel((await deps.supervisor.readHistory(provider, nativeRef))?.model, provider)
+    if (model) return model.id
   } catch (err) {
     ;(deps.log ?? console.warn)(`[orbit] history read failed for ${provider} session ${nativeRef}: ${errorMessage(err)}`)
   }

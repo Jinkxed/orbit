@@ -79,6 +79,15 @@ export const SEED_CATALOG: ModelInfo[] = [
   { id: DOT_MODEL, provider: 'dot', label: 'dot' },
 ]
 
+/** Antigravity offers Anthropic's own model IDs, which can also be listed by Claude Code. */
+const isGeminiClaude = (id: string, provider: Provider) => provider === 'gemini' && id.startsWith('claude-')
+
+/** Older Orbit versions could store a Max thinking level as a separate Antigravity model. */
+export const geminiModelId = (id: string): string => (id.startsWith('claude-') ? id.replace(/-max$/, '') : id)
+
+/** A picker and preference key. Keep existing keys except for the Antigravity route to a Claude model. */
+export const modelKey = (id: string, provider: Provider): string => (isGeminiClaude(id, provider) ? `gemini:${geminiModelId(id)}` : id)
+
 const SEED_BY_ID = new Map(SEED_CATALOG.map((m) => [m.id, m]))
 
 /** The live catalog and what is read from it often, built once each time it changes (setDiscovered). */
@@ -104,7 +113,7 @@ function build(all: ModelInfo[]): Built {
         .map((model) => {
           const parsed = parseModelId(provider, model.id)
           const family = parsed?.family ?? model.id
-          familyOf.set(model.id, family)
+          familyOf.set(modelKey(model.id, provider), family)
           return { model, family, version: parsed?.version ?? [] }
         })
       const families = [...new Set(ranked.map((r) => r.family))]
@@ -117,7 +126,22 @@ function build(all: ModelInfo[]): Built {
       return [provider, ranked.map((r) => r.model)]
     }),
   ) as Record<Provider, ModelInfo[]>
-  return { all, byId: new Map(all.map((m) => [m.id, m])), byProvider, family: familyOf }
+  return { all, byId: new Map(all.map((m) => [modelKey(m.id, m.provider), m])), byProvider, family: familyOf }
+}
+
+/** Fold old Antigravity caches that listed Max as an additional model into the base model, before the next CLI read. */
+function geminiCatalog(models: ModelInfo[]): ModelInfo[] {
+  const byId = new Map(models.map((model) => [model.id, model]))
+  for (const model of models) {
+    const id = geminiModelId(model.id)
+    if (id === model.id) continue
+    byId.delete(model.id)
+    const base = byId.get(id)
+    if (model.retired && base) continue
+    const current = base && !base.retired ? base : { ...model, id, efforts: [] }
+    byId.set(id, { ...current, efforts: [...new Set([...(current.efforts ?? PROVIDER_EFFORTS.gemini), 'max'])] })
+  }
+  return [...byId.values()]
 }
 
 /** The live catalog: the seed merged with the last discovered models (setDiscovered). */
@@ -139,8 +163,8 @@ export function setDiscovered(models: DiscoveredModels): void {
       return [
         // A seed model whose fast mode needs a newer Claude Code keeps that version, and fast mode only as its CLI
         // reports it: a CLI below the version lists it without, and fastUnavailable then says which version it needs.
-        ...found.map((m) => {
-          const since = SEED_BY_ID.get(m.id)?.fastSince
+        ...(provider === 'gemini' ? geminiCatalog(found) : found).map((m) => {
+          const since = provider === 'claude' ? SEED_BY_ID.get(m.id)?.fastSince : undefined
           return since ? { ...m, fastSince: since } : m
         }),
         ...seed.filter((m) => !ids.has(m.id)).map((m): ModelInfo => ({ ...m, current: false, retired: true })),
@@ -173,41 +197,79 @@ export function parseShown(raw: string | null): Record<string, boolean> {
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'))
 }
 
-/**
- * Whether the model shows in pickers: as Chad checked it in Settings, else when it is current. A retired model never
- * does, whatever the checklist says.
- */
-export function modelShown(model: ModelInfo, shown: Record<string, boolean>): boolean {
-  if (model.retired) return false
-  const override = shown[model.id]
-  return typeof override === 'boolean' ? override : model.current !== false
+/** The same Claude model from the other CLI, if both offer it. */
+export function otherModelRoute(model: ModelInfo): ModelInfo | undefined {
+  if (model.provider !== 'claude' && !isGeminiClaude(model.id, model.provider)) return undefined
+  const other = findModel(model.id, model.provider === 'claude' ? 'gemini' : 'claude')
+  return other?.retired ? undefined : other
 }
 
-/**
- * The provider's models pickers list: those Chad's checklist shows (modelShown, never a retired one), in providerCatalog
- * order, and `keep` (the model already chosen, such as a run's own) whether shown or retired or not.
- */
-export const listedModels = (provider: Provider, shown: Record<string, boolean>, keep?: string): ModelInfo[] =>
-  providerCatalog(provider).filter((m) => m.id === keep || modelShown(m, shown))
+/** Whether the model shows in pickers. Claude Code is the default when both CLIs offer the same model. */
+export function modelShown(model: ModelInfo, shown: Record<string, boolean>): boolean {
+  if (model.retired) return false
+  const other = otherModelRoute(model)
+  if (model.provider === 'claude') {
+    const cloudKey = modelKey(model.id, 'gemini')
+    if (cloudKey !== model.id && shown[cloudKey] === true) return !other && model.current !== false
+  }
+  const override = shown[modelKey(model.id, model.provider)]
+  if (typeof override === 'boolean') return override
+  if (isGeminiClaude(model.id, model.provider)) {
+    const legacyMax = shown[`${model.id}-max`] === true
+    if (other) return shown[model.id] === false && legacyMax
+    if (legacyMax) return true
+    // An unqualified override was for the only route before the cloud model was discovered.
+    const legacy = shown[model.id]
+    if (typeof legacy === 'boolean') return legacy
+  }
+  return model.current !== false
+}
 
-export const findModel = (id: string | undefined): ModelInfo | undefined => (id === undefined ? undefined : live.byId.get(id))
+/** A pick changes both routes atomically when the same model is offered through both CLIs. */
+export function withModelShown(shown: Record<string, boolean>, id: string, on: boolean): Record<string, boolean> {
+  const next = { ...shown, [id]: on }
+  const model = findModel(id)
+  if (!model) return next
+  const cloudClaude = isGeminiClaude(model.id, model.provider)
+  const cloudKey = modelKey(model.id, 'gemini')
+  const hasCloudChoice = model.provider === 'claude' && cloudKey !== id && (findModel(model.id, 'gemini') || typeof shown[cloudKey] === 'boolean')
+  // Remember the other route even when discovery is temporarily missing it.
+  if (on && cloudClaude) next[model.id] = false
+  if (on && hasCloudChoice) next[cloudKey] = false
+  if (!cloudClaude && !hasCloudChoice && (model.current !== false) === on) delete next[id]
+  return next
+}
+
+/** The provider's models pickers list, and its own current choice when it is a running session. */
+export function listedModels(provider: Provider, shown: Record<string, boolean>, keep?: string): ModelInfo[] {
+  const kept = findModel(keep, provider)
+  return providerCatalog(provider).filter((m) => m === kept || modelShown(m, shown))
+}
+
+/** Unqualified IDs keep their native Claude meaning. Use the provider for a known run or a wire ID. */
+export function findModel(id: string | undefined, provider?: Provider): ModelInfo | undefined {
+  if (typeof id !== 'string') return undefined
+  if (provider === undefined) return live.byId.get(id) ?? live.byId.get(modelKey(id, 'gemini'))
+  const model = live.byId.get(modelKey(id, provider))
+  return model?.provider === provider ? model : undefined
+}
 
 /** The model's picker label, or its id when it is not in the catalog. */
-export const modelLabel = (id: string): string => findModel(id)?.label ?? id
+export const modelLabel = (id: string, provider?: Provider): string => findModel(id, provider)?.label ?? id
 
 /**
  * The model's label with its effort and speed, as pickers and run headers show them: "Opus 5.5 · High · Fast". A null
  * effort (the model's own default, or a session another app started) is left out.
  */
-export const agentLabel = (model: string, fast: boolean, effort: string | null = null): string =>
-  [modelLabel(model), effort && effortLabel(effort), fast && 'Fast'].filter(Boolean).join(' · ')
+export const agentLabel = (model: string, fast: boolean, effort: string | null = null, provider?: Provider): string =>
+  [modelLabel(model, provider), effort && effortLabel(effort), fast && 'Fast'].filter(Boolean).join(' · ')
 
 /**
  * The efforts the model takes, lowest first: its own as its CLI reported them, else its provider's; none for a model
  * outside the catalog.
  */
-export const effortsFor = (id: string): readonly string[] => {
-  const model = findModel(id)
+export const effortsFor = (id: string, provider?: Provider): readonly string[] => {
+  const model = findModel(id, provider)
   return model ? (model.efforts ?? PROVIDER_EFFORTS[model.provider]) : []
 }
 
@@ -217,9 +279,9 @@ export const effortsFor = (id: string): readonly string[] => {
  * names one for every model that takes an effort (Codex's config.toml model_reasoning_effort never decides a new
  * session's). Null on a model that takes none, and outside the catalog.
  */
-export function defaultEffort(id: string): string | null {
-  const model = findModel(id)
-  const efforts = effortsFor(id)
+export function defaultEffort(id: string, provider?: Provider): string | null {
+  const model = findModel(id, provider)
+  const efforts = effortsFor(id, provider)
   const named = [model && DEFAULT_MODEL[model.provider].effort, model?.defaultEffort, 'medium'].find((e) => e !== undefined && efforts.includes(e))
   return named ?? efforts[0] ?? null
 }
@@ -229,8 +291,8 @@ export function defaultEffort(id: string): string | null {
  * takes (effortsFor), so none at all on a model that takes no effort. A model outside the catalog (a run on one since
  * dropped from it, adopted or reviewed again) keeps the effort it was stored with: Orbit has no list to check it against.
  */
-export const effortAllowed = (model: string, effort: string | null | undefined): boolean =>
-  effort == null || findModel(model) === undefined || effortsFor(model).includes(effort)
+export const effortAllowed = (model: string, effort: string | null | undefined, provider?: Provider): boolean =>
+  effort == null || findModel(model, provider) === undefined || effortsFor(model, provider).includes(effort)
 
 /**
  * The effort a run moved onto the model takes in place of one the model does not: the model's own default as its CLI
@@ -238,21 +300,21 @@ export const effortAllowed = (model: string, effort: string | null | undefined):
  * only on a model that takes no effort. Named outright, so the run stores and shows the level it runs at, and the CLI is
  * never left on a level the model refuses.
  */
-export function replacementEffort(id: string): string | null {
-  const own = findModel(id)?.defaultEffort
-  return own !== undefined && effortsFor(id).includes(own) ? own : defaultEffort(id)
+export function replacementEffort(id: string, provider?: Provider): string | null {
+  const own = findModel(id, provider)?.defaultEffort
+  return own !== undefined && effortsFor(id, provider).includes(own) ? own : defaultEffort(id, provider)
 }
 
 /** The effort a run on the model names: `effort` when the model takes it (effortAllowed), else replacementEffort. */
-export const allowedEffort = (model: string, effort: string | null): string | null =>
-  effortAllowed(model, effort) ? effort : replacementEffort(model)
+export const allowedEffort = (model: string, effort: string | null, provider?: Provider): string | null =>
+  effortAllowed(model, effort, provider) ? effort : replacementEffort(model, provider)
 
 /**
  * Refuses an effort the model does not take (effortAllowed): it would reach the CLI as a value it refuses, or show an
  * effort it never ran.
  */
-export function assertEffort(model: string, effort: string | null | undefined): void {
-  if (!effortAllowed(model, effort)) throw new Error(`Unknown effort ${effort} for ${model}`)
+export function assertEffort(model: string, effort: string | null | undefined, provider?: Provider): void {
+  if (!effortAllowed(model, effort, provider)) throw new Error(`Unknown effort ${effort} for ${model}`)
 }
 
 /**
@@ -260,10 +322,10 @@ export function assertEffort(model: string, effort: string | null | undefined): 
  * app started keeps the model, effort and speed that app gave it, a model outside the catalog has nothing to check a
  * change against, and the dot has none to change.
  */
-export const controllable = (run: Pick<Run, 'origin' | 'model'>): boolean => run.origin === 'orbit' && isCliProvider(findModel(run.model)?.provider)
+export const controllable = (run: (Pick<Run, 'origin' | 'model'> & Partial<Pick<Run, 'provider'>>)): boolean => run.origin === 'orbit' && isCliProvider(findModel(run.model, run.provider)?.provider)
 
 /** Whether a run's effort can change mid-session: a controllable run on a model that takes efforts. */
-export const effortChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean => controllable(run) && effortsFor(run.model).length > 0
+export const effortChangeable = (run: (Pick<Run, 'origin' | 'model'> & Partial<Pick<Run, 'provider'>>)): boolean => controllable(run) && effortsFor(run.model, run.provider).length > 0
 
 /**
  * The models a run may switch to mid-session (setModel): every catalog model of its own provider, in picker order
@@ -271,11 +333,12 @@ export const effortChangeable = (run: Pick<Run, 'origin' | 'model'>): boolean =>
  * for a run that is not controllable, nor while another app drives its session (isObserved: taking it back reads the
  * model from that app's record). Another provider's model never counts: a session stays with its CLI.
  */
-export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'>): string[] {
-  const provider = findModel(run.model)?.provider
+export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'> & Partial<Pick<Run, 'provider'>>): string[] {
+  const model = findModel(run.model, run.provider)
+  const provider = model?.provider
   if (!controllable(run) || provider === undefined || isObserved(run)) return []
-  const { top, more } = inPickerOrder((p) => (p === provider ? providerCatalog(p).filter((m) => !m.retired || m.id === run.model) : []))
-  return [...top, ...more]
+  const { top, more } = inPickerOrder((p) => (p === provider ? providerCatalog(p).filter((m) => !m.retired || m === model) : []))
+  return [...top, ...more].map((m) => m.id)
 }
 
 /**
@@ -285,23 +348,25 @@ export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'>)
  * carries over to a model that offers it and drops on one that does not. A run switching model mid-session (setModel)
  * moves to the same.
  */
-export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'effort'>): AgentChoice {
-  const model = findModel(modelId)
+export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentChoice, 'effort'>, provider?: Provider): AgentChoice {
+  const model = findModel(modelId, provider)
   if (!model) throw new Error(`Unknown model ${modelId}`)
   const carrying = from?.effort ?? null
-  const effort = carrying === null ? defaultEffort(model.id) : effortsFor(model.id).includes(carrying) ? carrying : replacementEffort(model.id)
-  return { provider: model.provider, model: model.id, effort, fast: fast && supportsFast(model.id) }
+  const effort = carrying === null
+    ? defaultEffort(model.id, model.provider)
+    : allowedEffort(model.id, carrying, model.provider)
+  return { provider: model.provider, model: model.id, effort, fast: fast && model.fast === true }
 }
 
 /** Whether the model offers fast mode; false for a model outside the catalog. */
-export const supportsFast = (id: string): boolean => findModel(id)?.fast === true
+export const supportsFast = (id: string, provider?: Provider): boolean => findModel(id, provider)?.fast === true
 
 /**
  * Whether a run's speed can change mid-session, to `to` when given: a controllable run on a model with fast mode. A
  * fast run can always turn it off (`to` false), even on a model the catalog no longer lists with fast mode.
  */
-export const speedChangeable = (run: Pick<Run, 'origin' | 'model'> & { fast?: boolean }, to?: boolean): boolean =>
-  controllable(run) && (supportsFast(run.model) || (to === false && run.fast === true))
+export const speedChangeable = (run: (Pick<Run, 'origin' | 'model'> & Partial<Pick<Run, 'provider'>>) & { fast?: boolean }, to?: boolean): boolean =>
+  controllable(run) && (supportsFast(run.model, run.provider) || (to === false && run.fast === true))
 
 /**
  * What a Claude run hears, once, when a model, speed or effort change cannot relaunch its child yet: it applies after the turn
@@ -319,8 +384,8 @@ export const versionAtLeast = (a: string, b: string): boolean => compareVersions
  * model with no such version, and when the installed version is unknown (claudeVersion null): a run that asks then
  * hears from the CLI.
  */
-export function fastUnavailable(id: string, claudeVersion: string | null): string | null {
-  const model = findModel(id)
+export function fastUnavailable(id: string, claudeVersion: string | null, provider?: Provider): string | null {
+  const model = findModel(id, provider)
   const since = model?.provider === 'claude' ? model.fastSince : undefined
   return since && claudeVersion !== null && !versionAtLeast(claudeVersion, since) ? since : null
 }
@@ -338,7 +403,7 @@ export const DEFAULT_MODEL: Record<Provider, { model: string; effort?: string }>
  */
 export function availableDefault(provider: Provider): string {
   const { model } = DEFAULT_MODEL[provider]
-  if (!findModel(model)?.retired) return model
+  if (!findModel(model, provider)?.retired) return model
   return providerCatalog(provider).find((m) => m.current !== false && !m.retired)?.id ?? model
 }
 
@@ -348,10 +413,11 @@ export function availableDefault(provider: Provider): string {
  * when `fast` too.
  */
 export function startingChoice(provider: Provider, saved: AgentDefault | null = null, fast = false): AgentChoice {
-  const model = saved && findModel(saved.model)
-  return model && model.provider === provider && !model.retired
-    ? choiceForModel(model.id, fast || saved.fast, saved)
-    : choiceForModel(availableDefault(provider), fast)
+  const model = saved && findModel(saved.model, provider)
+  if (!model || model.retired) return choiceForModel(availableDefault(provider), fast, undefined, provider)
+  // The old Antigravity list called Max a separate model, even if the composer saved another effort beside it.
+  const effort = provider === 'gemini' && saved.model !== geminiModelId(saved.model) ? 'max' : saved.effort
+  return choiceForModel(model.id, fast || saved.fast, { effort }, provider)
 }
 
 /** The fastest Gemini setup `agy models` lists (2026-12-02), Hydrogen at agy's lowest thought_level: housekeeping's and Tasks'. */
@@ -371,25 +437,32 @@ const MORE_FIRST = ['fable', 'sonnet', 'haiku']
  * The models `models` gives each provider, in picker order: on top the current Opus, Sol and Astra, and under More every
  * other, by provider then in providerCatalog order (Claude's current Fable, Sonnet and Haiku first).
  */
-function inPickerOrder(models: (provider: CliProvider) => readonly ModelInfo[]): { top: string[]; more: string[] } {
+function inPickerOrder(models: (provider: CliProvider) => readonly ModelInfo[]): { top: ModelInfo[]; more: ModelInfo[] } {
+  const listed = new Map(CLI_PROVIDERS.map((provider) => [provider, models(provider)]))
   const top = TOP_FAMILIES.flatMap(([provider, family]) => {
-    const model = models(provider).find((m) => m.current !== false && live.family.get(m.id) === family)
-    return model ? [model.id] : []
+    const model = listed.get(provider)?.find((m) => m.current !== false && live.family.get(modelKey(m.id, m.provider)) === family)
+    return model ? [model] : []
   })
   const rank = (m: ModelInfo) => {
-    const i = m.provider === 'claude' ? MORE_FIRST.indexOf(live.family.get(m.id) ?? '') : -1
+    const i = m.provider === 'claude' ? MORE_FIRST.indexOf(live.family.get(modelKey(m.id, m.provider)) ?? '') : -1
     return i < 0 ? MORE_FIRST.length : i
   }
-  const more = CLI_PROVIDERS.flatMap((provider) =>
-    models(provider)
-      .filter((m) => !top.includes(m.id))
-      .sort((a, b) => Number(a.current === false) - Number(b.current === false) || rank(a) - rank(b))
-      .map((m) => m.id),
+  const more = [...listed.values()].flatMap((models) =>
+    models.filter((m) => !top.includes(m)).sort((a, b) => Number(a.current === false) - Number(b.current === false) || rank(a) - rank(b)),
   )
   return { top, more }
 }
 
-/** The picker's rows: each provider's listed models (listedModels: those shown, and `keep`) in picker order. */
-export const pickerRows = (shown: Record<string, boolean>, keep?: string): { top: string[]; more: string[] } =>
-  inPickerOrder((provider) => listedModels(provider, shown, keep))
-
+/**
+ * The picker's rows. The selected route (already fitted to the available providers) takes precedence over a second
+ * route to that model, so a hidden or missing provider cannot make the current row vanish.
+ */
+export function pickerRows(shown: Record<string, boolean>, keep?: string): { top: string[]; more: string[] } {
+  const kept = findModel(keep)
+  const other = kept && otherModelRoute(kept)
+  const { top, more } = inPickerOrder((provider) =>
+    providerCatalog(provider).filter((m) => m === kept || (m !== other && modelShown(m, shown))),
+  )
+  const key = (m: ModelInfo) => modelKey(m.id, m.provider)
+  return { top: top.map(key), more: more.map(key) }
+}

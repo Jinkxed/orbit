@@ -4,9 +4,9 @@
  */
 import { isRecord, isStrings } from '../../shared/guards'
 import { markCurrent, parseModelId } from '../../shared/modelFamilies'
-import { PROVIDER_EFFORTS, SEED_CATALOG, type ModelInfo } from '../../shared/models'
+import { SEED_CATALOG, type ModelInfo } from '../../shared/models'
 import type { Model } from '../providers/codex/protocol/v2/Model'
-import { THOUGHT_LEVEL_SUFFIX } from '../providers/gemini/transcript'
+import { AGY_EFFORTS, THOUGHT_LEVEL_SUFFIX } from '../providers/gemini/transcript'
 
 /**
  * A Claude entry's effort levels. Where the list says per model whether it takes effort (`saysEffort`), a model that
@@ -118,7 +118,7 @@ export function parseAgyModels(stdout: string): ModelInfo[] {
     byId.set(id, entry)
   }
   const models = [...byId].map(([id, { label, levels }]): ModelInfo => {
-    const efforts = PROVIDER_EFFORTS.gemini.filter((e) => levels.has(e))
+    const efforts = AGY_EFFORTS.filter((e) => levels.has(e))
     return { id, provider: 'gemini', label, ...(efforts.length > 0 ? { efforts } : {}) }
   })
   return markCurrent('gemini', models)
