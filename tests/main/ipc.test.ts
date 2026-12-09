@@ -6,10 +6,10 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
-import type { ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
+import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
-import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { type AgentActionResult, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
 import { AT_READY } from '../launchEvents'
 import { waitUntil } from '../processes'
@@ -416,20 +416,85 @@ describe('agent detection channel', () => {
     expect(onAgentsChecked).not.toHaveBeenCalled()
   })
 
-  it("orbit:agents:stop stops that provider's install and sign-in in the app's agent runs, and no other provider's", async () => {
+  it('updates an agent CLI in the agent runs, a second call joining the first, then a new call starting afresh', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const held = deferred()
+    const update = vi.fn(async (provider: string, stop: AbortSignal) => {
+      expect(stop.aborted).toBe(false)
+      await held.promise
+      return provider === 'claude' ? { ok: false, output: 'Error: EACCES' } : { ok: true, output: `updated ${provider}` }
+    })
+    const onAgentsChecked = vi.fn()
+    const onAgentUpdated = vi.fn()
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), claudeAuth: fakeAuth(), update, onAgentsChecked, onAgentUpdated })
+    const first = handlers.get('orbit:agents:update')!({}, 'gemini')
+    const second = handlers.get('orbit:agents:update')!({}, 'gemini')
+    await waitUntil(() => expect(update).toHaveBeenCalledTimes(1))
+    expect(onAgentUpdated).not.toHaveBeenCalled()
+    held.resolve()
+    expect(await first).toEqual({ ok: true, output: 'updated gemini' })
+    expect(await second).toEqual({ ok: true, output: 'updated gemini' })
+    expect(update).toHaveBeenCalledWith('gemini', expect.any(AbortSignal))
+    // The update that worked has its models read again, once for the joined calls.
+    expect(onAgentUpdated.mock.calls).toEqual([['gemini']])
+    // A failed one does not.
+    expect(await handlers.get('orbit:agents:update')!({}, 'claude')).toEqual({ ok: false, output: 'Error: EACCES' })
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update).toHaveBeenLastCalledWith('claude', expect.any(AbortSignal))
+    expect(onAgentUpdated.mock.calls).toEqual([['gemini']])
+    // An update changes no detection: usage is not read again for it.
+    expect(onAgentsChecked).not.toHaveBeenCalled()
+  })
+
+  it('refuses to update Codex (the ChatGPT app keeps it current) and anything not an agent CLI, running nothing', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const update = vi.fn(async () => ({ ok: true, output: '' }))
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), claudeAuth: fakeAuth(), update })
+    await expect(Promise.resolve(handlers.get('orbit:agents:update')!({}, 'codex'))).rejects.toThrow('ChatGPT updates with its own app')
+    for (const bad of ['dot', 'nope', undefined]) {
+      await expect(Promise.resolve(handlers.get('orbit:agents:update')!({}, bad))).rejects.toThrow('Invalid provider')
+    }
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it("orbit:agents:stop stops that provider's install or update and its sign-in, and no other provider's", async () => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const agentRuns = stoppableByKey<string>()
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), agentRuns })
-    const untilStopped = (stop: AbortSignal) => new Promise<string>((resolve) => stop.addEventListener('abort', () => resolve('stopped')))
-    const install = agentRuns.run('install:claude', untilStopped)
+    const untilStopped = (stop: AbortSignal) => new Promise<AgentActionResult>((resolve) => stop.addEventListener('abort', () => resolve({ ok: false, output: 'Stopped' })))
+    const install = vi.fn((_p: CliProvider, _d: unknown, stop: AbortSignal) => untilStopped(stop))
+    const update = vi.fn((_p: CliProvider, stop: AbortSignal) => untilStopped(stop))
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), agentRuns, claudeAuth: fakeAuth(), install, update })
+    const claudeUpdate = handlers.get('orbit:agents:update')!({}, 'claude')
     const signIn = agentRuns.run('signIn:claude', untilStopped)
-    const other = agentRuns.run('install:codex', untilStopped)
+    const codexInstall = handlers.get('orbit:agents:install')!({}, 'codex')
+    const geminiUpdate = handlers.get('orbit:agents:update')!({}, 'gemini')
+    await waitUntil(() => expect(update).toHaveBeenCalledTimes(2))
     await handlers.get('orbit:agents:stop')!({}, 'claude')
-    expect(await install).toBe('stopped')
-    expect(await signIn).toBe('stopped')
+    expect(await claudeUpdate).toEqual({ ok: false, output: 'Stopped' })
+    expect(await signIn).toEqual({ ok: false, output: 'Stopped' })
+    await handlers.get('orbit:agents:stop')!({}, 'gemini')
+    expect(await geminiUpdate).toEqual({ ok: false, output: 'Stopped' })
     await expect(Promise.resolve(handlers.get('orbit:agents:stop')!({}, 'nope'))).rejects.toThrow('Invalid provider')
-    expect(agentRuns.stop('install:codex')).toBe(true)
-    expect(await other).toBe('stopped')
+    // Codex's install was not stopped by either: it ends with its own Stop.
+    await handlers.get('orbit:agents:stop')!({}, 'codex')
+    expect(await codexInstall).toEqual({ ok: false, output: 'Stopped' })
+  })
+
+  it('an install and an update of one CLI share a run: the one started second joins the first', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const held = deferred()
+    const install = vi.fn(async () => (await held.promise, { ok: true, output: 'installed' }))
+    const update = vi.fn(async () => ({ ok: true, output: 'updated' }))
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), claudeAuth: fakeAuth(), install, update })
+    const installing = handlers.get('orbit:agents:install')!({}, 'claude')
+    const updating = handlers.get('orbit:agents:update')!({}, 'claude')
+    await waitUntil(() => expect(install).toHaveBeenCalledTimes(1))
+    held.resolve()
+    expect(await installing).toEqual({ ok: true, output: 'installed' })
+    expect(await updating).toEqual({ ok: true, output: 'installed' })
+    expect(update).not.toHaveBeenCalled()
+    // Another CLI's update runs on its own.
+    expect(await handlers.get('orbit:agents:update')!({}, 'gemini')).toEqual({ ok: true, output: 'updated' })
   })
 
   it("answers orbit:claude:version with the adapter's read, and tells onClaudeVersion each version it read", async () => {

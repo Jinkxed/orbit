@@ -31,6 +31,7 @@ const orbit: OrbitBridge = {
   agents: {
     detect: (fresh) => ipcRenderer.invoke('orbit:agents:detect', fresh === true),
     install: (provider) => ipcRenderer.invoke('orbit:agents:install', provider),
+    update: (provider) => ipcRenderer.invoke('orbit:agents:update', provider),
     claudeAuth: () => ipcRenderer.invoke('orbit:agents:claudeAuth'),
     claudeSignIn: () => ipcRenderer.invoke('orbit:agents:claudeSignIn'),
     stop: (provider) => ipcRenderer.invoke('orbit:agents:stop', provider),

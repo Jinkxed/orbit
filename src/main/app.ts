@@ -849,6 +849,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       void modelService.refresh()
       void dotParts.service.refresh()
     },
+    // An updated CLI may list new models: its list is read again, Claude's under its new version (claudeVersionSeen
+    // reads once per version), so the next model menu does not read it a second time.
+    onAgentUpdated: (provider) =>
+      void (provider === 'claude' ? supervisor.cliVersion('claude').then((v) => modelService.claudeVersionSeen(v)) : modelService.refresh([provider])).catch(
+        (err: unknown) => console.error(`[orbit] reading ${provider}'s models after its update failed: ${errorMessage(err)}`),
+      ),
     // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
     dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },

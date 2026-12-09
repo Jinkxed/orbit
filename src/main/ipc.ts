@@ -48,7 +48,7 @@ import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
 import { warmTerminalEnv, type ShellRuns } from './shell'
-import { appInstallDeps, type ClaudeAuth, createClaudeAuth, installAgent, runClaude } from './install/agents'
+import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
 import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
 import { terminalKey } from '../shared/terminal'
 import { cleanUpWithTerminals } from './terminal/cleanup'
@@ -68,7 +68,8 @@ import { isFolder, isRecorded, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
-import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY } from '../shared/agents'
+import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY, isUpdatable, type UpdatableProvider } from '../shared/agents'
+import { PROVIDER_NAME } from '../shared/providerNames'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
 import { TITLE_EDIT_MAX } from '../shared/siteCollections'
@@ -258,6 +259,10 @@ export interface IpcOptions {
    * app's deps.
    */
   install?: (provider: CliProvider, detect: () => Promise<DetectedAgents>, stop: AbortSignal) => Promise<AgentActionResult>
+  /** Updates an installed agent CLI by its own `update` command, `stop` being its Stop; without one, updateAgent with the app's deps. */
+  update?: (provider: UpdatableProvider, stop: AbortSignal) => Promise<AgentActionResult>
+  /** An update from Orbit worked: that CLI's models are read again. */
+  onAgentUpdated?: (provider: UpdatableProvider) => void
   /** The installed Claude Code's version as orbit:claude:version just read it (the models read Claude again on a new one). */
   onClaudeVersion?: (version: string | null) => void
 }
@@ -299,6 +304,8 @@ export function registerIpc(
     agentRuns = stoppableByKey<string>(),
     claudeAuth = createClaudeAuth(runClaude, agentRuns),
     install = (provider, detect, stop) => installAgent(provider, appInstallDeps(detect, (path) => shell.trashItem(path)), stop),
+    update = (provider, stop) => updateAgent(provider, appRunCli, stop),
+    onAgentUpdated,
     onClaudeVersion,
     remoteControl,
     dot,
@@ -431,11 +438,25 @@ export function registerIpc(
     if (!isCliProvider(p)) throw new Error('Invalid provider')
     return p
   }
+  // An install and an update both rewrite the CLI, so they share one run per provider: either started while the other
+  // runs joins it, rather than two writing the same files at once.
+  const cliKey = (provider: CliProvider) => `cli:${provider}`
   handle('orbit:agents:install', (_e, p: unknown) => {
     const provider = providerArg(p)
-    return agentRuns.run(`install:${provider}`, async (stop) => {
+    return agentRuns.run(cliKey(provider), async (stop) => {
       const result = await install(provider, async () => (await detectFresh()).detected, stop)
       onAgentsChecked?.()
+      return result
+    })
+  })
+  // Updating an installed agent CLI (Settings > Providers' Update), in the same run as an install, with the same Stop. One
+  // that worked reads that CLI's models again. Codex has none: the ChatGPT app keeps its bundled CLI current.
+  handle('orbit:agents:update', (_e, p: unknown) => {
+    const provider = providerArg(p)
+    if (!isUpdatable(provider)) throw new Error(`${PROVIDER_NAME[provider]} updates with its own app`)
+    return agentRuns.run(cliKey(provider), async (stop) => {
+      const result = await update(provider, stop)
+      if (result.ok) onAgentUpdated?.(provider)
       return result
     })
   })
@@ -443,7 +464,7 @@ export function registerIpc(
   handle('orbit:agents:claudeSignIn', () => agentRuns.run('signIn:claude', (stop) => claudeAuth.signIn(stop)))
   handle('orbit:agents:stop', (_e, p: unknown) => {
     const provider = providerArg(p)
-    agentRuns.stop(`install:${provider}`)
+    agentRuns.stop(cliKey(provider))
     agentRuns.stop(`signIn:${provider}`)
   })
   // Theme files from ORBIT_HOME/themes, checked; the renderer registers them beside the built-in themes.

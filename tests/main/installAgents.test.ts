@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   appInstallDeps,
+  appRunCli,
   CHATGPT_APP,
   CHATGPT_DMG_URL,
   chatGptRunning,
@@ -11,6 +12,9 @@ import {
   type InstallDeps,
   parseClaudeAuth,
   runClaude,
+  STOPPED,
+  type RunCli,
+  updateAgent,
 } from '../../src/main/install/agents'
 import type { DetectedAgents } from '../../src/shared/agents'
 import { EventEmitter } from 'node:events'
@@ -321,6 +325,58 @@ describe('installAgent', () => {
   })
 })
 
+describe('updateAgent', () => {
+  /** A fake RunCli: records each run as "provider args", answering `ran`. */
+  function fakeRun(ran: Ran | ((stop?: AbortSignal) => Promise<Ran>) = ok('Claude Code is up to date')) {
+    const calls: string[] = []
+    const run = vi.fn<RunCli>(async (provider, args, stop) => {
+      calls.push(`${provider} ${args.join(' ')}`)
+      return typeof ran === 'function' ? ran(stop) : ran
+    })
+    return { run, calls }
+  }
+
+  it("runs each CLI's own `update` and works with what it printed", async () => {
+    for (const provider of ['claude', 'gemini'] as const) {
+      const { run, calls } = fakeRun(ok('  Updated from 1.0.0 to 1.1.0\n'))
+      expect(await updateAgent(provider, run)).toEqual({ ok: true, output: 'Updated from 1.0.0 to 1.1.0' })
+      expect(calls).toEqual([`${provider} update`])
+    }
+  })
+
+  it('fails with the output and its exit code when the update exits nonzero', async () => {
+    const { run } = fakeRun({ code: 2, output: 'Error: EACCES' })
+    expect(await updateAgent('claude', run)).toEqual({ ok: false, output: 'Error: EACCES\nThe update failed (exit 2).' })
+  })
+
+  it('fails as stopped when the process was killed without a Stop (code null)', async () => {
+    const { run } = fakeRun({ code: null, output: 'Checking...' })
+    expect(await updateAgent('gemini', run)).toEqual({ ok: false, output: 'Checking...\nThe update was stopped.' })
+  })
+
+  it('a Stop ends it with the output so far and Stopped, whatever the code', async () => {
+    const stop = new AbortController()
+    const { run } = fakeRun(async () => {
+      stop.abort()
+      return { code: null, output: 'Checking for updates...' }
+    })
+    expect(await updateAgent('claude', run, stop.signal)).toEqual({ ok: false, output: `Checking for updates...\n${STOPPED}` })
+    expect(run).toHaveBeenCalledWith('claude', ['update'], stop.signal)
+  })
+
+  it('says it could not start when the CLI is not there or will not start', async () => {
+    const run = vi.fn<RunCli>(async () => Promise.reject(new Error('claude not found on PATH.')))
+    expect(await updateAgent('claude', run)).toEqual({ ok: false, output: 'Could not start the update: claude not found on PATH.' })
+  })
+
+  it('keeps only the end of long output', async () => {
+    const { run } = fakeRun({ code: 1, output: `${'x'.repeat(5000)}\nEND` })
+    const { output } = await updateAgent('claude', run)
+    expect(output.length).toBeLessThanOrEqual(4000)
+    expect(output.endsWith('END\nThe update failed (exit 1).')).toBe(true)
+  })
+})
+
 describe('addToPath', () => {
   it("puts the folder last, after the terminal's own order, only when it is not on PATH", () => {
     const env: NodeJS.ProcessEnv = { PATH: '/Users/me/.local/bin:/a' }
@@ -550,6 +606,8 @@ describe('readToEnd', () => {
 describe('real installs under test', () => {
   it('refuses the real installer and every claude run that changes something, so no test can touch the machine', async () => {
     expect(() => appInstallDeps(async () => ({ claude: 'installed', codex: 'missing', gemini: 'missing' }), async () => {})).toThrow(/real installs are off in tests/)
+    await expect(appRunCli('gemini', ['update'])).rejects.toThrow(/gemini update refused: real installs are off in tests/)
+    await expect(appRunCli('claude', ['update'])).rejects.toThrow(/claude update refused: real installs are off in tests/)
     await expect(runClaude(['plugin', 'install', 'placeholder@market'])).rejects.toThrow(/real installs are off in tests/)
     await expect(runClaude(['auth', 'login'])).rejects.toThrow(/real installs are off in tests/)
   })

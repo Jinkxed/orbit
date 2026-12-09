@@ -1,11 +1,12 @@
 import { errorMessage } from '../../shared/errors'
 import { isRecord, trimmedText } from '../../shared/guards'
 import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/standing'
+import { firstLine } from '../../shared/text'
 import { safeLine } from '../../shared/untrusted'
 import { httpUrl } from '../../shared/urls'
 import { scratchFolder } from '../housekeeping/types'
 import { latestFetch } from '../latestFetch'
-import { firstLine, runCli, type RunError, type Runner } from '../usage/fetch'
+import { runCli, type RunError, type Runner } from '../usage/fetch'
 import type { StandingReader } from './types'
 
 /** The list Orbit asks Codex for: the newest tasks, as JSON (20 is the most the CLI returns in one page). */

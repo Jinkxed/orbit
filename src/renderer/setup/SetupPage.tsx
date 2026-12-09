@@ -226,7 +226,7 @@ function Name({ provider, dimmed = false }: { provider: CliProvider; dimmed?: bo
 function Pick({ provider, picked, onPick, index }: { provider: CliProvider; picked: boolean; onPick(): void; index: number }) {
   return (
     <div className={styles.pick} style={rise(index)}>
-      <AgentStatus provider={provider} presence="installed" fallback="Found" failureClassName={styles.failure}>
+      <AgentStatus provider={provider} presence="installed" fallback="Found" noteClassName={styles.failure}>
         {(status) => (
           <div className={styles.pickRow}>
             <InputControlItem
@@ -254,7 +254,7 @@ function Pick({ provider, picked, onPick, index }: { provider: CliProvider; pick
 function AgentRow({ provider, presence, indent = false, index }: { provider: CliProvider; presence: AgentPresence; indent?: boolean; index: number }) {
   return (
     <div className={styles.agent} data-indent={indent || undefined} style={rise(index)}>
-      <AgentStatus provider={provider} presence={presence} fallback={presence === 'missing' ? 'Not found' : 'Could not check'} failureClassName={styles.failure}>
+      <AgentStatus provider={provider} presence={presence} fallback={presence === 'missing' ? 'Not found' : 'Could not check'} noteClassName={styles.failure}>
         {(status) => (
           <div className={styles.row}>
             <Name provider={provider} dimmed />

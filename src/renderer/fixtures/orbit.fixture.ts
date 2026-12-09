@@ -38,7 +38,7 @@ import {
   wasOnboarded,
   withHidden,
 } from '../../shared/agents'
-import type { AgentActionResult, AgentAuth } from '../../shared/agents'
+import type { AgentActionResult, AgentAuth, UpdatableProvider } from '../../shared/agents'
 import { APPROVAL_HOOK_KEYS, approvalHookOn, type HookProvider } from '../../shared/approvalHook'
 import type { OutsideApproval } from '../../shared/outsideApproval'
 import { offUnlessOn } from '../../shared/onOff'
@@ -225,6 +225,8 @@ export interface FixtureSeed {
   agents?: DetectedAgents
   /** What installing each agent from Orbit ends with; absent: it works, and the agent is installed after. */
   installs?: Partial<Record<CliProvider, AgentActionResult>>
+  /** What updating each agent CLI ends with; absent: it works and says it is already up to date. */
+  updates?: Partial<Record<UpdatableProvider, AgentActionResult>>
   /** Whether Claude Code says it is signed in; absent: signed in. Signing in signs it in. */
   claudeAuth?: AgentAuth
   /** The models each provider's CLI listed, as main's model service last read them; absent: none read yet (the built-in list). */
@@ -1256,6 +1258,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         emit({ kind: 'usage' })
         return clone(result)
       },
+      update: async (provider) => clone(seed.updates?.[provider] ?? { ok: true, output: 'Already up to date.' }),
       claudeAuth: async () => claudeAuth,
       claudeSignIn: async () => {
         claudeAuth = 'signed-in'
