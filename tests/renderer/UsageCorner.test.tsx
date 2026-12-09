@@ -106,15 +106,15 @@ describe('UsageCorner', () => {
     await pollUntil(() => expect(items()).toHaveLength(1))
   })
 
-  it('an error shows the mark with "!" and the reason in the tooltip; unavailable shows "n/a"', async () => {
+  it('an error shows the mark with "!" and the reason in the tooltip; no limits (pay as you go) shows "\u221E"', async () => {
     renderCorner({
       claude: { provider: 'claude', state: 'unavailable', reason: 'Claude reports no plan limits for this sign-in.', headline: null, windows: [], checkedAt: ago(1) },
       codex: { provider: 'codex', state: 'error', reason: 'ChatGPT did not answer in time.', headline: null, windows: [], checkedAt: ago(1) },
     })
     await pollUntil(() => expect(items()).toHaveLength(2))
     const [claude, codex] = items()
-    expect(claude).toHaveTextContent('n/a')
-    expect(claude).toHaveAccessibleName('Claude: usage not available')
+    expect(claude).toHaveTextContent('\u221E')
+    expect(claude).toHaveAccessibleName('Claude: no usage limits')
     expect(codex).toHaveTextContent('!')
     expect(tint(claude!)).toBe('var(--fg-tertiary)')
     expect(codex).toHaveAccessibleName('ChatGPT: usage could not be read')

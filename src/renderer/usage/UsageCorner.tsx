@@ -21,12 +21,13 @@ const CHECKED_TICK_MS = 60_000
 
 /**
  * Every shown provider's usage in the content area's bottom-right corner, where the view leaves the space empty: each
- * provider's mark and the percent of its headline window used, tinted from 75% (warning) and 90% (critical). Hovering
- * or focusing one lists every window with its reset, or why there is no figure, and why the last check failed when the
- * figure is kept from an earlier one. Main's snapshot holds only installed
- * providers Chad has not hidden; one with no usage read yet has no item, and with none there is no corner. Narrow
- * areas stack the items, and an area too narrow to keep them clear of the composer leaves them out
- * (UsageCorner.module.css). `hidden` while something covers the view (Settings, setup), keeping what it read.
+ * provider's mark and the percent of its headline window used, tinted from 75% (warning) and 90% (critical), or ∞ for a
+ * sign-in that reports no limits (pay as you go), or "!" when the read failed. Hovering or focusing one lists every
+ * window with its reset, or why there is no figure, and why the last check failed when the figure is kept from an
+ * earlier one. Main's snapshot holds only installed providers Chad has not hidden; one with no usage read yet has no
+ * item, and with none there is no corner. Narrow areas stack the items, and an area too narrow to keep them clear of
+ * the composer leaves them out (UsageCorner.module.css). `hidden` while something covers the view (Settings, setup),
+ * keeping what it read.
  * `footer` on a view with no composer (Tasks, Agents, Sites): there is no empty corner beside a composer to sit in, so
  * the items take a row of their own under the view, and the view's last rows scroll clear of them, not under them.
  */
@@ -53,7 +54,7 @@ function UsageItem({ usage, now }: { usage: ProviderUsage; now: number }) {
   const failed = usage.state === 'error'
   const label = headline
     ? `${name}: ${percent}% of ${OF[headline.kind]} used`
-    : `${name}: ${failed ? 'usage could not be read' : 'usage not available'}`
+    : `${name}: ${failed ? 'usage could not be read' : 'no usage limits'}`
   const detail = usage.windows.map((w) => windowLine(w, now))
   const reason = usage.reason ?? (detail.length === 0 ? 'No usage limits reported.' : null)
   const severity = percent === null ? null : severityOf(percent)
@@ -79,7 +80,8 @@ function UsageItem({ usage, now }: { usage: ProviderUsage; now: number }) {
       </span>
       {/* Emphasis: the body-sm size at the corner's medium weight. */}
       <Text as="span" variant="body-emphasis-sm" tone={severity ? SEVERITY_TONE[severity] : 'tertiary'} className={styles.value} aria-hidden>
-        {percent !== null ? `${percent}%` : failed ? '!' : 'n/a'}
+        {/* ∞: a sign-in that reports no limits (pay as you go) has no cap to near. */}
+        {percent !== null ? `${percent}%` : failed ? '!' : '\u221E'}
       </Text>
     </HoverTooltip>
   )

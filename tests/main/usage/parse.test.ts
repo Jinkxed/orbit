@@ -117,6 +117,15 @@ describe('parseClaudeUsage', () => {
     expect(parseClaudeUsage(stream).headline?.percentUsed).toBe(2)
   })
 
+  it('reports an error, never unavailable, when it lists limits none of which carries a percent', () => {
+    expect(parseClaudeUsage(claudeStream({ rate_limits: { limits: [{ kind: 'weekly_all', percent: null }, { kind: 'session' }] } }))).toEqual({
+      state: 'error',
+      reason: 'Claude sent usage limits Orbit could not read.',
+      headline: null,
+      windows: [],
+    })
+  })
+
   it('reports an error when no usage report comes back', () => {
     for (const stdout of ['', 'not json at all', JSON.stringify({ type: 'result', subtype: 'success' })]) {
       const usage = parseClaudeUsage(stdout)
@@ -228,6 +237,11 @@ describe('parseAgyUsage', () => {
       windows: [],
     })
     expect(parseAgyUsage(JSON.stringify({ status: 'ERROR', response: '' })).reason).toBe('Gemini could not report usage.')
+  })
+
+  it('reports an error, never unavailable, when it lists buckets none of which carries a remaining fraction', () => {
+    const stdout = JSON.stringify({ status: 'SUCCESS', command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly' }] }] } } })
+    expect(parseAgyUsage(stdout)).toMatchObject({ state: 'error', reason: 'Gemini returned a usage report Orbit could not read.' })
   })
 })
 

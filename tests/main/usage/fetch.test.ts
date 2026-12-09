@@ -362,6 +362,31 @@ describe('fetchAgyUsage', () => {
     const { run } = fakeRunner(() => coded('EXIT', { stdout: failure, stderr: '' }))
     expect(await fetchAgyUsage(undefined, run, agyBin)).toMatchObject({ state: 'error', reason: 'You are not signed in. Run agy login.' })
   })
+
+  it('reads an account agy has no quota for (pay as you go) as one with no limits, not a failure', async () => {
+    // What agy 2026-12 prints for a Cloud-project sign-in: exit 1, nothing on stdout, this on stderr.
+    const { run } = fakeRunner(() => coded('EXIT', { stdout: '', stderr: 'Error: no quota summary is available for this account' }))
+    expect(await fetchAgyUsage(undefined, run, agyBin)).toEqual({
+      state: 'unavailable',
+      reason: 'agy reports no quota for this account: it is billed as it goes, with no usage limits.',
+      headline: null,
+      windows: [],
+    })
+  })
+
+  it('finds the no-quota answer under a line agy printed before it', async () => {
+    const stderr = 'A new version of agy is available.\nError: no quota summary is available for this account'
+    const { run } = fakeRunner(() => coded('EXIT', { stdout: '', stderr }))
+    expect(await fetchAgyUsage(undefined, run, agyBin)).toMatchObject({ state: 'unavailable' })
+  })
+
+  it('keeps any other stderr failure an error', async () => {
+    const { run } = fakeRunner(() => coded('EXIT', { stdout: '', stderr: 'Error: quota service unreachable' }))
+    expect(await fetchAgyUsage(undefined, run, agyBin)).toMatchObject({
+      state: 'error',
+      reason: 'The Antigravity CLI (agy) could not report usage: Error: quota service unreachable',
+    })
+  })
 })
 
 describe('fetchCodexUsage', () => {

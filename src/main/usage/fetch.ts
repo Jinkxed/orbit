@@ -8,7 +8,7 @@ import type { RateLimitSnapshot } from '../providers/codex/protocol/v2/RateLimit
 import { collectStderr, retryingLookup, withStderr } from '../providers/common'
 import { resolveGeminiBin } from '../providers/gemini/binary'
 import { waitAtMost } from '../timeout'
-import { failed, parseAgyUsage, parseClaudeUsage, parseCodexRateLimits, type ParsedUsage } from './parse'
+import { AGY_NO_LIMITS, failed, parseAgyUsage, parseClaudeUsage, parseCodexRateLimits, type ParsedUsage } from './parse'
 
 /** How long a usage call may take before Orbit stops it and reports it did not answer. */
 export const USAGE_TIMEOUT_MS = 30_000
@@ -145,6 +145,7 @@ export class CliCallFailed extends Error {
     message: string,
     readonly stdout: string,
     readonly why: string | null,
+    readonly stderr = '',
   ) {
     super(message)
   }
@@ -174,7 +175,7 @@ export async function runInScratch(cli: CliCall, doing: string, run: Runner, sig
     if (code === 'ETIMEDOUT') throw new Error(`${cli.name} did not answer within ${(cli.timeoutMs ?? 0) / 1000} seconds.`)
     if (code === 'ABORTED') throw new Error(`${cli.name} was stopped before it answered.`)
     const why = stderr ? firstLine(stderr) : null
-    throw new CliCallFailed(`${cli.name} could not ${doing}: ${why ?? errorMessage(err)}`, stdout ?? '', why)
+    throw new CliCallFailed(`${cli.name} could not ${doing}: ${why ?? errorMessage(err)}`, stdout ?? '', why, stderr)
   } finally {
     folder.remove()
     await cli.cleanup?.(folder.path)
@@ -185,12 +186,18 @@ export async function runInScratch(cli: CliCall, doing: string, run: Runner, sig
  * One usage call (runInScratch, bounded by USAGE_TIMEOUT_MS), its stdout parsed; a failure is a reading of the error
  * saying why. A failing run that
  * still printed is read for what it printed: a report there is kept, and so is the verdict on what is not one when
- * stderr is empty (agy reports its own failure in its JSON).
+ * stderr is empty (agy reports its own failure in its JSON). A failure whose stderr (any line of it) matches
+ * `noLimits` is no failure: the sign-in is unavailable for its reason.
  */
-async function fetchCliUsage(cli: Omit<CliCall, 'timeoutMs'> & { parse: (stdout: string) => ParsedUsage }, run: Runner, signal?: AbortSignal): Promise<ParsedUsage> {
+async function fetchCliUsage(
+  cli: Omit<CliCall, 'timeoutMs'> & { parse: (stdout: string) => ParsedUsage; noLimits?: { match: RegExp; reason: string } },
+  run: Runner,
+  signal?: AbortSignal,
+): Promise<ParsedUsage> {
   try {
     return cli.parse(await runInScratch({ ...cli, timeoutMs: USAGE_TIMEOUT_MS }, 'report usage', run, signal))
   } catch (err) {
+    if (err instanceof CliCallFailed && cli.noLimits?.match.test(err.stderr)) return failed(cli.noLimits.reason, 'unavailable')
     if (err instanceof CliCallFailed && err.stdout.trim()) {
       const parsed = cli.parse(err.stdout)
       if (parsed.state === 'ok' || err.why === null) return parsed
@@ -213,7 +220,11 @@ export function fetchClaudeUsage(signal?: AbortSignal, run: Runner = runCli, bin
 
 /** Gemini's usage from `agy usage --json`; `signal` stops the run. */
 export function fetchAgyUsage(signal?: AbortSignal, run: Runner = runCli, bin: BinLookup = agyBin): Promise<ParsedUsage> {
-  return fetchCliUsage({ name: 'The Antigravity CLI (agy)', bin, args: AGY_USAGE_ARGS, env: process.env, parse: parseAgyUsage }, run, signal)
+  return fetchCliUsage(
+    { name: 'The Antigravity CLI (agy)', bin, args: AGY_USAGE_ARGS, env: process.env, parse: parseAgyUsage, noLimits: AGY_NO_LIMITS },
+    run,
+    signal,
+  )
 }
 
 /** What fetchCodexUsage needs of the Codex adapter. */

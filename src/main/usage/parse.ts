@@ -11,7 +11,11 @@ export type ParsedUsage = Omit<ProviderUsage, 'provider' | 'checkedAt'>
 /** Usage with no windows: a call that failed (`error`, the default) or a sign-in that reports no limits (`unavailable`). */
 export const failed = (reason: string, state: 'unavailable' | 'error' = 'error'): ParsedUsage => ({ state, reason, headline: null, windows: [] })
 
-/** Usage read from these windows; with none, the provider is unavailable for this reason. */
+/**
+ * Usage read from these windows; with none, the provider is unavailable for this reason: its sign-in reports no limits
+ * (pay as you go), which the usage corner shows as ∞. A report that listed limits Orbit could not read is an error
+ * instead, never unavailable, so a capped sign-in is never shown as unlimited.
+ */
 const fromWindows = (windows: UsageWindow[], noneReason: string, headline = pickHeadline(windows)): ParsedUsage =>
   windows.length > 0 ? { state: 'ok', headline, windows } : failed(noneReason, 'unavailable')
 
@@ -62,7 +66,8 @@ function claudeWindow(row: ClaudeLimitRow): UsageWindow | null {
 /**
  * Claude's usage from the stdout of its `/usage` command: the last assistant line's report. Plan limit rows become
  * session and weekly windows; extra usage that is on adds monthly credits. A sign-in that reports neither (no plan on
- * this lane, or rows the server did not send) is unavailable; a stream with no report at all is an error.
+ * this lane: an API key) is unavailable; rows none of which carries a percent, or a stream with no report at all, are
+ * an error.
  */
 export function parseClaudeUsage(stdout: string): ParsedUsage {
   let report: { rate_limits?: ClaudeRateLimits | null } | null = null
@@ -79,6 +84,7 @@ export function parseClaudeUsage(stdout: string): ParsedUsage {
   if (extra?.is_enabled === true && typeof extra.utilization === 'number' && Number.isFinite(extra.utilization)) {
     windows.push({ label: 'Monthly credits', kind: 'monthly', percentUsed: extra.utilization, resetsAt: null })
   }
+  if (rows.length > 0 && windows.length === 0) return failed('Claude sent usage limits Orbit could not read.')
   return fromWindows(windows, 'Claude reports no plan limits for this sign-in.')
 }
 
@@ -126,9 +132,18 @@ interface AgyReport {
 const UNREADABLE = 'Gemini returned a usage report Orbit could not read.'
 
 /**
+ * What agy says, on stderr with exit 1 and no report, for an account it has no quota for: one billed as it goes (a
+ * Cloud project or an API key), which has no limits to show (probed with agy on 2026-12-09). fetchAgyUsage reads it.
+ */
+export const AGY_NO_LIMITS = {
+  match: /no quota summary is available/i,
+  reason: 'agy reports no quota for this account: it is billed as it goes, with no usage limits.',
+}
+
+/**
  * Gemini's usage from the stdout of `agy usage --json`: one window per bucket, percent used being one minus the
  * remaining fraction. A weekly bucket is labelled by its group ("Gemini Models weekly"). A failed command is an error
- * carrying the first line of agy's own message.
+ * carrying the first line of agy's own message, and so are buckets none of which carries a remaining fraction.
  */
 export function parseAgyUsage(stdout: string): ParsedUsage {
   const report = parseJsonObject<AgyReport>(stdout.trim())
@@ -141,10 +156,12 @@ export function parseAgyUsage(stdout: string): ParsedUsage {
   if (!Array.isArray(groups)) return failed(UNREADABLE)
 
   const windows: UsageWindow[] = []
+  let listed = false
   for (const group of groups.filter(isRecord)) {
     const groupName = trimmedText(group.name) ?? 'Gemini'
     const buckets = Array.isArray(group.buckets) ? (group.buckets as unknown[]).filter(isRecord) : []
     for (const bucket of buckets as AgyBucket[]) {
+      listed = true
       if (typeof bucket.remaining_fraction !== 'number' || !Number.isFinite(bucket.remaining_fraction)) continue
       const percentUsed = Math.round((1 - bucket.remaining_fraction) * 100)
       const resetsAt = trimmedText(bucket.reset_time)
@@ -153,5 +170,6 @@ export function parseAgyUsage(stdout: string): ParsedUsage {
       windows.push({ label: period ? `${groupName} ${period}` : groupName, kind, percentUsed, resetsAt })
     }
   }
+  if (listed && windows.length === 0) return failed(UNREADABLE)
   return fromWindows(windows, 'Gemini reports no usage limits for this sign-in.')
 }
