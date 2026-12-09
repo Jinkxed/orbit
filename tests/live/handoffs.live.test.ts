@@ -6,6 +6,7 @@
  * - Codex: start_side_session with wait (its tool_timeout_sec lets the call wait).
  * - Antigravity: agy ends a tool call at 180 s, so a wait on a side session that never ends answers "still working"
  *   before then (waitBudgetMs), and wait_for_session then gets the reply.
+ * - Both ways: Claude as the side session finds its starter with list_side_sessions and sends to it with wait.
  * Fresh temp folders, the temp data root (tests/live/setup.ts), the cheapest models. Only approvals of Orbit's own
  * tools are allowed; any other request is declined and fails the test.
  */
@@ -70,7 +71,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     }
     /** The parent CLI is blocked in one of Orbit's waits. */
     const blocked = () => vi.waitFor(() => expect(waits.size).toBe(1), { timeout: 200_000, interval: 250 })
-    return { db, waits, deps, seen, child, finish, blocked, close: () => (waits.close(), db.close()) }
+    return { db, waits, deps, fakes, seen, child, finish, blocked, close: () => (waits.close(), db.close()) }
   }
 
   function record(adapter: ProviderAdapter) {
@@ -135,6 +136,44 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
       // One side session the whole loop: the follow-up went into it, no second one started.
       expect((o.db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n).toBe(2)
       expect(o.seen.failures(parent.id)).toEqual([])
+      expect(o.seen.unexpected).toEqual([])
+    } finally {
+      for (const id of runs) await claude.stop(id).catch(() => {})
+      await claude.dispose()
+      o.close()
+    }
+  })
+
+  it('claude, as a side session, finds the session that started it and sends to it with wait (both ways)', { timeout: 480_000 }, async () => {
+    const claude = new ClaudeAdapter({ injectSkills: noSkills })
+    const o = orbit('claude', claude)
+    const runs: string[] = []
+    try {
+      const folder = temp()
+      // The starter is a stand-in Codex session whose own turn is over.
+      const parent = await startSession(o.deps, {
+        provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, fast: false, folder, permissionProfile: 'auto', images: [], text: 'Plan the site',
+      })
+      o.finish('codex', parent.id, 'Started the builder')
+      const child = await startSession(o.deps, {
+        provider: 'claude', model: 'claude-haiku-5-5', effort: null, fast: false, folder, permissionProfile: 'auto', images: [],
+        parent: { ref: { type: 'run', id: parent.id }, fork: false },
+        text:
+          'Call the list_side_sessions tool from the orbit MCP server once: it names the session that started you, with its link. ' +
+          'Then call the send_to_session tool from the orbit MCP server exactly once, with that link as session, the prompt ' +
+          '"Which color?", and wait set to true. Then reply with its reply\'s last line, word for word, and nothing else.',
+      })
+      runs.push(child.id)
+      await o.blocked()
+      const sent = o.fakes.codex.callsOf('send').at(-1) as { runId: string; text: string } | undefined
+      expect(sent?.runId).toBe(parent.id)
+      expect(sent?.text).toMatch(/^From your side session ".+" \(orbit:\/\/session\/claude\/.+\), not from the user:\n\nWhich color\?$/)
+      o.finish('codex', parent.id, 'COLOR-5150')
+      await vi.waitFor(() => expect(o.seen.turnsEnded(child.id)).toBe(1), { timeout: 200_000, interval: 500 })
+      console.log('live claude to its starter:', o.seen.tools(child.id).join(', '), '->', o.seen.finals(child.id).at(-1))
+      expect(o.seen.finals(child.id).at(-1)).toContain('COLOR-5150')
+      expect(o.seen.tools(child.id)).toEqual(expect.arrayContaining(['mcp__orbit__list_side_sessions', 'mcp__orbit__send_to_session']))
+      expect(o.seen.failures(child.id)).toEqual([])
       expect(o.seen.unexpected).toEqual([])
     } finally {
       for (const id of runs) await claude.stop(id).catch(() => {})

@@ -146,6 +146,12 @@ export class TurnWaits {
     return run !== null && (isActive(run.status) || this.turnPending(caller))
   }
 
+  /** Whether run `caller` is blocked in a wait on run `child`'s turn now. */
+  waitsOn(caller: string, child: string): boolean {
+    for (const wait of this.waits) if (wait.caller === caller && wait.child === child) return true
+    return false
+  }
+
   /** How many waits are under way (a test reads it). */
   get size(): number {
     return this.waits.size

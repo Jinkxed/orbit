@@ -935,13 +935,16 @@ export function drivenNow(db: DatabaseSync, provider: Provider, nativeRef: strin
   )
 }
 
-/** The dot's one run on room `roomId` (its newest, should there be more), or null when none was started on it. */
-export function dotRunOf(db: DatabaseSync, roomId: string): Run | null {
-  const row = stmt(db, `${RUN_SELECT} WHERE r.provider = 'dot' AND r.native_ref = ? ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`).get(roomId) as unknown as
+/** The newest run on provider session `nativeRef` (a session resumed in several runs has one each), or null when none. */
+export function newestRunOf(db: DatabaseSync, provider: Provider, nativeRef: string): Run | null {
+  const row = stmt(db, `${RUN_SELECT} WHERE r.provider = ? AND r.native_ref = ? ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1`).get(provider, nativeRef) as unknown as
     | RunRow
     | undefined
   return row ? toRun(row) : null
 }
+
+/** The dot's one run on room `roomId` (its newest, should there be more), or null when none was started on it. */
+export const dotRunOf = (db: DatabaseSync, roomId: string): Run | null => newestRunOf(db, 'dot', roomId)
 
 /**
  * Where Orbit shows a provider session: its outside rows still awaiting filing, and the ids of the runs under its native

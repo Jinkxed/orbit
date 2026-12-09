@@ -102,7 +102,7 @@
         <h3>Agents hand work back and forth</h3>
         <p>One prompt can run a whole loop: Claude writes a proposal, Codex builds it into a site, Claude reviews the site, and Codex revises, with every session under one card. Agents do it with Orbit's session tools, on any mix of Claude, Codex and Antigravity:</p>
         <ul>
-          <li><code>start_side_session</code> and <code>send_to_session</code> can wait for the side session's turn to end and return its whole reply. A follow-up goes to the same session, so it remembers what it did.</li>
+          <li><code>start_side_session</code> and <code>send_to_session</code> can wait for the side session's turn to end and return its whole reply. A follow-up goes to the same session, so it remembers what it did. It works both ways: a side session can send to, and wait on, the session that started it.</li>
           <li><code>wait_for_session</code> collects a side session started without waiting, so an agent can start three at once, then gather each reply.</li>
           <li><code>read_session</code> reads any session Orbit tracks on your Mac (Orbit's own, or one from the Claude app, the Codex app, Antigravity or a terminal): its latest answer or its transcript, by its orbit:// link or words from its title. Nothing is fetched from the web.</li>
         </ul>
