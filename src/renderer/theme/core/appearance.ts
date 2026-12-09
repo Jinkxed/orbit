@@ -48,7 +48,7 @@ function reportGround(bridge: Bridge): void {
 
 /** Theme files from main. A folder that cannot be read is listed like a bad file. */
 const listFiles = (bridge: Bridge): Promise<ThemeFiles> =>
-  bridge.themes.list().catch((err: unknown) => ({ themes: [], errors: [{ file: 'themes folder', message: errorMessage(err) }] }))
+  bridge.themes.list().catch((err: unknown) => ({ themes: [], errors: [{ file: 'themes folder', message: errorMessage(err), levels: [] }] }))
 
 /** The stored Appearance; a row that cannot be read keeps what is chosen now, and the Appearance section says why. */
 const readChosen = (bridge: Bridge) =>

@@ -39,6 +39,8 @@ export function parseAppearance(raw: string | null): Partial<Appearance> {
 export interface ThemeFileError {
   file: string
   message: string
+  /** The levels the file's themes name, so a view of one level lists only its own; none (unknown) lists it only beside every level. */
+  levels: ThemeLevel[]
 }
 export interface ThemeFiles {
   themes: { file: string; def: ThemeDef }[]
@@ -73,17 +75,34 @@ export function checkThemeDef(value: unknown): ThemeDef {
   return { id, label: label.trim(), level, ...(kind ? { kind } : {}), data }
 }
 
-/** A theme file's themes. Any defect rejects the whole file, with why. */
-export function checkThemeFile(text: string): ThemeDef[] {
+/** A theme file's entries, unchecked: one theme or an array of them. Throws when the file is not JSON. */
+function themeEntries(text: string): unknown[] {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch (err) {
     throw new Error(`not valid JSON (${errorMessage(err)})`)
   }
-  const defs = (Array.isArray(parsed) ? parsed : [parsed]).map(checkThemeDef)
+  return Array.isArray(parsed) ? parsed : [parsed]
+}
+
+/** A theme file's themes. Any defect rejects the whole file, with why. */
+export function checkThemeFile(text: string): ThemeDef[] {
+  const defs = themeEntries(text).map(checkThemeDef)
   if (defs.length === 0) throw new Error('holds no themes')
   return defs
+}
+
+/** The levels a theme file's themes name, read past any defect that rejects it; none when it is not JSON. */
+export function themeFileLevels(text: string): ThemeLevel[] {
+  let entries: unknown[]
+  try {
+    entries = themeEntries(text)
+  } catch {
+    return []
+  }
+  const named = entries.map((t) => (isRecord(t) ? t.level : undefined)).filter(isLevel)
+  return THEME_LEVELS.filter((l) => named.includes(l))
 }
 
 /**

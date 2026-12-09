@@ -51,6 +51,17 @@ describe('readThemeFiles', () => {
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('broken.json rejected'))
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('odd.json rejected'))
   })
+
+  it('a rejected file names the levels its themes declare, past the defect; none when it is not JSON', () => {
+    mkdirSync(themesDir())
+    write('broken.json', '{ "id": ')
+    write('bad-text.json', { ...ink, data: { color: 'red' } })
+    // One bad theme rejects the whole pack, its good color theme with it: the file still names both levels.
+    write('pack.json', [{ id: 'dusk', label: 'Dusk', level: 'color', kind: 'dark', data: {} }, { ...seti, data: { '.ts': 1 } }])
+    write('odd.json', { ...ink, id: 'odd', level: 'sound' })
+    const levels = Object.fromEntries(readThemeFiles(themesDir()).errors.map((e) => [e.file, e.levels]))
+    expect(levels).toEqual({ 'bad-text.json': ['text'], 'broken.json': [], 'odd.json': [], 'pack.json': ['color', 'icon'] })
+  })
 })
 
 describe('watchThemes', () => {

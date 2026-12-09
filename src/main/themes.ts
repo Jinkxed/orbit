@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { BrowserWindow, nativeTheme } from 'electron'
 import { errorMessage } from '../shared/errors'
 import { AGENT_PREFERRED_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY, wasOnboarded } from '../shared/agents'
-import { APPEARANCE_KEY, checkThemeFile, checkWindowGround, GROUNDS, SYSTEM_COLOR, type ThemeFiles, type ThemeKind, WINDOW_GROUND_KEY, type WindowGround } from '../shared/themes'
+import { APPEARANCE_KEY, checkThemeFile, checkWindowGround, GROUNDS, SYSTEM_COLOR, themeFileLevels, type ThemeFiles, type ThemeKind, WINDOW_GROUND_KEY, type WindowGround } from '../shared/themes'
 import { isMissing } from './fsErrors'
 import { getSetting, setSetting } from './store/settings'
 import { throttle } from './throttle'
@@ -23,12 +23,14 @@ export function readThemeFiles(dir: string): ThemeFiles {
   }
   const result: ThemeFiles = { themes: [], errors: [] }
   for (const file of names) {
+    let text = ''
     try {
-      for (const def of checkThemeFile(readFileSync(join(dir, file), 'utf8'))) result.themes.push({ file, def })
+      text = readFileSync(join(dir, file), 'utf8')
+      for (const def of checkThemeFile(text)) result.themes.push({ file, def })
     } catch (err) {
       const message = errorMessage(err)
       console.warn(`[themes] ${file} rejected: ${message}`)
-      result.errors.push({ file, message })
+      result.errors.push({ file, message, levels: themeFileLevels(text) })
     }
   }
   return result

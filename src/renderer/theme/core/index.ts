@@ -76,8 +76,8 @@ export function registerFileThemes(files: ThemeFiles): void {
   fileErrors = [...files.errors]
   for (const { file, def } of files.themes) {
     const key = keyOf(def.level, def.id)
-    if (builtIn.has(key)) fileErrors.push({ file, message: `"${def.id}" is a built-in ${def.level} theme; pick another id` })
-    else if (fromFiles.has(key)) fileErrors.push({ file, message: `"${def.id}" is already a ${def.level} theme in ${fromFiles.get(key)!.file}` })
+    if (builtIn.has(key)) fileErrors.push({ file, message: `"${def.id}" is a built-in ${def.level} theme; pick another id`, levels: [def.level] })
+    else if (fromFiles.has(key)) fileErrors.push({ file, message: `"${def.id}" is already a ${def.level} theme in ${fromFiles.get(key)!.file}`, levels: [def.level] })
     else fromFiles.set(key, { file, def })
   }
   notify()

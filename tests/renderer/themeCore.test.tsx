@@ -6,7 +6,7 @@ import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { activeTheme, applyAppearance, applyVars, registerFileThemes, registerLevel, registerThemes, themesFor, unregisterLevel, useTheme } from '../../src/renderer/theme/core'
 import { useAppliedThemes } from '../../src/renderer/theme/core/appearance'
-import type { ThemeDef, ThemeFiles } from '../../src/shared/themes'
+import type { ThemeDef, ThemeFiles, ThemeLevel } from '../../src/shared/themes'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 
 /**
@@ -80,7 +80,7 @@ describe('theme core', () => {
         { file: 'clash.json', def: { id: 'ink', label: 'My ink', level: 'text', data: {} } },
         { file: 'twice.json', def: { id: 'sepia', label: 'Sepia again', level: 'text', data: {} } },
       ],
-      errors: [{ file: 'broken.json', message: 'not valid JSON' }],
+      errors: [{ file: 'broken.json', message: 'not valid JSON', levels: [] }],
     }
     registerFileThemes(files)
     expect(themesFor('text').map((t) => t.label)).toEqual([...builtInText, 'Plain', 'Ink', 'Sepia'])
@@ -101,7 +101,7 @@ describe('theme core', () => {
 })
 
 /** A bridge whose theme files and change events the test drives. */
-function harness(seed: { settings?: Record<string, string>; files?: ThemeFiles } = {}) {
+function harness(seed: { settings?: Record<string, string>; files?: ThemeFiles; only?: ThemeLevel } = {}) {
   const fixture = createFixtureBridge({ settings: seed.settings ?? {} })
   let files = seed.files ?? { themes: [], errors: [] }
   const listeners = new Set<(e: ChangeEvent) => void>()
@@ -123,7 +123,7 @@ function harness(seed: { settings?: Record<string, string>; files?: ThemeFiles }
   }
   function Panel() {
     useAppliedThemes(bridge)
-    return <AppearanceSettings settings={bridge.settings} />
+    return <AppearanceSettings settings={bridge.settings} only={seed.only} />
   }
   return {
     bridge,
@@ -163,7 +163,7 @@ describe('Appearance section', () => {
     const sepia = (heading: string): ThemeFiles['themes'][number] => ({ file: 'sepia.json', def: { id: 'sepia', label: 'Sepia', level: 'text', data: { '--text-heading': heading } } })
     const h = harness({
       settings: { appearance: '{"text":"sepia"}' },
-      files: { themes: [sepia('black'), { file: 'clash.json', def: { ...ink, label: 'Fake ink' } }], errors: [{ file: 'broken.json', message: 'not valid JSON (x)' }] },
+      files: { themes: [sepia('black'), { file: 'clash.json', def: { ...ink, label: 'Fake ink' } }], errors: [{ file: 'broken.json', message: 'not valid JSON (x)', levels: [] }] },
     })
     h.render()
     await waitFor(() => expect(heading()).toBe('black'))
@@ -176,6 +176,27 @@ describe('Appearance section', () => {
     act(() => h.editFiles({ themes: [], errors: [] }))
     await waitFor(() => expect(heading()).toBe('white'))
     expect(textChosen()).toBe('Plain')
+  })
+
+  it("one level alone lists only the rejected files that name it; every level lists them all", async () => {
+    const files: ThemeFiles = {
+      themes: [
+        { file: 'clash-text.json', def: { ...ink, label: 'Fake ink' } },
+        { file: 'clash-color.json', def: { id: 'default', label: 'Fake default', level: 'color', kind: 'dark', data: {} } },
+      ],
+      errors: [
+        { file: 'broken.json', message: 'not valid JSON (x)', levels: [] },
+        { file: 'icons.json', message: 'bad icon', levels: ['icon'] },
+        { file: 'pack.json', message: 'bad text', levels: ['color', 'text'] },
+      ],
+    }
+    const alerts = () => screen.queryAllByRole('alert').map((a) => a.textContent)
+    const color = harness({ files, only: 'color' }).render()
+    await waitFor(() => expect(alerts()).toEqual(['Theme file pack.json: bad text', 'Theme file clash-color.json: "default" is a built-in color theme; pick another id']))
+    color.unmount()
+    harness({ files }).render()
+    const named = ['broken.json', 'icons.json', 'pack.json', 'clash-text.json', 'clash-color.json'].map((f) => `Theme file ${f}`)
+    await waitFor(() => expect(alerts().map((a) => a!.split(':')[0])).toEqual(named))
   })
 
   it('a row that cannot be read says so and leaves the default drawn', async () => {

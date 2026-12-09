@@ -14,11 +14,13 @@ export const saveFailed = (err: unknown) => `Not saved: ${errorMessage(err)}`
  * unless Chad picked first, then each pick is shown at once and its keys written. `ready` turns true once that read
  * settles. A failed read keeps `initial` and says it could not read; a failed write puts back what was shown before,
  * then what the store holds, and says it was not saved. `error` is that line, shown as is, until the next pick.
+ * `saving` is true while any pick's write is in flight.
  */
 export function useSettingsChoice<T>(settings: Settings, initial: T, read: (settings: Settings) => Promise<T>) {
   const [value, setValue] = useState(initial)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [writing, setWriting] = useState(0)
   // Picks so far. A pick made before the stored settings arrive wins (the read saw the store before its write), and
   // a re-read after a failed write applies only while no newer pick has followed it.
   const picks = useRef(0)
@@ -46,7 +48,9 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
     const pick = ++picks.current
     setValue(next)
     setError(null)
-    Promise.all(writes.map(([key, v]) => settings.set(key, v))).catch((err: unknown) => {
+    const saved = Promise.all(writes.map(([key, v]) => settings.set(key, v)))
+    setWriting((n) => n + 1)
+    saved.catch((err: unknown) => {
       // A newer pick has already replaced this one on screen; only the latest pick is put back or reported.
       if (picks.current !== pick) return
       setError(saveFailed(err))
@@ -57,7 +61,7 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
         (stored) => picks.current === pick && setValue(stored),
         () => {},
       )
-    })
+    }).finally(() => setWriting((n) => n - 1))
   }
-  return { value, ready, write, error }
+  return { value, ready, write, error, saving: writing > 0 }
 }

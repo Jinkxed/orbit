@@ -114,7 +114,9 @@ function Choose({ installed, stale, settings }: { installed: CliProvider[]; stal
 /**
  * A first run's color theme: Settings > Appearance's color list and preview, starting on the theme main started a first
  * run on (Orbit's own of the Mac's light or dark). A pick is saved and drawn at once, as in Settings; Continue finishes
- * setup, Back returns to the agents with their picks kept.
+ * setup, Back returns to the agents with their picks kept. Both wait while a pick is still being written, and the list
+ * is locked while Continue finishes setup: leaving would unmount the list before a failed write could say it was not
+ * saved.
  */
 function ThemeStep({
   settings,
@@ -129,6 +131,8 @@ function ThemeStep({
   onContinue(): void
   onBack(): void
 }) {
+  const [themeSaving, setThemeSaving] = useState(false)
+  const busy = saving || themeSaving
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
@@ -136,13 +140,13 @@ function ThemeStep({
         and icon themes, in Settings &gt; Appearance.
       </Text>
       <div className={styles.themes}>
-        <AppearanceSettings settings={settings} only="color" />
+        <AppearanceSettings settings={settings} only="color" onSaving={setThemeSaving} disabled={saving} />
       </div>
       <div className={styles.actions}>
-        <Button hierarchy="primary" size="sm" disabled={saving} onClick={onContinue}>
+        <Button hierarchy="primary" size="sm" disabled={busy} onClick={onContinue}>
           Continue
         </Button>
-        <Button hierarchy="secondary" size="sm" disabled={saving} onClick={onBack}>
+        <Button hierarchy="secondary" size="sm" disabled={busy} onClick={onBack}>
           Back
         </Button>
       </div>

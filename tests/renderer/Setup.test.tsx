@@ -8,6 +8,7 @@ import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { activeTheme, applyAppearance } from '../../src/renderer/theme/core'
 import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
 import { DOT_ENABLED_KEY } from '../../src/shared/dot'
+import { deferred } from '../deferred'
 import { holdDetection } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
 
@@ -191,6 +192,75 @@ describe('First-run setup', () => {
     await board()
     expect(JSON.parse((await bridge.settings.get('appearance'))!)).toEqual({ color: 'slate' })
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+  })
+
+  it('Continue and Back wait for a theme pick still saving; a failed save keeps the step open and says why', async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    // Each appearance write waits on its own gate.
+    const gates: ReturnType<typeof deferred<void>>[] = []
+    bridge.settings.set = (key, value) => {
+      if (key !== 'appearance') return set(key, value)
+      const gate = deferred()
+      gates.push(gate)
+      return gate.promise.then(() => set(key, value))
+    }
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(within(await colorList()).getByRole('radio', { name: 'Slate' }))
+    const continueButton = screen.getByRole('button', { name: 'Continue' })
+    await waitFor(() => expect(continueButton).toBeDisabled())
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    fireEvent.click(continueButton)
+    expect(await bridge.settings.get('onboarding.done')).toBeNull()
+    act(() => gates[0]!.reject(new Error('disk full')))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    await waitFor(() => expect(continueButton).toBeEnabled())
+    expect(await colorChosen()).toBe('Default dark')
+    // The next pick saves once released, then Continue finishes on it.
+    fireEvent.click(within(await colorList()).getByRole('radio', { name: 'Slate' }))
+    await waitFor(() => expect(continueButton).toBeDisabled())
+    act(() => gates[1]!.resolve())
+    await waitFor(() => expect(continueButton).toBeEnabled())
+    fireEvent.click(continueButton)
+    await board()
+    expect(JSON.parse((await bridge.settings.get('appearance'))!)).toEqual({ color: 'slate' })
+  })
+
+  it("the theme list is locked while Continue finishes setup, so no pick is left saving when the page closes", async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    const finishing = deferred()
+    bridge.settings.set = (key, value) => (key === 'agent.preferred' ? finishing.promise.then(() => set(key, value)) : set(key, value))
+    render(<App bridge={bridge} />)
+    await welcome()
+    await continueFirstRun()
+    const slate = within(await colorList()).getByRole('radio', { name: 'Slate' })
+    await waitFor(() => expect(slate).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(slate)
+    act(() => finishing.resolve())
+    await board()
+    // The locked pick never reached the store: still the theme the first run started on.
+    expect(JSON.parse((await bridge.settings.get('appearance'))!)).toEqual({ color: 'default' })
+  })
+
+  it('the theme step lists only rejected theme files that name a color theme', async () => {
+    const bridge = bridgeWith(TWO)
+    bridge.themes.list = async () => ({
+      themes: [],
+      errors: [
+        { file: 'broken.json', message: 'not valid JSON (x)', levels: [] },
+        { file: 'mono.json', message: 'bad text theme', levels: ['text'] },
+        { file: 'dusk.json', message: 'bad color theme', levels: ['color'] },
+      ],
+    })
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await colorList()
+    await waitFor(() => expect(screen.queryAllByRole('alert').map((a) => a.textContent)).toEqual(['Theme file dusk.json: bad color theme']))
   })
 
   it('setup asking again after the first run (its agent gone) finishes on Continue, without the theme step', async () => {
