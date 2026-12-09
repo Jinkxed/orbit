@@ -92,9 +92,12 @@ describe('parseGeminiThread', () => {
     expect(only[1]).toMatchObject({ text: '', images: ['data:image/png;base64,AAAA'] })
   })
 
-  it("lists a step's parallel calls in order and leaves its thinking out", () => {
+  it("shows a tool step's thinking as its text, then its parallel calls in order, and leaves an answer's thinking out", () => {
     const { items } = parseGeminiThread(recordLines('full-parallel-calls.jsonl'))
-    expect(items[1]).toEqual({
+    expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tools', 'assistant'])
+    // Step 1 wrote no text but called tools: its thinking narrates them, as Claude's and Codex's text would.
+    expect(items[1]).toMatchObject({ kind: 'assistant', id: 'step-1', text: expect.stringMatching(/^User restricts execution methods/) })
+    expect(items[2]).toEqual({
       kind: 'tools',
       id: 'step-1:0',
       calls: [
@@ -102,8 +105,14 @@ describe('parseGeminiThread', () => {
         { name: 'read_file', summary: '/tmp/orbit-acp-t3/ws/big.txt' },
       ],
     })
-    expect(items[2]).toMatchObject({ kind: 'assistant', text: expect.stringMatching(/^I cannot complete this request without shell commands/) })
-    expect(JSON.stringify(items)).not.toContain('User restricts execution methods')
+    // Step 4 answered in text: that is what shows, never its thinking.
+    expect(items[3]).toMatchObject({ kind: 'assistant', text: expect.stringMatching(/^I cannot complete this request without shell commands/) })
+    expect(JSON.stringify(items)).not.toContain('Target path is a directory')
+  })
+
+  it('shows nothing for a step that wrote no text and called no tools, whatever its thinking', () => {
+    const step = { step_index: 3, type: 'PLANNER_RESPONSE', content: '', thinking: '**Planning**\n\nStill deciding.' }
+    expect(parseGeminiThread([{ text: JSON.stringify(step), offset: 0 }]).items).toEqual([])
   })
 
   it("shows a prompt Orbit sent with its context block as the person's words alone", () => {

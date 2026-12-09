@@ -96,6 +96,23 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
     expect(answer.length).toBeGreaterThan(0)
   })
 
+  // Orbit's auto is agy's own auto mode, as Claude's auto is its classifier: a harmless command in the run's folder
+  // runs without coming to Chad (TOOL-386).
+  it('runs a harmless command under auto without asking', async () => {
+    const folder = temp('orbit-live-gemini-')
+    const token = `ORBIT-AUTO-${randomUUID()}`
+    const { nativeRef, types, answer, failed } = await firstTurn(
+      { runId: 'live-auto-command', folder, model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' },
+      `Run the shell command \`echo ${token}\` in this folder and reply with exactly what it printed.`,
+    )
+    console.log('live gemini auto answer:', answer)
+    expect(failed).toEqual([])
+    expect(types).toContain('tool.started')
+    expect(types).not.toContain('request.opened')
+    expect(answer).toContain(token)
+    expect(readFileSync(geminiRecordPath(nativeRef), 'utf8')).toContain(token)
+  })
+
   it('answers a plain question', async () => {
     const folder = temp('orbit-live-gemini-')
     const { failed, answer } = await turn('live-toolless-plain', folder, 'What is 17 plus 25? Reply with just the number.')

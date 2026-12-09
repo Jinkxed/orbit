@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parseFileLines } from '../../../shared/attachments'
+import { trimmedText } from '../../../shared/guards'
 import { PROVIDER_EFFORTS } from '../../../shared/models'
 import { sessionStep, type ThreadToolCall } from '../../../shared/thread'
 import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
@@ -50,6 +51,8 @@ interface GeminiStep {
   created_at?: unknown
   content?: unknown
   model?: unknown
+  /** The model's thinking as agy records it: a summary in sections, each a bold heading and a paragraph. */
+  thinking?: unknown
   tool_calls?: unknown
   error?: unknown
   /** The files the person attached to a USER_INPUT step, as agy saved them: `[{mime_type, uri}]`. */
@@ -125,7 +128,12 @@ export const geminiToolCall = (call: GeminiToolCall): ThreadToolCall => ({ name:
 
 /** A PLANNER_RESPONSE step's text to the person, trimmed; null when it has none. */
 export function responseText(step: GeminiStep): string | null {
-  return typeof step.content === 'string' && step.content.trim() ? step.content.trim() : null
+  return trimmedText(step.content)
+}
+
+/** A PLANNER_RESPONSE's thinking, trimmed; null when it has none. */
+export function thinkingText(step: GeminiStep): string | null {
+  return trimmedText(step.thinking)
 }
 
 /** agy records the model with its thinking level (`gemini-4-hydrogen-high`); Orbit's catalog names it without. */

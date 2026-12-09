@@ -140,7 +140,7 @@ describe('GeminiAdapter', () => {
         : {})
     })
     await adapter.start(cfg({ model: 'claude-opus-5-5', effort: 'max' }), msg('Go'))
-    expect(configCalls(agent())).toEqual([['model', 'claude-opus-5-5'], ['thought_level', 'max'], ['mode', 'default']])
+    expect(configCalls(agent())).toEqual([['model', 'claude-opus-5-5'], ['thought_level', 'max'], ['mode', 'auto']])
     await adapter.setEffort('run-1', 'high')
     await adapter.setEffort('run-1', 'max')
     expect(configCalls(agent()).slice(-2)).toEqual([['thought_level', 'high'], ['thought_level', 'max']])
@@ -158,9 +158,9 @@ describe('GeminiAdapter', () => {
     expect(init['clientCapabilities']).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false })
     expect((init['clientInfo'] as Json)['name']).toBe('orbit')
     expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
-    // Model, then effort, then agy's default mode, before the prompt goes out: only in it does agy ask before every
-    // edit and command (its accept-edits or auto mode would let them through past Orbit's own checks).
-    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'default']])
+    // Model, then effort, then the mode before the prompt goes out: Orbit's auto is agy's own auto mode, which asks
+    // only before what it judges irreversible (what it does ask still comes to Orbit, as here).
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'auto']])
     const order = agent().received.map((m) => m['method']).filter(Boolean)
     expect(order.indexOf('session/prompt')).toBeGreaterThan(order.lastIndexOf('session/set_config_option'))
     expect(agent().sent('session/prompt')[0]!['params']).toEqual({
@@ -1025,8 +1025,8 @@ describe('GeminiAdapter', () => {
     await adapter.resume(rc)
     expect(agent().sent('session/resume')).toHaveLength(1)
     expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)] })
-    // A resumed session comes back in whatever mode it was left in (a terminal may have changed it): default again.
-    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'medium'], ['mode', 'default']])
+    // A resumed session comes back in whatever mode it was left in (a terminal may have changed it): set again.
+    expect(configCalls(agent())).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'medium'], ['mode', 'auto']])
   })
 
   it('a resume agy refuses rejects and leaves no session', async () => {

@@ -1,17 +1,18 @@
 import { withImages } from '../../../shared/attachments'
 import { withoutOrbitContext } from '../../../shared/orbitContext'
 import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem } from '../../../shared/thread'
-import { geminiToolCall, parseStep, responseText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
+import { geminiToolCall, parseStep, responseText, stepMedia, thinkingText, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
 import { isoAt, itemId, THREAD_IMAGE_CHARS, type RecordLine } from './tail'
 
 /**
  * An Antigravity CLI record's lines (transcript_full.jsonl) as thread items: each USER_INPUT as what the person sent
  * (without agy's wrapper and metadata blocks, or the context block Orbit sends with a fork's first message) after the
- * shell commands it opens with as shell items, each PLANNER_RESPONSE's text as an assistant item and its tool calls as
- * tool calls. Tool outputs (GENERIC steps), thinking, system messages and API errors are not part of the thread, but the
- * text of tool outputs since Chad's last message is kept (toolOutputs), to find folders macOS kept them from. An
- * image the person attached is recorded as the path agy saved it at; `loadImage` turns one into a data URL the thread
- * shows (null: it does not show), so the parse itself stays pure. Images load newest first until `imageChars` of them
+ * shell commands it opens with as shell items, each PLANNER_RESPONSE's text as an assistant item (its thinking instead,
+ * when it calls tools and wrote no text) and its tool calls as tool calls. Tool outputs (GENERIC steps), other thinking,
+ * system messages and API errors are not part of the thread, but the text of tool outputs since Chad's last message is
+ * kept (toolOutputs), to find folders macOS kept them from. An image the person attached is recorded as the path agy
+ * saved it at; `loadImage` turns one into a data URL the thread shows (null: it does not show), so the parse itself
+ * stays pure. Images load newest first until `imageChars` of them
  * are held; one that does not show is counted on its message (imagesOmitted). Gemini has no task-list tool Orbit reads.
  */
 export function parseGeminiThread(
@@ -55,9 +56,12 @@ export function parseGeminiThread(
         toolOutputs = []
       }
     } else if (step.type === 'PLANNER_RESPONSE') {
-      const text = responseText(step)
+      // Gemini narrates its work in its thinking, where Claude and Codex write a line of text: a step that calls tools
+      // and wrote no text shows its thinking as that text, so the thread reads the same whichever agent ran it.
+      const calls = toolCallsOf(step)
+      const text = responseText(step) ?? (calls.length > 0 ? thinkingText(step) : null)
       if (text) items.push({ kind: 'assistant', id, text, at })
-      toolCallsOf(step).forEach((call, i) => addToolCall(items, `${id}:${i}`, geminiToolCall(call)))
+      calls.forEach((call, i) => addToolCall(items, `${id}:${i}`, geminiToolCall(call)))
     } else if (step.type === 'GENERIC') {
       // A tool's output, and its error when it failed.
       for (const text of [step.content, step.error]) if (typeof text === 'string') toolOutputs.push(text)

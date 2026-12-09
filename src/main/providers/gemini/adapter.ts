@@ -221,13 +221,14 @@ const configuredEffort = (cfg: RunConfig): RunConfig['effort'] => geminiModelId(
 /**
  * Drives the Antigravity CLI (`agy acp`) over the Agent Client Protocol: one long-lived child per Orbit process, one ACP
  * session per run. Permission profiles are applied per session. `full` answers every permission request with its
- * allow-once option. `auto` leaves agy in its default mode, where it asks for every edit, and answers a known edit tool's
- * request allow-once itself when every file it names is inside the run's folder and none is a protected config or hook
- * location (`autoAllowsEdit`), as Codex's auto lets workspace writes through; commands and anything else still ask.
- * agy's own accept-edits mode is never set: it would let whatever edits agy judges safe through without asking, past
- * those checks. A tool-less session (cfg.tools 'none', Tasks') runs in a second child as Orbit's tool-less agent
- * (agentDef.ts): no MCP servers, every permission request denied whatever the profile, and a turn that calls a tool
- * anyway, or a session offering a command beyond that agent's, is stopped and its run failed.
+ * allow-once option. `auto` runs the session in agy's own auto mode (sessionMode), which asks only before what it
+ * judges irreversible; of what it does ask, Orbit's session tools are allowed in-band, as is a known edit tool's request
+ * when every file it names is inside the run's folder and none is a protected config or hook location
+ * (`autoAllowsEdit`), as Codex's auto lets workspace writes through. Anything else comes to Chad. What agy approves
+ * itself never reaches Orbit, as Claude's classifier decisions do not: those checks see only what agy asks. A
+ * tool-less session (cfg.tools 'none', Tasks') runs in a second child as Orbit's tool-less agent (agentDef.ts): no MCP
+ * servers, every permission request denied whatever the profile, and a turn that calls a tool anyway, or a session
+ * offering a command beyond that agent's, is stopped and its run failed.
  */
 export class GeminiAdapter implements ProviderAdapter {
   readonly provider = 'gemini' as const
@@ -319,7 +320,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, ...(await this.sessionParams(cfg)) })) as {
       configOptions?: ConfigOption[] | null
     }
-    // A resumed session comes back in agy's defaults (mode, thinking level), so it is configured again.
+    // A resumed session comes back in whatever mode and thinking level it was left in, so it is configured again.
     const options = await this.prepare(conn, cfg.nativeRef, res.configOptions ?? undefined, cfg)
     // A session that went live meanwhile (a start on the run) is never replaced.
     if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef, options)
@@ -469,17 +470,26 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /**
-   * Applies the run's settings to a new or resumed session: model, thinking level, and agy's default mode, whatever
-   * mode the session or agy's own settings carry: only in it does agy ask before every edit and command, which is what
-   * Orbit's permission profiles answer. A model or level the account does not offer fails with what it does offer,
-   * never a silent fallback.
+   * Applies the run's settings to a new or resumed session: model, thinking level, and its mode, whatever mode the
+   * session or agy's own settings carry (sessionMode). A model, level or mode the account does not offer fails with what
+   * it does offer, never a silent fallback.
    */
   private async configure(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig): Promise<ConfigOption[] | undefined> {
     const model = geminiModelId(cfg.model)
     const effort = configuredEffort(cfg)
     options = await this.setOption(conn, sessionId, options, 'model', model, 'model')
     if (effort) options = await this.setOption(conn, sessionId, options, 'thought_level', effort, 'effort')
-    return this.setOption(conn, sessionId, options, 'mode', 'default', 'mode')
+    return this.setOption(conn, sessionId, options, 'mode', this.sessionMode(cfg), 'mode')
+  }
+
+  /**
+   * agy's mode for a session. Orbit's `auto` is agy's own `auto` (it approves edits and safe commands and asks before
+   * irreversible actions), as Claude's auto is its classifier. Everything else runs in agy's `default`, where it asks
+   * before every edit and command: `full` answers each request itself, a tool-less session denies each, and
+   * ORBIT_FORCE_PROMPTS surfaces each.
+   */
+  private sessionMode(cfg: RunConfig): 'auto' | 'default' {
+    return cfg.permissionProfile === 'auto' && kindOf(cfg) !== 'none' && !this.forcePrompts ? 'auto' : 'default'
   }
 
   /** Sets one of the session's config options, refusing a value agy did not offer and saying what a refusal was. */
