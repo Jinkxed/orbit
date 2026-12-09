@@ -76,6 +76,7 @@ import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
+import { runOfTerminalKey } from '../shared/terminal'
 import { guardNavigation, onAppReload } from './navigation'
 import type { ClaudeLiveness } from './outside/liveness'
 import { liveReplies } from './outside/liveReplies'
@@ -662,6 +663,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       quitGuard.turnEnded()
     },
     data: sendTerminalData,
+    // A prompt an agent's TUI took: its run counts at a quit until its record shows it.
+    agentSubmit: (key) => {
+      const runId = runOfTerminalKey(key)
+      if (runId) supervisor.terminalSubmitted(runId)
+    },
   })
   // Which Claude sessions a live CLI holds, kept in the store as it changes, and how a reply reaches a session its own
   // app or CLI holds (a Claude inbox, a Codex queue). Read only until Chad replies.
@@ -963,7 +969,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           broadcast({ kind: 'outside' })
           void heldReplies.sendDue()
         },
-        onRunChange: throttledSessions,
+        // A turn in a terminal's TUI ending (its run's status, read from the record) may let a pending quit-when-idle go.
+        onRunChange: () => {
+          throttledSessions()
+          quitGuard.turnEnded()
+        },
         // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
         // a pass that changed only costs waits out the cost window, folded with the passes after it.
         onRowDataChange: ({ tickets }) => (tickets ? broadcastRowData() : throttledCosts()),

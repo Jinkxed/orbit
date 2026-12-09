@@ -38,16 +38,17 @@ function setUp() {
   const forks = vi.fn(() => host.channel)
   const changes: [string, TerminalInfo[]][] = []
   const data: [string, string][] = []
+  const agentSubmits: string[] = []
   /** Each pid's current folder, as lsof would read it. */
   const cwds = new Map<number, string>()
   const manager = new TerminalManager(
     forks,
-    { changed: (k, l) => changes.push([k, l]), data: (id, d) => data.push([id, d]) },
+    { changed: (k, l) => changes.push([k, l]), data: (id, d) => data.push([id, d]), agentSubmit: (k) => agentSubmits.push(k) },
     async (pids) => new Map(pids.flatMap((p) => (cwds.has(p) ? [[p, cwds.get(p)!] as const] : []))),
     // The fake pids are not this test's processes: their real descendants must never be read, let alone killed.
     async () => [],
   )
-  return { host, forks, changes, data, manager, cwds }
+  return { host, forks, changes, data, agentSubmits, manager, cwds }
 }
 
 describe('TerminalManager', () => {
@@ -102,15 +103,23 @@ describe('TerminalManager', () => {
     ])
   })
 
-  it('reads a shell busy while another program is in front, and an agent busy while it runs', () => {
-    const { host, manager } = setUp()
+  it('reads a shell busy while another program is in front; an agent reads busy, yet is left to its run at a quit', () => {
+    const { host, manager, agentSubmits } = setUp()
     const shell = manager.open('s', 'shell', spec(), SIZE)
-    manager.open('s', 'agent', { ...spec(), file: '/usr/local/bin/codex' }, SIZE)
-    expect(manager.busyCount()).toBe(1)
+    const agent = manager.open('s', 'agent', { ...spec(), file: '/usr/local/bin/codex' }, SIZE)
+    expect(manager.find('s', 'agent')).toMatchObject({ busy: true })
+    expect(manager.busyCount()).toBe(0)
+    // Typing into the TUI is no job of a shell's. Only a prompt (Enter) reaches its run, which counts its turns.
+    manager.input(agent.id, 'hello')
+    manager.input(agent.id, '\x1b\r')
+    expect(agentSubmits).toEqual([])
+    manager.input(agent.id, '\r')
+    expect(manager.busyCount()).toBe(0)
+    expect(agentSubmits).toEqual(['s'])
     host.say({ type: 'activity', id: shell.id, foreground: 'vim', children: true })
-    expect(manager.busyCount()).toBe(2)
-    host.say({ type: 'activity', id: shell.id, foreground: 'zsh', children: false })
     expect(manager.busyCount()).toBe(1)
+    host.say({ type: 'activity', id: shell.id, foreground: 'zsh', children: false })
+    expect(manager.busyCount()).toBe(0)
   })
 
   it('reports why a terminal could not start, and its exit code or signal', () => {

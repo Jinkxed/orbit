@@ -13,6 +13,21 @@ import type { CliProvider } from './types'
  */
 export const terminalKey = (runId: string | null, ref: SessionRef): string => (runId ? sessionKey({ type: 'run', id: runId }) : sessionKey(ref))
 
+/** The run a terminal key names (terminalKey), or null for a session's own key. */
+export const runOfTerminalKey = (key: string): string | null => (key.startsWith('run:') ? key.slice('run:'.length) : null)
+
+/** How long after input to a terminal it is read again (what a shell runs, an agent's session record): long enough for a typed command or prompt to start. */
+export const TERMINAL_CONFIRM_MS = 250
+
+/** The longest wait between record reads for a prompt an agent's TUI took that its record does not show yet. */
+export const TERMINAL_RECHECK_MAX_MS = 5_000
+
+/**
+ * How long after a prompt an agent's TUI took its record may go without the turn it started before Orbit takes it for
+ * an Enter that started none (an empty line, a local command): well past a prompt hook's delay on a slow Mac.
+ */
+export const TERMINAL_PROMPT_WAIT_MS = 30_000
+
 export type TerminalKind = 'agent' | 'shell'
 
 export const isTerminalKind = (v: unknown): v is TerminalKind => v === 'agent' || v === 'shell'
