@@ -649,8 +649,20 @@ h3 {
   grid-template-columns: 1fr;
   gap: 32px;
 }
+/* A full-width row's text is a header across the page: its title on the left, what it does for you on the right. */
 .feature.wide .feature-text {
-  max-width: 44rem;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: 56px;
+  align-items: start;
+}
+.feature.wide h3 {
+  font-size: clamp(24px, 2.6vw, 32px);
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+.feature-body p:first-child {
+  margin-top: 0;
 }
 .measure {
   max-width: 760px;
@@ -1007,6 +1019,10 @@ td {
   }
   .feature.flip .feature-text {
     order: 0;
+  }
+  .feature.wide .feature-text {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 14px;
   }
   section {
     padding-top: 80px;
