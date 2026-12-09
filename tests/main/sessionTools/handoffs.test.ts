@@ -609,6 +609,50 @@ describe('read_session', () => {
     expect(transcript).toContain('[3] Agent:\nBuilt it at site/index.html')
   })
 
+  it('says a session whose turn ended finished its turn, as list_side_sessions does, never the card\'s "Waiting for you"', async () => {
+    const parent = await session()
+    const child = await finishedChild(parent, 'Built it')
+    records.set(child.nativeRef!, [{ kind: 'assistant', id: 'a1', text: 'Built it', at: null }])
+    for (const part of ['answer', 'transcript'] as const) {
+      const read = await tools.read(parent.id, { session: linkOf(child), part })
+      expect(read).toMatch(/^".+" on claude: Finished its turn\. Link: /)
+      expect(read).not.toContain('Waiting for you')
+    }
+    // A starter read by its side session stands the same way.
+    finish(parent, 'Started it')
+    records.set(parent.nativeRef!, [{ kind: 'assistant', id: 'a2', text: 'Started it', at: null }])
+    expect(await tools.read(child.id, { session: linkOf(parent) })).toMatch(/^".+" on claude: Finished its turn\. /)
+    // One that asks to run a tool waits on the user, as list_side_sessions says it.
+    await tools.send(parent.id, { session: linkOf(child), prompt: 'Clean the build' })
+    adapterOf(child).emit(child.id, { type: 'request.opened', kind: 'approval', providerRequestId: 'p1', payload: { tool: 'Bash', input: { command: 'rm -rf build' } } } as never)
+    await vi.waitFor(async () => expect(await tools.read(parent.id, { session: linkOf(child) })).toMatch(/^".+" on claude: Waiting on the user to approve a tool call\. /))
+  })
+
+  it('says a session the permission hook holds an approval for waits on the user, in read_session and list_side_sessions alike', async () => {
+    const parent = await session()
+    const child = await finishedChild(parent, 'Built it')
+    records.set(child.nativeRef!, [{ kind: 'assistant', id: 'a1', text: 'Built it', at: null }])
+    const held = sessionToolHandlers({ ...deps, approvals: { forSession: (_p, id) => (id === child.nativeRef ? [{} as never] : []) } }, async () => {}, waits)
+    expect(await held.read(parent.id, { session: linkOf(child) })).toMatch(/^".+" on claude: Waiting on the user to approve a tool call\. /)
+    expect(await held.list(parent.id)).toMatch(/^1\. .+: Waiting on the user to approve a tool call$/m)
+    // Without the hold, both say its turn ended.
+    expect(await tools.list(parent.id)).toMatch(/^1\. .+: Finished its turn$/m)
+  })
+
+  it('says a session that is idle with no output yet is idle, never that it finished a turn', async () => {
+    const parent = await session()
+    await tools.start(parent.id, { prompt: 'Write the proposal' })
+    const child = newestRun()
+    adapterOf(child).emit(child.id, { type: 'turn.completed' })
+    await vi.waitFor(() => expect(getRun(db, child.id)!.status).toBe('idle'))
+    expect(getRun(db, child.id)!.hasOutput).toBe(false)
+    records.set(child.nativeRef!, [])
+    const read = await tools.read(parent.id, { session: linkOf(child) })
+    expect(read).toMatch(/^".+" on claude: Idle\. /)
+    expect(read).toContain('It has no answer yet.')
+    expect(await tools.list(parent.id)).toMatch(/^1\. .+: Idle$/m)
+  })
+
   it('never checks folders macOS guards, which could raise a privacy prompt the user did not ask for', async () => {
     const reader = await session()
     const other = await session({ provider: 'codex', model: DEFAULT_MODEL.codex.model, text: 'Sort my notes' })

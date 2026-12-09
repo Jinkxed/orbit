@@ -21,7 +21,7 @@ import { type SessionRef, setScan } from '../../../src/main/store/scans'
 import { recordSources } from '../outside/fakeSources'
 import { openDb } from '../../../src/main/store/db'
 import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, getRun, openPending } from '../../../src/main/store/runs'
+import { appendEvent, getRun, openPending, setRunStatus } from '../../../src/main/store/runs'
 import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { DEFAULT_MODEL, supportsFast } from '../../../src/shared/models'
@@ -580,7 +580,8 @@ describe('list_side_sessions', () => {
     const third = newestRun()
     await start(parent.id, { prompt: 'Fourth task' })
     await start(first.id, { prompt: 'A grandchild is not listed here' })
-    setStatus(first.id, 'idle')
+    // Its turn ended with a reply, as the supervisor records one (idle, with output).
+    setRunStatus(db, first.id, 'idle', { hasOutput: true })
     appendEvent(db, first.id, { type: 'message', role: 'assistant', text: 'Fixed it in login.test.ts.', final: true })
     setStatus(second.id, 'failed')
     db.prepare('UPDATE runs SET error = ? WHERE id = ?').run('codex not found', second.id)

@@ -12,6 +12,7 @@ import { resolveLink } from '../deepLink'
 import { MAX_QUERY, searchSessions } from '../outside/sessionSearch'
 import { outsideTurnLive, resolveSession, type SessionsDeps, sessionThread } from '../sessions'
 import { runTurnLive } from '../../shared/runs'
+import { openKinds, standing } from './standing'
 
 /** The most of a transcript one read returns, in characters; `before` pages back through the rest. */
 export const TRANSCRIPT_CHARS = 60_000
@@ -88,7 +89,11 @@ export async function readSessionText(deps: SessionsDeps, raw: Record<string, un
   // Its turn works now wherever it runs: the thread view's `working` is only a turn Orbit drives (its Stop).
   const now = Date.now()
   const working = 'run' in resolved ? runTurnLive(resolved.run, now) : outsideTurnLive(resolved.outside, now)
-  const head = `"${view.title}" on ${view.provider}: ${view.status.text}.${link ? ` Link: ${link}` : ''}`
+  // A run stands as list_side_sessions says it (a turn it ended is said so, never the card's "Waiting for you"), from
+  // the requests the view holds open (an approval the permission hook holds counts as one); an outside session, as its
+  // thread view says.
+  const status = view.run ? standing(view.run, openKinds(view.pending.map((p) => p.kind), view.approvals.length), now) : view.status.text
+  const head = `"${view.title}" on ${view.provider}: ${status}.${link ? ` Link: ${link}` : ''}`
   if (!view.thread) throw new Error(`Orbit could not read the record of "${view.title}" on ${view.provider}, so it has nothing to show from it`)
   const items = view.thread.items
   if (args.part === 'answer') {

@@ -12,12 +12,11 @@ import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, parseAgentDefault } from '../../shared/agents'
 import { choiceForModel, findModel, startingChoice } from '../../shared/models'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
-import { isObserved } from '../../shared/outside'
 import { DOT_PARENT_REF } from '../../shared/dot'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { isActive, runWaitingReason, runWorking } from '../../shared/status'
+import { isActive, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
-import { type CliProvider, isCliProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
+import { type CliProvider, isCliProvider, type Provider, type Run } from '../../shared/types'
 import { runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
 import { isInside } from '../paths'
@@ -34,6 +33,7 @@ import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
 import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, type SessionToolHandlers } from './mcp'
 import { parseSessionLink, readSessionText, THEIR_WORDS } from './read'
+import { openKinds, standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
 import { waitBudgetMs } from './launch'
@@ -536,28 +536,11 @@ export function outcomeText(end: WaitEnd, child: Run): string {
   }
 }
 
-const WAITING: Record<NeedsYouReason, string> = {
-  approval: 'Waiting on the user to approve a tool call',
-  question: 'Waiting on the user to answer its question',
-  text: 'Waiting on the user (its reply asks something)',
-}
-
-/** How a side session stands, as list_side_sessions says it: as its thread view does, except a turn it ended is said so. */
-function standing(run: Run, openKinds: readonly PendingRequest['kind'][], now: number): string {
-  const reason = runWaitingReason(run, openKinds)
-  if (reason) return WAITING[reason]
-  // Idle with nothing else going on (no loop or background work, no Stop under way, not continued elsewhere): to its
-  // parent, a turn it ended.
-  if (run.status === 'idle' && !run.stopping && !runWorking(run, now) && !isObserved(run)) return 'Finished its turn'
-  const { text } = runState(run, now)
-  return run.status === 'failed' && run.error ? `${text}: ${run.error}` : text
-}
-
 /**
  * The side sessions under run `runId` (it started them, or Chad did from its thread view), oldest first, as
  * list_side_sessions says them; first, the session that started it, when Orbit runs that one, since it may send there too.
  */
-export function listSideSessions(db: DatabaseSync, runId: string): string {
+export function listSideSessions(db: DatabaseSync, runId: string, approvals?: SessionsDeps['approvals']): string {
   const now = Date.now()
   const caller = callingRun(db, runId)
   const starter = starterOf(db, caller)
@@ -570,7 +553,8 @@ export function listSideSessions(db: DatabaseSync, runId: string): string {
   const [open, replies] = [openPendingKinds(db, ids), finalAnswers(db, ids)]
   return startedBy + runs
     .map((run, i) => {
-      const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${standing(run, open.get(run.id) ?? [], now)}`]
+      const held = run.nativeRef ? (approvals?.forSession(run.provider, run.nativeRef).length ?? 0) : 0
+      const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${standing(run, openKinds(open.get(run.id) ?? [], held), now)}`]
       if (run.nativeRef) lines.push(`   Link: ${sessionLink(run.provider, run.nativeRef)}`)
       const reply = replies.get(run.id)?.trim()
       if (reply) lines.push(`   Latest reply:\n${cutReply(reply).replace(/^/gm, '   > ')}`)
@@ -692,7 +676,7 @@ export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, wa
       if (!getRun(deps.db, runId)) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
       return readSessionText(deps, args)
     },
-    list: async (runId) => listSideSessions(deps.db, runId),
+    list: async (runId) => listSideSessions(deps.db, runId, deps.approvals),
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
     notify: (runId, args) => notifyFromSession(deps.db, runId, args, show),
   }
