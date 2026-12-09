@@ -334,7 +334,7 @@ export class GeminiAdapter implements ProviderAdapter {
    * A tool-less run gets none of these.
    */
   private async sessionParams(cfg: RunConfig) {
-    const tools = sessionToolsFor(cfg)
+    const tools = sessionToolsFor(cfg, 'gemini')
     const params = {
       cwd: cfg.folder,
       mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [],

@@ -65,6 +65,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
   { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes', gemini: 'No' } },
   { name: 'Child sessions (fresh or fork)', support: all },
+  { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
   { name: 'Computer use', support: { ...both, gemini: 'No' } },
   { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
   { name: '! shell commands', support: all },

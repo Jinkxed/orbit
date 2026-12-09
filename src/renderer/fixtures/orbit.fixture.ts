@@ -2001,6 +2001,56 @@ export function withTasksPreview(seed: FixtureSeed, name: string | null, now = D
 }
 
 /**
+ * An agent handoff loop over the sample (`?handoff=loop` in the fixture preview), for the website: a Claude session that
+ * wrote a proposal, had a Codex side session build it through Orbit's session tools (start_side_session, then
+ * send_to_session with its review), and folds that side session under its card. Kept out of sampleSeed so the board's
+ * other shots stay as they are.
+ */
+export function withHandoffPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name !== 'loop') return seed
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const row = (id: string, provider: 'claude' | 'codex', title: string, line: string, min: number, parentId: string | null): OutsideRow => ({
+    id, kind: 'outside', provider, title, sync: null, firstMessage: line, folder: '~/work/launch-site', lastActivityAt: ago(min),
+    lastTurn: 'completed', recordActivityAt: ago(min), processRunning: null, opensIn: provider, resumeCommand: resumeCommand({ provider }, id),
+    needsYou: false, seenAt: null, markedDoneAt: null, parentId, cardKey: sessionCardKey(provider, `fixture-${id}`),
+  })
+  const tool = (name: string, summary = '') => ({ name, summary })
+  const brief = 'Build the pricing page in site/pricing.html from docs/pricing-proposal.md.'
+  return {
+    ...seed,
+    outside: [
+      ...(seed.outside ?? []),
+      row('h1', 'claude', 'Pricing page: proposal to site', 'Write a proposal for the new pricing page, have Codex build it, then review it until it matches', 1, null),
+      row('h2', 'codex', 'Pricing page: Codex build', brief, 2, 'h1'),
+    ],
+    threads: {
+      ...seed.threads,
+      h1: {
+        items: [
+          { kind: 'user', id: 'h1-1', text: 'Write a proposal for the new pricing page, have Codex build it, then review it and send fixes until it matches.', at: ago(31) },
+          { kind: 'tools', id: 'h1-2', calls: [tool('Write', 'docs/pricing-proposal.md')] },
+          { kind: 'assistant', id: 'h1-3', text: 'The proposal is in `docs/pricing-proposal.md`. Handing it to Codex.', at: ago(27) },
+          { kind: 'tools', id: 'h1-4', calls: [tool('mcp__orbit__start_side_session')] },
+          { kind: 'assistant', id: 'h1-5', text: 'Codex: "Built `site/pricing.html`, and the build passes." In review, the annual switch skips the Team price. Sending that back.', at: ago(9) },
+          { kind: 'tools', id: 'h1-6', calls: [tool('mcp__orbit__send_to_session')] },
+          { kind: 'assistant', id: 'h1-7', text: 'Codex: "Fixed: the switch updates every tier." The page now matches the proposal.', at: ago(1) },
+        ],
+      },
+      h2: {
+        items: [
+          { kind: 'user', id: 'h2-1', text: brief, at: ago(26) },
+          { kind: 'tools', id: 'h2-2', calls: [tool('shell', 'cat docs/pricing-proposal.md'), tool('apply_patch', 'site/pricing.html'), tool('shell', 'pnpm build')] },
+          { kind: 'assistant', id: 'h2-3', text: 'Built `site/pricing.html`, and the build passes.', at: ago(12) },
+          { kind: 'user', id: 'h2-4', text: 'The annual switch leaves the Team price unchanged. Fix it so the switch updates every tier.', at: ago(9) },
+          { kind: 'tools', id: 'h2-5', calls: [tool('apply_patch', 'site/pricing.html'), tool('shell', 'pnpm build')] },
+          { kind: 'assistant', id: 'h2-6', text: 'Fixed: the switch updates every tier.', at: ago(2) },
+        ],
+      },
+    },
+  }
+}
+
+/**
  * The sample's published sites, in main's order (newest updated first): Claude artifacts and ChatGPT Sites, some
  * published by a session Orbit lists (a board session, a run Orbit drives) and some by none it knows.
  */

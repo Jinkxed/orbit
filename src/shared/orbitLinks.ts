@@ -9,6 +9,9 @@ export const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
 /** The orbit:// link that opens a provider session in Orbit (parseOrbitUrl reads it back). */
 export const sessionLink = (provider: Provider, nativeRef: string): string => `${ORBIT_SCHEME}://session/${provider}/${nativeRef}`
 
+/** The orbit:// link of a session or run, from its provider and native ref; null while it has no provider session. */
+export const runLink = (s: { provider: Provider; nativeRef: string | null }): string | null => (s.nativeRef ? sessionLink(s.provider, s.nativeRef) : null)
+
 const ORBIT_PREFIX = new RegExp(`^\\s*${ORBIT_SCHEME}:`, 'i')
 
 /** What an orbit:// link names: a provider session by its native ref. */

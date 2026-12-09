@@ -50,6 +50,9 @@ function line(m: SessionMatch, home: string): SessionLine {
   return { id: m.id, kind: 'run', provider: m.provider, title: boardRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
 }
 
+/** The longest search query Orbit takes (⌘K cuts one short; read_session refuses it). */
+export const MAX_QUERY = 200
+
 /**
  * The tracked sessions (on the board or gone quiet off it: outside sessions awaiting filing, and runs Orbit drives)
  * matching every word of the query, each as a case-insensitive substring of the session's title, first message or

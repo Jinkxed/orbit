@@ -34,7 +34,7 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
-import { searchSessions } from './outside/sessionSearch'
+import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { readWorkFolder } from './git/workFolders'
@@ -47,6 +47,7 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type ReadUsage, sessionToolHandlers } from './sessionTools/tools'
+import type { TurnWaits } from './sessionTools/waits'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
 import { joinInFlight, type StoppableByKey, stoppableByKey } from './serial'
@@ -81,7 +82,6 @@ import { orbitHome } from './paths'
 type Hours = ReturnType<typeof createHours>
 
 export const CHANGE_CHANNEL = 'orbit:change'
-const MAX_QUERY = 200
 /** The longest Tell Tasks message main sends on. */
 const MAX_TELL = 4_000
 
@@ -215,8 +215,11 @@ export interface IpcOptions {
   /** Whether a provider can take a held reply now (SessionsDeps.providerShown). */
   providerShown?: (provider: Provider) => boolean
   approvals?: Pick<ApprovalServer, 'answer' | 'full' | 'forSession' | 'waiting'> | null
-  /** The `orbit` MCP server's socket end, whose tools are bound here once the sessions are. */
-  sessionTools?: Pick<SessionToolsServer, 'bind'>
+  /**
+   * The `orbit` MCP server's socket end, whose tools are bound here once the sessions are, and the side session waits
+   * they block in, told of run changes by the supervisor's owner.
+   */
+  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits }
   pushRename?: PushRename
   shells?: ShellRuns
   /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
@@ -719,13 +722,19 @@ export function registerIpc(
   }
   held?.bind(sessions, ready)
   // A session's call waits for the launch's start like every IPC call that acts (a run kept across a restart can call
-  // before its runs are reconciled), and its start of a side session is one action for skill discovery, as Chad's is.
-  const tools = sessionToolHandlers(sessions, outside.readUsage)
-  sessionTools?.bind({
-    start: (runId, args) => ready.then(() => oneDiscoveryPerAction(() => tools.start(runId, args))),
-    list: (runId) => ready.then(() => tools.list(runId)),
-    cost: (runId) => ready.then(() => tools.cost(runId)),
-  })
+  // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
+  // wait after it is not part of it.
+  if (sessionTools) {
+    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits)
+    sessionTools.server.bind({
+      start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
+      send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
+      wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
+      read: (runId, args) => ready.then(() => tools.read(runId, args)),
+      list: (runId) => ready.then(() => tools.list(runId)),
+      cost: (runId) => ready.then(() => tools.cost(runId)),
+    })
+  }
   early('orbit:sessions:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'runs' }), outsideChanged)
   handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).

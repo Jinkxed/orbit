@@ -18,20 +18,25 @@ import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isActive, runWaitingReason, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
 import { type CliProvider, isCliProvider, type NeedsYouReason, type PendingRequest, type Provider, type Run } from '../../shared/types'
-import { sessionLink } from '../../shared/orbitLinks'
+import { runLink, sessionLink } from '../../shared/orbitLinks'
+import { plural } from '../../shared/text'
 import { isInside } from '../paths'
 import { tooBroad } from '../approvals/protocol'
 import { isProtectedFolder } from '../protectedPaths'
 import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
-import { type SessionsDeps, startSession } from '../sessions'
+import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
 import { getSetting } from '../store/settings'
-import { finalAnswers, getRun, listChildRuns, openDelivery, openPendingKinds } from '../store/runs'
+import { finalAnswers, getRun, lastEventSeq, listChildRuns, openDelivery, openPendingKinds } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
-import { LIST_TOOL, type SessionToolHandlers } from './mcp'
+import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, type SessionToolHandlers } from './mcp'
+import { parseSessionLink, readSessionText } from './read'
+import type { TurnWaits, WaitEnd } from './waits'
+import { oneDiscoveryPerAction } from '../skills/discover'
+import { waitBudgetMs } from './launch'
 
 /** The most side sessions one card may have running at once, at any depth: a session that starts more is refused. */
 export const MAX_LIVE_SIDE_SESSIONS = 8
@@ -45,6 +50,7 @@ interface StartArgs {
   provider?: CliProvider
   model?: string
   folder?: string
+  wait: boolean
 }
 
 function parseStartArgs(args: Record<string, unknown>): StartArgs {
@@ -53,7 +59,14 @@ function parseStartArgs(args: Record<string, unknown>): StartArgs {
   if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
   if (folder !== undefined && (typeof folder !== 'string' || !folder.startsWith('/'))) throw new Error('folder must be an absolute path')
-  return { prompt, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(folder ? { folder } : {}) }
+  return { prompt, ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(folder ? { folder } : {}), wait: parseWait(args) }
+}
+
+/** The `wait` flag start and send take: false when absent. */
+function parseWait(args: Record<string, unknown>): boolean {
+  const { wait = false } = args
+  if (typeof wait !== 'boolean') throw new Error('wait must be true or false')
+  return wait
 }
 
 /**
@@ -264,7 +277,15 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
  * their row one at a time (`oneAtATime`, held until the row is written, not while the CLI starts), so calls made in
  * parallel cannot all pass the count.
  */
-async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeof serialByKey<string>>, runId: string, raw: Record<string, unknown>): Promise<string> {
+async function startSideSession(
+  deps: SessionsDeps,
+  waits: TurnWaits,
+  oneAtATime: ReturnType<typeof serialByKey<string>>,
+  runId: string,
+  raw: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const arrived = Date.now()
   const args = parseStartArgs(raw)
   const parent = callingRun(deps.db, runId)
   // Any provider (Chad, 2026-12-04: a Codex session may start a Claude one, without asking), on the parent's permission
@@ -280,37 +301,189 @@ async function startSideSession(deps: SessionsDeps, oneAtATime: ReturnType<typeo
   }
   let started: Promise<Run> | null = null
   const top = topOf(deps.db, parent)
-  await oneAtATime(
-    top,
-    () =>
-      new Promise<void>((written) => {
-        const live = liveUnder(deps.db, top)
-        if (live.length >= MAX_LIVE_SIDE_SESSIONS) {
-          // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
-          const now = Date.now()
-          const names = live.map((r) => {
-            const link = r.nativeRef ? `: ${sessionLink(r.provider, r.nativeRef)}` : ''
-            return `- ${JSON.stringify(runDisplayTitle(r))} on ${r.provider}, ${runState(r, now).text.toLowerCase()}${link}`
-          })
-          throw new Error(
-            `This session's card already has ${live.length} side sessions running, the most Orbit runs at once. Wait for one of these to finish, then start the next; if one looks stuck, or waits for the user, ask the user to stop or answer it in Orbit:\n${names.join('\n')}`,
-          )
-        }
-        started = startSession(deps, input, undefined, () => written())
-        started.then(() => written(), () => written())
-      }),
-  )
-  const child = await started!
+  // The start is one action for skill discovery, as Chad's is; a wait after it is not (its reads would all be the start's).
+  const child = await oneDiscoveryPerAction(async () => {
+    await oneAtATime(
+      top,
+      () =>
+        new Promise<void>((written) => {
+          assertRoomUnder(deps.db, top)
+          started = startSession(deps, input, undefined, () => written())
+          started.then(() => written(), () => written())
+        }),
+    )
+    return started!
+  })
   if (child.status === 'failed') throw new Error(`The side session did not start: ${child.error ?? 'its CLI failed to start'}`)
   // What the start recorded about its first message: a Stop that kept it from being sent records it to send fresh
   // (supervisor startFailed); any other uncertain delivery may or may not have reached the child.
   const undelivered = openDelivery(deps.db, child.id)
   if (undelivered?.event.resend === 'fresh') throw new Error('The side session was stopped before its task was sent, so nothing reached it')
   if (undelivered) throw new Error(`The side session may not have received its task; check ${LIST_TOOL} before starting it again`)
-  const where = child.nativeRef ? ` Link: ${sessionLink(child.provider, child.nativeRef)}` : ''
+  const link = runLink(child)
+  const where = link ? ` Link: ${link}` : ''
   // Delivered, then stopped (or being stopped) at once: it got its task, but may not be working on it.
   const stopped = child.status === 'interrupted' || child.status === 'starting' || child.stopping ? ` A Stop was made on it as it started; check ${LIST_TOOL} for where it stands.` : ''
-  return `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}`
+  const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}`
+  if (!args.wait) return said
+  return `${said}\n\n${await waitedText(waits, parent, child, 0, arrived, signal)}`
+}
+
+/**
+ * Refuses a start or send that would put more than MAX_LIVE_SIDE_SESSIONS to work under card `top`, naming every one
+ * running there; `sendingTo`, already one of them, takes no new place.
+ */
+function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: string): void {
+  const live = liveUnder(db, top)
+  if (live.length < MAX_LIVE_SIDE_SESSIONS || live.some((r) => r.id === sendingTo)) return
+  // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
+  const now = Date.now()
+  const names = live.map((r) => {
+    const link = runLink(r)
+    return `- ${JSON.stringify(runDisplayTitle(r))} on ${r.provider}, ${runState(r, now).text.toLowerCase()}${link ? `: ${link}` : ''}`
+  })
+  throw new Error(
+    `This session's card already has ${live.length} side sessions running, the most Orbit runs at once. Wait for one of these to finish first; if one looks stuck, or waits for the user, ask the user to stop or answer it in Orbit:\n${names.join('\n')}`,
+  )
+}
+
+/**
+ * Waits from run `parent` on its side session `child`'s turn after event `afterSeq`, and says how it ended. The call
+ * arrived at `arrived`: its CLI's limit runs from then, so what the start or send took (a CLI start, a resume) comes
+ * out of the wait's budget.
+ */
+async function waitedText(waits: TurnWaits, parent: Run, child: Run, afterSeq: number, arrived: number, signal: AbortSignal | undefined): Promise<string> {
+  const end = await waits.wait(parent.id, child.id, afterSeq, Math.max(0, arrived + budgetOf(parent) - Date.now()), signal)
+  return outcomeText(end.kind === 'still-working' ? { ...end, waitedMs: Date.now() - arrived } : end, child)
+}
+
+/**
+ * The side session an orbit:// link names, when it is one of run `parent`'s own (started under its session, by it or by
+ * the user from its +): its newest run. Rejects with why for any other link, so an agent never drives a session that is
+ * not its own side session.
+ */
+function ownSideSession(db: DatabaseSync, parent: Run & { nativeRef: string }, link: unknown): Run {
+  if (typeof link !== 'string' || !link.trim()) throw new Error(`session is required: the side session's orbit:// link, from ${START_TOOL} or ${LIST_TOOL}`)
+  const parsed = parseSessionLink(link.trim())
+  const own = sessionRefKey(parent.provider, parent.nativeRef)
+  const child = listChildRuns(db, own).findLast((r) => r.provider === parsed.provider && r.nativeRef === parsed.ref)
+  if (!child) {
+    throw new Error(
+      `${link} is not one of this session's side sessions. ${SEND_TOOL} and ${WAIT_TOOL} take only the side sessions ${LIST_TOOL} shows; use ${READ_TOOL} to read any other session.`,
+    )
+  }
+  return child
+}
+
+/**
+ * Sends a follow-up to one of run `runId`'s own side sessions (send_to_session), as the user's reply from its thread
+ * view would, so a draft, review and revise loop stays one conversation per agent. The guards a start has hold here
+ * too: the card's cap of live side sessions, a side session reaching no further than its caller (its permission
+ * profile and folder, as childFolder rules a new one's), and never into a turn that is still running (wait for it
+ * first). With `wait`, resolves once its turn ends (TurnWaits) to its reply.
+ */
+async function sendToSession(
+  deps: SessionsDeps,
+  waits: TurnWaits,
+  oneAtATime: ReturnType<typeof serialByKey<string>>,
+  runId: string,
+  raw: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const arrived = Date.now()
+  const { prompt } = raw
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the message to send it')
+  const wait = parseWait(raw)
+  const parent = callingRun(deps.db, runId)
+  const child = ownSideSession(deps.db, parent, raw['session'])
+  const name = `"${runDisplayTitle(child)}"`
+  if (child.permissionProfile === 'full' && parent.permissionProfile !== 'full') {
+    throw new Error(`${name} runs with full permissions and this session does not, so it cannot send to it. Ask the user to reply to it in Orbit.`)
+  }
+  await childFolder(parent, child.provider, child.folder, deps.home)
+  const top = topOf(deps.db, parent)
+  const link = runLink(child)
+  let afterSeq = 0
+  // The send is one action for skill discovery, as Chad's reply is; a wait after it is not.
+  await oneDiscoveryPerAction(() =>
+    oneAtATime(top, async () => {
+      // Its turn running (not only work it left going between turns, which a reply may join, as the user's may), a
+      // message still on its way to it, or one waiting on the user, takes no follow-up yet.
+      const current = getRun(deps.db, child.id) ?? child
+      const held = waits.held(current)
+      if (held === 'working') throw new Error(`${name} is still working on its turn. Call ${WAIT_TOOL} with its link to wait for its reply, then send the follow-up.`)
+      if (held) throw new Error(`${name} is ${WAITING[held].toLowerCase()}. Ask the user to answer it in Orbit, then send.`)
+      // One that holds a place already (work going on between turns) takes no new one.
+      assertRoomUnder(deps.db, top, child.id)
+      afterSeq = lastEventSeq(deps.db, child.id)
+      // Held under the card's lock until it is sent: the run reads running by then, so a start or send meanwhile counts it.
+      // Only as a turn Orbit runs: the folder and permission checks above, and the wait below, hold for no other.
+      try {
+        await sendInOrbit(deps, current, { text: prompt, images: [] })
+      } catch (err) {
+        if (err instanceof HeldElsewhereError) throw new Error(`${name} cannot take a follow-up from here. ${ELSEWHERE} A message sent from here would go there, and Orbit could not wait for its reply. Start a new side session instead.`)
+        throw err
+      }
+    }),
+  )
+  const sent = `Sent to ${name}${link ? ` (${link})` : ''}.`
+  if (!wait) return `${sent} It works on it on its own; call ${WAIT_TOOL} for its reply.`
+  return `${sent}\n\n${await waitedText(waits, parent, getRun(deps.db, child.id) ?? child, afterSeq, arrived, signal)}`
+}
+
+/** Why Orbit can neither send into a side session nor wait on it: its turns run where Orbit does not run them. */
+const ELSEWHERE = 'It is open where Orbit does not run its turns (a terminal, or another app).'
+
+/**
+ * Waits for one of run `runId`'s own side sessions to end its turn (wait_for_session) and says how it ended, with its
+ * reply. One that is not working says so at once, with its latest reply.
+ */
+async function waitForSession(deps: SessionsDeps, waits: TurnWaits, runId: string, raw: Record<string, unknown>, signal: AbortSignal | undefined): Promise<string> {
+  const arrived = Date.now()
+  const parent = callingRun(deps.db, runId)
+  const child = ownSideSession(deps.db, parent, raw['session'])
+  // Its turns there never reach Orbit's record of it, so no wait here would see one end.
+  if (heldElsewhere(deps, child)) throw new Error(`"${runDisplayTitle(child)}" cannot be waited on from here. ${ELSEWHERE} Read what it has said with ${READ_TOOL}.`)
+  return waitedText(waits, parent, child, waits.afterSeqFor(child), arrived, signal)
+}
+
+/** How long a wait from run `caller` lasts at most: the longest call its CLI allows (waitBudgetMs). */
+const budgetOf = (caller: Run): number => waitBudgetMs(isCliProvider(caller.provider) ? caller.provider : 'gemini')
+
+/** How a waited-on side session's turn ended, as the agent reads it: what happened, then its reply whole. */
+export function outcomeText(end: WaitEnd, child: Run): string {
+  const name = `"${runDisplayTitle(child)}"`
+  const link = runLink(child)
+  switch (end.kind) {
+    case 'gone':
+      return `Orbit no longer has a record of ${name}.`
+    case 'lost':
+      return `${name} stopped mid-turn: the process it ran in outside Orbit ended before it finished. Read what it said with ${READ_TOOL}.`
+    case 'not-sent':
+      return `${name} did not get its last message: it was not sent (refused, or dropped by a Stop), so no turn answers it. Send it again with ${SEND_TOOL}, or read what it has said with ${READ_TOOL}.`
+    case 'caller-ended':
+      return `Stopped waiting for ${name}: this session's turn ended.`
+    case 'closed':
+      return `Stopped waiting for ${name}: Orbit is quitting. Its turn goes on; check ${LIST_TOOL} once Orbit is back.`
+    case 'still-working': {
+      const minutes = Math.round(end.waitedMs / 60_000)
+      const waited = minutes >= 1 ? plural(minutes, 'minute', 'minutes') : plural(Math.round(end.waitedMs / 1000), 'second', 'seconds')
+      return `${name} is still working. This call waited ${waited}, the longest one call may take here; call ${WAIT_TOOL} with its link to keep waiting.`
+    }
+    // Asked again at once, a wait would only answer this again: the agent tells the user and ends its turn.
+    case 'needs-user':
+      return `${name} is ${WAITING[end.reason].toLowerCase()}, which only the user can give, in Orbit${link ? ` (${link})` : ''}. Tell the user, and end your turn unless you have other work; once they have answered, ${WAIT_TOOL} gets its reply.`
+    case 'ended': {
+      const { run, reply } = end
+      const how =
+        run.status === 'failed'
+          ? `${name} failed${run.error ? `: ${run.error}` : ''}.`
+          : run.status === 'interrupted'
+            ? `${name} was stopped before it finished its turn.`
+            : `${name} finished its turn.`
+      return reply ? `${how} Its reply:\n\n${reply}` : `${how} It gave no reply.`
+    }
+  }
 }
 
 const WAITING: Record<NeedsYouReason, string> = {
@@ -413,10 +586,17 @@ export async function sessionCostText(db: DatabaseSync, runId: string, readUsage
 const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()
 
 /** The tools for the MCP server, bound to Orbit's sessions; session_cost reads usage through `readUsage`. */
-export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage): SessionToolHandlers {
+export function sessionToolHandlers(deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
   return {
-    start: (runId, args) => startSideSession(deps, oneAtATime, runId, args),
+    start: (runId, args, signal) => startSideSession(deps, waits, oneAtATime, runId, args, signal),
+    send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
+    wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
+    // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
+    read: async (runId, args) => {
+      if (!getRun(deps.db, runId)) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
+      return readSessionText(deps, args)
+    },
     list: async (runId) => listSideSessions(deps.db, runId),
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
   }

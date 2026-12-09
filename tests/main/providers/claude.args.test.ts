@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { claudeChildEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
-import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { useTempOrbitHome } from '../../processes'
 
 useTempOrbitHome()
@@ -153,7 +153,7 @@ describe('buildClaudeArgs session tools', () => {
 
   it.each([false, true])('a run with the session tools gets the orbit MCP server for its own run, beside the user\'s own (resume %s)', (resume) => {
     const args = buildClaudeArgs(cfg({ sessionTools: true }), { resume }, {})
-    expect(mcpOf(args)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-1') } } })
+    expect(mcpOf(args)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer('run-1', 'claude'), timeout: CALL_LIMIT_S.claude * 1000 } } })
     expect(args.filter((a) => a === '--mcp-config')).toHaveLength(1)
     expect(args).not.toContain('--strict-mcp-config')
   })

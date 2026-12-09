@@ -908,6 +908,11 @@ export class RunSupervisor {
     return n
   }
 
+  /** Whether the TUI holding the run's session took a prompt whose turn its record does not show yet (terminalSubmitted). */
+  terminalTurnPending(runId: string): boolean {
+    return this.terminalSubmits.has(runId)
+  }
+
   /**
    * The TUI holding the run's session took a prompt (Enter): the turn it starts may not be in its record yet (Claude
    * writes it once its prompt hooks ran, which can take seconds here). The run counts at a quit until a read finds that
@@ -1495,8 +1500,10 @@ export class RunSupervisor {
     if (err instanceof WriterHeldError) {
       if (run.provider === 'codex' && run.nativeRef) this.appHeld.set(run.nativeRef, Date.now())
       // Recorded above, it goes no further: a command (or a message released from behind one) would reach the model
-      // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it.
+      // as text through the app's queue, so the log says it was not sent, ahead of anything dropped behind it. Any
+      // other goes on to the app's queue, or its sender marks it (messageSeq).
       if (entry || message.command) this.recordUncertain(run.id, message.text, unsent)
+      else err.messageSeq = recordedSeq
       undoTakeover()
       restoreRun(this.db, run.id, run)
       this.broadcast()

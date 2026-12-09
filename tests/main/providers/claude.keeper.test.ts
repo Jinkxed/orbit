@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, KeptChild, markReleased, releasedAs, sourceKeeperLaunch } from '../../../src/main/keeper/client'
 import { keptClaudeArgs, startClaudeKeeper } from '../../../src/main/keeper/keeper'
 import { buildClaudeArgs, isKeptClaudeChild, keptChildOf, keptChildRefusal, type KeptClaudeChild } from '../../../src/main/providers/claude/args'
-import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, newKeeperGen, parseKeeperBuffer, type KeeperExit, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { ClaudeAdapter, type ClaudeAdapterOptions, memoryKeeperState, RECENT_PID_MS, SKILLS_STALE, SKILLS_WAIT, type KeeperStateStore, type KeptState } from '../../../src/main/providers/claude/adapter'
 import { ProcessAwayError, StoppedBeforeSendError, type NormalizedEvent, type RunConfig } from '../../../src/main/providers/types'
@@ -1734,7 +1734,7 @@ describe('a kept child\'s session tools', () => {
     const config = { runId: run.runId, gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: run.folder, jobsCheckMs: 60_000, child }
     const args = keptClaudeArgs(config)
     expect(args).toEqual(buildClaudeArgs(run, { resume }))
-    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer(run.runId) } } })
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { orbit: { type: 'stdio', ...sessionToolsServer(run.runId, 'claude'), timeout: CALL_LIMIT_S.claude * 1000 } } })
     expect(keptChildOf({ ...run, sessionTools: undefined }, { resume })).not.toHaveProperty('sessionTools')
   })
 

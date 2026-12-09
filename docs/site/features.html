@@ -109,6 +109,22 @@
 
     <article class="feature flip">
       <div class="feature-text">
+        <p class="eyebrow">Agent handoffs</p>
+        <h3>Agents hand work back and forth</h3>
+        <p>One prompt can run a whole loop: Claude writes a proposal, Codex builds it into a site, Claude reviews the site, and Codex revises, with every session under one card. Agents do it with Orbit's session tools, on any mix of Claude, Codex and Antigravity:</p>
+        <ul>
+          <li><code>start_side_session</code> and <code>send_to_session</code> can wait for the side session's turn to end and return its whole reply. A follow-up goes to the same session, so it remembers what it did.</li>
+          <li><code>wait_for_session</code> collects a side session started without waiting, so an agent can start three at once, then gather each reply.</li>
+          <li><code>read_session</code> reads any session Orbit tracks on your Mac (Orbit's own, or one from the Claude app, Cowork, the Codex app, Antigravity or a terminal): its latest answer or its transcript, by its orbit:// link or words from its title. Nothing is fetched from the web.</li>
+        </ul>
+        <p>When a side session needs you for an approval or a question, the wait returns early, so the loop never sits blocked on you. The side session limits still hold: up to 8 running per card, only folders the parent may reach, never more permissions than the parent, and the card's cost counts every session in the loop.</p>
+        <p>Agents can read Cowork sessions but not hand them work: Orbit can't drive Cowork.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/handoff-light.avif"><img loading="lazy" src="media/handoff-dark.avif" data-dark="media/handoff-dark.avif" data-light="media/handoff-light.avif" width="1800" height="1125" alt="A Claude session's thread: it starts a Codex side session, relays Codex's reply, sends a fix back to the same session, and lists that Codex session under its card"></picture></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
         <p class="eyebrow">One composer</p>
         <h3>Three providers, one starting point</h3>
         <p>Start a session in any agent: pick the model and effort, the folder (or a fresh scratch folder), and <strong>Auto</strong> or <strong>Full access</strong> permissions, then attach images, PDFs or any file. In a session, <code>/</code> lists slash commands and skills, and <code>!</code> runs a shell command. The terminal button opens a panel under the thread with the agent's own CLI on that same session, or your shell in its folder.</p>
@@ -117,7 +133,7 @@
       <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/composer-dark.mp4" data-light="media/composer-light.mp4" data-dark-poster="media/composer-dark-poster.avif" data-light-poster="media/composer-light-poster.avif" aria-label="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/composer-light-poster.avif"><img src="media/composer-dark-poster.avif" width="1440" height="900" alt="Three tasks sent from the same box, one each to Claude, Codex and Gemini, each landing on the board under its agent's mark"></picture></noscript></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Approvals</p>
         <h3>Answer without switching apps</h3>
@@ -126,7 +142,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/thread-light.avif"><img loading="lazy" src="media/thread-dark.avif" data-dark="media/thread-dark.avif" data-light="media/thread-light.avif" width="1800" height="1125" alt="A Claude session open in Orbit, asking to run git push, with Allow and Deny buttons"></picture></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Tasks</p>
         <h3>Follow-ups that don't get lost</h3>
@@ -135,7 +151,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/tasks-light.avif"><img loading="lazy" src="media/tasks-dark.avif" data-dark="media/tasks-dark.avif" data-light="media/tasks-light.avif" width="1800" height="1125" alt="The Tasks page with three task groups"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Agents</p>
         <h3>What runs without you</h3>
@@ -144,7 +160,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/agents-light.avif"><img loading="lazy" src="media/agents-dark.avif" data-dark="media/agents-dark.avif" data-light="media/agents-light.avif" width="1800" height="1125" alt="The Agents tab listing scheduled tasks, cloud tasks and side sessions"></picture></div>
     </article>
 
-    <article class="feature flip">
+    <article class="feature">
       <div class="feature-text">
         <p class="eyebrow">Sites</p>
         <h3>Everything you've published</h3>
@@ -154,7 +170,7 @@
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/sites-light.avif"><img loading="lazy" src="media/sites-dark.avif" data-dark="media/sites-dark.avif" data-light="media/sites-light.avif" width="1800" height="1125" alt="The Sites tab listing Claude artifacts, ChatGPT Sites and a site host's pages"></picture></div>
     </article>
 
-    <article class="feature">
+    <article class="feature flip">
       <div class="feature-text">
         <p class="eyebrow">Cost and hours</p>
         <h3>See what the work is worth</h3>
@@ -176,7 +192,7 @@
         <div><h3>Git progress at a glance</h3><p>Each card shows its branch and whether the work is uncommitted, committed or merged (by merge, squash or rebase). Orbit reads the local repository only: it never fetches and never writes.</p></div>
         <div><h3>Worktrees followed and tidied</h3><p>A session that moves into a worktree shows that worktree's branch. Marking it done removes its worktree and branch, and the remote branch once merged, asking first if anything is uncommitted or still running.</p></div>
         <div><h3>Commands and skills on every agent</h3><p>Type <code>/</code> for a session's commands and skills, labelled by where each comes from: skills from Claude, Codex and Antigravity load in every agent's sessions. Type <code>@</code> to pick a file from the session's folder.</p></div>
-        <div><h3>Tools for your agents</h3><p>Sessions Orbit runs can start and list side sessions on any agent and read their own cost, through Orbit's session tools, with no setup.</p></div>
+        <div><h3>Tools for your agents</h3><p>Sessions Orbit runs get Orbit's session tools with no setup: <code>start_side_session</code>, <code>send_to_session</code>, <code>wait_for_session</code> and <code>list_side_sessions</code> to work with side sessions on any agent, <code>read_session</code> to read any session on your Mac, and <code>session_cost</code> for their own cost.</p></div>
         <div><h3>Prompt history</h3><p>Up and Down recall earlier prompts, as in a shell: a thread's own messages, or anything typed into an Orbit prompt box, kept across restarts.</p></div>
       </div>
     </div>
@@ -226,6 +242,7 @@
 <tr><th scope="row">Reply into a session another app holds</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Open in Claude, Open in Codex</th><td>Yes; the Claude app adds one Orbit started</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">Child sessions (fresh or fork)</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Agent handoffs (send to, wait on and read sessions)</th><td>Yes</td><td>Yes</td><td>Yes; a long wait answers that it is still working, and the agent waits again</td></tr>
 <tr><th scope="row">Computer use</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">MCP servers and plugins from your own setup</th><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><th scope="row">! shell commands</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>

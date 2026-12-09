@@ -15,18 +15,39 @@ import { join } from 'node:path'
 import { isRunId } from '../keeper/protocol'
 import { hooksDir, sessionToolsSocketPath } from '../paths'
 import type { RunConfig } from '../providers/types'
+import type { CliProvider } from '../../shared/types'
 
 /** The MCP server's name in every provider: its tools show as `orbit`'s (Claude: mcp__orbit__start_side_session). */
 export const SESSION_TOOLS_SERVER = 'orbit'
 
 /**
- * How long the relay waits for Orbit's answer to one message (passed as its WAIT): a start waits for its side session's
- * CLI. A client's own tool timeout should run past it (SESSION_TOOLS_CLIENT_TIMEOUT_S), so the relay's answer, which
- * says what to do next, is the one the agent reads.
+ * The longest one call to Orbit's tools may take in each provider's CLI, read from each CLI's own docs and binary
+ * (2026-12-09: claude 2.1.340, codex 0.173, agy 1.5.27), so a wait on a side session (TOOL-376) can last as long as its
+ * turn does wherever the CLI lets it:
+ * - Claude Code: the server entry's `timeout` (ms), set to this. It also lifts the 30-minute cutoff of a call that
+ *   answers nothing (code.claude.com/docs/en/mcp), which a wait would otherwise hit.
+ * - Codex: the thread's `tool_timeout_sec` for the server, set to this (its default is 300 s; it has no maximum).
+ * - agy: 180 s per tool call, settable only in the user's own mcp_config.json, never for a server passed over ACP
+ *   (antigravity.google/docs/mcp), and progress notifications do not extend it. Orbit leaves the user's config alone, so
+ *   from an Antigravity session a wait answers "still working" before then and the agent waits again.
+ * A day is no limit a side session's turn meets in practice; it only bounds a call into an Orbit that stopped answering.
  */
-export const SESSION_TOOLS_WAIT_S = 300
-/** A client's tool timeout for the tools: a little past the relay's wait, as the approval hooks' is past theirs. */
-export const SESSION_TOOLS_CLIENT_TIMEOUT_S = SESSION_TOOLS_WAIT_S + 30
+export const CALL_LIMIT_S: Record<CliProvider, number> = { claude: 86_400, codex: 86_400, gemini: 180 }
+
+/**
+ * How far ahead of the limit before it each layer answers: the relay ahead of its CLI (so the relay's answer, which says
+ * what to do next, is the one the agent reads, never the CLI's bare timeout), and a wait ahead of the relay.
+ */
+const MARGIN_S = 30
+
+/** How long the relay of a run on `provider` waits for Orbit's answer to one message (its WAIT argument). */
+export const relayWaitS = (provider: CliProvider): number => CALL_LIMIT_S[provider] - MARGIN_S
+
+/**
+ * How long one wait on a side session lasts for a caller on `provider` before it answers that the side session is
+ * still working (TurnWaits): the most its relay and CLI let one call take.
+ */
+export const waitBudgetMs = (provider: CliProvider): number => (relayWaitS(provider) - MARGIN_S) * 1000
 
 /** Where Orbit writes the relay at launch. */
 export const sessionToolsRelayPath = (): string => join(hooksDir(), 'orbit-session-tools.pl')
@@ -37,12 +58,12 @@ export interface McpStdioServer {
   args: string[]
 }
 
-/** The `orbit` MCP server of run `runId`. Throws on a run id the relay would refuse. */
-export function sessionToolsServer(runId: string): McpStdioServer {
+/** The `orbit` MCP server of run `runId` on `provider`. Throws on a run id the relay would refuse. */
+export function sessionToolsServer(runId: string, provider: CliProvider): McpStdioServer {
   if (!isRunId(runId)) throw new Error(`Run id ${JSON.stringify(runId)} is not one the session tools take`)
-  return { command: '/usr/bin/perl', args: [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(SESSION_TOOLS_WAIT_S)] }
+  return { command: '/usr/bin/perl', args: [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(relayWaitS(provider))] }
 }
 
-/** The `orbit` MCP server a run gets: its own when it asks for the session tools and has tools at all, else null. */
-export const sessionToolsFor = (cfg: Pick<RunConfig, 'runId' | 'sessionTools' | 'tools'>): McpStdioServer | null =>
-  cfg.sessionTools && cfg.tools !== 'none' ? sessionToolsServer(cfg.runId) : null
+/** The `orbit` MCP server a run on `provider` gets: its own when it asks for the session tools and has tools at all, else null. */
+export const sessionToolsFor = (cfg: Pick<RunConfig, 'runId' | 'sessionTools' | 'tools'>, provider: CliProvider): McpStdioServer | null =>
+  cfg.sessionTools && cfg.tools !== 'none' ? sessionToolsServer(cfg.runId, provider) : null

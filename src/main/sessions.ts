@@ -41,7 +41,7 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { continuedFromOf, continuedRunOf, externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
+import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
 import { observeAppTitle } from './store/sessionTitles'
@@ -61,7 +61,7 @@ export interface SessionsDeps {
    * convertCoworkSession into a new Scratch folder when Chad picked none, by default.
    */
   convertCowork?: (desktopSessionId: string) => Promise<ConvertedCowork>
-  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds'>>
+  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds' | 'appHolds'>>
   sources: SessionSource[]
   /** The home folder, for folders shown from ~. */
   home: string
@@ -512,7 +512,7 @@ export const runTitle = (db: DatabaseSync, run: Run): string => runDisplayTitle(
 export const outsideTitle = (s: ExternalSession): string => s.sessionTitle ?? (s.title?.trim() || outsideLine(s.firstMessage))
 
 /** An outside session's turn works now: its record shows one in progress, and it is live (turnLive). */
-function outsideTurnLive(s: ExternalSession, now: number): boolean {
+export function outsideTurnLive(s: ExternalSession, now: number): boolean {
   return s.lastTurn === 'in_progress' && turnLive(s.processRunning, iso(s.recordActivityAt), now)
 }
 
@@ -716,6 +716,58 @@ function runRoute(run: Run, now: number, filed: ExternalSession | null, appHolds
   return { to: 'orbit' }
 }
 
+/** A message an agent sent would go somewhere other than a turn of Orbit's own (sendInOrbit), so nothing was sent. */
+export class HeldElsewhereError extends Error {
+  constructor() {
+    super('Its session is held where Orbit does not run its turns (a terminal, or another app)')
+  }
+}
+
+/**
+ * Whether run `run`'s next turn goes on where Orbit does not run it (TOOL-376: an agent's send or wait): replies
+ * already held for its session go first, Orbit's terminal holds it, a live process outside Orbit holds the Claude
+ * session it was filed from (as last read), or the Codex app holds its thread.
+ */
+export function heldElsewhere(deps: SessionsDeps, run: Run, filed = filedLive(deps.db, run)): boolean {
+  if (deps.supervisor.terminalHolds?.(run.id)) return true
+  const own = ownOutsideSession(deps.db, { run })
+  if (own && deps.held?.waiting(own.id)) return true
+  return goesElsewhere(runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false))
+}
+
+/** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */
+const goesElsewhere = (route: ReplyRoute): boolean => route.to === 'live' || route.to === 'codexApp'
+
+/**
+ * Sends `message` into run `run` as a turn of Orbit's own and nowhere else: an agent's send_to_session (TOOL-376),
+ * whose folder and permission checks hold only for Orbit's turns, and whose wait sees only those end. Rejects with
+ * HeldElsewhereError, before anything is posted, where replyToSession would hand the message on (heldElsewhere, or a
+ * live outside process found by probing now, as deliveredLive probes); and with the reason where the run takes no
+ * reply. The Codex app's hold found only by the send's refusal rejects with it too, after the run recorded the message
+ * (not queued in the app, and marked not sent). Orbit's own process takes a session Orbit started whose liveness is
+ * unknown, as replyToSession's would.
+ */
+export async function sendInOrbit(deps: SessionsDeps, run: Run, message: UserMessage): Promise<void> {
+  const filed = filedLive(deps.db, run)
+  if (heldElsewhere(deps, run, filed)) throw new HeldElsewhereError()
+  const route = runRoute(run, Date.now(), filed)
+  if (route.to === 'blocked') throw new Error(route.reason)
+  if (filed) {
+    const holder = deps.live ? await deps.live.holderNow(filed.nativeRef, filed.desktopSessionId) : null
+    if (holder) throw new HeldElsewhereError()
+    if (holder === null && !(run.origin === 'orbit' && !isObserved(run))) throw new Error(LIVENESS_UNKNOWN)
+  }
+  try {
+    await deps.supervisor.continueRun(run.id, message)
+  } catch (err) {
+    if (!(err instanceof WriterHeldError)) throw err
+    // Recorded before the hold refused it, it goes no further (replyToSession would queue it in the app): the log says
+    // that message was not sent, and a wait on it says so (deliverySince).
+    if (err.messageSeq !== undefined) appendEvent(deps.db, run.id, { type: 'delivery.uncertain', text: message.text, messageSeq: err.messageSeq })
+    throw new HeldElsewhereError()
+  }
+}
+
 /** Why a slash command cannot go into a process outside Orbit's: only Orbit's own runs one; the others take text. */
 const commandRefusal = (route: Extract<ReplyRoute, { to: 'live' | 'codexApp' }>): string =>
   route.to === 'live' ? commandHeldThere(route.where) : CODEX_COMMAND_HELD
@@ -897,7 +949,7 @@ const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
     .reverse()
     .map((m, i) => ({ kind: 'user', id: `sent-${i}`, text: m.text, at: iso(m.at), ...withFiles(m.files ?? []) }))
 
-async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean): Promise<SessionThread> {
+async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const traits = PROVIDER_TRAITS[run.provider]
   const at = workFolderOf(db, run.provider, run.nativeRef, run.folder)
@@ -927,7 +979,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   // Folders macOS keeps Orbit's own run out of; none for a session its own app runs (that app was blocked, not Orbit).
   // A refused folder Orbit can read was not macOS's doing (Codex's sandbox says "Operation not permitted" too).
   const named = record?.blockedFolders && !isObserved(run) ? record.blockedFolders : []
-  const blocked = named.length > 0 ? await blockedPromptly(deps, named, key) : []
+  const blocked = probe && named.length > 0 ? await blockedPromptly(deps, named, key) : []
   const access = threadAccess(deps, at, opened)
   return {
     ref: { type: 'run', id: run.id },
@@ -980,12 +1032,12 @@ function undeliveredField(db: DatabaseSync, runId: string): { delivery?: Undeliv
  * the run's ref, so the view moves to it. Rejects an unknown session. `opened` when Chad opened the view himself just
  * now (threadAccess); a view restored at launch and every reload are not.
  */
-export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false }: { opened?: boolean } = {}): Promise<SessionThread> {
+export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opened = false, probe = true }: { opened?: boolean; probe?: boolean } = {}): Promise<SessionThread> {
   const now = (deps.now ?? Date.now)()
   const resolved = resolveSession(deps.db, ref)
   const shellsKey = shellsKeyOf(deps.db, resolved)
   const shells = deps.shells?.list(shellsKey) ?? []
-  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey, opened)
+  if ('run' in resolved) return runThread(deps, resolved.run, now, shells, shellsKey, opened, probe)
   const s = resolved.outside
   const at = workFolderOf(deps.db, s.provider, s.nativeRef, s.folder)
   const ways = openWays(deps.sources, s)
@@ -1126,14 +1178,12 @@ export async function resolveCommandTarget(
     return { provider: target.provider, folder, runId: null, heldElsewhere: false }
   }
   const resolved = resolveSession(db, 'runId' in target ? { type: 'run', id: target.runId } : target.session)
-  // Held elsewhere when the reply would go to a process outside Orbit's (a live Claude one, or the Codex app).
-  const elsewhere = (route: ReplyRoute) => route.to === 'live' || route.to === 'codexApp'
   if ('outside' in resolved) {
     const s = resolved.outside
-    return { provider: s.provider, folder: s.folder ?? '', runId: null, heldElsewhere: elsewhere(outsideRoute(s, appHolds)) }
+    return { provider: s.provider, folder: s.folder ?? '', runId: null, heldElsewhere: goesElsewhere(outsideRoute(s, appHolds)) }
   }
   const run = resolved.run
-  return { provider: run.provider, folder: run.folder, runId: run.id, heldElsewhere: elsewhere(runRoute(run, Date.now(), filedLive(db, run), appHolds)) }
+  return { provider: run.provider, folder: run.folder, runId: run.id, heldElsewhere: goesElsewhere(runRoute(run, Date.now(), filedLive(db, run), appHolds)) }
 }
 
 /**

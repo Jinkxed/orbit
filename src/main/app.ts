@@ -32,6 +32,7 @@ import { weeklyResetsAt } from '../shared/usage'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
 import { SessionToolsServer } from './sessionTools/server'
+import { TurnWaits } from './sessionTools/waits'
 import { writeApprovalSignal } from './approvals/signal'
 import { approvalEvents, shownInThread } from './approvals/wiring'
 import { RenamePush } from './rename/push'
@@ -196,6 +197,7 @@ let runSupervisor: RunSupervisor | undefined
 let watches: SessionWatches | undefined
 let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
+let sideSessionWaits: TurnWaits | undefined
 let shellRuns: ShellRuns | undefined
 /**
  * Agent installs, Claude Code's sign-in and status reads, and the Cowork plugin import (each stoppable): a quit kills
@@ -614,6 +616,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     readHistory: (provider, nativeRef) => supervisor.readHistory(provider, nativeRef),
     log: (message) => console.error(message),
   })
+  // Sessions waiting on a side session's turn (wait on start_side_session and send_to_session, wait_for_session).
+  const turnWaits = new TurnWaits(
+    db,
+    (runId) => supervisor.heldFor(runId).length > 0,
+    (runId) => supervisor.terminalTurnPending(runId),
+  )
+  sideSessionWaits = turnWaits
   // The composer's `/` menu (the supervisor is made next; the catalog asks it only once a menu opens).
   const commands = commandCatalog(db, { claude, codex, gemini, dot }, () => supervisor)
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
@@ -621,13 +630,18 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
     { claude, codex, gemini, dot },
-    throttledSessions,
+    // Every run change: the board hears it throttled; a side session wait checks its run at once.
+    () => {
+      throttledSessions()
+      turnWaits.changed()
+    },
     // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
     combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
       onCardMoved: () => broadcast({ kind: 'board' }),
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
         usageService.turnEnded(run.provider)
+        turnWaits.turnEnded(run)
       },
       onThreadChanged: (run) => broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id: run.id }) }),
       // A run Orbit started or resumed found its folder there; a stat can work without macOS's grant, so a guarded folder
@@ -639,7 +653,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
-      heldChanged: () => quitGuard.turnEnded(),
+      heldChanged: () => {
+        quitGuard.turnEnded()
+        turnWaits.changed()
+      },
       providerShown: providerShown(db, agents),
       providersKnown,
       sessionTools: () => tools.listening,
@@ -822,7 +839,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     held: heldReplies,
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
-    sessionTools: tools,
+    sessionTools: { server: tools, waits: turnWaits },
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     terminals,
@@ -975,10 +992,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           broadcast({ kind: 'outside' })
           void heldReplies.sendDue()
         },
-        // A turn in a terminal's TUI ending (its run's status, read from the record) may let a pending quit-when-idle go.
+        // A turn in a terminal's TUI ending (its run's status, read from the record) may let a pending quit-when-idle go,
+        // and end a side session wait.
         onRunChange: () => {
           throttledSessions()
           quitGuard.turnEnded()
+          turnWaits.changed()
         },
         // Both lists carry tickets and cost; 'sessions' also reloads a run's open thread view. A ticket shows at once;
         // a pass that changed only costs waits out the cost window, folded with the passes after it.
@@ -1157,6 +1176,8 @@ app.on('before-quit', (event) => {
   shellRuns?.dispose()
   // Open approvals go back to their apps' own prompts.
   void approvals?.close()
+  // A session blocked waiting on a side session hears Orbit is quitting, before the socket its answer goes out on closes.
+  sideSessionWaits?.close()
   sessionTools?.close()
   renames?.dispose()
   updater?.dispose()

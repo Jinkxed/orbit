@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { readLines } from '../../../src/main/lines'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { SESSION_TOOLS_WAIT_S, sessionToolsRelayPath, sessionToolsServer } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, relayWaitS, sessionToolsRelayPath, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
 import type { SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
@@ -34,6 +34,9 @@ afterEach(() => {
 
 const handlers: SessionToolHandlers = {
   start: async (runId, args) => `started under ${runId}: ${String(args['prompt'])}`,
+  send: async (runId, args) => `sent under ${runId}: ${String(args['prompt'])}`,
+  wait: async (runId) => `waited under ${runId}`,
+  read: async (runId) => `read under ${runId}`,
   list: async (runId) => `children of ${runId}`,
   cost: async (runId) => `cost of ${runId}`,
 }
@@ -42,7 +45,7 @@ const handlers: SessionToolHandlers = {
  * Runs the relay as a CLI would for `run`, sends `lines` on its stdin, then closes it; resolves to what it printed,
  * line by line. `onLine` hears each printed message as it comes.
  */
-async function relay(socket: string, run: string, lines: object[], onLine?: (m: Record<string, unknown>) => void, wait = SESSION_TOOLS_WAIT_S): Promise<Record<string, unknown>[]> {
+async function relay(socket: string, run: string, lines: object[], onLine?: (m: Record<string, unknown>) => void, wait = relayWaitS('claude')): Promise<Record<string, unknown>[]> {
   const child = spawn('/usr/bin/perl', [RELAY, socket, run, String(wait)], { stdio: ['pipe', 'pipe', 'inherit'] })
   const out: Record<string, unknown>[] = []
   readLines(child.stdout, (l) => {
@@ -57,7 +60,77 @@ async function relay(socket: string, run: string, lines: object[], onLine?: (m: 
   return out
 }
 
+describe('how long one call may take (TOOL-376)', () => {
+  it('each layer answers before the one around it: a wait before its relay, the relay before its CLI', () => {
+    for (const provider of ['claude', 'codex', 'gemini'] as const) {
+      expect(waitBudgetMs(provider)).toBeGreaterThan(0)
+      expect(waitBudgetMs(provider)).toBeLessThan(relayWaitS(provider) * 1000)
+      expect(relayWaitS(provider)).toBeLessThan(CALL_LIMIT_S[provider])
+    }
+    // agy ends every tool call at 180 s and takes no other limit for a server passed over ACP.
+    expect(CALL_LIMIT_S.gemini).toBe(180)
+    // The relay takes a WAIT of at most five digits.
+    for (const provider of ['claude', 'codex', 'gemini'] as const) expect(String(relayWaitS(provider))).toMatch(/^[1-9][0-9]{0,4}$/)
+  })
+})
+
 describe('the session tools relay and socket', () => {
+  it('a call\'s signal aborts when its connection closes before the answer, so a wait it is in ends', async () => {
+    const socket = join(root, 'tools.sock')
+    await server.listen(socket)
+    const aborted = deferred()
+    const called = deferred()
+    server.bind({
+      ...handlers,
+      wait: (_runId, _args, signal) =>
+        new Promise<string>((done) => {
+          called.resolve()
+          signal!.addEventListener('abort', () => {
+            aborted.resolve()
+            done('ended')
+          })
+        }),
+    })
+    const conn = connect(socket)
+    await new Promise<void>((done) => conn.once('connect', () => done()))
+    conn.write(`${JSON.stringify({ orbit: 1, run: 'run-1', message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wait_for_session', arguments: { session: 'x' } } } })}\n`)
+    // Orbit has the call (it is waiting) before the relay goes away.
+    await called.promise
+    conn.destroy()
+    await aborted.promise
+  })
+
+  it('the CLI cancelling a call (notifications/cancelled, on a connection of its own) ends that call\'s wait, and only that one', async () => {
+    const socket = join(root, 'tools.sock')
+    await server.listen(socket)
+    const waiting = new Map<string, { signal: AbortSignal; finish(): void }>()
+    const called = deferred()
+    server.bind({
+      ...handlers,
+      wait: (runId, args, signal) =>
+        new Promise<string>((done) => {
+          const session = String(args['session'])
+          waiting.set(`${runId} ${session}`, { signal: signal!, finish: () => done(`finished ${session}`) })
+          if (waiting.size === 3) called.resolve()
+          signal!.addEventListener('abort', () => done(`ended ${session}`))
+        }),
+    })
+    const call = (run: string, id: number, session: string) =>
+      relay(socket, run, [{ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'wait_for_session', arguments: { session } } }])
+    // The same request id under another run, and another id under this one, are other calls.
+    const calls = [call('run-1', 7, 'a'), call('run-1', 8, 'b'), call('run-2', 7, 'c')]
+    await called.promise
+    expect(await relay(socket, 'run-1', [{ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 7, reason: 'user pressed Esc' } }])).toEqual([])
+    expect((await calls[0])[0]).toMatchObject({ id: 7, result: { content: [{ type: 'text', text: 'ended a' }] } })
+    expect(waiting.get('run-1 b')!.signal.aborted).toBe(false)
+    expect(waiting.get('run-2 c')!.signal.aborted).toBe(false)
+    // The others still answer when their waits end.
+    waiting.get('run-1 b')!.finish()
+    waiting.get('run-2 c')!.finish()
+    expect((await calls[1])[0]).toMatchObject({ id: 8, result: { content: [{ type: 'text', text: 'finished b' }] } })
+    expect((await calls[2])[0]).toMatchObject({ id: 7, result: { content: [{ type: 'text', text: 'finished c' }] } })
+  })
+
   it('passes each MCP message to Orbit for its own run and prints each answer whole, none for a notification', async () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
@@ -81,6 +154,7 @@ describe('the session tools relay and socket', () => {
     await server.listen(socket)
     const slow = deferred()
     server.bind({
+      ...handlers,
       start: async () => {
         await slow.promise
         return 'started'
@@ -175,7 +249,7 @@ describe('the session tools relay and socket', () => {
           error: {
             code: -32000,
             message:
-              'Orbit did not answer (it closed the connection without an answer; if this was start_side_session, the side session may have started, so check list_side_sessions before starting it again).',
+              'Orbit did not answer (it closed the connection without an answer; if this was start_side_session or send_to_session, it may have gone through, so check list_side_sessions before trying again).',
           },
         },
       ])
@@ -188,7 +262,7 @@ describe('the session tools relay and socket', () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
     const called: string[] = []
-    server.bind({ start: async (runId) => (called.push(runId), 'x'), list: async (runId) => (called.push(runId), 'x'), cost: async (runId) => (called.push(runId), 'x') })
+    server.bind({ ...handlers, start: async (runId) => (called.push(runId), 'x'), list: async (runId) => (called.push(runId), 'x'), cost: async (runId) => (called.push(runId), 'x') })
     const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_side_sessions' } }
     const send = (line: string) =>
       new Promise<string>((done, fail) => {
@@ -229,7 +303,7 @@ describe('the session tools relay and socket', () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
     const never = deferred<string>()
-    server.bind({ start: () => never.promise, list: () => never.promise, cost: () => never.promise })
+    server.bind({ ...handlers, start: () => never.promise, list: () => never.promise, cost: () => never.promise })
     try {
       const out = await relay(socket, 'run-1', [{ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'start_side_session', arguments: { prompt: 'x' } } }], undefined, 1)
       expect(out).toEqual([
@@ -239,7 +313,7 @@ describe('the session tools relay and socket', () => {
           error: {
             code: -32000,
             message:
-              'Orbit did not answer (it took longer than 1 s; if this was start_side_session, the side session may have started, so check list_side_sessions before starting it again).',
+              'Orbit did not answer (it took longer than 1 s; if this was start_side_session or send_to_session, it may have gone through, so check list_side_sessions before trying again).',
           },
         },
       ])
@@ -272,9 +346,9 @@ describe('the session tools relay and socket', () => {
     expect(readFileSync(sessionToolsRelayPath(), 'utf8')).toBe(readFileSync(RELAY, 'utf8'))
     expect(statSync(sessionToolsRelayPath()).mode & 0o777).toBe(0o755)
     expect(statSync(sessionToolsSocketPath()).mode & 0o777).toBe(0o600)
-    const { command, args } = sessionToolsServer('run-3')
+    const { command, args } = sessionToolsServer('run-3', 'gemini')
     expect(command).toBe('/usr/bin/perl')
-    expect(args).toEqual([sessionToolsRelayPath(), sessionToolsSocketPath(), 'run-3', String(SESSION_TOOLS_WAIT_S)])
+    expect(args).toEqual([sessionToolsRelayPath(), sessionToolsSocketPath(), 'run-3', String(relayWaitS('gemini'))])
     const [res] = await relay(sessionToolsSocketPath(), 'run-3', [{ jsonrpc: '2.0', id: 1, method: 'ping' }])
     expect(res).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
     expect(logs).toEqual([])

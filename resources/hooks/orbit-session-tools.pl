@@ -6,7 +6,8 @@
 #
 #   orbit-session-tools.pl SOCKET RUN WAIT
 #
-# WAIT is how many seconds one message may take in Orbit (SESSION_TOOLS_WAIT_S): starting a session waits for its CLI.
+# WAIT is how many seconds one message may take in Orbit (launch.ts relayWaitS, just under the CLI's own limit for one
+# call): starting a session waits for its CLI, and a wait on a side session for its turn.
 # A message is one JSON-RPC message or a batch of them (an array). When Orbit cannot be reached, closes the connection
 # without a whole answer, or takes longer than WAIT, a request gets a JSON-RPC error saying so, never silence its
 # client would wait on; a notification gets nothing. It exits once its stdin has closed and every message in flight
@@ -25,7 +26,7 @@ $| = 1;
 $SIG{PIPE} = 'IGNORE';
 
 # What an answer that never came tells the agent about a start it may not see the end of.
-my $MAY_HAVE_STARTED = 'if this was start_side_session, the side session may have started, so check list_side_sessions before starting it again';
+my $MAY_HAVE_STARTED = 'if this was start_side_session or send_to_session, it may have gone through, so check list_side_sessions before trying again';
 
 my $json = JSON::PP->new->canonical;
 

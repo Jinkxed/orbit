@@ -1,0 +1,67 @@
+# Agent handoffs (TOOL-376)
+
+Orbit sessions can run Claude, Codex and Antigravity loops without the user starting each turn: one prompt has Claude
+write a proposal, Codex build it, Claude review, Codex revise. Four additions to the `orbit` MCP server make that work.
+
+## Tools
+
+- **`start_side_session` with `wait: true`** blocks until the side session's turn ends and returns its whole reply.
+- **`send_to_session {session, prompt, wait?}`** sends a follow-up to one of the caller's own side sessions (its
+  orbit:// link), so each agent keeps one conversation across rounds.
+- **`wait_for_session {session}`** waits on one of the caller's side sessions: after a start or send without `wait`
+  (to run several at once and collect each), or to keep waiting after a wait returned early.
+- **`read_session {session | query, part?, before?}`** reads any session Orbit tracks on this Mac, Cowork mirrors
+  included: its latest answer, or its transcript in numbered pages. By orbit:// link or by words from its title (the
+  same search as ⌘K). Local only. Cowork is a read source only (TOOL-303).
+
+## How a wait ends
+
+A wait is event driven (`TurnWaits`, fed by the supervisor's broadcast, `onTurnEnded` and the record watcher's run
+changes, for sessions Orbit only observes), never polled. It is on one turn: the first to end after its message. A
+message queued behind that turn (a command the user typed meanwhile) neither holds the wait nor answers it, and a
+`wait_for_session` while a message is still on its way waits for that message's turn. It ends when:
+
+- the side session's turn ends: the reply, or that it failed or was stopped;
+- the side session needs the user (an approval or question): the caller is told to ask the user, so it never sits
+  blocked on a person;
+- the caller's own turn ends (also before the wait began, or where Orbit only observes it), its CLI cancels the call
+  (MCP `notifications/cancelled`), or the relay connection closes: the wait is dropped;
+- a turn Orbit only observes (a terminal) loses its process mid-turn: the wait says it stopped, with no reply, since
+  losing the process is no answer;
+- Orbit quits;
+- the call's budget runs out (below): "still working", and the agent calls `wait_for_session` again.
+
+The caller's run stays `running` throughout, so its card reads as working while it waits.
+
+## Each CLI's tool-call limit (read 2026-12-09)
+
+| CLI | Limit | Orbit sets |
+|---|---|---|
+| Claude Code | per-server `timeout` (ms) in `--mcp-config`; also lifts the idle cutoff | 24 h |
+| Codex | `tool_timeout_sec` per MCP server, default 300 s | 24 h |
+| Antigravity (agy) | 180 s per tool call, not settable over ACP | (fixed) |
+
+`launch.ts` layers them: the wait budget is under the relay's wait, which is under the CLI's limit, 30 s apart each
+(`CALL_LIMIT_S`, `relayWaitS`, `waitBudgetMs`). On agy a wait answers "still working" after 120 s, and the tool text
+tells the agent to call `wait_for_session`; no call is ever cut off by the CLI.
+
+## Guards
+
+`send_to_session` and `wait_for_session` take only the caller's direct side sessions. A send is refused while the side
+session is working, waiting on the user, or when it runs with full permissions and the caller does not; it re-checks
+the folder rule and the card's cap of live side sessions (`MAX_LIVE_SIDE_SESSIONS`), and runs under the card's
+one-at-a-time lock, as a start does. A send goes only into a turn Orbit runs: a side session open in Orbit's terminal,
+held by a live process outside Orbit, or held by the Codex app is refused, since the folder and permission checks and
+the wait hold only for Orbit's turns. `wait_for_session` refuses one Orbit's terminal or another app holds, for the same reason, and points
+to `read_session`. `read_session` never runs a macOS folder check (it could raise a privacy prompt the user did not
+ask for), and what it returns goes to the calling agent's provider like any tool result. Cards and grouping are
+unchanged.
+
+## Verification
+
+- `tests/main/sessionTools/handoffs.test.ts`: the real supervisor and waits on fake adapters: each way a wait ends,
+  sends and their refusals, read_session by link, search, Cowork and its errors, transcript paging.
+- `tests/main/sessionTools/server.test.ts`: the limit layering, a closed connection aborting its wait, and a
+  cancelled call ending only its own wait.
+- `tests/live/handoffs.live.test.ts`: each real CLI as the parent, blocking in Orbit's wait through the real relay:
+  Claude's start, send and wait loop, Codex's start and wait, agy's 120 s "still working" then `wait_for_session`.

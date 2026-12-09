@@ -11,6 +11,7 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, sessionCostText, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
+import { TurnWaits } from '../../../src/main/sessionTools/waits'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
 import { NO_TOKENS } from '../../../src/main/cost/types'
 import { addRecordUsage, costOfSession } from '../../../src/main/store/costs'
@@ -39,6 +40,8 @@ let deps: SessionsDeps
 let start: (runId: string, args: Record<string, unknown>) => Promise<string>
 /** session_cost's read of records, for the tests that never call it. */
 const NO_USAGE_READ = async () => {}
+/** These tests make no waits, so no message is ever on its way for one to hold for. */
+const NOTHING_ON_ITS_WAY = () => false
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-tools-'))
@@ -49,7 +52,7 @@ beforeEach(() => {
   adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
   const sup = new RunSupervisor(db, adapters, () => {})
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
-  start = sessionToolHandlers(deps, NO_USAGE_READ).start
+  start = sessionToolHandlers(deps, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
 })
 afterEach(() => {
   db.close()
@@ -138,7 +141,7 @@ describe('start_side_session', () => {
       // The supervisor as it answers once its task was sent, while (or after) Chad's Stop settles the new run.
       const settling = Object.create(deps.supervisor) as RunSupervisor
       settling.startRun = async (...a: Parameters<RunSupervisor['startRun']>) => ({ ...(await deps.supervisor.startRun(...a)), ...left })
-      const startWhileStopping = sessionToolHandlers({ ...deps, supervisor: settling }, NO_USAGE_READ).start
+      const startWhileStopping = sessionToolHandlers({ ...deps, supervisor: settling }, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
       await expect(startWhileStopping(parent.id, { prompt: 'x' }), JSON.stringify(left)).resolves.toMatch(
         /^Started side session .* A Stop was made on it as it started; check list_side_sessions for where it stands\.$/,
       )
@@ -756,7 +759,7 @@ describe('session_cost', () => {
   it('is one of the handlers, answering for the calling run', async () => {
     const parent = await session()
     used(parent, 'claude-opus-5-5', 1_000_000, 0)
-    expect(await sessionToolHandlers(deps, noRead).cost(parent.id)).toBe('$4.00 at API prices')
+    expect(await sessionToolHandlers(deps, noRead, new TurnWaits(db, NOTHING_ON_ITS_WAY)).cost(parent.id)).toBe('$4.00 at API prices')
   })
 })
 

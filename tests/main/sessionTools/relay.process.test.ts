@@ -36,7 +36,7 @@ async function relayInstructions(runId: string): Promise<string> {
   await orbit.open()
   try {
     expect(orbit.listening).toBe(true)
-    const { command, args } = sessionToolsServer(runId)
+    const { command, args } = sessionToolsServer(runId, 'claude')
     const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
     const out = new Map<unknown, Record<string, unknown>>()
     readLines(child.stdout, (l) => {
