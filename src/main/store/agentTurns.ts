@@ -139,12 +139,12 @@ const workAt = (e: string) =>
 const startAt = (s: string) => `coalesce(${isoMs(`json_extract(${s}.payload, '$.startedAt')`)}, ${s}.at)`
 
 /**
- * SQL true when the event `l` is a sign of its turn's own work: a tool call, a subagent's file write, an assistant
+ * SQL true when the event `l` is a sign of its turn's own work: a tool call, a subagent's file write, a thought, an assistant
  * message, or a request opened or closed. Nothing else is (a user message, the takeover marker Orbit writes before its next turn, the notes a launch
  * writes on a run it settles from its record).
  */
 const isWork = (l: string) =>
-  `(${l}.type IN ('tool.started', 'files.written', 'request.opened', 'request.closed') OR (${l}.type = 'message' AND json_extract(${l}.payload, '$.role') = 'assistant'))`
+  `(${l}.type IN ('tool.started', 'files.written', 'thought', 'request.opened', 'request.closed') OR (${l}.type = 'message' AND json_extract(${l}.payload, '$.role') = 'assistant'))`
 
 /**
  * Time Orbit's runs spent in turns between `from` and `to`. A turn.started (starting at startAt) ends at its run's next

@@ -46,5 +46,56 @@ export const TEXT_LINE_MAX = 120
 /** Text as a short line: oneLine within TEXT_LINE_MAX characters; null when it is not text or is empty. */
 export const textLine = (text: unknown): string | null => (typeof text === 'string' && oneLine(text, TEXT_LINE_MAX)) || null
 
+/** A thinking headline is at most this many characters: a glance, not a paragraph. */
+export const THOUGHT_MAX = 90
+
+/**
+ * What an agent's thinking is about, as one short headline: the bold heading it opens with when it has one (Codex's
+ * reasoning summaries and Gemini's thoughts open with `**Checking the layout**`), else its first sentence of its
+ * first line, without Markdown's emphasis and code marks, within THOUGHT_MAX characters. A sentence ends only where
+ * the next one starts with a capital, so "e.g. the cache" stays whole; a code fence line is no headline. Null when it
+ * says nothing.
+ */
+export function thoughtHeadline(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const first = filledLines(text).find((l) => !l.startsWith('```'))
+  if (!first) return null
+  const heading = /^\*\*([^*]+)\*\*$/.exec(first)?.[1] ?? /^#{1,6}\s+(.+)$/.exec(first)?.[1]
+  const line = heading ?? first.split(/(?<=[.!?])\s+(?=\p{Lu})/u)[0]!
+  // Read no further than a headline can reach, so a long line never costs the mark regex more than that (it is lazy).
+  return oneLine(unmarked(line.slice(0, 4 * THOUGHT_MAX)).replace(/[.:]+$/, ''), THOUGHT_MAX) || null
+}
+
+/**
+ * A line without Markdown's paired marks: `**bold**`, `__bold__`, `` `code` ``, and `*emphasis*` or `_emphasis_` around
+ * words. Lone marks are the agent's own words and stay: NODE_ENV, *.tsx.
+ */
+const unmarked = (line: string): string =>
+  line
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|[\s(])(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\2(?=$|[\s)]|[.,:;!?](?:\s|$))/g, '$1$3')
+
+/** The headline (thoughtHeadline) of the newest of `texts` that has one, the newest last; null when none does. */
+export const newestHeadline = (texts: readonly unknown[]): string | null => texts.map(thoughtHeadline).findLast((h) => h !== null) ?? null
+
+/**
+ * A bold heading that is a whole line of a thought (`**Checking the layout**`): a section's title. A bold label opening
+ * a longer line (`**Note:** the cache is stale`) is that line's words, not a heading.
+ */
+export const THOUGHT_HEADING = /(?:^|\n)[ \t]*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?=\n|$)/g
+
+/** The headlines of a thought's sections (its line-opening bold headings), oldest first; none when it has no heading. */
+export const sectionHeadlines = (text: string): string[] => [...text.matchAll(THOUGHT_HEADING)].flatMap((m) => headingHeadline(m) ?? [])
+
+/** The headline of a THOUGHT_HEADING match: its heading's words. */
+export const headingHeadline = (match: RegExpMatchArray): string | null => thoughtHeadline(`**${match[1]}**`)
+
+/**
+ * What a thought is about now: its newest section's headline when it has sections (a later section supersedes an
+ * earlier one, as Codex's newest summary section does), else its headline (thoughtHeadline). Null when it says nothing.
+ */
+export const latestHeadline = (text: unknown): string | null =>
+  typeof text === 'string' ? (sectionHeadlines(text).at(-1) ?? thoughtHeadline(text)) : null
+
 /** A search query as its words: every one must match, anywhere, for a result (session search). */
 export const searchTerms = (query: string): string[] => query.split(/\s+/).filter(Boolean)

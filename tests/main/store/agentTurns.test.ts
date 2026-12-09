@@ -125,6 +125,13 @@ describe('drivenTurnMs', () => {
     expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(22 * MIN)
   })
 
+  it("counts a thought as its turn's work: a turn stopped while it thought ends at its last thought", () => {
+    const run = newRun()
+    events(run, ['turn.started', at(10)], ['tool.started', at(10, 5)], ['thought', at(10, 18), { text: 'Checking the layout' }], ['turn.started', at(10, 30)], ['turn.completed', at(10, 40)])
+
+    expect(drivenTurnMs(db, DAY.from, DAY.to, at(23))).toBe(18 * MIN + 10 * MIN)
+  })
+
   it('ends an unfinished turn at its last work, not at messages imported later nor at a takeover', () => {
     // An Orbit run continued elsewhere, then taken back: its turn's last tool call was 40 minutes in, the other
     // session's answers were imported as messages after that, and Orbit's next turn started hours later.

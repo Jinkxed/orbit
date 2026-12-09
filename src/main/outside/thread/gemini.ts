@@ -1,7 +1,7 @@
 import { withImages } from '../../../shared/attachments'
 import { withoutOrbitContext } from '../../../shared/orbitContext'
 import { addShellItems, addToolCall, withFiles, type ParsedThread, type ThreadItem } from '../../../shared/thread'
-import { geminiToolCall, parseStep, responseText, stepMedia, thinkingText, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
+import { geminiToolCall, parseStep, responseText, shownText, stepMedia, toolCallsOf, userRequestParts, type GeminiMedia } from '../../providers/gemini/transcript'
 import { isoAt, itemId, THREAD_IMAGE_CHARS, type RecordLine } from './tail'
 
 /**
@@ -56,10 +56,9 @@ export function parseGeminiThread(
         toolOutputs = []
       }
     } else if (step.type === 'PLANNER_RESPONSE') {
-      // Gemini narrates its work in its thinking, where Claude and Codex write a line of text: a step that calls tools
-      // and wrote no text shows its thinking as that text, so the thread reads the same whichever agent ran it.
+      // A step that calls tools and wrote no text shows its thinking as that text (shownText).
       const calls = toolCallsOf(step)
-      const text = responseText(step) ?? (calls.length > 0 ? thinkingText(step) : null)
+      const text = shownText(step, calls, responseText(step))
       if (text) items.push({ kind: 'assistant', id, text, at })
       calls.forEach((call, i) => addToolCall(items, `${id}:${i}`, geminiToolCall(call)))
     } else if (step.type === 'GENERIC') {

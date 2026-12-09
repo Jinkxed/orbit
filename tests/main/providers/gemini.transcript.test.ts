@@ -170,6 +170,29 @@ describe('readGeminiHistory', () => {
     expect(running?.step).toEqual({ tool: { name: 'write_file', summary: '/tmp/orbit-acp-t3/ws/notes.txt' }, text: null })
   })
 
+  it("carries the newest thinking the thread does not show as text, as a headline, while no shown text came after it", async () => {
+    const [waiting] = lines('full-awaiting-permission.jsonl')
+    let index = 1
+    const response = (fields: object) =>
+      JSON.stringify({ step_index: index++, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-02T16:34:40Z', model: 'gemini-4-hydrogen-high', ...fields })
+    const thinkingOnly = response({ thinking: '**Checking the layout constraints**\n\nThe card grows past its column.' })
+    const call = { name: 'run_command', args: { CommandLine: 'pnpm test' } }
+    const stepOf = async (...steps: string[]) => {
+      write([waiting, ...steps].join('\n') + '\n')
+      return (await readGeminiHistory(REF, home))?.step
+    }
+    // Only thought so far: a step with only that thought.
+    expect(await stepOf(thinkingOnly)).toEqual({ tool: null, text: null, thought: 'Checking the layout constraints' })
+    // A tool call with no thinking of its own after it leaves it standing beside the call.
+    expect(await stepOf(thinkingOnly, response({ tool_calls: [call] }))).toEqual({ tool: { name: 'run_command', summary: 'pnpm test' }, text: null, thought: 'Checking the layout constraints' })
+    // A tool call whose thinking the thread shows as its text: those words are not said again as a thought.
+    expect(await stepOf(thinkingOnly, response({ thinking: '**Running the tests**', tool_calls: [call] }))).toEqual({ tool: { name: 'run_command', summary: 'pnpm test' }, text: null })
+    // Thinking in several sections stands for its newest section's heading.
+    expect(await stepOf(response({ thinking: '**Checking the layout**\nIt clips.\n\n**Planning the fix**\nWiden it.' }))).toEqual({ tool: null, text: null, thought: 'Planning the fix' })
+    // A later prompt starts a turn the thought before never stands in for.
+    expect(await stepOf(thinkingOnly, lines('full-write-and-run.jsonl')[6]!)).toBeUndefined()
+  })
+
   it('reads a turn a later prompt followed before it answered as interrupted, ended at its last step', async () => {
     const [waiting, toolCall] = lines('full-awaiting-permission.jsonl')
     const nextPrompt = lines('full-write-and-run.jsonl')[6]!

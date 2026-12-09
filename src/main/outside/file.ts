@@ -9,7 +9,7 @@ import { runDisplayTitle } from '../../shared/runs'
 import { isActive, needsYouReason } from '../../shared/status'
 import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
-import { sessionStep, timedStep } from '../../shared/thread'
+import { sessionStep, thoughtStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
 import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
@@ -21,7 +21,7 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
-import { createRun, getRun, listBoardRuns } from '../store/runs'
+import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
 import { openChecks } from '../store/todos'
 import { workFolderIn, workFoldersByRef } from '../store/workFolders'
@@ -217,7 +217,7 @@ export function outsideRows(
  * a Claude run goes to the Claude app by the link that hands it over, runOpenWays). A run started under a card from its
  * thread view folds under that card's row while it is on the board (a Codex run that is one of the dot's tasks, under
  * the dot's: parentRowId). While its turn runs it shows that turn's latest step: its record's while Orbit only observes
- * it, else Orbit's own events' (BoardRun.eventStep). The dot's run carries its running tasks as jobs (dotJobs).
+ * it, else Orbit's own events' (runStep). The dot's run carries its running tasks as jobs (dotJobs).
  */
 export function runRows(
   db: DatabaseSync,
@@ -230,10 +230,10 @@ export function runRows(
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
-  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, eventStep: event, turnStartedAt }) => {
+  return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, ...turn }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
-    const step = run.outside?.step ?? eventStep(event, turnStartedAt)
+    const step = runStep(run, turn)
     const { url, resume } = runOpenWays(sources, run)
     const activity = runActivity(run)
     const { lastActivityAt } = activity
@@ -310,13 +310,17 @@ export function runActivity(
 }
 
 /**
- * A driven run's newest tool call or assistant message (BoardRun.eventStep) as a step, the call's summary on one line,
- * with when its turn began (BoardRun.turnStartedAt); a step with only that start while the turn shows none yet.
+ * A run's step while its turn runs, as its card and its thread show it: its record's while Orbit only observes it, else
+ * its running turn's from Orbit's own events (`turn`; none when it was not read): the turn's newest tool call or
+ * assistant message (TurnStep.eventStep), the call's summary on one line, with what it last thought about since it wrote
+ * (TurnStep.eventThought) and when its turn began (TurnStep.turnStartedAt); a step with only that thought, or only that
+ * start, while the turn shows nothing more yet.
  */
-function eventStep(json: string | null, startedAt: string | null): SessionStep | undefined {
-  const e = parseJsonObject<{ type: string; name: string; summary: string | null; text: string | null }>(json)
+export function runStep(run: Pick<Run, 'outside'>, turn: TurnStep | null): SessionStep | undefined {
+  if (run.outside?.step || !turn) return run.outside?.step
+  const e = parseJsonObject<{ type: string; name: string; summary: string | null; text: string | null }>(turn.eventStep)
   const step = e?.type === 'tool.started' ? sessionStep({ name: e.name, summary: oneLine(e.summary) }, null) : e?.type === 'message' ? sessionStep(null, e.text) : null
-  return timedStep(step, startedAt)
+  return timedStep(thoughtStep(step, turn.eventThought), turn.turnStartedAt)
 }
 
 /** A row's or thread's `tickets` field: present only when the session created any. */

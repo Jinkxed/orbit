@@ -11,7 +11,7 @@ import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
-import { runDisplayTitle, runState, runTurnLive, STOPPING } from '../shared/runs'
+import { runDisplayTitle, runState, runTurnLive, STOPPING, WORKING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isTerminal, liveBackgroundJobs, turnLive } from '../shared/status'
@@ -30,7 +30,7 @@ import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { forYouHome, scratchRoot } from './paths'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
-import { costField, fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
+import { costField, fileOutsideSession, gitField, openWays, runOpenWays, runStep, sessionRefKey, ticketsField } from './outside/file'
 import { folderFields, workFolderField } from './outside/worktree'
 import type { SessionSource } from './outside/sources/types'
 import { readThreadRecord, type ThreadRecord } from './outside/thread/tail'
@@ -40,7 +40,7 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, setRunExtraFolders, type SentMessage } from './store/runs'
+import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
 import { usableExtraFolders, validateExtraFolders } from './extraFolders'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
@@ -885,7 +885,7 @@ function outsideStatus(s: ExternalSession, held: boolean, now: number): SessionT
   switch (s.lastTurn) {
     case 'in_progress':
       // A turn whose process is gone (or, for Codex, silent too long) never finishes: it stopped where it ran.
-      return outsideTurnLive(s, now) ? { text: 'Working', tone: 'tertiary' } : { text: `Stopped in ${place}`, tone: 'tertiary' }
+      return outsideTurnLive(s, now) ? WORKING : { text: `Stopped in ${place}`, tone: 'tertiary' }
     case 'failed':
       return { text: `Failed in ${place}`, tone: 'system-destructive' }
     case 'interrupted':
@@ -1019,6 +1019,15 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const named = record?.blockedFolders && !isObserved(run) ? record.blockedFolders : []
   const blocked = probe && named.length > 0 ? await blockedPromptly(deps, named, key) : []
   const access = threadAccess(deps, at, opened)
+  const working = isActive(run.status) && !isObserved(run)
+  // While its turn runs, the step its card shows (runStep), read for this run alone rather than with the whole board;
+  // Orbit's events are read only while it drives that turn and the run's record does not already say.
+  const status = approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now)
+  const pending = listOpenPendingForRun(db, run.id)
+  // The live block shows exactly while the header says Working and nothing waits on Chad: not while an approval or a
+  // question the agent asked waits for an answer, and not for an observed turn that stopped where it ran.
+  const step =
+    status === WORKING && pending.length === 0 ? runStep(run, working && !run.outside?.step ? runTurnStep(db, run.id) : null) : undefined
   return {
     ref: { type: 'run', id: run.id },
     provider: run.provider,
@@ -1027,15 +1036,16 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     renamable: run.nativeRef !== null,
     ...folderFields(folder, home, access, at, run.extraFolders),
     ...(await workFolderField(folder, at, home, access)),
-    status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
-    working: isActive(run.status) && !isObserved(run),
+    status,
+    working,
+    ...(step ? { step } : {}),
     stoppable: traits.stoppable,
     shell: traits.shell,
     thread,
     ...undeliveredField(db, run.id),
     queued,
     run,
-    pending: listOpenPendingForRun(db, run.id),
+    pending,
     approvals,
     opensIn: ways.url ? run.provider : null,
     resumeCommand: ways.resume,
@@ -1083,6 +1093,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const access = threadAccess(deps, at, opened)
   const approvals = deps.approvals?.forSession(s.provider, s.nativeRef) ?? []
   const { thread, queued } = queuedOf(record?.thread ?? null, takesQueued(s), () => deps.deliveries?.sentTo(sessionKey(ref)) ?? [])
+  const status = outsideStatus(s, approvals.length > 0, now)
   return {
     ref,
     provider: s.provider,
@@ -1091,8 +1102,10 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     renamable: true,
     ...folderFields(s.folder, deps.home, access, at),
     ...(await workFolderField(s.folder, at, deps.home, access)),
-    status: outsideStatus(s, approvals.length > 0, now),
+    status,
     working: false,
+    // While its header says Working (its record's last turn runs live, waiting on no one), the step its card shows.
+    ...(s.step && status === WORKING ? { step: s.step } : {}),
     stoppable: PROVIDER_TRAITS[s.provider].stoppable,
     shell: PROVIDER_TRAITS[s.provider].shell,
     thread,

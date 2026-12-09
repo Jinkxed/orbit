@@ -294,6 +294,11 @@ export interface SessionStep {
   text: string | null
   /** While its turn runs: when that turn began (ISO), when known, so a card can time it; absent otherwise. */
   startedAt?: string
+  /**
+   * While its turn runs: what its newest thinking is about, as a headline (thoughtHeadline), when the agent thought
+   * since it last wrote text; absent otherwise (no thinking, thinking the provider returned empty, or text since).
+   */
+  thought?: string
 }
 
 /**
@@ -1082,6 +1087,12 @@ export type NormalizedEvent = (
    * reported them. itemId: the Codex item it came from, as on a message. historical: as on a message.
    */
   | { type: 'tool.started'; name: string; summary: string; paths?: string[]; itemId?: string; historical?: true }
+  /**
+   * The agent thought (Claude's summarized thinking, a Codex reasoning summary, Gemini's thought): `text` is only its
+   * headline (thoughtHeadline), never the thinking itself. Shown live while its turn runs; itemId and historical as on
+   * a message.
+   */
+  | { type: 'thought'; text: string; itemId?: string; historical?: true }
   /**
    * Files a Claude subagent (an Agent call) wrote, as its Write or Edit call named them: a sign the run worked, never the
    * run's own step or log line.

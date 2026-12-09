@@ -8,7 +8,7 @@ import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from './look'
 import styles from './Board.module.css'
 
 /** A status's icon in its color; Working's spins unless the system asks for reduced motion. Decorative. */
-function StatusIcon({ status, size = 14 }: { status: StatusKind; size?: number }) {
+export function StatusIcon({ status, size = 14 }: { status: StatusKind; size?: number }) {
   const { Icon, color } = STATUS_LOOK[status]
   return <Icon size={size} color={color} aria-hidden className={status === 'working' ? styles.spin : styles.statusIcon} />
 }

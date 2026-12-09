@@ -17,6 +17,7 @@ import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
 import { sameFolders } from '../../../shared/extraFolders'
 import { TERMINAL_STILL_ENDING } from '../../../shared/terminal'
+import { headingHeadline, THOUGHT_HEADING, thoughtHeadline } from '../../../shared/text'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
 import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkdown, ToollessGuard, writeAgent } from './agentDef'
@@ -108,6 +109,30 @@ export interface SessionUpdate {
 type PromptBlock = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
 
 /**
+ * How much of a thought line is held: a first line read this far is taken as whole (its headline, thoughtHeadline, is
+ * cut well before it), and a later line this long, which no heading is, is dropped to its end (Turn.skipLine).
+ */
+const THOUGHT_LINE_READ = 1024
+
+/**
+ * What a streamed thought is about now, and how far it is read: the newest bold heading whose line ended, when it has
+ * one (a later section supersedes an earlier one, as Codex's newest summary section does), up to that heading's end;
+ * else, while it has said nothing, the headline of its ended lines (thoughtHeadline: the first that says something, a
+ * code fence saying nothing), up to their end, or of its one line once that is THOUGHT_LINE_READ long. Null while
+ * neither is whole yet.
+ */
+function streamedHeadline(thought: string, said: boolean): { text: string | null; read: number } | null {
+  // A heading is whole once its line ends; until then the line may go on, as a bold label's does.
+  const heading = [...thought.matchAll(THOUGHT_HEADING)].findLast((m) => m.index + m[0].length < thought.length)
+  if (heading) return { text: headingHeadline(heading), read: heading.index + heading[0].length }
+  if (said) return null
+  const end = thought.lastIndexOf('\n')
+  const text = end < 0 ? null : thoughtHeadline(thought.slice(0, end))
+  if (text) return { text, read: end }
+  return thought.slice(end + 1).trimStart().length >= THOUGHT_LINE_READ ? { text: thoughtHeadline(thought), read: thought.length } : null
+}
+
+/**
  * One Orbit turn: from the prompt that found the session idle until the last prompt sent into it resolves. agy treats a
  * prompt sent mid-turn as steering: the earlier prompt resolves end_turn at once and the turn goes on under the new one.
  */
@@ -121,6 +146,18 @@ interface Turn {
   over: boolean
   /** Agent message text since the last flush. */
   text: string
+  /**
+   * The step's thought text not yet read for a headline (addThought): what came after the last headline it gave. The
+   * step moving on (a tool call, message text, a flush) resets it.
+   */
+  thought: string
+  /** The headline this step's thought last emitted; null while it has emitted none. Reset with `thought`. */
+  thoughtSaid: string | null
+  /**
+   * The thought's line being written is dropped up to its end: it was read whole as a first line, or ran too long to
+   * be a heading, and a bold run later in it opens no section. Reset with `thought`.
+   */
+  skipLine: boolean
 }
 
 interface Session {
@@ -741,7 +778,7 @@ export class GeminiAdapter implements ProviderAdapter {
       if (!turn) {
         let settle!: () => void
         const settled = new Promise<void>((r) => (settle = r))
-        turn = { prompts: 0, settled, settle, over: false, text: '' }
+        turn = { prompts: 0, settled, settle, over: false, text: '', thought: '', thoughtSaid: null, skipLine: false }
         session.turn = turn
         this.emit(session.runId, { type: 'turn.started' })
       } else {
@@ -804,11 +841,69 @@ export class GeminiAdapter implements ProviderAdapter {
     if (session.turn === turn) session.turn = null
   }
 
-  /** Emits the agent text gathered since the last flush: a partial message at a tool boundary, the answer at the end. */
+  /**
+   * Emits the agent text gathered since the last flush: a partial message at a tool boundary, the answer at the end.
+   * The step moves on, so the next thought is gathered afresh.
+   */
   private flush(session: Session, turn: Turn, final: boolean): void {
+    // A short thought whose one line never ended still says what the step is about, at the tool call that follows it.
+    // So does a heading closing the thought with no line after it.
+    const found = final ? null : streamedHeadline(`${turn.thought}\n`, turn.thoughtSaid !== null)
+    if (found) this.emitThought(session, turn, found.text)
+    this.resetThought(turn)
     if (!turn.text) return
     this.emit(session.runId, { type: 'message', role: 'assistant', text: turn.text, final })
     turn.text = ''
+  }
+
+  /** The step moves on: its next thought is gathered afresh. */
+  private resetThought(turn: Turn): void {
+    turn.thought = ''
+    turn.thoughtSaid = null
+    turn.skipLine = false
+  }
+
+  /**
+   * Gathers a chunk of the step's thought, and emits its headline as soon as it is whole (streamedHeadline): agy streams
+   * a thought in chunks while the agent thinks, and the headline is what it is thinking about now. Only the line still
+   * being written is kept past what was read (a heading split across chunks is whole once its line is), and a line too
+   * long to open with a heading is dropped, so a long thought is never held whole.
+   */
+  private addThought(session: Session, turn: Turn, chunk: string): void {
+    if (turn.skipLine) {
+      const end = chunk.indexOf('\n')
+      if (end < 0) return
+      turn.skipLine = false
+      chunk = chunk.slice(end)
+    }
+    turn.thought += chunk
+    const found = streamedHeadline(turn.thought, turn.thoughtSaid !== null)
+    if (found) {
+      // What was read ends at a line's end, or is a whole first line still being written: the rest of that line goes.
+      turn.thought = turn.thought.slice(found.read)
+      turn.skipLine = turn.thought === ''
+      this.emitThought(session, turn, found.text)
+    }
+    const line = turn.thought.lastIndexOf('\n')
+    if (line > 0) turn.thought = turn.thought.slice(line)
+    if (turn.thought.trimStart().length > THOUGHT_LINE_READ) {
+      turn.thought = ''
+      turn.skipLine = true
+    }
+  }
+
+  /**
+   * Emits a headline for the step's thought, unless it is the one the step last said. Text the agent wrote before it is
+   * emitted first, as a partial message, so the thought stays the newest (the board drops a thought text follows).
+   */
+  private emitThought(session: Session, turn: Turn, text: string | null): void {
+    if (!text || text === turn.thoughtSaid) return
+    turn.thoughtSaid = text
+    if (turn.text) {
+      this.emit(session.runId, { type: 'message', role: 'assistant', text: turn.text, final: false })
+      turn.text = ''
+    }
+    this.emit(session.runId, { type: 'thought', text })
   }
 
   /** Answers the run's open requests cancelled, as ACP requires once its turn is cancelled. */
@@ -968,7 +1063,14 @@ export class GeminiAdapter implements ProviderAdapter {
     const { session, turn } = at
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
-        if (update.content?.type === 'text' && update.content.text) turn.text += update.content.text
+        if (update.content?.type === 'text' && update.content.text) {
+          this.resetThought(turn)
+          turn.text += update.content.text
+        }
+        this.hub.heartbeat(session.runId)
+        return
+      case 'agent_thought_chunk':
+        if (update.content?.type === 'text' && update.content.text) this.addThought(session, turn, update.content.text)
         this.hub.heartbeat(session.runId)
         return
       case 'tool_call': {
@@ -985,7 +1087,7 @@ export class GeminiAdapter implements ProviderAdapter {
         return
       }
       default:
-        // Tool progress, thoughts, usage, titles and plans prove the turn is alive; the user's own words are never echoed.
+        // Tool progress, usage, titles and plans prove the turn is alive; the user's own words are never echoed.
         if (update.sessionUpdate !== 'user_message_chunk') this.hub.heartbeat(session.runId)
     }
   }
@@ -1072,6 +1174,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const turn = session.turn
     if (turn) {
       turn.text = ''
+      this.resetThought(turn)
       this.cancelTurn(session, turn)
     }
     this.emit(session.runId, { type: 'run.failed', message: err.message })

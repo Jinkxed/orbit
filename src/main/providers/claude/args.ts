@@ -45,6 +45,9 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   const chrome = toolless ? false : cfg.chrome
   return [
     ...baseArgs(cfg.model, claudePermissionMode(cfg, env), opts.interactive),
+    // A headless child's thinking arrives summarized, for the thread's live headline: the flag the Agent SDK passes for
+    // `thinking.display`. From Opus 4.7 the API's default omits it, and its thinking blocks arrive empty.
+    ...(opts.interactive ? [] : ['--thinking-display', 'summarized']),
     ...(cfg.effort ? ['--effort', cfg.effort] : []),
     // Always explicit, so a fastMode saved by /fast in a terminal session never makes an Orbit run fast (and costly).
     // Per launch: --settings fast mode applies to this session only and is not saved (code.claude.com/docs/en/fast-mode).

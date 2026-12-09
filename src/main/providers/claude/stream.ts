@@ -17,7 +17,12 @@ export interface ToolUseBlock {
   name: string
   input: Record<string, unknown>
 }
-export type ContentBlock = TextBlock | ToolUseBlock | { type: 'thinking' | 'tool_result' | string }
+/** Thinking as the CLI returns it: summarized with --thinking-display summarized, empty when the display is omitted. */
+export interface ThinkingBlock {
+  type: 'thinking'
+  thinking: string
+}
+export type ContentBlock = TextBlock | ToolUseBlock | ThinkingBlock | { type: 'tool_result' | string }
 
 export interface CanUseToolRequest {
   subtype: 'can_use_tool'

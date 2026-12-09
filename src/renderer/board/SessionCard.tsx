@@ -4,7 +4,6 @@ import { Fragment, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
-import { formatElapsed } from '../../shared/jobs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { formatAgo } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
@@ -23,7 +22,7 @@ import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 import { CardChecks } from './ChecksChip'
 import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
-import { useSecond } from '../state/useNow'
+import { useTurnTime } from '../state/useNow'
 import { stepLine } from '../thread/toolViews'
 
 /**
@@ -87,9 +86,9 @@ export function TurnTimer({ provider, step }: LiveTurn) {
   )
 }
 
-/** A running turn's time after "Working", moving on every second (useSecond): only a timer with a start ticks. */
+/** A running turn's time after "Working", moving on every second (useTurnTime): only a timer with a start ticks. */
 function TurnTime({ startedAt }: { startedAt: string }) {
-  const time = formatElapsed(startedAt, useSecond(), { seconds: true })
+  const time = useTurnTime(startedAt)
   return time && ` ${time}`
 }
 

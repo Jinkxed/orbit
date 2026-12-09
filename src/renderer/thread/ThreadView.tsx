@@ -33,6 +33,7 @@ import type { VoiceStart } from '../views'
 import { finalAnswer } from '../voice/finalAnswer'
 import { useVoiceFollow } from '../voice/VoiceProvider'
 import { itemSize, markBefore, readLeftOff, saveLeftOff } from './leftOff'
+import { LiveStatus, unshownStep } from './LiveStatus'
 import { Markdown } from './Markdown'
 import { NextStepCard } from './NextStepCard'
 import { OutsideApprovalCard } from './OutsideApprovalCard'
@@ -266,6 +267,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   // What turn-by-turn voice speaks; read once per thread read, not on every render.
   // Keyed on what it reads, so a shell command's streaming output does not redo it.
   const answer = useMemo(() => (data ? finalAnswer(data) : null), [data?.thread, data?.working]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The live step without what the thread just above it already says; redone only when either changes.
+  const liveStep = useMemo(() => data?.step && unshownStep(data.step, data.thread?.items ?? []), [data?.step, data?.thread]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
   const [child, setChild] = useState<ChildDefaults | null>(null)
@@ -495,7 +498,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
               Orbit cannot read this session's record
             </Text>
           )}
-          {data && (data.thread || data.shells.length > 0 || failure) && (
+          {data && (data.thread || data.shells.length > 0 || failure || data.step) && (
             <ol className={styles.items} aria-label="Thread">
               {data.thread?.items.map((item) => (
                 <Fragment key={item.id}>
@@ -516,6 +519,9 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                   <RunBlock run={r} onStop={stopShell} />
                 </li>
               ))}
+              {/* While the turn runs, what the agent is on now, where its work ends: after everything recorded, ahead of
+                  the replies still waiting to go in. */}
+              {liveStep && <LiveStatus provider={data.provider} step={liveStep} />}
             </ol>
           )}
           {data?.queued.map((q) => {

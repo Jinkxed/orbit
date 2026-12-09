@@ -839,8 +839,24 @@ export function markOutputSeen(db: DatabaseSync, runId: string): boolean {
   return Number(res.changes) === 1
 }
 
+/** What a driven run's running turn shows, read from Orbit's own events (TURN_STEP_COLUMNS). */
+export interface TurnStep {
+  /**
+   * While Orbit drives a turn on it: that turn's newest tool call or assistant message (EVENT_STEP_SQL), as JSON of its
+   * type, name, summary and the start of its text; null when it has none yet, or no turn of Orbit's is running.
+   */
+  eventStep: string | null
+  /**
+   * While Orbit drives a turn on it: the headline of that turn's newest thought (EVENT_THOUGHT_SQL) when no assistant
+   * message came after it; null otherwise.
+   */
+  eventThought: string | null
+  /** While Orbit drives a turn on it: when that turn began (ISO, TURN_BEGAN_SQL), from Chad's send when one began it; null otherwise. */
+  turnStartedAt: string | null
+}
+
 /** A run as the board lists it: the run, what it was asked, and what the card needs beyond the Run. */
-export interface BoardRun {
+export interface BoardRun extends TurnStep {
   run: Run
   instruction: string
   /** When Chad marked it done (ISO); null when he has not. */
@@ -849,13 +865,6 @@ export interface BoardRun {
   waitingReason?: NeedsYouReason
   /** The session it was started under, as provider:native_ref; null when none. */
   parentRef: string | null
-  /**
-   * While Orbit drives a turn on it: that turn's newest tool call or assistant message (EVENT_STEP_SQL), as JSON of its
-   * type, name, summary and the start of its text; null when it has none yet, or no turn of Orbit's is running.
-   */
-  eventStep: string | null
-  /** While Orbit drives a turn on it: when that turn began (ISO, TURN_BEGAN_SQL), from Chad's send when one began it; null otherwise. */
-  turnStartedAt: string | null
 }
 
 /** How much of a step's text or summary is read for its one short line: room for whitespace it collapses. */
@@ -901,8 +910,46 @@ const EVENT_STEP_SQL = `(SELECT json_object('type', e.type, 'name', json_extract
       AND json_extract(e.payload, '$.historical') IS NULL
     ORDER BY e.seq DESC LIMIT 1)`
 
+/**
+ * SQL for the headline of run `r`'s newest thought since its running turn began, only while no assistant message came
+ * after it (text the agent wrote since says more than its earlier thinking); null otherwise. Tool calls after a thought
+ * leave it standing, as the agent is still acting on it. History replayed into the run aside (CURRENT, on the innermost
+ * events read). Two seeks on idx_events_run_type: the newest thought, then any assistant message after it.
+ */
+const EVENT_THOUGHT_SQL = `(SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM events m WHERE m.run_id = e.run_id AND m.type = 'message' AND m.seq > e.seq
+        AND json_extract(m.payload, '$.role') = 'assistant' AND ${CURRENT})
+      THEN substr(json_extract(e.payload, '$.text'), 1, ${STEP_READ_CHARS}) END
+    FROM events e WHERE e.run_id = r.id AND e.type = 'thought' AND e.seq > ${TURN_START_SQL} AND ${CURRENT}
+    ORDER BY e.seq DESC LIMIT 1)`
+
 /** SQL true while Orbit drives a turn on run `r`: it is active and no outside session's record is read for it. */
 const DRIVEN_TURN_SQL = `r.status IN (${sqlList(ACTIVE_STATUSES)}) AND NOT coalesce(${observedSessionSql('es')}, 0)`
+
+/**
+ * The columns a driven run's running turn is shown from (TurnStep), for a run `r` read through RUN_FROM: all null
+ * while no turn of Orbit's runs on it (an observed run's step is its record's, Run.outside.step).
+ */
+const TURN_STEP_COLUMNS = `CASE WHEN ${DRIVEN_TURN_SQL} THEN ${EVENT_STEP_SQL} END AS event_step,
+       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${EVENT_THOUGHT_SQL} END AS event_thought,
+       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${TURN_BEGAN_SQL} END AS turn_started_at`
+
+/** TURN_STEP_COLUMNS as read. */
+interface TurnStepRow {
+  event_step: string | null
+  event_thought: string | null
+  turn_started_at: number | null
+}
+
+const toTurnStep = (r: TurnStepRow): TurnStep => ({ eventStep: r.event_step, eventThought: r.event_thought, turnStartedAt: iso(r.turn_started_at) })
+
+/**
+ * One run's running turn as its card shows it (TURN_STEP_COLUMNS), read for that run alone: a thread view's live step
+ * without reading the whole board. Null for an unknown run.
+ */
+export function runTurnStep(db: DatabaseSync, runId: string): TurnStep | null {
+  const row = stmt(db, `SELECT ${TURN_STEP_COLUMNS} ${RUN_FROM} WHERE r.id = ?`).get(runId) as unknown as TurnStepRow | undefined
+  return row ? toTurnStep(row) : null
+}
 
 /** Every run on the board, newest activity first. */
 export function listBoardRuns(db: DatabaseSync): BoardRun[] {
@@ -912,17 +959,9 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'approval') AS open_approval,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
        -- An observed run's step is its record's (Run.outside.step); one Orbit drives has its own events' while a turn runs.
-       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${EVENT_STEP_SQL} END AS event_step,
-       CASE WHEN ${DRIVEN_TURN_SQL} THEN ${TURN_BEGAN_SQL} END AS turn_started_at
+       ${TURN_STEP_COLUMNS}
      ${RUN_FROM} ORDER BY COALESCE(r.last_event_at, r.started_at) DESC, r.id`,
-  ).all() as unknown as (RunRow & {
-    done_at: number | null
-    open_approval: number
-    open_question: number
-    parent_ref: string | null
-    event_step: string | null
-    turn_started_at: number | null
-  })[]
+  ).all() as unknown as (RunRow & TurnStepRow & { done_at: number | null; open_approval: number; open_question: number; parent_ref: string | null })[]
   return rows.map((r) => {
     const run = toRun(r)
     const open: PendingRequest['kind'][] = []
@@ -935,8 +974,7 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
       doneAt: iso(r.done_at),
       ...(waitingReason ? { waitingReason } : {}),
       parentRef: r.parent_ref,
-      eventStep: r.event_step,
-      turnStartedAt: iso(r.turn_started_at),
+      ...toTurnStep(r),
     }
   })
 }

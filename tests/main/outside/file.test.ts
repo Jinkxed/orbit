@@ -599,6 +599,38 @@ describe('waiting and seen on the board row', () => {
     expect(runRow(observed.id).step).toEqual(edit)
   })
 
+  it("a driven run's step carries its turn's newest thought until it writes text, and never one from the turn before", () => {
+    const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
+    const run = createRun(db, {
+      instruction: 'Fix the card', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'running',
+    })
+    appendEvent(db, run.id, { type: 'turn.started' })
+    const begun = eventStoredAt(run.id, 'turn.started')
+    // Only thought so far: a step with only that thought, timed from the turn's start.
+    appendEvent(db, run.id, { type: 'thought', text: 'Reading the card' })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: null, startedAt: begun, thought: 'Reading the card' })
+    // The newest thought, and a tool call after it leaves it standing beside the call.
+    appendEvent(db, run.id, { type: 'thought', text: 'Checking the layout constraints' })
+    appendEvent(db, run.id, { type: 'tool.started', name: 'Edit', summary: 'SessionCard.tsx' })
+    expect(runRow(run.id).step).toEqual({ tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null, startedAt: begun, thought: 'Checking the layout constraints' })
+    // A thought replayed from a child the run moved on from is not this turn's.
+    appendEvent(db, run.id, { type: 'thought', text: 'An older thought', historical: true })
+    expect(runRow(run.id).step?.thought).toBe('Checking the layout constraints')
+    // Text written after it says more: no thought.
+    appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'Edited the card.', final: false })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: 'Edited the card.', startedAt: begun })
+    // Thinking again after that text shows again.
+    appendEvent(db, run.id, { type: 'thought', text: 'Running the tests next' })
+    expect(runRow(run.id).step).toEqual({ tool: null, text: 'Edited the card.', startedAt: begun, thought: 'Running the tests next' })
+    // The turn ended: no step, its thought included. The next send's turn shows none of the turn before's thought.
+    appendEvent(db, run.id, { type: 'turn.completed' })
+    setRunStatus(db, run.id, 'idle')
+    expect(runRow(run.id).step).toBeUndefined()
+    appendEvent(db, run.id, { type: 'message', role: 'user', text: 'And the board?', final: true })
+    setRunStatus(db, run.id, 'running')
+    expect(runRow(run.id).step).toEqual({ tool: null, text: null, startedAt: eventStoredAt(run.id, 'message', 'user') })
+  })
+
   it("an observed run's step is only ever its record's, never one read from the events imported into it", async () => {
     const runRow = (runId: string) => runRows(db, '/home', SOURCES).find((r) => r.id === runId)!
     const s = session()

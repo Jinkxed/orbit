@@ -112,6 +112,9 @@ const replayed = (events: NormalizedEvent[]): NormalizedEvent[] => events.map((e
 
 const waitFor = (pred: () => boolean) => waitUntil(() => expect(pred()).toBe(true))
 
+/** A Codex reasoning item with its summary sections. */
+const reasoning = (id: string, summary: string[]) => ({ type: 'reasoning', id, summary, content: [] })
+
 describe('CodexAdapter.reattach', () => {
   it('a turn that finished while Orbit was closed lands with its final message, each item once, and the run ends idle', async () => {
     const fake = await control()
@@ -187,6 +190,87 @@ describe('CodexAdapter.reattach', () => {
       { type: 'turn.completed' },
     ])
     expect(adapter.activeThreads()).toEqual([])
+  })
+
+  it("a reattach shows the running turn's thought, never a finished turn's, and a thought it replayed is not emitted again", async () => {
+    const fake = await control()
+    const note = (method: string, item: unknown) => ({ method, params: { threadId: 't-think', turnId: 'turn-1', item } })
+    await fake('fake/thread', {
+      thread: {
+        id: 't-think',
+        status: active(),
+        turns: [
+          turn('turn-0', 'completed', [user('u-0'), reasoning('rs-0', ['**An old thought**']), said('msg-0', 'Earlier answer', 'final_answer')]),
+          turn('turn-1', 'inProgress', [user('u-1'), reasoning('rs-1', ['**Reading the board code**'])]),
+        ],
+      },
+      afterResume: [note('item/completed', reasoning('rs-1', ['**Reading the board code**']))],
+    })
+    // Orbit stored the first turn's prompt before it quit.
+    const { adapter, of } = launch({ 'run-think': [{ type: 'message', role: 'user', text: 'go', final: true, itemId: 'u-0' }] })
+    await expect(adapter.reattach(cfg('run-think', 't-think'))).resolves.toBe('attached')
+    await fake('fake/emit', { threadId: 't-think', message: note('item/completed', reasoning('rs-2', ['**Running the tests**'])) })
+    await waitFor(() => of('run-think').some((e) => e.type === 'thought' && e.itemId === 'rs-2'))
+    expect(of('run-think').filter((e) => e.type === 'thought')).toEqual([
+      { type: 'thought', text: 'Reading the board code', itemId: 'rs-1', replayed: true },
+      { type: 'thought', text: 'Running the tests', itemId: 'rs-2' },
+    ])
+  })
+
+  it("a reasoning item still running at a reattach says its newer summary when it completes", async () => {
+    const fake = await control()
+    const note = (method: string, item: unknown) => ({ method, params: { threadId: 't-newer', turnId: 'turn-1', item } })
+    await fake('fake/thread', {
+      thread: { id: 't-newer', status: active(), turns: [turn('turn-1', 'inProgress', [user('u-1'), reasoning('rs-1', ['**Reading the board code**'])])] },
+      afterResume: [note('item/completed', reasoning('rs-1', ['**Reading the board code**', '**Planning the query**']))],
+    })
+    const { adapter, of } = launch({ 'run-newer': [] })
+    await expect(adapter.reattach(cfg('run-newer', 't-newer'))).resolves.toBe('attached')
+    await waitFor(() => of('run-newer').filter((e) => e.type === 'thought').length === 2)
+    expect(of('run-newer').filter((e) => e.type === 'thought')).toEqual([
+      { type: 'thought', text: 'Reading the board code', itemId: 'rs-1', replayed: true },
+      { type: 'thought', text: 'Planning the query', itemId: 'rs-1' },
+    ])
+  })
+
+  it('a reasoning item Orbit stored before a second reattach still says its newer summary when it completes', async () => {
+    const fake = await control()
+    const note = (item: unknown) => ({ method: 'item/completed', params: { threadId: 't-again', turnId: 'turn-1', item } })
+    // The snapshot has moved on past what Orbit stored, and the completion says the same as the snapshot.
+    const now = reasoning('rs-1', ['**Reading the board code**', '**Planning the query**'])
+    await fake('fake/thread', {
+      thread: { id: 't-again', status: active(), turns: [turn('turn-1', 'inProgress', [user('u-1'), now])] },
+      afterResume: [note(reasoning('rs-1', ['**Reading the board code**', '**Planning the query**', '**Writing the index**']))],
+    })
+    // The first reattach stored the item's older thought.
+    const { adapter, of } = launch({ 'run-again': [{ type: 'thought', text: 'Reading the board code', itemId: 'rs-1' }] })
+    await expect(adapter.reattach(cfg('run-again', 't-again'))).resolves.toBe('attached')
+    await waitFor(() => of('run-again').some((e) => e.type === 'thought'))
+    expect(of('run-again').some((e) => e.type === 'thought' && e.replayed)).toBe(false)
+    // Not replayed (Orbit stored it, and what came after it), so its completion is what says the newer summary.
+    expect(of('run-again').filter((e) => e.type === 'thought')).toEqual([{ type: 'thought', text: 'Writing the index', itemId: 'rs-1' }])
+  })
+
+  it('a stored reasoning item with stored text after it is not replayed, so its thought never lands after that text', async () => {
+    const fake = await control()
+    await fake('fake/thread', {
+      thread: {
+        id: 't-stale',
+        status: active(),
+        turns: [turn('turn-1', 'inProgress', [user('u-1'), reasoning('rs-1', ['**Reading the code**']), said('msg-1', 'Reading it now.', 'commentary'), said('msg-2', 'Found it.', 'commentary')])],
+      },
+    })
+    const { adapter, of } = launch({
+      'run-stale': [
+        { type: 'message', role: 'user', text: 'go', final: true, itemId: 'u-1' },
+        { type: 'thought', text: 'Reading the code', itemId: 'rs-1' },
+        { type: 'message', role: 'assistant', text: 'Reading it now.', final: false, itemId: 'msg-1' },
+      ],
+    })
+    await expect(adapter.reattach(cfg('run-stale', 't-stale'))).resolves.toBe('attached')
+    await fake('fake/emit', { threadId: 't-stale', message: { method: 'item/completed', params: { threadId: 't-stale', turnId: 'turn-1', item: said('msg-2', 'Found it.', 'commentary') } } })
+    await waitFor(() => of('run-stale').some((e) => e.type === 'message' && e.text === 'Found it.'))
+    expect(of('run-stale').filter((e) => e.type === 'thought')).toEqual([])
   })
 
   it("a running turn's last answer is emitted once: from the stream when it completes there, else from the snapshot at the turn's end", async () => {

@@ -57,6 +57,13 @@ describe('buildClaudeArgs chrome', () => {
   })
 })
 
+describe('buildClaudeArgs thinking', () => {
+  it.each([false, true])('a headless child returns its thinking summarized, so the thread can show its headline (resume %s)', (resume) => {
+    const args = buildClaudeArgs(cfg(), { resume }, {})
+    expect(args[args.indexOf('--thinking-display') + 1]).toBe('summarized')
+  })
+})
+
 describe('buildClaudeArgs fork', () => {
   const ORIGINAL = 'aaaaaaaa-0000-4000-8000-000000000001'
 
@@ -173,7 +180,7 @@ describe('buildClaudeArgs session tools', () => {
 describe('buildClaudeArgs for the TUI in Orbit’s terminal (interactive)', () => {
   it('resumes the session in the interactive CLI with the run’s settings and Orbit’s tools and skills, and no headless flags', () => {
     const args = buildClaudeArgs(cfg({ sessionTools: true, effort: 'high', fast: true, chrome: true }), { resume: true, interactive: true, skillsDir: '/tmp/skills' }, {})
-    for (const headless of ['-p', '--input-format', '--output-format', '--verbose', '--permission-prompts', '--permission-prompt-tool']) expect(args).not.toContain(headless)
+    for (const headless of ['-p', '--input-format', '--output-format', '--verbose', '--thinking-display', '--permission-prompts', '--permission-prompt-tool']) expect(args).not.toContain(headless)
     expect(args.slice(0, 4)).toEqual(['--model', 'claude-opus-4-7', '--permission-mode', 'auto'])
     expect(args[args.indexOf('--effort') + 1]).toBe('high')
     expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toMatchObject({ fastMode: true })

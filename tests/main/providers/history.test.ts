@@ -276,6 +276,42 @@ describe('Claude history', () => {
     expect(next).toBeUndefined()
   })
 
+  it("claude history's running step carries its newest summarized thinking as a headline, only while no text came after it", async () => {
+    const at = (s: number) => `2026-11-30T16:00:${String(s).padStart(2, '0')}.000Z`
+    const entry = (o: object) => JSON.stringify(o)
+    const assistant = (id: string, s: number, content: object[], stop: string | null = null) =>
+      entry({ type: 'assistant', timestamp: at(s), message: { id, role: 'assistant', stop_reason: stop, content } })
+    const prompt = (s: number, text: string) => entry({ type: 'user', timestamp: at(s), message: { role: 'user', content: text } })
+    const thinking = (id: string, s: number, text: string) => assistant(id, s, [{ type: 'thinking', thinking: text, signature: 'sig' }])
+    const edit = assistant('e1', 4, [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/repo/src/SessionCard.tsx', old_string: 'a' } }])
+    const records = {
+      // Only thought so far: a step with only that thought, said by its newest section's heading.
+      thoughtOnly: [prompt(0, 'Fix the card'), thinking('h1', 2, '**Reading the card**\nIt is a flex row.\n\n**Checking the layout constraints**\n\nThe card grows past its column.')],
+      // A tool call after the thought leaves it standing beside the call.
+      thenTool: [prompt(0, 'Fix the card'), thinking('h1', 2, 'Reading the card first. Then the board.'), edit],
+      // Text written after it says more: no thought.
+      thenText: [prompt(0, 'Fix the card'), thinking('h1', 2, '**Checking the layout**'), edit, assistant('a1', 5, [{ type: 'text', text: 'Edited the card.' }])],
+      // Thinking the CLI returned empty (a signature only, as records hold it unless asked for summaries): no thought.
+      empty: [prompt(0, 'Fix the card'), thinking('h1', 2, ''), edit],
+      // A thought from the turn before never stands in for the new one.
+      stale: [
+        prompt(0, 'Fix the card'), thinking('h1', 2, '**Checking the layout**'), assistant('a1', 5, [{ type: 'text', text: 'Fixed.' }], 'end_turn'),
+        prompt(6, 'And the board?'),
+      ],
+      // A turn that ended: no step at all, its thinking included.
+      ended: [prompt(0, 'Fix the card'), edit, thinking('h2', 5, '**Wrapping up**'), assistant('a2', 6, [], 'end_turn')],
+    }
+    const id = (n: number) => `aaaaaaaa-0000-4000-8000-00000000031${n}`
+    const adapter = projects(Object.fromEntries(Object.values(records).map((lines, n) => [id(n), { dir: '-x', content: lines.join('\n') + '\n' }])))
+    const [thoughtOnly, thenTool, thenText, empty, stale, ended] = await Promise.all(Object.keys(records).map(async (_, n) => (await adapter.readHistory(id(n)))?.step))
+    expect(thoughtOnly).toEqual({ tool: null, text: null, thought: 'Checking the layout constraints' })
+    expect(thenTool).toEqual({ tool: { name: 'Edit', summary: '/repo/src/SessionCard.tsx' }, text: null, thought: 'Reading the card first' })
+    expect(thenText).toEqual({ tool: null, text: 'Edited the card.' })
+    expect(empty).toEqual({ tool: { name: 'Edit', summary: '/repo/src/SessionCard.tsx' }, text: null })
+    expect(stale).toBeUndefined()
+    expect(ended).toBeUndefined()
+  })
+
   it('claude history parses completed and in-progress turns', async () => {
     const adapter = projects({
       [SESSIONS.tools]: { dir: '-tmp-orbit-fixture', content: claudeFixture('history-tools') },

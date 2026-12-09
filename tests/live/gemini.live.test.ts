@@ -14,6 +14,7 @@ import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
 import { FOR_YOU_DEFAULTS } from '../../src/shared/foryou'
 import { DEFAULT_MODEL } from '../../src/shared/models'
 import { msg } from '../main/helpers'
+import { expectHeadlines } from './thoughts'
 
 // Runs against the real `agy acp`, signed in. Never touches real projects: each run lives in a fresh temp folder, the
 // tool-less child's agent home is a temp folder too, and the conversations it saves (record and brain folder) and the
@@ -118,6 +119,27 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
     const { failed, answer } = await turn('live-toolless-plain', folder, 'What is 17 plus 25? Reply with just the number.')
     expect(failed).toEqual([])
     expect(answer.trim()).toBe('42')
+  })
+
+  // Gemini's thought chunks (TOOL-395) reach the run as a headline of what it is thinking about.
+  it('reports what it is thinking about as a thought headline', async () => {
+    const folder = temp('orbit-live-gemini-')
+    const events: NormalizedEvent[] = []
+    const off = adapter.onEvent((id, e) => {
+      if (id === 'live-thought') events.push(e)
+    })
+    try {
+      const { failed } = await firstTurn(
+        { runId: 'live-thought', folder, model: DEFAULT_MODEL.gemini.model, effort: 'high', permissionProfile: 'auto' },
+        'Find the smallest positive integer that leaves remainder 2 when divided by 3, remainder 3 when divided by 5, remainder 2 when divided by 7 and remainder 1 when divided by 11. Work it out, then reply with just the number.',
+      )
+      expect(failed).toEqual([])
+    } finally {
+      off()
+    }
+    const thoughts = events.flatMap((e) => (e.type === 'thought' ? [e.text] : []))
+    console.log('live gemini thoughts:', thoughts)
+    expectHeadlines(thoughts)
   })
 
   it('changes effort on the live session: agy takes the new thought_level and the next turn runs', async () => {

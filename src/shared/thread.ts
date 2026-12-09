@@ -90,7 +90,17 @@ export function sessionStep(tool: ThreadToolCall | null | undefined, text: unkno
  */
 export function timedStep(step: SessionStep | null | undefined, startedAt: string | null | undefined): SessionStep | undefined {
   if (!startedAt) return step ?? undefined
-  return { tool: step?.tool ?? null, text: step?.text ?? null, startedAt }
+  return { ...step, tool: step?.tool ?? null, text: step?.text ?? null, startedAt }
+}
+
+/**
+ * A step with what the agent's newest thinking is about (`thought`, a headline): the step as it is when there is none,
+ * and the thought alone (no tool call, no text) while the turn shows no step yet, so a turn that has only thought so far
+ * still says so.
+ */
+export function thoughtStep(step: SessionStep | null | undefined, thought: string | null | undefined): SessionStep | null {
+  if (!thought) return step ?? null
+  return { ...(step ?? { tool: null, text: null }), thought }
 }
 
 /** The events a run's thread shows as Orbit's own lines, beside the agent's record (each carries a message). */
@@ -286,6 +296,11 @@ export interface SessionThread {
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
   /** Working right now: the composer shows Stop (for a run Orbit drives). */
   working: boolean
+  /**
+   * While its last turn runs: what it is doing now, the same step its board card shows (its newest tool call or line
+   * of text, what it is thinking about, and when the turn began), shown live at the thread's end. Absent otherwise.
+   */
+  step?: SessionStep
   /** Orbit can stop its turn (PROVIDER_TRAITS): without it the composer shows no Stop for the turn. */
   stoppable: boolean
   /** Shell commands (`!cmd`, Run on a shell block) run here (PROVIDER_TRAITS). */

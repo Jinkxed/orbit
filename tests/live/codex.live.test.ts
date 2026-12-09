@@ -10,6 +10,7 @@ import { readCodexServerRecord, stopCodexServer } from '../../src/main/providers
 import type { ThreadListResponse } from '../../src/main/providers/codex/protocol/v2/ThreadListResponse'
 import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
 import { waitUntil } from '../processes'
+import { expectHeadlines } from './thoughts'
 
 // Runs against the real bundled codex app-server, on its own socket in a short temp ORBIT_HOME (never Chad's Orbit
 // server), stopped at the end. Never touches real projects: the run lives in a fresh temp folder and its thread is
@@ -94,6 +95,30 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('codex adapter (live)', () =>
     expect(types).not.toContain('run.failed')
     const finals = events.flatMap((e) => (e.type === 'message' && e.final ? [e.text] : []))
     expect(finals).toEqual(['ORBIT-LOW', 'ORBIT-MEDIUM'])
+  })
+
+  // summary: 'auto' on turn/start (TOOL-395): Codex returns reasoning summaries, which the run reports as headlines.
+  it('reports what it is reasoning about as a thought headline', async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-codex-')))
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((runId, e) => {
+      if (runId === 'live-thought') events.push(e)
+    })
+    const { nativeRef } = await adapter.start(
+      { runId: 'live-thought', folder, model: 'gpt-6.1-terra', effort: 'high', permissionProfile: 'auto' },
+      {
+        text: 'Find the smallest positive integer that leaves remainder 2 when divided by 3, remainder 3 when divided by 5, remainder 2 when divided by 7 and remainder 1 when divided by 11. Work it out, then reply with just the number.',
+        images: [],
+      },
+    )
+    threads.push(nativeRef)
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 110_000, interval: 250 })
+    const types = events.map((e) => e.type).filter((t) => t !== 'heartbeat')
+    console.log('live codex thought events:', types.join(', '))
+    expect(types).not.toContain('run.failed')
+    const thoughts = events.flatMap((e) => (e.type === 'thought' ? [e.text] : []))
+    console.log('live codex thoughts:', thoughts)
+    expectHeadlines(thoughts)
   })
 
   // An extra folder is a runtime workspace root: Codex writes there under workspace-write, and once the folder is removed

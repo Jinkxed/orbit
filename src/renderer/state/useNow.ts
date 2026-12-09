@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { formatElapsed } from '../../shared/jobs'
 
 /** Now, moving on every `ms` while mounted, so a relative time ("2m ago", an elapsed time) stays true on screen. */
 export function useNow(ms: number): number {
@@ -33,3 +34,6 @@ const currentSecond = (): number => Math.floor(Date.now() / 1000) * 1000
  * times of the same thing (a card's line and its row) never show different seconds.
  */
 export const useSecond = (): number => useSyncExternalStore(onSecond, currentSecond)
+
+/** How long a running turn has run since `startedAt`, to the second (useSecond), as a card and a thread show it; null when unknown. */
+export const useTurnTime = (startedAt: string): string | null => formatElapsed(startedAt, useSecond(), { seconds: true })

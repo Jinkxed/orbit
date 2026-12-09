@@ -430,6 +430,26 @@ describe('ThreadView', () => {
     expect(onBack).toHaveBeenCalled()
   })
 
+  it('ends the thread with what the agent is on while its turn runs, after its commands; nothing of it without a step', async () => {
+    const { view } = show(thread())
+    expect(await screen.findByText('Done: the script now checks the tag first.')).toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'Working now' })).toBeNull()
+    view.unmount()
+
+    show(
+      thread({
+        working: true,
+        status: { text: 'Working', tone: 'tertiary' },
+        step: { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, thought: 'Checking why the release tag test fails' },
+        shells: [{ id: 's1', command: 'git status', stdout: '', stderr: '', exitCode: 0, signal: null, stopped: false, error: null, running: false }],
+      }),
+    )
+    const live = await screen.findByRole('listitem', { name: 'Working now' })
+    const items = within(screen.getByRole('list', { name: 'Thread' })).getAllByRole('listitem').filter((li) => li.parentElement?.getAttribute('aria-label') === 'Thread')
+    expect(items.at(-1)).toBe(live)
+    expect(live).toHaveTextContent(/^Checking why the release tag test failsBash pnpm test$/)
+  })
+
   it('shows the images a step read on its folded line, and none for a non-image or a path a link would misread', async () => {
     show(
       thread({

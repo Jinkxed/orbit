@@ -8,6 +8,7 @@ import { GEMINI_PERMISSION_METHOD } from '../../../src/shared/pendingPrompt'
 import { resolveGeminiBin } from '../../../src/main/providers/gemini/binary'
 import { RequestGoneError, StoppedBeforeSendError } from '../../../src/main/providers/types'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
+import { EventHub } from '../../../src/main/providers/common'
 import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixture, Reject } from './fakeAcpAgent'
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
@@ -81,7 +82,12 @@ function setup(
   const types = () => events.map((x) => x.e.type).filter((t) => t !== 'heartbeat')
   const of = <T extends NormalizedEvent['type']>(t: T) => events.filter((x) => x.e.type === t).map((x) => x.e as Extract<NormalizedEvent, { type: T }>)
   const waitFor = (pred: () => boolean) => vi.waitFor(() => expect(pred()).toBe(true), { timeout: 3000 })
-  return { adapter, agents, agent: () => agents[0]!, spawned, injected, events, types, of, waitFor }
+  const agent = () => agents[0]!
+  /** A session/update notification from agy on the test's session. */
+  const update = (u: Json) => agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: u } })
+  /** A chunk of the agent's thought, streamed as agy streams one. */
+  const thought = (text: string) => update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } })
+  return { adapter, agents, agent, spawned, injected, events, types, of, waitFor, update, thought }
 }
 
 const configCalls = (a: FakeAcpAgent) => a.sent('session/set_config_option').map((m) => {
@@ -904,6 +910,211 @@ describe('GeminiAdapter', () => {
       expect.objectContaining({ type: 'tool.started', name: 'run_command' }),
     ])
     expect(events.some((x) => x.e.type === 'heartbeat')).toBe(true)
+  })
+
+  it('a thought streamed in chunks emits its headline once, as soon as it is whole, and each step its own', async () => {
+    const { adapter, events, of, waitFor, update, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const tools = of('tool.started').length
+    // The heading closes in the second chunk: the headline goes out then, while the agent still thinks, before any tool call.
+    thought('**Checking the layout')
+    thought(' constraints**\n\nThe row clips')
+    await waitFor(() => of('thought').length === 1)
+    expect(of('thought')).toEqual([{ type: 'thought', text: 'Checking the layout constraints' }])
+    expect(of('tool.started')).toHaveLength(tools)
+    // The rest of the same thought is not said again.
+    thought(' at ninety characters.\nSo the column is fixed.\n')
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    // After the tool call the next thinking is its own: its first line, once ended.
+    thought('Reading the output.')
+    thought(' It lists the files.\nThen the build.')
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'It ran.' } })
+    // A thought whose first line never ended says nothing once message text moves the step on.
+    thought('Half a')
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' All good.' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 't10', name: 'run_command', kind: 'execute', title: 'pwd', rawInput: { CommandLine: 'pwd' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === tools + 2)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'message' || e.type === 'tool.started')
+    expect(order.slice(-5)).toEqual([
+      { type: 'thought', text: 'Checking the layout constraints' },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+      { type: 'thought', text: 'Reading the output' },
+      { type: 'message', role: 'assistant', text: 'It ran. All good.', final: false },
+      expect.objectContaining({ type: 'tool.started', summary: 'pwd' }),
+    ])
+    // Each thought once: only the headline, never the thinking itself.
+    expect(of('thought')).toHaveLength(2)
+  })
+
+  it('a short thought whose one line never ended says its headline at the tool call that follows it', async () => {
+    const { adapter, agent, events, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const update = (u: Json) => agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: u } })
+    const tools = of('tool.started').length
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Listing the folder' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === tools + 1)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'tool.started')
+    expect(order.slice(-2)).toEqual([{ type: 'thought', text: 'Listing the folder' }, expect.objectContaining({ type: 'tool.started', summary: 'ls' })])
+    expect(of('thought')).toHaveLength(1)
+  })
+
+  it("a long thought says each section's heading as it closes, never the same one twice in a row", async () => {
+    const { adapter, events, of, waitFor, update, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const tools = of('tool.started').length
+    thought('**Checking the layout**\n')
+    await waitFor(() => of('thought').length === 1)
+    // A body line longer than a headline is read, then the next heading split across chunks.
+    thought(`The row clips at ninety characters. ${'x'.repeat(1_100)}`)
+    thought('\n\n**Planning')
+    await new Promise((r) => setTimeout(r, 30))
+    expect(of('thought')).toEqual([{ type: 'thought', text: 'Checking the layout' }])
+    thought(' the fix**\nWiden the column.\n')
+    // The second heading goes out as it closes, while the agent still thinks, before any tool call.
+    await waitFor(() => of('thought').length === 2)
+    expect(of('tool.started')).toHaveLength(tools)
+    // The same section heading again is not said again.
+    thought('\n**Planning the fix**\nStill widening it.\n')
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === tools + 1)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'tool.started')
+    expect(order.slice(-3)).toEqual([
+      { type: 'thought', text: 'Checking the layout' },
+      { type: 'thought', text: 'Planning the fix' },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+    ])
+  })
+
+  it('a heading after a plain first line is still read, and a bold run inside a line never stands for a heading', async () => {
+    const { adapter, events, of, waitFor, update, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const tools = of('tool.started').length
+    // The first line ends in the same chunk that opens a heading; the heading closes in the next.
+    thought('Reading the files.\n**Planning')
+    thought(' the fix**\nThe ')
+    // Bold opening a chunk partway through a line, and bold after body text too long to hold, are no headings.
+    thought('**important** part is the TTL.\n')
+    thought(`${'x'.repeat(1_100)}`)
+    thought(' **Not a heading**\n')
+    thought('**Running the suite**\n')
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === tools + 1)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'tool.started')
+    expect(order.slice(-4)).toEqual([
+      { type: 'thought', text: 'Reading the files' },
+      { type: 'thought', text: 'Planning the fix' },
+      { type: 'thought', text: 'Running the suite' },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+    ])
+    expect(of('thought')).toHaveLength(3)
+  })
+
+  it('reads an indented first line once its words reach the read length, never dropping it first', async () => {
+    const { adapter, of, waitFor, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    // 1025 characters held, 1022 once its indent is set aside: past the read length raw, short of it in words.
+    thought(`\n  Weighing ${'the layout '.repeat(92)}x`)
+    thought('and the row.')
+    await waitFor(() => of('thought').length === 1)
+    expect((of('thought')[0] as { text: string }).text.startsWith('Weighing the layout')).toBe(true)
+  })
+
+  it('reads past a code fence to the first line that says something, however the chunks fall, and a heading that ends the thought', async () => {
+    const { adapter, events, of, waitFor, update, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const tool = (id: string, command: string) =>
+      update({ sessionUpdate: 'tool_call', toolCallId: id, name: 'run_command', kind: 'execute', title: command, rawInput: { CommandLine: command }, status: 'pending' })
+    const tools = of('tool.started').length
+    thought('```ts\nconst width = 90\n```\n')
+    tool('t9', 'ls')
+    // The thought ends on a heading with no line after it: said at the tool call that follows.
+    thought('**Checking the layout**\nIt clips.\n**Planning the fix**')
+    tool('t10', 'pwd')
+    await waitFor(() => of('tool.started').length === tools + 2)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'tool.started')
+    expect(order.slice(-5)).toEqual([
+      { type: 'thought', text: 'const width = 90' },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+      { type: 'thought', text: 'Checking the layout' },
+      { type: 'thought', text: 'Planning the fix' },
+      expect.objectContaining({ type: 'tool.started', summary: 'pwd' }),
+    ])
+  })
+
+  it("message text says no pending thought, and the next step's thought is said afresh after a tool call", async () => {
+    const { adapter, events, of, waitFor, update, thought } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const text = (t: string) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } })
+    const tool = (id: string, command: string) =>
+      update({ sessionUpdate: 'tool_call', toolCallId: id, name: 'run_command', kind: 'execute', title: command, rawInput: { CommandLine: command }, status: 'pending' })
+    const tools = of('tool.started').length
+    thought('**Checking the layout**\nThe row clips.')
+    text('It clips.')
+    // An unended thought between message text says nothing, neither at the text nor at the tool call after it.
+    thought('Half a')
+    text(' Fixing it.')
+    tool('t9', 'ls')
+    // The same heading in the next step is that step's own, so it is said again.
+    thought('**Checking the layout**\n')
+    tool('t10', 'pwd')
+    await waitFor(() => of('tool.started').length === tools + 2)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'message' || e.type === 'tool.started')
+    expect(order.slice(-5)).toEqual([
+      { type: 'thought', text: 'Checking the layout' },
+      { type: 'message', role: 'assistant', text: 'It clips. Fixing it.', final: false },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+      { type: 'thought', text: 'Checking the layout' },
+      expect.objectContaining({ type: 'tool.started', summary: 'pwd' }),
+    ])
+    expect(of('thought')).toHaveLength(2)
+  })
+
+  it('every thought chunk keeps the turn live, whether or not it says a headline', async () => {
+    // The hub throttles heartbeats it sends; each call is what shows a chunk kept the turn live.
+    const beats = vi.spyOn(EventHub.prototype, 'heartbeat')
+    try {
+      const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+      await adapter.start(cfg(), msg('write it'))
+      await waitFor(() => of('request.opened').length === 1)
+      const thought = (text: string) =>
+        agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } } } })
+      const calls = () => beats.mock.calls.filter(([runId]) => runId === 'run-1').length
+      const before = calls()
+      thought('**Checking')
+      thought(' the layout**\n')
+      thought('The row clips.')
+      await waitFor(() => calls() === before + 3)
+      expect(of('thought')).toEqual([{ type: 'thought', text: 'Checking the layout' }])
+    } finally {
+      beats.mockRestore()
+    }
+  })
+
+  it('narration before a thought is stored before it, so the thought stays the newest at the tool call', async () => {
+    const { adapter, agent, events, of, waitFor } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const update = (u: Json) => agent().emitLine({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: SESSION, update: u } })
+    const tools = of('tool.started').length
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me look.' } })
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Listing the folder' } })
+    update({ sessionUpdate: 'tool_call', toolCallId: 't9', name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls' }, status: 'pending' })
+    await waitFor(() => of('tool.started').length === tools + 1)
+    const order = events.map((x) => x.e).filter((e) => e.type === 'thought' || e.type === 'message' || e.type === 'tool.started')
+    // The board shows a thought only while no assistant message came after it (EVENT_THOUGHT_SQL).
+    expect(order.slice(-3)).toEqual([
+      { type: 'message', role: 'assistant', text: 'Let me look.', final: false },
+      { type: 'thought', text: 'Listing the folder' },
+      expect.objectContaining({ type: 'tool.started', summary: 'ls' }),
+    ])
   })
 
   it('a steer keeps what agy said before it as its own message', async () => {

@@ -68,7 +68,7 @@ import { FOLDERS_NOT_LOCAL } from '../../src/shared/extraFolders'
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
-import { appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunExtraFolders, setRunStopping } from '../../src/main/store/runs'
+import { answerPending, appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunExtraFolders, setRunStatus, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { extraFolderGone } from '../../src/shared/extraFolders'
@@ -80,7 +80,7 @@ import { isScratchName, SCRATCH, sessionKey, type SessionRef, type Thread, type 
 import type { BackgroundJob, ChangeEvent, CliProvider, Provider, Run, RunOutside, StartedIn } from '../../src/shared/types'
 import { fakeSource } from './outside/fakeSources'
 import { fakeJobs } from '../fakeJobs'
-import { jobsText } from '../../src/main/store/external'
+import { jobsText, stepText } from '../../src/main/store/external'
 import { HELD_PROVIDER_HIDDEN, SEND_CUT_SHORT } from '../../src/main/outbox'
 import { msg, typed } from './helpers'
 import type { SlashCommand } from '../../src/shared/commands'
@@ -1049,6 +1049,88 @@ describe('sessionThread', () => {
     expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'blocked', message: STOPPING })
     setRunStopping(db, run.id, false)
     expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'continue', message: null })
+  })
+
+  it("carries a run's live step while its turn runs, the one its board row shows, thought included; none once it ended", async () => {
+    const run = await startSession(deps, valid())
+    setThread(run.nativeRef!)
+    appendEvent(db, run.id, { type: 'turn.started' })
+    appendEvent(db, run.id, { type: 'thought', text: 'Checking the layout constraints' })
+    appendEvent(db, run.id, { type: 'tool.started', name: 'Edit', summary: 'SessionCard.tsx' })
+    const t = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(t.step).toMatchObject({ tool: { name: 'Edit', summary: 'SessionCard.tsx' }, text: null, thought: 'Checking the layout constraints', startedAt: expect.any(String) })
+    expect(t.step).toEqual(runRows(db, root, deps.sources).find((r) => r.id === run.id)?.step)
+    // The thought is only the live step's: the thread is its record's, with no line for it.
+    expect(t.thread).toEqual(THREAD)
+    appendEvent(db, run.id, { type: 'turn.completed' })
+    setRunStatus(db, run.id, 'idle')
+    expect(await sessionThread(deps, { type: 'run', id: run.id })).not.toHaveProperty('step')
+  })
+
+  it("carries a run's step only while its header says Working: not while an approval waits on Chad, nor while it stops", async () => {
+    const run = await startSession(deps, valid())
+    setThread(run.nativeRef!)
+    appendEvent(db, run.id, { type: 'turn.started' })
+    appendEvent(db, run.id, { type: 'thought', text: 'Checking the layout constraints' })
+    appendEvent(db, run.id, { type: 'tool.started', name: 'Bash', summary: 'git push' })
+    const approval = {
+      id: 'ap3', provider: 'claude' as const, sessionId: run.nativeRef!, tool: 'Bash', details: ['git push'], reason: null, cwd: null, always: null, cut: null, expandable: false,
+      at: '2026-12-01T12:00:00.000Z', expiresAt: '2026-12-01T12:30:00.000Z',
+    }
+    const forSession = (provider: Provider, sessionId: string) => (provider === 'claude' && sessionId === run.nativeRef ? [approval] : [])
+    const held = await sessionThread({ ...deps, approvals: { forSession } }, { type: 'run', id: run.id })
+    expect(held.status).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
+    expect(held.working).toBe(true)
+    expect(held).not.toHaveProperty('step')
+    // Answered, the same turn shows its step again.
+    const free = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(free.status).toEqual({ text: 'Working', tone: 'tertiary' })
+    expect(free.step).toMatchObject({ tool: { name: 'Bash', summary: 'git push' }, thought: 'Checking the layout constraints' })
+    // A question the agent asked waits on Chad too: no live step while it is open, though the header still says Working.
+    const asked = openPending(db, run.id, { providerRequestId: 'q1', kind: 'question', prompt: { question: 'Which branch?' } })
+    const asking = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(asking.status.text).toBe('Working')
+    expect(asking.pending.map((p) => p.providerRequestId)).toEqual(['q1'])
+    expect(asking).not.toHaveProperty('step')
+    answerPending(db, asked.id)
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).step).toMatchObject({ tool: { name: 'Bash', summary: 'git push' } })
+    setRunStopping(db, run.id, true)
+    const stopping = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(stopping.status.text).toBe(STOPPING)
+    expect(stopping).not.toHaveProperty('step')
+  })
+
+  it("carries an outside session's step only while its live turn says Working: not once stale, nor while it awaits Chad", async () => {
+    const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 60_000).toISOString(), thought: 'Running the tests' }
+    const inProgress = (id: string, quietMs: number, awaitingUser = false) =>
+      setTrackedRecord(db, id, { lastTurn: 'in_progress', recordActivityAt: NOW - quietMs, awaitingUser, jobsText: null, stepText: stepText(step), sig: `s${quietMs}${awaitingUser}` })
+    const live = outsideSession('claude', '00000000-0000-4000-8000-0000000000b2', { lastTurn: 'in_progress' })
+    inProgress(live, 1_000)
+    const l = await sessionThread(deps, { type: 'outside', id: live })
+    expect(l.status).toEqual({ text: 'Working', tone: 'tertiary' })
+    expect(l.step).toEqual(step)
+    // Quiet past the limit with no process signal: its turn stopped where it ran, so its last step is no live one.
+    const stale = outsideSession('claude', '00000000-0000-4000-8000-0000000000b3', { lastTurn: 'in_progress' })
+    inProgress(stale, OUTSIDE_STALE_AFTER_MS + 1_000)
+    const s = await sessionThread(deps, { type: 'outside', id: stale })
+    expect(s.status.text).toBe('Stopped in Claude')
+    expect(s).not.toHaveProperty('step')
+    // Its record says it asks Chad: Waiting for you, with no step, however recent its record.
+    const asking = outsideSession('claude', '00000000-0000-4000-8000-0000000000b4', { lastTurn: 'in_progress' })
+    inProgress(asking, 1_000, true)
+    const a = await sessionThread(deps, { type: 'outside', id: asking })
+    expect(a.status).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
+    expect(a).not.toHaveProperty('step')
+  })
+
+  it("carries an outside session's step from its record while its last turn runs, and none once it ended", async () => {
+    const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000b1', { lastTurn: 'in_progress', quietMs: 1_000 })
+    const step = { tool: { name: 'Bash', summary: 'pnpm test' }, text: null, startedAt: new Date(NOW - 60_000).toISOString(), thought: 'Running the tests' }
+    setTrackedRecord(db, id, { lastTurn: 'in_progress', recordActivityAt: NOW - 1_000, awaitingUser: false, jobsText: null, stepText: stepText(step), sig: 's2' })
+    expect((await sessionThread(deps, { type: 'outside', id })).step).toEqual(step)
+    expect(outsideRows(db, root, deps.sources).find((r) => r.id === id)?.step).toEqual(step)
+    setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW, awaitingUser: false, jobsText: null, stepText: null, sig: 's3' })
+    expect(await sessionThread(deps, { type: 'outside', id })).not.toHaveProperty('step')
   })
 
   describe('a queued message', () => {

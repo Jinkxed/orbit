@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { parseFileLines } from '../../../shared/attachments'
 import { trimmedText } from '../../../shared/guards'
 import { PROVIDER_EFFORTS } from '../../../shared/models'
-import { sessionStep, type ThreadToolCall } from '../../../shared/thread'
+import { latestHeadline } from '../../../shared/text'
+import { sessionStep, thoughtStep, type ThreadToolCall } from '../../../shared/thread'
 import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
 import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
@@ -136,6 +137,14 @@ export function thinkingText(step: GeminiStep): string | null {
   return trimmedText(step.thinking)
 }
 
+/**
+ * The text a PLANNER_RESPONSE shows in the thread: its own text (`text`, its responseText), else its thinking when it
+ * calls tools (`calls`, its toolCallsOf). Gemini narrates its work in its thinking, where Claude and Codex write a line
+ * of text, so the thread reads the same whichever agent ran it. Null when it shows none.
+ */
+export const shownText = (step: GeminiStep, calls: readonly GeminiToolCall[], text: string | null): string | null =>
+  text ?? (calls.length > 0 ? thinkingText(step) : null)
+
 /** agy records the model with its thinking level (`gemini-4-hydrogen-high`); Orbit's catalog names it without. */
 export const AGY_EFFORTS = [...PROVIDER_EFFORTS.gemini, 'max']
 export const THOUGHT_LEVEL_SUFFIX = new RegExp(`-(${AGY_EFFORTS.join('|')})$`)
@@ -166,7 +175,7 @@ function parseSteps(lines: RecordLine[]): {
   firstAt: string | null
   lastActivityAt: string | null
   model: string | null
-  /** The last turn's latest step, while it is in progress. */
+  /** The last turn's latest step, while it is in progress, with what its newest thinking is about (SessionStep.thought). */
   step: SessionStep | null
 } {
   const turns: OpenTurn[] = []
@@ -176,6 +185,8 @@ function parseSteps(lines: RecordLine[]): {
   let promptedFirst = false
   /** The newest turn's latest step: its newest PLANNER_RESPONSE's last tool call, else its text. */
   let latest: SessionStep | null = null
+  /** The newest turn's newest thinking, as a headline, while no text the thread shows came after it. */
+  let thought: string | null = null
   const current = (at: string | null): OpenTurn => {
     if (!turns.length) turns.push({ turn: { userText: null, status: 'in_progress', assistantFinal: null, startedAt: at, endedAt: null }, lastAt: null })
     return turns.at(-1)!
@@ -197,6 +208,7 @@ function parseSteps(lines: RecordLine[]): {
         lastAt: at,
       })
       latest = null
+      thought = null
       continue
     }
     const open = current(at)
@@ -207,13 +219,16 @@ function parseSteps(lines: RecordLine[]): {
       const text = responseText(step)
       const call = calls.at(-1)
       latest = sessionStep(call && geminiToolCall(call), text) ?? latest
+      // Thinking the thread shows as the step's text (shownText) is not said again as a thought, and any text it shows
+      // is newer than the thinking before it. A tool call alone leaves the thought standing.
+      thought = shownText(step, calls, text) === null ? (latestHeadline(thinkingText(step)) ?? thought) : null
       if (text !== null && calls.length === 0) Object.assign(open.turn, { status: 'completed', assistantFinal: text, endedAt: at })
       else Object.assign(open.turn, { status: 'in_progress', assistantFinal: null, endedAt: null })
     } else if (step.type === 'ERROR_MESSAGE') {
       Object.assign(open.turn, { status: 'failed', assistantFinal: null, endedAt: at })
     }
   }
-  const step = turns.at(-1)?.turn.status === 'in_progress' ? latest : null
+  const step = turns.at(-1)?.turn.status === 'in_progress' ? thoughtStep(latest, thought) : null
   return { turns: turns.map((t) => t.turn), headless: turns.length > 0 && !promptedFirst, firstAt, lastActivityAt, model, step }
 }
 

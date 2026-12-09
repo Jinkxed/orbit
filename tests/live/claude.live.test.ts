@@ -9,6 +9,7 @@ import { openDb } from '../../src/main/store/db'
 import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
 import { shortOrbitHome, waitUntil } from '../processes'
 import { msg } from '../main/helpers'
+import { expectHeadlines } from './thoughts'
 
 // Runs against the real `claude` CLI on Haiku. Never touches real projects:
 // each run lives in a fresh temp folder, and its keeper under a temp ORBIT_HOME (short, for the keeper sockets).
@@ -145,6 +146,18 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
     expect(types('live-ask')).not.toContain('run.failed')
   })
 
+  // --thinking-display summarized (TOOL-395): Claude returns readable thinking, which the run reports as a headline.
+  it('reports what it is thinking about as a thought headline', async () => {
+    const id = 'live-thought'
+    await adapter.start({ ...config(id), effort: 'high' }, msg(PUZZLE))
+    await waitFor(() => types(id).includes('turn.completed') || types(id).includes('run.failed'))
+    console.log('live thought events:', types(id).join(', '))
+    expect(types(id)).not.toContain('run.failed')
+    const thoughts = of(id).flatMap((e) => (e.type === 'thought' ? [e.text] : []))
+    console.log('live claude thoughts:', thoughts)
+    expectHeadlines(thoughts)
+  })
+
   // An extra folder is a working directory (--add-dir): Claude reads there, and a change of the list takes a new child
   // at the next send (launchStale). A write outside every working directory is never approved here: a request Claude
   // raises for it is declined, so a file that is there was written without one.
@@ -243,3 +256,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
     })
   })
 })
+
+/** A question a model reasons about before it answers, so its thinking has something to say. */
+const PUZZLE =
+  'Find the smallest positive integer that leaves remainder 2 when divided by 3, remainder 3 when divided by 5, remainder 2 when divided by 7 and remainder 1 when divided by 11. Work it out, then reply with just the number.'

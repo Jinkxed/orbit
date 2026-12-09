@@ -759,6 +759,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       ...(o.tickets?.length ? { tickets: clone(o.tickets) } : {}),
       ...(o.cost ? { cost: clone(o.cost) } : {}),
       ...(o.git ? { git: clone(o.git) } : {}),
+      // Like main (outside/file.ts): the board row's step, only while its turn runs.
+      ...(working && o.step ? { step: clone(o.step) } : {}),
       status: working
         ? { text: 'Working', tone: 'tertiary' }
         : o.needsYou
@@ -2482,7 +2484,12 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
       // Working sessions time their turn where an idle card shows its age, their latest step on hover: a tool call, or a line of text.
       {
         ...o('o4', 'claude', '~/work/research', 'Summarize three competitor onboarding flows', 1, 'in_progress'),
-        step: { tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' }, text: null, startedAt: ago(1.2) },
+        step: {
+          tool: { name: 'Read', summary: '~/work/research/competitors/onboarding-teardown-notes.md' },
+          text: null,
+          startedAt: ago(1.2),
+          thought: 'Comparing time to first value across the three signup flows before writing up the timings',
+        },
         git: researchGit,
       },
       // A detached HEAD: the chip shows the short sha in the branch's place.
@@ -2699,6 +2706,14 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
           { kind: 'assistant', id: 'o3-3', text: 'The workbook has a fourth tier the table is missing. I added it and regenerated the table:\n\n```sh\npython scripts/tiers.py --out docs/tiers.md\n```', at: ago(44) },
           { kind: 'tools', id: 'o3-4', calls: [{ name: 'apply_patch', summary: 'scripts/tiers.py' }, { name: 'shell', summary: 'python scripts/tiers.py --out docs/tiers.md' }] },
           { kind: 'assistant', id: 'o3-5', text: 'Done. `docs/tiers.md` now lists **Starter**, **Team**, **Business** and **Enterprise**.', at: ago(40) },
+        ],
+      },
+      // A working session with no thinking to show: its live status leads with the step itself.
+      o8: {
+        items: [
+          { kind: 'user', id: 'o8-1', text: 'Reconcile the seat counts against billing', at: ago(6) },
+          { kind: 'tools', id: 'o8-2', calls: [{ name: 'shell', summary: 'ls exports' }, { name: 'shell', summary: 'sed -n 1,80p scripts/reconcile_seats.py' }] },
+          { kind: 'assistant', id: 'o8-3', text: 'Billing counts seats at invoice time and the workbook at month end. Running the reconcile for November now.', at: ago(1) },
         ],
       },
       // A desktop session whose turn ended on a question in the app's next-step box, with its one-tap answers.

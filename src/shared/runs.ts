@@ -55,6 +55,12 @@ export function resumeCommand(run: Pick<Run, 'provider'>, nativeRef: string): st
 /** What a run says while Chad's Stop is under way: its state, the composer's button, and the note under its box. */
 export const STOPPING = 'Stopping'
 
+/**
+ * What a session says while its turn works live (a run's runState, an outside session's status). The one value, so the
+ * thread can show its live block exactly while its header says this.
+ */
+export const WORKING: { readonly text: 'Working'; readonly tone: 'tertiary' } = { text: 'Working', tone: 'tertiary' }
+
 /** A run's turn works now, as the board reads it (turnWorking): for one Orbit only observes, while its turn is live. */
 export const runTurnLive = (run: Pick<Run, 'status' | 'outside'>, now: number): boolean =>
   turnWorking({ status: run.status, liveness: isObserved(run) ? run.outside : undefined }, now)
@@ -79,7 +85,7 @@ export function runState(run: Run, now: number): { text: string; tone: 'tertiary
       if (isObserved(run) && !runTurnLive(run, now)) {
         return { text: `Stopped in ${OUTSIDE_PLACE[run.outside.startedIn]}`, tone: 'tertiary' }
       }
-      return { text: 'Working', tone: 'tertiary' }
+      return WORKING
     case 'idle':
       return { text: run.hasOutput ? 'Waiting for you' : 'Idle', tone: 'tertiary' }
     case 'completed':

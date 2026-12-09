@@ -16,6 +16,7 @@ import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { effortsFor, findModel, replacementEffort } from '../../../shared/models'
+import { newestHeadline } from '../../../shared/text'
 import { sameFolders } from '../../../shared/extraFolders'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
@@ -361,6 +362,12 @@ interface Session {
   held: (() => void)[] | null
   /** A reattached run's item ids already stored or emitted, so the stream after the resume repeats none. */
   seen: Set<string> | null
+  /**
+   * The thought last emitted, with its reasoning item: an item's completion says its summary again only when it moved
+   * on. A reattach replays a running turn's reasoning items and leaves them out of `seen`, so their completion, which
+   * comes after, can say a newer summary.
+   */
+  lastThought: { itemId: string; text: string } | null
   /**
    * A reattached running turn's last answer, which may still have been streaming: emitted from its item/completed,
    * or as the snapshot had it once the next item starts or the turn ends.
@@ -1617,12 +1624,18 @@ export class CodexAdapter implements ProviderAdapter {
       if (unseen) emit(turnStarted(turn.id, isoFromSeconds(turn.startedAt)))
       const running = turn.status === 'inProgress'
       const items = turn.items.filter((item) => !stored.has(item.id))
+      // A running turn's reasoning items stay out of `seen`, those Orbit stored too (an earlier reattach replayed them):
+      // their completion, which comes after, may say a newer summary. A stored one is not replayed: what came after it
+      // was stored after it, and its thought would land after that.
+      if (running) for (const item of turn.items) if (item.type === 'reasoning') session.seen.delete(item.id)
       if (running && items.at(-1)?.type === 'agentMessage') session.heldAnswer = items.pop() as AgentMessageItem
       let emitted = false
       for (const item of items) {
-        session.seen.add(item.id)
         if (running && item.type === 'fileChange') this.fileChangePaths.set(`${session.threadId}:${item.id}`, item.changes.map((c) => c.path))
-        const e = item.type === 'agentMessage' ? answerEvent(item) : startedEvent(item)
+        // A thought is live only while its turn runs: a finished turn's would be stale.
+        const e = item.type === 'agentMessage' ? answerEvent(item) : item.type === 'reasoning' ? (running ? thoughtEvent(item) : null) : startedEvent(item)
+        if (!(running && item.type === 'reasoning')) session.seen.add(item.id)
+        if (e?.type === 'thought') session.lastThought = { itemId: item.id, text: e.text }
         if (e) emit(e)
         emitted ||= e !== null
       }
@@ -1971,6 +1984,7 @@ export class CodexAdapter implements ProviderAdapter {
       realtime: false,
       held: null,
       seen: null,
+      lastThought: null,
       heldAnswer: null,
       nextTier: null,
       tier,
@@ -2172,6 +2186,8 @@ export class CodexAdapter implements ProviderAdapter {
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(tier ? { serviceTier: tier } : {}),
+      // Reasoning items carry a readable summary, whose headline the thread shows while the turn runs (thoughtEvent).
+      summary: 'auto',
       ...(newExtras ? { runtimeWorkspaceRoots: rootsFor(session.folder, newExtras) } : {}),
     }
     const send = newExtras ? ++session.rootsSends : 0
@@ -2446,7 +2462,11 @@ export class CodexAdapter implements ProviderAdapter {
           if (s.heldAnswer?.id === item.id) s.heldAnswer = null
           if (this.firstTime(s, item.id)) this.emit(s.runId, answerEvent(item))
         } else {
-          this.heartbeat(s)
+          const e = item.type === 'reasoning' ? thoughtEvent(item) : null
+          if (e && this.firstTime(s, item.id) && (s.lastThought?.itemId !== item.id || s.lastThought.text !== e.text)) {
+            s.lastThought = { itemId: item.id, text: e.text }
+            this.emit(s.runId, e)
+          } else this.heartbeat(s)
         }
         return
       }
@@ -2635,6 +2655,12 @@ function startedEvent(item: ThreadItem, foreign = false): NormalizedEvent | null
   }
   const tool = toolSummary(item)
   return tool ? { type: 'tool.started', ...tool, itemId: item.id } : null
+}
+
+/** A reasoning item's thought: the headline of its newest summary part (turn/start asks for summaries), or null with none. */
+function thoughtEvent(item: Extract<ThreadItem, { type: 'reasoning' }>): Extract<NormalizedEvent, { type: 'thought' }> | null {
+  const text = newestHeadline(item.summary)
+  return text ? { type: 'thought', text, itemId: item.id } : null
 }
 
 /** An answer that is not commentary; phase is null for models that do not classify, which counts as a real answer. */

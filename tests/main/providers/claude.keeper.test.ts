@@ -1227,7 +1227,9 @@ describe('claude adapter: a run held by another Orbit', () => {
     const run = newRun()
     const a = r.make()
     const { nativeRef } = await a.start(run, msg('hold'))
-    await waitUntil(() => expect(kinds(r.events[0]!)).toContain('turn.started'))
+    // Every line the child wrote for `hold` handled before this Orbit goes: its echo (held text, stored with the line)
+    // lands after turn.started, and under load an Orbit gone before it would leave the echo to the next Orbit.
+    await waitUntil(() => expect(r.store.read(run.runId)).toMatchObject({ busy: true, heldText: 'echo: hold' }))
     await a.dispose()
     const first = gensOf(run.runId).at(-1)!
     const other = await attachKept(run.runId, first)

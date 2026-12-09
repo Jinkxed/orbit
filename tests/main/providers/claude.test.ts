@@ -105,6 +105,8 @@ describe('buildClaudeArgs', () => {
       'stdio',
       '--permission-mode',
       'auto',
+      '--thinking-display',
+      'summarized',
       '--effort',
       'high',
       '--settings',
@@ -310,6 +312,48 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await waitFor(() => types().includes('turn.completed'))
     expect(events.find((x) => x.e.type === 'tool.started')?.e).toMatchObject({ name: 'Write', paths: ['/repo/review.md'] })
     expect(events.find((x) => x.e.type === 'message')?.e).toEqual({ type: 'message', role: 'assistant', text: 'REVIEWED', final: true })
+  })
+
+  it("summarized thinking emits its newest section's headline as a thought; empty thinking and a subagent's thinking emit none", async () => {
+    const own = (content: Json[]) => ({ type: 'assistant', parent_tool_use_id: null, session_id: SESSION, message: { role: 'assistant', content } })
+    const { adapter, events, types, waitFor } = setup([
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } },
+      { type: 'system', subtype: 'init', session_id: SESSION },
+      // Omitted display: the block arrives with no text.
+      own([{ type: 'thinking', thinking: '', signature: 'sig-0' }]),
+      own([{ type: 'thinking', thinking: '**Reading the board**\nA flex row.\n\n**Checking the layout constraints**\n\nThe board row clips at 90 characters.', signature: 'sig-1' }]),
+      own([{ type: 'tool_use', id: 'toolu_read', name: 'Read', input: { file_path: '/repo/Board.tsx' } }]),
+      { type: 'assistant', parent_tool_use_id: 'toolu_agent', session_id: SESSION, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Subagent musing.', signature: 'sig-2' }] } },
+      own([{ type: 'text', text: 'Done.' }]),
+      { type: 'result', subtype: 'success', is_error: false, result: 'Done.', session_id: SESSION },
+    ])
+    await adapter.start(cfg(), msg('go'))
+    await waitFor(() => types().includes('turn.completed'))
+    // Only the headline, never the thinking itself, and before the step that followed it.
+    expect(events.flatMap((x) => (['thought', 'tool.started', 'message'].includes(x.e.type) ? [x.e] : []))).toEqual([
+      { type: 'thought', text: 'Checking the layout constraints' },
+      expect.objectContaining({ type: 'tool.started', name: 'Read' }),
+      expect.objectContaining({ type: 'message', role: 'assistant', text: 'Done.' }),
+    ])
+  })
+
+  it('text held from an earlier message is stored before a thought that follows it, so the thought stays the newest', async () => {
+    const own = (content: Json[]) => ({ type: 'assistant', parent_tool_use_id: null, session_id: SESSION, message: { role: 'assistant', content } })
+    const { adapter, events, types, waitFor } = setup([
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } },
+      { type: 'system', subtype: 'init', session_id: SESSION },
+      own([{ type: 'text', text: 'Let me look at the board.' }]),
+      own([{ type: 'thinking', thinking: '**Checking the layout constraints**\n\nThe board row clips.', signature: 'sig-1' }]),
+      own([{ type: 'tool_use', id: 'toolu_read', name: 'Read', input: { file_path: '/repo/Board.tsx' } }]),
+      { type: 'result', subtype: 'success', is_error: false, result: '', session_id: SESSION },
+    ])
+    await adapter.start(cfg(), msg('go'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(events.flatMap((x) => (['thought', 'tool.started', 'message'].includes(x.e.type) ? [x.e] : []))).toEqual([
+      { type: 'message', role: 'assistant', text: 'Let me look at the board.', final: false },
+      { type: 'thought', text: 'Checking the layout constraints' },
+      expect.objectContaining({ type: 'tool.started', name: 'Read' }),
+    ])
   })
 
   it('every turn emits turn.started, and the process holds the session between turns', async () => {

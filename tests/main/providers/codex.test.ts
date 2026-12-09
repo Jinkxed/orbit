@@ -99,6 +99,8 @@ describe('CodexAdapter', () => {
     const turnStart = server().sent('turn/start')[0]!['params'] as Json
     expect(turnStart['threadId']).toBe(nativeRef)
     expect(turnStart['input']).toEqual([{ type: 'text', text: 'Reply with exactly: ORBIT-CODEX-OK', text_elements: [] }])
+    // Reasoning items carry a readable summary, for the thread's live headline.
+    expect(turnStart['summary']).toBe('auto')
   })
 
   it('emits run.started before turn/start is sent', async () => {
@@ -1505,6 +1507,24 @@ describe('codexPermissions', () => {
       params: { threadId, turnId, item: { type: 'fileChange', id: 'fc1', changes: [], status: 'completed' } },
     })
     await waitFor(() => paths.size === 0)
+  })
+
+  it('a completed reasoning item with a summary emits its headline as a thought; one with no summary emits none', async () => {
+    const { adapter, server, events, waitFor } = setup('simple')
+    await adapter.start(cfg(), msg('hi'))
+    await waitFor(() => events.some((x) => x.e.type === 'turn.completed'))
+    const threadId = fixtureThreadId('simple')
+    const turnId = fixtureTurnId('simple')
+    const reasoning = (id: string, summary: string[]) => ({ method: 'item/completed', params: { threadId, turnId, item: { type: 'reasoning', id, summary, content: [] } } })
+    server().emitLine(reasoning('rs-empty', []))
+    server().emitLine(reasoning('rs-1', ['**Reading the board code**\n\nThe row clips long titles.', '**Checking the layout constraints**\n\nNinety characters.']))
+    server().emitLine({ method: 'item/started', params: { threadId, turnId, item: { type: 'commandExecution', id: 'exec-after', command: 'pnpm test', status: 'inProgress' } } })
+    await waitFor(() => events.some((x) => x.e.type === 'tool.started'))
+    // The newest summary part's headline, before the step that followed it; the empty item emitted nothing.
+    expect(events.flatMap((x) => (x.e.type === 'thought' || x.e.type === 'tool.started' ? [x.e] : []))).toEqual([
+      { type: 'thought', text: 'Checking the layout constraints', itemId: 'rs-1' },
+      expect.objectContaining({ type: 'tool.started', itemId: 'exec-after' }),
+    ])
   })
 })
 

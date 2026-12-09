@@ -13,7 +13,7 @@ import type { RemoteControlStatus } from '../../../shared/remoteControl'
 import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
-import { joinParagraphs } from '../../../shared/text'
+import { joinParagraphs, latestHeadline } from '../../../shared/text'
 import { sameFolders } from '../../../shared/extraFolders'
 import { loadAttachments } from '../../attachments'
 import { isMissing } from '../../fsErrors'
@@ -2105,7 +2105,13 @@ export class ClaudeAdapter implements ProviderAdapter {
             this.flushHeld(session)
             this.emit(runId, { type: 'tool.started', name: block.name, summary: toolSummary(block.input), ...writtenPaths(block.name, block.input) })
           } else {
-            this.heartbeat(session)
+            // Summarized thinking (--thinking-display) shows as its headline while the turn runs; empty thinking only
+            // keeps the turn live. Text held from before it is stored first, so the thought stays the newest.
+            const headline = block.type === 'thinking' && 'thinking' in block ? latestHeadline(block.thinking) : null
+            if (headline) {
+              this.flushHeld(session)
+              this.emit(runId, { type: 'thought', text: headline })
+            } else this.heartbeat(session)
           }
         }
         return

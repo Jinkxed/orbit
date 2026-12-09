@@ -11,7 +11,8 @@ import type { BackgroundSpan, ProviderHistory, ProviderHistoryTurn } from '../ty
 import { writesOwnRecords } from '../../../shared/jobs'
 import { LEADING_COMMAND_TAG } from '../../../shared/outside'
 import { liveBackgroundJobs } from '../../../shared/status'
-import type { NextStepAsk } from '../../../shared/thread'
+import { latestHeadline, textLine } from '../../../shared/text'
+import { thoughtStep, type NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, newJobScan, resumeScan, tailScan, type JobScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
@@ -213,6 +214,8 @@ export type Block = {
   input?: unknown
   title?: unknown
   source?: unknown
+  /** A `thinking` block's thinking: empty unless the CLI was asked for summarized thinking. */
+  thinking?: unknown
 }
 
 /** A PDF a prompt carries (a `document` block of a PDF; a text document is no PDF): its title as shown (cleanFileName), else null. */
@@ -741,7 +744,27 @@ function parseTranscript(
   const awaitingUser = (asked.size > 0 && open) || (nextStep.ask !== null && turns.at(-1)?.status === 'completed')
   let step: SessionStep | null = null
   for (let i = said.length - 1; open && !step && i >= 0; i--) step = stepOf(said[i]!)
+  if (open) step = thoughtStep(step, newestThought(said))
   return { turns, lastActivityAt, lastPrompt, firstAt, lastModel: model, awaitingUser, ...(step ? { step } : {}) }
+}
+
+/**
+ * The headline of the newest thinking among a turn's assistant lines (latestHeadline: its newest section's), when
+ * Claude wrote no text after it: text says more than the thinking before it. Tool calls after it leave it standing.
+ * Null when there is none, or when Claude returned its thinking empty (a record holds only a signature unless the CLI
+ * asked for summarized thinking).
+ */
+function newestThought(said: Entry[]): string | null {
+  for (let i = said.length - 1; i >= 0; i--) {
+    const content = blocks(said[i]!.message?.content)
+    for (let j = content.length - 1; j >= 0; j--) {
+      const b = content[j]!
+      if (b.type === 'text' && textLine(b.text)) return null
+      const thought = b.type === 'thinking' ? latestHeadline(b.thinking) : null
+      if (thought) return thought
+    }
+  }
+  return null
 }
 
 /**

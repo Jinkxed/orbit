@@ -2,13 +2,14 @@ import { createReadStream } from 'node:fs'
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isPlainRef } from '../../../shared/runs'
-import { sessionStep } from '../../../shared/thread'
+import { sessionStep, thoughtStep } from '../../../shared/thread'
 import type { SessionStep } from '../../../shared/types'
 import { isMissing } from '../../fsErrors'
+import { parseJsonObject } from '../../jsonl'
 import { parseCodexThread } from '../../outside/thread/codex'
 import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLines, type RecordLine } from '../../outside/thread/tail'
 import type { BackgroundSpan } from '../types'
-import { escapeRegExp } from '../../../shared/text'
+import { escapeRegExp, newestHeadline } from '../../../shared/text'
 import { NEWLINE } from '../claude/history'
 import { codexHome } from './lockdown'
 
@@ -29,9 +30,11 @@ const LIFECYCLE: Record<string, 'start' | 'end'> = { task_started: 'start', task
  * stopped or interrupted). Codex writes one or the other for every turn that ends, so an open turn is one another
  * process (the Codex app, a terminal) is running. Its step is what the thread view (parseCodexThread) shows last for
  * it: its newest tool call, else its newest assistant text on one line; null when its newest item is a message of
- * Chad's, or it has none yet. Reads the file's last ROLLOUT_TAIL_BYTES back from the end, and once more its last
- * ROLLOUT_WIDE_BYTES when that tail holds neither a lifecycle event nor a step; a tail with no lifecycle event at all
- * is a turn still writing its output, so open. Read only.
+ * Chad's, or it has none yet. With it, what its newest reasoning summary is about (SessionStep.thought) when nothing
+ * was written after it; a step with only that thought while the turn shows nothing else. Reads the file's last
+ * ROLLOUT_TAIL_BYTES back from the end, and once more its last ROLLOUT_WIDE_BYTES when that tail holds neither a
+ * lifecycle event nor a step; a tail with no lifecycle event at all is a turn still writing its output, so open. Read
+ * only.
  */
 export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep | null } | null> {
   const tail = await readTailLines(path, ROLLOUT_TAIL_BYTES)
@@ -44,24 +47,58 @@ export async function rolloutOpenTurn(path: string): Promise<{ step: SessionStep
   }
   // With no lifecycle event, open or not is the first tail's to say: a wider read only looks further back for a step.
   const open = turn.lifecycle ? turn.lifecycle === 'start' : tail.truncated
-  return open ? { step: turn.step ?? null } : null
+  return open ? { step: thoughtStep(turn.step, turn.thought) } : null
 }
 
 /**
- * The newest lifecycle event among a rollout's `lines` (null when none) and the step after it: undefined when no line
- * after it yields a thread item.
+ * The newest lifecycle event among a rollout's `lines` (null when none), the step after it (undefined when no line
+ * after it yields a thread item), and what the turn's newest reasoning is about when nothing was written since
+ * (newestThought).
  */
-function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | null; step: SessionStep | null | undefined } {
+function lastTurn(lines: readonly RecordLine[]): { lifecycle: 'start' | 'end' | null; step: SessionStep | null | undefined; thought: string | null } {
+  const thought = newestThought(lines)
   let step: SessionStep | null | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!
     const event = lifecycle(line.text)
-    if (event) return { lifecycle: event.kind, step }
+    if (event) return { lifecycle: event.kind, step, thought }
     if (step !== undefined) continue
     const item = parseCodexThread([line]).items[0]
     if (item) step = item.kind === 'tools' ? sessionStep(item.calls.at(-1), null) : item.kind === 'assistant' ? sessionStep(null, item.text) : null
   }
-  return { lifecycle: null, step }
+  return { lifecycle: null, step, thought }
+}
+
+/**
+ * The headline of the newest reasoning among a rollout's `lines` since its newest lifecycle event, when nothing was
+ * written after it: no assistant text (its message item, or its `agent_message` event, which can land first), nor a
+ * message of Chad's. Tool calls after it leave it standing. Null when there is none.
+ */
+function newestThought(lines: readonly RecordLine[]): string | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const text = lines[i]!.text
+    if (lifecycle(text)) return null
+    if (text.includes('"type":"reasoning"')) {
+      const thought = reasoningHeadline(text)
+      if (thought) return thought
+    } else if (text.includes('"type":"message"')) {
+      const item = parseCodexThread([lines[i]!]).items[0]
+      if (item?.kind === 'assistant' || item?.kind === 'user') return null
+    } else if (text.includes('"agent_message"') && eventType(parseJsonObject(text)) === 'agent_message') {
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * What a rollout line's reasoning item is about, by its newest summary section (Codex writes one per bold heading, the
+ * latest last): its headline (newestHeadline), or null for any other line and for reasoning Codex summarized as nothing.
+ */
+function reasoningHeadline(line: string): string | null {
+  const o = parseJsonObject<{ type?: unknown; payload?: { type?: unknown; summary?: unknown } }>(line)
+  if (o?.type !== 'response_item' || o.payload?.type !== 'reasoning' || !Array.isArray(o.payload.summary)) return null
+  return newestHeadline((o.payload.summary as { text?: unknown }[]).map((part) => part?.text))
 }
 
 /**
@@ -127,14 +164,16 @@ const LINE_TIME_RE = /^\{"timestamp":"([^"]+)"/
 /** The lifecycle event a rollout line is, with its time (null when it has none that reads); null for any other line. */
 function lifecycle(line: string): { kind: 'start' | 'end'; at: string | null } | null {
   if (!line.includes('task_') && !line.includes('turn_aborted')) return null
-  try {
-    const o = JSON.parse(line) as { type?: unknown; timestamp?: unknown; payload?: { type?: unknown } }
-    const type = o.type === 'event_msg' ? o.payload?.type : undefined
-    const kind = typeof type === 'string' ? LIFECYCLE[type] : undefined
-    return kind ? { kind, at: isoAt(o.timestamp) } : null
-  } catch {
-    return null
-  }
+  const o = parseJsonObject<{ type?: unknown; timestamp?: unknown; payload?: { type?: unknown } }>(line)
+  const type = eventType(o)
+  const kind = type === null ? undefined : LIFECYCLE[type]
+  return kind ? { kind, at: isoAt(o!.timestamp) } : null
+}
+
+/** The type of the `event_msg` a parsed rollout line holds; null for any other line. */
+function eventType(o: { type?: unknown; payload?: { type?: unknown } } | null): string | null {
+  const kind = o?.type === 'event_msg' ? o.payload?.type : undefined
+  return typeof kind === 'string' ? kind : null
 }
 
 /** Plain rollouts already found, by Codex home and thread id; a remembered path is checked before it is used again. */

@@ -2006,6 +2006,25 @@ describe("a subagent's files.written", () => {
   })
 })
 
+describe('a thought', () => {
+  it('is stored for the live step only: it moves no status and is never the turn output', async () => {
+    const own = new FakeAdapter('claude')
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const run = await s.startRun('claude', msg('Draft'), { folder: root })
+    own.emit(run.id, { type: 'turn.completed' })
+    // A late thought after the turn ended leaves the run idle.
+    const thought: NormalizedEvent = { type: 'thought', text: 'Checking the layout' }
+    own.emit(run.id, thought)
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: false })
+    expect(listEventsForRun(db, run.id).at(-1)).toEqual(thought)
+    // A turn that only thought ends with no output: a thought is no answer.
+    own.emit(run.id, { type: 'turn.started' })
+    own.emit(run.id, thought)
+    own.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: false })
+  })
+})
+
 describe('events of a kept line, stored inside its commit', () => {
   /** A supervisor whose broadcasts and hooks are recorded, each noting whether a transaction was still open. */
   function watched() {

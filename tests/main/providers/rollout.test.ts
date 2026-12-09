@@ -88,6 +88,35 @@ describe('rolloutOpenTurn step', () => {
     expect(await rolloutOpenTurn(write([event('task_started'), call('exec_command', { cmd: 'cat build.log' }), output, event('task_complete')]))).toBeNull()
   })
 
+  it("carries its newest reasoning summary's headline while nothing was written after it", async () => {
+    const reasoning = (...texts: string[]) =>
+      JSON.stringify({
+        timestamp: '2026-11-30T15:11:30.000Z',
+        type: 'response_item',
+        payload: { type: 'reasoning', summary: texts.map((text) => ({ type: 'summary_text', text })), encrypted_content: 'x' },
+      })
+    const agentMessage = (message: string) => JSON.stringify({ timestamp: '2026-11-30T15:11:31.000Z', type: 'event_msg', payload: { type: 'agent_message', message } })
+    const start = [event('task_started'), said('user', 'Fix the layout')]
+    const test = call('exec_command', { cmd: 'pnpm test' })
+    // Only thought so far: a step with only that thought, by the newest section's bold heading.
+    expect(await stepOf(write([...start, reasoning('**Reading the card**\n\nIt grows.', '**Checking the layout constraints**\n\nThe column is fixed.')]))).toEqual({
+      tool: null,
+      text: null,
+      thought: 'Checking the layout constraints',
+    })
+    // A tool call after it leaves it standing beside the call.
+    expect(await stepOf(write([...start, reasoning('**Checking the layout**'), test]))).toEqual({ tool: { name: 'exec_command', summary: 'pnpm test' }, text: null, thought: 'Checking the layout' })
+    // Text written after it says more: as a message item, or as its event landing first.
+    expect(await stepOf(write([...start, reasoning('**Checking the layout**'), test, said('assistant', 'Tests pass.')]))).toEqual({ tool: null, text: 'Tests pass.' })
+    expect(await stepOf(write([...start, reasoning('**Checking the layout**'), test, agentMessage('Tests pass.')]))).toEqual({ tool: { name: 'exec_command', summary: 'pnpm test' }, text: null })
+    // Reasoning Codex summarized as nothing: no thought.
+    expect(await stepOf(write([...start, reasoning(), test]))).toEqual({ tool: { name: 'exec_command', summary: 'pnpm test' }, text: null })
+    // The turn before's thinking never stands in for the new turn's, nor shows once a turn ended.
+    const earlier = [...start, reasoning('**Checking the layout**'), test, event('task_complete')]
+    expect(await stepOf(write([...earlier, event('task_started'), said('user', 'Now the board')]))).toBeNull()
+    expect(await rolloutOpenTurn(write(earlier))).toBeNull()
+  })
+
   it('is null while the turn has only its prompt (the turn before never stands in), and with no file', async () => {
     const earlier = [event('task_started'), said('user', 'Fix it'), call('apply_patch', { input: 'x' }), event('task_complete')]
     expect(await stepOf(write([...earlier, event('task_started'), said('user', 'Now test it')]))).toBeNull()
