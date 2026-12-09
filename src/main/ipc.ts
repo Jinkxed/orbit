@@ -7,6 +7,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
 import type { DotStatus } from '../shared/dot'
 import { errorMessage } from '../shared/errors'
+import { folderList, folderListJson } from '../shared/extraFolders'
+import { isStrings } from '../shared/guards'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
@@ -16,8 +18,8 @@ import { type CliProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative } from '../shared/outside'
 import { SCRATCH, type SessionRef } from '../shared/thread'
-import { acceptMessage, sendOrDiscard } from './attachments'
-import { mentioned } from '../shared/attachments'
+import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
+import { isImageMediaType, mentioned, TASKS_IMAGES_ONLY } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
@@ -26,6 +28,7 @@ import { getRun, markOutputSeen } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
+import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
 import { readThemeFiles, setGround } from './themes'
 import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
@@ -41,8 +44,8 @@ import { readWorkFolder } from './git/workFolders'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { checkFolder } from './folderMatch'
-import { listFolderFiles } from './files'
-import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, shellKey, startSession, type TypedMessage } from './sessions'
+import { listSessionFiles } from './files'
+import { childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import type { SessionToolsServer } from './sessionTools/server'
@@ -62,11 +65,11 @@ import { externalSessionOfRun, getExternalSession, markSeen } from './store/exte
 import { dropWorkFoldersIn, setWorkFolder, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, setSessionDone, todoSource, undoEvent, updateTodo } from './store/todos'
-import type { ForYouRunner } from './foryou/runner'
+import { type ForYouRunner } from './foryou/runner'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
-import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupFolder, undoBatch } from './store/taskGroups'
-import { isFolder, isRecorded, type RunSupervisor } from './supervisor'
+import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
+import { isFolder, type RunSupervisor } from './supervisor'
 import type { Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
@@ -166,6 +169,7 @@ function parseSendRequest(v: unknown): SendRequest {
     todoIds: parseIds(r['todoIds'], 'tasks'),
     held: parseIds(r['held'], 'held tasks'),
     folder: parseFolder(r['folder']),
+    extraFolders: folderList(r['extraFolders']),
     screens: parseScreens(r['screens']),
     choice: { provider, model, effort, fast } as SendRequest['choice'],
     permissionProfile: r['permissionProfile'] as SendRequest['permissionProfile'],
@@ -730,6 +734,9 @@ export function registerIpc(
     sessionThread(sessions, parseSessionRef(ref), { opened: (opts as { opened?: unknown } | null)?.opened === true }),
   )
   handle('orbit:sessions:childDefaults', (_e, ref: unknown) => childDefaults(sessions, parseSessionRef(ref)))
+  handle('orbit:sessions:setExtraFolders', (_e, ref: unknown, folders: unknown) => setSessionExtraFolders(sessions, parseSessionRef(ref), folders))
+  // Which of a composer's extra folders are gone, so it marks their chips (a refused send names only the first).
+  handle('orbit:sessions:goneFolders', (_e, folders: unknown) => goneFolders(folders))
   handle('orbit:sessions:watch', (_e, ref: unknown) => watches?.watch(parseSessionRef(ref)))
   handle('orbit:sessions:unwatch', (_e, ref: unknown) => {
     watches?.unwatch(parseSessionRef(ref))
@@ -764,14 +771,22 @@ export function registerIpc(
     if (!commands) throw new Error('Slash commands are not available')
     return oneDiscoveryPerAction(() => commands.list(parsed, refreshPlugins === true))
   })
-  // The `@` menu's files, from the folder the same targets work in. A new Scratch session's folder is made only when it
-  // starts, so it has no files yet (the scratch root holds other sessions' folders); an outside session whose folder is
-  // not known has none to list.
-  handle('orbit:files:list', async (_e, target: unknown) => {
+  // The `@` menu's files, from the folder the same targets work in and its extra folders: a run's saved ones, or the
+  // ones a new session's composer holds (`extraFolders`, absolute). A new Scratch session's folder is made only when it
+  // starts, so it has no files yet (the scratch root holds other sessions' folders), only its extras'; an outside
+  // session whose folder is not known has none to list.
+  handle('orbit:files:list', async (_e, target: unknown, extraFolders: unknown) => {
     const parsed = parseCommandTarget(target)
-    if ('folder' in parsed && parsed.folder === SCRATCH) return { files: [], truncated: false }
-    const { folder } = await resolveCommandTarget(db, parsed)
-    return folder ? listFolderFiles(folder) : { files: [], truncated: false }
+    if ('folder' in parsed) {
+      const extras = extraFolders ?? []
+      if (!isStrings(extras) || !extras.every((f) => isAbsolute(f))) throw new Error('Invalid command target')
+      const main = parsed.folder === SCRATCH ? null : parsed.folder
+      // Not validated yet (Start checks them): what Start would refuse is never listed (listableExtraFolders).
+      return listSessionFiles(main, await listableExtraFolders(main, extras))
+    }
+    const { folder, runId } = await resolveCommandTarget(db, parsed)
+    const extras = runId ? (getRun(db, runId)?.extraFolders ?? []) : []
+    return folder ? listSessionFiles(folder, extras) : { files: [], truncated: false }
   })
   handle('orbit:sessions:shell', (_e, ref: unknown, command: unknown) => {
     if (!shells) throw new Error('Shell commands are not available')
@@ -884,6 +899,16 @@ export function registerIpc(
   todoMutate('orbit:tasks:setGroupFolder', (groupId: unknown, folder: unknown) => {
     setTaskGroupFolder(db, id(groupId, 'task group'), parseFolder(folder))
   })
+  // A group's own extra folders, validated like a session's (no main folder: each task's is checked when it is sent).
+  // The folders it keeps of the list it shows (its own, else the Tasks defaults) are not read again: taking one out
+  // never fails on another that is gone.
+  todoMutate('orbit:tasks:setGroupExtraFolders', async (groupId: unknown, folders: unknown) => {
+    const taskGroupId = id(groupId, 'task group')
+    const shown = getTaskGroup(db, taskGroupId)
+    const kept = await validateExtraFolders(null, folders, shown.extraFoldersError ? {} : { saved: shown.extraFolders })
+    setTaskGroupExtraFolders(db, taskGroupId, kept)
+    return kept
+  })
   todoMutate('orbit:tasks:dissolveGroup', (groupId: unknown) => dissolveTaskGroup(db, id(groupId, 'task group'), 'chad'))
   todoMutate('orbit:tasks:move', (todoId: unknown, groupId: unknown) =>
     moveTodo(db, id(todoId, 'todo'), groupId === null ? null : id(groupId, 'task group'), 'chad'),
@@ -917,12 +942,33 @@ export function registerIpc(
   })
   // The Tasks session: Chad's message goes out as its own batch; the runner tells the list and the status itself.
   // Before the runner starts (or with the watcher off) there is nothing to tell, and nothing is paused.
-  handle('orbit:foryou:tell', (_e, text: unknown) => {
-    if (typeof text !== 'string' || !text.trim()) throw new Error('Invalid message')
+  handle('orbit:foryou:tell', async (_e, text: unknown, images: unknown) => {
+    if (typeof text !== 'string' || (!text.trim() && !(Array.isArray(images) && images.length > 0))) throw new Error('Invalid message')
     if (text.length > MAX_TELL) throw new Error(`A message to Tasks is at most ${MAX_TELL} characters`)
+    // The tool-less Tasks session reads only what reaches it inline: a picture, never a file sent by its path.
+    if (Array.isArray(images) && images.some((i) => !isImageMediaType((i as { mediaType?: unknown } | null)?.mediaType))) throw new Error(TASKS_IMAGES_ONLY)
     const runner = forYou()
     if (!runner) throw new Error('Tasks is not running')
-    return runner.tell(text.trim())
+    const message = await acceptMessage(text, images)
+    return sendOrDiscard(message, () => runner.tell(message.text.trim(), message.images), isRecorded)
+  })
+  // The extra folders every Tasks send starts with: validated like a session's, with no main folder, and stored as JSON.
+  // A change tells the tab too: a task group with no list of its own sends with these (listTaskGroups).
+  handle('orbit:foryou:extraFolders', (): string[] => taskExtraFolderDefaults(db))
+  handle('orbit:foryou:setExtraFolders', async (_e, folders: unknown) => {
+    // The saved ones it keeps are not read again (a damaged list keeps none: every folder is checked).
+    const saved = (() => {
+      try {
+        return taskExtraFolderDefaults(db)
+      } catch {
+        return []
+      }
+    })()
+    const kept = await validateExtraFolders(null, folders, { saved })
+    setSetting(db, TASKS_EXTRA_FOLDERS_KEY, folderListJson(kept))
+    broadcast({ kind: 'settings', key: TASKS_EXTRA_FOLDERS_KEY })
+    notifyTodos()
+    return kept
   })
   handle('orbit:foryou:status', () => forYou()?.status() ?? { paused: null })
   handle('orbit:foryou:resume', () => {

@@ -49,20 +49,24 @@ export function worktreeOf(folder: string, access: Access): { tree: Worktree | n
 
 /**
  * Where a board row or thread's session works: the folder it started in shown from ~ (null when its record names
- * none) and the git worktree the folder it works in now (`at`: a worktree it moved into, else that same folder) is in
- * (worktreeOf, for `access`), its path shown from ~ too; no worktree key outside one. `worktreeUnchecked` when the
- * folder could not be read to tell (worktreeOf's `unchecked`): marking its card done asks main with Chad's own access.
+ * none), its extra folders (`extra`, shown from ~ too) and the git worktree the folder it works in now (`at`: a
+ * worktree it moved into, else that same folder) is in (worktreeOf, for `access`), its path shown from ~ too; no
+ * worktree key outside one. `worktreeUnchecked` when the folder could not be read to tell (worktreeOf's
+ * `unchecked`): marking its card done asks main with Chad's own access.
  */
 export function folderFields(
   folder: string | null,
   home: string,
   access: Access,
   at: string | null,
-): { folder: string | null; worktree?: Worktree; worktreeUnchecked?: true } {
-  if (!folder) return { folder: null }
+  /** The folders it works in beside `folder`, absolute; shown from ~ like it. */
+  extra: readonly string[] = [],
+): { folder: string | null; extraFolders: string[]; worktree?: Worktree; worktreeUnchecked?: true } {
+  if (!folder) return { folder: null, extraFolders: [] }
   const { tree, unchecked } = worktreeOf(at ?? folder, access)
   return {
     folder: homeRelative(folder, home),
+    extraFolders: extra.map((f) => homeRelative(f, home)),
     ...(tree ? { worktree: { ...tree, path: homeRelative(tree.path, home) } } : {}),
     ...(unchecked ? { worktreeUnchecked: true as const } : {}),
   }

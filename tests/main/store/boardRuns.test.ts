@@ -72,6 +72,7 @@ describe('runRows', () => {
       sync: null,
       firstMessage: 'Placeholder working ask with a second line',
       folder: '~/projects/app',
+      extraFolders: [],
       lastActivityAt: expect.any(String),
       lastTurn: 'in_progress',
       recordActivityAt: null,

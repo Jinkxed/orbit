@@ -118,9 +118,9 @@ function writeTurn(plain: string, resolved = plain, edit?: (toolCall: Json) => v
  * Runs the write-and-run turn under auto in `folder` until its first card opens: whether the write asked (its card is
  * the first) or was allowed in-band (agy got allow, and the first card is the command's).
  */
-async function autoWrite(folder: string, fixture: Json[], env: NodeJS.ProcessEnv = {}) {
+async function autoWrite(folder: string, fixture: Json[], env: NodeJS.ProcessEnv = {}, extraFolders?: string[]) {
   const t = setup(fixture, {}, undefined, { env })
-  await t.adapter.start(cfg({ folder }), msg('write it'))
+  await t.adapter.start(cfg({ folder, ...(extraFolders ? { extraFolders } : {}) }), msg('write it'))
   await t.waitFor(() => t.of('request.opened').length > 0)
   const first = t.of('request.opened')[0]!.prompt as { params: { toolCall: Json } }
   return { ...t, firstCard: first.params.toolCall['name'], writeAnswers: t.agent().responsesTo('1').map((r) => r['result']) }
@@ -346,6 +346,25 @@ describe('GeminiAdapter', () => {
       expect(t.firstCard).toBe('write_file')
       expect(t.writeAnswers).toEqual([])
       expect(t.of('request.opened')[0]!.providerRequestId).toBe('gi.1:1')
+    })
+
+    it("an edit inside one of the run's extra folders is allowed as in its main folder; outside every folder, or protected, it asks", async () => {
+      const [ws, extra, elsewhere] = [tempDir('orbit-gemini-in-'), tempDir('orbit-gemini-extra-'), tempDir('orbit-gemini-out-')]
+      const inExtra = await autoWrite(ws, writeTurn(extra), {}, [extra])
+      expect(inExtra.writeAnswers).toEqual([ALLOWED])
+      expect(inExtra.firstCard).toBe('run_command')
+      const outside = await autoWrite(ws, writeTurn(elsewhere), {}, [extra])
+      expect(outside.firstCard).toBe('write_file')
+      expect(outside.writeAnswers).toEqual([])
+      // The same file with no extra folders asks: only the run's own folders count.
+      expect((await autoWrite(ws, writeTurn(extra))).firstCard).toBe('write_file')
+      const hook = join(extra, '.git/hooks/pre-commit')
+      const protectedEdit = await autoWrite(ws, writeTurn(ws, ws, (call) => {
+        call['locations'] = [{ path: hook }]
+        call['rawInput'] = { Content: 'orbit\n', Overwrite: false, Path: hook }
+        call['content'] = [{ type: 'diff', path: hook, newText: 'orbit\n' }]
+      }), {}, [extra])
+      expect(protectedEdit.firstCard).toBe('write_file')
     })
 
     it('an edit through a symlink inside the folder that points out of it asks', async () => {
@@ -1099,6 +1118,299 @@ describe('GeminiAdapter', () => {
     })
     expect(injected[0]).toBe(WS)
     expect(injected.at(-1)).toBe(other)
+  })
+
+  describe('extra folders', () => {
+    const A = tempDir('orbit-gemini-extra-a-')
+    const B = tempDir('orbit-gemini-extra-b-')
+
+    it('session/new, session/fork and session/resume carry them after the injection folder', async () => {
+      const FORK = '7d0c5a2e-4b1f-4c8e-9a3d-2f6e8b1c0d94'
+      const { adapter, agent } = setup(WRITE_AND_RUN, {}, (a) =>
+        a.handlers.set('session/fork', () => ({ sessionId: FORK, configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) })),
+      )
+      const dirs = [skillsFor(WS), A, B]
+      await adapter.start(cfg({ permissionProfile: 'full', extraFolders: [A, B] }), msg('write it'))
+      expect(agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [], additionalDirectories: dirs })
+      await adapter.start(cfg({ runId: 'run-2', forkFrom: SESSION, extraFolders: [A, B] }), msg('go on'))
+      expect(agent().sent('session/fork')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: dirs })
+      await adapter.resume({ ...cfg({ runId: 'run-3', extraFolders: [A, B] }), nativeRef: SESSION })
+      expect(agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: dirs })
+    })
+
+    it("the terminal opens agy's TUI with the injection folder, then each extra folder, as --add-dir", async () => {
+      const { adapter } = setup(WRITE_AND_RUN)
+      const launch = await adapter.terminalLaunch({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })
+      expect(launch.file).toBe('/fake/agy')
+      expect(launch.args).toEqual(['--conversation', SESSION, '--add-dir', skillsFor(WS), '--add-dir', A, '--add-dir', B])
+      // None: only the injection folder.
+      expect((await adapter.terminalLaunch({ ...cfg(), nativeRef: SESSION })).args).toEqual(['--conversation', SESSION, '--add-dir', skillsFor(WS)])
+    })
+
+    /** Answers the write-and-run turn's two cards under auto, then waits for it to complete. */
+    async function finishTurn(t: ReturnType<typeof setup>) {
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      await t.adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })
+      await t.waitFor(() => t.of('request.opened').length === 2)
+      await t.adapter.answer('run-1', 'gi.1:2', { kind: 'approval', decision: 'accept' })
+      await t.waitFor(() => t.types().includes('turn.completed'))
+    }
+
+    // Probed 2026-12-09, agy 1.5.27: session/resume of a session already loaded in the child takes an added folder but
+    // never drops a removed one; a resume in a new child holds exactly the list given. So a changed list moves the
+    // session to a new child, as a relaunch does for Claude.
+    it("a changed list moves the idle session to a new agy child at the send's resume, with the new list; the old child ends", async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg({ extraFolders: [A] }), msg('write it'))
+      await finishTurn(t)
+      await t.adapter.resume({ ...cfg({ extraFolders: [B], effort: 'high' }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[0]!.killed).toBe(true)
+      expect(t.agents[0]!.sent('session/resume')).toHaveLength(0)
+      expect(t.agents[1]!.sent('session/resume').map((m) => m['params'])).toEqual([
+        { sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS), B] },
+      ])
+      // Configured as any resumed session is.
+      expect(configCalls(t.agents[1]!)).toEqual([['model', 'gemini-4-hydrogen'], ['thought_level', 'high'], ['mode', 'auto']])
+      // The send goes to the session in the new child, and the old child's end failed nothing.
+      await t.adapter.send('run-1', msg('and now?'))
+      await t.waitFor(() => t.agents[1]!.sent('session/prompt').length === 1)
+      expect(t.agents[0]!.sent('session/prompt')).toHaveLength(1)
+      expect(t.of('run.failed')).toEqual([])
+    })
+
+    it('the same list in another order, or none both times, keeps the session in its child', async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg({ extraFolders: [A, B] }), msg('write it'))
+      await finishTurn(t)
+      await t.adapter.resume({ ...cfg({ extraFolders: [B, A] }), nativeRef: SESSION })
+      const u = setup(WRITE_AND_RUN)
+      await u.adapter.start(cfg(), msg('write it'))
+      await finishTurn(u)
+      await u.adapter.resume({ ...cfg({ extraFolders: [] }), nativeRef: SESSION })
+      for (const x of [t, u]) {
+        expect(x.agents).toHaveLength(1)
+        expect(x.agent().killed).toBe(false)
+        expect(x.agent().sent('session/resume')).toHaveLength(0)
+      }
+    })
+
+    it('while its turn runs the session stays in its child (a send steers it); the send after the turn moves it', async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg({ extraFolders: [A] }), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      await t.adapter.resume({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(1)
+      expect(t.agent().sent('session/resume')).toHaveLength(0)
+      await finishTurn(t)
+      await t.adapter.resume({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[1]!.sent('session/resume').map((m) => (m['params'] as Json)['additionalDirectories'])).toEqual([[skillsFor(WS), A, B]])
+    })
+
+    it("another run's turn keeps the old child running until it ends; then that child ends and its idle sessions resume in the new one", async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg(), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      // run-2 idle in the same child, then its list changes.
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[1]!.sent('session/resume').map((m) => m['params'])).toEqual([
+        { sessionId: 'other-session', cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS), B] },
+      ])
+      // run-1's turn goes on in the old child, cards and all.
+      expect(t.agents[0]!.killed).toBe(false)
+      await finishTurn(t)
+      await t.waitFor(() => t.agents[0]!.killed)
+      expect(t.of('run.failed')).toEqual([])
+      // run-1, idle, was let go with the old child: its next send's resume opens it in the new one.
+      await expect(t.adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+      await t.adapter.resume({ ...cfg(), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[1]!.sent('session/resume').map((m) => (m['params'] as Json)['sessionId'])).toEqual(['other-session', SESSION])
+    })
+
+    it('a session Orbit let go (a terminal handoff) but agy still holds is resumed in a new child when its list changed', async () => {
+      const t = setup(WRITE_AND_RUN, {}, undefined, { env: {} })
+      await t.adapter.start(cfg({ permissionProfile: 'full', extraFolders: [A] }), msg('write it'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      await t.adapter.stepAside('run-1')
+      await t.adapter.resume({ ...cfg(), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[0]!.killed).toBe(true)
+      expect(t.agents[0]!.sent('session/resume')).toHaveLength(0)
+      expect(t.agents[1]!.sent('session/resume').map((m) => (m['params'] as Json)['additionalDirectories'])).toEqual([[skillsFor(WS)]])
+      // With the list it was loaded with, the same child takes it back.
+      const u = setup(WRITE_AND_RUN)
+      await u.adapter.start(cfg({ permissionProfile: 'full', extraFolders: [A] }), msg('write it'))
+      await u.waitFor(() => u.types().includes('turn.completed'))
+      await u.adapter.stepAside('run-1')
+      await u.adapter.resume({ ...cfg({ extraFolders: [A] }), nativeRef: SESSION })
+      expect(u.agents).toHaveLength(1)
+      expect(u.agent().sent('session/resume')).toHaveLength(1)
+    })
+
+    /** setup whose injection holds its next call open until `gate` is resolved, once armed. */
+    function gated() {
+      let armed: Promise<void> | null = null
+      let reached = false
+      const t = setup(WRITE_AND_RUN, {}, undefined, {
+        injectSkills: async (folder) => {
+          const wait = armed
+          armed = null
+          if (wait) {
+            reached = true
+            await wait
+          }
+          return { dir: skillsFor(folder), skills: [] }
+        },
+      })
+      const arm = () => {
+        const gate = deferred()
+        armed = gate.promise
+        reached = false
+        return { open: () => gate.resolve(), reached: () => reached }
+      }
+      return { ...t, arm }
+    }
+
+    it("a start being prepared on a child another run's folder change retires still opens and runs there", async () => {
+      const t = gated()
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      const gate = t.arm()
+      const started = t.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+      await t.waitFor(gate.reached)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[0]!.killed).toBe(false)
+      gate.open()
+      expect((await started).nativeRef).toBe(SESSION)
+      expect(t.agents[0]!.sent('session/new')).toHaveLength(1)
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      expect(t.of('run.failed')).toEqual([])
+      // Nothing out on it any more: the retired child ends.
+      await t.waitFor(() => t.agents[0]!.killed)
+    })
+
+    it("a message being prepared on a child another run's folder change retires is still sent there", async () => {
+      const t = gated()
+      await t.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      const gate = t.arm()
+      const sent = t.adapter.send('run-1', msg('and now?'))
+      await t.waitFor(gate.reached)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[0]!.killed).toBe(false)
+      gate.open()
+      await sent
+      expect(t.agents[0]!.sent('session/prompt')).toHaveLength(2)
+      expect(t.of('run.failed')).toEqual([])
+    })
+
+    it("a resume being prepared on a child another run's folder change retires opens the session in the new child", async () => {
+      const t = gated()
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      const gate = t.arm()
+      const resumed = t.adapter.resume({ ...cfg({ permissionProfile: 'full' }), nativeRef: SESSION })
+      await t.waitFor(gate.reached)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      expect(t.agents).toHaveLength(2)
+      gate.open()
+      await resumed
+      // The retired child ends with nothing on it; the session lives in the new one, so the send that follows reaches it.
+      await t.waitFor(() => t.agents[0]!.killed)
+      expect(t.agents[1]!.sent('session/resume').map((m) => (m['params'] as Json)['sessionId'])).toEqual(['other-session', SESSION])
+      await t.adapter.send('run-1', msg('write it'))
+      await t.waitFor(() => t.agents[1]!.sent('session/prompt').length === 1)
+      expect(t.of('run.failed')).toEqual([])
+    })
+
+    it('dispose ends a retired child still running a turn, with the current one', async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg(), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      expect(t.agents[0]!.killed).toBe(false)
+      t.adapter.dispose()
+      expect(t.agents.map((a) => a.killed)).toEqual([true, true])
+    })
+
+    it("foldersChanged moves an idle session out of its child at once; mid-turn it waits for the send after the turn", async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg({ extraFolders: [A] }), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      t.adapter.foldersChanged('run-1', [A, B])
+      expect(t.agent().killed).toBe(false)
+      await finishTurn(t)
+      // The same list as loaded: nothing moves.
+      t.adapter.foldersChanged('run-1', [A])
+      expect(t.agent().killed).toBe(false)
+      t.adapter.foldersChanged('run-1', [A, B])
+      expect(t.agent().killed).toBe(true)
+      await expect(t.adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+      await t.adapter.resume({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })
+      expect(t.agents[1]!.sent('session/resume').map((m) => (m['params'] as Json)['additionalDirectories'])).toEqual([[skillsFor(WS), A, B]])
+    })
+
+    it('a resume asked with a newer list while one is out moves the session it opened to a new child with that list', async () => {
+      const t = setup(WRITE_AND_RUN)
+      const first = t.adapter.resume({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })
+      const second = t.adapter.resume({ ...cfg({ extraFolders: [A] }), nativeRef: SESSION })
+      await Promise.all([first, second])
+      // The second resume's list is the one the session holds once both are done.
+      expect(t.agents.at(-1)!.sent('session/resume').map((m) => (m['params'] as Json)['additionalDirectories']).at(-1)).toEqual([skillsFor(WS), A])
+      expect(t.agents[0]!.killed).toBe(true)
+      await t.adapter.send('run-1', msg('and now?'))
+      await t.waitFor(() => t.agents.at(-1)!.sent('session/prompt').length === 1)
+      expect(t.agents).toHaveLength(2)
+    })
+
+    it('a resume agy answers with an error still counts as loading its list: a later list without one of its folders moves the session', async () => {
+      // The second child refuses its first session/resume after taking it, as a timeout or a late error would.
+      const t = setup(WRITE_AND_RUN, {}, (a, index) => {
+        if (index === 1) a.handlers.set('session/resume', () => new Reject('Internal error: resume answered late', -32603))
+      })
+      await t.adapter.start(cfg({ permissionProfile: 'full', extraFolders: [A] }), msg('write it'))
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      await t.adapter.stepAside('run-1')
+      await expect(t.adapter.resume({ ...cfg({ extraFolders: [A, B] }), nativeRef: SESSION })).rejects.toThrow(/resume answered late/)
+      expect(t.agents).toHaveLength(2)
+      await t.adapter.resume({ ...cfg({ extraFolders: [A] }), nativeRef: SESSION })
+      expect(t.agents).toHaveLength(3)
+      expect(t.agents[1]!.killed).toBe(true)
+      expect(t.agents[2]!.sent('session/resume').map((m) => (m['params'] as Json)['additionalDirectories'])).toEqual([[skillsFor(WS), A]])
+    })
+
+    it('a start whose child is retired and ended while it awaits the handshake opens in the new child', async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      // The start reaches its child's handshake, then run-2's change retires that child, idle, which ends it at once.
+      const started = t.adapter.start(cfg({ permissionProfile: 'full' }), msg('write it'))
+      t.adapter.foldersChanged('run-2', [B])
+      expect(t.agents[0]!.killed).toBe(true)
+      expect((await started).nativeRef).toBe(SESSION)
+      expect(t.agents).toHaveLength(2)
+      expect(t.agents[0]!.sent('session/new')).toHaveLength(0)
+      expect(t.agents[1]!.sent('session/new')).toHaveLength(1)
+      await t.waitFor(() => t.types().includes('turn.completed'))
+      expect(t.of('run.failed')).toEqual([])
+    })
+
+    it("a retired child that dies mid-turn fails that turn's run, as the current child's death does", async () => {
+      const t = setup(WRITE_AND_RUN)
+      await t.adapter.start(cfg(), msg('write it'))
+      await t.waitFor(() => t.of('request.opened').length === 1)
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [A] }), nativeRef: 'other-session' })
+      await t.adapter.resume({ ...cfg({ runId: 'run-2', extraFolders: [B] }), nativeRef: 'other-session' })
+      t.agents[0]!.die(1, ['panic: gone'])
+      await t.waitFor(() => t.of('run.failed').length === 1)
+      expect(t.events.filter((x) => x.e.type === 'run.failed').map((x) => x.runId)).toEqual(['run-1'])
+      expect(t.of('run.failed')[0]!.message).toBe('agy acp exited (code 1). Last stderr:\npanic: gone')
+    })
   })
 
   it('an injection that fails fails the start and the resume loudly, with no session left and nothing sent (D1)', async () => {

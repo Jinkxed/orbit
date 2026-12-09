@@ -144,6 +144,18 @@ export async function discardAttachments(images: readonly StoredAttachment[], lo
   )
 }
 
+/** The refusals of sends whose message was recorded first (markRecorded). */
+const recordedRefusals = new WeakSet<object>()
+
+/** Marks `err`, a send's refusal, as one that came after the message was recorded (a run's log, or a session's history, may name its files). Answers `err`. */
+export function markRecorded(err: unknown): unknown {
+  if (typeof err === 'object' && err !== null) recordedRefusals.add(err)
+  return err
+}
+
+/** A send's refusal that came after its message was recorded (markRecorded), so the message's files stay with that record. */
+export const isRecorded = (err: unknown): boolean => typeof err === 'object' && err !== null && recordedRefusals.has(err)
+
 /**
  * Sends a message whose attachments were just saved (acceptMessage). When the send is refused before anything recorded the
  * message, its saved attachments are removed, so a refused send leaves none behind, and the refusal stands. `recorded`

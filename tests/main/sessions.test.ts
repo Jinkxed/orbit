@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -23,7 +23,7 @@ import { setWorkFolder } from '../../src/main/store/workFolders'
 import { recordTickets } from '../../src/main/store/tickets'
 import { createTodo } from '../../src/main/store/todos'
 import type { Found, LinearTicket } from '../../src/shared/tickets'
-import { dbPath, scratchRoot } from '../../src/main/paths'
+import { dbPath, forYouHome, scratchRoot } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { QueueUnavailableError } from '../../src/main/providers/codex/adapter'
 import { WriterHeldError } from '../../src/main/providers/types'
@@ -41,6 +41,7 @@ import {
   openThere,
   SENT_UNSEEN,
   SENT_WAITING,
+  childDefaults,
   parseNewSession,
   parseSessionRef,
   QUEUED_AFTER_SEND_MS,
@@ -55,14 +56,23 @@ import {
   sessionFolder,
   sessionThread,
   SessionWatches,
+  setSessionExtraFolders,
+  FOLDERS_IN_CODEX_APP,
+  FOLDERS_IN_TERMINAL,
+  FOLDERS_RECONNECTING,
+  FOLDERS_SENDING,
+  foldersHeldThere,
   startSession,
 } from '../../src/main/sessions'
+import { FOLDERS_NOT_LOCAL } from '../../src/shared/extraFolders'
 import type { LiveSessions, SessionsDeps } from '../../src/main/sessions'
 import { openDb } from '../../src/main/store/db'
 import { externalSessionOfRun, getExternalSession, setAppStates, setTrackedRecord, setWaitingJudgment, upsertExternalSession, trackOrbitSession, markContinuedElsewhere, setOwnRecord } from '../../src/main/store/external'
-import { appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunStopping } from '../../src/main/store/runs'
+import { appendEvent, createRun, runInstruction, getRun, listEventsForRun, openPending, setRunExtraFolders, setRunStopping } from '../../src/main/store/runs'
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
+import { extraFolderGone } from '../../src/shared/extraFolders'
+import { homeRelative } from '../../src/shared/outside'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
 import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
@@ -246,6 +256,350 @@ describe('startSession', () => {
     await expect(startSession(deps, { ...valid(), folder: dbPath() })).rejects.toThrow(`Folder not found: ${dbPath()}`)
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
     expect(claude.calls).toEqual([])
+  })
+})
+
+describe('extra folders', () => {
+  /** A real folder beside the session's own, as the validator resolves it. */
+  const extraDir = (name: string): string => {
+    const dir = join(root, name)
+    mkdirSync(dir)
+    return realpathSync(dir)
+  }
+
+  it('starts a run with its extra folders: stored, in the adapter config, and shown from ~ on its row and thread', async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    expect(getRun(db, run.id)!.extraFolders).toEqual([a])
+    expect(claude.callsOf('start')[0]!.cfg.extraFolders).toEqual([a])
+    // Shown from ~ like the main folder (here the home folder is the test root, so a folder under it reads ~/...).
+    const shown = [homeRelative(a, deps.home)]
+    expect((await sessionThread(deps, { type: 'run', id: run.id })).extraFolders).toEqual(shown)
+    expect(runRows(db, deps.home, []).find((r) => r.id === run.id)!.extraFolders).toEqual(shown)
+  })
+
+  it('names none in the config of a session started without any: Orbit decided them', async () => {
+    await startSession(deps, valid())
+    await startSession(deps, { ...valid(), extraFolders: [] })
+    expect(claude.callsOf('start').map((c) => c.cfg.extraFolders)).toEqual([[], []])
+  })
+
+  it('refuses a malformed or invalid list before anything is written', async () => {
+    await expect(startSession(deps, { ...valid(), extraFolders: 'docs' })).rejects.toThrow('Extra folders must be a list of folder paths')
+    await expect(startSession(deps, { ...valid(), extraFolders: [join(root, 'missing')] })).rejects.toThrow('is gone: remove it to send')
+    await expect(startSession(deps, { ...valid(), extraFolders: [folder] })).rejects.toThrow('overlaps the main folder')
+    expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
+    expect(claude.calls).toEqual([])
+  })
+
+  it("a child the renderer starts takes the extra folders it passes; childDefaults offers the top session's", async () => {
+    const a = extraDir('docs')
+    const top = await startSession(deps, { ...valid(), extraFolders: [a] })
+    const defaults = await childDefaults(deps, { type: 'run', id: top.id })
+    expect(defaults.extraFolders).toEqual([a])
+    const child = await startSession(deps, { ...valid(), extraFolders: defaults.extraFolders, parent: { ref: { type: 'run', id: top.id }, fork: false } })
+    expect(getRun(db, child.id)!.extraFolders).toEqual([a])
+    const bare = await startSession(deps, { ...valid(), parent: { ref: { type: 'run', id: top.id }, fork: false } })
+    expect(getRun(db, bare.id)!.extraFolders).toEqual([])
+  })
+
+  it('a reply resumes with the current list after setSessionExtraFolders, and the adapter is told', async () => {
+    const a = extraDir('docs')
+    const b = extraDir('notes')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b])).toEqual([b])
+    expect(told).toHaveBeenCalledWith(run.id, [b])
+    expect(getRun(db, run.id)!.extraFolders).toEqual([b])
+    await replyToSession(deps, { type: 'run', id: run.id }, msg('More'))
+    expect(claude.callsOf('resume').at(-1)!.cfg.extraFolders).toEqual([b])
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
+  })
+
+  it('refuses a send whose extra folder is gone: the exact copy, nothing recorded, the adapter not asked to send', async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const events = () => (db.prepare('SELECT count(*) AS n FROM events WHERE run_id = ?').get(run.id) as { n: number }).n
+    const before = events()
+    rmSync(a, { recursive: true })
+    await expect(replyToSession(deps, { type: 'run', id: run.id }, msg('More'))).rejects.toThrow(extraFolderGone(a))
+    expect(events()).toBe(before)
+    expect(claude.callsOf('send')).toEqual([])
+    expect(getRun(db, run.id)!.status).toBe('idle')
+  })
+
+  it('refuses a send whose saved extra folder no longer passes the checks, with the validator message', async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    // Saved by an older Orbit (or edited): it now overlaps the main folder.
+    db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run(JSON.stringify([join(folder)]), run.id)
+    await expect(replyToSession(deps, { type: 'run', id: run.id }, msg('More'))).rejects.toThrow('overlaps the main folder')
+    expect(claude.callsOf('send')).toEqual([])
+  })
+
+  it('setSessionExtraFolders refuses a bad list (saving nothing), an unknown session and an outside session that is not a run', async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, [join(root, 'missing')])).rejects.toThrow('is gone')
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, 'x')).rejects.toThrow('Extra folders must be a list of folder paths')
+    expect(getRun(db, run.id)!.extraFolders).toEqual([a])
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: 'nope' }, [])).rejects.toThrow('Unknown run nope')
+    const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000e1')
+    await expect(setSessionExtraFolders(deps, { type: 'outside', id }, [a])).rejects.toThrow('only be set on a session Orbit runs')
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [])).toEqual([])
+    expect(getRun(db, run.id)!.extraFolders).toEqual([])
+  })
+
+  /** The run's list and the adapter's calls are as they were: a refused change saved nothing and told no one. */
+  const unchanged = (runId: string, extras: string[], told: ReturnType<typeof vi.fn>) => {
+    expect(getRun(db, runId)!.extraFolders).toEqual(extras)
+    expect(told).not.toHaveBeenCalled()
+  }
+
+  it("refuses a change while Orbit's terminal holds the session, saving nothing", async () => {
+    const a = extraDir('docs')
+    const b = extraDir('notes')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    const inTerminal = { ...deps, supervisor: Object.assign(Object.create(sup) as RunSupervisor, { terminalHolds: (id: string) => id === run.id }) }
+    await expect(setSessionExtraFolders(inTerminal, { type: 'run', id: run.id }, [a, b])).rejects.toThrow(
+      new Error("This session is open in Orbit's terminal: close the terminal to change its folders"),
+    )
+    expect(FOLDERS_IN_TERMINAL).toBe("This session is open in Orbit's terminal: close the terminal to change its folders")
+    unchanged(run.id, [a], told)
+    // Closed: the change goes through.
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a, b])).toEqual([a, b])
+  })
+
+  it('refuses a change while a live Claude process outside Orbit holds the session the run was filed from', async () => {
+    const a = extraDir('docs')
+    const ref = '00000000-0000-4000-8000-0000000000f1'
+    finished(ref)
+    const id = outsideSession('claude', ref)
+    asDesktop(ref, { running: false })
+    const run = await replyToSession(deps, { type: 'outside', id }, msg('Follow up'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    // The Claude app takes the session back: its next message goes into that process.
+    asDesktop(ref, { running: true })
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a])).rejects.toThrow(new Error('This session is open in Claude: quit it there to change its folders'))
+    expect(foldersHeldThere('terminal')).toBe('This session is open in a terminal: quit it there to change its folders')
+    unchanged(run.id, [], told)
+    asDesktop(ref, { running: false })
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a])).toEqual([a])
+  })
+
+  it('refuses a change while replies wait for the outside session the run was filed from', async () => {
+    const a = extraDir('docs')
+    const ref = '00000000-0000-4000-8000-0000000000f3'
+    finished(ref)
+    const id = outsideSession('claude', ref)
+    asDesktop(ref, { running: false })
+    const run = await replyToSession(deps, { type: 'outside', id }, msg('Follow up'))
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    // Replies queued for that session go to it before Orbit's next message, so a folder change would not reach them.
+    const held = { ...deps, held: { waiting: (sessionId: string) => sessionId === id } as never }
+    await expect(setSessionExtraFolders(held, { type: 'run', id: run.id }, [a])).rejects.toThrow(
+      new Error('Replies to this session are still waiting to reach it: change its folders once they are sent'),
+    )
+    unchanged(run.id, [], told)
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a])).toEqual([a])
+  })
+
+  it('refuses a change while the Codex app holds the thread', async () => {
+    const a = extraDir('docs')
+    const ref = '019a0000-0000-7000-8000-0000000000f2'
+    codex.history.set(ref, { turns: [{ userText: 'x', status: 'completed', assistantFinal: 'y', startedAt: null, endedAt: '2026-11-30T10:00:00.000Z' }], lastActivityAt: '2026-11-30T10:00:00.000Z' })
+    codex.sendError = new WriterHeldError(`thread ${ref} already has an active writer`)
+    const id = outsideSession('codex', ref)
+    await replyToSession({ ...deps, codexQueue: vi.fn(async () => {}) }, { type: 'outside', id }, msg('Hello'))
+    const runId = (db.prepare('SELECT run_id FROM external_sessions WHERE id = ?').get(id) as { run_id: string }).run_id
+    expect(sup.appHolds(ref)).toBe(true)
+    const told = vi.fn()
+    codex.foldersChanged = told
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: runId }, [a])).rejects.toThrow(new Error('The Codex app has this thread open: close it there to change its folders'))
+    expect(FOLDERS_IN_CODEX_APP).toBe('The Codex app has this thread open: close it there to change its folders')
+    unchanged(runId, [], told)
+  })
+
+  it('takes out one of two gone folders, keeping the other unread, and checks a folder added beside them in full', async () => {
+    const a = extraDir('docs')
+    const b = extraDir('notes')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a, b] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    rmSync(a, { recursive: true })
+    rmSync(b, { recursive: true })
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b])).toEqual([b])
+    expect(getRun(db, run.id)!.extraFolders).toEqual([b])
+    // An addition is checked as ever: a missing one is refused, a real one saved beside the kept gone one.
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b, join(root, 'missing')])).rejects.toThrow('is gone')
+    const c = extraDir('more')
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b, c])).toEqual([b, c])
+    // The kept gone one still refuses a send.
+    await expect(replyToSession(deps, { type: 'run', id: run.id }, msg('More'))).rejects.toThrow(extraFolderGone(b))
+  })
+
+  describe('while a message is on its way', () => {
+    /** Asks for a change from inside a delivery, waiting until it settles there, so the delivery goes on only after it. */
+    const changeDuring = (runId: string, folders: string[]) => {
+      const change: { result: Promise<unknown> | null } = { result: null }
+      const ask = async () => {
+        change.result = setSessionExtraFolders(deps, { type: 'run', id: runId }, folders)
+        await change.result.catch(() => {})
+      }
+      return { change, ask }
+    }
+
+    it('refuses a change asked while a reply resumes the session: the reply goes with the list it started with', async () => {
+      const a = extraDir('docs')
+      const b = extraDir('notes')
+      const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+      claude.emit(run.id, { type: 'turn.completed' })
+      const told = vi.fn()
+      claude.foldersChanged = told
+      const { change, ask } = changeDuring(run.id, [b])
+      claude.beforeResume = async () => {
+        claude.beforeResume = undefined
+        await ask()
+      }
+      await replyToSession(deps, { type: 'run', id: run.id }, msg('More'))
+      await expect(change.result).rejects.toThrow(new Error(FOLDERS_SENDING))
+      expect(FOLDERS_SENDING).toBe('This session is sending a message: change its folders once it is sent')
+      unchanged(run.id, [a], told)
+      expect(claude.callsOf('resume').map((c) => c.cfg.extraFolders)).toEqual([[a]])
+      expect(claude.callsOf('send').map((c) => c.text)).toEqual(['More'])
+      // Once the session has the message, the change goes through.
+      expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b])).toEqual([b])
+      expect(told).toHaveBeenCalledWith(run.id, [b])
+    })
+
+    it('refuses a change whose check a send overtakes, saving nothing', async () => {
+      const a = extraDir('docs')
+      const b = extraDir('notes')
+      const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+      claude.emit(run.id, { type: 'turn.completed' })
+      const told = vi.fn()
+      claude.foldersChanged = told
+      // Asked first; the send begins while its folders are read, and holds its resume until the change settles.
+      const change = setSessionExtraFolders(deps, { type: 'run', id: run.id }, [b])
+      claude.beforeResume = async () => {
+        claude.beforeResume = undefined
+        await change.catch(() => {})
+      }
+      const sending = sup.continueRun(run.id, msg('More'))
+      await expect(change).rejects.toThrow(new Error(FOLDERS_SENDING))
+      await sending
+      unchanged(run.id, [a], told)
+      expect(claude.callsOf('resume').map((c) => c.cfg.extraFolders)).toEqual([[a]])
+    })
+
+    it('refuses a change asked while the session starts', async () => {
+      const a = extraDir('docs')
+      const b = extraDir('notes')
+      let asked: ReturnType<typeof changeDuring> | null = null
+      claude.beforeStartResolves = async (cfg) => {
+        claude.beforeStartResolves = undefined
+        asked = changeDuring(cfg.runId, [b])
+        await asked.ask()
+      }
+      const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+      await expect(asked!.change.result).rejects.toThrow(new Error(FOLDERS_SENDING))
+      expect(getRun(db, run.id)!.extraFolders).toEqual([a])
+      expect(claude.callsOf('start').map((c) => c.cfg.extraFolders)).toEqual([[a]])
+    })
+
+    it('refuses a change asked while Send again resumes the session, and while live voice holds it', async () => {
+      const a = extraDir('docs')
+      const b = extraDir('notes')
+      const run = await startSession(deps, { ...valid(), extraFolders: [a] })
+      claude.emit(run.id, { type: 'turn.completed' })
+      appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Go' })
+      let { change, ask } = changeDuring(run.id, [b])
+      claude.beforeResume = async () => {
+        claude.beforeResume = undefined
+        await ask()
+      }
+      expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+      await expect(change.result).rejects.toThrow(new Error(FOLDERS_SENDING))
+      claude.emit(run.id, { type: 'turn.completed' })
+      // Voice: a model picked while the session resumed reaches it after, still inside the hold.
+      ;({ change, ask } = changeDuring(run.id, [b]))
+      claude.beforeResume = () => {
+        claude.beforeResume = undefined
+        db.prepare('UPDATE runs SET model = ? WHERE id = ?').run('claude-sonnet-5', run.id)
+      }
+      claude.setModel = ask
+      await sup.holdForVoice(run.id, `fake-${run.id}`)
+      await expect(change.result).rejects.toThrow(new Error(FOLDERS_SENDING))
+      expect(getRun(db, run.id)!.extraFolders).toEqual([a])
+    })
+
+    it('refuses a change while Orbit reconnects to the session after a restart', async () => {
+      const a = extraDir('docs')
+      const run = await startSession(deps, { ...valid() })
+      claude.emit(run.id, { type: 'turn.completed' })
+      const reconnecting = { ...deps, supervisor: Object.assign(Object.create(sup) as RunSupervisor, { folderChangeBusy: () => 'reconnecting' as const }) }
+      await expect(setSessionExtraFolders(reconnecting, { type: 'run', id: run.id }, [a])).rejects.toThrow(new Error(FOLDERS_RECONNECTING))
+      expect(FOLDERS_RECONNECTING).toBe('Orbit is reconnecting to this session: change its folders once it has reconnected')
+      expect(getRun(db, run.id)!.extraFolders).toEqual([])
+    })
+  })
+
+  it('a removal saves every folder it keeps but hands the live session only those that pass the check now', async () => {
+    const a = extraDir('docs')
+    const b = extraDir('notes')
+    const c = extraDir('more')
+    const d = extraDir('last')
+    const run = await startSession(deps, { ...valid(), extraFolders: [a, b, c, d] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    // a is gone, and b is now a link into the main folder, which a session may not take as an extra.
+    rmSync(a, { recursive: true })
+    rmSync(b, { recursive: true })
+    mkdirSync(join(folder, 'inside'))
+    symlinkSync(join(folder, 'inside'), b)
+    expect(await setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a, b, c])).toEqual([a, b, c])
+    expect(getRun(db, run.id)!.extraFolders).toEqual([a, b, c])
+    expect(told.mock.calls).toEqual([[run.id, [c]]])
+    // The next send still checks the whole saved list.
+    await expect(replyToSession(deps, { type: 'run', id: run.id }, msg('More'))).rejects.toThrow(extraFolderGone(a))
+  })
+
+  it("refuses a change when Orbit's terminal takes the session while the folders are checked, saving nothing", async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, { ...valid() })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const told = vi.fn()
+    claude.foldersChanged = told
+    let holds = false
+    const taken = { ...deps, supervisor: Object.assign(Object.create(sup) as RunSupervisor, { terminalHolds: (id: string) => holds && id === run.id }) }
+    const change = setSessionExtraFolders(taken, { type: 'run', id: run.id }, [a])
+    // The check reads the disk; the terminal takes the session before it ends.
+    holds = true
+    await expect(change).rejects.toThrow(new Error(FOLDERS_IN_TERMINAL))
+    unchanged(run.id, [], told)
+  })
+
+  it('refuses the dot, which runs no folders on this Mac, and a run in the tool-less Tasks session folder', async () => {
+    const a = extraDir('docs')
+    const dot = createRun(db, { instruction: 'Ask', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: dot.id }, [a])).rejects.toThrow(new Error(FOLDERS_NOT_LOCAL))
+    expect(FOLDERS_NOT_LOCAL).toBe('This agent runs no folders on this Mac')
+    mkdirSync(forYouHome(), { recursive: true })
+    const tasks = createRun(db, { instruction: 'Tell', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: forYouHome() })
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: tasks.id }, [a])).rejects.toThrow(new Error('The Tasks session works without folders'))
+    expect(getRun(db, dot.id)!.extraFolders).toEqual([])
+    expect(getRun(db, tasks.id)!.extraFolders).toEqual([])
   })
 })
 
@@ -948,6 +1302,25 @@ describe('replyToSession', () => {
     }
     expect(claude.calls).toEqual([])
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
+  })
+
+  it("a filed run's reply into a live process it did not launch is not checked against its saved extra folders; resumed in Orbit, it is", async () => {
+    const ref = '00000000-0000-4000-8000-0000000000b7'
+    setThread(ref)
+    const run = await fileOutsideSession(db, outsideSession('claude', ref), { readHistory: async () => null })
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(run.id)
+    // A folder saved for it since removed from the disk: Orbit's folders do not apply to a process it did not launch.
+    setRunExtraFolders(db, run.id, [join(root, 'gone')])
+    asDesktop(ref, { running: true })
+    live.runningNow.mockResolvedValue(true)
+    expect(await replyToSession(deps, { type: 'run', id: run.id }, msg('Hello'))).toEqual({ type: 'run', id: run.id })
+    expect(live.deliver).toHaveBeenLastCalledWith(ref, msg('Hello'))
+    expect(claude.calls).toEqual([])
+    // With no live process the reply resumes in Orbit, where the gone folder refuses it.
+    asDesktop(ref, { running: false })
+    live.runningNow.mockResolvedValue(false)
+    await expect(replyToSession(deps, { type: 'run', id: run.id }, msg('Again'))).rejects.toThrow(`Extra folder ${join(root, 'gone')} is gone: remove it to send`)
+    expect(claude.calls).toEqual([])
   })
 
   it('a delivery refused before posting is refused with where to reply, writing nothing', async () => {

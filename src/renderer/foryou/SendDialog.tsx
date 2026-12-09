@@ -19,6 +19,7 @@ import type {
 } from '../../shared/types'
 import { folderName } from '../board/folders'
 import { FolderPicker } from '../composer/FolderPicker'
+import { FolderSet, NO_FOLDERS, useExtraFolders } from '../composer/FolderSet'
 import { PROVIDER_LABEL } from '../composer/send'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
@@ -47,6 +48,10 @@ export interface SendDialogProps {
   onSetFolder(groupId: string, folder: string | null): Promise<unknown>
   /** Recent working folders, newest first, as Home's prompt box lists them. */
   folders(): Promise<string[]>
+  /** Saves the group's extra folders; resolves to the list main kept, rejects with the message to show. */
+  onSetExtraFolders(groupId: string, folders: string[]): Promise<string[]>
+  /** Reads the task groups again: Retry after the Tasks default extra folders, a group's when it has none, failed to read. */
+  onReloadGroups(): Promise<unknown>
   /** The native folder dialog; null when cancelled. */
   chooseFolder(): Promise<string | null>
   onClose(): void
@@ -93,6 +98,8 @@ export function SendDialog({
   onSend,
   onUpdate,
   onSetFolder,
+  onSetExtraFolders,
+  onReloadGroups,
   folders,
   chooseFolder,
   onClose,
@@ -115,6 +122,12 @@ export function SendDialog({
   const [explicit, setExplicit] = useState<string | null>(null)
   const [permission, setPermission] = useState<PermissionProfile | null>(null)
   const [permissionError, setPermissionError] = useState<string | null>(null)
+  // The group's extra folders: the list edited here, else its own (even an emptied one) or the Tasks defaults, as main
+  // reads them (TaskGroup.extraFolders). When its list did not read (its own, or the defaults), Send waits until it does
+  // or a list is saved.
+  const [own, setOwn] = useState<string[] | null>(null)
+  const extras = own ?? group.extraFolders
+  const extrasError = own === null ? (group.extraFoldersError ?? null) : null
   const [failed, setFailed] = useState<{ todoId: string; text: string; error: string }[]>([])
   // Tasks an earlier send in this dialog already recorded as held, so a retry never records them again.
   const recordedHeld = useRef(new Set<string>())
@@ -212,12 +225,24 @@ export function SendDialog({
     permission === null ||
     chosen.some((r) => r.screen?.kind === 'screening') ||
     chosen.some((r) => rowsById.get(r.todo.id)?.error) ||
-    chosen.some((r) => usesGroupFolder(rowsById.get(r.todo.id)) && !picked)
+    chosen.some((r) => usesGroupFolder(rowsById.get(r.todo.id)) && !picked) ||
+    extrasError !== null
   // A folder picked from the list or the native dialog: shown at once and saved on the group.
   const pickFolder = (folder: string) => {
     setExplicit(folder)
     return onSetFolder(group.id, folder)
   }
+
+  // Add and remove save the list on the group and show what main kept; a refusal shows as the dialog's error and the
+  // previous list stays.
+  const extraControls = useExtraFolders(action, {
+    extras,
+    main: needsFolder ? picked : null,
+    recent: known?.recent ?? NO_FOLDERS,
+    save: async (next) => setOwn(await onSetExtraFolders(group.id, next)),
+    chooseFolder,
+    disabled: action.busy,
+  })
 
   const send = () =>
     void action.run(async () => {
@@ -231,6 +256,7 @@ export function SendDialog({
         todoIds: chosen.map((r) => r.todo.id),
         held,
         folder: needsFolder ? picked : null,
+        extraFolders: extras,
         choice: { provider: choice.provider, model: choice.model, effort: choice.effort, fast: choice.fast },
         permissionProfile: permission,
         screens,
@@ -315,13 +341,29 @@ export function SendDialog({
                 )}
               </div>
             )}
-            {(failed.length > 0 || previewError || permissionError || action.error) && (
+            <div className={styles.folder}>
+              <Text variant="body-sm" tone="secondary" as="span">
+                Extra folders for every session
+              </Text>
+              <FolderSet chips={extraControls.chips} menu={extraControls.menu} />
+            </div>
+            {(failed.length > 0 || extrasError || previewError || permissionError || action.error) && (
               <div role="alert" className={styles.failures}>
                 {failed.map((f) => (
                   <Text key={f.todoId} variant="body-sm" tone="system-destructive">
                     {`"${f.text}" did not start: ${f.error}`}
                   </Text>
                 ))}
+                {extrasError && (
+                  <HStack gap="gap-md" align="center">
+                    <Text variant="body-sm" tone="system-destructive">
+                      {extrasError}
+                    </Text>
+                    <Button hierarchy="ghost" size="xs" disabled={action.busy} onClick={() => void action.run(onReloadGroups)}>
+                      Retry
+                    </Button>
+                  </HStack>
+                )}
                 {previewError && (
                   <Text variant="body-sm" tone="system-destructive">
                     {previewError}

@@ -10,6 +10,7 @@ import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/sh
 import { dt, todo } from './helpers'
 import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
 import { tooltipOf } from './tooltip'
+import { deferred } from '../deferred'
 import boardStyles from '../../src/renderer/board/Board.module.css'
 
 const originalTz = process.env.TZ
@@ -31,6 +32,7 @@ afterEach(() => {
 
 const taskGroup = (over: Partial<TaskGroup> & Pick<TaskGroup, 'id' | 'name'>): TaskGroup => ({
   folder: null,
+  extraFolders: [],
   createdBy: 'chad',
   createdAt: '2026-11-30T10:00:00.000Z',
   boardGroupId: null,
@@ -64,6 +66,10 @@ function props(over: Partial<ForYouProps> = {}): ForYouProps {
     onCreateGroup: vi.fn(async (name: string) => taskGroup({ id: 'g-new', name })),
     onRenameGroup: vi.fn(async () => undefined),
     onSetGroupFolder: vi.fn(async () => undefined),
+    onSetGroupExtraFolders: vi.fn(async (_id: string, folders: string[]) => folders),
+    extraFolderDefaults: vi.fn(async () => []),
+    onReloadGroups: vi.fn(async () => undefined),
+    onSetExtraFolderDefaults: vi.fn(async (folders: string[]) => folders),
     onDissolveGroup: vi.fn(async () => 'batch-dissolve'),
     onMove: vi.fn(async () => undefined),
     onGroupSimilar: vi.fn(async () => ({ batchId: null, created: 0, joined: 0, considered: 0, total: 0 })),
@@ -607,48 +613,56 @@ describe('ForYou', () => {
     expect(screen.queryByText(/Deleted "/)).not.toBeInTheDocument()
   })
 
-  it('Tell Tasks sends, shows the reply above the box, and clears on the next message', async () => {
+  /** Tell Tasks' box: the shared composer, in its group at the bottom of the tab. */
+  const tellBox = () => within(screen.getByRole('group', { name: 'Tell Tasks' })).getByRole('combobox', { name: 'Tell Tasks' })
+
+  it('Tell Tasks is the shared composer: it sends, shows the reply above the box, and clears on the next message', async () => {
     let second!: (v: { reply: string | null }) => void
     const onTell = vi
       .fn<ForYouProps['onTell']>()
       .mockResolvedValueOnce({ reply: 'Added a follow-up for the Elvex call.' })
       .mockImplementationOnce(() => new Promise((r) => (second = r)))
     render(<ForYou {...props({ todos: [openOne, doneOne], onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
+    // No one-line box of its own any more.
+    expect(screen.queryByRole('textbox', { name: 'Tell Tasks' })).not.toBeInTheDocument()
+    const box = tellBox()
+    expect(box).toHaveAttribute('placeholder', 'Tell Tasks...')
     // The box sits at the bottom of the tab, after every section.
     const sections = screen.getAllByRole('region')
     expect(sections.at(-1)!.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     fireEvent.change(box, { target: { value: 'remind me to call Elvex Thursday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(onTell).toHaveBeenCalledWith('remind me to call Elvex Thursday')
+    expect(onTell).toHaveBeenCalledWith('remind me to call Elvex Thursday', [])
     const reply = await screen.findByText('Added a follow-up for the Elvex call.')
-    expect(box).toHaveValue('')
+    await waitFor(() => expect(box).toHaveValue(''))
     expect(reply.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    // The next message clears the last reply at once, before its own reply arrives.
+    // The next message clears the last reply at once, before its own reply arrives, and says Tasks is reading it.
     fireEvent.change(box, { target: { value: 'never mind' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    expect(onTell).toHaveBeenLastCalledWith('never mind')
+    expect(onTell).toHaveBeenLastCalledWith('never mind', [])
     expect(screen.queryByText('Added a follow-up for the Elvex call.')).not.toBeInTheDocument()
+    expect(await screen.findByText('Tasks is reading it')).toBeInTheDocument()
     await act(async () => second({ reply: 'Removed it.' }))
     expect(screen.getByText('Removed it.')).toBeInTheDocument()
+    expect(screen.queryByText('Tasks is reading it')).not.toBeInTheDocument()
   })
 
   it('Tell Tasks acknowledges a message the session answered with no reply line', async () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockResolvedValueOnce({ reply: null })
     render(<ForYou {...props({ onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
+    const box = tellBox()
     fireEvent.change(box, { target: { value: 'move the Elvex call to Friday' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByRole('status')).toHaveTextContent('Sent.')
-    expect(box).toHaveValue('')
+    await waitFor(() => expect(box).toHaveValue(''))
   })
 
-  it('Tell Tasks ignores an empty line and shows a failure in place of the reply', async () => {
+  it('Tell Tasks ignores an empty line and shows a failure, keeping the text', async () => {
     const onTell = vi.fn<ForYouProps['onTell']>().mockRejectedValueOnce(new Error('Tasks is off'))
     render(<ForYou {...props({ onTell })} />)
-    const box = screen.getByRole('textbox', { name: 'Tell Tasks' })
+    const box = tellBox()
     fireEvent.change(box, { target: { value: '   ' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(onTell).not.toHaveBeenCalled()
@@ -657,6 +671,83 @@ describe('ForYou', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Tasks is off')
     // A failed message stays in the box, so it can be sent again.
     expect(box).toHaveValue('close the Elvex one')
+  })
+
+  it("Tell Tasks' folder chips are the Tasks default extra folders: read once, and saved as they change", async () => {
+    const extraFolderDefaults = vi.fn(async () => ['/Users/chad/github/site'])
+    // Main keeps the folder as its real path.
+    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders.map((f) => (f === '/Users/chad/github/orbit' ? '/Volumes/chad/orbit' : f)))
+    render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
+    const chips = () => within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem')
+    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site']))
+    expect(extraFolderDefaults).toHaveBeenCalledTimes(1)
+    fireEvent.click(tell.getByRole('button', { name: 'Add (Tell Tasks)' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/site', '/Users/chad/github/orbit']))
+    await waitFor(() => expect(chips().map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site', '/Volumes/chad/orbit']))
+    fireEvent.click(tell.getByRole('button', { name: 'Remove folder site' }))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenLastCalledWith(['/Volumes/chad/orbit']))
+    await waitFor(() => expect(chips()).toHaveLength(1))
+  })
+
+  /** Opens Tell Tasks' + menu and returns its Add folder row. */
+  const addFolderRow = () => {
+    fireEvent.click(within(screen.getByRole('group', { name: 'Tell Tasks' })).getByRole('button', { name: 'Add (Tell Tasks)' }))
+    return screen.getByRole('menuitem', { name: 'Add folder' })
+  }
+
+  it("Tell Tasks' folders cannot change until the saved defaults are read, so no save drops them", async () => {
+    const read = deferred<string[]>()
+    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
+    render(<ForYou {...props({ extraFolderDefaults: () => read.promise, onSetExtraFolderDefaults })} />)
+    expect(addFolderRow()).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    expect(screen.queryByRole('menu', { name: 'Add folder' })).not.toBeInTheDocument()
+    await act(async () => read.resolve(['/Users/chad/github/site']))
+    expect(screen.getByRole('menuitem', { name: 'Add folder' })).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
+    // The saved one is kept: the list saved is the read one plus the new one.
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/site', '/Users/chad/github/orbit']))
+  })
+
+  it('Tell Tasks says so when the Tasks default extra folders cannot be read, and Retry reads them again', async () => {
+    const extraFolderDefaults = vi
+      .fn<() => Promise<string[]>>()
+      .mockRejectedValueOnce(new Error('The saved Tasks extra folders could not be read'))
+      .mockResolvedValueOnce(['/Users/chad/github/site'])
+    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
+    render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
+    const alert = await tell.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not read the default extra folders: The saved Tasks extra folders could not be read')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/site']))
+    expect(tell.queryByRole('alert')).not.toBeInTheDocument()
+    expect(extraFolderDefaults).toHaveBeenCalledTimes(2)
+    expect(onSetExtraFolderDefaults).not.toHaveBeenCalled()
+  })
+
+  it('after a failed read Tell Tasks can set a new list: the first save is exactly what Chad picked and ends the error', async () => {
+    const extraFolderDefaults = vi.fn(async (): Promise<string[]> => {
+      throw new Error('The saved Tasks extra folders could not be read')
+    })
+    const onSetExtraFolderDefaults = vi.fn(async (folders: string[]) => folders)
+    render(<ForYou {...props({ extraFolderDefaults, onSetExtraFolderDefaults })} />)
+    const tell = within(screen.getByRole('group', { name: 'Tell Tasks' }))
+    expect(await tell.findByRole('alert')).toHaveTextContent('Could not read the default extra folders')
+    // The error stays on screen until he acts: no list is made up meanwhile.
+    expect(tell.queryByRole('list', { name: 'Extra folders' })).not.toBeInTheDocument()
+    expect(addFolderRow()).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'orbit' }))
+    await waitFor(() => expect(onSetExtraFolderDefaults).toHaveBeenCalledWith(['/Users/chad/github/orbit']))
+    expect(onSetExtraFolderDefaults).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(tell.queryByRole('alert')).not.toBeInTheDocument())
+    expect(within(tell.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem').map((c) => c.getAttribute('title'))).toEqual(['/Users/chad/github/orbit'])
+    expect(extraFolderDefaults).toHaveBeenCalledTimes(1)
   })
 
   it('a paused runner shows its reason and Retry calls resume', () => {

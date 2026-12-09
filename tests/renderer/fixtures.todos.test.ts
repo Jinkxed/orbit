@@ -313,7 +313,7 @@ describe('the fixture bridge task groups', () => {
   it("a task group's Home group reads as none once it is dissolved on Home", async () => {
     const bridge = createFixtureBridge(seed())
     const g = await bridge.tasks.createGroup('Send these', ['a1', 'a2'])
-    const out = await bridge.tasks.send({ groupId: g.id, todoIds: ['a1', 'a2'], held: [], folder: '/Users/me/work/orbit', screens: {}, choice, permissionProfile: 'auto' })
+    const out = await bridge.tasks.send({ extraFolders: [], groupId: g.id, todoIds: ['a1', 'a2'], held: [], folder: '/Users/me/work/orbit', screens: {}, choice, permissionProfile: 'auto' })
     expect((await bridge.tasks.groups()).groups[0]!.boardGroupId).toBe(out.boardGroupId)
     await bridge.board.ungroup(out.boardGroupId!)
     expect((await bridge.tasks.groups()).groups[0]!.boardGroupId).toBeNull()
@@ -357,7 +357,7 @@ describe('the fixture bridge task groups', () => {
       rows: ['a1', 'a2', 'm1', 'm2'].map((todoId) => ({ todoId, folder: null, folderState: 'none', sourceGone: false, error: null })),
       groupFolderGone: false,
     })
-    const req = { groupId: g.id, todoIds: ['a1', 'a2', 'm1'], held: ['m2'], folder: null, screens: {}, choice, permissionProfile: 'auto' as const }
+    const req = { groupId: g.id, todoIds: ['a1', 'a2', 'm1'], held: ['m2'], folder: null, extraFolders: [], screens: {}, choice, permissionProfile: 'auto' as const }
     await expect(bridge.tasks.send({ ...req, choice: { ...choice, model: 'claude-nope-1' } })).rejects.toThrow('Unknown claude model claude-nope-1')
     expect(await bridge.sessions.list()).toEqual([])
 
@@ -437,7 +437,7 @@ describe('the fixture bridge task groups', () => {
   it("a new Home group holds only this send's sessions: an earlier one left ungrouped stays ungrouped, like main", async () => {
     const bridge = createFixtureBridge(seed())
     const g = await bridge.tasks.createGroup('Send these', ['a1', 'a2', 'm1', 'm2'])
-    const req = { groupId: g.id, held: [], folder: '/Users/me/work/orbit', screens: {}, choice, permissionProfile: 'auto' as const }
+    const req = { groupId: g.id, held: [], extraFolders: [], folder: '/Users/me/work/orbit', screens: {}, choice, permissionProfile: 'auto' as const }
     const first = await bridge.tasks.send({ ...req, todoIds: ['a1', 'a2'] })
     await bridge.board.ungroup(first.boardGroupId!)
     const second = await bridge.tasks.send({ ...req, todoIds: ['m1', 'm2'] })
@@ -456,7 +456,7 @@ describe('the fixture bridge task groups', () => {
     expect((await bridge.tasks.groups()).groups.find((g) => g.id === 'tg-release')).toMatchObject({ sentCount: 1 })
     expect((await bridge.tasks.sendPreview('tg-release')).rows.map((r) => r.todoId)).toContain('g1')
 
-    const out = await bridge.tasks.send({ groupId: 'tg-release', todoIds: ['g1', 'g2'], held: [], folder: null, screens: {}, choice, permissionProfile: 'auto' })
+    const out = await bridge.tasks.send({ extraFolders: [], groupId: 'tg-release', todoIds: ['g1', 'g2'], held: [], folder: null, screens: {}, choice, permissionProfile: 'auto' })
     expect(out.failed).toEqual([{ todoId: 'g2', error: 'It was already sent' }])
     expect(out.started.map((x) => x.todoId)).toEqual(['g1'])
     expect(await sentOf('g1')).toMatchObject({ runId: out.started[0]!.runId, failed: false })

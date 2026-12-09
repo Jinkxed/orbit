@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
+import { errorMessage } from '../shared/errors'
 import { FILE_LIST_MAX, type FileListing } from '../shared/files'
 import { GUARDED_FOLDERS, guardedPath } from '../shared/folderAccess'
 import { isMissing, isUnreadable } from './fsErrors'
 import { GIT_ENV } from './git/cli'
+import { realHome } from './paths'
 import { collectStderr, withStderr } from './providers/common'
 
 /**
@@ -34,18 +35,39 @@ const homeSkips = (home: string): Set<string> =>
  * at `max` files, `truncated` then true. A folder that is not there throws. `bin` is git's, `home` the home folder
  * (tests pass a temp one).
  */
-export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, { bin = 'git', home = homedir() }: { bin?: string; home?: string } = {}): Promise<FileListing> {
+export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, opts: ListOptions = {}): Promise<FileListing> {
+  const root = await folderRoot(folder)
+  if (root === null) throw new Error(`The folder ${folder} is not there`)
+  if (root === false) throw new Error(`${folder} is not a folder`)
+  return listRoot(root, max, opts)
+}
+
+/** git's binary (tests pass a stand-in) and the home folder (tests pass a temp one; absent: the account's). */
+interface ListOptions {
+  bin?: string
+  home?: string
+}
+
+/**
+ * The folder's real path; null when nothing is there, false when it is not a folder. Any other failure to read it
+ * throws (macOS refused access: such a folder is not known to be gone).
+ */
+async function folderRoot(folder: string): Promise<string | null | false> {
   let root: string
   try {
     root = await realpath(folder)
   } catch (err) {
-    if (isMissing(err)) throw new Error(`The folder ${folder} is not there`)
+    if (isMissing(err)) return null
     throw err
   }
-  if (!(await stat(root)).isDirectory()) throw new Error(`${folder} is not a folder`)
-  const realHome = await realpath(home).catch(() => home)
-  const holdsHome = realHome === root || realHome.startsWith(root === '/' ? '/' : `${root}/`)
-  const at: Listing = { root, skipped: homeSkips(realHome), folders: new Map() }
+  return (await stat(root)).isDirectory() && root
+}
+
+/** listFolderFiles of a folder already resolved (folderRoot). */
+async function listRoot(root: string, max: number, { bin = 'git', home }: ListOptions): Promise<FileListing> {
+  const realHomeFolder = home === undefined ? await realHome() : await realpath(home).catch(() => home)
+  const holdsHome = realHomeFolder === root || realHomeFolder.startsWith(root === '/' ? '/' : `${root}/`)
+  const at: Listing = { root, skipped: homeSkips(realHomeFolder), folders: new Map() }
   const accept = async (paths: string[]) => {
     const kept = await Promise.all(paths.map((path) => isFileAt(at, path)))
     return paths.filter((_, i) => kept[i])
@@ -53,6 +75,60 @@ export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, { bin
   const listed = holdsHome ? null : await gitFiles(root, max, bin, accept)
   const found = listed && (listed.files.length > 0 || !(await gitIgnores(root, bin))) ? listed : await walk(at, max)
   return { files: found.files.sort(), truncated: found.truncated }
+}
+
+/**
+ * A session's files for the composer's `@` menu: the main folder's, relative to it, then each extra folder's as
+ * absolute paths (`roots` names the extras; the agent reads them from outside its working folder), one shared `max`
+ * across all of them. A null `main` (a new Scratch session, whose folder is not made yet) lists the extras alone. The
+ * cap is spent main first, then each extra in order, so a folder reaching it leaves the ones after it nothing;
+ * `truncated` when any listing left files out. An extra folder that is gone (missing, or no longer a folder) lists
+ * nothing and is named in `gone`, one that cannot be read (macOS refused access) in `unreadable`, so the menu still
+ * offers the rest and says which are missing; a main folder that is gone throws. The extras are listed all at once,
+ * each with what main left (none once main spent the cap: then each is read only to tell whether it has a file the
+ * list leaves out, or is gone), and each listing is cut to its own share (the extras before it may have taken some).
+ */
+export async function listSessionFiles(main: string | null, extras: readonly string[], max = FILE_LIST_MAX, opts: ListOptions = {}): Promise<FileListing> {
+  const first = main === null ? { files: [], truncated: false } : await listFolderFiles(main, max, opts)
+  const files = first.files
+  let truncated = first.truncated
+  const gone: string[] = []
+  const unreadable: string[] = []
+  // All at once, each with what main left: one at a time would wait out a process start per folder (git's, which an
+  // endpoint-security agent can hold for seconds). Each is listed once, then cut to its own share.
+  const left = max - files.length
+  const early = extras.map((extra) => listExtra(extra, left, opts))
+  for (const [i, extra] of extras.entries()) {
+    const listed = await early[i]!
+    if (listed === 'gone') gone.push(extra)
+    else if (listed === 'unreadable') unreadable.push(extra)
+    else {
+      const share = listed.files.slice(0, max - files.length)
+      files.push(...share.map((file) => join(extra, file)))
+      truncated ||= listed.truncated || share.length < listed.files.length
+    }
+  }
+  return {
+    files,
+    truncated,
+    ...(extras.length > 0 ? { roots: [...extras] } : {}),
+    ...(gone.length > 0 ? { gone } : {}),
+    ...(unreadable.length > 0 ? { unreadable } : {}),
+  }
+}
+
+/**
+ * An extra folder's files (listRoot), at most `max`: 'gone' when it is missing or no longer a folder, 'unreadable' when
+ * it cannot be read (macOS refused access, or the listing failed), so one extra never fails the others' listing.
+ */
+async function listExtra(extra: string, max: number, opts: ListOptions): Promise<FileListing | 'gone' | 'unreadable'> {
+  try {
+    const root = await folderRoot(extra)
+    return root ? await listRoot(root, max, opts) : 'gone'
+  } catch (err) {
+    console.warn(`[orbit] listing the extra folder ${extra} failed: ${errorMessage(err)}`)
+    return 'unreadable'
+  }
 }
 
 /** git's environment for these reads: never prompting, and in the C locale, so WALK_INSTEAD reads its messages in any language. */

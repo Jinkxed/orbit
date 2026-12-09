@@ -34,6 +34,8 @@ export class FakeAdapter implements ProviderAdapter {
   setEffort?: (runId: string, effort: string | null) => void | Promise<void>
   /** When set, the supervisor tells it model switches (ProviderAdapter.setModel). */
   setModel?: (runId: string, model: string) => void | Promise<void>
+  /** When set, the supervisor tells it a run's extra folders changed (ProviderAdapter.foldersChanged). */
+  foldersChanged?: (runId: string, extraFolders: string[]) => void
   /** When set, the live process's command list (ProviderAdapter.commands). */
   commands?: (runId: string) => Promise<ReportedCommand[] | null>
   /** When set, a command list without a live session (ProviderAdapter.folderCommands). */

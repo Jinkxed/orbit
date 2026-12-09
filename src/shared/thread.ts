@@ -268,6 +268,8 @@ export interface SessionThread {
   renamable: boolean
   /** The working folder, home-relative; null when unknown. */
   folder: string | null
+  /** The folders it works in beside `folder`, home-relative like it; empty when none. */
+  extraFolders: string[]
   /**
    * Where it works now, home-relative, when that is not `folder`: a worktree a Claude session moved into (the work
    * folder Orbit follows, session_work_folders), while it is still there. Relative paths in its thread (images, file
@@ -367,6 +369,8 @@ export interface NewSession extends AgentChoice {
   parent?: { ref: SessionRef; fork: boolean }
   /** The `/` menu command the first message calls, when a row completed it; main refuses it if it has gone since. */
   command?: string
+  /** Absolute folders it works in beside `folder`; main validates them (validateExtraFolders) before anything starts. */
+  extraFolders?: string[]
 }
 
 /** Why Fork waits: forking mid-turn would copy a half-written turn. */
@@ -391,6 +395,8 @@ export interface ChildDefaults {
   effort: string | null
   /** Absolute; null when the session names none. */
   folder: string | null
+  /** The top session's extra folders, absolute; a child the renderer starts begins with them. Empty when none. */
+  extraFolders: string[]
   /** Why Fork is off for a new session on each provider; null when it may fork. */
   forkBlocked: Record<Provider, string | null>
   /** A turn is running in it now: a fork across providers carries its context as of its last finished turn. */

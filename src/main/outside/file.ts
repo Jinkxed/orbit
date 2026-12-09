@@ -252,7 +252,7 @@ export function runRows(
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
       firstMessage: firstLine(instruction),
-      ...folderFields(run.folder, home, 'background', at),
+      ...folderFields(run.folder, home, 'background', at, run.extraFolders),
       lastActivityAt,
       lastTurn: LAST_TURN[run.status],
       recordActivityAt,

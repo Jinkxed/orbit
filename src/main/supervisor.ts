@@ -15,11 +15,15 @@ import type { AnswerResult, PermissionProfile, Provider, RecoveryRecord, Run, Ru
 import { continueBlock, isObserved, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
 import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_CONFIRM_MS, TERMINAL_PROMPT_WAIT_MS, TERMINAL_RECHECK_MAX_MS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
 import { CLOSED_WHILE_ACTIVE, runDisplayTitle, START_NEW_RUN } from '../shared/runs'
+import { usableExtraFolders, validateExtraFolders } from './extraFolders'
+import { FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
+import { markRecorded } from './attachments'
 import { discardKeeper, listKeepers } from './keeper/client'
 import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
 import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
+import { serialByKey } from './serial'
 import { clearDrivenJobs, markContinuedElsewhere, markDriven, unmarkDriven } from './store/external'
 import { getSetting, setSetting } from './store/settings'
 import {
@@ -68,6 +72,8 @@ export interface StartOptions {
   permissionProfile?: PermissionProfile
   /** Where it works: absolute, and it must exist (none for a provider that runs nowhere on this Mac: the dot). */
   folder?: string
+  /** Folders it works in beside `folder` (absolute); validated against it (validateExtraFolders) before anything is written. */
+  extraFolders?: string[]
   /** The full text the agent receives, used instead of the instruction (the run keeps the instruction). */
   firstMessage?: string
   /**
@@ -206,20 +212,8 @@ export const QUITTING = 'Orbit is quitting'
  */
 export class NotSentError extends Error {}
 
-/** The refusals of sends whose message the run recorded first (markRecorded). */
-const recordedRefusals = new WeakSet<object>()
-
-/** Marks `err`, a send's refusal, as one that came after the run recorded the message. Answers `err`. */
-function markRecorded(err: unknown): unknown {
-  if (typeof err === 'object' && err !== null) recordedRefusals.add(err)
-  return err
-}
-
-/**
- * A continueRun refusal that came after the run recorded the message: its log shows the message and says it was not
- * sent, so the message's files stay with that record.
- */
-export const isRecorded = (err: unknown): boolean => typeof err === 'object' && err !== null && recordedRefusals.has(err)
+/** A send refused because the run's saved extra folders no longer all hold (assertExtraFolders); the message says which. */
+class ExtraFoldersRefusal extends Error {}
 
 /**
  * `message` as a provider that runs nowhere on this Mac (the dot) is posted it, with its id (the post's idempotency
@@ -405,6 +399,10 @@ export class RunSupervisor {
   private readonly appHeld = new Map<string, number>()
   /** Per run, its sends to a provider that runs nowhere on this Mac still on their way, and how the run was before them. */
   private readonly remoteSends = new Map<string, { was: Run; fromSeq: number; count: number }>()
+  /** continueRun's extra folder checks, one at a time per run in send order, so a later send's check never ends first. */
+  private readonly folderChecks = serialByKey<string>()
+  /** Runs whose session Orbit is taking back from a process that outlived the last Orbit (reattach), until it is done. */
+  private readonly reattaching = new Set<string>()
 
   constructor(
     private db: DatabaseSync,
@@ -743,10 +741,14 @@ export class RunSupervisor {
   private async reattach(run: Run): Promise<{ back: boolean; why?: string; starting?: true }> {
     const adapter = this.adapters[run.provider]
     if (!adapter.reattach || !run.nativeRef || isObserved(run)) return { back: false }
-    const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
     const message = `Reattach timed out after ${HISTORY_READ_TIMEOUT_MS} ms`
     const abort = new AbortController()
+    this.reattaching.add(run.id)
     try {
+      // A provider is only given the extra folders that pass the check now (usableExtraFolders): all of them, as saved,
+      // when they still do, so a kept child launched with them is not read as stale.
+      const usable = run.extraFoldersSet && !run.extraFoldersError ? { extraFolders: await usableExtraFolders(run.folder, run.extraFolders) } : {}
+      const cfg = { ...this.configFor(run), ...usable, nativeRef: run.nativeRef }
       // A run whose provider is still starting is held, never settled from its record (providerUp); the deadline below
       // times only the reattach itself.
       if (!(await this.providerUp(run.provider))) return { back: false, starting: true }
@@ -764,6 +766,8 @@ export class RunSupervisor {
     } catch (err) {
       console.warn(`[orbit] could not reattach run ${run.id}: ${errorMessage(err)}`)
       return { back: false, why: errorMessage(err) }
+    } finally {
+      this.reattaching.delete(run.id)
     }
   }
 
@@ -892,6 +896,18 @@ export class RunSupervisor {
   }
 
   /**
+   * Why the run's extra folders cannot change now, as far as the runs know, else null. 'sending': a message is on its way
+   * to its session (a send, Send again, a voice hold or a start, each from its send signal until the provider has it or
+   * it ends), so it goes with the list it was checked with. 'reconnecting': Orbit is taking its session back after a
+   * restart (reattach), with the list read as that began. Checked again by the folder setter after its own reads, with
+   * no wait between that check and the save, so no change lands while either is under way.
+   */
+  folderChangeBusy(runId: string): 'sending' | 'reconnecting' | null {
+    if (this.outbox.sending(runId)) return 'sending'
+    return this.reattaching.has(runId) ? 'reconnecting' : null
+  }
+
+  /**
    * How many turns a quit would stop in Orbit's terminals: a TUI holding its run's session (terminalHeld) ends with
    * Orbit. One whose session Orbit reads (observed: filed, as Orbit files Claude's at markContinuedElsewhere) counts
    * while its record shows a turn in progress (the run's status follows it; its process is the TUI, live while it holds
@@ -998,6 +1014,7 @@ export class RunSupervisor {
     signal?.throwIfAborted()
     this.assertOpen()
     const run = this.requireRun(runId)
+    await this.assertExtraFolders(run)
     const adapter = this.adapters[run.provider]
     if (!isCliProvider(run.provider)) throw new Error(TERMINAL_NOT_LOCAL)
     if (!adapter.terminalLaunch) throw new Error(`${AGENT_TERMINAL_TITLE[run.provider]} has no terminal Orbit can open on a session`)
@@ -1127,6 +1144,10 @@ export class RunSupervisor {
       assertFolder(opts.folder)
     }
     if (opts.forkFrom && opts.forkFrom.provider !== provider) throw new Error('A session forks only into its own provider')
+    if (opts.extraFolders?.length && !PROVIDER_TRAITS[provider].local) throw new Error(FOLDERS_NOT_LOCAL)
+    const extraFolders = opts.extraFolders?.length ? await validateExtraFolders(opts.folder ?? null, opts.extraFolders) : []
+    // A quit begun while the folders were read refuses the start, as one begun before: nothing is written.
+    this.assertOpen()
     const defaults = DEFAULT_MODEL[provider]
     const model = opts.model ?? defaults.model
     if (opts.fast && !supportsFast(model, provider)) throw new Error(`Fast mode is not available on ${model}`)
@@ -1142,6 +1163,7 @@ export class RunSupervisor {
         fast: opts.fast === true,
         permissionProfile: opts.permissionProfile ?? 'auto',
         folder: opts.folder ?? '',
+        extraFolders,
         parentRef: opts.parentRef ?? null,
       })
       opts.onCreated?.(created)
@@ -1241,13 +1263,28 @@ export class RunSupervisor {
       this.outbox.assertOpen(runId)
     }
     const { command } = message
-    const run = this.requireRun(runId)
+    // Refused now, visibly, even when it would only queue behind a turn or command (released, it is checked again). On
+    // its way from here, so a Stop begun during the check, even one done by its end, refuses it; checked in send order,
+    // and the run read again after, so what follows starts from the run as it is then.
+    const handle = this.outbox.sendSignal(runId)
+    let run: Run
+    try {
+      await this.folderChecks(runId, () => this.assertExtraFolders(this.requireRun(runId)))
+      this.assertOpen()
+      if (handle.signal.aborted) throw new StopUnderWayError()
+      run = this.requireRun(runId)
+    } catch (err) {
+      handle.done()
+      throw err
+    }
     // An observed run's turns are not Orbit's to wait on (its takeover refuses mid-turn as for any message), and what
     // waited for it cannot go there now.
     if (isObserved(run)) {
       this.dropWaiting(runId)
-      return this.send(runId, message)
+      return this.send(runId, message, true, handle)
     }
+    if (!command && this.outbox.list(runId).length === 0) return this.send(runId, message, true, handle)
+    handle.done()
     // A command never steers into a running turn: it waits for the turn to end. Once anything waits (or is on its way),
     // everything sent after it, text too, waits behind it in the order typed.
     if (this.outbox.list(runId).length > 0 || (command && isActive(run.status))) {
@@ -1255,7 +1292,6 @@ export class RunSupervisor {
       this.notify('onThreadChanged', run)
       return
     }
-    if (!command) return this.send(runId, message)
     // On its way like a released one, so a message sent before the run reads running waits behind it. Refused, those
     // behind it are dropped (after a Stop, once that resolves).
     try {
@@ -1330,7 +1366,7 @@ export class RunSupervisor {
     const handle = this.outbox.sendSignal(runId, entry)
     let failed: { err: unknown } | null = null
     try {
-      await this.send(runId, entry.message, handle, entry)
+      await this.send(runId, entry.message, !released, handle, entry)
     } catch (err) {
       failed = { err }
     }
@@ -1345,6 +1381,11 @@ export class RunSupervisor {
     if (failed && !(failed.err instanceof StopUnderWayError || failed.err instanceof StoppedBeforeSendError)) {
       console.warn(`[orbit] a message waiting behind a command for run ${runId} was not sent: ${errorMessage(failed.err)}`)
     }
+    if (failed?.err instanceof ExtraFoldersRefusal) {
+      // Its thread says why it was not sent, as the refusal of a message typed now does.
+      this.dropWaiting(runId)
+      return this.noteOnRun(runId, failed.err.message)
+    }
     if (failed || handle.stopped) return this.dropWaiting(runId)
     this.releaseIfIdle(runId)
   }
@@ -1353,23 +1394,26 @@ export class RunSupervisor {
    * continueRun's send, once it is not held: records the message and resumes the session to deliver it. `handle`, the
    * send's (sendEntry's for an outbox entry, else its own), aborts when a Stop begins: before the message is recorded
    * that refuses it (StopUnderWayError), after it StoppedBeforeSendError. `entry`'s row goes as the run records it.
+   * `checked`: continueRun checked the run's extra folders just now (a direct send), so deliver does not again.
    */
-  private async send(runId: string, message: UserMessage, handle = this.outbox.sendSignal(runId), entry?: OutboxEntry): Promise<void> {
+  private async send(runId: string, message: UserMessage, checked: boolean, handle = this.outbox.sendSignal(runId), entry?: OutboxEntry): Promise<void> {
     // A Stop begun after this send began, even one already done, keeps it from the session.
     try {
-      await this.deliver(runId, message, handle.signal, entry)
+      await this.deliver(runId, message, handle.signal, checked, entry)
     } finally {
       handle.done()
     }
   }
 
-  private async deliver(runId: string, message: UserMessage, signal: AbortSignal, entry?: OutboxEntry): Promise<void> {
+  private async deliver(runId: string, message: UserMessage, signal: AbortSignal, checked: boolean, entry?: OutboxEntry): Promise<void> {
     // The TUI in Orbit's terminal is the session's one writer while it runs.
     if (this.terminalHeld.has(runId)) throw new Error(TERMINAL_HOLDS)
     // Model and effort picks made before this send reach the session first (settled either way: a refused pick fails
     // no send).
     await this.outbox.settled(runId)
     let run = this.requireRun(runId)
+    // Before anything is taken over or recorded: a saved extra folder that is gone or no longer passes refuses the send.
+    if (!checked) await this.assertExtraFolders(run)
     const takenOver = isObserved(run) ? await this.takeOver(run) : null
     if (takenOver) run = takenOver.run
     const adapter = this.adapters[run.provider]
@@ -1575,29 +1619,51 @@ export class RunSupervisor {
    * or concurrent call finds nothing open and is a no-op ({ ok: false }).
    */
   async resolveDelivery(runId: string, action: 'resend' | 'dismiss', deliverySeq?: number): Promise<{ ok: boolean }> {
+    // The delivery the choice was made on, while it is still open.
+    const chosen = () => {
+      const open = openDeliveryMessage(this.db, runId)
+      return open === null || (deliverySeq !== undefined && open.seq !== deliverySeq) ? null : open
+    }
     if (action === 'resend') {
       this.assertOpen()
       this.outbox.assertOpen(runId)
+      // Nothing open to send (stale, or sent already): a no-op before any check, so it never meets a refusal.
+      if (chosen() === null) return { ok: false }
     }
-    const run = this.requireRun(runId)
-    // Claim synchronously: the read, the checks and the append share one transaction and no await sits between them.
-    // A send that cannot start throws before the append, leaving the delivery open so it can still be dismissed.
-    const open = transaction(this.db, () => {
-      const open = openDeliveryMessage(this.db, runId)
-      if (open === null || (deliverySeq !== undefined && open.seq !== deliverySeq)) return null
-      const { resend } = open.event
-      if (action === 'resend' && resend === 'none') throw new Error(START_NEW_RUN)
-      if (action === 'resend' && resend !== 'fresh') this.assertResumable(run)
-      appendEvent(this.db, runId, { type: 'delivery.resolved' })
-      // The message it is about goes again (a delivery is always of a recorded message).
-      return { resend, sent: open.message! }
-    })
-    if (open === null) return { ok: false }
-    const message: UserMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent), ...requestIdField(open.sent) }
-    if (action === 'dismiss') this.broadcast()
-    else if (open.resend === 'fresh') await this.startFresh(run, message, open.sent.forkedFrom)
-    else await this.continueRun(runId, message)
-    return { ok: true }
+    // A resend is on its way from here to its end, as continueRun's send: a Stop begun during the check, even one done
+    // by its end, refuses it, and the run's folders cannot change until it is sent (folderChangeBusy).
+    const handle = action === 'resend' ? this.outbox.sendSignal(runId) : null
+    try {
+      if (handle) {
+        // A resend goes only with the run's extra folders all still there (assertExtraFolders), checked before the
+        // delivery is claimed, so a refused one stays open to be sent again once the folders are fixed.
+        await this.assertExtraFolders(this.requireRun(runId))
+        this.assertOpen()
+        if (handle.signal.aborted) throw new StopUnderWayError()
+      }
+      // Read after the check; claimed below in one transaction, the open delivery read again there.
+      const run = this.requireRun(runId)
+      // Claim synchronously: the read, the checks and the append share one transaction and no await sits between them.
+      // A send that cannot start throws before the append, leaving the delivery open so it can still be dismissed.
+      const open = transaction(this.db, () => {
+        const open = chosen()
+        if (open === null) return null
+        const { resend } = open.event
+        if (action === 'resend' && resend === 'none') throw new Error(START_NEW_RUN)
+        if (action === 'resend' && resend !== 'fresh') this.assertResumable(run)
+        appendEvent(this.db, runId, { type: 'delivery.resolved' })
+        // The message it is about goes again (a delivery is always of a recorded message).
+        return { resend, sent: open.message! }
+      })
+      if (open === null) return { ok: false }
+      const message: UserMessage = { text: open.sent.text, images: open.sent.images ?? [], ...withCommand(open.sent), ...requestIdField(open.sent) }
+      if (action === 'dismiss') this.broadcast()
+      else if (open.resend === 'fresh') await this.startFresh(run, message, open.sent.forkedFrom)
+      else await this.continueRun(runId, message)
+      return { ok: true }
+    } finally {
+      handle?.done()
+    }
   }
 
   /**
@@ -1643,11 +1709,17 @@ export class RunSupervisor {
     this.assertOpen()
     // Not while the run's Stop is under way, nor across one that begins while the session resumes.
     this.outbox.assertOpen(runId)
-    const run = this.requireRun(runId)
-    const cfg = { ...this.configFor(run), nativeRef }
     const handle = this.outbox.sendSignal(runId)
     try {
+      // Its session is resumed with the run's extra folders: one gone, or no longer passing, refuses voice as a send.
+      await this.assertExtraFolders(this.requireRun(runId))
+      this.assertOpen()
+      assertNotStopped(handle.signal)
+      const run = this.requireRun(runId)
+      const cfg = { ...this.configFor(run), nativeRef }
       await this.adapters[run.provider].resume(cfg, handle.signal)
+      // A model, speed or effort picked while it resumed reaches it inside the hold.
+      await this.syncLaunch(run.id, cfg)
       // A Stop that began meanwhile: refused, whether or not the adapter's resume read the signal.
       assertNotStopped(handle.signal)
     } catch (err) {
@@ -1657,7 +1729,6 @@ export class RunSupervisor {
     } finally {
       handle.done()
     }
-    await this.syncLaunch(run.id, cfg)
   }
 
   /**
@@ -1954,7 +2025,8 @@ export class RunSupervisor {
    * A model, speed or effort Chad changed while the run's session was being started or resumed (setModel, setFast and
    * setEffort found no session to tell) reaches it now: the session was made from the config read before. A model or
    * effort the CLI refuses here does not fail the run, whose turn already runs: the run goes back to the one its
-   * session has, so the pickers show what the CLI runs, and the refusal is logged.
+   * session has, so the pickers show what the CLI runs, and the refusal is logged. Extra folders never change meanwhile:
+   * the setter refuses while a message is on its way or the session is taken back (folderChangeBusy).
    */
   private async syncLaunch(runId: string, cfg: RunConfig): Promise<void> {
     const run = getRun(this.db, runId)
@@ -2001,11 +2073,47 @@ export class RunSupervisor {
     return this.adapters[provider].cliVersion?.() ?? Promise.resolve(null)
   }
 
+  /**
+   * Refuses a run whose saved extra folders no longer all hold (the spec: gone, or no longer passing the checks), or do
+   * not read (Run.extraFoldersError). A gone one is refused with its own copy, any other failure with the validator's
+   * message (validateExtraFolders). Replies delivered into another app's live process (deliveredLive, sessions.ts) are
+   * not checked: Orbit's extra folders do not apply to a process it did not launch.
+   */
+  private async assertExtraFolders(run: Run): Promise<void> {
+    if (run.extraFoldersError) throw new ExtraFoldersRefusal(run.extraFoldersError)
+    if (run.extraFolders.length === 0) return
+    try {
+      await validateExtraFolders(run.folder, run.extraFolders)
+    } catch (err) {
+      throw new ExtraFoldersRefusal(errorMessage(err))
+    }
+  }
+
+  /** Records `message` as a notice on the run's thread (runNotices), and tells an open view. */
+  private noteOnRun(runId: string, message: string): void {
+    const run = getRun(this.db, runId)
+    if (!run) return
+    appendEvent(this.db, runId, { type: 'notice', message })
+    this.notify('onThreadChanged', run)
+  }
+
+  /**
+   * Run `run`'s extra folders changed to `folders` (setRunExtraFolders): its adapter applies them to a live session, and
+   * the board and its thread view are told, so the card's and header's count show the list saved.
+   */
+  extraFoldersChanged(run: Run, folders: string[]): void {
+    this.adapters[run.provider].foldersChanged?.(run.id, folders)
+    this.broadcast()
+    this.notify('onThreadChanged', run)
+  }
+
   private configFor(run: Run): RunConfig {
     const chrome = this.opts.chrome?.(run.provider)
     return {
       runId: run.id,
       folder: run.folder,
+      // Named whenever Orbit has decided them, even as none, so a provider takes away folders a session held before.
+      ...(run.extraFoldersSet ? { extraFolders: run.extraFolders } : {}),
       model: run.model,
       ...(run.effort ? { effort: run.effort } : {}),
       // Orbit's own runs name their speed both ways, so a speed turned off sticks across a resume.

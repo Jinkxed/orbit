@@ -16,10 +16,12 @@ describe('per-session drafts', () => {
     updateDraft(draftFor(drafts, 'note'), { problem: 'report.pdf is over the size limit, so it was left out' })
     updateDraft(draftFor(drafts, 'reading'), { reading: { count: 1, bytes: 10 } })
     updateDraft(draftFor(drafts, 'sending'), { sending: true })
+    // Every extra folder taken out of a child's box is a pick of none, kept so the box does not show its session's again.
+    updateDraft(draftFor(drafts, 'no folders'), { extraFolders: [] })
     draftFor(drafts, 'shown').listeners.add(() => {})
     draftFor(drafts, 'emptied')
     draftFor(drafts, 'next')
-    expect([...drafts.keys()].sort()).toEqual(['attached', 'next', 'note', 'reading', 'sending', 'shown', 'typed'])
+    expect([...drafts.keys()].sort()).toEqual(['attached', 'next', 'no folders', 'note', 'reading', 'sending', 'shown', 'typed'])
   })
 
   it('moves a draft to its session’s new key, but never over a draft that key already holds', () => {

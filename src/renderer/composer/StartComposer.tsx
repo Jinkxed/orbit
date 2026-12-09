@@ -1,0 +1,301 @@
+import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
+import { useEffect, useState } from 'react'
+import { choiceForModel, findModel, startingChoice } from '../../shared/models'
+import { withImages } from '../../shared/attachments'
+import { ORBIT_COMMANDS } from '../../shared/commands'
+import type { Attachment } from '../../shared/attachments'
+import { SCRATCH, FORK_CONTEXT_AS_OF } from '../../shared/thread'
+import type { NewSession } from '../../shared/thread'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
+import { isPermissionProfile } from '../../shared/types'
+import type { AgentChoice, OrbitBridge, PermissionProfile } from '../../shared/types'
+import { folderName } from '../board/folders'
+import { errorMessage } from '../../shared/errors'
+import { sameFolders } from '../../shared/extraFolders'
+import { useAction } from '../state/useAction'
+import { useAgents } from '../state/useAgents'
+import { dotUnavailable } from '../../shared/dot'
+import { useDot } from '../state/useDot'
+import { useSettingsChoice } from '../state/useSettingsChoice'
+import type { VoiceStart } from '../views'
+import { useEndSessionVoice } from '../voice/VoiceProvider'
+import { ComposerShell, HELD, type ShellProps } from './ComposerShell'
+import { updateDraft, useDraftHolder, useDraftValue } from './drafts'
+import { FolderPicker } from './FolderPicker'
+import { NO_FOLDERS, useExtraFolders, useRecentFolders } from './FolderSet'
+import { ModelPicker } from './ModelPicker'
+import { PermissionPicker } from './PermissionPicker'
+import { EffortPicker } from './RunSettings'
+import { useShownChoice } from './send'
+import type { ComposerMode } from './SessionComposer'
+import shared from '../shared.module.css'
+import styles from './SessionComposer.module.css'
+
+export const FOLDER_KEY = 'composer.folder'
+export const PERMISSION_KEY = 'composer.permission'
+
+type StartComposerMode = Extract<ComposerMode, { kind: 'start' }>
+type Settings = OrbitBridge['settings']
+
+type StartHow = 'fresh' | 'fork'
+
+/** The board's composer: model, folder and permission pickers; sends start a session (under a card, in child mode). */
+export function StartComposer({ mode, blocked = null, note = null, draft, ...shell }: ShellProps & { mode: StartComposerMode }) {
+  const action = useAction()
+  const picks = useStartPicks(mode)
+  const sending = action.busy
+  useEndSessionVoice()
+  const child = mode.child ?? null
+  const [how, setHow] = useState<StartHow>('fresh')
+  // Bumped by `/model`, which opens the model picker.
+  const [modelRequest, setModelRequest] = useState(0)
+  // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session.
+  const forkBlocked = child?.defaults.forkBlocked[picks.choice.provider] ?? null
+  const forking = how === 'fork' && !forkBlocked
+  // Across providers a fork carries the parent's context, read from its record as it stands: while the parent works,
+  // that is as of its last finished turn.
+  const forkAcross = forking && child !== null && child.defaults.provider !== picks.choice.provider
+  const forkNote = forkAcross && child?.defaults.live ? FORK_CONTEXT_AS_OF : null
+  // A provider that cannot fork puts the choice back to Fresh, so returning to one that can does not fork unasked.
+  useEffect(() => {
+    if (forkBlocked) setHow('fresh')
+  }, [forkBlocked])
+  // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
+  // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
+  const traits = PROVIDER_TRAITS[picks.choice.provider]
+  const dot = useDot().status
+  // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
+  const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
+  const folder = traits.local ? picks.folder : SCRATCH
+  // Extra folders are held in the box's draft until a session starts (so the board's outlive opening a card, as its text
+  // does; a child begins with its top session's), and go only to a provider that runs on this Mac: the dot keeps them
+  // for a switch back, and sends none. Main refuses any it will not take, the main folder among them, at the start. A
+  // list back to the box's own (none, or a child's top session's) is no pick, so the draft holds nothing to keep.
+  const kept = useDraftHolder(draft)
+  const own = child?.defaults.extraFolders ?? NO_FOLDERS
+  const extras = useDraftValue(kept, 'extraFolders') ?? own
+  const extraFolders = traits.local && extras.length > 0 ? { extraFolders: extras } : {}
+  const folders = useExtraFolders(action, {
+    extras,
+    main: picks.folder,
+    recent: picks.recent,
+    save: async (next) => updateDraft(kept, { extraFolders: sameFolders(next, own) ? null : next }),
+    chooseFolder: mode.chooseFolder,
+  })
+  const newSession = (text: string, images: Attachment[], command?: string): NewSession => ({
+    ...picks.choice, folder: folder!, permissionProfile: picks.permission, text,
+    ...extraFolders,
+    ...withImages(images),
+    ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
+    ...(command === undefined ? {} : { command }),
+  })
+  // A fork across providers starts with the parent's context around Chad's words, never a command: no menu there.
+  const folderCheck = useFolderCheck(mode, picks)
+  // A session started takes the draft's folders with it, as the box's text goes.
+  const start = async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
+    const started = await folderCheck.start(input, said)
+    if (started !== HELD) updateDraft(kept, { extraFolders: null })
+    return started
+  }
+  return (
+    <ComposerShell
+      {...shell}
+      draft={kept}
+      action={action}
+      blocked={blocked ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      note={note ?? forkBlocked ?? forkNote}
+      canSend={folder !== null}
+      settingsError={picks.error}
+      lead={
+        <>
+          {child && (
+            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
+              <Text variant="body-sm" tone="secondary" as="span">
+                New child session in this card
+              </Text>
+              <Button hierarchy="ghost" size="xs" onClick={child.onCancel} disabled={sending}>
+                Cancel
+              </Button>
+            </HStack>
+          )}
+          {folderCheck.suggested && picks.folder && traits.local && (
+            <HStack gap="gap-sm" align="center" justify="between" className={styles.lead} role="status">
+              <Text variant="body-sm" tone="secondary" as="span">
+                This reads like work in {folderName(folderCheck.suggested)}
+              </Text>
+              {/* Folder names read exactly as on disk. */}
+              <HStack gap="gap-xs" align="center">
+                <Button hierarchy="secondary" size="xs" className={shared.verbatimControl} onClick={folderCheck.switchFolder} disabled={sending}>
+                  Start in {folderName(folderCheck.suggested)}
+                </Button>
+                <Button hierarchy="ghost" size="xs" className={shared.verbatimControl} onClick={folderCheck.keep} disabled={sending}>
+                  Keep {folderName(picks.folder)}
+                </Button>
+              </HStack>
+            </HStack>
+          )}
+        </>
+      }
+      commands={{
+        target: traits.local && picks.folder && !forkAcross ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        // Its files all the same: the fork's first message is Chad's words inside the parent's context.
+        files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        fileExtras: traits.local ? extras : NO_FOLDERS,
+        orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
+      }}
+      onSend={(text, images, command) => start(newSession(text, images, command))}
+      onVoiceStart={(text, images) => start(newSession(text, images), { said: text })}
+      resend={folderCheck.resend}
+      folders={traits.local ? folders.menu : undefined}
+      pickers={
+        <>
+          {/* A child session never runs on a provider that keeps one conversation of its own (the dot). */}
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} />
+          <EffortPicker
+            model={picks.choice.model}
+            provider={picks.choice.provider}
+            effort={picks.choice.effort}
+            disabled={sending}
+            onPick={(effort) => picks.setPicked({ ...picks.choice, effort })}
+          />
+          {traits.local && (
+            <>
+              <FolderPicker
+                value={picks.folder}
+                recent={picks.recent}
+                disabled={sending}
+                onChange={picks.setFolder}
+                onChoose={() =>
+                  void action.run(async () => {
+                    const picked = await mode.chooseFolder()
+                    if (picked) picks.setFolder(picked)
+                  })
+                }
+              />
+              <PermissionPicker value={picks.permission} disabled={sending} onChange={picks.setPermission} />
+            </>
+          )}
+          {child && (
+            <ToggleGroup
+              aria-label="Start from"
+              items={[
+                { value: 'fresh', label: 'Fresh', disabled: sending },
+                { value: 'fork', label: 'Fork', disabled: sending || forkBlocked !== null },
+              ]}
+              value={forking ? 'fork' : 'fresh'}
+              onValueChange={(v) => setHow(v as StartHow)}
+            />
+          )}
+          {traits.local && folders.chips}
+        </>
+      }
+    />
+  )
+}
+
+/**
+ * The wrong-folder check on a new session's start (mode.checkFolder): a message main finds confidently belongs in
+ * another recent folder is held, and `suggested` names that folder until Chad picks: `switchFolder` starts it there,
+ * `keep` where it was going. A message let go, or one whose check failed (the failure shows), goes unchecked when sent
+ * again, until it starts.
+ */
+function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof useStartPicks>, 'folder' | 'setFolder'>) {
+  // The message checked last and the voice that started it, if any: held while `suggested` names a folder, let go
+  // (sent again unchecked, still by voice) once it is null.
+  const [pending, setPending] = useState<{ text: string; voice: VoiceStart | undefined; suggested: string | null } | null>(null)
+  const [resend, setResend] = useState(0)
+  // Another folder picked by hand answers the question.
+  useEffect(() => setPending((p) => (p?.suggested ? null : p)), [picks.folder])
+  const release = (folder?: string) => {
+    if (folder) picks.setFolder(folder)
+    setPending((p) => p && { ...p, suggested: null })
+    setResend((n) => n + 1)
+  }
+  return {
+    suggested: pending?.suggested ?? null,
+    resend,
+    switchFolder: () => pending?.suggested && release(pending.suggested),
+    keep: () => release(),
+    start: async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
+      const same = pending?.text === input.text
+      const letGo = same && pending.suggested === null
+      // The same message sent again, from the box or a button, is still the spoken start it was.
+      const voice = said ?? (same ? pending.voice : undefined)
+      // A provider that runs nowhere on this Mac (the dot) has no folder to be wrong about.
+      if (mode.checkFolder && !letGo && PROVIDER_TRAITS[input.provider].local) {
+        let suggested: string | null
+        try {
+          suggested = await mode.checkFolder(input.folder, input.text)
+        } catch (err) {
+          setPending({ text: input.text, voice, suggested: null })
+          throw new Error(`Orbit could not check the folder (${errorMessage(err)}). Send again to start anyway.`)
+        }
+        if (suggested) {
+          setPending({ text: input.text, voice, suggested })
+          return HELD
+        }
+        setPending(null)
+      }
+      const started = await (voice ? mode.onStart(input, voice) : mode.onStart(input))
+      setPending(null)
+      return started
+    },
+  }
+}
+
+const readFolder = (settings: Settings) => settings.get(FOLDER_KEY)
+const noFolder = async () => null
+/** The remembered composer permission, else Auto. The Tasks page's sends start sessions with it too. */
+export const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
+  const stored = await settings.get(PERMISSION_KEY)
+  return isPermissionProfile(stored) ? stored : 'auto'
+}
+
+/**
+ * The board composer's picks: the model (the preferred agent's default to begin), the folder (the remembered one, else
+ * the newest recent one) and the permission profile (remembered, else Auto). Folder and permission are saved as they
+ * change; a failed save puts the pick back; `error` is why a remembered pick could not be read or saved.
+ */
+function useStartPicks(mode: StartComposerMode) {
+  const child = mode.child?.defaults ?? null
+  const { preferred, saved } = useAgents()
+  // Follows the preferred agent and the default stored in Settings (detection can settle it after mount, and Settings can
+  // change it under a covered board) until a model is picked here; a pick then stays, unless its provider is hidden (then
+  // the preferred agent's).
+  const [picked, setPicked] = useState<AgentChoice | null>(null)
+  const choice = useShownChoice(
+    picked ?? (child && findModel(child.model, child.provider) ? choiceForModel(child.model, child.fast, child, child.provider) : startingChoice(preferred, saved, child?.fast)),
+    child !== null,
+  )
+  // A child session's folder: the top session's to begin, then Chad's pick; held here, never read from or saved to the
+  // board's remembered folder.
+  const [childFolder, setChildFolder] = useState(child?.folder ?? null)
+  // Read once on mount: the caller may pass a fresh mode object, and fresh functions, each render.
+  const { list: read, set: setRead } = useRecentFolders(mode.folders)
+  const recentLoaded = read !== null
+  const recent = read === null ? NO_FOLDERS : child?.folder && !read.includes(child.folder) ? [child.folder, ...read] : read
+  const folder = useSettingsChoice<string | null>(mode.settings, null, child ? noFolder : readFolder)
+  const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
+
+  return {
+    choice,
+    setPicked,
+    // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
+    // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.
+    folder: child
+      ? (childFolder ?? recent[0] ?? null)
+      : folder.value === SCRATCH || (folder.value !== null && recent.includes(folder.value))
+        ? folder.value
+        : (recent[0] ?? SCRATCH),
+    recent,
+    permission: permission.value,
+    ready: recentLoaded && folder.ready,
+    error: folder.error ?? permission.error,
+    setFolder: (next: string) => {
+      if (next !== SCRATCH) setRead((list) => (list?.includes(next) ? list : [next, ...(list ?? [])]))
+      if (child) setChildFolder(next)
+      else folder.write(next, [[FOLDER_KEY, next]])
+    },
+    setPermission: (next: PermissionProfile) => permission.write(next, [[PERMISSION_KEY, next]]),
+  }
+}

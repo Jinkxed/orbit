@@ -294,6 +294,7 @@ describe('outsideRows', () => {
       sync: null,
       firstMessage: '/plan the migration next',
       folder: '~',
+      extraFolders: [],
       lastActivityAt: new Date(NOW - 1_000).toISOString(),
       lastTurn: null,
       recordActivityAt: null,

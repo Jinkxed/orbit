@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
-import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
+import { EMPTY_MESSAGE, TASKS_IMAGES_ONLY, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
 import { type AgentActionResult, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { deferred } from '../deferred'
@@ -30,7 +30,8 @@ const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIp
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
-const { dbPath } = await import('../../src/main/paths')
+const { attachmentsDir, dbPath } = await import('../../src/main/paths')
+const { markRecorded } = await import('../../src/main/attachments')
 const { openDb } = await import('../../src/main/store/db')
 const { RunSupervisor, STOP_UNDER_WAY } = await import('../../src/main/supervisor')
 const { FakeAdapter } = await import('../../src/main/providers/fake')
@@ -980,7 +981,7 @@ describe('outside session channels', () => {
       await call('orbit:tasks:move', a, g.id)
       await call('orbit:tasks:move', b, g.id)
       const choice = { provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: DEFAULT_MODEL.claude.effort ?? null, fast: false }
-      const req = { groupId: g.id, todoIds: [a, b], held: [], folder: null, screens: {}, choice, permissionProfile: 'auto' }
+      const req = { groupId: g.id, todoIds: [a, b], held: [], folder: null, extraFolders: [], screens: {}, choice, permissionProfile: 'auto' }
       const sent = await windowEvents()
 
       await expect(call('orbit:tasks:send', { ...req, choice: { ...choice, model: 'claude-nope-1' } })).rejects.toThrow('Unknown claude model claude-nope-1')
@@ -990,6 +991,9 @@ describe('outside session channels', () => {
       await expect(call('orbit:tasks:send', { ...req, choice: null })).rejects.toThrow('Invalid agent choice')
       await expect(call('orbit:tasks:send', { ...req, permissionProfile: 'root' })).rejects.toThrow('Invalid permission profile')
       await expect(call('orbit:tasks:send', { ...req, screens: undefined })).rejects.toThrow('Invalid screens')
+      await expect(call('orbit:tasks:send', { ...req, extraFolders: undefined })).rejects.toThrow('Extra folders must be a list of folder paths')
+      await expect(call('orbit:tasks:send', { ...req, extraFolders: 'docs' })).rejects.toThrow('Extra folders must be a list of folder paths')
+      await expect(call('orbit:tasks:send', { ...req, extraFolders: [3] })).rejects.toThrow('Extra folders must be a list of folder paths')
       await expect(call('orbit:tasks:send', { ...req, screens: [] })).rejects.toThrow('Invalid screens')
       await expect(call('orbit:tasks:send', { ...req, screens: { [a]: 3 } })).rejects.toThrow('Invalid screens')
       expect(claude.callsOf('start')).toEqual([])
@@ -1176,7 +1180,7 @@ describe('Tasks channels', () => {
     const runner = { tell: vi.fn(async () => ({ reply: 'Noted.' })), status: vi.fn(() => ({ paused: 'model overloaded' })), resume: vi.fn() }
     const call = setup(runner)
     await expect(call('orbit:foryou:tell', '  close the vendor one  ')).resolves.toEqual({ reply: 'Noted.' })
-    expect(runner.tell).toHaveBeenCalledWith('close the vendor one')
+    expect(runner.tell).toHaveBeenCalledWith('close the vendor one', [])
     await expect(call('orbit:foryou:status')).resolves.toEqual({ paused: 'model overloaded' })
     await call('orbit:foryou:resume')
     expect(runner.resume).toHaveBeenCalledTimes(1)
@@ -1189,6 +1193,116 @@ describe('Tasks channels', () => {
     await expect(call('orbit:foryou:tell', '   ')).rejects.toThrow(/Invalid message/)
     await expect(call('orbit:foryou:tell', 'x'.repeat(4_001))).rejects.toThrow(/at most 4000/)
     expect(runner.tell).not.toHaveBeenCalled()
+  })
+
+  it('tell saves the images it carries and hands the runner the stored ones', async () => {
+    const runner = { tell: vi.fn(async () => ({ reply: null })), status: vi.fn(), resume: vi.fn() }
+    const call = setup(runner)
+    await call('orbit:foryou:tell', '', [{ mediaType: 'image/png', data: Buffer.from('png').toString('base64') }])
+    const [text, images] = runner.tell.mock.calls[0] as unknown as [string, { mediaType: string; path: string }[]]
+    expect(text).toBe('')
+    expect(images).toHaveLength(1)
+    expect(images[0]).toMatchObject({ mediaType: 'image/png' })
+    expect(existsSync(images[0]!.path)).toBe(true)
+  })
+
+  it('extraFolders starts empty; setExtraFolders validates, saves the cleaned list as tasks.extraFolders and answers it', async () => {
+    const call = setup()
+    const extra = join(root, 'docs')
+    mkdirSync(extra)
+    await expect(call('orbit:foryou:extraFolders')).resolves.toEqual([])
+    await expect(call('orbit:foryou:setExtraFolders', 'docs')).rejects.toThrow('Extra folders must be a list of folder paths')
+    await expect(call('orbit:foryou:setExtraFolders', [join(root, 'gone')])).rejects.toThrow(/is gone: remove it to send/)
+    expect(await call('orbit:foryou:setExtraFolders', [extra, extra])).toEqual([realpathSync(extra)])
+    expect(JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'tasks.extraFolders'").get()!['value'] as string)).toEqual([realpathSync(extra)])
+    await expect(call('orbit:foryou:extraFolders')).resolves.toEqual([realpathSync(extra)])
+    expect(await call('orbit:foryou:setExtraFolders', [])).toEqual([])
+    await expect(call('orbit:foryou:extraFolders')).resolves.toEqual([])
+  })
+
+  it('a corrupt or non-list tasks.extraFolders setting is an error, never an empty list', async () => {
+    const call = setup()
+    for (const bad of ['{nope', '"docs"', '[1]']) {
+      db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('tasks.extraFolders', ?)").run(bad)
+      await expect(call('orbit:foryou:extraFolders')).rejects.toThrow(/could not be read/)
+    }
+  })
+
+  it('a tell the runner refused before sending removes the images it saved', async () => {
+    let saved: string[] = []
+    const runner = {
+      tell: vi.fn(async (_t: string, images: { path: string }[]) => {
+        saved = images.map((i) => i.path)
+        throw new Error('Tasks is off')
+      }),
+      status: vi.fn(),
+      resume: vi.fn(),
+    }
+    const call = setup(runner)
+    await expect(call('orbit:foryou:tell', 'hi', [{ mediaType: 'image/png', data: Buffer.from('png').toString('base64') }])).rejects.toThrow('Tasks is off')
+    expect(saved).toHaveLength(1)
+    expect(existsSync(saved[0]!)).toBe(false)
+  })
+
+  it('tell refuses a file that is not an image, before saving anything or reaching the runner', async () => {
+    const runner = { tell: vi.fn(async () => ({ reply: null })), status: vi.fn(), resume: vi.fn() }
+    const call = setup(runner)
+    const png = { mediaType: 'image/png', data: Buffer.from('png').toString('base64') }
+    const log = { mediaType: 'text/plain', name: 'run.log', data: Buffer.from('log').toString('base64') }
+    const pdf = { mediaType: 'application/pdf', name: 'spec.pdf', data: Buffer.from('%PDF').toString('base64') }
+    await expect(call('orbit:foryou:tell', 'read this', [png, log])).rejects.toThrow(new Error(TASKS_IMAGES_ONLY))
+    await expect(call('orbit:foryou:tell', '', [pdf])).rejects.toThrow(new Error(TASKS_IMAGES_ONLY))
+    expect(TASKS_IMAGES_ONLY).toBe('Tasks reads only images: attach a PNG, JPEG, GIF or WebP file')
+    expect(runner.tell).not.toHaveBeenCalled()
+    expect(existsSync(attachmentsDir()) ? readdirSync(attachmentsDir()) : []).toEqual([])
+  })
+
+  it('a tell refused after the runner sent it keeps the images it saved, with the message it recorded', async () => {
+    let saved: string[] = []
+    const runner = {
+      tell: vi.fn(async (_t: string, images: { path: string }[]) => {
+        saved = images.map((i) => i.path)
+        throw markRecorded(new Error('Tasks did not answer'))
+      }),
+      status: vi.fn(),
+      resume: vi.fn(),
+    }
+    const call = setup(runner)
+    await expect(call('orbit:foryou:tell', 'hi', [{ mediaType: 'image/png', data: Buffer.from('png').toString('base64') }])).rejects.toThrow('Tasks did not answer')
+    expect(saved).toHaveLength(1)
+    expect(existsSync(saved[0]!)).toBe(true)
+  })
+
+  it('setExtraFolders and setGroupExtraFolders take out one of two gone folders, keeping the other unread', async () => {
+    const call = setup()
+    const a = join(root, 'docs')
+    const b = join(root, 'notes')
+    mkdirSync(a)
+    mkdirSync(b)
+    const [ra, rb] = [realpathSync(a), realpathSync(b)]
+    expect(await call('orbit:foryou:setExtraFolders', [a, b])).toEqual([ra, rb])
+    const group = (await call('orbit:tasks:createGroup', 'Docs')) as { id: string }
+    expect(await call('orbit:tasks:setGroupExtraFolders', group.id, [a, b])).toEqual([ra, rb])
+    rmSync(a, { recursive: true })
+    rmSync(b, { recursive: true })
+    expect(await call('orbit:foryou:setExtraFolders', [rb])).toEqual([rb])
+    expect(await call('orbit:tasks:setGroupExtraFolders', group.id, [rb])).toEqual([rb])
+    // A group with no list of its own shows the Tasks defaults: taking one of those out keeps the rest unread too.
+    const plain = (await call('orbit:tasks:createGroup', 'Plain')) as { id: string }
+    expect(await call('orbit:tasks:setGroupExtraFolders', plain.id, [])).toEqual([])
+    await expect(call('orbit:tasks:setGroupExtraFolders', plain.id, [rb])).rejects.toThrow(/is gone/)
+  })
+
+  it('setGroupExtraFolders validates and saves a live group\'s extras; an unknown group rejects', async () => {
+    const call = setup()
+    const extra = join(root, 'docs')
+    mkdirSync(extra)
+    const group = (await call('orbit:tasks:createGroup', 'Docs')) as { id: string }
+    await expect(call('orbit:tasks:setGroupExtraFolders', group.id, [join(root, 'gone')])).rejects.toThrow(/is gone/)
+    expect(await call('orbit:tasks:setGroupExtraFolders', group.id, [extra])).toEqual([realpathSync(extra)])
+    const groups = ((await call('orbit:tasks:groups')) as { groups: { id: string; extraFolders: string[] }[] }).groups
+    expect(groups.find((g) => g.id === group.id)!.extraFolders).toEqual([realpathSync(extra)])
+    await expect(call('orbit:tasks:setGroupExtraFolders', 'nope', [])).rejects.toThrow()
   })
 
   it('before the runner starts, tell says so, nothing is paused and resume does nothing', async () => {
@@ -1512,6 +1626,34 @@ describe('session channels', () => {
     const child = (await call('orbit:sessions:start', { ...VALID(root), parent: { ref: { type: 'run', id: parent.id }, fork: false } })) as { id: string }
     const rows = (await call('orbit:sessions:list')) as { id: string; parentId: string | null }[]
     expect(rows.find((r) => r.id === child.id)!.parentId).toBe(parent.id)
+  })
+
+  it('setExtraFolders validates its arguments, saves the cleaned list and answers it; an unknown run rejects', async () => {
+    const { call } = setup()
+    const work = join(root, 'work')
+    mkdirSync(work)
+    const run = (await call('orbit:sessions:start', VALID(work))) as { id: string }
+    const extra = join(root, 'docs')
+    mkdirSync(extra)
+    const ref = { type: 'run', id: run.id }
+    await expect(call('orbit:sessions:setExtraFolders', 'run:x', [])).rejects.toThrow(/Invalid session/)
+    await expect(call('orbit:sessions:setExtraFolders', ref, 'docs')).rejects.toThrow('Extra folders must be a list of folder paths')
+    await expect(call('orbit:sessions:setExtraFolders', ref, [42])).rejects.toThrow('Extra folders must be a list of folder paths')
+    await expect(call('orbit:sessions:setExtraFolders', { type: 'run', id: 'nope' }, [])).rejects.toThrow('Unknown run nope')
+    expect(await call('orbit:sessions:setExtraFolders', ref, [extra, extra])).toEqual([realpathSync(extra)])
+    expect(((await call('orbit:sessions:list')) as { id: string; extraFolders: string[] }[]).find((r) => r.id === run.id)!.extraFolders).toEqual([expect.stringContaining('docs')])
+    expect(await call('orbit:sessions:setExtraFolders', ref, [])).toEqual([])
+  })
+
+  it('a session starts with the extra folders it carries; a non-array is refused', async () => {
+    const { call, claude } = setup()
+    const work = join(root, 'work')
+    const extra = join(root, 'notes')
+    mkdirSync(work)
+    mkdirSync(extra)
+    await expect(call('orbit:sessions:start', { ...VALID(work), extraFolders: 'notes' })).rejects.toThrow('Extra folders must be a list of folder paths')
+    await call('orbit:sessions:start', { ...VALID(work), extraFolders: [extra] })
+    expect(claude.callsOf('start').at(-1)!.cfg.extraFolders).toEqual([realpathSync(extra)])
   })
 
   it('watch and unwatch pass a validated ref to the watches', async () => {
@@ -2397,6 +2539,51 @@ describe('file channel', () => {
       await expect(call('orbit:files:list', bad)).rejects.toThrow('Invalid command target')
     }
     await expect(call('orbit:files:list', { provider: 'claude', folder: join(root, 'gone') })).rejects.toThrow('is not there')
+  })
+
+  it('orbit:files:list adds the extra folders of a run and of a new session, as absolute paths', async () => {
+    const claude = new FakeAdapter('claude')
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const work = join(root, 'work')
+    const extra = join(root, 'notes')
+    mkdirSync(work)
+    mkdirSync(extra)
+    writeFileSync(join(work, 'main.ts'), 'main')
+    writeFileSync(join(extra, 'todo.md'), 'todo')
+    const both = { files: ['main.ts', join(realpathSync(extra), 'todo.md')], truncated: false, roots: [realpathSync(extra)] }
+    // A new session lists its form's extras; a malformed list is no target.
+    expect(await call('orbit:files:list', { provider: 'claude', folder: work }, [realpathSync(extra)])).toEqual(both)
+    await expect(call('orbit:files:list', { provider: 'claude', folder: work }, ['relative'])).rejects.toThrow('Invalid command target')
+    await expect(call('orbit:files:list', { provider: 'claude', folder: work }, 'notes')).rejects.toThrow('Invalid command target')
+    // A new Scratch session has no files yet, only its extras'.
+    expect(await call('orbit:files:list', { provider: 'claude', folder: 'scratch' }, [realpathSync(extra)])).toEqual({ files: [join(realpathSync(extra), 'todo.md')], truncated: false, roots: [realpathSync(extra)] })
+    expect(await call('orbit:files:list', { provider: 'claude', folder: 'scratch' })).toEqual({ files: [], truncated: false })
+    // A run lists the extras it saved.
+    const start = { provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, folder: work, permissionProfile: 'auto', text: 'Placeholder task', extraFolders: [extra] }
+    const run = (await call('orbit:sessions:start', start)) as { id: string }
+    expect(await call('orbit:files:list', { runId: run.id })).toEqual(both)
+  })
+
+  it("orbit:files:list never reads a new session's extras Start would refuse, nor more than a session takes", async () => {
+    registerIpc(db, new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}), NO_JOBS, { agents: AGENTS })
+    const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+    const work = join(root, 'work')
+    const extra = join(root, 'notes')
+    const secret = join(root, 'repo', '.git')
+    mkdirSync(work)
+    mkdirSync(extra)
+    mkdirSync(secret, { recursive: true })
+    writeFileSync(join(extra, 'todo.md'), 'todo')
+    writeFileSync(join(secret, 'config'), 'secret')
+    writeFileSync(join(work, 'main.ts'), 'main')
+    // A protected folder, one inside the main folder and the filesystem root are left out; the others are listed.
+    const listed = (await call('orbit:files:list', { provider: 'claude', folder: work }, [realpathSync(secret), join(realpathSync(work), 'sub'), '/', realpathSync(extra)])) as { files: string[]; roots?: string[] }
+    expect(listed.files).toEqual(['main.ts', join(realpathSync(extra), 'todo.md')])
+    expect(listed.roots).toEqual([join(realpathSync(work), 'sub'), realpathSync(extra)])
+    const many = Array.from({ length: 9 }, (_, i) => join(root, `f${i}`))
+    await expect(call('orbit:files:list', { provider: 'claude', folder: work }, many)).rejects.toThrow(/at most 8/)
   })
 })
 

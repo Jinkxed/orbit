@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -186,5 +186,104 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('gemini sessions (live)', () 
       restarted.dispose()
     }
     expect(readFileSync(geminiRecordPath(source.nativeRef), 'utf8')).toBe(sourceRecord)
+  })
+
+  // Extra folders (TOOL-377). Each file is named, never given a path, so agy finds it only in a folder it was handed as
+  // part of its workspace (additionalDirectories); under auto a read it had to ask for would open a card, which fails.
+  // The second folder is added to the live session between turns, as Orbit's supervisor does: foldersChanged, then the
+  // send's resume with the new list, then the send.
+  it('reads a file in an extra folder it started with, and in one added mid-session', { timeout: 400_000 }, async () => {
+    const runId = 'live-extra-folders'
+    const first = temp('orbit-live-gemini-extra-')
+    const second = temp('orbit-live-gemini-extra-')
+    const firstToken = `ORBIT-NOTE-${randomUUID()}`
+    const secondToken = `ORBIT-MEMO-${randomUUID()}`
+    writeFileSync(join(first, 'note.txt'), `${firstToken}\n`)
+    writeFileSync(join(second, 'memo.txt'), `${secondToken}\n`)
+    const base = { runId, folder: temp('orbit-live-gemini-'), model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' as const }
+
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((id, e) => {
+      if (id === runId) events.push(e)
+    })
+    /** Waits out the turn begun after `from` events: it completes, fails, or opens a card (which fails the test). */
+    const turnFrom = async (from: number) => {
+      const done = (e: NormalizedEvent) => e.type === 'turn.completed' || e.type === 'run.failed' || e.type === 'request.opened'
+      await vi.waitFor(() => expect(events.slice(from).some(done)).toBe(true), { timeout: 180_000, interval: 250 })
+      const mine = events.slice(from)
+      console.log(`live gemini ${runId}:`, mine.map((e) => e.type).filter((t) => t !== 'heartbeat').join(', '))
+      return {
+        types: mine.map((e) => e.type),
+        answer: mine.flatMap((e) => (e.type === 'message' ? [e.text] : [])).join(''),
+        failed: mine.flatMap((e) => (e.type === 'run.failed' ? [e.message] : [])),
+      }
+    }
+
+    const { nativeRef } = await adapter.start(
+      { ...base, extraFolders: [first] },
+      msg('One of your workspace folders, not your current directory, holds a file named note.txt. Find it with your tools, read it, and reply with exactly its contents.'),
+    )
+    sessions.push(nativeRef)
+    const started = await turnFrom(0)
+    console.log('live gemini extra folder answer:', started.answer)
+    expect(started.failed).toEqual([])
+    expect(started.types).not.toContain('request.opened')
+    expect(started.answer).toContain(firstToken)
+
+    const from = events.length
+    adapter.foldersChanged(runId, [first, second])
+    await adapter.resume({ ...base, extraFolders: [first, second], nativeRef })
+    await adapter.send(
+      runId,
+      msg('A folder was just added to your workspace. It holds a file named memo.txt. Find it with your tools, read it, and reply with exactly its contents.'),
+    )
+    const added = await turnFrom(from)
+    console.log('live gemini added folder answer:', added.answer)
+    expect(added.failed).toEqual([])
+    expect(added.types).not.toContain('request.opened')
+    expect(added.answer).toContain(secondToken)
+  })
+
+  // The same change, read without the model: agy loads `<dir>/.agents/skills` from each additional directory and lists
+  // them in the session's commands. A session started with one extra folder, then moved to another list (the first
+  // removed, a second added) between turns, must list exactly the second folder's skill.
+  it("lists the skills of exactly the extra folders the session has now, after a change between turns", { timeout: 400_000 }, async () => {
+    const runId = 'live-extra-folders-skills'
+    const skillIn = (dir: string, name: string) => {
+      mkdirSync(join(dir, '.agents/skills', name), { recursive: true })
+      writeFileSync(join(dir, '.agents/skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: Orbit live check ${name}.\n---\n\nSay ${name}.\n`)
+    }
+    const first = temp('orbit-live-gemini-extra-')
+    const second = temp('orbit-live-gemini-extra-')
+    skillIn(first, 'orbitlivealpha')
+    skillIn(second, 'orbitlivebeta')
+    const base = { runId, folder: temp('orbit-live-gemini-'), model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' as const }
+    const events: NormalizedEvent[] = []
+    adapter.onEvent((id, e) => {
+      if (id === runId) events.push(e)
+    })
+    const turnEnds = (from: number) =>
+      vi.waitFor(() => expect(events.slice(from).some((e) => e.type === 'turn.completed' || e.type === 'run.failed')).toBe(true), { timeout: 180_000, interval: 250 })
+    const listed = async (want: string[]) =>
+      vi.waitFor(
+        async () => {
+          const names = ((await adapter.commands(runId)) ?? []).map((c) => c.name).filter((n) => n.startsWith('orbitlive'))
+          expect(names.sort()).toEqual(want)
+        },
+        { timeout: 60_000, interval: 250 },
+      )
+
+    const { nativeRef } = await adapter.start({ ...base, extraFolders: [first] }, msg('Do not call any tool. Reply with just OK.'))
+    sessions.push(nativeRef)
+    await turnEnds(0)
+    await listed(['orbitlivealpha'])
+
+    const from = events.length
+    adapter.foldersChanged(runId, [second])
+    await adapter.resume({ ...base, extraFolders: [second], nativeRef })
+    await adapter.send(runId, msg('Do not call any tool. Reply with just OK.'))
+    await turnEnds(from)
+    await listed(['orbitlivebeta'])
+    expect(events.flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))).toEqual([])
   })
 })

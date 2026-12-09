@@ -118,8 +118,11 @@ export type FixtureBridge = OrbitBridge & {
   setModels(models: DiscoveredModels): void
 }
 
-/** A task group as a seed gives it: its open and sent counts are read from the todos. */
-export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount' | 'kind'>
+/**
+ * A task group as a seed gives it: its open and sent counts are read from the todos, and `extraFolders` is its own list,
+ * null when it has none saved (tasks.groups then lists the Tasks defaults, as main does).
+ */
+export type SeedTaskGroup = Omit<TaskGroup, 'openCount' | 'sentCount' | 'kind' | 'extraFolders' | 'extraFoldersError'> & { extraFolders: string[] | null }
 
 /** The running Orbit's version in the fixture. */
 export const FIXTURE_VERSION = '0.1.0'
@@ -266,6 +269,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** Every screen, oldest first (the seeded todos' current ones included), for the pass rate's first screen per task. */
   const screens = todos.flatMap((t) => (t.screen ? [{ todoId: t.id, verdict: t.screen.verdict, at: t.screen.at }] : []))
   let forYouPaused = seed.forYouPaused ?? null
+  let tasksExtraFolders: string[] = []
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
   let usage: UsageSnapshot = seed.usage ?? {}
@@ -413,6 +417,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const members = todos.filter((t) => t.groupId === group.id && !removedTodos.has(t.id)).map(listedTodo)
     return {
       ...group,
+      extraFolders: [...(group.extraFolders ?? tasksExtraFolders)],
       boardGroupId: group.boardGroupId !== null && boardGroups.some((b) => b.id === group.boardGroupId) ? group.boardGroupId : null,
       openCount: members.filter((t) => t.state === 'open').length,
       sentCount: members.filter((t) => !isUnsent(t)).length,
@@ -422,7 +427,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const liveTaskGroups = () => taskGroups.filter((g) => !g.deleted).map((g) => shownGroup(g.group))
   /** Adds a task group (name checked like main's); `batchId` lets undoBatch remove it. */
   const addTaskGroup = (name: string, by: TaskGroup['createdBy'], batchId: string | null = null): SeedTaskGroup => {
-    const group: SeedTaskGroup = { id: nextId('task-group'), name: checkGroupLabel(name), folder: null, createdBy: by, createdAt: new Date().toISOString(), boardGroupId: null }
+    const group: SeedTaskGroup = { id: nextId('task-group'), name: checkGroupLabel(name), folder: null, extraFolders: null, createdBy: by, createdAt: new Date().toISOString(), boardGroupId: null }
     taskGroups.push({ group, batchId, dissolvedBatch: null, deleted: false })
     return group
   }
@@ -598,6 +603,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       sync: r.sessionSync,
       firstMessage: first?.event.type === 'message' ? first.event.text : r.title,
       folder: homeRelative(r.folder),
+      extraFolders: r.extraFolders.map(homeRelative),
       lastActivityAt: at,
       lastTurn: LAST_TURN[r.status],
       recordActivityAt: at,
@@ -675,6 +681,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       fast: r?.fast ?? false,
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
+      extraFolders: r ? [...r.extraFolders] : [],
       forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), dot: blocked('dot') },
       live: working,
     }
@@ -710,6 +717,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         renamable: r.nativeRef !== null,
         // Like main: a provider that runs nowhere on this Mac (the dot) has no folder.
         folder: PROVIDER_TRAITS[r.provider].local ? row.folder : null,
+        extraFolders: row.extraFolders,
         status: runState(r, Date.now()),
         working: isActive(r.status),
         stoppable: PROVIDER_TRAITS[r.provider].stoppable,
@@ -746,6 +754,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       sync: o.sync,
       renamable: true,
       folder: o.folder,
+      extraFolders: [],
       ...(o.worktree ? { worktree: clone(o.worktree) } : {}),
       ...(o.tickets?.length ? { tickets: clone(o.tickets) } : {}),
       ...(o.cost ? { cost: clone(o.cost) } : {}),
@@ -783,7 +792,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
    * A new run Orbit drives, starting with `text` (after `history`, when it continues an outside session, whose
    * native ref it carries).
    */
-  const startBoardRun = (input: AgentChoice & { folder: string; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
+  const startBoardRun = (input: AgentChoice & { folder: string; extraFolders?: string[]; permissionProfile: Run['permissionProfile']; text: string; images?: StoredAttachment[]; nativeRef?: string }, history: ThreadItem[] = [], origin: Run['origin'] = 'orbit', parent?: string) => {
     const now = new Date().toISOString()
     const r: Run = {
       id: nextId('run'),
@@ -793,6 +802,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       fast: input.fast,
       permissionProfile: input.permissionProfile,
       folder: input.folder,
+      extraFolders: input.extraFolders ?? [],
+      // Like main: a run Orbit starts decided its folders, even as none.
+      extraFoldersSet: origin === 'orbit',
       nativeRef: input.nativeRef ?? crypto.randomUUID(),
       origin,
       status: 'running',
@@ -831,11 +843,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     foryou: {
       // A canned reply (after a moment when simulating, like a short model turn); refused like main while Tasks is off.
-      tell: async (text) => {
+      tell: async (text, _images) => {
         if (settings.get(FOR_YOU_MODE_KEY) === 'off') throw new Error('Tasks is off')
         if (!text.trim()) throw new Error('Invalid message')
         if (opts.simulate) await new Promise((r) => setTimeout(r, 600))
         return { reply: `Noted: "${text.trim()}". Nothing on the list needed to change.` }
+      },
+      extraFolders: async () => [...tasksExtraFolders],
+      // Like main: a group with no list of its own lists these, so the tab hears of the change.
+      setExtraFolders: async (folders) => {
+        tasksExtraFolders = [...folders]
+        emit({ kind: 'todos' })
+        return [...folders]
       },
       status: async () => ({ paused: forYouPaused }),
       resume: async () => {
@@ -968,6 +987,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         for (const t of moving) if (t.groupId !== g.id) changeTodo(t, 'edited', 'chad', (x) => void (x.groupId = g.id), false)
         emit({ kind: 'todos' })
         return clone(shownGroup(g))
+      },
+      setGroupExtraFolders: async (id, folders) => {
+        const { group } = liveTaskGroup(id)
+        group.extraFolders = [...folders]
+        emit({ kind: 'todos' })
+        return [...folders]
       },
       renameGroup: async (id, name) => {
         const { group } = liveTaskGroup(id)
@@ -1521,6 +1546,16 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
       thread: async (ref) => sessionThread(ref),
       childDefaults: async (ref) => clone(childDefaults(ref)),
+      // The fixture has no disk: every folder is there.
+      goneFolders: async () => [],
+      // Like main, for the folders the fixture's disk-less check cannot refuse: only a run carries them.
+      setExtraFolders: async (ref, folders) => {
+        const r = ref.type === 'run' ? runs.find((x) => x.id === ref.id) : undefined
+        if (!r) throw new Error('Extra folders can only be set on a session Orbit runs')
+        r.extraFolders = [...folders]
+        emit({ kind: 'thread', key: sessionKey(ref) })
+        return [...folders]
+      },
       // The fixture's records are its events, and every change it makes already broadcasts the thread.
       watch: async () => {},
       unwatch: async () => {},
@@ -1726,6 +1761,8 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     fast: false,
     permissionProfile: 'auto',
     folder: '~/Library/Application Support/Orbit/Data/scratch/dot',
+    extraFolders: [],
+    extraFoldersSet: false,
     nativeRef: roomId,
     origin: 'orbit',
     status: 'idle',
@@ -1773,6 +1810,7 @@ function dotRun(seed: FixtureSeed, dot: DotStatus, now: number, preview: DotRunP
     sync: null,
     firstMessage: 'Fix the flaky upload test',
     folder: '~/Documents/github/orbit',
+    extraFolders: [],
     lastActivityAt: ago(1),
     lastTurn: 'in_progress',
     recordActivityAt: ago(0.5),
@@ -1913,7 +1951,7 @@ export function withTasksPreview(seed: FixtureSeed, name: string | null, now = D
   const screen = (id: string, verdict: TaskScreen['verdict'], reason: string, rewrite: string | null = null): TaskScreen => ({ id, verdict, reason, rewrite, at: ago(90) })
   const sentRun = (id: string, title: string, generatedTitle: string): Run => ({
     id, provider: 'claude', model: DEFAULT_MODEL.claude.model, effort: defaultEffort(DEFAULT_MODEL.claude.model), fast: false,
-    permissionProfile: 'auto', folder: '~/work/orbit', nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
+    permissionProfile: 'auto', folder: '~/work/orbit', extraFolders: [], extraFoldersSet: false, nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(45), lastEventAt: ago(12),
     endedAt: null, hasOutput: true, outputSeenAt: null, title, generatedTitle, sessionTitle: null, sessionSync: null,
     waitsOnYou: false, outside: null,
   })
@@ -1922,7 +1960,7 @@ export function withTasksPreview(seed: FixtureSeed, name: string | null, now = D
     sentRun('ts2', 'Retry the pricing sync on a 429', 'Pricing sync backs off on 429'),
   ]
   const group = (id: string, name: string, createdBy: TaskGroup['createdBy'], over: Partial<SeedTaskGroup> = {}): SeedTaskGroup => ({
-    id, name, folder: null, createdBy, createdAt: ago(300), boardGroupId: null, ...over,
+    id, name, folder: null, extraFolders: null, createdBy, createdAt: ago(300), boardGroupId: null, ...over,
   })
   const board = seed.board ?? { groups: [], groupOf: {}, pinned: [] }
   return {
@@ -1978,7 +2016,7 @@ export function withHandoffPreview(seed: FixtureSeed, name: string | null, now =
   if (name !== 'loop') return seed
   const ago = (min: number) => new Date(now - min * 60_000).toISOString()
   const row = (id: string, provider: 'claude' | 'codex', title: string, line: string, min: number, parentId: string | null): OutsideRow => ({
-    id, kind: 'outside', provider, title, sync: null, firstMessage: line, folder: '~/work/launch-site', lastActivityAt: ago(min),
+    id, kind: 'outside', provider, title, sync: null, firstMessage: line, folder: '~/work/launch-site', extraFolders: [], lastActivityAt: ago(min),
     lastTurn: 'completed', recordActivityAt: ago(min), processRunning: null, opensIn: provider, resumeCommand: resumeCommand({ provider }, id),
     needsYou: false, seenAt: null, markedDoneAt: null, parentId, cardKey: sessionCardKey(provider, `fixture-${id}`),
   })
@@ -2240,6 +2278,8 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     fast: false,
     permissionProfile: 'auto',
     folder: '~/work/scratch',
+    extraFolders: [],
+    extraFoldersSet: false,
     nativeRef: `native-${id}`,
     origin: 'orbit',
     status: 'idle',
@@ -2327,6 +2367,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     sync: null,
     firstMessage: line,
     folder,
+    extraFolders: [],
     lastActivityAt: ago(min),
     lastTurn,
     recordActivityAt: ago(min),
@@ -2695,7 +2736,7 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
         lastEventAt: ago(1),
         status: 'running',
       }),
-      r('p1', 'codex', 'Rebuild the pricing workbook model', { folder: '~/work/pricing-model', startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
+      r('p1', 'codex', 'Rebuild the pricing workbook model', { folder: '~/work/pricing-model', extraFolders: ['~/work/ledger', '~/work/board-deck'], startedAt: ago(14), lastEventAt: ago(0.5), status: 'running' }),
       r('d1', 'claude', 'Draft the Q4 board deck narrative', { folder: '~/work/board-deck', startedAt: ago(180), lastEventAt: ago(150), hasOutput: true }),
       // Runs started from the board's composer: one working and waiting on an approval, one finished.
       r('l1', 'claude', 'Rename the billing webhook handlers', {

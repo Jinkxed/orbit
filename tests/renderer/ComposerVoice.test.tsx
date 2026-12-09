@@ -72,6 +72,14 @@ describe('the composer mic: Mute and End voice', () => {
     expect(mic()).toHaveAccessibleName('Start voice')
   })
 
+  it("Tell Tasks' voice buttons name it, so they read apart from the new-session box's beside it", async () => {
+    const tell: ComposerMode = { kind: 'tell', onTell: vi.fn(async () => ({ reply: null })), extraFolders: [], onSetExtraFolders: vi.fn(async () => {}), folders: vi.fn(async () => []), chooseFolder: vi.fn(async () => null) }
+    setup(tell)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start voice (Tell Tasks)' })))
+    expect(screen.getByRole('button', { name: 'Mute (Tell Tasks)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'End voice (Tell Tasks)' })).toHaveTextContent('End voice')
+  })
+
   it('turn by turn: a pause mid-thought sends nothing; Mute sends what was said, hears nothing, and keeps voice on', async () => {
     const mode = replyMode()
     const { voice, env } = setup(mode)
@@ -454,7 +462,7 @@ describe('the composer mic', () => {
   it('start: with no folder to start in, the words wait in the box', async () => {
     // Only a new session under a card can lack a folder: its top session names none and nothing is recent.
     const parent: SessionRef = { type: 'run', id: 'top' }
-    const defaults = { parent, provider: 'claude' as const, model: 'claude-opus-5-5', fast: false, effort: null, folder: null, forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false }
+    const defaults = { parent, provider: 'claude' as const, model: 'claude-opus-5-5', fast: false, effort: null, folder: null, extraFolders: [], forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false }
     const mode = { ...startMode(), folders: vi.fn(async () => []), child: { defaults, onCancel: vi.fn() } }
     const { voice, env } = setup(mode)
     voice.finals.set('u1', 'draft the release notes')

@@ -32,7 +32,7 @@ function renderReply({
   render(
     <CommandList.Provider value={list}>
       <FileList.Provider value={files}>
-        <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work', onReply, session: SESSION }} {...(onClear ? { onClear } : {})} />
+        <SessionComposer mode={{ kind: 'reply', model: 'gpt-6.2-sol', provider: 'codex', folder: '~/work', onReply, session: SESSION, ...(onClear ? { onClear } : {}) }} />
       </FileList.Provider>
     </CommandList.Provider>,
   )
@@ -474,7 +474,8 @@ describe('the @ menu', () => {
     type('look at @')
     const listbox = await files()
     expect(list).toHaveBeenCalledTimes(1)
-    expect(list).toHaveBeenCalledWith({ session: SESSION })
+    // A reply names no extra folders: main lists the session's own.
+    expect(list).toHaveBeenCalledWith({ session: SESSION }, [])
     expect(within(listbox).getAllByRole('option')).toHaveLength(FILES.length)
     // Its name, then the folder it is in.
     expect(within(listbox).getAllByRole('option')[1]).toHaveTextContent('@app.ts')
@@ -490,6 +491,28 @@ describe('the @ menu', () => {
     type('look at @src/main/app.ts and fix it')
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(onReply).toHaveBeenCalledWith('look at @src/main/app.ts and fix it', []))
+  })
+
+  it("shows an extra folder's file with that folder's name and inserts its absolute path", async () => {
+    renderReply({ files: vi.fn(async () => ({ files: ['src/app.ts', '/Users/x/notes/todo.md'], truncated: false })) })
+    type('see @')
+    const listbox = await files()
+    const rows = within(listbox).getAllByRole('option')
+    expect(rows[0]).toHaveTextContent('src')
+    expect(rows[1]).toHaveTextContent('@todo.md')
+    expect(rows[1]).toHaveTextContent('notes')
+    expect(rows[1]).not.toHaveTextContent('/Users/x')
+    type('see @todo')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('see @/Users/x/notes/todo.md ')
+  })
+
+  it('names each extra folder on its rows, even when their subfolders share a name', async () => {
+    renderReply({ files: vi.fn(async () => ({ files: ['/w/alpha/docs/a.md', '/w/beta/docs/a.md'], truncated: false, roots: ['/w/alpha', '/w/beta'] })) })
+    type('see @')
+    const rows = within(await files()).getAllByRole('option')
+    expect(rows[0]).toHaveTextContent('alpha/docs')
+    expect(rows[1]).toHaveTextContent('beta/docs')
   })
 
   it('quotes a path with a space in it', async () => {
@@ -532,6 +555,59 @@ describe('the @ menu', () => {
     // With no row, Enter is a send.
     fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(onReply).toHaveBeenCalledWith('@zzz', []))
+  })
+
+  it('lists what exists when an extra folder is gone, and names the gone one under the rows', async () => {
+    renderReply({
+      files: vi.fn(async () => ({ files: ['README.md', '/w/alpha/a.md'], truncated: false, roots: ['/w/alpha', '/w/gone'], gone: ['/w/gone'] })),
+    })
+    type('@')
+    const rows = within(await files()).getAllByRole('option')
+    expect(rows.map((r) => r.querySelector('span > *')?.textContent)).toEqual(['@README.md', '@a.md'])
+    expect(screen.getByText('gone is gone: its files are not listed')).toHaveAttribute('title', '/w/gone')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // Under a query that matches nothing, it still says so.
+    type('@zzz')
+    expect(screen.getByText('gone is gone: its files are not listed')).toBeInTheDocument()
+  })
+
+  it('names an extra folder that cannot be read under the rows, as it does a gone one', async () => {
+    renderReply({
+      files: vi.fn(async () => ({ files: ['README.md'], truncated: false, roots: ['/w/locked'], unreadable: ['/w/locked'] })),
+    })
+    type('@')
+    await files()
+    expect(screen.getByText('locked could not be read: its files are not listed')).toHaveAttribute('title', '/w/locked')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // Under a query that matches nothing, it still says so.
+    type('@zzz')
+    expect(screen.getByText('locked could not be read: its files are not listed')).toBeInTheDocument()
+  })
+
+  it('replying, a change to the extra folders lists the files again at once, not after the ten seconds', async () => {
+    const listing = vi.fn(async (_target: CommandTarget): Promise<FileListing> => ({ files: ['README.md'], truncated: false }))
+    const onSetExtraFolders = vi.fn(async (folders: string[]) => folders)
+    render(
+      <FileList.Provider value={listing}>
+        <SessionComposer
+          mode={{
+            kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply: vi.fn(async () => {}), session: SESSION, extraFolders: ['/w/a'],
+            editFolders: { runFolder: '/w/work', save: onSetExtraFolders, recent: vi.fn(async () => ['/w/b']), choose: vi.fn(async () => null) },
+          }}
+        />
+      </FileList.Provider>,
+    )
+    type('@')
+    await files()
+    expect(listing).toHaveBeenCalledTimes(1)
+    type('')
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'b' }))
+    await waitFor(() => expect(onSetExtraFolders).toHaveBeenCalledWith(['/w/a', '/w/b']))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Extra folders' })).getAllByRole('listitem')).toHaveLength(2))
+    type('@')
+    await waitFor(() => expect(listing).toHaveBeenCalledTimes(2))
   })
 
   it('shows no footer for a folder listed whole', async () => {
@@ -580,7 +656,7 @@ describe('the @ menu', () => {
     expect(result.current.open).toBe(false)
     rerender(props('@app'))
     await waitFor(() => expect(result.current.rows.map((r) => r.name)).toEqual(['src/main/app.ts', 'src/renderer/App.tsx', 'tests/main/app.test.ts']))
-    expect(files).toHaveBeenCalledWith(target)
+    expect(files).toHaveBeenCalledWith(target, [])
     expect(list).not.toHaveBeenCalled()
   })
 

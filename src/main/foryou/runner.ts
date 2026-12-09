@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { type DetectedAgents, setupAsking } from '../../shared/agents'
+import type { StoredAttachment } from '../../shared/attachments'
 import { readSetupState } from '../agents'
+import { markRecorded } from '../attachments'
 import { todayLocal } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
 import { FOR_YOU_PROVIDER_KEY, type ForYouProvider, forYouEffort, isForYouProvider } from '../../shared/foryou'
@@ -35,6 +37,7 @@ const RECENT_EVENTS = 20
 /** Every run id the runner makes starts with this, so other runs' events are ignored at once. */
 const RUN_PREFIX = 'for-you:'
 const newRunId = () => `${RUN_PREFIX}${randomUUID()}`
+
 /** A run of the Tasks session's, not one of Chad's. */
 export const isForYouRun = (runId: string): boolean => runId.startsWith(RUN_PREFIX)
 
@@ -151,9 +154,9 @@ export class ForYouRunner {
   /**
    * Sends Chad's words and the open list at once, as a batch of their own (after any batch in flight). Every op in
    * the reply counts as Chad's request, so it applies in either mode, manual todos included. Resolves to the reply
-   * line; throws when Tasks is off or the batch fails.
+   * line; throws when Tasks is off or the batch fails. `images` (already saved) go with the message, as a session's do.
    */
-  tell(text: string): Promise<{ reply: string | null }> {
+  tell(text: string, images: StoredAttachment[] = []): Promise<{ reply: string | null }> {
     return this.serial(async () => {
       // In the first seconds after launch, waits for detection rather than failing; settings are read after it.
       if (!this.deps.agents()) await this.deps.detected?.()
@@ -161,8 +164,14 @@ export class ForYouRunner {
       if (this.disposed) throw new Error('Tasks has stopped')
       if (settings.mode === 'off') throw new Error('Tasks is off')
       if (this.awaitingSetup()) throw new Error('Tasks waits for setup to pick an agent')
-      const raw = await this.exchange(settings, tellMessage(this.openList(), text))
-      return { reply: this.apply(raw, { mode: settings.mode, fromChad: true }) }
+      let sent = false
+      try {
+        const raw = await this.exchange(settings, tellMessage(this.openList(), text), images, () => (sent = true))
+        return { reply: this.apply(raw, { mode: settings.mode, fromChad: true }) }
+      } catch (err) {
+        // Once its message went to the adapter, the session's history may name its saved files.
+        throw sent ? markRecorded(err) : err
+      }
     })
   }
 
@@ -407,7 +416,7 @@ export class ForYouRunner {
    * reports a missing conversation only then), is retired, so the next batch starts a fresh one. A fresh session's
    * first message is seeded with the system prompt and the list's recent changes.
    */
-  private async exchange(settings: ForYouSettings, message: string): Promise<string> {
+  private async exchange(settings: ForYouSettings, message: string, images: StoredAttachment[] = [], onSent?: () => void): Promise<string> {
     // Not awaited: a provider that never answers must not hold up the exchange.
     this.archiveRetry ??= this.archiveRetired()
     let row = this.current()
@@ -439,7 +448,10 @@ export class ForYouRunner {
     const live = this.liveRun()
     if (live) {
       const [runId, run] = live
-      return this.turn(runId, run, () => this.deps.adapters[run.provider].send(runId, { text: message, images: [] }))
+      return this.turn(runId, run, () => {
+        onSent?.()
+        return this.deps.adapters[run.provider].send(runId, { text: message, images })
+      })
     }
 
     this.stopped()
@@ -448,9 +460,10 @@ export class ForYouRunner {
     const run: RunState = { state: 'starting', provider, model, nativeRef: null, resumed: false, spoke: false, back: false }
     this.runs.set(runId, run)
     const first = seedMessage(this.recentEvents(), message)
+    onSent?.()
     const up = this.launch(
       runId,
-      this.deps.adapters[provider].start(this.config(runId, provider, model), { text: first, images: [] }).then(({ nativeRef }) => this.known(runId, nativeRef)),
+      this.deps.adapters[provider].start(this.config(runId, provider, model), { text: first, images }).then(({ nativeRef }) => this.known(runId, nativeRef)),
     )
     return this.turn(runId, run, () => up)
   }

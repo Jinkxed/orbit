@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { recordSent, sentPrompts, threadPrompts } from '../../src/renderer/composer/promptHistory'
+import { recordSent, sentPrompts, TASKS_STORE, threadPrompts } from '../../src/renderer/composer/promptHistory'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
 import { newDraft } from '../../src/renderer/composer/drafts'
@@ -10,7 +10,8 @@ import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shar
 import type { ThreadItem } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
 
-const box = () => screen.getByRole<HTMLTextAreaElement>('combobox', { name: 'Message' })
+// Any composer's box: one shows at a time here, Tell Tasks' named for itself.
+const box = () => screen.getByRole<HTMLTextAreaElement>('combobox', { name: /^(Message|Tell Tasks)$/ })
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } })
 /** Presses the key and says whether the composer took it (a key it does not use moves the caret as usual). */
 const press = (key: 'ArrowUp' | 'ArrowDown', mods: { shiftKey?: boolean; metaKey?: boolean } = {}) => !fireEvent.keyDown(box(), { key, ...mods })
@@ -146,6 +147,31 @@ describe('prompt history', () => {
     expect(sentPrompts()).toEqual(['From the board', 'Ship it'])
     press('ArrowUp')
     expect(box()).toHaveValue('In this session')
+    expect(press('ArrowUp')).toBe(false)
+  })
+
+  it("what is told to Tasks is recalled only in Tasks' box, and Tasks' box recalls nothing else", async () => {
+    recordSent('From the board')
+    const onTell = vi.fn(async () => ({ reply: null }))
+    const tell: ComposerMode = { kind: 'tell', onTell, extraFolders: [], onSetExtraFolders: vi.fn(async () => {}), folders: vi.fn(async () => []), chooseFolder: vi.fn(async () => null) }
+    const view = render(<SessionComposer mode={tell} />)
+    type('What is due today?')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onTell).toHaveBeenCalledWith('What is due today?', []))
+    await waitFor(() => expect(box()).toHaveValue(''))
+    expect(sentPrompts()).toEqual(['From the board'])
+    expect(sentPrompts(TASKS_STORE)).toEqual(['What is due today?'])
+    // Tasks' box: its own message, then nothing older (never the board's).
+    expect(press('ArrowUp')).toBe(true)
+    expect(box()).toHaveValue('What is due today?')
+    expect(press('ArrowUp')).toBe(false)
+    view.unmount()
+
+    // A box that starts sessions: the board's prompt, never the one told to Tasks.
+    render(<SessionComposer mode={start()} />)
+    await screen.findByRole('button', { name: 'Folder: vale' })
+    expect(press('ArrowUp')).toBe(true)
+    expect(box()).toHaveValue('From the board')
     expect(press('ArrowUp')).toBe(false)
   })
 

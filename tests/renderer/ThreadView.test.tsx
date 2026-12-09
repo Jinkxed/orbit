@@ -28,6 +28,7 @@ function thread(over: Partial<SessionThread> = {}): SessionThread {
     sync: null,
     renamable: true,
     folder: '~/work/vale',
+    extraFolders: [],
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
     stoppable,
@@ -109,6 +110,18 @@ function fakeBridge(first: SessionThread) {
     emit: (e: ChangeEvent) => listener?.(e),
     set: (next: SessionThread) => (current = next),
   }
+}
+
+/** Shows the thread on a bridge that can also list, choose and save a session's extra folders. */
+const showFolders = (t: SessionThread, ref: SessionRef = t.ref) => {
+  const f = fakeBridge(t)
+  Object.assign(f.fake.sessions, {
+    folders: vi.fn(async () => ['/Users/me/work/vale', '/Users/me/work/section']),
+    chooseFolder: vi.fn(async () => null),
+    setExtraFolders: vi.fn(async (_ref: SessionRef, folders: string[]) => folders),
+  })
+  render(<ThreadView bridge={f.bridge} sessionRef={ref} onBack={vi.fn()} onShow={vi.fn()} />)
+  return f as typeof f & { fake: { sessions: { setExtraFolders: MockInstance } } }
 }
 
 const show = (t: SessionThread, ref: SessionRef = t.ref) => {
@@ -306,6 +319,33 @@ describe('ThreadView', () => {
     view.unmount()
     show(thread())
     expect((await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!.querySelector('[data-worktree]')).toBeNull()
+  })
+
+  it('a session with extra folders shows +N after the folder name, every folder in the hover title', async () => {
+    show(thread({ extraFolders: ['~/work/orbit', '~/work/section'] }))
+    const header = (await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!
+    const label = header.querySelector('[title^="~/work/vale"]')!
+    expect(label).toHaveAttribute('title', '~/work/vale\n~/work/orbit\n~/work/section')
+    expect(label).toHaveTextContent(/^· vale \+2$/)
+  })
+
+  it("a run's composer shows its extra folders as chips, and adding one from + saves the run's new list", async () => {
+    const { fake } = showFolders(thread({ extraFolders: ['~/work/orbit'], run: run({ id: 'r1', provider: 'claude', folder: '/Users/me/work/vale', extraFolders: ['/Users/me/work/orbit'] }) }))
+    const list = await screen.findByRole('list', { name: 'Extra folders' })
+    expect(within(list).getByRole('listitem')).toHaveAttribute('title', '/Users/me/work/orbit')
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add folder' }))
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'section' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'section' }))
+    await waitFor(() => expect(fake.sessions.setExtraFolders).toHaveBeenCalledWith(RUN_REF, ['/Users/me/work/orbit', '/Users/me/work/section']))
+    await waitFor(() => expect(within(list).getAllByRole('listitem').map((c) => c.textContent)).toEqual(['orbit', 'section']))
+  })
+
+  it('a session Orbit does not run offers no Add folder', async () => {
+    showFolders(thread({ ref: OUTSIDE_REF, run: null }), OUTSIDE_REF)
+    await screen.findByRole('heading', { name: 'Tidy the release script' })
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
   })
 
   it('a session whose folder git has read shows the git chip on the meta line after the folder', async () => {
@@ -1643,6 +1683,7 @@ describe('ThreadView: a new session in this card', () => {
         provider: 'claude' as const,
         model: 'claude-opus-5-5',
         folder: '/Users/me/work/vale',
+        extraFolders: [] as string[],
         forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it" },
         live: false,
       })),
@@ -1715,6 +1756,18 @@ describe('ThreadView: a new session in this card', () => {
     )
     expect(fake.sessions.reply).not.toHaveBeenCalled()
     await waitFor(() => expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'child-1' }))
+  })
+
+  it("a new child session starts with the top session's extra folders", async () => {
+    const { extra } = showWithParent()
+    extra.childDefaults.mockResolvedValueOnce({ ...(await extra.childDefaults(TOP)), extraFolders: ['/Users/me/work/section'] })
+    extra.childDefaults.mockClear()
+    fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
+    await screen.findByText('New child session in this card')
+    expect(within(screen.getByRole('list', { name: 'Extra folders' })).getByRole('listitem')).toHaveTextContent('section')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Carry on there' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(extra.start).toHaveBeenCalledWith(expect.objectContaining({ text: 'Carry on there', extraFolders: ['/Users/me/work/section'] })))
   })
 
   it('/clear opens a Fresh new child session in this card; on no card it is not offered', async () => {

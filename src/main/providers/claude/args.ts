@@ -4,7 +4,7 @@
  * (KeptClaudeChild), which the adapter writes and the keeper and Orbit read back alike. Electron-free.
  */
 import { isAbsolute, normalize } from 'node:path'
-import { isRecord } from '../../../shared/guards'
+import { isRecord, isStrings } from '../../../shared/guards'
 import { isPermissionProfile, type PermissionProfile } from '../../../shared/types'
 import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import type { RunConfig } from '../types'
@@ -38,6 +38,8 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
   const fork = !opts.resume && cfg.forkFrom !== undefined
   const toolless = cfg.tools === 'none'
   const skillsDir = toolless ? undefined : opts.skillsDir
+  // The session's extra folders: working directories beside its folder (a tool-less run names none, RunConfig.extraFolders).
+  const extraFolders = cfg.extraFolders ?? []
   const tools = sessionToolsFor(cfg, 'claude')
   // Chrome: a tool-less run never has it, else the run's choice; absent leaves Claude Code's own default (/chrome).
   const chrome = toolless ? false : cfg.chrome
@@ -59,6 +61,7 @@ export function buildClaudeArgs(cfg: RunConfig, opts: ClaudeLaunch, env: NodeJS.
     ...(chrome === undefined ? [] : [chrome ? '--chrome' : '--no-chrome']),
     // The other providers' skills, as project skills of an added folder (`<dir>/.claude/skills`); a tool-less run has none.
     ...(skillsDir ? ['--add-dir', skillsDir] : []),
+    ...extraFolders.flatMap((f) => ['--add-dir', f]),
     // Orbit's session tools (start and list side sessions), beside the user's own MCP servers; a tool-less run has none.
     // Its `timeout` lets a call wait on a side session's turn (CALL_LIMIT_S).
     ...(tools ? ['--mcp-config', JSON.stringify({ mcpServers: { [SESSION_TOOLS_SERVER]: { type: 'stdio', ...tools, timeout: CALL_LIMIT_S.claude * 1000 } } })] : []),
@@ -115,6 +118,8 @@ export interface KeptClaudeChild {
   resume: boolean
   /** The run's skills folder (ClaudeLaunch), passed with --add-dir. */
   skillsDir?: string
+  /** The run's extra folders (RunConfig.extraFolders), one --add-dir each; absent (a record from before them) or empty for none. */
+  extraFolders?: string[]
 }
 
 /** How a claude child launches, beside its run's config: resumed or new, and with which skills folder. */
@@ -142,6 +147,7 @@ export function keptChildOf(cfg: RunConfig, launch: ClaudeLaunch): KeptClaudeChi
     ...(cfg.chrome !== undefined ? { chrome: cfg.chrome } : {}),
     resume: launch.resume,
     ...(launch.skillsDir !== undefined ? { skillsDir: launch.skillsDir } : {}),
+    extraFolders: [...(cfg.extraFolders ?? [])],
   }
 }
 
@@ -169,7 +175,7 @@ const isArgument = (v: unknown): v is string => typeof v === 'string' && /^[^\0\
  * of one argument, normalized (no `.`, `..`, doubled or trailing `/`) and with no pattern character, since its deny rule
  * names it as written.
  */
-function argsRefusal(sessionId: unknown, v: { model: unknown; effort?: unknown; forkFrom?: unknown; skillsDir?: unknown; resume: boolean }): string | null {
+function argsRefusal(sessionId: unknown, v: { model: unknown; effort?: unknown; forkFrom?: unknown; skillsDir?: unknown; extraFolders?: unknown; resume: boolean }): string | null {
   if (!isSessionId(sessionId)) return `Claude session id ${JSON.stringify(sessionId)} is not a session id (letters, digits and dashes, not starting with one)`
   for (const [what, value] of [['model', v.model], ['effort', v.effort]] as const) {
     if (what === 'effort' && value === undefined) continue
@@ -182,10 +188,17 @@ function argsRefusal(sessionId: unknown, v: { model: unknown; effort?: unknown; 
   if (v.skillsDir !== undefined && !isSkillsFolder(v.skillsDir)) {
     return `Claude skills folder ${JSON.stringify(v.skillsDir)} is not a normalized absolute path of one argument without pattern characters`
   }
+  if (v.extraFolders !== undefined) {
+    if (!Array.isArray(v.extraFolders)) return 'Claude extra folders are a list of paths'
+    for (const f of v.extraFolders as unknown[]) {
+      if (!isArgument(f) || !isAbsolute(f)) return `Claude extra folder ${JSON.stringify(f)} is not an absolute path of one argument`
+      if (f.startsWith('-')) return `Claude extra folder ${JSON.stringify(f)} starts with "-", which the CLI could read as a flag`
+    }
+  }
   return null
 }
 
-const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'sessionTools', 'chrome', 'skillsDir', 'resume'])
+const KEPT_CHILD_FIELDS = new Set(['model', 'effort', 'fast', 'permissionProfile', 'forkFrom', 'tools', 'sessionTools', 'chrome', 'skillsDir', 'extraFolders', 'resume'])
 
 /** Why `v` is not a KeptClaudeChild (every field it has, of its type, and nothing else), or null when it is one. */
 function keptChildShapeRefusal(v: unknown): string | null {
@@ -194,6 +207,8 @@ function keptChildShapeRefusal(v: unknown): string | null {
   if (extra !== undefined) return `a kept Claude child has no field ${JSON.stringify(extra)}`
   if (v['forkFrom'] !== undefined && typeof v['forkFrom'] !== 'string') return `Cannot fork Claude session ${JSON.stringify(v['forkFrom'])}: not a session id`
   if (v['skillsDir'] !== undefined && typeof v['skillsDir'] !== 'string') return 'a kept Claude child\'s skillsDir is a path'
+  // Absent in a child record an Orbit from before extra folders wrote: it reads as none.
+  if (v['extraFolders'] !== undefined && !isStrings(v['extraFolders'])) return 'a kept Claude child\'s extraFolders is a list of paths'
   if (v['sessionTools'] !== undefined && v['sessionTools'] !== true) return 'a kept Claude child\'s sessionTools is true or absent'
   if (v['chrome'] !== undefined && typeof v['chrome'] !== 'boolean') return 'a kept Claude child\'s chrome is a boolean or absent'
   const typed =

@@ -1,8 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { listFolderFiles } from '../../src/main/files'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+/** The folders git was started in, so a test can count how often each folder was listed (each listing starts git once). */
+const gitStarts = vi.hoisted(() => [] as string[])
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>()
+  const spawn = ((...args: Parameters<typeof real.spawn>) => {
+    const opts = args[2] as { cwd?: unknown } | undefined
+    if (typeof opts?.cwd === 'string') gitStarts.push(opts.cwd)
+    return real.spawn(...args)
+  }) as typeof real.spawn
+  return { ...real, spawn, default: { ...real, spawn } }
+})
+
+const { listFolderFiles, listSessionFiles } = await import('../../src/main/files')
 import { git, tempRepo } from './git/repo'
 
 const roots: string[] = []
@@ -35,6 +48,102 @@ function plain(): string {
   roots.push(root)
   return root
 }
+
+describe('listSessionFiles', () => {
+  it('lists the main folder relative, then each extra as absolute paths, under one shared cap', async () => {
+    const main = plain()
+    const extra = plain()
+    write(main, 'a.ts', 'b.ts')
+    write(extra, 'c.ts', 'd.ts')
+    expect(await listSessionFiles(main, [extra], 3)).toEqual({ files: ['a.ts', 'b.ts', join(extra, 'c.ts')], truncated: true, roots: [extra] })
+    expect(await listSessionFiles(main, [extra], 4)).toEqual({ files: ['a.ts', 'b.ts', join(extra, 'c.ts'), join(extra, 'd.ts')], truncated: false, roots: [extra] })
+  })
+
+  it('leaves the extras nothing once the main folder fills the cap, and says so only when an extra had files left out', async () => {
+    const main = plain()
+    const extra = plain()
+    const empty = plain()
+    write(main, 'a.ts', 'b.ts')
+    write(extra, 'c.ts')
+    expect(await listSessionFiles(main, [extra], 2)).toEqual({ files: ['a.ts', 'b.ts'], truncated: true, roots: [extra] })
+    // The main folder fits exactly and the extras hold nothing more: nothing was left out.
+    expect(await listSessionFiles(main, [empty], 2)).toEqual({ files: ['a.ts', 'b.ts'], truncated: false, roots: [empty] })
+    // A gone extra is still named once the cap is spent, and leaves nothing out.
+    expect(await listSessionFiles(main, [join(main, 'gone')], 2)).toEqual({
+      files: ['a.ts', 'b.ts'],
+      truncated: false,
+      roots: [join(main, 'gone')],
+      gone: [join(main, 'gone')],
+    })
+  })
+
+  it('an extra folder that cannot be read is named as unreadable, the main folder and the other extras still listed', async () => {
+    const main = plain()
+    const extra = plain()
+    const locked = plain()
+    write(main, 'a.ts')
+    write(extra, 'c.ts')
+    const inside = join(locked, 'inside')
+    write(inside, 'x.ts')
+    // Its parent refuses access, so its real path cannot be read (EACCES), as when macOS refuses a protected folder.
+    chmodSync(locked, 0o000)
+    try {
+      expect(await listSessionFiles(main, [inside, extra])).toEqual({
+        files: ['a.ts', join(extra, 'c.ts')],
+        truncated: false,
+        roots: [inside, extra],
+        unreadable: [inside],
+      })
+    } finally {
+      chmodSync(locked, 0o700)
+    }
+  })
+
+  it('lists each extra folder once, however much of the cap the extras before it took', async () => {
+    const main = plain()
+    const first = plain()
+    const second = plain()
+    write(main, 'a.ts')
+    write(first, 'b.ts', 'c.ts')
+    write(second, 'd.ts', 'e.ts', 'f.ts')
+    gitStarts.length = 0
+    expect(await listSessionFiles(main, [first, second], 4)).toEqual({
+      files: ['a.ts', join(first, 'b.ts'), join(first, 'c.ts'), join(second, 'd.ts')],
+      truncated: true,
+      roots: [first, second],
+    })
+    expect(gitStarts.filter((cwd) => cwd === second)).toHaveLength(1)
+  })
+
+  it('lists the extras alone with no main folder', async () => {
+    const extra = plain()
+    write(extra, 'c.ts')
+    expect(await listSessionFiles(null, [extra])).toEqual({ files: [join(extra, 'c.ts')], truncated: false, roots: [extra] })
+  })
+
+  it('is the main folder alone with no extras', async () => {
+    const main = plain()
+    write(main, 'a.ts')
+    expect(await listSessionFiles(main, [])).toEqual({ files: ['a.ts'], truncated: false })
+  })
+
+  it('a gone extra folder lists nothing and is named, the main folder and the other extras still listed', async () => {
+    const main = plain()
+    const extra = plain()
+    write(main, 'a.ts')
+    write(extra, 'c.ts')
+    const gone = join(main, '..', 'orbit-gone-extra')
+    const file = join(extra, 'c.ts')
+    expect(await listSessionFiles(main, [gone, extra, file])).toEqual({
+      files: ['a.ts', join(extra, 'c.ts')],
+      truncated: false,
+      roots: [gone, extra, file],
+      gone: [gone, file],
+    })
+    // A gone main folder still throws: there is no session folder to list.
+    await expect(listSessionFiles(join(main, 'gone'), [extra])).rejects.toThrow('is not there')
+  })
+})
 
 describe('listFolderFiles in a git work tree', () => {
   it('lists tracked and untracked files, not ignored ones, sorted', async () => {

@@ -8,6 +8,7 @@ import { SessionNames } from './sessionNames'
 import type { OrbitLink } from '../shared/orbitLinks'
 import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
+import { GoneFolders } from './composer/FolderSet'
 import { CommandList, FileList } from './composer/useSlashMenu'
 import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
@@ -80,11 +81,14 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
                 from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
             <CommandList.Provider value={bridge.commands.list}>
               <FileList.Provider value={bridge.files.list}>
-                <WeekHoursProvider bridge={bridge}>
-                  <UsageProvider bridge={bridge}>
-                    <Shell bridge={bridge} />
-                  </UsageProvider>
-                </WeekHoursProvider>
+                {/* The composers' extra folder chips: which are gone, after a send or save failed. */}
+                <GoneFolders.Provider value={bridge.sessions.goneFolders}>
+                  <WeekHoursProvider bridge={bridge}>
+                    <UsageProvider bridge={bridge}>
+                      <Shell bridge={bridge} />
+                    </UsageProvider>
+                  </WeekHoursProvider>
+                </GoneFolders.Provider>
               </FileList.Provider>
             </CommandList.Provider>
           </ModelsProvider>
@@ -468,12 +472,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onDeleteTodo={orbit.removeTodo}
                         paused={orbit.forYouPaused}
                         onTell={orbit.tellForYou}
+                        voice={bridge}
                         onResume={orbit.resumeForYou}
                         taskGroups={orbit.taskGroups}
                         passRate={orbit.passRate}
                         onCreateGroup={orbit.createTaskGroup}
                         onRenameGroup={orbit.renameTaskGroup}
                         onSetGroupFolder={orbit.setTaskGroupFolder}
+                        onSetGroupExtraFolders={orbit.setTaskGroupExtraFolders}
+                        onReloadGroups={orbit.reloadTaskGroups}
+                        extraFolderDefaults={orbit.taskExtraFolderDefaults}
+                        onSetExtraFolderDefaults={orbit.setTaskExtraFolderDefaults}
                         onDissolveGroup={orbit.dissolveTaskGroup}
                         onMove={orbit.moveTodo}
                         onGroupSimilar={orbit.groupSimilar}

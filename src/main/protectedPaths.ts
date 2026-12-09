@@ -59,3 +59,20 @@ export function isProtectedFolder(segments: string[]): boolean {
     PROTECTED_EDIT_PATHS.sequences.some((seq) => seq.some((_, k) => k > 0 && k <= lower.length && seq.slice(0, k).every((s, j) => lower[lower.length - k + j] === s)))
   )
 }
+
+/** The folders agents keep their worktrees under: Claude Code's repo/.claude/worktrees, Codex's ~/.codex/worktrees. */
+const AGENT_WORKTREE_HOMES = new Set(['.claude', '.codex'])
+
+/**
+ * A folder's segments as its protected locations are read for another session's folder (a side session's, an extra
+ * folder): the whole path, except that a worktree an agent keeps under a protected folder
+ * (repo/.claude/worktrees/<name>, ~/.codex/worktrees/<id>) counts from inside the checkout, so another worktree is a
+ * folder like any other while ~/.ssh, ~/.claude/skills and repo/.git are not.
+ */
+export function belowWorktree(segments: string[]): string[] {
+  const lower = lowered(segments)
+  // Only the agents' own layouts, with a worktree named, and nothing protected above them: never .git/worktrees (git's
+  // own records), never a bare .claude/worktrees.
+  const at = lower.findLastIndex((s, i) => s === 'worktrees' && AGENT_WORKTREE_HOMES.has(lower[i - 1] ?? '') && i + 1 < lower.length)
+  return at < 0 || isProtectedFolder(segments.slice(0, at - 1)) ? segments : segments.slice(at + 2)
+}

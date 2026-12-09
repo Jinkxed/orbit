@@ -64,6 +64,7 @@ const sampleRow = (column: BoardColumn, now: number): OutsideRow => {
     sync: null,
     firstMessage: title,
     folder: '~/work/orbit',
+    extraFolders: [],
     lastActivityAt: at,
     lastTurn: column === 'working' ? 'in_progress' : 'completed',
     recordActivityAt: at,

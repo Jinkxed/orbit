@@ -24,6 +24,13 @@ export interface RunConfig {
    * written. Later resumes resume the fork.
    */
   forkFrom?: string
+  /**
+   * Folders the run works in beside `folder` (absolute, validated in main). Present, even empty, once Orbit has decided
+   * the run's folders (Run.extraFoldersSet: every run Orbit started), so the provider takes away any it held before;
+   * absent when Orbit never named any (a session taken over from outside). Always absent for a tool-less run: the one
+   * config that sets `tools: 'none'` (the Tasks session's, ForYouRunner) names none, so adapters do not check again.
+   */
+  extraFolders?: string[]
   /** 'none' runs with no tools at all (the Tasks session); absent means the provider's normal tools. */
   tools?: 'none'
   /**
@@ -247,6 +254,11 @@ export interface ProviderAdapter {
   /** Answers an open request. */
   answer(runId: string, providerRequestId: string, answer: RequestAnswer): Promise<void>
   stop(runId: string): Promise<void>
+  /**
+   * The run's extra folders changed to `extraFolders` (absolute, as RunConfig.extraFolders; empty when none are left):
+   * the adapter applies them to a live session. Absent: the next start or resume carries them.
+   */
+  foldersChanged?(runId: string, extraFolders: string[]): void
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void
   /**
    * Read-only: the provider's own record of the session nativeRef, for recovery after a restart. Null when no

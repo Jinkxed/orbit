@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -332,6 +332,23 @@ describe('a forked child session', () => {
     expect(new Set(across.images?.map((i) => i.path)).size).toBe(2)
   })
 
+  it("a fork carries the extra folders the box passes, natively and across providers, to the start and the run", async () => {
+    mkdirSync(join(root, 'site'))
+    // As saved: its real path.
+    const site = realpathSync(join(root, 'site'))
+    const parent = await startSession(deps, input({ effort: null, text: 'Placeholder parent ask', extraFolders: [site] }))
+    db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(parent.id)
+    setThread(getRun(db, parent.id)!.nativeRef!, PARENT_THREAD)
+    const { extraFolders } = await childDefaults(deps, { type: 'run', id: parent.id })
+    expect(extraFolders).toEqual([site])
+    const native = await startSession(deps, input({ extraFolders, parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
+    expect(claude.callsOf('start').at(-1)!.cfg).toMatchObject({ forkFrom: getRun(db, parent.id)!.nativeRef, extraFolders: [site] })
+    expect(getRun(db, native.id)!.extraFolders).toEqual([site])
+    const across = await startSession(deps, { ...codexFork({ type: 'run', id: parent.id }), extraFolders })
+    expect(codex.callsOf('start').at(-1)!.cfg.extraFolders).toEqual([site])
+    expect(getRun(db, across.id)!.extraFolders).toEqual([site])
+  })
+
   it('across providers, refuses when the parent’s record cannot be read, writing nothing', async () => {
     const parent = outsideSession('codex', '019a0000-0000-7000-8000-0000000000c8')
     const n = runCount()
@@ -355,6 +372,7 @@ describe('childDefaults', () => {
       fast: false,
       effort: null,
       folder,
+      extraFolders: [],
       forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT },
       live: false,
     })

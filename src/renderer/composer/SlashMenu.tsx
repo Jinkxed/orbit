@@ -1,6 +1,7 @@
-import { DropdownMenu, DropdownMenuFooter, DropdownMenuList, MenuOption, Text } from '@orbit/design-system'
+import { DropdownMenu, DropdownMenuFooter, DropdownMenuList, MenuOption, Text, VStack } from '@orbit/design-system'
 import { useEffect } from 'react'
 import { FILE_LIST_MAX } from '../../shared/files'
+import { folderName } from '../board/folders'
 import styles from './SlashMenu.module.css'
 import type { SlashMenuState } from './useSlashMenu'
 
@@ -38,16 +39,30 @@ export function SlashMenu({ menu }: { menu: SlashMenuState }) {
           />
         ))}
       </DropdownMenuList>
-      {(menu.error || menu.truncated) && (
+      {(menu.error || menu.truncated || menu.gone.length > 0 || menu.unreadable.length > 0) && (
         <DropdownMenuFooter>
           {menu.error ? (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {`${files ? 'Files' : 'Commands'} did not load: ${menu.error}`}
             </Text>
           ) : (
-            <Text variant="body-sm" tone="secondary">
-              {`${menu.rows.length ? 'Matches' : 'No matches'} from the first ${FILE_LIST_MAX.toLocaleString('en-US')} files`}
-            </Text>
+            <VStack gap="gap-xs">
+              {menu.truncated && (
+                <Text variant="body-sm" tone="secondary">
+                  {`${menu.rows.length ? 'Matches' : 'No matches'} from the first ${FILE_LIST_MAX.toLocaleString('en-US')} files`}
+                </Text>
+              )}
+              {menu.gone.map((folder) => (
+                <Text key={folder} variant="body-sm" tone="secondary" title={folder}>
+                  {`${folderName(folder)} is gone: its files are not listed`}
+                </Text>
+              ))}
+              {menu.unreadable.map((folder) => (
+                <Text key={folder} variant="body-sm" tone="secondary" title={folder}>
+                  {`${folderName(folder)} could not be read: its files are not listed`}
+                </Text>
+              ))}
+            </VStack>
           )}
         </DropdownMenuFooter>
       )}

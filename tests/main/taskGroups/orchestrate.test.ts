@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -19,6 +19,8 @@ import { closeTodo, createTodo, deleteTodo, listTodos, updateTodo } from '../../
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { firstMessage, groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from '../../../src/main/taskGroups'
 import { sessionCardKey } from '../../../src/shared/board'
+import { extraFolderGone } from '../../../src/shared/extraFolders'
+import { homeRelative } from '../../../src/shared/outside'
 import { PREAMBLE } from '../../../src/shared/orbitContext'
 import type { GroupTasksOutput } from '../../../src/shared/taskGroups'
 import { GROUP_NEEDS_HOUSEKEEPING, NOT_SCREENED_OFF } from '../../../src/shared/todos'
@@ -120,8 +122,8 @@ function cardOf(runId: string): string {
 const boardGroupOf = (groupId: string) => listTaskGroups(db).find((g) => g.id === groupId)!.boardGroupId
 
 const CHOICE: SendRequest['choice'] = { provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false }
-const send = (hk: Housekeeper | null, groupId: string, todoIds: string[], held: string[] = [], folder: string | null = null, screens: Record<string, string> = {}) =>
-  sendGroup(deps(hk), { groupId, todoIds, held, folder, screens, choice: CHOICE, permissionProfile: 'auto' })
+const send = (hk: Housekeeper | null, groupId: string, todoIds: string[], held: string[] = [], folder: string | null = null, screens: Record<string, string> = {}, extraFolders: string[] = []) =>
+  sendGroup(deps(hk), { groupId, todoIds, held, folder, extraFolders, screens, choice: CHOICE, permissionProfile: 'auto' })
 
 describe('groupSimilar', () => {
   it('asks about open tasks in no group only, applies the answer in one batch, and never moves a grouped task', async () => {
@@ -544,6 +546,63 @@ describe('sendGroup', () => {
     expect(boardGroupOf(g)).toBe(out.boardGroupId)
   })
 
+  it('starts each session with the extra folders, dropping one that is the task\'s own folder, and refuses a gone one before any start', async () => {
+    const shared = join(root, 'shared')
+    const other = join(root, 'other')
+    mkdirSync(shared)
+    mkdirSync(other)
+    const a = task('In the work folder')
+    const b = task('In the shared folder', { folder: shared })
+    const g = grouped('Extras', a, b)
+    setTaskGroupFolder(db, g, work)
+
+    const out = await send(null, g, [a, b], [], null, {}, [shared, other])
+    expect(out.failed).toEqual([])
+    const byTodo = (todoId: string) => claude.callsOf('start').find((s) => s.cfg.runId === out.started.find((x) => x.todoId === todoId)!.runId)!
+    const real = (p: string) => realpathSync(p)
+    expect(byTodo(a).cfg.extraFolders).toEqual([real(shared), real(other)])
+    // The task whose own folder is the shared extra drops it from its list, and still starts.
+    expect(byTodo(b).cfg.extraFolders).toEqual([real(other)])
+  })
+
+  it('drops an extra equal to the task\'s folder case-insensitively', async () => {
+    const a = task('Case twin')
+    const g = grouped('Case', a)
+    setTaskGroupFolder(db, g, work)
+    // The task's folder spelled in another letter case: one folder on a case-insensitive volume (the macOS default).
+    const upper = join(root, 'WORK')
+    expect(existsSync(upper), 'this test needs a case-insensitive volume (the macOS default)').toBe(true)
+    const out = await send(null, g, [a], [], null, {}, [upper])
+    expect(out.failed).toEqual([])
+    expect(claude.callsOf('start')[0]!.cfg.extraFolders).toEqual([])
+  })
+
+  it('an extra that contains or sits inside a task\'s folder, without being equal, fails only that task with the supervisor\'s refusal', async () => {
+    const outer = join(root, 'outer')
+    const inner = join(outer, 'inner')
+    mkdirSync(inner, { recursive: true })
+    const a = task('Inside the extra', { folder: inner })
+    const b = task('Beside it', { folder: work })
+    const g = grouped('Overlap', a, b)
+    setTaskGroupFolder(db, g, work)
+    const out = await send(null, g, [a, b], [], null, {}, [outer])
+    expect(out.started.map((s) => s.todoId)).toEqual([b])
+    expect(out.failed).toHaveLength(1)
+    expect(out.failed[0]!.todoId).toBe(a)
+    expect(out.failed[0]!.error).toMatch(/overlaps the main folder/)
+    expect(claude.callsOf('start')).toHaveLength(1)
+  })
+
+  it('a gone extra folder refuses the send with its copy before any session starts', async () => {
+    const a = task('Never starts')
+    const g = grouped('Gone', a)
+    setTaskGroupFolder(db, g, work)
+    const gone = join(root, 'vanished')
+    await expect(send(null, g, [a], [], null, {}, [gone])).rejects.toThrow(extraFolderGone(homeRelative(gone, homedir())))
+    expect(claude.callsOf('start')).toHaveLength(0)
+    expect(sends()).toEqual([])
+  })
+
   it('refuses a task closed, deleted or moved to another group since the dialog opened, and still sends the rest', async () => {
     const ok1 = task('Still here')
     const ok2 = task('Also here')
@@ -838,7 +897,7 @@ describe('sendGroup', () => {
     setTaskGroupFolder(db, g, locked)
     expect((await sendPreview(refusing, g)).groupFolderGone).toBe(false)
     setTaskGroupFolder(db, g, work)
-    const out = await sendGroup(refusing, { groupId: g, todoIds: [inLocked, live], held: [], folder: null, screens: {}, choice: CHOICE, permissionProfile: 'auto' })
+    const out = await sendGroup(refusing, { groupId: g, todoIds: [inLocked, live], held: [], folder: null, extraFolders: [], screens: {}, choice: CHOICE, permissionProfile: 'auto' })
     expect(out.failed).toEqual([{ todoId: inLocked, error: `EPERM: operation not permitted, stat '${locked}'` }])
     expect(out.started.map((s) => s.todoId)).toEqual([live])
     expect(claude.callsOf('start').map((s) => s.cfg.folder)).toEqual([work])
@@ -893,7 +952,7 @@ describe('sendGroup', () => {
   it('refuses an invalid choice or an unknown group before any session starts', async () => {
     const a = task('A')
     const g = grouped('G', a)
-    await expect(sendGroup(deps(null), { groupId: g, todoIds: [a], held: [], folder: null, screens: {}, choice: { ...CHOICE, model: 'nope' }, permissionProfile: 'auto' })).rejects.toThrow(
+    await expect(sendGroup(deps(null), { groupId: g, todoIds: [a], held: [], folder: null, extraFolders: [], screens: {}, choice: { ...CHOICE, model: 'nope' }, permissionProfile: 'auto' })).rejects.toThrow(
       'Unknown claude model nope',
     )
     await expect(send(null, 'missing', [a])).rejects.toThrow('Unknown task group missing')

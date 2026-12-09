@@ -102,7 +102,24 @@ describe('attaching images to a message', () => {
     expect(thumbs().map((i) => i.getAttribute('src'))).toEqual([dataUrl('dropped'), dataUrl('dropped-too')])
   })
 
-  it('the paperclip opens the file picker, and picked images attach', async () => {
+  it("where folders can be added too, + opens a menu whose Attach files opens the file picker, and picked files attach", async () => {
+    render(
+      <SessionComposer
+        mode={{ ...replyMode(), extraFolders: [], editFolders: { runFolder: '/w', save: async (f) => f, recent: async () => [], choose: async () => null } }}
+      />,
+    )
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    const click = vi.spyOn(input, 'click')
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Add' })).getByRole('menuitem', { name: 'Attach files' }))
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu', { name: 'Add' })).not.toBeInTheDocument()
+    pick([png('menu-picked')])
+    await waitFor(() => expect(thumbs()).toHaveLength(1))
+    expect(thumbs()[0]).toHaveAttribute('src', dataUrl('menu-picked'))
+  })
+
+  it('with only files to add, + opens the file picker at once, and picked images attach', async () => {
     render(<SessionComposer mode={replyMode()} />)
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
     // Any file can be picked: the picker narrows to no type.
@@ -444,6 +461,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     sync: null,
     renamable: true,
     folder: '~/work/vale',
+    extraFolders: [],
     status: { text: 'Finished', tone: 'tertiary' },
     working: false,
     stoppable,

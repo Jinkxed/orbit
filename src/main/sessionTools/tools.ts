@@ -21,7 +21,7 @@ import { runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
 import { isInside } from '../paths'
 import { tooBroad } from '../approvals/protocol'
-import { isProtectedFolder } from '../protectedPaths'
+import { belowWorktree, isProtectedFolder } from '../protectedPaths'
 import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
 import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, startSession } from '../sessions'
@@ -235,22 +235,6 @@ async function childFolder(
   // The folder as checked, so a link swapped in after the check cannot move the side session elsewhere.
   return target
 }
-
-/**
- * A path outside the parent's folder, as its protected locations are read: the whole path, except that a worktree an
- * agent keeps under a protected folder (repo/.claude/worktrees/<name>, ~/.codex/worktrees/<id>) counts from inside the
- * checkout, so another worktree is a folder like any other while ~/.ssh, ~/.claude/skills and repo/.git are not.
- */
-function belowWorktree(segments: string[]): string[] {
-  const lower = segments.map((s) => s.toLowerCase())
-  // Only the agents' own layouts, with a worktree named, and nothing protected above them: never .git/worktrees (git's
-  // own records), never a bare .claude/worktrees.
-  const at = lower.findLastIndex((s, i) => s === 'worktrees' && AGENT_WORKTREE_HOMES.has(lower[i - 1] ?? '') && i + 1 < lower.length)
-  return at < 0 || isProtectedFolder(segments.slice(0, at - 1)) ? segments : segments.slice(at + 2)
-}
-
-/** The folders agents keep their worktrees under: Claude Code's repo/.claude/worktrees, Codex's ~/.codex/worktrees. */
-const AGENT_WORKTREE_HOMES = new Set(['.claude', '.codex'])
 
 const protectedWhy = (folder: string) =>
   `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user), so a side session cannot work from it.`

@@ -860,6 +860,28 @@ describe('claude adapter through a keeper', () => {
     expect(effortOf(r.spawned[1]!.args)).toBe('low')
   })
 
+  it('a reattached child keeps the extra folders it launched with: a list that differs now relaunches it with the current one', async () => {
+    const r = rig()
+    const run = { ...newRun(), extraFolders: ['/work/a'] }
+    const a = r.make()
+    const { nativeRef } = await a.start(run, msg('hold'))
+    await waitUntil(() => expect(kinds(r.events[0]!)).toEqual(['run.started', 'turn.started']))
+    await a.dispose()
+
+    // The run's list moved while Orbit was away; its kept child launched with /work/a.
+    const b = r.make({ staleGraceMs: 50 })
+    expect(await b.reattach({ ...run, extraFolders: ['/work/b'], nativeRef })).toBe('attached')
+    keptOf(b, run.runId).stdin.write(fakeLine({ do: 'result', text: 'done' }))
+    await waitUntil(() => expect(kinds(r.events[1]!)).toContain('turn.completed'))
+    const childPid = readMeta(run.runId).childPid!
+    await waitUntil(() => expect(alive(childPid)).toBe(false))
+    await b.send(run.runId, msg('again'))
+    await waitUntil(() => expect(r.spawned).toHaveLength(2))
+    const dirsOf = (args: string[]) => args.flatMap((x, i) => (x === '--add-dir' ? [args[i + 1]!] : [])).filter((d) => d.startsWith('/work/'))
+    expect(dirsOf(r.spawned[0]!.args)).toEqual(['/work/a'])
+    expect(dirsOf(r.spawned[1]!.args)).toEqual(['/work/b'])
+  })
+
   it('a reattached child keeps the model it launched on: a model switch pending at the quit relaunches it once its turn ends', async () => {
     const r = rig()
     const run = newRun()
@@ -1529,7 +1551,7 @@ describe('claude adapter default spawn', () => {
     const childPath = join(dirOf(run.runId), KEEPER_FILES.child)
     expect(statSync(childPath).mode & 0o777).toBe(0o600)
     expect(statSync(dirOf(run.runId)).mode & 0o777).toBe(0o700)
-    expect(JSON.parse(readFileSync(childPath, 'utf8'))).toEqual({ model: run.model, fast: false, permissionProfile: 'auto', skillsDir: '/orbit-test/no-skills', resume: false })
+    expect(JSON.parse(readFileSync(childPath, 'utf8'))).toEqual({ model: run.model, fast: false, permissionProfile: 'auto', skillsDir: '/orbit-test/no-skills', extraFolders: [], resume: false })
     for (const f of readdirSync(dirOf(run.runId)).filter((n) => statSync(join(dirOf(run.runId), n)).isFile())) {
       expect(readFileSync(join(dirOf(run.runId), f), 'utf8'), f).not.toContain(TITLE)
     }
@@ -1798,6 +1820,35 @@ describe('a kept child\'s skills folder', () => {
       expect(isKeptClaudeChild({ ...child, skillsDir })).toBe(true)
       expect(keptChildRefusal(SESSION, { ...child, skillsDir }), skillsDir).toMatch(/skills folder/)
     }
+  })
+})
+
+describe('a kept child\'s extra folders', () => {
+  const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001'
+
+  it('round-trips through the keeper, which builds the same args', () => {
+    const run: RunConfig = { ...newRun(), nativeRef: SESSION, extraFolders: ['/work/a', '/work/b'] }
+    const child = keptChildOf(run, { resume: true })
+    expect(child.extraFolders).toEqual(['/work/a', '/work/b'])
+    expect(keptChildRefusal(SESSION, child)).toBeNull()
+    const config = { runId: run.runId, gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: run.folder, jobsCheckMs: 60_000, child }
+    const args = keptClaudeArgs(config)
+    expect(args).toEqual(buildClaudeArgs(run, { resume: true }))
+    expect(args.filter((a) => a === '--add-dir')).toHaveLength(2)
+    expect(args).toContain('/work/b')
+  })
+
+  it('a child record without the field is valid and carries no extra folder', () => {
+    const { extraFolders: _dropped, ...older } = keptChildOf({ ...newRun(), nativeRef: SESSION, extraFolders: ['/work/a'] }, { resume: false })
+    expect(isKeptClaudeChild(older)).toBe(true)
+    const config = { runId: 'r', gen: newKeeperGen(), sessionId: SESSION, title: TITLE, bin: FAKE_BIN, cwd: '/tmp', jobsCheckMs: 60_000, child: older }
+    expect(keptClaudeArgs(config)).not.toContain('--add-dir')
+  })
+
+  it('rejects a list that is not paths, and the keeper\'s rule refuses a folder that starts with -', () => {
+    const child = keptChildOf({ ...newRun(), nativeRef: SESSION, extraFolders: ['/work/a'] }, { resume: false })
+    for (const extraFolders of [5, '/work/a', [1], [null]]) expect(isKeptClaudeChild({ ...child, extraFolders }), JSON.stringify(extraFolders)).toBe(false)
+    expect(keptChildRefusal(SESSION, { ...child, extraFolders: ['-x'] })).toMatch(/extra folder/)
   })
 })
 

@@ -7,17 +7,24 @@ import { useCaretAfter } from './caret'
 import { composing } from './keys'
 
 /**
- * Prompts typed and sent from any of Orbit's composers, oldest first, in the renderer's localStorage: what Up recalls
- * in a box that starts sessions. A thread's box recalls that session's own messages instead (threadPrompts).
+ * Prompts typed and sent from Orbit's composers but Tasks' (TASKS_STORE), oldest first, in the renderer's localStorage:
+ * what Up recalls in a box that starts sessions. A thread's box recalls that session's own messages instead
+ * (threadPrompts).
  */
 const STORE = 'orbit.composer.sent'
+/**
+ * What was told to the Tasks session from its box, kept apart: Up there recalls only those, and a box that starts
+ * sessions never recalls one.
+ */
+export const TASKS_STORE = 'orbit.composer.tasksSent'
 const KEEP = 200
 /** Big pastes (logs, diffs) would fill the store: the oldest prompts go until it fits in about this many characters. */
 const MAX_CHARS = 500_000
 
-export function sentPrompts(): string[] {
+/** The prompts kept in `store` (the shared one, else TASKS_STORE), oldest first. */
+export function sentPrompts(store = STORE): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(STORE) ?? '[]')
+    const parsed: unknown = JSON.parse(localStorage.getItem(store) ?? '[]')
     if (Array.isArray(parsed)) return parsed.filter((p): p is string => typeof p === 'string')
     console.warn('[composer] sent prompts: the saved list is damaged; starting over')
   } catch (err) {
@@ -29,15 +36,18 @@ export function sentPrompts(): string[] {
 /** Each prompt once, at its latest place: one sent again moves to the end instead of repeating. */
 const latestOnce = (prompts: readonly string[], next: string): string[] => [...prompts.filter((p) => p !== next), next]
 
-/** Remembers a typed prompt as the newest, keeping the newest that fit the size limit (always the one just sent). */
-export function recordSent(text: string): void {
+/**
+ * Remembers a typed prompt as the newest in `store`, keeping the newest that fit the size limit (always the one just
+ * sent).
+ */
+export function recordSent(text: string, store = STORE): void {
   const prompt = text.trim()
   if (!prompt) return
-  const all = latestOnce(sentPrompts(), prompt).slice(-KEEP)
+  const all = latestOnce(sentPrompts(store), prompt).slice(-KEEP)
   let from = all.length - 1
   for (let size = all[from]!.length; from > 0 && size + all[from - 1]!.length <= MAX_CHARS; ) size += all[--from]!.length
   try {
-    localStorage.setItem(STORE, JSON.stringify(all.slice(from)))
+    localStorage.setItem(store, JSON.stringify(all.slice(from)))
   } catch (err) {
     console.warn(`[composer] sent prompt not remembered: ${errorMessage(err)}`)
   }

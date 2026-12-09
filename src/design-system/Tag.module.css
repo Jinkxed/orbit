@@ -3,6 +3,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--gap-xs);
   height: var(--size-height-standard-xs);
   padding-inline: var(--padding-xs);
   border: var(--border-width-thin) solid transparent;
@@ -18,6 +19,7 @@
 }
 
 .label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -42,4 +44,31 @@
   --tag-fill: transparent;
   --tag-ink: var(--fg-accent-sand);
   border-color: var(--tag-outline-border);
+}
+
+/* A removable tag's button, after its label: its glyph in the tag's ink, darkening on hover. */
+.remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--border-radius-rounded);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.remove:hover:enabled {
+  color: var(--fg-primary);
+}
+
+.remove:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+}
+
+.remove:disabled {
+  cursor: default;
+  opacity: 0.5;
 }

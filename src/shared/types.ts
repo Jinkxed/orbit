@@ -183,6 +183,16 @@ export interface TaskGroup {
   name: string
   /** Where its tasks with no usable source folder run; null until picked. */
   folder: string | null
+  /**
+   * Extra folders its sends start sessions with, beside the folder: its own list once saved (even emptied), else the
+   * Tasks defaults (`tasks.extraFolders`). Empty when none.
+   */
+  extraFolders: string[]
+  /**
+   * Why its list could not be read, as shown: its own saved list is damaged (GROUP_FOLDERS_DAMAGED), or it has none and
+   * the Tasks defaults do not read (defaultsReadFailed). extraFolders is then empty, and its sends wait for a list.
+   */
+  extraFoldersError?: string
   createdBy: 'chad' | 'housekeeping'
   createdAt: string
   /** The Home group its latest send made or joined; null when none, or when that group has dissolved. */
@@ -247,6 +257,8 @@ export interface SendRequest {
   held: string[]
   /** Where tasks with no usable source folder run; null: the group's own folder. */
   folder: string | null
+  /** Extra folders every started session gets besides its own task's folder (absolute paths; one equal to a task's folder is dropped for that task). */
+  extraFolders: string[]
   /** By task id, the screen the dialog showed for it; recorded with its send or hold (one of another task is ignored). */
   screens: Record<string, string>
   choice: { provider: Provider; model: string; effort: string | null; fast: boolean }
@@ -359,6 +371,8 @@ export interface OutsideRow {
   firstMessage: string
   /** The working folder, relative to home (~) when under it; null when the record names none. */
   folder: string | null
+  /** The folders it works in beside `folder`, relative to home like it; empty when none. */
+  extraFolders: string[]
   /** The git worktree it was started in (its root folder relative to home like `folder`); absent when none. */
   worktree?: Worktree
   /**
@@ -474,9 +488,12 @@ export interface OrbitBridge {
   commands: {
     list(target: CommandTarget, refreshPlugins?: boolean): Promise<CommandListing>
   }
-  /** The `@` menu's files: the target's working folder, relative paths (none when its folder is not known). */
+  /**
+   * The `@` menu's files: the target's working folder, relative paths (none when its folder is not known), then its
+   * extra folders' (a session's own, or `extraFolders` for a new session's target), absolute.
+   */
   files: {
-    list(target: CommandTarget): Promise<FileListing>
+    list(target: CommandTarget, extraFolders?: string[]): Promise<FileListing>
   }
   pending: {
     /** Delivers the answer once; a second answer to the same request resolves {ok:false, reason:'already_answered'}. */
@@ -653,6 +670,11 @@ export interface OrbitBridge {
     thread(ref: SessionRef, opts?: { opened?: boolean }): Promise<SessionThread>
     /** What a new session under this card's top session starts with (provider, model, folder, Fork); rejects when unknown. */
     childDefaults(ref: SessionRef): Promise<ChildDefaults>
+    /**
+     * Replaces a run's extra folders (absolute paths) and tells its session; resolves to the list saved, cleaned
+     * (validateExtraFolders). Rejects with the refusal's reason, for an unknown session, and for one that is not a run.
+     */
+    setExtraFolders(ref: SessionRef, folders: string[]): Promise<string[]>
     /** Broadcasts { kind: 'thread', key } while the session's record is written, until unwatch. */
     watch(ref: SessionRef): Promise<void>
     unwatch(ref: SessionRef): Promise<void>
@@ -689,6 +711,8 @@ export interface OrbitBridge {
     checkFolder(folder: string, text: string): Promise<string | null>
     /** The native folder dialog; null when cancelled. */
     chooseFolder(): Promise<string | null>
+    /** Which of these extra folders (absolute) are gone: nothing there, or no longer a folder. */
+    goneFolders(folders: string[]): Promise<string[]>
   }
   todos: {
     /** Open follow-ups, those closed in the last 7 days, and the suggestions still waiting on Chad. */
@@ -722,6 +746,8 @@ export interface OrbitBridge {
     renameGroup(id: string, name: string): Promise<void>
     /** Where its tasks with no usable source folder run (an absolute path), or null to clear it. */
     setGroupFolder(id: string, folder: string | null): Promise<void>
+    /** Replaces the group's extra folders (absolute paths); resolves to the list saved, cleaned. */
+    setGroupExtraFolders(id: string, folders: string[]): Promise<string[]>
     /** Dissolves the group, moving its tasks to no group; resolves to the batch id undoBatch reverses. */
     dissolveGroup(id: string): Promise<string>
     /** Moves a task into a live group, or out of any with null. */
@@ -789,7 +815,11 @@ export interface OrbitBridge {
      * Sends Chad's words and the open list to the Tasks session at once; every op in its reply counts as his
      * request. Resolves to its one-line reply; rejects when Tasks is off or the exchange fails.
      */
-    tell(text: string): Promise<{ reply: string | null }>
+    tell(text: string, images: Attachment[]): Promise<{ reply: string | null }>
+    /** The extra folders every Tasks send starts with (the `tasks.extraFolders` setting). */
+    extraFolders(): Promise<string[]>
+    /** Replaces them (absolute paths); resolves to the list saved, cleaned. */
+    setExtraFolders(folders: string[]): Promise<string[]>
     /** Why batching is paused (three failures in a row), or null while it runs. */
     status(): Promise<{ paused: string | null }>
     /** Clears the pause and checks the queue now. */
@@ -899,6 +929,15 @@ export interface Run {
   fast: boolean
   permissionProfile: PermissionProfile
   folder: string
+  /** Folders it works in beside its main one (absolute, validated in main); empty when none. */
+  extraFolders: string[]
+  /**
+   * Orbit has decided the run's extra folders (set at its start, or changed since, even to none), rather than never
+   * named any: a provider then gives the run's session exactly these, taking away any it held before.
+   */
+  extraFoldersSet: boolean
+  /** Why its saved extra folders could not be read (RUN_FOLDERS_DAMAGED): extraFolders is empty and sends are refused. */
+  extraFoldersError?: string
   nativeRef: string | null
   origin: 'orbit' | 'external'
   status: RunStatus

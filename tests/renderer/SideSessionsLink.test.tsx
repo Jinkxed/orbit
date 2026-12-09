@@ -14,6 +14,7 @@ const row = (id: string, title: string, minutesAgo: number): OutsideRow => ({
   sync: null,
   firstMessage: 'Placeholder ask',
   folder: null,
+  extraFolders: [],
   lastActivityAt: new Date(NOW - minutesAgo * 60_000).toISOString(),
   lastTurn: 'completed',
   recordActivityAt: null,

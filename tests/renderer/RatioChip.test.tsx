@@ -72,7 +72,7 @@ describe('RatioChip', () => {
     }
   })
 
-  it('sits at the end of the composer pickers, starting and replying', async () => {
+  it("sits in the composer row's right end, before Send, apart from the controls that wrap, starting and replying", async () => {
     const settings = createFixtureBridge().settings
     renderChip(
       HOURS,
@@ -83,13 +83,19 @@ describe('RatioChip', () => {
     )
     await pollUntil(() => expect(screen.getAllByRole('group', { name: /hours/ })).toHaveLength(2))
     const chips = screen.getAllByRole('group', { name: /hours/ })
-    screen.getAllByRole('button', { name: 'Attach files' }).forEach((attach, i) => {
-      // In the attach button's row, last in it: its group at the row's right end (shared with a reply's session cost),
-      // and last in that group.
+    // The `+` button: a menu where folders can be added (starting), the file picker alone where not (this reply).
+    const sends = screen.getAllByRole('button', { name: 'Send' })
+    screen.getAllByRole('button', { name: /^(Add|Attach files)$/ }).forEach((plus, i) => {
+      // Its group (shared with a reply's session cost) leads the row's right end, which holds Send, and is last in it.
       const end = chips[i]!.parentElement!
-      expect(end.parentElement).toBe(attach.parentElement)
-      expect(end.nextElementSibling).toBeNull()
+      const right = end.parentElement!
+      expect(right.firstElementChild).toBe(end)
+      expect(right).toContainElement(sends[i]!)
       expect(chips[i]!.nextElementSibling).toBeNull()
+      // That end sits beside the controls (the + button and the pickers, which may wrap), never among them.
+      const row = right.parentElement!
+      expect(row).toContainElement(plus)
+      expect(right).not.toContainElement(plus)
     })
   })
 

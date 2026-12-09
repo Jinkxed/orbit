@@ -546,6 +546,8 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
   old.exec('PRAGMA foreign_keys = ON')
   old.exec(GOAL_ERA_SCHEMA)
   prepare(old)
+  // A task group from before groups took extra folders.
+  old.exec("INSERT INTO task_groups (id, name, folder, created_by, created_at) VALUES ('tg-site', 'Site', '/opt/site', 'chad', 1)")
   const before = keptRows(old)
   // As the old view indexed them: board runs only, as 'loose'.
   expect(old.prepare("SELECT ref_id FROM session_search_index WHERE kind = 'loose' ORDER BY ref_id").all().length).toBeGreaterThan(0)
@@ -583,7 +585,7 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     'r-opinion': { done_at: expect.any(Number) },
   }
   const runs = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
-  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, ...changed[r['id'] as string] })))
+  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, extra_folders: null, ...changed[r['id'] as string] })))
   expect(runs.find((r) => (r as { id: string }).id === 'r-memo')).toMatchObject({ waits_on_you_at: 1500, done_at: null })
   expect(runs.map((r) => [(r as { rowid: number }).rowid, (r as { id: string }).id, (r as { instruction: string }).instruction])).toEqual([
     [10, 'r-memo', 'Draft the quokkafish memo'],
@@ -601,6 +603,8 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
   expect(db.prepare('SELECT * FROM todo_inputs ORDER BY id').all()).toEqual(without(before.todoInputs, ['goal_id']))
   expect(db.prepare('SELECT * FROM events ORDER BY run_id, seq').all()).toEqual(before.events)
   expect(db.prepare('SELECT * FROM pending_requests ORDER BY id').all()).toEqual(before.pendingRequests)
+  // Task groups take extra folders now; one made before holds none.
+  expect(db.prepare('SELECT id, folder, extra_folders FROM task_groups').all()).toEqual([{ id: 'tg-site', folder: '/opt/site', extra_folders: null }])
   // A goal's pin names no card and goes; the session's stays.
   expect(db.prepare('SELECT card_key, pinned_at, pin_position FROM board_cards').all()).toEqual([{ card_key: 'claude:n-memo', pinned_at: 2, pin_position: 1 }])
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])

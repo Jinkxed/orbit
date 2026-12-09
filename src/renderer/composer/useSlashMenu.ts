@@ -5,11 +5,12 @@ import type { CommandListing, CommandTarget, SlashCommand } from '../../shared/c
 import { errorMessage } from '../../shared/errors'
 import type { FileListing } from '../../shared/files'
 import { basename } from '../../shared/text'
+import { folderName } from '../board/folders'
 import { useCaretAfter } from './caret'
 import { composing } from './keys'
 
 export type ListCommands = (target: CommandTarget, refreshPlugins?: boolean) => Promise<CommandListing>
-type ListFiles = (target: CommandTarget) => Promise<FileListing>
+type ListFiles = (target: CommandTarget, extraFolders?: string[]) => Promise<FileListing>
 
 const NO_COMMANDS: CommandListing = { commands: [], heldElsewhere: false }
 const NO_FILES: FileListing = { files: [], truncated: false }
@@ -51,6 +52,13 @@ export interface SlashMenuOptions {
    * a folder); null: no `@` menu. Absent: `target`.
    */
   fileTarget?: CommandTarget | null
+  /**
+   * What the file listing depends on beyond its target, where main reads it from the session (a reply's extra
+   * folders): a change lists the files again at once rather than serving the last listing for FILES_FRESH_MS.
+   */
+  filesVersion?: string
+  /** A new session's extra folders (absolute), listed beside its folder's files; a session's own are read by main. */
+  fileExtras?: readonly string[]
   /** Orbit's own commands this composer runs, listed first, whenever the target is not held by another app. */
   orbit: OrbitCommand[]
   /** Whether a message may be sent now: one of Orbit's own runs only then. */
@@ -58,6 +66,8 @@ export interface SlashMenuOptions {
   list: ListCommands
   files: ListFiles
 }
+
+const NO_EXTRAS: readonly string[] = []
 
 /** A row of the menu: what it completes to (a command's name, a file's path), and how it reads. */
 interface MenuRow {
@@ -116,9 +126,19 @@ export function filterFiles(query: string, files: readonly string[]): string[] {
 }
 
 const commandRow = (c: SlashCommand): MenuRow => ({ name: c.name, label: `/${c.name}`, ...(c.description ? { description: c.description } : {}), count: SOURCE_LABEL[c.source] })
-function fileRow(path: string): MenuRow {
+/**
+ * A file's row: its name, then the folder it is in. A file of an extra folder is an absolute path: its folder is named
+ * by the extra root it starts with (main never keeps one extra inside another), then any subfolder.
+ */
+function fileRow(path: string, roots: readonly string[]): MenuRow {
   const slash = path.lastIndexOf('/')
-  return { name: path, label: `@${path.slice(slash + 1)}`, ...(slash > 0 ? { description: path.slice(0, slash) } : {}) }
+  const dir = path.slice(0, slash)
+  let description = dir
+  if (path.startsWith('/')) {
+    const root = roots.find((r) => dir === r || dir.startsWith(`${r}/`))
+    description = root ? `${folderName(root)}${dir.slice(root.length)}` : basename(dir)
+  }
+  return { name: path, label: `@${path.slice(slash + 1)}`, ...(slash > 0 ? { description } : {}) }
 }
 
 /** Whether `message` calls the command `name` (its first word, exactly). */
@@ -175,8 +195,8 @@ function useTargetList<T>(
  * held elsewhere offers no commands; a row named like one of Orbit's is offered only where Orbit's would be (the box
  * holds the word alone), as a send runs Orbit's for any message whose first word names it. `@` lists the file target's
  * folder's files (filterFiles), at most FILE_ROWS at once, fetched once each time it opens (one listing serving again
- * for FILES_FRESH_MS), held elsewhere or not; a listing that failed, or stopped at FILE_LIST_MAX, says so under any
- * query.
+ * for FILES_FRESH_MS), held elsewhere or not; a listing that failed, stopped at FILE_LIST_MAX, or met an extra folder
+ * that is gone or cannot be read says so under any query.
  *
  * Arrow keys move; Enter or Tab completes the word to `/name ` or `@path ` and puts the caret after it (an input
  * method's Enter never does); Escape, or leaving the box, closes it until the text changes. A row completed, or a
@@ -186,7 +206,7 @@ function useTargetList<T>(
  * target's row completed as the first word is named with the message (pickedFor), so main refuses it when it has gone
  * since rather than sending it as text.
  */
-export function useSlashMenu({ text, setText, target, fileTarget = target, orbit, canSend, list, files }: SlashMenuOptions) {
+export function useSlashMenu({ text, setText, target, fileTarget = target, filesVersion = '', fileExtras = NO_EXTRAS, orbit, canSend, list, files }: SlashMenuOptions) {
   const input = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
   useEffect(() => {
@@ -207,12 +227,12 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, orbit
   const [closedAt, setClosedAt] = useState<string | null>(null)
   if (closedAt !== null && closedAt !== text) setClosedAt(null)
   const targetKey = target ? JSON.stringify(target) : null
-  const fileKey = fileTarget ? JSON.stringify(fileTarget) : null
+  const fileKey = fileTarget ? `${JSON.stringify(fileTarget)}\n${filesVersion}\n${fileExtras.join('\n')}` : null
   const trigger = closedAt !== text ? triggerAt(text, caret !== null && caret.text === text ? caret.at : text.length) : null
   const showing = trigger && (trigger.kind === '/' ? targetKey : fileKey) !== null ? trigger : null
 
   const commands = useTargetList(list, NO_COMMANDS, target, targetKey, mounted)
-  const folderFiles = useTargetList(files, NO_FILES, fileTarget, fileKey, mounted, FILES_FRESH_MS)
+  const folderFiles = useTargetList((t) => files(t, [...fileExtras]), NO_FILES, fileTarget, fileKey, mounted, FILES_FRESH_MS)
   const showingKind = showing?.kind ?? null
   useEffect(() => {
     let closed = false
@@ -234,12 +254,14 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, orbit
   // Filtering 20,000 paths is the costly part: done again only when the word or the list changes, not on every render
   // (a row hovered, an arrow key).
   const fileRows = useMemo(
-    () => (showingKind === '@' && fileList ? filterFiles(showingQuery, fileList.value.files).map(fileRow) : []),
+    () => (showingKind === '@' && fileList ? filterFiles(showingQuery, fileList.value.files).map((path) => fileRow(path, fileList.value.roots ?? [])) : []),
     [showingKind, showingQuery, fileList],
   )
   let rows: MenuRow[] = []
   let shownList: Loaded<unknown> | null = null
   let truncated = false
+  let gone: readonly string[] = []
+  let unreadable: readonly string[] = []
   if (showing?.kind === '/') {
     // As the first word with words after it, never one named like Orbit's own: a send would run Orbit's on the whole box.
     // Later in a message only what the agent can take up from text: never a command that runs only as the first word.
@@ -253,12 +275,15 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, orbit
     shownList = fileList
     // A folder with more files than the list holds says the rows come from the first FILE_LIST_MAX, matches or none.
     truncated = fileList?.value.truncated === true
+    // An extra folder that is gone lists nothing: the menu says which, so its missing files are not taken for none.
+    gone = fileList?.value.gone ?? []
+    unreadable = fileList?.value.unreadable ?? []
   }
   // A failed list says so. A failed command list, while nothing is typed after the slash or what is typed still
   // matches something (a `/` starts paths too); a failed file list, under any query, so no match is never mistaken for
   // no file.
   const error = showing && shownList?.error && (showing.kind === '@' || showing.query === '' || rows.length > 0) ? shownList.error : null
-  const open = rows.length > 0 || error !== null || truncated
+  const open = rows.length > 0 || error !== null || truncated || gone.length > 0 || unreadable.length > 0
 
   // The row picked out by the arrow keys or the pointer, for the word typed then. New text starts from the row named
   // exactly what is typed, else the first.
@@ -394,6 +419,8 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, orbit
     activeName,
     error,
     truncated,
+    gone,
+    unreadable,
     listId,
     optionId,
     setActive,

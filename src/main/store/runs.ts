@@ -3,6 +3,7 @@ import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
+import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../shared/extraFolders'
 import { startedIn } from '../../shared/outside'
 import { isFinalAnswer } from '../../shared/runs'
 import { ACTIVE_STATUSES, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
@@ -52,6 +53,7 @@ interface RunRow {
   output_seen_at: number | null
   stopping_at: number | null
   stop_shortfall: string | null
+  extra_folders: string | null
 }
 
 interface PendingRow {
@@ -61,6 +63,17 @@ interface PendingRow {
   kind: string
   prompt: string | null
   state: string
+}
+
+/**
+ * A run's saved extra folders. A column that does not read is the run's error (RUN_FOLDERS_DAMAGED), so its sends are
+ * refused until a new list is set, and never names a list to its provider: read short, it would take folders away.
+ */
+function runExtraFolders(r: RunRow): Pick<Run, 'extraFolders' | 'extraFoldersSet' | 'extraFoldersError'> {
+  const extraFolders = readFolderList(r.extra_folders)
+  if (extraFolders === null) return { extraFolders: [], extraFoldersSet: false, extraFoldersError: RUN_FOLDERS_DAMAGED }
+  // A run Orbit started decided them from its start (one from before extra folders, stored null, decided none).
+  return { extraFolders, extraFoldersSet: r.extra_folders !== null || r.origin === 'orbit' }
 }
 
 function toRun(r: RunRow): Run {
@@ -74,6 +87,7 @@ function toRun(r: RunRow): Run {
     fast: r.fast === 1,
     permissionProfile: (r.permission_profile ?? 'auto') as PermissionProfile,
     folder: r.folder ?? '',
+    ...runExtraFolders(r),
     nativeRef: r.native_ref,
     origin: r.origin as Run['origin'],
     status: r.status as RunStatus,
@@ -130,6 +144,8 @@ export interface NewRun {
   fast?: boolean
   permissionProfile: PermissionProfile
   folder: string
+  /** Extra folders beside the main one, already validated (validateExtraFolders); none when omitted. */
+  extraFolders?: string[]
   /** 'external' for a session started outside Orbit and filed; 'orbit' when omitted. */
   origin?: Run['origin']
   /** The provider session, when known at creation (a filed outside session). */
@@ -200,14 +216,23 @@ export function createRun(db: DatabaseSync, input: NewRun): Run {
   stmt(
     db,
     `INSERT INTO runs(id, instruction, provider, model, effort, fast, permission_profile, folder, native_ref, origin, status, title,
-       started_at, last_event_at, parent_ref)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       started_at, last_event_at, parent_ref, extra_folders)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     runId, input.instruction, input.provider, input.model, input.effort, input.fast ? 1 : 0, input.permissionProfile,
     input.folder, input.nativeRef ?? null, input.origin ?? 'orbit', input.status ?? 'starting', runTitle(input.instruction.trim() ? input.instruction : (input.untitled ?? '')), now, now,
-    input.parentRef ?? null,
+    // Orbit's own run has decided its folders, even as none; a filed outside session names none until Chad sets some.
+    input.parentRef ?? null, input.origin === 'external' ? null : folderListJson(input.extraFolders ?? []),
   )
   return getRun(db, runId)!
+}
+
+/**
+ * Replaces a run's extra folders (already validated); throws for an unknown run. Always stored as JSON, '[]' for none,
+ * so the run reads as one whose folders Orbit decided (Run.extraFoldersSet), never as one that named none.
+ */
+export function setRunExtraFolders(db: DatabaseSync, runId: string, folders: string[]): void {
+  if (stmt(db, 'UPDATE runs SET extra_folders = ? WHERE id = ?').run(folderListJson(folders), runId).changes === 0) throw new Error(`Unknown run ${runId}`)
 }
 
 export function getRun(db: DatabaseSync, id: string): Run | null {

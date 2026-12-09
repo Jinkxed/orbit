@@ -107,6 +107,7 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'keeper_lines', decl: 'TEXT' },
   { column: 'stopping_at', decl: 'INTEGER' },
   { column: 'stop_shortfall', decl: 'TEXT' },
+  { column: 'extra_folders', decl: 'TEXT' },
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
@@ -260,6 +261,8 @@ export function migrate(db: DatabaseSync): void {
     { column: 'kind', decl: "TEXT NOT NULL DEFAULT 'yours' CHECK (kind IN ('yours', 'agent', 'check'))" },
     { column: 'kind_at', decl: 'INTEGER' },
   ])
+  // task_groups shipped before extra folders.
+  addMissingColumns(db, 'task_groups', [{ column: 'extra_folders', decl: 'TEXT' }])
   // todo_events shipped before close reasons.
   addMissingColumns(db, 'todo_events', [{ column: 'why', decl: 'TEXT' }])
   // for_you_session shipped on build/for-you before retired_at, and before archived_at.

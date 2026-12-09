@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ATTACHMENTS_FOLDER } from '../shared/attachments'
@@ -113,4 +114,15 @@ export function skillsDir(): string {
 export function isInside(root: string, path: string): boolean {
   const rel = relative(root, path)
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/** A path's realpath, or the path resolved as written when it does not resolve (missing, or unreadable). */
+export const realOrResolved = (path: string): Promise<string> => realpath(path).catch(() => resolve(path))
+
+let realHomeOf: { home: string; real: Promise<string> } | null = null
+/** The home folder's real path (realOrResolved), resolved once for as long as HOME names the same folder. */
+export function realHome(): Promise<string> {
+  const home = homedir()
+  if (realHomeOf?.home !== home) realHomeOf = { home, real: realOrResolved(home) }
+  return realHomeOf.real
 }

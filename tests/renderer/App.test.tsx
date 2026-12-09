@@ -368,6 +368,7 @@ describe('App', () => {
     fireEvent.change(homeBox(), { target: { value: 'Home draft' } })
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
     await screen.findByRole('heading', { name: 'Tasks' })
+    // The new-session box docked at the bottom, not Tell Tasks' (which talks to the Tasks session, and is named so).
     const box = () => within(screen.getByRole('main')).getByRole('combobox', { name: 'Message' })
     // Its own draft: Home's text is not here.
     expect(box()).toHaveValue('')
@@ -418,7 +419,7 @@ describe('App', () => {
     const bridge = createFixtureBridge({
       ...sampleSeed(),
       settings: { ...SETTLED, 'composer.folder': KEXO },
-      taskGroups: [{ id: 'tg-queue', name: 'Queue questions', folder: null, createdBy: 'chad', createdAt: '2026-11-30T10:00:00.000Z', boardGroupId: null }],
+      taskGroups: [{ id: 'tg-queue', name: 'Queue questions', folder: null, extraFolders: null, createdBy: 'chad', createdAt: '2026-11-30T10:00:00.000Z', boardGroupId: null }],
       todos: [todo({ id: 'q1', text: 'Ask Jack about the queue', groupId: 'tg-queue' })],
     })
     render(<App bridge={bridge} />)
@@ -432,16 +433,22 @@ describe('App', () => {
     const bridge = homeBridge()
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
+    const tell = vi.spyOn(bridge.foryou, 'tell')
     fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
-    const box = await screen.findByRole('textbox', { name: 'Tell Tasks' })
+    const group = within(await screen.findByRole('group', { name: 'Tell Tasks' }))
+    const box = group.getByRole('combobox', { name: 'Tell Tasks' })
     fireEvent.change(box, { target: { value: 'what is due today?' } })
+    // Its files go with the message.
+    pasteFiles(box, [new File(['shot-one'], 'shot.png', { type: 'image/png' })])
+    await group.findByRole('button', { name: 'Remove image 1' })
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(await screen.findByText(/^Noted/)).toBeInTheDocument()
+    expect(tell).toHaveBeenCalledWith('what is due today?', [{ mediaType: 'image/png', data: btoa('shot-one') }])
 
     act(() => bridge.setForYouPaused('model overloaded'))
     expect(await screen.findByText('Tasks is paused: model overloaded.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await screen.findByRole('textbox', { name: 'Tell Tasks' })
+    await screen.findByRole('group', { name: 'Tell Tasks' })
     expect(await bridge.foryou.status()).toEqual({ paused: null })
     await act(async () => undefined)
     expect(screen.queryByText(/Tasks is paused/)).not.toBeInTheDocument()

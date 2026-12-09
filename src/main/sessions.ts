@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type UserMessage } from '../shared/attachments'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
+import { folderList, FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/orbitContext'
@@ -22,11 +23,11 @@ import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef
 import { isPermissionProfile, isProvider } from '../shared/types'
 import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
-import { acceptMessage, discardAttachments, savedBytes, savedIds, sendOrDiscard } from './attachments'
+import { acceptMessage, discardAttachments, isRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
-import { scratchRoot } from './paths'
+import { forYouHome, scratchRoot } from './paths'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, gitField, openWays, runOpenWays, sessionRefKey, ticketsField } from './outside/file'
@@ -39,7 +40,8 @@ import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
-import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, type SentMessage } from './store/runs'
+import { appendEvent, dotRunOf, getRun, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, setRunExtraFolders, type SentMessage } from './store/runs'
+import { usableExtraFolders, validateExtraFolders } from './extraFolders'
 import { gitProgressOf } from './store/gitProgress'
 import { runCardKey, setPinned } from './store/board'
 import { observeAppTitle } from './store/sessionTitles'
@@ -48,13 +50,13 @@ import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
-import { assertFolder, isFolder, isRecorded, QUITTING, type RunSupervisor } from './supervisor'
+import { assertFolder, isFolder, QUITTING, type RunSupervisor } from './supervisor'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
 /** What the board's sessions need from the rest of main; tests pass fakes. */
 export interface SessionsDeps {
   db: DatabaseSync
-  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds' | 'appHolds'>>
+  supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> & Partial<Pick<RunSupervisor, 'checkMessage' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
   sources: SessionSource[]
   /** The home folder, for folders shown from ~. */
   home: string
@@ -244,8 +246,9 @@ export function pickedCommand(v: unknown): string | undefined {
 /**
  * A new session from the composer, its settings checked before anything is written: a known provider, a model of that
  * provider, null or an effort the model takes (assertEffort), a fast boolean, a folder string (the supervisor checks it
- * is an absolute folder that exists), a known permission profile, a well-formed command (pickedCommand) and parent. Its
- * message (`text` and `images`) is passed on as given, checked when it is accepted (acceptMessage).
+ * is an absolute folder that exists), a known permission profile, a well-formed command (pickedCommand), a list of
+ * extra folder strings (validateExtraFolders checks them when the run starts) and parent. Its message (`text` and
+ * `images`) is passed on as given, checked when it is accepted (acceptMessage).
  */
 export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'> & { text: unknown; images: unknown } {
   const s = (v ?? {}) as Record<string, unknown>
@@ -265,6 +268,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   const out: ReturnType<typeof parseNewSession> = { provider, model: model.id, effort, fast, folder, permissionProfile, text: s['text'], images: s['images'] }
   const command = pickedCommand(s['command'])
   if (command) out.command = command
+  if (s['extraFolders'] !== undefined) out.extraFolders = folderList(s['extraFolders'])
   if (s['parent'] !== undefined) {
     const p = (s['parent'] ?? {}) as { ref?: unknown; fork?: unknown }
     if (typeof p.fork !== 'boolean') throw new Error('Invalid parent session')
@@ -309,6 +313,7 @@ export async function startSession(
         fast: s.fast,
         folder: scratch ?? s.folder,
         permissionProfile: s.permissionProfile,
+        extraFolders: s.extraFolders,
         ...(parent?.nativeRef ? { parentRef: sessionRefKey(parent.provider, parent.nativeRef) } : {}),
         ...(fork?.kind === 'native' ? { forkFrom: fork.from } : {}),
         ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
@@ -387,6 +392,8 @@ interface ParentFacts {
   nativeRef: string | null
   /** Absolute; null when it names none. */
   folder: string | null
+  /** Absolute; empty when it has none (an outside session never does). */
+  extraFolders: string[]
   title: string
   live: boolean
   /** The model Orbit runs it on; null when Orbit does not know it (an outside session). */
@@ -404,6 +411,7 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
       provider: r.provider,
       nativeRef: r.nativeRef,
       folder: r.folder || null,
+      extraFolders: r.extraFolders,
       title: runTitle(deps.db, r),
       live: runTurnLive(r, (deps.now ?? Date.now)()),
       model: r.model,
@@ -416,6 +424,7 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
     provider: o.provider,
     nativeRef: o.nativeRef,
     folder: o.folder,
+    extraFolders: [],
     title: outsideTitle(o),
     live: outsideTurnLive(o, (deps.now ?? Date.now)()),
     model: null,
@@ -481,7 +490,73 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
     forkBlockedReason(p, 'gemini', readable),
     forkBlockedReason(p, 'dot', readable),
   ])
-  return { parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, forkBlocked: { claude, codex, gemini, dot }, live: p.live }
+  return {
+    parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, extraFolders: p.extraFolders,
+    forkBlocked: { claude, codex, gemini, dot },
+    live: p.live,
+  }
+}
+
+/** Why a session in Orbit's terminal keeps its folders: its TUI keeps the ones it was launched with until it closes. */
+export const FOLDERS_IN_TERMINAL = "This session is open in Orbit's terminal: close the terminal to change its folders"
+/** Why a Codex thread the Codex app holds keeps its folders: the app runs its turns, with its own. */
+export const FOLDERS_IN_CODEX_APP = 'The Codex app has this thread open: close it there to change its folders'
+/** Why a session whose replies wait for the outside process it was filed from keeps its folders: those go there first. */
+const FOLDERS_REPLIES_WAITING = 'Replies to this session are still waiting to reach it: change its folders once they are sent'
+/** Why a Claude session a live process outside Orbit holds keeps its folders: that process runs with its own. */
+export const foldersHeldThere = (where: StartedIn): string => `This session is open in ${OUTSIDE_PLACE[where]}: quit it there to change its folders`
+/** Why a session keeps its folders while a message is on its way to it: the message goes with the list it was checked with. */
+export const FOLDERS_SENDING = 'This session is sending a message: change its folders once it is sent'
+/** Why a session keeps its folders while Orbit takes it back after a restart: that goes with the list read as it began. */
+export const FOLDERS_RECONNECTING = 'Orbit is reconnecting to this session: change its folders once it has reconnected'
+/** Why the Tasks session takes no extra folders: it runs with no tools, so it reads none. */
+const FOLDERS_TOOLLESS = 'The Tasks session works without folders'
+
+/**
+ * Why run `run`'s extra folders cannot change now, or null when they can: its agent runs nothing on this Mac (the
+ * dot), it works in the tool-less Tasks session's folder, a message is on its way to it or Orbit is reconnecting to it
+ * (folderChangeBusy: the setter reads this again after its own reads, then saves at once), or its next message goes to
+ * a process Orbit did not launch
+ * with the new list (Orbit's terminal holds it, a live process outside Orbit holds the Claude session it was filed
+ * from, or the Codex app holds its thread), so a chip there would show a folder the agent never gets.
+ */
+function folderChangeRefusal(deps: SessionsDeps, run: Run): string | null {
+  if (!PROVIDER_TRAITS[run.provider].local) return FOLDERS_NOT_LOCAL
+  if (run.folder === forYouHome()) return FOLDERS_TOOLLESS
+  const busy = deps.supervisor.folderChangeBusy?.(run.id)
+  if (busy) return busy === 'sending' ? FOLDERS_SENDING : FOLDERS_RECONNECTING
+  const held = holderElsewhere(deps, run)
+  if (!held) return null
+  if (held.to === 'terminal') return FOLDERS_IN_TERMINAL
+  if (held.to === 'waiting') return FOLDERS_REPLIES_WAITING
+  if (held.to === 'live') return foldersHeldThere(held.where)
+  return FOLDERS_IN_CODEX_APP
+}
+
+/**
+ * Replaces a run's extra folders: checked against its main folder (validateExtraFolders), saved, then its session told
+ * (the adapter applies to a live one those that pass the check now, usableExtraFolders). Resolves to the list saved.
+ * Rejects an unknown session, one that is not a run (Orbit does not drive an outside session, so it has no run to carry
+ * them), one whose folders cannot change now (folderChangeRefusal), and a refused folder, saving nothing.
+ */
+export async function setSessionExtraFolders(deps: SessionsDeps, ref: SessionRef, folders: unknown): Promise<string[]> {
+  const runOf = (): Run => {
+    const resolved = resolveSession(deps.db, ref)
+    if (!('run' in resolved)) throw new Error('Extra folders can only be set on a session Orbit runs')
+    const refused = folderChangeRefusal(deps, resolved.run)
+    if (refused) throw new Error(refused)
+    return resolved.run
+  }
+  const run = runOf()
+  // The saved ones it keeps are not read again: taking a folder out never fails on another that is gone.
+  const kept = await validateExtraFolders(run.folder, folders, run.extraFoldersError ? {} : { saved: run.extraFolders })
+  // A live session is handed only the kept folders that pass the check now; the send's own check names the others.
+  const usable = await usableExtraFolders(run.folder, kept)
+  // Read again after the checks: the terminal or an outside app may have taken the session meanwhile.
+  const now = runOf()
+  setRunExtraFolders(deps.db, now.id, kept)
+  deps.supervisor.extraFoldersChanged?.(now, usable)
+  return kept
 }
 
 /** A run's title as the board shows it: its session's own name, else the generated one, else its instruction. */
@@ -680,11 +755,22 @@ export class HeldElsewhereError extends Error {
  * already held for its session go first, Orbit's terminal holds it, a live process outside Orbit holds the Claude
  * session it was filed from (as last read), or the Codex app holds its thread.
  */
-export function heldElsewhere(deps: SessionsDeps, run: Run, filed = filedLive(deps.db, run)): boolean {
-  if (deps.supervisor.terminalHolds?.(run.id)) return true
+export const heldElsewhere = (deps: SessionsDeps, run: Run, filed = filedLive(deps.db, run)): boolean => holderElsewhere(deps, run, filed) !== null
+
+/**
+ * What would take a message to `run` instead of Orbit's own process: Orbit's terminal, the outside process its replies
+ * still wait for, a live process outside Orbit, or the Codex app; null when nothing else holds it.
+ */
+function holderElsewhere(
+  deps: SessionsDeps,
+  run: Run,
+  filed = filedLive(deps.db, run),
+): { to: 'terminal' } | { to: 'waiting' } | Extract<ReplyRoute, { to: 'live' | 'codexApp' }> | null {
+  if (deps.supervisor.terminalHolds?.(run.id)) return { to: 'terminal' }
   const own = ownOutsideSession(deps.db, { run })
-  if (own && deps.held?.waiting(own.id)) return true
-  return goesElsewhere(runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false))
+  if (own && deps.held?.waiting(own.id)) return { to: 'waiting' }
+  const route = runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false)
+  return route.to === 'live' || route.to === 'codexApp' ? route : null
 }
 
 /** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */
@@ -939,7 +1025,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     title: runTitle(db, run),
     sync: run.sessionSync,
     renamable: run.nativeRef !== null,
-    ...folderFields(folder, home, access, at),
+    ...folderFields(folder, home, access, at, run.extraFolders),
     ...(await workFolderField(folder, at, home, access)),
     status: approvals.length > 0 ? WAITING_FOR_YOU : runState(run, now),
     working: isActive(run.status) && !isObserved(run),

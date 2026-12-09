@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { folderName } from '../../src/renderer/board/folders'
+import { folderName, folderSummary } from '../../src/renderer/board/folders'
 import { isScratchName, SCRATCH } from '../../src/shared/thread'
 
 describe('folderName', () => {
@@ -26,5 +26,16 @@ describe('isScratchName', () => {
     expect(isScratchName('scratch-2026-12-04-zzzzzz')).toBe(false)
     expect(isScratchName('scratch')).toBe(false)
     expect(isScratchName('my-scratch-2026-12-04-a1b2c3')).toBe(false)
+  })
+})
+
+describe('folderSummary', () => {
+  it('is the folder name with +N for the extra folders, and every folder in the title', () => {
+    expect(folderSummary('~/orbit', ['~/section'])).toEqual({ label: 'orbit +1', title: '~/orbit\n~/section' })
+    expect(folderSummary('~/orbit', ['~/section', '~/profai'])).toEqual({ label: 'orbit +2', title: '~/orbit\n~/section\n~/profai' })
+  })
+
+  it('is the plain name and path without extras', () => {
+    expect(folderSummary('~/orbit', [])).toEqual({ label: 'orbit', title: '~/orbit' })
   })
 })

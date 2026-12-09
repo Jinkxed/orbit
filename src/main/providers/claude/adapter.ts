@@ -14,6 +14,7 @@ import { collectStderr, EventHub, reportedCommands, retryingLookup, STDERR_TAIL,
 import type { ChildLike } from '../common'
 import { base64Bytes, checkMessageFiles, fileLines, type StoredAttachment, type UserMessage } from '../../../shared/attachments'
 import { joinParagraphs } from '../../../shared/text'
+import { sameFolders } from '../../../shared/extraFolders'
 import { loadAttachments } from '../../attachments'
 import { isMissing } from '../../fsErrors'
 import { parseJsonObject } from '../../jsonl'
@@ -189,18 +190,30 @@ interface Launch {
   fast: boolean
   effort: string | null
   skillsDir?: string | null
+  /** The extra folders it was given (--add-dir each); absent reads as none. */
+  extraFolders?: string[]
 }
-const launchOf = (cfg: RunConfig): Launch => ({ model: cfg.model, fast: cfg.fast === true, effort: cfg.effort ?? null })
+const launchOf = (cfg: RunConfig): Launch => ({ model: cfg.model, fast: cfg.fast === true, effort: cfg.effort ?? null, extraFolders: cfg.extraFolders ?? [] })
 /** The child runs on another model, speed or effort than its session asks (setModel, setFast or setEffort since it launched). */
 const settingsStale = (session: Session, proc: Proc): boolean => {
   const asked = launchOf(session.cfg)
   return proc.model !== asked.model || proc.fast !== asked.fast || proc.effort !== asked.effort
 }
+/** The child was launched with other extra folders than its session asks now (the list reaches the session at resume). */
+const foldersStale = (session: Session, proc: Proc): boolean => !sameFolders(proc.extraFolders, session.cfg.extraFolders ?? [])
+/** Said once per pending change when a child at another folder list is kept for its background jobs (dropStaleIdle). */
+export const FOLDERS_WAIT = "Folder changes apply once this session's background jobs finish"
+/** What a stale child kept for now says: a model, speed or effort change first (SPEED_WAITS), else a folder change; null for neither. */
+const waitNotice = (session: Session, proc: Proc): string | null =>
+  settingsStale(session, proc) ? SPEED_WAITS : foldersStale(session, proc) ? FOLDERS_WAIT : null
+/** Whether `notice` says a launch change waits (waitNotice). */
+const isLaunchWait = (notice: string | null): boolean => notice === SPEED_WAITS || notice === FOLDERS_WAIT
+
 /**
- * The child must be relaunched (settingsStale, or it cannot see the skills it is to load: blind): it is stopped once that
- * is safe, and the next send resumes the session in a new child.
+ * The child must be relaunched (settingsStale, foldersStale, or it cannot see the skills it is to load: blind): it is
+ * stopped once that is safe, and the next send resumes the session in a new child.
  */
-const launchStale = (session: Session, proc: Proc): boolean => proc.blind || settingsStale(session, proc)
+const launchStale = (session: Session, proc: Proc): boolean => proc.blind || settingsStale(session, proc) || foldersStale(session, proc)
 /**
  * Said after each message written to a child that cannot see the skills it is to load (blind), by what keeps it from
  * being relaunched (M3, N4): its turn (or a request or message it holds), its background jobs, or the quiet wait the
@@ -301,6 +314,8 @@ interface Proc {
    * launched), undefined when unknown (a kept child whose config does not read).
    */
   skillsDir: string | null | undefined
+  /** The extra folders it launched with (--add-dir each), judged as `fast` is. */
+  extraFolders: string[]
   /** It cannot see the skills it is to load (launched without that folder): relaunched once that is safe (launchStale). */
   blind: boolean
   remote: RemoteBridge
@@ -605,10 +620,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (jobs === null) return
     if (jobs.length > 0) {
       session.jobsPending = true
-      if (settingsStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      const why = waitNotice(session, proc)
+      if (why) this.speedNotice(session, why)
       return
     }
-    if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
+    if (isLaunchWait(session.speedNotice)) session.speedNotice = null
     this.stopProc(session)
   }
 
@@ -619,7 +635,16 @@ export class ClaudeAdapter implements ProviderAdapter {
    * Orbit never has a keeper.
    */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
-    if (this.sessions.get(cfg.runId)?.proc) return // idempotent: the live process stands
+    const live = this.sessions.get(cfg.runId)
+    // The run's current extra folders, which the live process may not have: a child at another list is stopped once
+    // that is safe, as after a speed change (relaunchAt).
+    if (live) {
+      const next = { ...live.cfg }
+      delete next.extraFolders
+      if (cfg.extraFolders) next.extraFolders = cfg.extraFolders
+      if (live.proc) return this.relaunchAt(live, next) // idempotent: the live process stands
+      live.cfg = next
+    }
     // A Stop meanwhile reads the session's record through it (interrupt).
     this.resuming.set(cfg.runId, cfg)
     try {
@@ -773,7 +798,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       return null
     })
     if (!child) console.warn(`[orbit] the keeper of claude run ${cfg.runId} does not say its child's model, speed and effort; taking the run's`)
-    return child ? { model: child.model, fast: child.fast, effort: child.effort ?? null, skillsDir: child.skillsDir ?? null } : launchOf(cfg)
+    return child ? { model: child.model, fast: child.fast, effort: child.effort ?? null, skillsDir: child.skillsDir ?? null, extraFolders: child.extraFolders ?? [] } : launchOf(cfg)
   }
 
   /**
@@ -1292,6 +1317,19 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /**
+   * The run's extra folders changed to `extraFolders`. --add-dir is a launch argument, so a child launched with another
+   * list is stopped as soon as that ends nothing, exactly as after a speed change (launchStale): an idle child at once,
+   * so a turn Claude starts by itself (a scheduled wakeup) never runs with a removed folder, a busy one as its turn
+   * ends, and one with a background job still running once the job ends (the idle path says so, FOLDERS_WAIT). The
+   * next send resumes the session in a new child with the list. A change made and undone while the child runs
+   * relaunches nothing. With no session, a no-op: the next launch reads the run's list.
+   */
+  foldersChanged(runId: string, extraFolders: string[]): void {
+    const session = this.sessions.get(runId)
+    if (session) this.relaunchAt(session, { ...session.cfg, extraFolders })
+  }
+
+  /**
    * Chad changed the run's speed. fastMode is a launch setting in `-p`, so a child at the other speed is stopped as soon
    * as stopping it ends nothing (the idle path's rules: no turn, no open request, no background job, see launchStale),
    * and the next send resumes the session in a new child at the new speed. Until then a send goes to the old child,
@@ -1333,16 +1371,20 @@ export class ClaudeAdapter implements ProviderAdapter {
     this.relaunchAt(session, next)
   }
 
-  /** The session asks for `cfg` from now: a child launched otherwise is stopped once that is safe (setModel, setFast, setEffort). */
+  /**
+   * The session asks for `cfg` from now (setModel, setFast, setEffort, foldersChanged, resume): a child launched
+   * otherwise is stopped once that is safe. A wait said for a change no longer pending is over. A model, speed or effort
+   * change the child holds up (a turn, an open request, a background job) is said at once (SPEED_WAITS); a folder
+   * change only while a job holds it (FOLDERS_WAIT), as the idle path says it.
+   */
   private relaunchAt(session: Session, cfg: Session['cfg']): void {
     session.cfg = cfg
     const proc = session.proc
-    if (!proc || !settingsStale(session, proc)) {
-      // Back to what the child runs at: a wait said for the change is over.
-      if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
-      return
-    }
-    if (session.busy || session.dropping || proc.requests.size > 0 || session.jobsPending) this.speedNotice(session, SPEED_WAITS)
+    const why = proc ? waitNotice(session, proc) : null
+    if (isLaunchWait(session.speedNotice) && session.speedNotice !== why) session.speedNotice = null
+    if (!proc || !why) return
+    const held = session.jobsPending || (why === SPEED_WAITS && (session.busy || session.dropping || proc.requests.size > 0))
+    if (held) this.speedNotice(session, why)
     // Checked now, then again as the turn ends and as jobs finish (armIdle skips the quiet wait for a stale child).
     this.clearIdle(session)
     this.armIdle(session, 0)
@@ -1662,15 +1704,16 @@ export class ClaudeAdapter implements ProviderAdapter {
     const now = Date.now()
     session.jobsPending = jobs.length > 0
     if (session.jobsPending) {
-      if (settingsStale(session, proc)) this.speedNotice(session, SPEED_WAITS)
+      const why = waitNotice(session, proc)
+      if (why) this.speedNotice(session, why)
       session.jobsSeenAt = now
       return this.armIdle(session, Math.min(this.recheckMs(session, idleMs), this.opts.jobsCheckMs ?? JOBS_CHECK_MS))
     }
     const quiet = now - Math.max(session.lastActivity, session.jobsSeenAt)
     const wait = launchStale(session, proc) ? this.staleGraceMs : idleMs
     if (!session.releasing && quiet < wait) return this.armIdle(session, wait - quiet)
-    // A wait for a speed or effort change ends here: a later one is said again.
-    if (session.speedNotice === SPEED_WAITS) session.speedNotice = null
+    // A wait for a speed, effort or folder change ends here: a later one is said again.
+    if (isLaunchWait(session.speedNotice)) session.speedNotice = null
     this.stopProc(session)
   }
 
@@ -1790,6 +1833,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       fast: launch.fast,
       effort: launch.effort,
       skillsDir: launch.skillsDir,
+      extraFolders: launch.extraFolders ?? [],
       blind: false,
       // A child taken back may have been turned on by the last Orbit.
       remote: { available: undefined, on: kept ? null : false, seq: 0, failure: null },

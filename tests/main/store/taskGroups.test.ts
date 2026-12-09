@@ -19,11 +19,15 @@ import {
   recordSend,
   renameTaskGroup,
   setBoardGroup,
+  setTaskGroupExtraFolders,
   setTaskGroupFolder,
+  TASKS_EXTRA_FOLDERS_KEY,
   tasksForRef,
   undoBatch,
 } from '../../../src/main/store/taskGroups'
 import { closeTodo, createTodo, deleteTodo, listTodos, undoEvent, updateTodo } from '../../../src/main/store/todos'
+import { setSetting } from '../../../src/main/store/settings'
+import { GROUP_FOLDERS_DAMAGED } from '../../../src/shared/extraFolders'
 
 let root: string
 let db: DatabaseSync
@@ -455,5 +459,48 @@ describe('the Tasks session feed', () => {
       'A task can only join a group of its own kind',
     )
     expect(listTaskGroups(db).map((g) => g.name)).toEqual(['Agent work'])
+  })
+})
+
+describe('task group extra folders', () => {
+  it('reads the Tasks defaults for a group made without any, stores a list of its own, and keeps an emptied one empty', () => {
+    const g = createTaskGroup(db, { name: 'Work', by: 'chad' })
+    expect(g.extraFolders).toEqual([])
+    setSetting(db, TASKS_EXTRA_FOLDERS_KEY, JSON.stringify(['/defaults']))
+    expect(getTaskGroup(db, g.id).extraFolders).toEqual(['/defaults'])
+    expect(listTaskGroups(db)[0]!.extraFolders).toEqual(['/defaults'])
+    setTaskGroupExtraFolders(db, g.id, ['/a', '/b'])
+    expect(getTaskGroup(db, g.id).extraFolders).toEqual(['/a', '/b'])
+    expect(listTaskGroups(db)[0]!.extraFolders).toEqual(['/a', '/b'])
+    setTaskGroupExtraFolders(db, g.id, [])
+    // Emptied is a decision, not "never saved": stored as [], it does not fall back to the defaults.
+    expect(getTaskGroup(db, g.id).extraFolders).toEqual([])
+    expect((db.prepare('SELECT extra_folders FROM task_groups WHERE id = ?').get(g.id) as { extra_folders: string | null }).extra_folders).toBe('[]')
+  })
+
+  it('names a failed read of the Tasks defaults on a group without a list of its own, never reading it as none', () => {
+    const g = createTaskGroup(db, { name: 'Work', by: 'chad' })
+    const own = createTaskGroup(db, { name: 'Own', by: 'chad' })
+    setTaskGroupExtraFolders(db, own.id, ['/a'])
+    setSetting(db, TASKS_EXTRA_FOLDERS_KEY, '{oops')
+    expect(getTaskGroup(db, g.id)).toMatchObject({ extraFolders: [], extraFoldersError: 'Could not read the default extra folders: The saved Tasks extra folders could not be read' })
+    expect(getTaskGroup(db, own.id).extraFolders).toEqual(['/a'])
+    expect(getTaskGroup(db, own.id)).not.toHaveProperty('extraFoldersError')
+  })
+
+  it('refuses an unknown group', () => {
+    expect(() => setTaskGroupExtraFolders(db, 'nope', ['/a'])).toThrow('Unknown task group nope')
+  })
+
+  it('a damaged column reads as an error on the group, never as no folders, and a new list repairs it', () => {
+    const g = createTaskGroup(db, { name: 'Work', by: 'chad' })
+    setSetting(db, TASKS_EXTRA_FOLDERS_KEY, JSON.stringify(['/defaults']))
+    db.prepare('UPDATE task_groups SET extra_folders = ? WHERE id = ?').run('[1]', g.id)
+    // Not the defaults either: the group had a list of its own.
+    expect(getTaskGroup(db, g.id)).toMatchObject({ extraFolders: [], extraFoldersError: GROUP_FOLDERS_DAMAGED })
+    expect(listTaskGroups(db).map((x) => x.id)).toEqual([g.id])
+    setTaskGroupExtraFolders(db, g.id, ['/a'])
+    expect(getTaskGroup(db, g.id).extraFolders).toEqual(['/a'])
+    expect(getTaskGroup(db, g.id)).not.toHaveProperty('extraFoldersError')
   })
 })

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
+import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CODEX_FOLDERS_LATE, CODEX_FOLDERS_NOT_APPLIED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
 import { CODEX_COMMANDS, slashMentions, type SlashCall } from '../../../src/shared/commands'
 import { mentioned, type UserMessage } from '../../../src/shared/attachments'
 import { RequestGoneError, StoppedBeforeSendError, WriterHeldError } from '../../../src/main/providers/types'
+import type { RelayAnswer, RelayGate } from '../../../src/main/providers/codex/terminalRelay'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
@@ -818,6 +819,7 @@ describe('CodexAdapter', () => {
       threadId: parent,
       cwd: '/tmp/orbit-test-folder',
       model: 'gpt-6.1-terra',
+      runtimeWorkspaceRoots: ['/tmp/orbit-test-folder'],
       excludeTurns: true,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'auto_review',
@@ -838,6 +840,605 @@ describe('CodexAdapter', () => {
     const { nativeRef } = await adapter.start(cfg(), msg('hi'))
     await adapter.resume({ ...cfg(), nativeRef })
     expect(server().sent('thread/resume')).toHaveLength(0)
+  })
+
+  describe('extra folders', () => {
+    const main = '/tmp/orbit-test-folder'
+    const extras = ['/tmp/orbit-extra-a', '/tmp/orbit-extra-b']
+    const roots = (m: Json) => (m['params'] as Json)['runtimeWorkspaceRoots']
+    const forked = '019a0000-0000-7000-8000-00000000f0f1'
+
+    /**
+     * A Codex that keeps each thread's roots as the live probe found it does: thread/start, fork and turn/start naming
+     * roots replace them, as does thread/settings/update naming its environments; a call naming none keeps them (a new
+     * thread starts with its folder, a fork with its parent's), and thread/resume never changes a loaded thread's. Each
+     * turn/start answers a turn that has already ended, so the next send starts its own.
+     */
+    const keepingRoots = (held: Map<string, unknown>) => (s: FakeAppServer) => {
+      const loaded = new Set<string>()
+      const environments = (id: string) => [{ environmentId: 'local', cwd: main, runtimeWorkspaceRoots: held.get(id) }]
+      const take = (id: string, p: Json, from?: string) => {
+        if (p['runtimeWorkspaceRoots'] && !loaded.has(id)) held.set(id, p['runtimeWorkspaceRoots'])
+        else if (!held.has(id)) held.set(id, (from && held.get(from)) ?? [p['cwd']])
+        loaded.add(id)
+        return { thread: { id, turns: [], environments: environments(id) }, cwd: p['cwd'], runtimeWorkspaceRoots: held.get(id) }
+      }
+      s.handlers.set('thread/start', (p) => take(fixtureThreadId('simple'), p))
+      s.handlers.set('thread/fork', (p) => take(forked, p, String(p['threadId'])))
+      s.handlers.set('thread/resume', (p) => take(String(p['threadId']), p))
+      s.handlers.set('thread/read', (p) => ({ thread: { id: p['threadId'], turns: [], environments: environments(String(p['threadId'])) } }))
+      s.handlers.set('thread/settings/update', (p) => {
+        const envs = p['environments'] as { runtimeWorkspaceRoots: unknown }[] | undefined
+        if (envs) held.set(String(p['threadId']), envs[0]!.runtimeWorkspaceRoots)
+        return {}
+      })
+      let n = 0
+      s.handlers.set('turn/start', (p) => {
+        if (p['runtimeWorkspaceRoots']) held.set(String(p['threadId']), p['runtimeWorkspaceRoots'])
+        const turn = { id: `turn-${++n}`, items: [], status: 'completed', error: null }
+        s.emitLine({ method: 'turn/completed', params: { threadId: p['threadId'], turn } })
+        return { turn }
+      })
+    }
+    const keeping = (extra: Partial<ConstructorParameters<typeof CodexAdapter>[0]> = {}) => {
+      const held = new Map<string, unknown>()
+      return { ...setup('simple', {}, keepingRoots(held), extra), held }
+    }
+    const turnRoots = (s: FakeAppServer) => s.sent('turn/start').map((m) => roots(m))
+    /** Whether no apply of the run's folders is out any more (its answer, or refusal, taken in). */
+    const settled = (adapter: CodexAdapter, runId = 'run-1') =>
+      (adapter as unknown as { sessions: Map<string, { applying: Promise<void> | null }> }).sessions.get(runId)!.applying === null
+
+    it('a new or resumed thread gets the main folder and the extras as its roots, none naming none; a fork always names its own', async () => {
+      const started = keeping()
+      await started.adapter.start(cfg({ extraFolders: extras }), msg('hi'))
+      expect(roots(started.server().sent('thread/start')[0]!)).toEqual([main, ...extras])
+      const plain = keeping()
+      await plain.adapter.start(cfg(), msg('hi'))
+      expect(plain.server().sent('thread/start')[0]!['params']).not.toHaveProperty('runtimeWorkspaceRoots')
+
+      const resumed = keeping()
+      await resumed.adapter.resume({ ...cfg({ runId: 'with', extraFolders: extras }), nativeRef: '019a0000-0000-7000-8000-00000000f0c2' })
+      await resumed.adapter.resume({ ...cfg({ runId: 'without' }), nativeRef: '019a0000-0000-7000-8000-00000000f0c3' })
+      const resumes = resumed.server().sent('thread/resume')
+      expect(roots(resumes[0]!)).toEqual([main, ...extras])
+      expect(resumes[1]!['params']).not.toHaveProperty('runtimeWorkspaceRoots')
+
+      const fork = keeping()
+      await fork.adapter.start(cfg({ extraFolders: extras, forkFrom: '019a0000-0000-7000-8000-00000000f0c1' }), msg('hi'))
+      expect(roots(fork.server().sent('thread/fork')[0]!)).toEqual([main, ...extras])
+      expect(turnRoots(fork.server())).toEqual([undefined])
+    })
+
+    it('a fork of a thread holding extra folders, for a run with none, names its own roots and holds none', async () => {
+      const parent = '019a0000-0000-7000-8000-00000000f0e1'
+      const { adapter, server, held } = keeping()
+      held.set(parent, [main, ...extras])
+      await adapter.start(cfg({ forkFrom: parent }), msg('Try the other approach'))
+      expect(roots(server().sent('thread/fork')[0]!)).toEqual([main])
+      expect(held.get(forked)).toEqual([main])
+      await adapter.send('run-1', msg('next'))
+      expect(turnRoots(server())).toEqual([undefined, undefined])
+    })
+
+    it('the first turn/start after the list changed names the new roots, the turns after it none; the turn a start sends names none', async () => {
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      // The supervisor resumes the live session with the run's current list before every send.
+      const turn = async (extraFolders: string[], text: string) => {
+        await adapter.resume({ ...cfg({ extraFolders }), nativeRef })
+        await adapter.send('run-1', msg(text))
+      }
+      await turn([extras[1]!], 'second')
+      await turn([extras[1]!], 'third')
+      // Every extra removed: the thread is narrowed to its main folder.
+      await turn([], 'fourth')
+      expect(held.get(nativeRef)).toEqual([main])
+      await turn([], 'fifth')
+      // The same folders in another order are no change.
+      await turn(extras, 'sixth')
+      await turn([...extras].reverse(), 'seventh')
+      expect(turnRoots(server())).toEqual([undefined, [main, extras[1]], undefined, [main], undefined, [main, ...extras], undefined])
+      expect(server().sent('thread/resume')).toHaveLength(0)
+    })
+
+    it('foldersChanged gives an idle thread its new roots at once, for a turn Orbit does not start (the Codex TUI, a goal)', async () => {
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      const updates = () => server().sent('thread/settings/update').map((m) => m['params'])
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main, extras[0]]))
+      expect(updates()).toEqual([{ threadId: nativeRef, environments: [{ environmentId: 'local', cwd: main, runtimeWorkspaceRoots: [main, extras[0]] }] }])
+      adapter.foldersChanged('run-1', [])
+      // Orbit's next turn waits for the change to land, and names nothing more.
+      await adapter.resume({ ...cfg(), nativeRef })
+      await adapter.send('run-1', msg('next'))
+      expect(held.get(nativeRef)).toEqual([main])
+      adapter.foldersChanged('run-1', [])
+      await adapter.send('run-1', msg('again'))
+      expect(updates()).toHaveLength(2)
+      expect(turnRoots(server())).toEqual([undefined, undefined, undefined])
+      // No live session: nothing to tell.
+      adapter.foldersChanged('nope', extras)
+      expect(updates()).toHaveLength(2)
+    })
+
+    it("a list changed while a turn runs reaches the thread at once, for the turn Codex starts by itself as it ends (a goal's), never through the steer", async () => {
+      const { adapter, server, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
+      const { nativeRef } = await adapter.start(cfg(), msg('hi'))
+      await waitFor(() => types().includes('turn.started'))
+      server().handlers.set('turn/steer', (p) => ({ turnId: p['expectedTurnId'] }))
+      server().handlers.set('thread/read', () => ({ thread: { id: nativeRef, turns: [], environments: [{ environmentId: 'local', cwd: main, runtimeWorkspaceRoots: [main] }] } }))
+      server().handlers.set('thread/settings/update', () => ({}))
+
+      adapter.foldersChanged('run-1', extras)
+      // Sent while the turn still runs: Codex changes the roots from the next turn, so a goal's next turn, which it
+      // starts by itself as this one ends, runs with them.
+      await waitFor(() => server().sent('thread/settings/update').length === 1)
+      expect(types()).not.toContain('turn.completed')
+      expect((server().sent('thread/settings/update')[0]!['params'] as Json)['environments']).toEqual([
+        { environmentId: 'local', cwd: main, runtimeWorkspaceRoots: [main, ...extras] },
+      ])
+      await adapter.resume({ ...cfg({ extraFolders: extras }), nativeRef })
+      await adapter.send('run-1', msg('also this'))
+      expect(server().sent('turn/steer')[0]!['params']).not.toHaveProperty('runtimeWorkspaceRoots')
+
+      server().release()
+      await waitFor(() => types().includes('turn.completed'))
+      // It landed: the turn's end has nothing to retry, and Orbit's next turn names nothing.
+      server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
+      await adapter.send('run-1', msg('next'))
+      expect(server().sent('thread/settings/update')).toHaveLength(1)
+      expect(turnRoots(server())).toEqual([undefined, undefined])
+    })
+
+    it("an apply that fails is retried as the turn ends, the run hears it once until the folders land, and Orbit's next turn names them", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, server, events, types, waitFor } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' })
+      const { nativeRef } = await adapter.start(cfg(), msg('hi'))
+      await waitFor(() => types().includes('turn.started'))
+      server().handlers.set('thread/read', () => ({ thread: { id: nativeRef, turns: [], environments: [{ environmentId: 'local', cwd: main, runtimeWorkspaceRoots: [main] }] } }))
+      server().handlers.set('thread/settings/update', () => new Reject('busy'))
+      const notices = () => events.flatMap((x) => (x.e.type === 'notice' ? [x.e.message] : []))
+      const updates = () => server().sent('thread/settings/update').length
+
+      adapter.foldersChanged('run-1', extras)
+      await waitFor(() => notices().length === 1)
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await waitFor(() => updates() === 2)
+      server().release()
+      await waitFor(() => types().includes('turn.completed'))
+      // The retry at the turn's end fails too: still one notice.
+      await waitFor(() => updates() === 3)
+      expect(notices()).toEqual([CODEX_FOLDERS_LATE])
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual(Array(3).fill(`[orbit] could not give codex thread ${nativeRef} its folders now (its next turn names them): busy`))
+
+      server().handlers.set('turn/start', () => ({ turn: { id: 'turn-2', status: 'inProgress', items: [], error: null } }))
+      await adapter.send('run-1', msg('next'))
+      expect(turnRoots(server())).toEqual([undefined, [main, extras[0]]])
+      // They landed with that turn, so a later failure is heard again.
+      adapter.foldersChanged('run-1', [])
+      await waitFor(() => notices().length === 2)
+      warn.mockRestore()
+    })
+
+    it('a thread that reports no environment is left to the next turn/start, and says why in the log', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg(), msg('first'))
+      server().handlers.set('thread/read', (p) => ({ thread: { id: p['threadId'], turns: [], environments: null } }))
+      adapter.foldersChanged('run-1', extras)
+      await adapter.send('run-1', msg('next'))
+      expect(server().sent('thread/settings/update')).toHaveLength(0)
+      expect(held.get(nativeRef)).toEqual([main, ...extras])
+      expect(turnRoots(server())).toEqual([undefined, [main, ...extras]])
+      expect(warn.mock.calls.flat().join(' ')).toContain('reports no environment')
+      warn.mockRestore()
+    })
+
+    it("a thread of Orbit's taken up again still holding folders since removed (Codex keeps them) is narrowed before its next turn", async () => {
+      const { adapter, server, held } = keeping()
+      held.set('019a0000-0000-7000-8000-00000000f0d1', [main, ...extras])
+      held.set('019a0000-0000-7000-8000-00000000f0d2', [main, ...extras])
+      await adapter.resume({ ...cfg({ extraFolders: [extras[0]!], fast: false }), nativeRef: '019a0000-0000-7000-8000-00000000f0d1' })
+      // An Orbit run's config names its folders even as none (configFor, Run.extraFoldersSet).
+      await adapter.resume({ ...cfg({ runId: 'run-2', fast: false, extraFolders: [] }), nativeRef: '019a0000-0000-7000-8000-00000000f0d2' })
+      await adapter.send('run-1', msg('one'))
+      await adapter.send('run-2', msg('two'))
+      await adapter.send('run-2', msg('three'))
+      // The first resume named its list; the second thread, still holding removed folders, was narrowed once it was
+      // taken up (thread/settings/update), so no turn names roots.
+      expect(held.get('019a0000-0000-7000-8000-00000000f0d1')).toEqual([main, extras[0]])
+      expect(held.get('019a0000-0000-7000-8000-00000000f0d2')).toEqual([main])
+      expect(turnRoots(server())).toEqual([undefined, undefined, undefined])
+
+      // Taken back at launch, its last turn finished while Orbit was closed.
+      const done = { id: 'turn-0', status: 'completed', items: [], error: null, startedAt: 1, completedAt: 2 }
+      const ref = '019a0000-0000-7000-8000-00000000f0d3'
+      const reattached = keeping({ storedItemIds: () => [], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) })
+      reattached.held.set(ref, [main, ...extras])
+      await reattached.adapter.connected()
+      const keep = reattached.server().handlers.get('thread/resume')!
+      reattached.server().handlers.set('thread/resume', (p, id) => ({ ...(keep(p, id) as Json), thread: { id: ref, turns: [done] } }))
+      expect(await reattached.adapter.reattach({ ...cfg({ fast: false, extraFolders: [] }), nativeRef: ref })).toBe('replayed')
+      await reattached.adapter.send('run-1', msg('one'))
+      expect(reattached.held.get(ref)).toEqual([main])
+      expect(turnRoots(reattached.server())).toEqual([undefined])
+
+      // A Codex that reports no roots (an older one) is taken to hold what the resume named.
+      const older = setup('simple', {}, (s) => s.handlers.set('thread/settings/update', () => ({})))
+      await older.adapter.resume({ ...cfg({ extraFolders: extras, fast: false }), nativeRef: '019a0000-0000-7000-8000-00000000f0d5' })
+      older.server().handlers.set('turn/start', () => ({ turn: { id: 'turn-9', items: [], status: 'inProgress', error: null } }))
+      await older.adapter.send('run-1', msg('one'))
+      expect(turnRoots(older.server())).toEqual([undefined])
+    })
+
+    it('a thread another app started keeps the roots it gave it until Orbit decides the run\'s folders; from then removals narrow it', async () => {
+      const ref = '019a0000-0000-7000-8000-00000000f0a9'
+      const other = '/Users/someone/other-app-root'
+      const { adapter, server, held } = keeping()
+      held.set(ref, [main, other])
+      // An outside run whose folders Orbit never decided: no extraFolders in its config (configFor).
+      await adapter.resume({ ...cfg(), nativeRef: ref })
+      await adapter.send('run-1', msg('one'))
+      await adapter.send('run-1', msg('two'))
+      expect(held.get(ref)).toEqual([main, other])
+      expect(server().sent('thread/settings/update').filter((m) => (m['params'] as Json)['environments'])).toHaveLength(0)
+
+      const decided = (extraFolders: string[]) => ({ ...cfg({ extraFolders }), nativeRef: ref })
+      await adapter.resume(decided([extras[0]!]))
+      await adapter.send('run-1', msg('three'))
+      expect(held.get(ref)).toEqual([main, extras[0]])
+      await adapter.resume(decided([]))
+      await adapter.send('run-1', msg('four'))
+      expect(held.get(ref)).toEqual([main])
+      expect(turnRoots(server())).toEqual([undefined, undefined, [main, extras[0]], [main]])
+
+      // An Orbit run's thread holding another app's roots is narrowed to Orbit's list.
+      const own = keeping()
+      own.held.set(ref, [main, other])
+      await own.adapter.resume({ ...cfg({ fast: false, extraFolders: [] }), nativeRef: ref })
+      await own.adapter.send('run-1', msg('one'))
+      expect(own.held.get(ref)).toEqual([main])
+    })
+
+    it('after a restart, a run whose folders Orbit decided, even as none, has its thread narrowed; one never decided keeps its roots', async () => {
+      const decidedRef = '019a0000-0000-7000-8000-00000000f0c7'
+      const neverRef = '019a0000-0000-7000-8000-00000000f0c8'
+      // A fresh adapter, as after Orbit restarts: it knows nothing of what it gave these threads before.
+      const { adapter, held } = keeping()
+      held.set(decidedRef, [main, extras[0]])
+      held.set(neverRef, [main, extras[0]])
+      // An outside-origin run (no fast) whose extras were all removed: its config names them as none (Run.extraFoldersSet).
+      await adapter.resume({ ...cfg({ runId: 'decided', extraFolders: [] }), nativeRef: decidedRef })
+      await adapter.resume({ ...cfg({ runId: 'never' }), nativeRef: neverRef })
+      // Narrowed as it is taken up, before any turn: a turn the Codex TUI starts runs without the removed folder.
+      await vi.waitFor(() => expect(held.get(decidedRef)).toEqual([main]))
+      await adapter.send('decided', msg('one'))
+      await adapter.send('never', msg('one'))
+      expect(held.get(decidedRef)).toEqual([main])
+      expect(held.get(neverRef)).toEqual([main, extras[0]])
+
+      // A list Orbit saves for that run (foldersChanged) makes it Orbit's decision there too, even as none.
+      adapter.foldersChanged('never', [])
+      await vi.waitFor(() => expect(held.get(neverRef)).toEqual([main]))
+    })
+
+    it('a resume waiting on one already out takes its own list and gives it to the thread at once, as Orbit\'s decision', async () => {
+      const ref = '019a0000-0000-7000-8000-00000000f0b9'
+      const other = '/Users/someone/other-app-root'
+      /** Two resumes of the run, the second sent while the first is out; the thread held `before`. */
+      const racing = async (first: RunConfig, second: RunConfig, before: string[]) => {
+        let answer: (() => void) | null = null
+        const k = keeping()
+        k.held.set(ref, before)
+        await k.adapter.connected()
+        const keep = k.server().handlers.get('thread/resume')!
+        k.server().handlers.set('thread/resume', (p, id) => {
+          answer = () => k.server().emitLine({ id, result: keep(p, id) })
+          return HOLD
+        })
+        const one = k.adapter.resume({ ...first, nativeRef: ref })
+        await vi.waitFor(() => expect(answer).not.toBeNull())
+        const two = k.adapter.resume({ ...second, nativeRef: ref })
+        answer!()
+        await Promise.all([one, two])
+        expect(k.server().sent('thread/resume')).toHaveLength(1)
+        return k
+      }
+
+      // The newer list reaches the thread before any turn, so a turn Orbit does not start runs with it.
+      const newer = await racing(cfg({ extraFolders: [extras[0]!], fast: false }), cfg({ extraFolders: [extras[1]!], fast: false }), [main])
+      await vi.waitFor(() => expect(newer.held.get(ref)).toEqual([main, extras[1]]))
+      await newer.adapter.send('run-1', msg('one'))
+      expect(turnRoots(newer.server())).toEqual([undefined])
+
+      // An outside run's thread, its folders decided (as none) while the first resume was out: narrowed to its folder.
+      const decided = await racing(cfg(), cfg({ extraFolders: [] }), [main, other])
+      await vi.waitFor(() => expect(decided.held.get(ref)).toEqual([main]))
+    })
+
+    it("Orbit's turn waits for every apply chained while it waited, so it never names roots an apply is sending too", async () => {
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      const read = server().handlers.get('thread/read')!
+      let answer: (() => void) | null = null
+      server().handlers.set('thread/read', (p, id) => {
+        server().handlers.set('thread/read', read)
+        answer = () => server().emitLine({ id, result: read(p, id) })
+        return HOLD
+      })
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      const startTurn = vi.spyOn(adapter as unknown as { startTurn: (...a: unknown[]) => Promise<void> }, 'startTurn')
+      const sending = adapter.send('run-1', msg('next'))
+      // The send reaches its turn/start, which waits on the first apply.
+      await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
+      adapter.foldersChanged('run-1', [])
+      answer!()
+      await sending
+      expect(held.get(nativeRef)).toEqual([main])
+      const updated = server().sent('thread/settings/update').map((m) => ((m['params'] as Json)['environments'] as Json[])[0]!['runtimeWorkspaceRoots'])
+      expect(updated).toEqual([[main, extras[0]], [main]])
+      expect(turnRoots(server())).toEqual([undefined, undefined])
+    })
+
+    it('a turn/start naming roots that answers after a later apply never makes Orbit think the thread holds its older list', async () => {
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg(), msg('first'))
+      const start = server().handlers.get('turn/start')!
+      let answer: (() => void) | null = null
+      server().handlers.set('turn/start', (p, id) => {
+        // Codex takes the roots as the call arrives; its answer comes later.
+        if (p['runtimeWorkspaceRoots']) held.set(nativeRef, p['runtimeWorkspaceRoots'])
+        answer = () => server().emitLine({ id, result: start({ ...p, runtimeWorkspaceRoots: null }, id) })
+        return HOLD
+      })
+      await adapter.resume({ ...cfg({ extraFolders: [extras[0]!] }), nativeRef })
+      const sending = adapter.send('run-1', msg('next'))
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      adapter.foldersChanged('run-1', extras)
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main, ...extras]))
+      // The apply's answer is taken in before the turn/start's.
+      await vi.waitFor(() => expect(settled(adapter)).toBe(true))
+      answer!()
+      await sending
+      // Back to the list the turn named: the thread still holds the apply's, so it is narrowed again.
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main, extras[0]]))
+    })
+
+    it("a newer roots call that fails leaves the thread's roots unknown, so an older one's dropped success never leaves a removed folder writable", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const x = extras[0]!
+      const { adapter, server, held, events } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: [] }), msg('first'))
+      const update = server().handlers.get('thread/settings/update')!
+      const start = server().handlers.get('turn/start')!
+      const busy = () => new Reject('busy')
+      server().handlers.set('thread/settings/update', busy)
+      let answer: (() => void) | null = null
+      server().handlers.set('turn/start', (p, id) => {
+        // Codex takes the roots as the call arrives; its answer comes later.
+        if (p['runtimeWorkspaceRoots']) held.set(nativeRef, p['runtimeWorkspaceRoots'])
+        answer = () => server().emitLine({ id, result: start({ ...p, runtimeWorkspaceRoots: null }, id) })
+        return HOLD
+      })
+      const updates = () => server().sent('thread/settings/update').length
+
+      // The add fails to apply; the run hears it.
+      adapter.foldersChanged('run-1', [x])
+      await vi.waitFor(() => expect(events.some((e) => e.e.type === 'notice')).toBe(true))
+      // The user's next message names it, and its turn/start is still out when x is removed, whose apply fails too.
+      const sending = adapter.send('run-1', msg('next'))
+      await vi.waitFor(() => expect(answer).not.toBeNull())
+      expect(turnRoots(server()).at(-1)).toEqual([main, x])
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(updates()).toBe(2))
+      // The apply's refusal is taken in before the turn/start answers.
+      await vi.waitFor(() => expect(settled(adapter)).toBe(true))
+      server().handlers.set('thread/settings/update', update)
+      answer!()
+      await sending
+      // The thread held x, while the run names none: the retry as that turn ends narrows it, before any later turn.
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main]))
+      expect(updates()).toBe(3)
+      server().handlers.set('turn/start', start)
+      await adapter.send('run-1', msg('again'))
+      expect(turnRoots(server()).at(-1)).toBeUndefined()
+      expect(held.get(nativeRef)).toEqual([main])
+      warn.mockRestore()
+    })
+
+    it('a roots call that timed out but landed leaves them unknown, so a change back to the old list is still sent', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const x = extras[0]!
+      const { adapter, server, held } = keeping({ callTimeoutMs: 200 })
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: [] }), msg('first'))
+      const update = server().handlers.get('thread/settings/update')!
+      // Lands, never answers: the adapter gives up on it.
+      server().handlers.set('thread/settings/update', (p, id) => {
+        update(p, id)
+        return HOLD
+      })
+      adapter.foldersChanged('run-1', [x])
+      await vi.waitFor(() => expect(warn.mock.calls.map((c) => String(c[0])).join(' ')).toContain('thread/settings/update'))
+      expect(held.get(nativeRef)).toEqual([main, x])
+      server().handlers.set('thread/settings/update', update)
+      // Back to the list Orbit last recorded: the thread may hold x, so it is told.
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main]))
+      warn.mockRestore()
+    })
+
+    it('a turn/start naming roots that timed out but landed leaves them unknown too', async () => {
+      const x = extras[0]!
+      // Waits briefly for the turn to land (it never says so) before the send gives up.
+      const { adapter, server, held } = keeping({ callTimeoutMs: 200, landingTimeoutMs: 100 })
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: [] }), msg('first'))
+      const start = server().handlers.get('turn/start')!
+      // Takes the roots, never answers: the adapter gives up on it.
+      server().handlers.set('turn/start', (p) => {
+        if (p['runtimeWorkspaceRoots']) held.set(nativeRef, p['runtimeWorkspaceRoots'])
+        return HOLD
+      })
+      await adapter.resume({ ...cfg({ extraFolders: [x] }), nativeRef })
+      await expect(adapter.send('run-1', msg('next'))).rejects.toThrow('did not respond to turn/start')
+      expect(held.get(nativeRef)).toEqual([main, x])
+      server().handlers.set('turn/start', start)
+      // Back to the list Orbit last recorded: the thread may hold x, so it is told.
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(held.get(nativeRef)).toEqual([main]))
+    })
+
+    /** Holds the next thread/read (the first step of an apply) until `answer` is called. */
+    const holdRead = (server: FakeAppServer) => {
+      const read = server.handlers.get('thread/read')!
+      const held: { answer: (() => void) | null } = { answer: null }
+      server.handlers.set('thread/read', (p, id) => {
+        server.handlers.set('thread/read', read)
+        held.answer = () => server.emitLine({ id, result: read(p, id) })
+        return HOLD
+      })
+      return held
+    }
+
+    it('a Stop while the send waits for a folder change to land starts no turn', async () => {
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      const read = holdRead(server())
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(read.answer).not.toBeNull())
+      const startTurn = vi.spyOn(adapter as unknown as { startTurn: (...a: unknown[]) => Promise<void> }, 'startTurn')
+      const stop = new AbortController()
+      const sending = adapter.send('run-1', msg('next'), stop.signal)
+      await vi.waitFor(() => expect(startTurn).toHaveBeenCalled())
+      stop.abort()
+      read.answer!()
+      await expect(sending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(held.get(nativeRef)).toEqual([main])
+      expect(server().sent('turn/start')).toHaveLength(1)
+    })
+
+    it('a command that starts a turn (/review) waits for a folder change to land, and is refused while Codex has not taken it', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      // The roots the thread held as each review/start arrived.
+      const reviewedUnder: unknown[] = []
+      server().handlers.set('review/start', () => {
+        reviewedUnder.push(held.get(nativeRef))
+        return { turn: { id: 'turn-r', status: 'inProgress', items: [], error: null }, reviewThreadId: nativeRef }
+      })
+      const review = () => adapter.send('run-1', { text: '/review', images: [], command: { name: 'review', args: '' } })
+      const sent = () => server().received.map((m) => m['method']).filter((m) => m === 'thread/settings/update' || m === 'review/start')
+      const landing = vi.spyOn(adapter as unknown as { landing: (...a: unknown[]) => Promise<unknown> }, 'landing')
+
+      // The change is still out when /review reaches its send: the review starts once the thread runs without the folder.
+      const read = holdRead(server())
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(read.answer).not.toBeNull())
+      const reviewing = review()
+      await vi.waitFor(() => expect(landing).toHaveBeenCalled())
+      read.answer!()
+      await reviewing
+      expect(reviewedUnder).toEqual([[main]])
+      expect(sent()).toEqual(['thread/settings/update', 'review/start'])
+
+      // Codex refuses the change, and refuses it again when /review asks: no review runs with the folder Orbit added.
+      const update = server().handlers.get('thread/settings/update')!
+      server().handlers.set('thread/settings/update', () => new Reject('busy'))
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await expect(review()).rejects.toThrow(CODEX_FOLDERS_NOT_APPLIED)
+      expect(sent()).toEqual(['thread/settings/update', 'review/start', 'thread/settings/update', 'thread/settings/update'])
+      // Once Codex takes it, /review runs.
+      server().handlers.set('thread/settings/update', update)
+      await review()
+      expect(reviewedUnder).toEqual([[main], [main, extras[0]]])
+      expect(sent().slice(-2)).toEqual(['thread/settings/update', 'review/start'])
+      warn.mockRestore()
+    })
+
+    it('a Stop while /review or a terminal prompt waits for a folder change refuses it as not sent, and sends no change again', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, server } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      server().handlers.set('thread/settings/update', () => new Reject('busy'))
+      const updates = () => server().sent('thread/settings/update').length
+      const landing = vi.spyOn(adapter as unknown as { landing: (...a: unknown[]) => Promise<unknown> }, 'landing')
+
+      // /review: the change Codex refuses is still out when the Stop comes.
+      let read = holdRead(server())
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(read.answer).not.toBeNull())
+      const stop = new AbortController()
+      const reviewing = adapter.send('run-1', { text: '/review', images: [], command: { name: 'review', args: '' } }, stop.signal)
+      await vi.waitFor(() => expect(landing).toHaveBeenCalledTimes(1))
+      stop.abort()
+      read.answer!()
+      await expect(reviewing).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(updates()).toBe(1)
+      expect(server().sent('review/start')).toHaveLength(0)
+
+      // A terminal prompt whose terminal ends meanwhile.
+      read = holdRead(server())
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await vi.waitFor(() => expect(read.answer).not.toBeNull())
+      const gate = (adapter as unknown as { terminalGate(c: RunConfig & { nativeRef: string }): RelayGate }).terminalGate({ ...cfg(), nativeRef })
+      const ended = new AbortController()
+      const relay = vi.fn(async (): Promise<RelayAnswer> => ({ result: { turn: { id: 'turn-t', status: 'inProgress', items: [], error: null } } }))
+      const prompting = gate.run('turn/start', { threadId: nativeRef, cwd: main, input: [] }, relay, ended.signal)
+      await vi.waitFor(() => expect(landing).toHaveBeenCalledTimes(2))
+      ended.abort()
+      read.answer!()
+      await expect(prompting).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(updates()).toBe(2)
+      expect(relay).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it("a prompt from the Codex terminal waits for a folder change to land, and is refused while Codex has not taken it", async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { adapter, server, held } = keeping()
+      const { nativeRef } = await adapter.start(cfg({ extraFolders: extras }), msg('first'))
+      const gate = (adapter as unknown as { terminalGate(c: RunConfig & { nativeRef: string }): RelayGate }).terminalGate({ ...cfg(), nativeRef })
+      const relayed: string[] = []
+      const prompt = () =>
+        gate.run('turn/start', { threadId: nativeRef, cwd: main, input: [] }, async (): Promise<RelayAnswer> => {
+          relayed.push(JSON.stringify(held.get(nativeRef)))
+          return { result: { turn: { id: `turn-t${relayed.length}`, status: 'inProgress', items: [], error: null } } }
+        }, new AbortController().signal)
+
+      const landing = vi.spyOn(adapter as unknown as { landing: (...a: unknown[]) => Promise<unknown> }, 'landing')
+      const read = holdRead(server())
+      adapter.foldersChanged('run-1', [])
+      await vi.waitFor(() => expect(read.answer).not.toBeNull())
+      // The prompt reaches its send while the change is still out.
+      const prompting = prompt()
+      await vi.waitFor(() => expect(landing).toHaveBeenCalled())
+      read.answer!()
+      await prompting
+      // Relayed once the thread held only its main folder.
+      expect(relayed).toEqual([JSON.stringify([main])])
+
+      server().handlers.set('thread/settings/update', () => new Reject('busy'))
+      adapter.foldersChanged('run-1', [extras[0]!])
+      await expect(prompt()).rejects.toThrow(CODEX_FOLDERS_NOT_APPLIED)
+      expect(relayed).toHaveLength(1)
+      warn.mockRestore()
+    })
+
+    it('a turn/start that fails keeps the change for the next one', async () => {
+      const { adapter, server, types, waitFor } = setup('simple')
+      const { nativeRef } = await adapter.start(cfg(), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      server().handlers.set('turn/start', () => new Reject('busy'))
+      await adapter.resume({ ...cfg({ extraFolders: extras }), nativeRef })
+      await expect(adapter.send('run-1', msg('second'))).rejects.toThrow('busy')
+      server().handlers.set('turn/start', () => ({ turn: { id: 'turn-3', status: 'inProgress', items: [], error: null } }))
+      await adapter.send('run-1', msg('third'))
+      expect(turnRoots(server())).toEqual([undefined, [main, ...extras], [main, ...extras]])
+    })
   })
 
   it('missing binary path rejects start with message containing the path', async () => {

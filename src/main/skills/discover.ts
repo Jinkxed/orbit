@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path'
 import type { CommandSource } from '../../shared/commands'
 import type { Provider } from '../../shared/types'
 import { exists } from '../fsErrors'
-import { mapLimited, realOrResolved, warnOnce } from './common'
+import { mapLimited, warnOnce } from './common'
+import { realOrResolved } from '../paths'
 
 /** A folder that holds skills, and the providers that read it natively. */
 export interface SkillSource {

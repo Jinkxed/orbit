@@ -188,3 +188,24 @@ describe('buildClaudeArgs for the TUI in Orbit’s terminal (interactive)', () =
     expect(args[args.indexOf('--permission-mode') + 1]).toBe('bypassPermissions')
   })
 })
+
+describe('buildClaudeArgs extra folders', () => {
+  const DIR = '/abs/skills/claude/k'
+  const addDirs = (args: string[]) => args.flatMap((a, i) => (a === '--add-dir' ? [args[i + 1]!] : []))
+
+  it.each([false, true])('adds the skills folder, then one --add-dir per extra folder, before the session flags (resume %s)', (resume) => {
+    const args = buildClaudeArgs(cfg({ extraFolders: ['/work/a', '/work/b'] }), { resume, skillsDir: DIR }, {})
+    expect(addDirs(args)).toEqual([DIR, '/work/a', '/work/b'])
+    expect(args.lastIndexOf('--add-dir')).toBeLessThan(args.indexOf(resume ? '--resume' : '--session-id'))
+  })
+
+  it('adds extra folders alone when there is no skills folder', () => {
+    expect(addDirs(buildClaudeArgs(cfg({ extraFolders: ['/work/a'] }), { resume: false }, {}))).toEqual(['/work/a'])
+  })
+
+  it('refuses an extra folder that starts with -, is relative, or is not one argument', () => {
+    for (const f of ['-x', '--dangerously-skip-permissions', 'relative/dir', '', '/abs/two\nlines']) {
+      expect(() => buildClaudeArgs(cfg({ extraFolders: [f] }), { resume: false }, {}), f).toThrow(/extra folder/)
+    }
+  })
+})

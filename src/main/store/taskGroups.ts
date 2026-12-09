@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkGroupLabel } from '../../shared/board'
+import { errorMessage } from '../../shared/errors'
 import { trimmedText } from '../../shared/guards'
 import type { Provider, ScreenVerdict, TaskGroup, TaskScreen, TodoActor, TodoKind } from '../../shared/types'
 import { renameGroup } from './board'
 import { iso, stmt, transaction } from './db'
+import { defaultsReadFailed, folderListJson, GROUP_FOLDERS_DAMAGED, parseFolderList, readFolderList } from '../../shared/extraFolders'
+import { getSetting } from './settings'
 import { groupKindSql, undoEvent, updateTodo } from './todos'
 
 /** A live task group as read, its Home group joined in only while that is live. */
@@ -12,6 +15,7 @@ interface TaskGroupRow {
   id: string
   name: string
   folder: string | null
+  extra_folders: string | null
   created_by: TaskGroup['createdBy']
   created_at: number
   live_board_group_id: string | null
@@ -29,7 +33,7 @@ const SCREENED_OUT_MAX = 10
  * The live task groups, each with its Home group only while that is not dissolved, its open tasks counted and their
  * kind, and its tasks ever sent (open or closed, not deleted), less those whose session failed (they count as unsent).
  */
-const LIVE_GROUPS = `SELECT g.id, g.name, g.folder, g.created_by, g.created_at, b.id AS live_board_group_id,
+const LIVE_GROUPS = `SELECT g.id, g.name, g.folder, g.extra_folders, g.created_by, g.created_at, b.id AS live_board_group_id,
     (SELECT count(*) FROM todos t WHERE t.group_id = g.id AND t.state = 'open' AND t.deleted_at IS NULL) AS open_count,
     (SELECT count(*) FROM todos t WHERE t.group_id = g.id AND t.sent_at IS NOT NULL AND t.deleted_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = t.run_id AND r.status = 'failed')) AS sent_count,
@@ -37,10 +41,34 @@ const LIVE_GROUPS = `SELECT g.id, g.name, g.folder, g.created_by, g.created_at, 
   FROM task_groups g LEFT JOIN board_groups b ON b.id = g.board_group_id AND b.dissolved_at IS NULL
   WHERE g.deleted_at IS NULL`
 
-const toTaskGroup = (r: TaskGroupRow): TaskGroup => ({
+/** The JSON setting holding the extra folders every Tasks send starts with: a group with no list of its own starts on it. */
+export const TASKS_EXTRA_FOLDERS_KEY = 'tasks.extraFolders'
+
+/** The Tasks default extra folders (TASKS_EXTRA_FOLDERS_KEY), none when unset; throws when the saved value does not read. */
+export const taskExtraFolderDefaults = (db: DatabaseSync): string[] =>
+  parseFolderList(getSetting(db, TASKS_EXTRA_FOLDERS_KEY), 'The saved Tasks extra folders could not be read')
+
+/**
+ * A group's extra folders: its own list once saved (even emptied), else the Tasks defaults. One that does not read is the
+ * group's error, never none and never thrown, so the group still lists and a new list can replace it.
+ */
+function groupExtraFolders(db: DatabaseSync, r: TaskGroupRow): Pick<TaskGroup, 'extraFolders' | 'extraFoldersError'> {
+  if (r.extra_folders !== null) {
+    const own = readFolderList(r.extra_folders)
+    return own === null ? { extraFolders: [], extraFoldersError: GROUP_FOLDERS_DAMAGED } : { extraFolders: own }
+  }
+  try {
+    return { extraFolders: taskExtraFolderDefaults(db) }
+  } catch (err) {
+    return { extraFolders: [], extraFoldersError: defaultsReadFailed(errorMessage(err)) }
+  }
+}
+
+const toTaskGroup = (db: DatabaseSync, r: TaskGroupRow): TaskGroup => ({
   id: r.id,
   name: r.name,
   folder: r.folder,
+  ...groupExtraFolders(db, r),
   createdBy: r.created_by,
   createdAt: iso(r.created_at)!,
   boardGroupId: r.live_board_group_id,
@@ -53,12 +81,12 @@ const toTaskGroup = (r: TaskGroupRow): TaskGroup => ({
 export function getTaskGroup(db: DatabaseSync, id: string): TaskGroup {
   const row = stmt(db, `${LIVE_GROUPS} AND g.id = ?`).get(id) as unknown as TaskGroupRow | undefined
   if (!row) throw new Error(`Unknown task group ${id}`)
-  return toTaskGroup(row)
+  return toTaskGroup(db, row)
 }
 
 /** The live task groups, oldest first. */
 export function listTaskGroups(db: DatabaseSync): TaskGroup[] {
-  return (stmt(db, `${LIVE_GROUPS} ORDER BY g.created_at, g.rowid`).all() as unknown as TaskGroupRow[]).map(toTaskGroup)
+  return (stmt(db, `${LIVE_GROUPS} ORDER BY g.created_at, g.rowid`).all() as unknown as TaskGroupRow[]).map((r) => toTaskGroup(db, r))
 }
 
 /**
@@ -103,6 +131,14 @@ export function setTaskGroupFolder(db: DatabaseSync, id: string, folder: string 
   transaction(db, () => {
     getTaskGroup(db, id)
     stmt(db, 'UPDATE task_groups SET folder = ? WHERE id = ?').run(trimmedText(folder), id)
+  })
+}
+
+/** Replaces a live task group's extra folders (already validated). An emptied list is kept as `[]`: the group decided on none. */
+export function setTaskGroupExtraFolders(db: DatabaseSync, groupId: string, folders: string[]): void {
+  transaction(db, () => {
+    getTaskGroup(db, groupId)
+    stmt(db, 'UPDATE task_groups SET extra_folders = ? WHERE id = ?').run(folderListJson(folders), groupId)
   })
 }
 

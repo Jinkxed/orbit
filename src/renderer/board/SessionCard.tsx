@@ -17,7 +17,7 @@ import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
 import { HOST, HostBadge, WorktreeBadge } from './brands'
-import { folderName } from './folders'
+import { folderSummary } from './folders'
 import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag } from './status'
 import { CardChecks } from './ChecksChip'
@@ -178,6 +178,7 @@ export function SessionCard({
   // always first in its column (arrangeBoard), so it carries no Pin and no Mark done.
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   const line = rowTitle(row)
+  const folders = row.folder ? folderSummary(row.folder, row.extraFolders) : null
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
   const at = activeAt ?? activityAt(row)
@@ -269,7 +270,7 @@ export function SessionCard({
         <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
           <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
           {dotted([
-            row.folder && <span title={row.folder}>{folderName(row.folder)}</span>,
+            folders && <span title={folders.title}>{folders.label}</span>,
             row.git && <GitChip git={row.git} density="card" />,
             row.checks?.length ? <CardChecks checks={row.checks} /> : null,
             status,

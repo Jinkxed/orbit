@@ -15,7 +15,7 @@ import { isCliProvider } from '../../shared/types'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HostBadge, WorktreeBadge } from '../board/brands'
 import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
-import { folderName } from '../board/folders'
+import { folderSummary } from '../board/folders'
 import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
 import { draftFor, moveDraft, type Drafts } from '../composer/drafts'
@@ -353,6 +353,20 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
             prompts: () =>
               threadPrompts(data.thread?.items ?? [], [...data.queued.map((q) => shellsOf(q.id, q.text).text), ...data.held.map((h) => h.text)]),
             cost: { own: data.cost, sides: sideCosts },
+            // The run's own list (absolute, as main saved it). Only a run Orbit drives carries extra folders: an outside
+            // session gets them once Orbit runs it.
+            extraFolders: data.run?.extraFolders ?? [],
+            ...(data.run
+              ? {
+                  editFolders: {
+                    runFolder: data.run.folder,
+                    save: (folders: string[]) => bridge.sessions.setExtraFolders(sessionRef, folders),
+                    recent: bridge.sessions.folders,
+                    choose: bridge.sessions.chooseFolder,
+                  },
+                }
+              : {}),
+            ...(parent ? { onClear: () => openChild(parent) } : {}),
           },
           // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
           // otherwise it stops the shell commands running here.
@@ -368,7 +382,6 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
           // Blocked too while the run's Stop is under way (its reply mode says Stopping; main refuses a send then).
           blocked: data.reply.mode === 'blocked' ? data.reply.message : null,
           note: data.reply.mode !== 'blocked' ? data.reply.message : null,
-          ...(parent ? { onClear: () => openChild(parent) } : {}),
           draft,
         }
 
@@ -658,6 +671,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
   )
   const command = data.resumeCommand
   const sync = syncLine(data, orbitOnly)
+  const folders = data.folder ? folderSummary(data.folder, data.extraFolders) : null
   return (
     <header className={styles.header}>
       <div className={styles.titleRow}>
@@ -707,10 +721,10 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
         <Text variant="body-sm" tone={data.status.tone} as="span">
           {data.status.text}
         </Text>
-        {data.folder && (
-          <span title={data.folder}>
+        {folders && (
+          <span title={folders.title}>
             {' · '}
-            {folderName(data.folder)}
+            {folders.label}
           </span>
         )}
         {data.git && (

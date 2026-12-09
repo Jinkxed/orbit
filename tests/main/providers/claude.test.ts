@@ -6,7 +6,7 @@ import { FILES_TOO_LARGE, type StoredAttachment } from '../../../src/shared/atta
 import { SPEED_WAITS } from '../../../src/shared/models'
 import type { BackgroundJob } from '../../../src/shared/types'
 import { userMessage } from '../../../src/main/providers/claude/stream'
-import { ClaudeAdapter, FAST_COOLDOWN, FAST_DECLINED, FAST_PAUSED, fastNeedsCli, JOBS_CHECK_MS, LOOP_KEPT_FOR_JOBS, LOOP_STILL_SCHEDULED, NOT_LOGGED_IN, RECENT_PID_MS, sessionScopeFor } from '../../../src/main/providers/claude/adapter'
+import { ClaudeAdapter, FAST_COOLDOWN, FAST_DECLINED, FAST_PAUSED, FOLDERS_WAIT, fastNeedsCli, JOBS_CHECK_MS, LOOP_KEPT_FOR_JOBS, LOOP_STILL_SCHEDULED, NOT_LOGGED_IN, RECENT_PID_MS, sessionScopeFor } from '../../../src/main/providers/claude/adapter'
 import { STOP_LOOP_TAG } from '../../../src/main/providers/claude/stopLoop'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
 import { resolveClaudeBin } from '../../../src/main/providers/claude/binary'
@@ -687,15 +687,18 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       await until(() => types().includes('turn.completed'))
       vi.advanceTimersByTime(IDLE - 1)
       expect(spawned[0]!.child.killed).toBe(false)
+      let closed = false
+      spawned[0]!.child.once('close', () => (closed = true))
       vi.advanceTimersByTime(1)
       await until(() => spawned[0]!.child.killed)
       // The kill lands as 'close' a few ticks later; a stopped child never fails its run.
-      for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r))
+      await until(() => closed)
       expect(events.some((x) => x.e.type === 'run.failed')).toBe(false)
       await adapter.send('run-1', msg('second'))
       expect(spawned).toHaveLength(2)
       expect(spawned[1]!.args).toContain('--resume')
       await until(() => spawned[1]!.child.userMessages.length === 1)
+      expect(events.some((x) => x.e.type === 'run.failed')).toBe(false)
     })
 
     it('a speed picked while the child is stopped for idle is gated like a launch on the next send', async () => {
@@ -1550,6 +1553,138 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(spawned[0]!.child.killed).toBe(false)
     await adapter.send('run-1', msg('second'))
     expect(spawned).toHaveLength(1)
+  })
+
+  describe('extra folders', () => {
+    // vi.waitFor advances fake timers on every check, so a test on the fake clock polls on setImmediate, which stays real.
+    const untilImmediate = async (pred: () => boolean) => {
+      for (let i = 0; i < 500 && !pred(); i++) await new Promise((r) => setImmediate(r))
+      expect(pred()).toBe(true)
+    }
+    afterEach(() => vi.useRealTimers())
+
+    /** The extra folders a launch names: every --add-dir but the skills folder (the first). */
+    const addDirs = (args: string[]) => args.flatMap((a, i) => (a === '--add-dir' ? [args[i + 1]!] : [])).slice(1)
+
+    it('a child launches with --add-dir per extra folder', async () => {
+      const { adapter, spawned } = setup('two-turns')
+      await adapter.start(cfg({ extraFolders: ['/work/a', '/work/b'] }), msg('first'))
+      expect(addDirs(spawned[0]!.args)).toEqual(['/work/a', '/work/b'])
+    })
+
+    it('a change to an idle child stops it at once, with no resume first, and the next send relaunches with the new list', async () => {
+      const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      // All the supervisor does when Chad saves a change (extraFoldersChanged): no resume until the next send.
+      adapter.foldersChanged('run-1', ['/work/b'])
+      // Stopped now, not at the next send: a turn Claude starts by itself in between never runs with /work/a.
+      await waitFor(() => spawned[0]!.child.killed)
+      await adapter.resume({ ...cfg({ extraFolders: ['/work/b'] }), nativeRef: SESSION })
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(2)
+      expect(spawned[1]!.args).toContain('--resume')
+      expect(addDirs(spawned[1]!.args)).toEqual(['/work/b'])
+    })
+
+    it('a change made mid-turn keeps the child for the turn, stops it as the turn ends, and the next send relaunches with the new flags', async () => {
+      const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      adapter.foldersChanged('run-1', ['/work/b']) // the first turn is still running
+      expect(spawned[0]!.child.killed).toBe(false)
+      await waitFor(() => types().includes('turn.completed'))
+      await waitFor(() => spawned[0]!.child.killed)
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(2)
+      expect(spawned[1]!.args).toContain('--resume')
+      expect(addDirs(spawned[1]!.args)).toEqual(['/work/b'])
+    })
+
+    it('a list that differs at the next resume relaunches an idle child on the send, though no change was announced', async () => {
+      const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      await adapter.resume({ ...cfg({ extraFolders: ['/work/a', '/work/b'] }), nativeRef: SESSION })
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(2)
+      expect(spawned[0]!.child.killed).toBe(true)
+      expect(addDirs(spawned[1]!.args)).toEqual(['/work/a', '/work/b'])
+    })
+
+    it('the same folders in another order leave the child running', async () => {
+      const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+      await adapter.start(cfg({ extraFolders: ['/work/a', '/work/b'] }), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      await adapter.resume({ ...cfg({ extraFolders: ['/work/b', '/work/a'] }), nativeRef: SESSION })
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(1)
+      expect(spawned[0]!.child.killed).toBe(false)
+    })
+
+    it('a list changed and changed back before the turn ends leaves the child running', async () => {
+      // On a fake clock, so every check a changed list would get after the turn has run before the child is looked at.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      // A stop of the child starts with a read of its record's jobs (stopUnlessJobs), as the timer fires: counted.
+      let reads = 0
+      const pendingJobs = async () => {
+        reads++
+        return []
+      }
+      const { adapter, spawned, types } = setup('two-turns', {}, {}, { staleGraceMs: 10, pendingJobs })
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      adapter.foldersChanged('run-1', ['/work/b'])
+      adapter.foldersChanged('run-1', ['/work/a'])
+      await untilImmediate(() => types().includes('turn.completed'))
+      // Well past the stale grace a changed list's child is stopped after: no stop began.
+      await vi.advanceTimersByTimeAsync(100)
+      expect(reads).toBe(0)
+      expect(spawned[0]!.child.killed).toBe(false)
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(1)
+    })
+
+    it('a change made while a background job runs goes to the old child, says it waits once, and relaunches after the job ends', async () => {
+      const jobs: BackgroundJob[] = [{ id: 'j1', command: 'npm run watch', status: 'running' } as unknown as BackgroundJob]
+      let running = true
+      // Each idle check reads the record's jobs: counted, so the test waits on the checks themselves.
+      let reads = 0
+      const pendingJobs = async () => {
+        reads++
+        return running ? jobs : []
+      }
+      const { adapter, spawned, events, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10, jobsCheckMs: 10, pendingJobs })
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      const next = { ...cfg({ extraFolders: ['/work/b'] }), nativeRef: SESSION }
+      adapter.foldersChanged('run-1', ['/work/b'])
+      await adapter.resume(next)
+      await adapter.send('run-1', msg('second'))
+      await waitFor(() => types().filter((t) => t === 'turn.completed').length === 2)
+      // The idle checks that follow (three of them, waited on) find the job still running and the notice already said.
+      const before = reads
+      await waitFor(() => reads >= before + 3)
+      expect(spawned).toHaveLength(1)
+      expect(spawned[0]!.child.killed).toBe(false)
+      const notices = () => events.filter((x) => x.e.type === 'speed.standard').map((x) => x.e)
+      expect(notices()).toEqual([{ type: 'speed.standard', message: FOLDERS_WAIT, temporary: true }])
+      expect(FOLDERS_WAIT).toBe("Folder changes apply once this session's background jobs finish")
+      running = false
+      await adapter.resume(next)
+      await adapter.send('run-1', msg('third'))
+      expect(spawned).toHaveLength(2)
+      expect(addDirs(spawned[1]!.args)).toEqual(['/work/b'])
+    })
+
+    it('removing the last folder relaunches without --add-dir for it; no session is a no-op', async () => {
+      const { adapter, spawned, types, waitFor } = setup('two-turns', {}, {}, { staleGraceMs: 10 })
+      adapter.foldersChanged('nope', ['/work/a'])
+      await adapter.start(cfg({ extraFolders: ['/work/a'] }), msg('first'))
+      await waitFor(() => types().includes('turn.completed'))
+      await adapter.resume({ ...cfg(), nativeRef: SESSION })
+      await adapter.send('run-1', msg('second'))
+      expect(spawned).toHaveLength(2)
+      expect(addDirs(spawned[1]!.args)).toEqual([])
+    })
   })
 
   it('setEffort stops an idle child, and the next send resumes the session with the new --effort', async () => {

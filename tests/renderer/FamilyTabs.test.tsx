@@ -13,6 +13,7 @@ const row = (id: string, title: string): OutsideRow => ({
   sync: null,
   firstMessage: 'Placeholder ask',
   folder: null,
+  extraFolders: [],
   lastActivityAt: '2026-11-30T12:00:00.000Z',
   lastTurn: 'completed',
   recordActivityAt: null,

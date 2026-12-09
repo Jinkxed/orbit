@@ -10,7 +10,7 @@ const orbit: OrbitBridge = {
     list: (target, refreshPlugins) => ipcRenderer.invoke('orbit:commands:list', target, refreshPlugins),
   },
   files: {
-    list: (target) => ipcRenderer.invoke('orbit:files:list', target),
+    list: (target, extraFolders) => ipcRenderer.invoke('orbit:files:list', target, extraFolders),
   },
   pending: {
     answer: (pendingId, answer) => ipcRenderer.invoke('orbit:pending:answer', pendingId, answer),
@@ -92,6 +92,7 @@ const orbit: OrbitBridge = {
     start: (input) => ipcRenderer.invoke('orbit:sessions:start', input),
     thread: (ref, opts) => ipcRenderer.invoke('orbit:sessions:thread', ref, opts),
     childDefaults: (ref) => ipcRenderer.invoke('orbit:sessions:childDefaults', ref),
+    setExtraFolders: (ref, folders) => ipcRenderer.invoke('orbit:sessions:setExtraFolders', ref, folders),
     watch: (ref) => ipcRenderer.invoke('orbit:sessions:watch', ref),
     unwatch: (ref) => ipcRenderer.invoke('orbit:sessions:unwatch', ref),
     reply: (ref, text, images, command) => ipcRenderer.invoke('orbit:sessions:reply', ref, text, images, command),
@@ -104,6 +105,7 @@ const orbit: OrbitBridge = {
     folders: () => ipcRenderer.invoke('orbit:sessions:folders'),
     checkFolder: (folder: string, text: string) => ipcRenderer.invoke('orbit:sessions:checkFolder', folder, text),
     chooseFolder: () => ipcRenderer.invoke('orbit:sessions:chooseFolder'),
+    goneFolders: (folders) => ipcRenderer.invoke('orbit:sessions:goneFolders', folders),
   },
   todos: {
     list: () => ipcRenderer.invoke('orbit:todos:list'),
@@ -122,6 +124,7 @@ const orbit: OrbitBridge = {
     createGroup: (name, todoIds) => ipcRenderer.invoke('orbit:tasks:createGroup', name, todoIds),
     renameGroup: (id, name) => ipcRenderer.invoke('orbit:tasks:renameGroup', id, name),
     setGroupFolder: (id, folder) => ipcRenderer.invoke('orbit:tasks:setGroupFolder', id, folder),
+    setGroupExtraFolders: (id, folders) => ipcRenderer.invoke('orbit:tasks:setGroupExtraFolders', id, folders),
     dissolveGroup: (id) => ipcRenderer.invoke('orbit:tasks:dissolveGroup', id),
     move: (todoId, groupId) => ipcRenderer.invoke('orbit:tasks:move', todoId, groupId),
     groupSimilar: (kind) => ipcRenderer.invoke('orbit:tasks:groupSimilar', kind),
@@ -144,7 +147,9 @@ const orbit: OrbitBridge = {
     changeAddress: (collectionKey, id, name, confirmed) => ipcRenderer.invoke('orbit:sites:changeAddress', collectionKey, id, name, confirmed),
   },
   foryou: {
-    tell: (text) => ipcRenderer.invoke('orbit:foryou:tell', text),
+    tell: (text, images) => ipcRenderer.invoke('orbit:foryou:tell', text, images),
+    extraFolders: () => ipcRenderer.invoke('orbit:foryou:extraFolders'),
+    setExtraFolders: (folders) => ipcRenderer.invoke('orbit:foryou:setExtraFolders', folders),
     status: () => ipcRenderer.invoke('orbit:foryou:status'),
     resume: () => ipcRenderer.invoke('orbit:foryou:resume'),
   },

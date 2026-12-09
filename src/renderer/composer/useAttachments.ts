@@ -4,11 +4,14 @@ import {
   attachmentKind,
   base64Bytes,
   FILES_TOO_LARGE,
+  IMAGE_MEDIA_TYPES,
   isFile,
+  isImageMediaType,
   kindOf,
   MAX_ATTACHMENTS,
   MAX_MESSAGE_FILE_BYTES,
   sizeLimit,
+  TASKS_IMAGES_ONLY,
   TOO_MANY_FILES,
 } from '../../shared/attachments'
 import type { Attachment, AttachmentKind } from '../../shared/attachments'
@@ -55,8 +58,11 @@ let nextId = 0
  * gone lands in whichever box shows it. They are read from the draft, not React state, when checked: the per-message
  * limits count the files and the reads in flight at once, so two quick pastes cannot both pass them before React
  * re-renders.
+ *
+ * `imagesOnly` (Tasks, whose session reads only images): any other file is left out with TASKS_IMAGES_ONLY, and the
+ * picker offers images only.
  */
-export function useAttachments(kept: Draft) {
+export function useAttachments(kept: Draft, { imagesOnly = false }: { imagesOnly?: boolean } = {}) {
   const files = useDraftValue(kept, 'files')
   const reading = useDraftValue(kept, 'reading').count > 0
   const problem = useDraftValue(kept, 'problem')
@@ -71,7 +77,8 @@ export function useAttachments(kept: Draft) {
       for (const file of files) {
         const kind = kindOf(file)
         const limit = sizeLimit(kind.mediaType)
-        if (file.size > limit.bytes) reason = limit.reason
+        if (imagesOnly && !isImageMediaType(kind.mediaType)) reason = TASKS_IMAGES_ONLY
+        else if (file.size > limit.bytes) reason = limit.reason
         else if (kept.files.length + kept.reading.count + accepted.length >= MAX_ATTACHMENTS) reason = TOO_MANY_FILES
         else if (bytes + file.size > MAX_MESSAGE_FILE_BYTES) reason = FILES_TOO_LARGE
         else {
@@ -104,7 +111,7 @@ export function useAttachments(kept: Draft) {
         })
       })
     },
-    [kept],
+    [kept, imagesOnly],
   )
 
   const remove = useCallback(
@@ -173,6 +180,8 @@ export function useAttachments(kept: Draft) {
     add,
     remove,
     take,
+    /** The file types the picker offers: undefined for any file. */
+    accept: imagesOnly ? IMAGE_MEDIA_TYPES.join(',') : undefined,
     /** The message may go: it has text or files, and no file is still being read (so none is left behind). */
     canSend: (text: string) => (text.trim().length > 0 || files.length > 0) && !reading,
     /** Props for the composer surface: its class (with the drop state while files are dragged over) and handlers. */

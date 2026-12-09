@@ -1,6 +1,7 @@
-import { Button, Text } from '@orbit/design-system'
-import { Paperclip, X } from 'lucide-react'
+import { Text } from '@orbit/design-system'
+import { X } from 'lucide-react'
 import { useRef } from 'react'
+import type { ReactNode } from 'react'
 import { isFile } from '../../shared/attachments'
 import { imageDataUrl } from '../../shared/thread'
 import { FileChip } from '../thread/SentAttachments'
@@ -45,25 +46,20 @@ function Tile({ file, label }: { file: PendingAttachment; label: string }) {
   return <img src={imageDataUrl(file.mediaType, file.data) ?? undefined} alt={`Attached ${label}`} decoding="async" className={styles.image} />
 }
 
-/** The paperclip in a composer's control row: opens the file picker, for any file. */
-export function AttachButton({ attachments, disabled }: { attachments: PendingAttachments; disabled?: boolean }) {
+/**
+ * The system's file picker behind a composer's "Attach files" (its `+` button, or that menu's row), for any file:
+ * `open` shows it, and what is picked attaches. `input` is its hidden field, rendered once beside the button.
+ */
+export function useFilePicker(attachments: PendingAttachments): { open(): void; input: ReactNode } {
   const input = useRef<HTMLInputElement>(null)
-  return (
-    <>
-      <Button
-        hierarchy="ghost"
-        size="sm"
-        iconOnly
-        startIcon={<Paperclip />}
-        aria-label="Attach files"
-        title="Attach files"
-        disabled={disabled}
-        onClick={() => input.current?.click()}
-      />
+  return {
+    open: () => input.current?.click(),
+    input: (
       <input
         ref={input}
         type="file"
         multiple
+        accept={attachments.accept}
         hidden
         data-testid="attach-input"
         onChange={(e) => {
@@ -72,8 +68,8 @@ export function AttachButton({ attachments, disabled }: { attachments: PendingAt
           e.target.value = ''
         }}
       />
-    </>
-  )
+    ),
+  }
 }
 
 /** Why a file was not attached, under the composer. */

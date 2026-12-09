@@ -9,12 +9,15 @@ import type { Attachment } from '../../shared/attachments'
 export type PendingAttachment = Attachment & { id: number }
 
 /**
- * What a draft holds: the message's text, its attached files, the files still being read (count and bytes), why the
- * last file was left out (if one was), and whether a send of it is going out.
+ * What a draft holds: the message's text, its attached files, the extra folders a new session's box has picked, the
+ * files still being read (count and bytes), why the last file was left out (if one was), and whether a send of it is
+ * going out.
  */
 interface DraftState {
   text: string
   files: PendingAttachment[]
+  /** A start box's extra folders; null until it picks any (a child's box then shows its top session's). */
+  extraFolders: string[] | null
   reading: { count: number; bytes: number }
   problem: string | null
   sending: boolean
@@ -32,6 +35,7 @@ export interface Draft extends DraftState {
 export const newDraft = (): Draft => ({
   text: '',
   files: [],
+  extraFolders: null,
   reading: { count: 0, bytes: 0 },
   problem: null,
   sending: false,
@@ -81,8 +85,12 @@ export type Drafts = Map<string, Draft>
 /** A Drafts that lasts as long as the component holding it. */
 export const useDrafts = (): Drafts => useState<Drafts>(() => new Map())[0]
 
-/** Holds nothing: no text, no files, no note on a file left out, nothing being read or sent. */
-const empty = (d: Draft) => !d.text && d.files.length === 0 && !d.problem && d.reading.count === 0 && !d.sending
+/**
+ * Holds nothing: no text, no files, no pick of extra folders (none is a pick too: a child's box that took out its top
+ * session's), no note on a file left out, nothing being read or sent.
+ */
+const empty = (d: Draft) =>
+  !d.text && d.files.length === 0 && d.extraFolders === null && !d.problem && d.reading.count === 0 && !d.sending
 
 /** Nothing to keep: empty, and no box showing it. */
 const spent = (d: Draft) => empty(d) && d.listeners.size === 0

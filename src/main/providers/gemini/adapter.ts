@@ -15,6 +15,7 @@ import { assertNotStopped, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
+import { sameFolders } from '../../../shared/extraFolders'
 import { TERMINAL_STILL_ENDING } from '../../../shared/terminal'
 import { autoAllowsEdit } from './autoAllow'
 import { assertGeminiBin, resolveGeminiBin } from './binary'
@@ -148,7 +149,7 @@ interface OpenRequest {
 
 /** Which agy child a session runs in: the one with agy's tools, or the tool-less one (cfg.tools 'none'). */
 type Kind = 'tools' | 'none'
-const kindOf = (cfg: RunConfig): Kind => (cfg.tools === 'none' ? 'none' : 'tools')
+const kindOf = (cfg: Pick<RunConfig, 'tools'>): Kind => (cfg.tools === 'none' ? 'none' : 'tools')
 
 interface Connection {
   kind: Kind
@@ -162,6 +163,14 @@ interface Connection {
   rpc: JsonRpcClient
   ready: Promise<void>
   gone: boolean
+  /**
+   * The extra folders each session agy has loaded in this child was opened or last resumed with, by ACP session id.
+   * Kept after Orbit lets a session go (stop, a terminal handoff): agy still holds it, and a resume there would keep a
+   * removed folder (leaveStale).
+   */
+  loaded: Map<string, string[]>
+  /** Starts, resumes and messages being prepared on this child: a retired child never ends under one (endIfRetired). */
+  holders: number
   /** Rejects with why the child is gone, once it is. */
   ended: Promise<never>
   end: (err: Error) => void
@@ -249,6 +258,12 @@ export class GeminiAdapter implements ProviderAdapter {
   private answered = new Set<string>()
   private hub = new EventHub()
   private connGen = 0
+  /**
+   * Retired children not ended yet (retire): a session left each for a new one with another list of extra folders
+   * (leaveStale), so new sessions open in the new child, and each ends as soon as nothing is out on it (endIfRetired).
+   * Dispose ends them too; one leaves the set as it is marked gone.
+   */
+  private retiredConns = new Set<Connection>()
   /** The agy binary: opts.binPath, else looked up once (resolveGeminiBin) and again after a failed lookup. */
   private bin = retryingLookup(() => (this.opts.binPath ? Promise.resolve(this.opts.binPath) : resolveGeminiBin(this.env)))
   private env: NodeJS.ProcessEnv
@@ -280,17 +295,22 @@ export class GeminiAdapter implements ProviderAdapter {
     if (cfg.forkFrom && !(await this.drained(this.sessions.get(this.sessionToRun.get(cfg.forkFrom) ?? '')))) {
       throw new Error('agy has not ended the stopped turn of the session being forked yet; fork again in a moment')
     }
-    const conn = await this.connect(kindOf(cfg))
-    const params = await this.sessionParams(cfg)
-    const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }) : this.call(conn, 'session/new', params))) as {
-      sessionId: string
-      configOptions?: ConfigOption[]
+    const conn = await this.holdChild(kindOf(cfg))
+    try {
+      const params = await this.sessionParams(cfg)
+      const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }) : this.call(conn, 'session/new', params))) as {
+        sessionId: string
+        configOptions?: ConfigOption[]
+      }
+      conn.loaded.set(res.sessionId, cfg.extraFolders ?? [])
+      const options = await this.prepare(conn, res.sessionId, res.configOptions, cfg)
+      const session = this.addSession(conn, cfg, res.sessionId, options)
+      this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
+      await this.prompt(session, firstMessage, mark, signal)
+      return { nativeRef: res.sessionId }
+    } finally {
+      this.releaseChild(conn)
     }
-    const options = await this.prepare(conn, res.sessionId, res.configOptions, cfg)
-    const session = this.addSession(conn, cfg, res.sessionId, options)
-    this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
-    await this.prompt(session, firstMessage, mark, signal)
-    return { nativeRef: res.sessionId }
   }
 
   /** Sends a message: a new turn when the session is idle, steering when a turn runs (agy folds it into that turn). */
@@ -300,30 +320,89 @@ export class GeminiAdapter implements ProviderAdapter {
     await this.prompt(session, message, this.dropsOf(runId), signal)
   }
 
-  /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
+  /**
+   * Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. Except
+   * when the child that would serve it loaded the session with other extra folders than `cfg`'s (the supervisor
+   * resumes with the run's saved list before every send): see leaveStale. One waited on may have opened the session
+   * with an older list than `cfg`'s, so once it is done this resume is judged again, and moves the session if so.
+   */
   async resume(cfg: RunConfig & { nativeRef: string }): Promise<void> {
+    this.leaveStale(cfg.runId, cfg.nativeRef, cfg)
     if (this.sessions.has(cfg.runId)) return
     const pending = this.resuming.get(cfg.runId)
-    if (pending) return pending
+    if (pending) {
+      await pending
+      return this.resume(cfg)
+    }
     const resumed = this.resumeSession(cfg).finally(() => this.resuming.delete(cfg.runId))
     this.resuming.set(cfg.runId, resumed)
     return resumed
   }
 
+  /**
+   * agy's session/resume of a session already loaded in its child takes an added folder but never drops a removed one,
+   * while a resume in a new child holds exactly the list given (probed 2026-12-09, agy 1.5.27). So when the child that
+   * would serve the run (its live session's, else the current one) loaded session `nativeRef` with other extra folders
+   * than `cfg`'s, whether or not Orbit still holds the session there, that child is retired (retire) and a live session
+   * in it is let go: the resume that follows opens the session in a new child. A session mid-turn keeps its child, so a
+   * send steers the turn as before and the send after it moves the session. A tool-less run names no extra folders
+   * (RunConfig.extraFolders), so it never moves.
+   */
+  private leaveStale(runId: string, nativeRef: string, cfg: Pick<RunConfig, 'tools' | 'extraFolders'>): void {
+    const want = cfg.extraFolders ?? []
+    const stale = (conn: Connection) => {
+      const had = conn.loaded.get(nativeRef)
+      return had !== undefined && !sameFolders(had, want)
+    }
+    const live = this.sessions.get(runId)
+    if (live) {
+      if (live.turn || live.draining || !stale(live.conn)) return
+      this.forget(live)
+      this.retire(live.conn)
+    }
+    const current = this.conns[kindOf(cfg)]
+    if (current && stale(current)) this.retire(current)
+  }
+
+  /**
+   * The run's extra folders changed: an idle live session whose child loaded it with another list leaves that child now
+   * (leaveStale), so the child can end without waiting for the next send, whose resume opens the session in a new one.
+   */
+  foldersChanged(runId: string, extraFolders: string[]): void {
+    const live = this.sessions.get(runId)
+    if (live) this.leaveStale(runId, live.sessionId, { ...live.cfg, extraFolders })
+  }
+
+  /**
+   * Opens the run's session in the current child. One retired while this was out (another run's folder change) would
+   * end with the session as it is released, so the resume is made again in the child that serves now.
+   */
   private async resumeSession(cfg: RunConfig & { nativeRef: string }): Promise<void> {
-    const conn = await this.connect(kindOf(cfg))
-    // Judged on this resume's own report: a fresh guard, before agy can report (a failure already recorded sticks).
-    if (conn.kind === 'none') {
-      conn.guards.get(cfg.nativeRef)?.assert()
-      conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
+    for (;;) {
+      const conn = await this.holdChild(kindOf(cfg))
+      try {
+        // Judged on this resume's own report: a fresh guard, before agy can report (a failure already recorded sticks).
+        if (conn.kind === 'none') {
+          conn.guards.get(cfg.nativeRef)?.assert()
+          conn.guards.set(cfg.nativeRef, new ToollessGuard(TOOLLESS_MESSAGES))
+        }
+        const params = await this.sessionParams(cfg)
+        // Written before the call: agy may load the session with this list even when the answer fails or times out, so
+        // a later list without one of these folders moves the session to a new child (leaveStale).
+        conn.loaded.set(cfg.nativeRef, cfg.extraFolders ?? [])
+        const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, ...params })) as {
+          configOptions?: ConfigOption[] | null
+        }
+        // A resumed session comes back in whatever mode and thinking level it was left in, so it is configured again.
+        const options = await this.prepare(conn, cfg.nativeRef, res.configOptions ?? undefined, cfg)
+        if (this.retiredConns.has(conn)) continue
+        // A session that went live meanwhile (a start on the run) is never replaced.
+        if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef, options)
+        return
+      } finally {
+        this.releaseChild(conn)
+      }
     }
-    const res = (await this.call(conn, 'session/resume', { sessionId: cfg.nativeRef, ...(await this.sessionParams(cfg)) })) as {
-      configOptions?: ConfigOption[] | null
-    }
-    // A resumed session comes back in whatever mode and thinking level it was left in, so it is configured again.
-    const options = await this.prepare(conn, cfg.nativeRef, res.configOptions ?? undefined, cfg)
-    // A session that went live meanwhile (a start on the run) is never replaced.
-    if (!this.sessions.has(cfg.runId)) this.addSession(conn, cfg, cfg.nativeRef, options)
   }
 
   /**
@@ -334,7 +413,8 @@ export class GeminiAdapter implements ProviderAdapter {
    * session/resume alike (probed 2026-12-07, agy 1.5.25), adding it to its own prompt, never replacing it. A session
    * keeps the append it was created with and each resume replaces the last resume's, so a resumed one holds it twice
    * at most; resume still sends it, for a session created before Orbit sent it. A session that carries an MCP server
-   * already runs as agy's agent-script trajectory, so the append leaves that unchanged.
+   * already runs as agy's agent-script trajectory, so the append leaves that unchanged. The run's extra folders follow
+   * the injection folder as additional directories, part of the session's workspace.
    * A tool-less run gets none of these.
    */
   private async sessionParams(cfg: RunConfig) {
@@ -344,8 +424,17 @@ export class GeminiAdapter implements ProviderAdapter {
       mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [],
       ...(tools && { _meta: ORBIT_INSTRUCTIONS_META }),
     }
+    const dirs = await this.addedDirs(cfg)
+    return dirs.length ? { ...params, additionalDirectories: dirs } : params
+  }
+
+  /**
+   * The folders a session works in beside its own: the injection folder, then the run's extra folders. A tool-less
+   * run has neither (it names no extra folders, RunConfig.extraFolders).
+   */
+  private async addedDirs(cfg: RunConfig): Promise<string[]> {
     const folder = skillsFolder(cfg)
-    return folder === null ? params : { ...params, additionalDirectories: [(await this.opts.injectSkills(folder)).dir] }
+    return [...(folder === null ? [] : [(await this.opts.injectSkills(folder)).dir]), ...(cfg.extraFolders ?? [])]
   }
 
   /** The session's last reported commands; null with no live session for the run, or before agy has reported any. */
@@ -421,12 +510,54 @@ export class GeminiAdapter implements ProviderAdapter {
     await this.interrupt(runId)
     await this.resuming.get(runId)?.catch(() => {})
     const session = this.sessions.get(runId)
-    if (!session) return
-    this.sessions.delete(runId)
+    if (session) this.forget(session)
+  }
+
+  /** Lets a session go: nothing more is sent to it, and the run's next resume opens it afresh. */
+  private forget(session: Session): void {
+    this.sessions.delete(session.runId)
     this.sessionToRun.delete(session.sessionId)
     session.conn.guards.delete(session.sessionId)
     session.conn.commands.delete(session.sessionId)
-    this.hub.forget(runId)
+    this.hub.forget(session.runId)
+  }
+
+  /**
+   * Retires a child a session left for another list of extra folders: new sessions open in a new child, and this one
+   * ends once nothing is out on it (endIfRetired), now or when the last turn or call out on it settles. Its idle
+   * sessions then go with it, as when a child dies while idle, and their next resume opens them in the new child.
+   */
+  private retire(conn: Connection): void {
+    if (this.conns[conn.kind] === conn) delete this.conns[conn.kind]
+    this.retiredConns.add(conn)
+    this.endIfRetired(conn)
+  }
+
+  /**
+   * Ends a retired child with nothing out on it and no start, resume or message being prepared on it (holders). One
+   * whose output closed is dying: onChildGone fails its runs mid-turn.
+   */
+  private endIfRetired(conn: Connection): void {
+    if (this.retiredConns.has(conn) && !conn.gone && !conn.rpc.closed && conn.rpc.inFlight === 0 && conn.holders === 0) this.disposeConnection(conn)
+  }
+
+  /** The child for `kind` (connect), held until releaseChild: a retire meanwhile does not end it (endIfRetired). */
+  private async holdChild(kind: Kind): Promise<Connection> {
+    let conn = await this.connect(kind)
+    // Retired, or ended, while its handshake was awaited: the current child serves instead.
+    while (conn.gone || this.retiredConns.has(conn)) conn = await this.connect(kind)
+    return this.holdConn(conn)
+  }
+
+  /** Holds `conn` until releaseChild: a retire meanwhile does not end it (endIfRetired). */
+  private holdConn(conn: Connection): Connection {
+    conn.holders++
+    return conn
+  }
+
+  private releaseChild(conn: Connection): void {
+    conn.holders--
+    this.endIfRetired(conn)
   }
 
   /**
@@ -441,26 +572,27 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   /**
-   * agy's TUI on the run's conversation, in its folder with Orbit's injected skills. agy's TUI takes no MCP server or
-   * model on its command line, so it runs with the user's own MCP servers and its own model choice.
+   * agy's TUI on the run's conversation, in its folder with Orbit's injected skills and the run's extra folders, as a
+   * session gets them (addedDirs). agy's TUI takes no MCP server or model on its command line, so it runs with the
+   * user's own MCP servers and its own model choice.
    */
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
-    const folder = skillsFolder(cfg)
-    const skills = folder === null ? null : (await this.opts.injectSkills(folder)).dir
+    const dirs = await this.addedDirs(cfg)
     return {
       file: await this.bin.get(),
-      args: ['--conversation', cfg.nativeRef, ...(skills ? ['--add-dir', skills] : [])],
+      args: ['--conversation', cfg.nativeRef, ...dirs.flatMap((dir) => ['--add-dir', dir])],
       env: { ...process.env, ...this.env },
     }
   }
 
   /** Kills the agy children on quit. Runs are not failed: the sessions live on for resume. */
   dispose(): void {
-    for (const conn of Object.values(this.conns)) this.disposeConnection(conn)
+    for (const conn of [...Object.values(this.conns), ...this.retiredConns]) this.disposeConnection(conn)
   }
 
   private disposeConnection(conn: Connection): void {
     conn.gone = true
+    this.retiredConns.delete(conn)
     const err = new Error('agy acp stopped')
     conn.end(err)
     conn.rpc.close(err)
@@ -575,7 +707,17 @@ export class GeminiAdapter implements ProviderAdapter {
    * (onPromptError). `mark` is the run's drops when the message was sent: a drop since then drops it. A Stop since
    * the send began (`signal` aborted) refuses it (StoppedBeforeSendError), so the run records it as not sent.
    */
-  private prompt(session: Session, message: UserMessage, mark: number, signal?: AbortSignal): Promise<void> {
+  private async prompt(session: Session, message: UserMessage, mark: number, signal?: AbortSignal): Promise<void> {
+    // Held from the send on, so its child cannot end under a message being prepared (endIfRetired).
+    const conn = this.holdConn(session.conn)
+    try {
+      await this.preparePrompt(session, message, mark, signal)
+    } finally {
+      this.releaseChild(conn)
+    }
+  }
+
+  private preparePrompt(session: Session, message: UserMessage, mark: number, signal?: AbortSignal): Promise<void> {
     return this.inOrder(session, async () => {
       const prompt = await promptBlocks(message)
       // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
@@ -608,10 +750,13 @@ export class GeminiAdapter implements ProviderAdapter {
       }
       turn.prompts++
       const current = turn
-      session.conn.rpc.request('session/prompt', { sessionId: session.sessionId, prompt }).then(
-        () => this.onPromptEnd(session, current),
-        (err: unknown) => this.onPromptError(session, current, err),
-      )
+      session.conn.rpc
+        .request('session/prompt', { sessionId: session.sessionId, prompt })
+        .then(
+          () => this.onPromptEnd(session, current),
+          (err: unknown) => this.onPromptError(session, current, err),
+        )
+        .finally(() => this.endIfRetired(session.conn))
     })
   }
 
@@ -700,6 +845,8 @@ export class GeminiAdapter implements ProviderAdapter {
     } catch (err) {
       if (notSignedIn(err)) throw new Error(NOT_SIGNED_IN)
       throw err
+    } finally {
+      this.endIfRetired(conn)
     }
   }
 
@@ -737,6 +884,8 @@ export class GeminiAdapter implements ProviderAdapter {
       rpc,
       ready: Promise.resolve(),
       gone: false,
+      loaded: new Map(),
+      holders: 0,
       ended,
       end,
       stderrTail: collectStderr(child.stderr),
@@ -761,11 +910,12 @@ export class GeminiAdapter implements ProviderAdapter {
   private onChildGone(conn: Connection, reason: string): void {
     if (conn.gone) return
     conn.gone = true
+    this.retiredConns.delete(conn)
     const err = new Error(withStderr(reason, conn.stderrTail.slice(-STDERR_TAIL)))
     conn.end(err)
     conn.rpc.close(err)
-    if (this.conns[conn.kind] !== conn) return
-    delete this.conns[conn.kind]
+    // A retired child is no longer the current one, but its runs mid-turn fail all the same.
+    if (this.conns[conn.kind] === conn) delete this.conns[conn.kind]
     const waiting = new Set([...this.requests.values()].filter((r) => r.conn === conn).map((r) => r.runId))
     const active = [...this.sessions.values()].filter((s) => s.conn === conn && (conn.kind === 'none' || s.turn !== null || waiting.has(s.runId)))
     // What agy said before it died is kept, as an interrupt keeps it.
@@ -870,7 +1020,7 @@ export class GeminiAdapter implements ProviderAdapter {
     // (sessionTools/tools.ts).
     if (allowOnce && profile === 'auto' && session.cfg.sessionTools && isOrbitTool(p.toolCall?.name)) return allow(allowOnce)
     if (allowOnce && profile === 'auto' && p.toolCall?.kind === 'edit') {
-      void autoAllowsEdit(session.cfg.folder, p.toolCall)
+      void autoAllowsEdit([session.cfg.folder, ...(session.cfg.extraFolders ?? [])], p.toolCall)
         .catch(() => false)
         .then((inside) => {
           // The turn ended while the paths resolved (interrupted, or the child died): nothing may be allowed.

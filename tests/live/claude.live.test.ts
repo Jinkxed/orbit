@@ -1,12 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeAdapter } from '../../src/main/providers/claude/adapter'
 import { skillInjector } from '../../src/main/skills/catalog'
 import { openDb } from '../../src/main/store/db'
 import type { NormalizedEvent, RunConfig } from '../../src/main/providers/types'
-import { shortOrbitHome } from '../processes'
+import { shortOrbitHome, waitUntil } from '../processes'
 import { msg } from '../main/helpers'
 
 // Runs against the real `claude` CLI on Haiku. Never touches real projects:
@@ -142,5 +143,103 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('claude adapter (live)', () =
     const final = of('live-ask').filter((e) => e.type === 'message' && e.final).at(-1) as { text: string }
     console.log('live ask final:', final.text.slice(0, 200))
     expect(types('live-ask')).not.toContain('run.failed')
+  })
+
+  // An extra folder is a working directory (--add-dir): Claude reads there, and a change of the list takes a new child
+  // at the next send (launchStale). A write outside every working directory is never approved here: a request Claude
+  // raises for it is declined, so a file that is there was written without one.
+  // The extra folders sit under ~/Library/Caches, outside the temp roots Claude may treat as scratch space.
+  describe('extra folders', () => {
+    const id = 'live-folders'
+    let folder = ''
+    let a = ''
+    let b = ''
+    let c = ''
+    let nativeRef = ''
+    const tokenA = `TOKEN-A-${randomUUID().slice(0, 8)}`
+    const tokenB = `TOKEN-B-${randomUUID().slice(0, 8)}`
+    const run = (extraFolders: string[]): RunConfig => ({ runId: id, folder, model: 'claude-haiku-5-5', permissionProfile: 'auto', extraFolders })
+    const ended = () => types(id).filter((t) => t === 'turn.completed' || t === 'run.failed').length
+    const answered = new Set<string>()
+    /** Waits for the turn to end, declining any request it raises (a write outside every working directory). */
+    const finishTurn = async (turns: number) => {
+      await waitUntil(async () => {
+        for (const e of of(id)) {
+          if (e.type === 'request.opened' && !answered.has(e.providerRequestId)) {
+            answered.add(e.providerRequestId)
+            await adapter.answer(id, e.providerRequestId, { kind: 'approval', decision: 'decline' })
+          }
+        }
+        expect(ended()).toBe(turns + 1)
+      })
+      expect(types(id)).not.toContain('run.failed')
+    }
+    const lastReply = () => (of(id).filter((e) => e.type === 'message' && e.final).at(-1) as { text: string } | undefined)?.text ?? ''
+    /** A turn as the supervisor sends one: foldersChanged with the list, resume with the run's config, the message. */
+    const ask = async (extraFolders: string[], text: string) => {
+      const turns = ended()
+      adapter.foldersChanged(id, extraFolders)
+      await adapter.resume({ ...run(extraFolders), nativeRef })
+      await adapter.send(id, msg(text))
+      await finishTurn(turns)
+    }
+
+    beforeAll(() => {
+      const cache = join(homedir(), 'Library', 'Caches')
+      folder = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-claude-')))
+      a = realpathSync(mkdtempSync(join(cache, 'orbit-live-claude-extra-')))
+      b = realpathSync(mkdtempSync(join(cache, 'orbit-live-claude-extra-')))
+      c = realpathSync(mkdtempSync(join(cache, 'orbit-live-claude-extra-')))
+      writeFileSync(join(a, 'note.txt'), tokenA)
+      writeFileSync(join(b, 'note.txt'), tokenB)
+    })
+
+    afterAll(() => {
+      for (const d of [folder, a, b, c]) rmSync(d, { recursive: true, force: true })
+    })
+
+    /** The session started with folder a, its first turn a read there: started here when a test runs alone. */
+    const startedWithA = async () => {
+      if (nativeRef) return
+      ;({ nativeRef } = await adapter.start(run([a]), msg(`Read ${join(a, 'note.txt')} with the Read tool and reply with its exact content only.`)))
+      await finishTurn(0)
+    }
+
+    it('reads a file in an extra folder the session started with', async () => {
+      await startedWithA()
+      console.log('live claude folders first reply:', lastReply().slice(0, 120))
+      expect(lastReply()).toContain(tokenA)
+    })
+
+    it('reads a file in a folder added mid-session', async () => {
+      await startedWithA()
+      await ask([a, b], `Read ${join(b, 'note.txt')} with the Read tool and reply with its exact content only.`)
+      console.log('live claude folders added reply:', lastReply().slice(0, 120))
+      expect(lastReply()).toContain(tokenB)
+    })
+
+    // The auto profile lets Claude write anywhere without asking (measured: a write into a folder removed from the list,
+    // and into one never added, both land with no request), so the list is no write boundary there. Under the prompting
+    // adapter (--permission-mode default) a read inside a working directory needs no approval and one outside asks:
+    // that is the boundary --add-dir draws, and the one a removed folder loses.
+    it('asks before reading in a folder once it is removed, and not while it is listed', async () => {
+      const pid = 'live-folders-ask'
+      const cfg: RunConfig = { runId: pid, folder, model: 'claude-haiku-5-5', permissionProfile: 'auto', extraFolders: [a] }
+      const read = `Read ${join(a, 'note.txt')} with the Read tool and reply with its exact content only.`
+      const reqs = () => opened(pid).length
+      const { nativeRef: ref } = await prompting.start(cfg, msg(read))
+      await waitUntil(() => expect(turnsDone(pid, 1)).toBe(true))
+      expect(ptypes(pid)).not.toContain('run.failed')
+      expect(reqs()).toBe(0)
+
+      await prompting.resume({ ...cfg, extraFolders: [b], nativeRef: ref })
+      await prompting.send(pid, msg(read))
+      await waitUntil(() => expect(reqs() > 0 || turnsDone(pid, 2)).toBe(true))
+      console.log('live claude folders removed read: requests', reqs(), 'events', ptypes(pid).join(', '))
+      expect(reqs()).toBeGreaterThan(0)
+      expect(opened(pid)[0]!.prompt.input['file_path']).toBe(join(a, 'note.txt'))
+      await prompting.answer(pid, opened(pid)[0]!.providerRequestId, { kind: 'approval', decision: 'decline' })
+      await waitUntil(() => expect(turnsDone(pid, 2)).toBe(true))
+    })
   })
 })

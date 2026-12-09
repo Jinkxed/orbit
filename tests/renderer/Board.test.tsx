@@ -196,6 +196,15 @@ describe('Board tracks outside sessions', () => {
     expect(within(vale).queryByText(/API prices/)).toBeNull()
   })
 
+  it('a card with extra folders shows +N after the folder name, every folder in the hover title', () => {
+    const { col } = setup({ outside: [...outside, session({ id: 'x', firstMessage: 'Many folders', extraFolders: ['~/work/orbit', '~/work/section'] })] })
+    const card = col('Recent · Idle').getByRole('listitem', { name: 'Many folders' })
+    const label = within(card).getByText('vale +2')
+    expect(label).toHaveAttribute('title', '~/work/vale\n~/work/orbit\n~/work/section')
+    // A card without extras keeps the plain name.
+    expect(within(col('Working').getByRole('listitem', { name: 'Vale development' })).getByText('vale')).toHaveAttribute('title', '~/work/vale')
+  })
+
   it('a session started in a worktree shows a branch mark left of its host mark, naming the worktree and its folder', () => {
     const { col } = setup({
       outside: [...outside, session({ id: 't', firstMessage: 'Tree ask', worktree: { name: 'fix-login', path: '~/work/vale/.claude/worktrees/fix-login' } })],

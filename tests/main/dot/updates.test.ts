@@ -25,6 +25,7 @@ function row(id: string, over: Partial<OutsideRow> = {}): OutsideRow {
     sync: null,
     firstMessage: `secret ask ${id}`,
     folder: null,
+    extraFolders: [],
     lastActivityAt: '2026-12-07T10:00:00.000Z',
     lastTurn: 'completed',
     recordActivityAt: null,

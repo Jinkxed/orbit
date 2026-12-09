@@ -1,14 +1,18 @@
-import { Button, Text, VStack } from '@orbit/design-system'
+import { Button, HStack, Text, VStack } from '@orbit/design-system'
 import { Bot, CalendarClock, ChevronRight, Circle, CircleCheck, ListChecks, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import type { Attachment } from '../../shared/attachments'
 import { dueLabel } from '../../shared/dates'
+import { errorMessage } from '../../shared/errors'
+import { defaultsReadFailed } from '../../shared/extraFolders'
 import { plural } from '../../shared/text'
 import { checksBySession, kindTodos, NO_SESSION_KEY, sectionTodos, unsentInGroup } from '../../shared/todos'
 import type {
   AgentChoice,
   GroupSimilarResult,
   NewTodo,
+  OrbitBridge,
   PermissionProfile,
   SendPreview,
   SendRequest,
@@ -23,6 +27,8 @@ import type {
 } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { ColumnHead } from '../board/status'
+import { useFolderList } from '../composer/FolderSet'
+import { SessionComposer } from '../composer/SessionComposer'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useLandOn } from '../state/useFocusFlash'
@@ -32,7 +38,7 @@ import styles from './ForYou.module.css'
 import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
 import { SendDialog } from './SendDialog'
-import { PausedLine, TellBox } from './TellBox'
+import { PausedLine } from './PausedLine'
 import { KIND_WORDS, Source, TodoRow } from './TodoRow'
 import { useTaskDrag } from './useTaskDrag'
 
@@ -56,8 +62,10 @@ export interface ForYouProps {
   onDeleteTodo(id: string): Promise<string>
   /** Why the Tasks session's batching is paused, or null while it runs. */
   paused: string | null
-  /** Sends a message to the Tasks session; resolves to its one-line reply. */
-  onTell(text: string): Promise<{ reply: string | null }>
+  /** Sends a message, with any attached files, to the Tasks session; resolves to its one-line reply. */
+  onTell(text: string, images: Attachment[]): Promise<{ reply: string | null }>
+  /** Voice dictation in Tell Tasks' box; no mic without it. */
+  voice?: Pick<OrbitBridge, 'voice' | 'settings'>
   /** Retry on a paused session. */
   onResume(): Promise<unknown>
   /** The live task groups, oldest first; those with no open task show nowhere (no card, not in Move to). */
@@ -68,6 +76,14 @@ export interface ForYouProps {
   onCreateGroup(name: string, todoIds?: string[]): Promise<TaskGroup>
   onRenameGroup(id: string, name: string): Promise<unknown>
   onSetGroupFolder(id: string, folder: string | null): Promise<unknown>
+  /** Saves a group's extra folders; resolves to the list main kept. */
+  onSetGroupExtraFolders(id: string, folders: string[]): Promise<string[]>
+  /** Reads the task groups again (the send dialog's Retry). */
+  onReloadGroups(): Promise<unknown>
+  /** The Tasks default extra folders, which a group with none saved starts on: Tell Tasks' folder chips. */
+  extraFolderDefaults(): Promise<string[]>
+  /** Saves the Tasks default extra folders; resolves to the list main kept. */
+  onSetExtraFolderDefaults(folders: string[]): Promise<string[]>
   /** Dissolves a group; resolves to the batch id onUndoBatch reverses. */
   onDissolveGroup(id: string): Promise<string>
   onMove(todoId: string, groupId: string | null): Promise<unknown>
@@ -127,12 +143,17 @@ export function ForYou({
   onDeleteTodo,
   paused,
   onTell,
+  voice,
   onResume,
   taskGroups,
   passRate,
   onCreateGroup,
   onRenameGroup,
   onSetGroupFolder,
+  onSetGroupExtraFolders,
+  onReloadGroups,
+  extraFolderDefaults,
+  onSetExtraFolderDefaults,
   onDissolveGroup,
   onMove,
   onGroupSimilar,
@@ -153,6 +174,7 @@ export function ForYou({
   onFocused,
 }: ForYouProps) {
   const [unfolded, setUnfolded] = useState<ReadonlySet<Fold>>(() => new Set())
+  const tellFolders = useTellFolders(extraFolderDefaults, onSetExtraFolderDefaults)
   // A group with no open task is out of sight: no card, and not offered by Move to.
   const liveGroups = useMemo(() => taskGroups.filter((g) => g.openCount > 0), [taskGroups])
   // Tasks in a group show only in its card; the sections list the rest (Done this week keeps every closed one). A task
@@ -351,6 +373,8 @@ export function ForYou({
           onSend={onSend}
           onUpdate={onUpdate}
           onSetFolder={onSetGroupFolder}
+          onSetExtraFolders={onSetGroupExtraFolders}
+          onReloadGroups={onReloadGroups}
           folders={folders}
           chooseFolder={chooseFolder}
           onClose={() => setSending(null)}
@@ -440,9 +464,49 @@ export function ForYou({
           ))}
         </Disclosure>
       )}
-      <TellBox onTell={onTell} />
+      <div role="group" aria-label="Tell Tasks" className={styles.tell}>
+        {tellFolders.error && (
+          <HStack gap="gap-md" align="center" role="alert">
+            <Text variant="body-sm" tone="system-destructive">
+              {tellFolders.error}
+            </Text>
+            <Button hierarchy="ghost" size="xs" onClick={tellFolders.retry}>
+              Retry
+            </Button>
+          </HStack>
+        )}
+        <SessionComposer
+          mode={{
+            kind: 'tell',
+            onTell,
+            extraFolders: tellFolders.list,
+            onSetExtraFolders: tellFolders.save,
+            folders,
+            chooseFolder,
+          }}
+          placeholder="Tell Tasks..."
+          voice={voice}
+        />
+      </div>
     </div>
   )
+}
+
+/**
+ * Tell Tasks' folder chips, the Tasks default extra folders: read once on mount, then the list main kept after each
+ * save. `list` is null while they are being read, so no edit can save a list that drops the saved ones. A failed read
+ * means the saved value is unreadable, so nothing is left to keep: `error` says why and stays, with Retry, and the
+ * list is empty and editable, so Chad can set a new one; the first save replaces the unreadable value with exactly what
+ * he picked and ends the error.
+ */
+function useTellFolders(read: () => Promise<string[]>, write: (folders: string[]) => Promise<string[]>) {
+  const { list, error, retry, set } = useFolderList(read)
+  return {
+    list,
+    error: error && defaultsReadFailed(error),
+    retry,
+    save: async (folders: string[]) => set(await write(folders)),
+  }
 }
 
 /** How long the line after a change stays, with its Undo. */

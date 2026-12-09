@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
@@ -25,14 +25,16 @@ import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { runState } from '../../src/shared/runs'
 import {
-  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runTitle, TOUCH_EVERY_MS,
+  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runNotices, runTitle, setRunExtraFolders, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
+import { waitUntil } from '../processes'
 import { markContinuedElsewhere, setOwnRecord, trackOrbitSession } from '../../src/main/store/external'
 import type { SlashCommand } from '../../src/shared/commands'
+import { RUN_FOLDERS_DAMAGED } from '../../src/shared/extraFolders'
 
 let root: string
 let db: DatabaseSync
@@ -1430,6 +1432,240 @@ describe('Final review: missing folder', () => {
   })
 })
 
+describe('extra folders', () => {
+  const extra = (name: string): string => {
+    const dir = join(root, name)
+    mkdirSync(dir)
+    return realpathSync(dir)
+  }
+
+  it('startRun validates them against the main folder before writing anything, then stores them and passes them in the config', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const a = extra('docs')
+    await expect(sup.startRun('claude', msg('Go'), { folder, extraFolders: [folder] })).rejects.toThrow('overlaps the main folder')
+    await expect(sup.startRun('claude', msg('Go'), { folder, extraFolders: [join(root, 'missing')] })).rejects.toThrow('is gone: remove it to send')
+    expect(runCount()).toBe(0)
+    expect(claude.calls).toEqual([])
+    const run = await sup.startRun('claude', msg('Go'), { folder, extraFolders: [a] })
+    expect(getRun(db, run.id)!.extraFolders).toEqual([a])
+    expect(claude.callsOf('start')[0]!.cfg.extraFolders).toEqual([a])
+  })
+
+  it('a run Orbit starts without any names none in its config: Orbit decided them', async () => {
+    await sup.startRun('claude', msg('Go'), { folder: root })
+    expect(claude.callsOf('start')[0]!.cfg.extraFolders).toEqual([])
+  })
+
+  it('a run taken over from outside names its extra folders only once Orbit has decided them, even as none, so the provider takes removed ones away', async () => {
+    const run = createRun(db, {
+      instruction: 'Outside', provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: root, origin: 'external', nativeRef: 'outside-session', status: 'completed',
+    })
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume').at(-1)!.cfg).not.toHaveProperty('extraFolders')
+    claude.emit(run.id, { type: 'turn.completed' })
+    setRunExtraFolders(db, run.id, [])
+    await sup.continueRun(run.id, msg('once more'))
+    expect(claude.callsOf('resume').at(-1)!.cfg.extraFolders).toEqual([])
+  })
+
+  it('extraFoldersChanged tells the run\'s adapter the saved list, and does nothing for an adapter without the hook', async () => {
+    const run = await sup.startRun('claude', msg('Go'), { folder: root })
+    expect(() => sup.extraFoldersChanged(run, [])).not.toThrow()
+    const told = vi.fn()
+    claude.foldersChanged = told
+    const a = extra('docs')
+    sup.extraFoldersChanged(run, [a])
+    sup.extraFoldersChanged(run, [])
+    expect(told.mock.calls).toEqual([[run.id, [a]], [run.id, []]])
+  })
+
+  it('extraFoldersChanged tells the board and the thread view, so the card and header show the saved list', async () => {
+    const threads: string[] = []
+    const told = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => void broadcasts++, {
+      onThreadChanged: (r) => void threads.push(r.id),
+    })
+    const run = await told.startRun('claude', msg('Go'), { folder: root })
+    broadcasts = 0
+    threads.length = 0
+    told.extraFoldersChanged(run, [extra('docs')])
+    expect(broadcasts).toBe(1)
+    expect(threads).toEqual([run.id])
+  })
+
+  it('continueRun refuses a gone extra folder with its own copy before recording or sending, and one that no longer passes with the validator message', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const a = extra('docs')
+    const run = await sup.startRun('claude', msg('Go'), { folder, extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const events = () => listEventsForRun(db, run.id).length
+    const before = events()
+    rmSync(a, { recursive: true })
+    await expect(sup.continueRun(run.id, msg('again'))).rejects.toThrow(`Extra folder ${a} is gone: remove it to send`)
+    expect(events()).toBe(before)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+    mkdirSync(a)
+    db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run(JSON.stringify([folder]), run.id)
+    await expect(sup.continueRun(run.id, msg('again'))).rejects.toThrow('overlaps the main folder')
+    expect(claude.callsOf('send')).toHaveLength(0)
+    db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run(JSON.stringify([a]), run.id)
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('resume').at(-1)!.cfg.extraFolders).toEqual([a])
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['again'])
+  })
+
+  it('a run whose saved list does not read refuses a send or a terminal with why and what to do, until a new list is set', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const a = extra('docs')
+    const run = await sup.startRun('claude', msg('Go'), { folder, extraFolders: [a] })
+    claude.emit(run.id, { type: 'turn.completed' })
+    db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run('{nope', run.id)
+    await expect(sup.continueRun(run.id, msg('again'))).rejects.toThrow(RUN_FOLDERS_DAMAGED)
+    await expect(sup.openTerminal(run.id)).rejects.toThrow(RUN_FOLDERS_DAMAGED)
+    expect(claude.callsOf('send')).toHaveLength(0)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+    setRunExtraFolders(db, run.id, [a])
+    await sup.continueRun(run.id, msg('again'))
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['again'])
+  })
+})
+
+describe('extra folders at terminal launch, queue time and for a folderless agent', () => {
+  const setupRun = async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const a = join(root, 'docs')
+    mkdirSync(a)
+    const run = await sup.startRun('claude', msg('Go'), { folder, extraFolders: [a] })
+    return { run, a: realpathSync(a) }
+  }
+
+  it('openTerminal refuses a gone extra folder with the exact copy, before the adapter resumes', async () => {
+    const { run, a } = await setupRun()
+    claude.emit(run.id, { type: 'turn.completed' })
+    rmSync(a, { recursive: true })
+    await expect(sup.openTerminal(run.id)).rejects.toThrow(`Extra folder ${a} is gone: remove it to send`)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+  })
+
+  it('a folder that became a file still refuses a send', async () => {
+    const { run, a } = await setupRun()
+    claude.emit(run.id, { type: 'turn.completed' })
+    rmSync(a, { recursive: true })
+    writeFileSync(a, 'x')
+    await expect(sup.continueRun(run.id, msg('again'))).rejects.toThrow('is not a folder')
+    expect(claude.callsOf('send')).toHaveLength(0)
+  })
+
+  it('a reply that would queue behind a running turn is refused at once when an extra folder is gone', async () => {
+    const { run, a } = await setupRun()
+    rmSync(a, { recursive: true })
+    // The turn is still running, and a command waits for it to end: it would queue, so it is checked now.
+    await expect(sup.continueRun(run.id, { ...msg('again'), command: { name: 'compact', source: 'claude' } } as never)).rejects.toThrow('is gone: remove it to send')
+    expect(sup.heldFor(run.id)).toEqual([])
+  })
+
+  it('Send again with an extra folder gone is refused before the delivery is claimed, so it can go once the folder is back', async () => {
+    const { run, a } = await setupRun()
+    await sup.interrupt(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Go' })
+    claude.calls.length = 0
+    rmSync(a, { recursive: true })
+    await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow(`Extra folder ${a} is gone: remove it to send`)
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain' })
+    expect(claude.calls).toEqual([])
+    mkdirSync(a)
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['Go'])
+  })
+
+  it('a stale Send again is a no-op while an extra folder is gone, never the folder refusal', async () => {
+    const { run, a } = await setupRun()
+    await sup.interrupt(run.id)
+    const seq = appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Go' })
+    claude.calls.length = 0
+    rmSync(a, { recursive: true })
+    // Another delivery than the one Chad chose on, then none open at all.
+    expect(await sup.resolveDelivery(run.id, 'resend', seq + 1)).toEqual({ ok: false })
+    expect(await sup.resolveDelivery(run.id, 'dismiss')).toEqual({ ok: true })
+    expect(await sup.resolveDelivery(run.id, 'resend', seq)).toEqual({ ok: false })
+    expect(claude.calls).toEqual([])
+  })
+
+  it('a Stop begun and done while Send again checks the folders refuses it, leaving the delivery open', async () => {
+    const { run } = await setupRun()
+    await sup.interrupt(run.id)
+    appendEvent(db, run.id, { type: 'delivery.uncertain', text: 'Go' })
+    claude.calls.length = 0
+    const checked = sup as unknown as { assertExtraFolders: (r: unknown) => Promise<void> }
+    const check = checked.assertExtraFolders.bind(sup)
+    checked.assertExtraFolders = async (r) => {
+      checked.assertExtraFolders = check
+      await sup.interrupt(run.id)
+      return check(r)
+    }
+    await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow(STOP_UNDER_WAY)
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain' })
+    expect(claude.callsOf('send')).toEqual([])
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    expect(claude.callsOf('send').map((c) => c.text)).toEqual(['Go'])
+  })
+
+  it('Send again of a first message that starts the run fresh is refused, launching nothing, while an extra folder is gone', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const a = join(root, 'docs')
+    mkdirSync(a)
+    codex.startError = new StoppedBeforeSendError()
+    const run = await sup.startRun('codex', msg('Do it'), { folder, extraFolders: [a] })
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', resend: 'fresh' })
+    codex.startError = undefined
+    rmSync(a, { recursive: true })
+    await expect(sup.resolveDelivery(run.id, 'resend')).rejects.toThrow('is gone: remove it to send')
+    expect(codex.callsOf('start')).toHaveLength(1)
+    expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', resend: 'fresh' })
+  })
+
+  it('live voice is refused, resuming nothing, while an extra folder is gone', async () => {
+    const { run, a } = await setupRun()
+    claude.emit(run.id, { type: 'turn.completed' })
+    await claude.stop(run.id)
+    claude.calls.length = 0
+    rmSync(a, { recursive: true })
+    await expect(sup.holdForVoice(run.id, `fake-${run.id}`)).rejects.toThrow(`Extra folder ${a} is gone: remove it to send`)
+    expect(claude.callsOf('resume')).toHaveLength(0)
+  })
+
+  it('a message waiting behind a command is not sent once an extra folder went meanwhile: its thread says which', async () => {
+    const { run, a } = await setupRun()
+    // A command waits for the running turn; the reply waits behind it. Both pass the check now.
+    await sup.continueRun(run.id, { ...msg(''), command: { name: 'compact', source: 'claude' } } as never)
+    await sup.continueRun(run.id, msg('after compact'))
+    expect(sup.heldFor(run.id).map((h) => h.text)).toEqual(['', 'after compact'])
+    rmSync(a, { recursive: true })
+    claude.emit(run.id, { type: 'turn.completed' })
+    await waitUntil(() => {
+      if (sup.heldFor(run.id).length > 0) throw new Error('still waiting')
+    })
+    expect(claude.callsOf('send')).toHaveLength(0)
+    const gone = `Extra folder ${a} is gone: remove it to send`
+    expect(runNotices(db, run.id).map((n) => n.text)).toEqual([gone])
+    // Each shows as not sent, so Send again can send it once the folder is back.
+    expect(listEventsForRun(db, run.id).filter((e) => e.type === 'delivery.uncertain').map((e) => (e as { text: string }).text)).toEqual(['', 'after compact'])
+  })
+
+  it('startRun refuses extra folders for an agent that runs no folders on this Mac', async () => {
+    const a = join(root, 'docs')
+    mkdirSync(a)
+    await expect(sup.startRun('dot', msg('Go'), { extraFolders: [a] })).rejects.toThrow('This agent runs no folders on this Mac')
+    expect(runCount()).toBe(0)
+  })
+})
+
 describe('the folders runs get into (onFolderReached)', () => {
   const supervisorReaching = (reached: (folder: string) => void): RunSupervisor =>
     new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onFolderReached: (run) => reached(run.folder) })
@@ -2539,6 +2775,37 @@ describe('held messages across a restart', () => {
     expect(userAndUncertain(run.id).slice(-2)).toEqual(['user /compact', 'user then summarize'])
   })
 
+  it('a session taken back is given only the extra folders that pass the check now, and its folders cannot change until it is back', async () => {
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const made = (name: string) => {
+      mkdirSync(join(root, name))
+      return realpathSync(join(root, name))
+    }
+    const a = made('docs')
+    const b = made('notes')
+    const run = await first.startRun('claude', msg('Work on it'), { folder, extraFolders: [a, b] })
+    /** Orbit back: what its reattach was given, and whether a folder change was refused meanwhile. */
+    const back = async () => {
+      const next = new FakeAdapter('claude')
+      const sup2 = new RunSupervisor(db, { claude: next, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+      const seen: { folders?: string[]; busy?: string | null } = {}
+      next.reattach = async (cfg) => {
+        seen.folders = cfg.extraFolders
+        seen.busy = sup2.folderChangeBusy(cfg.runId)
+        next.live.add(cfg.runId)
+        return 'attached'
+      }
+      await sup2.reconcileAfterRestart()
+      return { ...seen, after: sup2.folderChangeBusy(run.id) }
+    }
+    // All still pass: exactly the saved list, so a kept child launched with it is not stale.
+    expect(await back()).toEqual({ folders: [a, b], busy: 'reconnecting', after: null })
+    rmSync(b, { recursive: true })
+    expect(await back()).toEqual({ folders: [a], busy: 'reconnecting', after: null })
+    expect(getRun(db, run.id)!.extraFolders).toEqual([a, b])
+  })
+
   it('a run whose turn still runs once Orbit is back (taken back from its process) sends what waited only when that turn completes', async () => {
     const run = await first.startRun('claude', msg('Work on it'), { folder: root })
     await first.continueRun(run.id, t('/review'))
@@ -2909,5 +3176,21 @@ describe('the send signal', () => {
     claude.beforeResume = undefined
     await sup.holdForVoice(run.id, `fake-${run.id}`)
     expect(claude.signals.get(run.id)?.aborted).toBe(false)
+  })
+
+  it('a Stop begun while the voice hold brings a model picked meanwhile to the session refuses the hold', async () => {
+    const run = await sup.startRun('claude', msg('Do it'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    claude.beforeResume = () => {
+      claude.beforeResume = undefined
+      db.prepare('UPDATE runs SET model = ? WHERE id = ?').run('claude-sonnet-5', run.id)
+    }
+    let stopping: Promise<void> | null = null
+    claude.setModel = () => {
+      stopping = sup.interrupt(run.id)
+    }
+    await expect(sup.holdForVoice(run.id, `fake-${run.id}`)).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    await stopping
+    expect(sup.folderChangeBusy(run.id)).toBeNull()
   })
 })

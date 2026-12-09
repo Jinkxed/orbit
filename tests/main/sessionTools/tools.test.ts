@@ -94,6 +94,17 @@ describe('start_side_session', () => {
     expect(runRows(db, root, []).find((r) => r.id === child.id)!.parentId).toBe(parent.id)
   })
 
+  it('a side session an agent starts never gets extra folders, even when its parent has some', async () => {
+    const extra = join(root, 'docs')
+    mkdirSync(extra)
+    const parent = await session({ extraFolders: [extra] })
+    expect(getRun(db, parent.id)!.extraFolders).toEqual([realpathSync(extra)])
+    await start(parent.id, { prompt: 'Fix the flaky login test' })
+    expect(newestRun().extraFolders).toEqual([])
+    // Orbit started it, so its config names the folders Orbit decided: none.
+    expect(adapters.claude.callsOf('start').at(-1)!.cfg.extraFolders).toEqual([])
+  })
+
   it('an auto parent never starts a full child: the profile is the parent\'s, whatever the agent passes', async () => {
     const parent = await session({ permissionProfile: 'auto' })
     await start(parent.id, { prompt: 'x', permissionProfile: 'full' })

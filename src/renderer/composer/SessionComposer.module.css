@@ -51,7 +51,8 @@
 
 .row {
   display: flex;
-  align-items: center;
+  /* The right end stays on the first line when the controls before it wrap onto more. */
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--padding-sm);
   min-width: 0;
@@ -63,11 +64,8 @@
   flex-wrap: wrap;
 }
 
-/* The row's right end: a reply's session cost and the week's agents-to-you hours ratio, pushed there together beside
-   the mic and Send, and kept on one line, so a wrapping row never parts them. The other controls start where they did
-   without it. */
+/* A reply's session cost and the week's agents-to-you hours ratio, together just before the mic and Send. */
 .end {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: var(--gap-xs);
@@ -84,6 +82,23 @@
 .fact {
   padding: 0 var(--padding-xs);
   white-space: nowrap;
+}
+
+/* Extra folders as chips (FolderChips): each a design-system tag in the row with the other controls, so the list adds no
+   box of its own; the name, then its remove. */
+.chips {
+  display: contents;
+}
+
+/* A chip right after the `+` (Tasks' box, which has no pickers between) sits as far from it as a picker's words do
+   (a ghost button's own padding), so the `+`'s focus ring never overlaps its border. */
+.pickers > :first-child + .chips > :first-child {
+  margin-left: var(--padding-lg);
+}
+
+/* A chip's name: long ones end in an ellipsis (its title has the whole path). */
+.chipName {
+  max-width: 160px;
 }
 
 .round.round {
@@ -107,7 +122,7 @@
   min-width: 200px;
 }
 
-/* The mic and Send (or Stop), side by side at the row's end. */
+/* The row's right end: cost and ratio, the mic and Send (or Stop), side by side on one line. */
 .actions {
   flex: none;
 }

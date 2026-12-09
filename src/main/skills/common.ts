@@ -1,6 +1,3 @@
-import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
-
 const warned = new Set<string>()
 
 /** Logs `message` once per `key` for this process, so a skill read on every turn does not repeat its warning. */
@@ -9,9 +6,6 @@ export function warnOnce(key: string, message: string): void {
   warned.add(key)
   console.warn(`[orbit] ${message}`)
 }
-
-/** A path's realpath, or the path resolved as written when it does not resolve (missing, or unreadable). */
-export const realOrResolved = (path: string): Promise<string> => realpath(path).catch(() => resolve(path))
 
 /** Maps `items` through `fn`, at most `limit` at once, keeping their order. */
 export async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {

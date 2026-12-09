@@ -22,6 +22,7 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     sync: null,
     renamable: true,
     folder: '~/work/vale',
+    extraFolders: [],
     status: { text: 'Finished', tone: 'tertiary' },
     working,
     stoppable: PROVIDER_TRAITS.claude.stoppable,

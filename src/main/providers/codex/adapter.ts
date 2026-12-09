@@ -16,6 +16,7 @@ import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
 import { effortsFor, findModel, replacementEffort } from '../../../shared/models'
+import { sameFolders } from '../../../shared/extraFolders'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
 import {
   CODEX_INITIALIZE,
@@ -77,6 +78,7 @@ import type { ThreadRealtimeListVoicesResponse } from './protocol/v2/ThreadRealt
 import type { ThreadRealtimeStartParams } from './protocol/v2/ThreadRealtimeStartParams'
 import type { ThreadRealtimeStopParams } from './protocol/v2/ThreadRealtimeStopParams'
 import type { ThreadSettingsUpdateParams } from './protocol/v2/ThreadSettingsUpdateParams'
+import type { TurnEnvironmentParams } from './protocol/v2/TurnEnvironmentParams'
 import type { ThreadForkParams } from './protocol/v2/ThreadForkParams'
 import type { ThreadForkResponse } from './protocol/v2/ThreadForkResponse'
 import type { ThreadResumeParams } from './protocol/v2/ThreadResumeParams'
@@ -189,6 +191,25 @@ export interface ActiveThread {
   title: string
 }
 
+/** A thread's runtime workspace roots for a run's folder and extra folders: the folder first. */
+const rootsFor = (folder: string, extras: readonly string[]): string[] => [folder, ...extras]
+
+/**
+ * The roots a resumed thread is given: a run with extra folders names them, one with none names none, so a thread
+ * keeps roots another app gave it (resumedRoots says how a thread Orbit gave roots to is narrowed after all).
+ */
+const resumeRoots = (cfg: RunConfig): Pick<ThreadResumeParams, 'runtimeWorkspaceRoots'> =>
+  cfg.extraFolders?.length ? { runtimeWorkspaceRoots: rootsFor(cfg.folder, cfg.extraFolders) } : {}
+
+/**
+ * The extra folders a thread runs with, as it reports its roots beside its folder (`folder`, or the cwd it reports, the
+ * same folder as Codex writes it): Codex keeps a thread's roots (a resume naming none leaves them), so what it reports
+ * is what it holds. An older Codex omits them: then it holds what was `asked`.
+ */
+const reportedExtras = (folder: string, asked: readonly string[], res: Pick<ThreadResumeResponse, 'runtimeWorkspaceRoots' | 'cwd'>): readonly string[] =>
+  // Typed as always there, but an older Codex omits it.
+  (res.runtimeWorkspaceRoots as readonly string[] | undefined)?.filter((r) => r !== folder && r !== res.cwd) ?? asked
+
 /** The service tier for a speed: 'priority' (the tier model/list names Fast), else 'default'. */
 const codexTier = (fast: boolean): string => (fast ? 'priority' : 'default')
 
@@ -200,6 +221,11 @@ const TIER_DROPPED_RE = /service tier .*priority.* (?:not advertised|will be omi
 
 /** What a run asked for fast mode hears when Codex runs its thread at standard speed. */
 export const CODEX_FAST_DECLINED = 'Codex is running this session at standard speed: it did not accept the Fast tier for this model and account.'
+
+/** What a run hears when a change of its extra folders could not be given to its Codex thread (applyRoots). */
+export const CODEX_FOLDERS_LATE = 'Folder changes did not reach Codex: they apply on your next message'
+/** Why a command or a terminal prompt waits: it starts a turn that cannot name the roots itself, and they did not land. */
+export const CODEX_FOLDERS_NOT_APPLIED = "Codex has not taken this session's folder changes yet: send a message in Orbit, then try again"
 
 type PermissionParams = Pick<ThreadStartParams, 'approvalPolicy' | 'approvalsReviewer' | 'sandbox'>
 /** The settings a new thread and a forked one take alike (thread/fork's narrower `ephemeral` fits thread/start too). */
@@ -355,6 +381,25 @@ interface Session {
    * until a switch: the thread runs the model it was started or resumed on.
    */
   model: string | null
+  /** The run's extra folders as its config last named them (start, resume): the thread's roots are the folder and these. */
+  extraFolders: readonly string[]
+  /**
+   * The extra folders the thread last ran with (named on start, fork or resume, or by a turn/start): a turn/start names
+   * the roots again only when the run's differ from these, and the thread keeps them for its later turns. Null when
+   * Orbit cannot know what it holds (rootsUnknown): then the next apply or turn/start names the run's list whatever it is.
+   */
+  rootsSent: readonly string[] | null
+  /** The thread being given the run's extra folders (applyRoots), until that lands or fails; else null. */
+  applying: Promise<void> | null
+  /**
+   * Counts the calls that named the thread's roots (an apply, a turn/start naming them): only the latest sent records
+   * what the thread holds, so an earlier one answering after it never makes rootsSent claim roots the thread lost.
+   */
+  rootsSends: number
+  /** The rootsSends count of the call that last recorded rootsSent (0: the start, fork or resume that made the session). */
+  rootsKnownAt: number
+  /** The run heard that its folder changes did not reach Codex (CODEX_FOLDERS_LATE), until they do. */
+  foldersLate: boolean
 }
 
 type AgentMessageItem = Extract<ThreadItem, { type: 'agentMessage' }>
@@ -530,6 +575,12 @@ export class CodexAdapter implements ProviderAdapter {
    * dropped unanswered, a request left for the next client, until a session takes the thread again.
    */
   private abandoned = new Set<string>()
+  /**
+   * Threads whose roots Orbit decides: every thread Orbit started or forked, one its own run resumed, and any it has
+   * named extra folders for. Any other (a Codex app thread replied to from Orbit) keeps the roots its app gave it until
+   * Orbit names some.
+   */
+  private rootsOwned = new Set<string>()
   /** Each run's thread/resume still out, so a second resume (live voice holding the thread) waits on it. */
   private resuming = new Map<string, Promise<void>>()
   /** How many starts and resumes wait before their run has a session (beforeSession), on a connection still being made, say. */
@@ -812,7 +863,18 @@ export class CodexAdapter implements ProviderAdapter {
         // A call with no thread is the server's to refuse.
         if (typeof thread !== 'string') return void (await send())
         const folder = await this.threadFolder(thread, p, cfg, ended)
-        await this.underTurnRoots(folder, thread, () => this.terminalAnswer(method, () => this.terminalTurn(thread, send)), ended)
+        // A turn it starts names no roots of Orbit's, so a run's folders reach the thread first (rootsInPlace); a steer
+        // goes into a turn already running with its own.
+        const session = method === 'turn/steer' ? undefined : [...this.sessions.values()].find((s) => s.threadId === thread)
+        await this.underTurnRoots(
+          folder,
+          thread,
+          async () => {
+            if (session) await this.rootsInPlace(session, ended)
+            return this.terminalAnswer(method, () => this.terminalTurn(thread, send))
+          },
+          ended,
+        )
       },
     }
   }
@@ -937,15 +999,22 @@ export class CodexAdapter implements ProviderAdapter {
       signal,
       async () => {
         const settings = { ...(await this.startSettings(cfg)), ...(await this.threadServers(cfg)) }
+        // Named on a fork even with no extras, so the child holds exactly the run's roots, never its parent's, whatever
+        // a Codex version gives a fork that names none (0.173 gave it [cwd]).
+        const runtimeWorkspaceRoots = rootsFor(cfg.folder, cfg.extraFolders ?? [])
         return cfg.forkFrom
           ? this.call<ThreadForkResponse>('thread/fork', {
-              threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, excludeTurns: true, ...settings,
+              threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, runtimeWorkspaceRoots, excludeTurns: true, ...settings,
             } satisfies ThreadForkParams)
-          : this.call<ThreadStartResponse>('thread/start', { cwd: cfg.folder, model: cfg.model, ...settings } satisfies ThreadStartParams)
+          : this.call<ThreadStartResponse>('thread/start', {
+              cwd: cfg.folder, model: cfg.model, ...(cfg.extraFolders?.length ? { runtimeWorkspaceRoots } : {}), ...settings,
+            } satisfies ThreadStartParams)
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
     const session = this.addSession(cfg, res.thread.id, codexTier(cfg.fast === true))
+    this.rootsOwned.add(session.threadId)
+    session.rootsSent = reportedExtras(cfg.folder, cfg.extraFolders ?? [], res)
     this.emit(cfg.runId, { type: 'run.started', nativeRef: session.threadId })
     this.checkTier(cfg, res.serviceTier)
     await (command ? this.runCommand(session, command, signal) : this.deliver(session, firstMessage, signal))
@@ -1081,7 +1150,7 @@ export class CodexAdapter implements ProviderAdapter {
       // reaches the thread.
       this.assertStillSending(session, signal)
       const turnId = session.activeTurnId
-      if (!turnId) return this.landing(session.threadId, roots, () => this.startTurn(session, input))
+      if (!turnId) return this.landing(session.threadId, roots, () => this.startTurn(session, input, signal))
       try {
         await this.landing(session.threadId, roots, () => this.sendPrompt(session, 'turn/steer', { threadId: session.threadId, expectedTurnId: turnId, input }))
       } catch (err) {
@@ -1091,7 +1160,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (refused && session.activeTurnId !== turnId && this.sessions.get(session.runId) === session) {
           // A Stop that came while the steer was answered: the message starts no turn after it.
           this.assertStillSending(session, signal)
-          return this.landing(session.threadId, roots, () => this.startTurn(session, input))
+          return this.landing(session.threadId, roots, () => this.startTurn(session, input, signal))
         }
         throw err
       }
@@ -1262,13 +1331,16 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private async runCommand(session: Session, command: (threadId: string) => CommandCall, signal?: AbortSignal): Promise<void> {
     const { method, params, after } = command(session.threadId)
-    const send = () => {
-      // A Stop while the skills were prepared or the lock waited, or the session let go (stop): the command never
-      // reaches the thread.
+    const turns = startsTurn(method, params)
+    const send = async () => {
+      // Its turn names no roots, so the run's folders reach the thread first (rootsInPlace).
+      if (turns) await this.rootsInPlace(session, signal)
+      // A Stop while the skills were prepared, the lock or the folders waited, or the session let go (stop): the
+      // command never reaches the thread.
       this.assertStillSending(session, signal)
       return this.call(method, params)
     }
-    const res = await (startsTurn(method, params) ? this.underTurnRoots(skillsFolder(session), session.threadId, send) : send())
+    const res = await (turns ? this.underTurnRoots(skillsFolder(session), session.threadId, send) : send())
     if (method === 'thread/goal/clear') this.goalSettled(session)
     const turn = after?.(res) ?? null
     // Codex runs a turn of its own for it, answered first: until it starts, a message sent waits to steer into it.
@@ -1354,9 +1426,22 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
-    if (this.sessions.has(cfg.runId)) return
+    const live = this.sessions.get(cfg.runId)
+    // A live session's next turn/start names the list if it changed (a change made while it was live already reached
+    // the thread through foldersChanged).
+    if (live) return this.takeFolders(live, cfg)
     const pending = this.resuming.get(cfg.runId)
-    if (pending) return pending
+    if (pending) {
+      await pending
+      // The list this resume was given, which may be newer than the one the resume out was given; a foldersChanged
+      // while that was out found no session to tell, so the thread gets it now.
+      const session = this.sessions.get(cfg.runId)
+      if (session) {
+        this.takeFolders(session, cfg)
+        this.applyRoots(session)
+      }
+      return
+    }
     const resumed = this.resumeThread(cfg, signal).finally(() => this.resuming.delete(cfg.runId))
     this.resuming.set(cfg.runId, resumed)
     return resumed
@@ -1376,7 +1461,22 @@ export class CodexAdapter implements ProviderAdapter {
     )
     this.checkTier(cfg, res.serviceTier)
     // A session that went live meanwhile (a start on the run) is never replaced by an empty one.
-    if (!this.sessions.has(cfg.runId)) this.readGoal(this.addSession(cfg, cfg.nativeRef, resumedTier(cfg)))
+    if (this.sessions.has(cfg.runId)) return
+    const session = this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
+    this.resumedRoots(session, cfg, res)
+    this.applyRoots(session)
+    this.readGoal(session)
+  }
+
+  /**
+   * A resumed thread's roots as it reports them (reportedExtras), and whether Orbit decides them: on a run whose extra
+   * folders Orbit decided, even as none (every run Orbit started, and one taken over once Chad set them: configFor
+   * names them then, from the stored Run.extraFoldersSet, so the decision outlives a restart). A thread still holding
+   * folders since removed is then narrowed at once (applyRoots), or by its next turn/start.
+   */
+  private resumedRoots(session: Session, cfg: RunConfig, res: ThreadResumeResponse): void {
+    session.rootsSent = reportedExtras(cfg.folder, cfg.extraFolders ?? [], res)
+    if (cfg.extraFolders !== undefined) this.rootsOwned.add(session.threadId)
   }
 
   private async resumeParams(cfg: RunConfig & { nativeRef: string }, excludeTurns: boolean): Promise<ThreadResumeParams> {
@@ -1385,6 +1485,7 @@ export class CodexAdapter implements ProviderAdapter {
       threadId: cfg.nativeRef,
       cwd: cfg.folder,
       model: cfg.model,
+      ...resumeRoots(cfg),
       excludeTurns,
       // Orbit's own runs name their tier (cfg.fast set); a thread another app started (a Codex app session replied to
       // from Orbit) keeps the tier it has, that app's choice, not Orbit's.
@@ -1463,6 +1564,7 @@ export class CodexAdapter implements ProviderAdapter {
       if (this.abandoned.has(cfg.nativeRef)) this.unsubscribe(cfg.nativeRef)
       return 'none'
     }
+    this.resumedRoots(session, cfg, res)
     await this.alignEffort(cfg, res.reasoningEffort)
     const result = this.replay(session, turns, stored, sent)
     if (result === 'none') {
@@ -1476,6 +1578,8 @@ export class CodexAdapter implements ProviderAdapter {
     const held = session.held
     session.held = null
     for (const handle of held) handle()
+    // A thread still holding folders since removed, with no turn running, is narrowed now (one running: as it ends).
+    this.applyRoots(session)
     this.readGoal(session)
     return result
   }
@@ -1872,6 +1976,12 @@ export class CodexAdapter implements ProviderAdapter {
       tier,
       effort: cfg.effort ?? null,
       model: null,
+      extraFolders: cfg.extraFolders ?? [],
+      rootsSent: cfg.extraFolders ?? [],
+      applying: null,
+      rootsSends: 0,
+      rootsKnownAt: 0,
+      foldersLate: false,
     }
     this.hub.forget(runId)
     this.sessions.set(runId, session)
@@ -1919,15 +2029,152 @@ export class CodexAdapter implements ProviderAdapter {
     return false
   }
 
-  private async startTurn(session: Session, input: UserInput[]): Promise<void> {
+  /** A session already live takes the run's extra folders as a resume names them now (a named list is Orbit's decision). */
+  private takeFolders(session: Session, cfg: RunConfig): void {
+    session.extraFolders = cfg.extraFolders ?? []
+    if (cfg.extraFolders !== undefined) this.rootsOwned.add(session.threadId)
+  }
+
+  /**
+   * The run's extra folders when the thread does not run with them yet, else null. Null too for a thread whose roots
+   * Orbit does not decide (rootsOwned) while the run names none: its roots stay its app's.
+   */
+  private changedExtras(session: Session): readonly string[] | null {
+    const { extraFolders, rootsSent } = session
+    if (rootsSent && sameFolders(extraFolders, rootsSent)) return null
+    return extraFolders.length > 0 || this.rootsOwned.has(session.threadId) ? extraFolders : null
+  }
+
+  /**
+   * The thread runs with these extra folders now, if the call that named them (`send`, its rootsSends count) is the
+   * latest; once Orbit named some, it decides the thread's roots.
+   */
+  private rootsGiven(session: Session, extras: readonly string[], send: number): void {
+    if (send !== session.rootsSends) return this.rootsUnknown(session, send)
+    session.rootsSent = extras
+    session.rootsKnownAt = send
+    session.foldersLate = false
+    if (extras.length > 0) this.rootsOwned.add(session.threadId)
+  }
+
+  /**
+   * A call that named the thread's roots (`send`) ended without saying what the thread holds now: it failed, it timed
+   * out (and may still have landed), or it answered while a newer one was out, which may yet fail. Unless a newer call
+   * has recorded them since, they are unknown, so the next apply (the retry at a turn's end included) or turn/start
+   * names the run's list, even one that matches what Orbit last recorded.
+   */
+  private rootsUnknown(session: Session, send: number): void {
+    if (session.rootsKnownAt < send) session.rootsSent = null
+  }
+
+  /**
+   * The run's extra folders changed. The live thread gets them at once, even while a turn runs (applyRoots), so a turn
+   * Orbit does not start (a prompt in the Codex TUI in Orbit's terminal, a goal's next turn, /review) runs with them
+   * too. The live probe (tests/live/codex.live.test.ts) found which calls change a thread's roots: turn/start's
+   * runtimeWorkspaceRoots and thread/settings/update's environments both do, in either direction, while thread/resume
+   * leaves a loaded thread's roots as they are. So a removal needs no restart of the thread's process (the spec's
+   * fallback).
+   */
+  foldersChanged(runId: string, extraFolders: string[]): void {
+    const session = this.sessions.get(runId)
+    if (!session) return
+    // Orbit decided the run's folders (stored, so a later resume names them too): the thread's roots are Orbit's now.
+    this.rootsOwned.add(session.threadId)
+    session.extraFolders = extraFolders
+    this.applyRoots(session)
+  }
+
+  /**
+   * Gives a live thread the run's extra folders when they changed (foldersChanged, a resume, and again at each turn's
+   * end, the retry of one that failed), after any apply still out. Sent even while a turn runs: thread/settings/update
+   * changes the environments "for future turns without changing the running turn" (its protocol doc), so the next
+   * turn, a goal's that Codex starts by itself included, runs with them. Orbit's next turn/start waits for it
+   * (session.applying), so it names the roots itself only when this failed, which the run hears once
+   * (CODEX_FOLDERS_LATE) until they land.
+   */
+  private applyRoots(session: Session): void {
+    if (!session.applying && !this.changedExtras(session)) return
+    // The session may have ended (or been replaced) while the call was out: then nothing is recorded on it.
+    const current = () => this.sessions.get(session.runId) === session
+    const applying = (session.applying ?? Promise.resolve()).then(async () => {
+      const extras = this.changedExtras(session)
+      if (!extras) return
+      const send = ++session.rootsSends
+      try {
+        await this.setThreadRoots(session.threadId, rootsFor(session.folder, extras))
+        if (current()) this.rootsGiven(session, extras, send)
+      } catch (err) {
+        console.warn(`[orbit] could not give codex thread ${session.threadId} its folders now (its next turn names them): ${errorMessage(err)}`)
+        if (current()) {
+          this.rootsUnknown(session, send)
+          if (!session.foldersLate) {
+            session.foldersLate = true
+            this.emit(session.runId, { type: 'notice', message: CODEX_FOLDERS_LATE })
+          }
+        }
+      }
+    })
+    session.applying = applying
+    void applying.finally(() => {
+      if (session.applying === applying) session.applying = null
+    })
+  }
+
+  /**
+   * Waits until the thread runs with the run's extra folders, for a turn that cannot name them itself (a command that
+   * starts one, such as /review, or a prompt from the Codex terminal): after any apply still out, one more is made when
+   * they still differ (an earlier one failed); refused when that fails too (CODEX_FOLDERS_NOT_APPLIED), so no such turn
+   * runs with a folder Chad took out. A Stop (`signal`) or the session let go during a wait refuses it as not sent
+   * (assertStillSending), and no change is sent for it.
+   */
+  private async rootsInPlace(session: Session, signal?: AbortSignal): Promise<void> {
+    while (session.applying) await session.applying
+    this.assertStillSending(session, signal)
+    if (!this.changedExtras(session)) return
+    this.applyRoots(session)
+    while (session.applying) await session.applying
+    this.assertStillSending(session, signal)
+    if (this.changedExtras(session)) throw new Error(CODEX_FOLDERS_NOT_APPLIED)
+  }
+
+  /**
+   * Replaces a loaded thread's roots for its turns from the next, however they start: its environments as it reports
+   * them (thread/read, timed), the primary one (the first) given `roots`, set with thread/settings/update. Only the
+   * primary: Orbit names no environments, so Codex selects the one local environment for the thread's cwd; any other
+   * would be a remote executor another client added (environment/add, an exec server URL), whose paths are not this
+   * Mac's, so the run's folders mean nothing there and are left out of it.
+   */
+  private async setThreadRoots(threadId: string, roots: string[]): Promise<void> {
+    const read: ThreadReadParams = { threadId, includeTurns: false }
+    const { thread } = (await this.request(await this.connect(), 'thread/read', read, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)) as ThreadReadResponse
+    const reported = thread.environments ?? []
+    if (reported.length === 0) throw new Error('the thread reports no environment to give them to')
+    const environments: TurnEnvironmentParams[] = reported.map((e, i) => ({
+      environmentId: e.environmentId,
+      cwd: e.cwd,
+      runtimeWorkspaceRoots: i === 0 ? roots : e.runtimeWorkspaceRoots,
+    }))
+    await this.call('thread/settings/update', { threadId, environments } satisfies ThreadSettingsUpdateParams)
+  }
+
+  private async startTurn(session: Session, input: UserInput[], signal?: AbortSignal): Promise<void> {
+    // A change of the folders being given to the thread lands first, so this turn runs with them; one chained while
+    // this waited (another foldersChanged) too, so the turn never names roots an apply is sending at the same time.
+    while (session.applying) await session.applying
+    // A Stop while the change landed, or the session let go: there is no turn yet for the Stop to end, so none starts.
+    this.assertStillSending(session, signal)
     const { nextTier: tier, effort, model } = session
+    // Named only when the run's extra folders changed since the thread last ran: the thread keeps them for later turns.
+    const newExtras = this.changedExtras(session)
     const params: TurnStartParams = {
       threadId: session.threadId,
       input,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(tier ? { serviceTier: tier } : {}),
+      ...(newExtras ? { runtimeWorkspaceRoots: rootsFor(session.folder, newExtras) } : {}),
     }
+    const send = newExtras ? ++session.rootsSends : 0
     // Asked from now: Codex may warn that it drops the tier before turn/start answers (the warning handler reads it).
     const before = session.tier
     if (tier) session.tier = tier
@@ -1937,14 +2184,17 @@ export class CodexAdapter implements ProviderAdapter {
     try {
       ;({ turn } = await this.sendPrompt<TurnStartResponse>(session, 'turn/start', params))
     } catch (err) {
-      // Not sent: the thread keeps its tier, and the change waits for the next turn.
+      // Not sent: the thread keeps its tier, and the change waits for the next turn. Its roots may have landed (a
+      // turn/start that timed out), so they are named again whatever the run's list is by then.
       if (session.tier === tier) session.tier = before
+      if (newExtras) this.rootsUnknown(session, send)
       throw err
     } finally {
       this.turnStarts--
       session.starting--
     }
     if (session.nextTier === tier) session.nextTier = null
+    if (newExtras) this.rootsGiven(session, newExtras, send)
     // Notifications can outrun this response; never revive a turn that already ended.
     if (!session.finishedTurns.has(turn.id) && !session.interruptedTurns.has(turn.id)) this.setActiveTurn(session, turn.id)
   }
@@ -2161,10 +2411,12 @@ export class CodexAdapter implements ProviderAdapter {
         // A turn a reattach's replay already ended (it ended while the thread was read).
         const ended = finished?.has(turn.id) === true
         finished?.add(turn.id)
+        const live = runId ? this.sessions.get(runId) : undefined
         const s = this.route(threadId, turn.id)
-        if (!s) return
-        if (s.activeTurnId === turn.id) s.activeTurnId = null
-        if (ended) return
+        if (s?.activeTurnId === turn.id) s.activeTurnId = null
+        // The retry of an apply that failed while the turn ran (each is sent at once, turn or no turn).
+        if (live) this.applyRoots(live)
+        if (!s || ended) return
         this.flushHeldAnswer(s)
         this.emit(s.runId, turnEndEvent(turn))
         return

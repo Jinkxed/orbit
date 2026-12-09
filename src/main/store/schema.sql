@@ -43,7 +43,10 @@ CREATE TABLE IF NOT EXISTS runs (
   -- What the run's last Stop said it fell short of (the run's error it set), when it left something running it could
   -- not stop (a Codex goal whose pause was refused): Stop stays offered until a Stop confirms it, and a retry replaces
   -- or clears that error and no other. Empty when it said nothing; null when no Stop is unfinished.
-  stop_shortfall TEXT
+  stop_shortfall TEXT,
+  -- The session's extra folders beyond its main one: a JSON list of absolute paths ('[]' for none, as Orbit decided);
+  -- null for a filed outside session no one has set any on.
+  extra_folders TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -474,7 +477,9 @@ CREATE TABLE IF NOT EXISTS task_groups (
   board_group_id TEXT REFERENCES board_groups(id),
   batch_id TEXT,
   dissolved_batch_id TEXT,
-  deleted_at INTEGER
+  deleted_at INTEGER,
+  -- Extra folders its sends start sessions with, beyond the folder: a JSON list of absolute paths; null for none.
+  extra_folders TEXT
 );
 
 -- Each screen of a task by housekeeping, append-only: could an agent working alone do it now? text is the task's text

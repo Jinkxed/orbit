@@ -79,25 +79,32 @@ function inside(root: string, path: string): string[] | null {
 
 
 /**
- * Whether `auto` may allow a permission request in-band: a known edit tool whose every named file is inside the run
- * folder once symlinks are resolved on both sides (agy reports one file as /tmp/... and /private/tmp/... in one request
- * on macOS) and is not a protected config or hook location, by its real path or as written (a link named .git counts).
+ * Whether `auto` may allow a permission request in-band: a known edit tool whose every named file is inside one of the
+ * run's folders (its main folder and its extra folders) once symlinks are resolved on both sides (agy reports one file
+ * as /tmp/... and /private/tmp/... in one request on macOS) and is not a protected config or hook location, by its real
+ * path or as written within any of them (a link named .git counts).
  */
-export async function autoAllowsEdit(folder: string, call: unknown): Promise<boolean> {
+export async function autoAllowsEdit(folders: readonly string[], call: unknown): Promise<boolean> {
   const paths = editPaths(call)
   // A `..` is taken out by text before symlinks are resolved, but the file system follows a link before its `..`: such
   // a path can name a file other than the one checked, so it asks.
   if (!paths || paths.some((p) => p.split(sep).includes('..'))) return false
-  const root = await realpath(folder).catch(() => null)
-  if (!root) return false
+  const roots = await Promise.all(folders.map(async (folder) => ({ folder: resolve(folder), real: await realpath(folder).catch(() => null) })))
   // One file usually comes three times (raw input, diff, location): each distinct path is resolved once, all at once.
   const unique = [...new Set(paths)]
   const reals = await Promise.all(unique.map(realLocation))
   return unique.every((path, i) => {
     const real = reals[i] ?? null
-    const segments = real === null ? null : inside(root, real)
-    if (!segments || isProtected(segments)) return false
-    const written = inside(resolve(folder), resolve(path)) ?? inside(root, resolve(path))
-    return !written || !isProtected(written)
+    if (real === null) return false
+    const at = roots.some((r) => {
+      const segments = r.real === null ? null : inside(r.real, real)
+      return segments !== null && !isProtected(segments)
+    })
+    // As written, within any folder (its form as given or its real one), it names no protected location either.
+    const written = (r: { folder: string; real: string | null }) => inside(r.folder, resolve(path)) ?? (r.real === null ? null : inside(r.real, resolve(path)))
+    return at && roots.every((r) => {
+      const segments = written(r)
+      return !segments || !isProtected(segments)
+    })
   })
 }

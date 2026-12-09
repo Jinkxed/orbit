@@ -3,6 +3,7 @@ import type {
   BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
 import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
+import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
 import { sessionPlacement } from '../../shared/outside'
@@ -537,6 +538,11 @@ export function useOrbit(bridge: OrbitBridge) {
     createTaskGroup: (name: string, todoIds?: string[]) => bridge.tasks.createGroup(name, todoIds),
     renameTaskGroup: (id: string, name: string) => bridge.tasks.renameGroup(id, name),
     setTaskGroupFolder: (id: string, folder: string | null) => bridge.tasks.setGroupFolder(id, folder),
+    setTaskGroupExtraFolders: (id: string, folders: string[]) => bridge.tasks.setGroupExtraFolders(id, folders),
+    /** The task groups read again now (the send dialog's Retry); a failed read rejects with why. */
+    reloadTaskGroups: () => bridge.tasks.groups().then((next) => setTasks((old) => keep(old, next))),
+    taskExtraFolderDefaults: () => bridge.foryou.extraFolders(),
+    setTaskExtraFolderDefaults: (folders: string[]) => bridge.foryou.setExtraFolders(folders),
     dissolveTaskGroup: (id: string) => bridge.tasks.dissolveGroup(id),
     moveTodo: (todoId: string, groupId: string | null) => bridge.tasks.move(todoId, groupId),
     groupSimilar: (kind: TodoKind) => bridge.tasks.groupSimilar(kind),
@@ -574,7 +580,7 @@ export function useOrbit(bridge: OrbitBridge) {
     changeSiteTitle: (collectionKey: string, id: string, title: string) => bridge.sites.changeTitle(collectionKey, id, title),
     changeSiteAddress: (collectionKey: string, id: string, name: string, confirmed: boolean) => bridge.sites.changeAddress(collectionKey, id, name, confirmed),
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
-    tellForYou: (text: string) => bridge.foryou.tell(text),
+    tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
     resumeForYou: () => bridge.foryou.resume(),
     openExternal: (url: string) => act(() => bridge.openExternal(url)),
     openLink: (href: string, folder: string | null) => act(() => bridge.openLink(href, folder)),

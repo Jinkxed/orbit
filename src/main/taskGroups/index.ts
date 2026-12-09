@@ -10,6 +10,7 @@ import type { GroupSimilarResult, SendPreview, SendPreviewRow, SendRequest, Send
 import { SCRATCH } from '../../shared/thread'
 import { endOf, safeBlock } from '../../shared/untrusted'
 import type { Housekeeper, ScreenTasksOutput } from '../housekeeping/types'
+import { validateExtraFolders } from '../extraFolders'
 import { parseNewSession, startSession, type SessionsDeps } from '../sessions'
 import { isLiveGroup, joinGroup, makeGroup, runCardKey } from '../store/board'
 import { stmt, transaction } from '../store/db'
@@ -321,6 +322,16 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
   // Checks the choice alone before anything starts: each task's own folder is checked per task below, so a folder
   // parseNewSession accepts (the scratch marker) stands in here.
   parseNewSession({ ...base, folder: SCRATCH })
+  // The extras are checked once, before anything starts: a gone one refuses the whole send (never trimmed). Each task
+  // then drops an extra that is its own folder (dropMain), checked once per distinct folder, since main refuses an extra
+  // equal to the session's main folder.
+  const extras = await validateExtraFolders(null, req.extraFolders)
+  const perFolder = new Map<string, Promise<string[]>>()
+  const extrasFor = (folder: string): Promise<string[]> => {
+    let kept = perFolder.get(folder)
+    if (!kept) perFolder.set(folder, (kept = validateExtraFolders(folder, extras, { dropMain: true })))
+    return kept
+  }
   const exists = deps.exists ?? usableFolder
   const groupFolder = req.folder ?? group.folder
   const inGroup = new Map(openTodosInGroup(db, group.id).map((t) => [t.id, t]))
@@ -346,7 +357,8 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
           return { todoId, error: where.reason === 'gone' ? 'Its folder is gone: choose a folder for the group' : 'It has no folder: choose a folder for the group' }
         }
         const text = firstMessage({ text: t.text, sourceTitle: source.title, sourceFolder: source.folder, turn: source.turn })
-        const run = await startSession(deps.sessions, { ...base, folder: where.folder, text, images: [] })
+        const extraFolders = extras.length ? await extrasFor(where.folder) : []
+        const run = await startSession(deps.sessions, { ...base, folder: where.folder, text, images: [], extraFolders })
         // A start the adapter refused resolves with the run failed: nothing is working on the task.
         if (run.status === 'failed') return { todoId, error: run.error ?? 'Its session failed to start' }
         try {

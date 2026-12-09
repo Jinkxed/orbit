@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import {
-  appendEvent, createRun, getRun, listEventsForRun, openPending, setRunStatus,
+  appendEvent, createRun, getRun, listBoardRuns, listEventsForRun, openPending, setRunExtraFolders, setRunStatus,
   storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
+import { RUN_FOLDERS_DAMAGED } from '../../../src/shared/extraFolders'
 import type { RunStatus } from '../../../src/shared/types'
 
 let root: string
@@ -168,5 +169,66 @@ describe('storedItemIds', () => {
     appendEvent(db, run, tool('exec-0'))
     appendEvent(db, run, said('msg-0'))
     expect(ids(run)).toEqual(['exec-0', 'msg-0'])
+  })
+})
+
+describe('extra folders', () => {
+  const make = (extraFolders?: string[]) =>
+    createRun(db, {
+      instruction: 'Do it', provider: 'claude', model: 'claude-opus-5-5', effort: null,
+      permissionProfile: 'auto', folder: '/tmp', ...(extraFolders ? { extraFolders } : {}),
+    })
+  const column = (id: string): string | null =>
+    (db.prepare('SELECT extra_folders FROM runs WHERE id = ?').get(id) as { extra_folders: string | null }).extra_folders
+
+  it('stores the list a run starts with, replaces it, and clears it', () => {
+    const run = make(['/a', '/b'])
+    expect(run.extraFolders).toEqual(['/a', '/b'])
+    expect(getRun(db, run.id)!.extraFolders).toEqual(['/a', '/b'])
+    setRunExtraFolders(db, run.id, ['/c'])
+    expect(getRun(db, run.id)!.extraFolders).toEqual(['/c'])
+    setRunExtraFolders(db, run.id, [])
+    expect(getRun(db, run.id)!.extraFolders).toEqual([])
+    expect(column(run.id)).toBe('[]')
+  })
+
+  it('tells a run whose list Orbit decided, even as none, from one that never named any', () => {
+    // A run Orbit starts decided its folders from the start, even with none.
+    const started = make()
+    expect(column(started.id)).toBe('[]')
+    expect(started).toMatchObject({ extraFolders: [], extraFoldersSet: true })
+    expect(make(['/a']).extraFoldersSet).toBe(true)
+    // One taken over from outside named none until Chad sets them; so did a run stored before extra folders, as none.
+    const none = createRun(db, { instruction: 'Outside', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/tmp', origin: 'external' })
+    expect(column(none.id)).toBeNull()
+    expect(none.extraFoldersSet).toBe(false)
+    expect(getRun(db, none.id)!.extraFoldersSet).toBe(false)
+    db.prepare('UPDATE runs SET extra_folders = NULL WHERE id = ?').run(started.id)
+    expect(getRun(db, started.id)).toMatchObject({ extraFolders: [], extraFoldersSet: true })
+    setRunExtraFolders(db, none.id, ['/a'])
+    expect(getRun(db, none.id)).toMatchObject({ extraFolders: ['/a'], extraFoldersSet: true })
+    setRunExtraFolders(db, none.id, [])
+    expect(getRun(db, none.id)).toMatchObject({ extraFolders: [], extraFoldersSet: true })
+  })
+
+  it('a damaged column reads as an error on the run, never as no folders it would name, and a new list repairs it', () => {
+    const run = make(['/a'])
+    for (const bad of ['{nope', '"docs"', '[1]', '{"0":"/a"}']) {
+      db.prepare('UPDATE runs SET extra_folders = ? WHERE id = ?').run(bad, run.id)
+      // Not named to the provider (extraFoldersSet false), so a list read short takes nothing away.
+      expect(getRun(db, run.id)).toMatchObject({ extraFolders: [], extraFoldersSet: false, extraFoldersError: RUN_FOLDERS_DAMAGED })
+      expect(listBoardRuns(db).map((b) => b.run.id)).toContain(run.id)
+    }
+    setRunExtraFolders(db, run.id, ['/b'])
+    expect(getRun(db, run.id)).toMatchObject({ extraFolders: ['/b'], extraFoldersSet: true })
+    expect(getRun(db, run.id)).not.toHaveProperty('extraFoldersError')
+  })
+
+  it('refuses an unknown run', () => {
+    expect(() => setRunExtraFolders(db, 'nope', ['/a'])).toThrow('Unknown run nope')
+  })
+
+  it('reads [] from a run made without any', () => {
+    expect(make().extraFolders).toEqual([])
   })
 })

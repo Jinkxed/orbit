@@ -6,6 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FOR_YOU_PROMPT_VERSION, FOR_YOU_SYSTEM_PROMPT, promptVersion } from '../../../src/main/foryou/prompt'
 import { ForYouRunner } from '../../../src/main/foryou/runner'
+import { isRecorded } from '../../../src/main/attachments'
 import { readForYouSettings } from '../../../src/main/foryou/settings'
 import { dbPath, forYouHome } from '../../../src/main/paths'
 import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../../../src/main/providers/types'
@@ -27,7 +28,8 @@ const EMPTY = '{"reply":null,"ops":[]}'
 class FakeAdapter implements ProviderAdapter {
   starts: { cfg: RunConfig; message: string }[] = []
   resumes: (RunConfig & { nativeRef: string })[] = []
-  sends: { runId: string; text: string }[] = []
+  sends: { runId: string; text: string; images: UserMessage['images'] }[] = []
+  startImages: UserMessage['images'][] = []
   stops: string[] = []
   archived: string[] = []
   /** Turns waiting for an answer, oldest first. */
@@ -60,16 +62,17 @@ class FakeAdapter implements ProviderAdapter {
   stopGate: Promise<void> | null = null
   archiveGate: Promise<void> | null = null
 
-  async start(cfg: RunConfig, { text: message }: UserMessage) {
+  async start(cfg: RunConfig, { text: message, images }: UserMessage) {
     this.starts.push({ cfg, message })
+    this.startImages.push(images)
     const nativeRef = `${this.provider}-thread-${++this.threads}`
     this.emit(cfg.runId, { type: 'run.started', nativeRef })
     if (this.startGate) await this.startGate(cfg.runId)
     this.turn(cfg.runId, message)
     return { nativeRef }
   }
-  async send(runId: string, { text }: UserMessage) {
-    this.sends.push({ runId, text })
+  async send(runId: string, { text, images }: UserMessage) {
+    this.sends.push({ runId, text, images })
     this.turn(runId, text)
     if (this.sendGate) await this.sendGate
   }
@@ -227,6 +230,8 @@ describe('ForYouRunner', () => {
     expect(claude.starts).toHaveLength(1)
     const { cfg, message } = claude.starts[0]!
     expect(cfg).toMatchObject({ model: 'claude-haiku-5-5', effort: 'low', tools: 'none', folder: forYouHome() })
+    // The one tool-less config names no extra folders, so no adapter has to drop them (RunConfig.extraFolders).
+    expect(cfg).not.toHaveProperty('extraFolders')
     expect(cfg.runId).toMatch(/^for-you:[0-9a-f-]{36}$/)
     expect(message.startsWith(FOR_YOU_SYSTEM_PROMPT)).toBe(true)
     expect(batchIds(message)).toHaveLength(10)
@@ -411,6 +416,7 @@ describe('ForYouRunner', () => {
     await tick(15_000)
     expect(claude.resumes).toHaveLength(1)
     expect(claude.resumes[0]).toMatchObject({ nativeRef: 'claude-thread-1', tools: 'none' })
+    expect(claude.resumes[0]).not.toHaveProperty('extraFolders')
     expect(claude.resumes[0]!.runId).not.toBe(claude.starts[0]!.cfg.runId)
     expect(queued()).toEqual([])
   })
@@ -674,6 +680,30 @@ describe('ForYouRunner', () => {
     expect(claude.messages).toHaveLength(2)
     claude.reply('{"reply":"Nothing new.","ops":[]}')
     await expect(told).resolves.toEqual({ reply: 'Nothing new.' })
+  })
+
+  it('tell passes its saved images to the adapter: to start on a fresh session, then to send on the live one', async () => {
+    const shot = { mediaType: 'image/png', path: '/orbit-test/attachments/shot.png' } as const
+    const log = { mediaType: 'text/plain', name: 'run.log', path: '/orbit-test/attachments/run.log' } as const
+    start()
+    await runner!.tell('look at this', [shot])
+    expect(claude.startImages).toEqual([[shot]])
+    await runner!.tell('and this', [log])
+    expect(claude.sends.map((s) => s.images)).toEqual([[log]])
+    await runner!.tell('no files')
+    expect(claude.sends.at(-1)!.images).toEqual([])
+  })
+
+  it('marks a tell that failed after its message went out as sent (its files stay), and one refused before as not', async () => {
+    claude.auto = 'not json'
+    start()
+    const afterSend = await runner!.tell('hello', [{ mediaType: 'image/png', path: '/orbit-test/attachments/a.png' }]).catch((e: unknown) => e)
+    expect(afterSend).toBeInstanceOf(Error)
+    expect(isRecorded(afterSend)).toBe(true)
+    setSetting(db, FOR_YOU_MODE_KEY, 'off')
+    const before = await runner!.tell('hello').catch((e: unknown) => e)
+    expect((before as Error).message).toBe('Tasks is off')
+    expect(isRecorded(before)).toBe(false)
   })
 
   it('a tell that fails says why', async () => {
