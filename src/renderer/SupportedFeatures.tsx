@@ -83,12 +83,13 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
 
 /** What Orbit does on trial, outside the per-agent table: it may change or stop working. */
 export const EXPERIMENTAL: string[] = [
-  "ChatGPT dot: your dot as one ongoing session, with its confirmations, the tasks it starts, and batched updates on your sessions and new agent work for its notes. Uses ChatGPT's unpublished interface, so it may stop working.",
+  "ChatGPT dot: your dot as one ongoing session, with its confirmations, the tasks it starts, and batched updates on your sessions and new agent work for its notes.",
 ]
 
 /** What Orbit does not do, so nobody has to ask. */
 export const NOT_SUPPORTED: string[] = [
-  'Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork',
+  'Claude Cowork and chat sessions (Claude Code only supported)',
+  'ChatGPT Chat/Work sessions (ChatGPT Codex only supported)',
   'Windows and Linux: Orbit is macOS only',
   'Starting or applying ChatGPT or Claude cloud tasks, and sync across machines',
   'Creating worktrees or branches (Orbit only cleans them up)',

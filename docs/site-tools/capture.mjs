@@ -22,7 +22,7 @@ async function open({ scale = 2, query = '' } = {}) {
   const page = await context.newPage()
   page.on('pageerror', (e) => console.log('pageerror', e.message))
   const params = new URLSearchParams(query.replace(/^\?/, ''))
-  params.set('dot', 'ready')
+  if (!params.has('dot')) params.set('dot', 'ready')
   await page.goto(`http://localhost:${port}/?${params}`, { waitUntil: 'networkidle', timeout: 600_000 })
   // The theme goes through Orbit's own Appearance setting, so the app keeps it through every change it re-reads.
   await page.evaluate(async (color) => {
@@ -172,9 +172,16 @@ const scenes = {
     await still(page, 'handoff')
     await context.close()
   },
-  // The dot on the board: its pinned tab in the top strip and its card first in its column.
+  // The dot as the first thing on the board: idle with an answer not yet read (New), so its card leads Recent, the first
+  // column, and its tab moved to the front of the top strip, as dragging it there does.
   async dot() {
-    const { context, page } = await open()
+    const { context, page } = await open({ query: '?dot=notsent' })
+    await page.evaluate(async () => {
+      const { pinned } = await window.orbit.board.layout()
+      const dot = pinned.find((key) => key.startsWith('dot:'))
+      if (!dot) throw new Error('the dot is not pinned')
+      if (pinned[0] !== dot) await window.orbit.board.movePin(dot, pinned[0])
+    })
     await page.mouse.move(5, 890)
     await page.waitForTimeout(700)
     await still(page, 'dot', { x: 0, y: 0, width: 1440, height: 470 })

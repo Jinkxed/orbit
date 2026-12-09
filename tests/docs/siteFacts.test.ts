@@ -150,7 +150,7 @@ describe('website', () => {
 
   // Orbit does not support Claude Cowork: the site says so where it lists what Orbit does not do, and promises nothing of it.
   it('says Cowork is not supported, and nowhere else mentions it', () => {
-    expect(page('features.html')).toContain('Other providers or surfaces: ChatGPT or Claude chat, Claude Cowork')
+    expect(page('features.html')).toContain('<li>Claude Cowork and chat sessions (Claude Code only supported)</li>')
     for (const file of Object.keys(PAGES)) {
       const mentions = page(file).match(/Cowork/g) ?? []
       expect(mentions.length, file).toBe(file === 'features.html' ? 1 : 0)
