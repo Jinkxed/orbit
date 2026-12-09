@@ -304,9 +304,9 @@ describe('quit dialog', () => {
     expect(quitChoiceAt(99)).toBe('hide')
   })
 
-  it('names the background task count and says Claude and Codex sessions keep running', () => {
+  it('names the background task count and says Claude and Codex sessions keep running, but not a turn in a Claude terminal', () => {
     expect(quitDialog(1).message).toBe('1 background task is still running')
     expect(quitDialog(3).message).toBe('3 background tasks are still running')
-    expect(quitDialog(3).detail).toBe('Quitting now stops them. Claude and Codex sessions keep running.')
+    expect(quitDialog(3).detail).toBe('Quitting now stops them. Claude and Codex sessions keep running, except a turn in a Claude terminal.')
   })
 })

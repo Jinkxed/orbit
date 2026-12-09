@@ -22,7 +22,7 @@ export const quitChoiceAt = (response: number): QuitChoice => QUIT_OPTIONS[respo
 export const quitDialog = (n: number): MessageBoxOptions => ({
   type: 'warning',
   message: `${plural(n, 'background task', 'background tasks')} ${n === 1 ? 'is' : 'are'} still running`,
-  detail: 'Quitting now stops them. Claude and Codex sessions keep running.',
+  detail: 'Quitting now stops them. Claude and Codex sessions keep running, except a turn in a Claude terminal.',
   buttons: QUIT_OPTIONS.map((o) => o.label),
   defaultId: quitButton('idle'),
   cancelId: quitButton('hide'),
