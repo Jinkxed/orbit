@@ -45,6 +45,7 @@ const keyAt = (target: EventTarget): string | null =>
  * a card not pinned has its sessions after every pin. The pins before the sessions and those after are a tablist each.
  * The row is always drawn, for its end; the tabs scroll sideways in their own area when they do not fit. A tab opens
  * what its card would; dragging a tab or its menu's Move left and Move right reorders the pins, and Unpin removes one.
+ * The leading tab (the dot's, first in pinnedTabs) stays first: it does not move, and no other tab moves before it.
  * Arrow keys, Home and End move focus between the pinned tabs.
  */
 export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, card, end, labels = 'text' }: PinnedRowProps) {
@@ -68,9 +69,13 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
   const keys = pins.map((p) => p.card.key)
   // Moves count the card on screen's own pin, so its sessions are one place to step over, as on the board.
   const allKeys = allPins.map((p) => p.card.key)
-  /** Puts the pinned tab `key` at index `to` of every pin: before the pin that then follows it, or last. */
+  // The leading tabs (the dot's), first in allPins: they never move, and nothing moves before them.
+  const leads = allPins.filter((p) => p.card.lead).length
+  const leading = (key: string) => allKeys.indexOf(key) < leads
+  /** Puts the pinned tab `key` at index `to` of every pin, never before a leading tab: before the pin that then follows it, or last. */
   const move = (key: string, to: number) => {
-    const moved = moveTo(allKeys, key, to)
+    if (leading(key)) return
+    const moved = moveTo(allKeys, key, Math.max(to, leads))
     onMove(key, moved[moved.indexOf(key) + 1] ?? null)
   }
 
@@ -146,7 +151,7 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
               data-pin={key}
               aria-selected={active}
               tabIndex={key === stop ? 0 : -1}
-              draggable
+              draggable={!p.card.lead}
               className={styles.tab}
               tooltip={p.title}
               onClick={() => onOpen(key)}
@@ -181,8 +186,8 @@ export function PinnedRow({ pins: allPins, selected, onOpen, onMove, onUnpin, ca
           label={`${menuPin.title} tab`}
           onClose={closeMenu}
           items={[
-            { label: 'Move left', disabled: menuIndex === 0, onSelect: () => move(menuPin.card.key, menuIndex - 1) },
-            { label: 'Move right', disabled: menuIndex === allKeys.length - 1, onSelect: () => move(menuPin.card.key, menuIndex + 1) },
+            { label: 'Move left', disabled: menuIndex <= leads, onSelect: () => move(menuPin.card.key, menuIndex - 1) },
+            { label: 'Move right', disabled: menuIndex < leads || menuIndex === allKeys.length - 1, onSelect: () => move(menuPin.card.key, menuIndex + 1) },
             { label: 'Unpin', onSelect: () => onUnpin(menuPin.card.key) },
           ]}
         />

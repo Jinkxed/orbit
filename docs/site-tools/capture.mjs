@@ -173,15 +173,9 @@ const scenes = {
     await context.close()
   },
   // The dot as the first thing on the board: idle with an answer not yet read (New), so its card leads Recent, the first
-  // column, and its tab moved to the front of the top strip, as dragging it there does.
+  // column, as its tab leads the top strip.
   async dot() {
     const { context, page } = await open({ query: '?dot=notsent' })
-    await page.evaluate(async () => {
-      const { pinned } = await window.orbit.board.layout()
-      const dot = pinned.find((key) => key.startsWith('dot:'))
-      if (!dot) throw new Error('the dot is not pinned')
-      if (pinned[0] !== dot) await window.orbit.board.movePin(dot, pinned[0])
-    })
     await page.mouse.move(5, 890)
     await page.waitForTimeout(700)
     await still(page, 'dot', { x: 0, y: 0, width: 1440, height: 470 })

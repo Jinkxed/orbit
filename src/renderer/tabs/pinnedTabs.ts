@@ -35,15 +35,17 @@ function tabOf(card: BoardCard): PinnedTab {
 }
 
 /**
- * The pinned cards as tabs, in pin order. The cards come from arrangeBoard over the families the board shows (before
- * its host filter), so a card's status and waiting member match the board. A pinned key with no card (a session gone or
- * now in a group; a group with no member on the board) has no tab.
+ * The pinned cards as tabs: the leading card's (the dot's) first, as its card leads its column, then the rest in pin
+ * order. The cards come from arrangeBoard over the families the board shows (before its host filter), so a card's
+ * status and waiting member match the board. A pinned key with no card (a session gone or now in a group; a group with
+ * no member on the board) has no tab.
  */
 export function pinnedTabs(families: SessionFamily[], layout: BoardLayout): PinnedTab[] {
   if (layout.pinned.length === 0) return []
   const cards = new Map(arrangeBoard(families, layout).map((c) => [c.key, c]))
-  return layout.pinned.flatMap((key) => {
+  const tabs = layout.pinned.flatMap((key) => {
     const card = cards.get(key)
     return card ? [tabOf(card)] : []
   })
+  return [...tabs.filter((t) => t.card.lead), ...tabs.filter((t) => !t.card.lead)]
 }

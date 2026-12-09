@@ -474,6 +474,38 @@ describe('The pinned row in the app', () => {
   })
 })
 
+// The dot (a one-conversation provider) leads: its card leads its column, and its tab leads the pinned row, whenever it
+// was pinned and however the other tabs are moved (Chad, 2026-12-09).
+describe("the dot's pinned tab", () => {
+  const dot = (over: Partial<OutsideRow> = {}) => session('pip', 'Pip', { provider: 'dot', cardKey: 'dot:room-pip', ...over })
+  const layout: BoardLayout = { groups: [], groupOf: {}, pinned: ['claude:a', 'claude:pm', 'dot:room-pip'] }
+  const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), dot()], NOW), layout)
+  const props = () => ({ pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
+
+  it('comes first though it was pinned last; the others keep their pin order', () => {
+    expect(pins.map((t) => t.card.key)).toEqual(['dot:room-pip', 'claude:a', 'claude:pm'])
+    render(<PinnedRow {...props()} />)
+    expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['dot:room-pip', 'claude:a', 'claude:pm'])
+  })
+
+  it('cannot be dragged or moved, and no other tab moves before it', () => {
+    const p = props()
+    render(<PinnedRow {...p} />)
+    expect(pinTab(/Pip/)).toHaveAttribute('draggable', 'false')
+    expect(pinTab(/Alpha/)).toHaveAttribute('draggable', 'true')
+    fireEvent.contextMenu(pinTab(/Pip/))
+    expect(screen.getByRole('menuitem', { name: 'Move left' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Move right' })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    // The first tab after it cannot move left past it.
+    fireEvent.contextMenu(pinTab(/Alpha/))
+    expect(screen.getByRole('menuitem', { name: 'Move left' })).toHaveAttribute('aria-disabled', 'true')
+    // Dropped on the dot's tab, a tab lands right after it, before the tab that follows the dot.
+    drag(pinTab(/Pricing model/), pinTab(/Pip/))
+    expect(p.onMove).toHaveBeenLastCalledWith('claude:pm', 'claude:a')
+  })
+})
+
 describe('PinnedRow', () => {
   const xray: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'claude:pm', 'group:x'] }
   const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW), xray)
