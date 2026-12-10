@@ -12,6 +12,7 @@ export function httpUrl(s: unknown): URL | null {
 }
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i
+const C0_CONTROL = /[\u0000-\u001f]/
 /** The line an agent points at in a file: `:12`, `:12:5`, `:12-20`, `:L12`. */
 const LINE = 'L?\\d+(?:[-:]L?\\d+)?'
 export const LINE_SUFFIX = new RegExp(`:${LINE}$`)
@@ -26,7 +27,8 @@ const BARE_FILE_AT_LINE = new RegExp(`^[^:/]*\\.[^:/]+:${LINE}$`)
  */
 export function linkKind(href: string): 'web' | 'session' | 'file' | 'relative' | null {
   const h = href.trim()
-  if (!h || h.startsWith('#')) return null
+  // WHATWG URL parsing strips C0 controls (`\u0000`-`\u001f`) and treats `/` and `\` alike in authority-relative prefixes.
+  if (!h || C0_CONTROL.test(h) || h.startsWith('#') || /^[\\/]{2}/.test(h)) return null
   if (httpUrl(h)) return 'web'
   if (parseOrbitUrl(h)) return 'session'
   // A file on another host (`file://server/a.md`, `file://~/a.md`) is not one Orbit can open.

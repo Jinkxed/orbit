@@ -1,10 +1,12 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NAVIGATE_CHANNEL, NAVIGATE_PENDING_CHANNEL } from '../../src/shared/navigate'
+import { TERMINAL_ACTION_CHANNEL, type TerminalMenuAction } from '../../src/shared/terminal'
 import type { OrbitBridge } from '../../src/shared/types'
 
 const listeners = new Map<string, Set<(event: unknown, ...args: unknown[]) => void>>()
 const invoke = vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>()
+const send = vi.fn<(channel: string, ...args: unknown[]) => void>()
 let exposed: OrbitBridge | null = null
 vi.mock('electron', () => ({
   ipcRenderer: {
@@ -14,7 +16,7 @@ vi.mock('electron', () => ({
     },
     removeListener: (channel: string, listener: (event: unknown, ...args: unknown[]) => void) => listeners.get(channel)?.delete(listener),
     invoke: (channel: string, ...args: unknown[]) => invoke(channel, ...args),
-    send: () => {},
+    send: (channel: string, ...args: unknown[]) => send(channel, ...args),
   },
   contextBridge: { exposeInMainWorld: (_key: string, api: OrbitBridge) => (exposed = api) },
 }))
@@ -32,7 +34,10 @@ async function loadPreload() {
 }
 
 describe('preload orbit:// links', () => {
-  beforeEach(() => invoke.mockReset())
+  beforeEach(() => {
+    invoke.mockReset()
+    send.mockReset()
+  })
 
   it('holds nothing itself: no link listener until the page subscribes', async () => {
     await loadPreload()
@@ -58,5 +63,22 @@ describe('preload orbit:// links', () => {
     arrive()
     expect(cb).toHaveBeenCalledTimes(2)
     expect(listeners.get(NAVIGATE_CHANNEL)?.size).toBe(0)
+  })
+
+  it('forwards terminal menu sends and strips the IPC event on terminal action listeners until unsubscribed', async () => {
+    const { bridge } = await loadPreload()
+    bridge.terminals.menu('t1', true, { x: 10, y: 20 })
+    bridge.terminals.copyText('tok-1', 'copied')
+    expect(send.mock.calls).toEqual([
+      ['orbit:terminals:menu', 't1', true, { x: 10, y: 20 }],
+      ['orbit:terminals:copyText', 'tok-1', 'copied'],
+    ])
+
+    const seen: [string, TerminalMenuAction][] = []
+    const off = bridge.terminals.onAction((id, action) => seen.push([id, action]))
+    for (const l of listeners.get(TERMINAL_ACTION_CHANNEL) ?? []) l({ senderId: 1 }, 't1', { kind: 'selectAll' })
+    expect(seen).toEqual([['t1', { kind: 'selectAll' }]])
+    off()
+    expect(listeners.get(TERMINAL_ACTION_CHANNEL)?.size).toBe(0)
   })
 })

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { attachmentUrl } from '../shared/attachments'
 import { NAVIGATE_CHANNEL, NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
-import { TERMINAL_DATA_CHANNEL } from '../shared/terminal'
+import { TERMINAL_ACTION_CHANNEL, TERMINAL_DATA_CHANNEL, type TerminalMenuAction } from '../shared/terminal'
 import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
@@ -201,11 +201,20 @@ const orbit: OrbitBridge = {
     input: (id, data) => ipcRenderer.send('orbit:terminals:input', id, data),
     resize: (id, cols, rows) => ipcRenderer.send('orbit:terminals:resize', id, cols, rows),
     flow: (id, paused) => ipcRenderer.send('orbit:terminals:flow', id, paused),
+    menu: (id, hasSelection, anchor) => ipcRenderer.send('orbit:terminals:menu', id, hasSelection, anchor),
+    copyText: (token, text) => ipcRenderer.send('orbit:terminals:copyText', token, text),
     onData(cb) {
       const listener = (_e: unknown, id: string, data: string): void => cb(id, data)
       ipcRenderer.on(TERMINAL_DATA_CHANNEL, listener)
       return () => {
         ipcRenderer.removeListener(TERMINAL_DATA_CHANNEL, listener)
+      }
+    },
+    onAction(cb) {
+      const listener = (_e: unknown, id: string, action: TerminalMenuAction): void => cb(id, action)
+      ipcRenderer.on(TERMINAL_ACTION_CHANNEL, listener)
+      return () => {
+        ipcRenderer.removeListener(TERMINAL_ACTION_CHANNEL, listener)
       }
     },
   },

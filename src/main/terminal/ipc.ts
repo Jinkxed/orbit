@@ -1,6 +1,16 @@
-import { BrowserWindow, ipcMain, type WebContents } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { BrowserWindow, clipboard, ipcMain, Menu, type WebContents } from 'electron'
 import { isUuid } from '../../shared/guards'
-import { checkTerminalSize, isTerminalKind, TERMINAL_DATA_CHANNEL, TERMINAL_INPUT_MAX } from '../../shared/terminal'
+import {
+  checkTerminalSize,
+  isTerminalKind,
+  TERMINAL_ACTION_CHANNEL,
+  TERMINAL_COPY_MAX,
+  TERMINAL_DATA_CHANNEL,
+  TERMINAL_INPUT_MAX,
+  type TerminalMenuAction,
+} from '../../shared/terminal'
+import { claimMenuSlot, menuAnchor, terminalMenuTemplate } from '../contextMenu'
 import { parseSessionRef } from '../sessions'
 import type { TerminalManager } from './manager'
 import type { SessionTerminals } from './sessionTerminals'
@@ -69,5 +79,55 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
     } catch {
       // A size out of bounds (a panel collapsed to nothing) is ignored; the next one applies.
     }
+  })
+  const copyTokens = new WeakMap<WebContents, { token: string; isCurrent: () => boolean }>()
+  ipcMain.on('orbit:terminals:copyText', (e, token: unknown, text: unknown) => {
+    const pending = copyTokens.get(e.sender)
+    if (!pending || typeof token !== 'string' || pending.token !== token) return
+    copyTokens.delete(e.sender)
+    if (!pending.isCurrent() || e.sender.isDestroyed()) return
+    if (typeof text === 'string' && text.length > 0 && text.length <= TERMINAL_COPY_MAX) {
+      void clipboard.writeText(text).catch(() => {})
+    }
+  })
+  ipcMain.on('orbit:terminals:menu', (e, id: unknown, hasSelection: unknown, anchor: unknown) => {
+    const initial = isUuid(id) ? terminals.get(id) : null
+    if (!initial || typeof hasSelection !== 'boolean') return
+    const sender = e.sender
+    const isCurrent = claimMenuSlot(sender)
+    const send = (action: TerminalMenuAction) => {
+      if (isCurrent() && !sender.isDestroyed()) sender.send(TERMINAL_ACTION_CHANNEL, initial.id, action)
+    }
+    void (async () => {
+      const clipboardHasText = initial.running ? await clipboard.has('text/plain').catch(() => false) : false
+      const win = BrowserWindow.fromWebContents(sender)
+      const current = terminals.get(initial.id)
+      if (!isCurrent() || !win || win.isDestroyed() || sender.isDestroyed() || !current) return
+      const pos = menuAnchor(anchor, typeof sender.getZoomFactor === 'function' ? sender.getZoomFactor() : 1)
+      const template = terminalMenuTemplate({
+        hasSelection,
+        running: current.running,
+        clipboardHasText,
+        onCopy: () => {
+          if (!terminals.get(initial.id) || !isCurrent() || sender.isDestroyed()) return
+          const token = randomUUID()
+          copyTokens.set(sender, { token, isCurrent })
+          sender.send(TERMINAL_ACTION_CHANNEL, initial.id, { kind: 'copy', token })
+        },
+        onPaste: () => {
+          if (!terminals.get(initial.id)?.running) return
+          void clipboard
+            .readText()
+            .catch(() => '')
+            .then((text) => {
+              if (text && terminals.get(initial.id)?.running) send({ kind: 'paste', text })
+            })
+        },
+        onSelectAll: () => {
+          if (terminals.get(initial.id)) send({ kind: 'selectAll' })
+        },
+      })
+      Menu.buildFromTemplate(template).popup({ window: win, ...(pos ?? {}) })
+    })().catch(() => {})
   })
 }

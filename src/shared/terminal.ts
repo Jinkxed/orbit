@@ -66,6 +66,17 @@ export function checkTerminalSize(cols: unknown, rows: unknown): { cols: number;
 /** The channel a terminal's output reaches the windows on: (id, data). */
 export const TERMINAL_DATA_CHANNEL = 'orbit:terminal:data'
 
+/** The channel a terminal's native context menu sends actions back on: (id, action). */
+export const TERMINAL_ACTION_CHANNEL = 'orbit:terminal:action'
+
+/** The most selected text a terminal's Copy action writes over IPC, in UTF-16 code units. */
+export const TERMINAL_COPY_MAX = 16 * 1024 * 1024
+
+export type TerminalMenuAction =
+  | { kind: 'copy'; token: string }
+  | { kind: 'paste'; text: string }
+  | { kind: 'selectAll' }
+
 /** The most input one write may carry (a large paste), in UTF-16 code units. */
 export const TERMINAL_INPUT_MAX = 1024 * 1024
 

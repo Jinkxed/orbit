@@ -36,6 +36,8 @@ interface Live {
   paused: boolean
   /** A size waiting to go to main (resizeLater). */
   resizeTimer: ReturnType<typeof setTimeout> | null
+  /** Detaches the context-menu listeners attached to the panel container currently showing this terminal. */
+  detachMenu: (() => void) | null
 }
 
 /** How long a new size settles before it goes to the pty: a drag of the panel's edge sends one, not one per frame. */
@@ -80,6 +82,20 @@ function wire(bridge: OrbitBridge): void {
     const live = lives.get(id)
     if (live && !live.awaitingReplay) draw(bridge, id, live, data)
   })
+  bridge.terminals.onAction((id, action) => {
+    const live = lives.get(id)
+    if (!live) return
+    if (action.kind === 'copy') {
+      bridge.terminals.copyText(action.token, live.term.getSelection())
+    } else if (!live.element.isConnected) {
+      return
+    } else if (action.kind === 'paste') {
+      live.term.focus()
+      live.term.paste(action.text)
+    } else if (action.kind === 'selectAll') {
+      live.term.selectAll()
+    }
+  })
   bridge.onChange((e) => {
     if (e.kind !== 'terminals') return
     for (const [id, live] of lives) if (live.key === e.key && !e.terminals.some((t) => t.id === id)) dropTerminal(bridge, id)
@@ -105,6 +121,58 @@ function resizeLater(bridge: OrbitBridge, id: string, live: Live, cols: number, 
     live.resizeTimer = null
     bridge.terminals.resize(id, cols, rows)
   }, RESIZE_SETTLE_MS)
+}
+
+/**
+ * Wires the terminal panel container's right-click and keyboard context menu to main's native terminal menu. Keyboard
+ * invocations (`button === 0 && !ctrlKey`, or `(0, 0)`) and unselected non-Option right-clicks inside a mouse-tracking
+ * TUI are intercepted in capture phase before xterm's `.xterm` `contextmenu` listener runs (`rightClickSelect` ignores
+ * `mouseTrackingMode` and would otherwise highlight the clicked word); secondary `mousedown` presses that open Orbit's
+ * menu inside a mouse-tracking TUI are also stopped before xterm forwards them to the pty.
+ */
+function attachMenu(bridge: OrbitBridge, id: string, live: Live, container: HTMLElement): () => void {
+  const isKeyboard = (e: MouseEvent) => (e.button === 0 && !e.ctrlKey) || (e.clientX === 0 && e.clientY === 0)
+  const isSecondaryPress = (e: MouseEvent) => e.button === 2 || (e.button === 0 && e.ctrlKey)
+  const inMouseTrackedXterm = (e: MouseEvent) =>
+    live.element.contains(e.target as Node | null) && live.term.modes.mouseTrackingMode !== 'none'
+  const onMouseDownCapture = (e: MouseEvent) => {
+    if (isSecondaryPress(e) && inMouseTrackedXterm(e) && (live.term.hasSelection() || e.altKey)) {
+      e.preventDefault()
+      e.stopPropagation()
+      live.term.focus()
+    }
+  }
+  const onCapture = (e: MouseEvent) => {
+    if (!isKeyboard(e)) {
+      if (inMouseTrackedXterm(e) && !live.term.hasSelection() && !e.altKey) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      return
+    }
+    e.preventDefault()
+    e.stopPropagation()
+    live.term.focus()
+    const box = live.element.getBoundingClientRect()
+    bridge.terminals.menu(id, live.term.hasSelection(), {
+      x: Math.round(box.left) || 0,
+      y: Math.round(box.top) || 0,
+    })
+  }
+  const onBubble = (e: MouseEvent) => {
+    if (isKeyboard(e)) return
+    e.preventDefault()
+    live.term.focus()
+    bridge.terminals.menu(id, live.term.hasSelection(), undefined)
+  }
+  container.addEventListener('mousedown', onMouseDownCapture, true)
+  container.addEventListener('contextmenu', onCapture, true)
+  container.addEventListener('contextmenu', onBubble)
+  return () => {
+    container.removeEventListener('mousedown', onMouseDownCapture, true)
+    container.removeEventListener('contextmenu', onCapture, true)
+    container.removeEventListener('contextmenu', onBubble)
+  }
 }
 
 /** Shows terminal `id` of session `key` in `container`, made the first time (and filled from main's replay) or moved there. */
@@ -134,7 +202,18 @@ export function showTerminal(bridge: OrbitBridge, id: string, key: string, conta
     // xterm's DOM renderer, not its WebGL one: at a 2x pixel ratio the WebGL renderer drew nothing in Chrome and threw
     // nothing either (seen 2026-12-07), so no fallback would have caught it.
     term.open(element)
-    const made: Live = { term, fit, key, element, awaitingReplay: true, quiet: true, backlog: 0, paused: false, resizeTimer: null }
+    const made: Live = {
+      term,
+      fit,
+      key,
+      element,
+      awaitingReplay: true,
+      quiet: true,
+      backlog: 0,
+      paused: false,
+      resizeTimer: null,
+      detachMenu: null,
+    }
     live = made
     lives.set(id, made)
     term.onData((data) => {
@@ -155,15 +234,22 @@ export function showTerminal(bridge: OrbitBridge, id: string, key: string, conta
       },
     )
   } else if (live.element.parentElement !== container) {
+    live.detachMenu?.()
+    live.detachMenu = null
     container.appendChild(live.element)
   }
+  live.detachMenu ??= attachMenu(bridge, id, live, container)
   fitTerminal(id)
 }
 
 /** Takes a terminal's screen out of `container` (another is shown there now); the terminal itself is kept. */
 export function hideTerminal(id: string, container: HTMLElement): void {
   const live = lives.get(id)
-  if (live?.element.parentElement === container) live.element.remove()
+  if (live?.element.parentElement === container) {
+    live.detachMenu?.()
+    live.detachMenu = null
+    live.element.remove()
+  }
 }
 
 /** Fits a shown terminal to its container (its size goes to the pty through onResize). */
@@ -187,6 +273,8 @@ function dropTerminal(bridge: OrbitBridge, id: string): void {
   lives.delete(id)
   if (live.resizeTimer) clearTimeout(live.resizeTimer)
   if (live.paused) bridge.terminals.flow(id, false)
+  live.detachMenu?.()
+  live.detachMenu = null
   live.term.dispose()
   live.element.remove()
 }

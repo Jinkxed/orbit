@@ -58,6 +58,10 @@ describe('TerminalManager', () => {
     const t = manager.open('s', 'shell', spec(), SIZE)
     expect(forks).toHaveBeenCalledTimes(1)
     expect(host.posted).toEqual([{ type: 'spawn', id: t.id, file: '/bin/zsh', args: ['-l'], cwd: '/work/a', env: {}, cols: 80, rows: 24 }])
+    expect(manager.get(t.id)).toMatchObject({ id: t.id, running: true })
+    expect(manager.get('missing')).toBeNull()
+    host.say({ type: 'exit', id: t.id, exitCode: 0, signal: 0 })
+    expect(manager.get(t.id)).toMatchObject({ id: t.id, running: false })
     expect(t).toMatchObject({ key: 's', kind: 'shell', running: true, busy: false })
   })
 

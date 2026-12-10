@@ -88,9 +88,12 @@ export function fixtureTerminals(emit: (e: ChangeEvent) => void): OrbitBridge['t
     },
     resize: () => {},
     flow: () => {},
+    menu: () => {},
+    copyText: () => {},
     onData(cb) {
       dataListeners.add(cb)
       return () => dataListeners.delete(cb)
     },
+    onAction: () => () => {},
   }
 }

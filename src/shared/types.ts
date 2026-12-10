@@ -1,6 +1,6 @@
 import type { ListHits } from './search'
 import type { ShellRun } from './shell'
-import type { TerminalInfo, TerminalKind } from './terminal'
+import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
 import type { FileListing } from './files'
 import type { GitProgress } from './git'
 import type { LinearTicket } from './tickets'
@@ -907,8 +907,14 @@ export interface OrbitBridge {
     resize(id: string, cols: number, rows: number): void
     /** This window fell behind drawing the terminal's output (`paused`), or caught up: main stops or resumes reading it. */
     flow(id: string, paused: boolean): void
+    /** Opens the terminal's native context menu (at `anchor` when opened from the keyboard, else at the pointer). */
+    menu(id: string, hasSelection: boolean, anchor?: { x: number; y: number }): void
+    /** Writes text copied from a terminal's selection to the system clipboard using main's one-time Copy token. */
+    copyText(token: string, text: string): void
     /** A terminal's output as it comes, for every terminal. Returns an unsubscribe function. */
     onData(cb: (id: string, data: string) => void): () => void
+    /** Actions chosen in a terminal's native context menu (`copy`, `paste`, `selectAll`). Returns an unsubscribe function. */
+    onAction(cb: (id: string, action: TerminalMenuAction) => void): () => void
   }
   /** Subscribe to main-process change broadcasts. Returns an unsubscribe function. */
   onChange(cb: (event: ChangeEvent) => void): () => void

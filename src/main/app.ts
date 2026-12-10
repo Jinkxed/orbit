@@ -3,7 +3,7 @@ import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Notification, powerMonitor, protocol, shell } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, powerMonitor, protocol, shell } from 'electron'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
@@ -79,6 +79,7 @@ import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
 import { runOfTerminalKey } from '../shared/terminal'
+import { wireContextMenu } from './contextMenu'
 import { guardNavigation, onAppReload } from './navigation'
 import type { ClaudeLiveness } from './outside/liveness'
 import { liveReplies } from './outside/liveReplies'
@@ -332,6 +333,12 @@ function createWindow(): void {
   const appUrl = devUrl ?? pathToFileURL(file).href
   guardNavigation(win.webContents, appUrl)
   onAppReload(win.webContents, appUrl, pageGone)
+  wireContextMenu(win, {
+    appUrl,
+    clipboardHasContent: async () => (await clipboard.read()).some((item) => item.types.length > 0),
+    writeText: (text) => void clipboard.writeText(text).catch(() => {}),
+    popup: (template, options) => Menu.buildFromTemplate(template).popup(options),
+  })
   if (devUrl) {
     console.log(`[orbit] loading ${devUrl}`)
     void win.loadURL(devUrl)

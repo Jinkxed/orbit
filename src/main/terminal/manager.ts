@@ -175,6 +175,12 @@ export class TerminalManager {
     return rec ? { ...rec.info } : null
   }
 
+  /** The terminal `id` (running or ended), or null when this manager does not hold it. */
+  get(id: string): TerminalInfo | null {
+    const rec = this.recs.get(id)
+    return rec ? { ...rec.info } : null
+  }
+
   /** What a terminal wrote that is still kept (REPLAY_MAX), for a panel opened again. */
   replay(id: string): string {
     return this.recs.get(id)?.chunks.join('') ?? ''

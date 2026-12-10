@@ -55,4 +55,22 @@ describe('linkKind', () => {
     expect(linkKind(' orbit://session/claude/abc ')).toBe('session')
     for (const href of ['orbit://settings', 'orbit://session/claude', 'orbit://session/claude/abc#x', 'orbit://session/x/abc']) expect(linkKind(href), href).toBeNull()
   })
+
+  it('refuses protocol-relative, backslash authority-relative and C0 control-char URLs so they never render or open as local files', () => {
+    for (const href of [
+      '//example.org/data',
+      '  //server/share/notes.md  ',
+      '/\\example.org/data',
+      '\\/example.org/data',
+      '\\\\server\\share\\notes.md',
+      '/\t/example.org/data',
+      '\u0001//evil.example/leak',
+      'file\t://server/share/a.md',
+      'java\tscript:alert(1)',
+      '\u0001mailto:user@example.com',
+      'or\tbit://session/claude/861b72b9-647e',
+    ]) {
+      expect(linkKind(href), href).toBeNull()
+    }
+  })
 })

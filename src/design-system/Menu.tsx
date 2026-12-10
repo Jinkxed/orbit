@@ -110,10 +110,20 @@ export type DropdownMenuSectionProps = HTMLAttributes<HTMLDivElement>
  * `DropdownMenuList` of `MenuOption` rows and an optional `DropdownMenuFooter`, or anything else. The caller sets its
  * width.
  */
-export const DropdownMenu = forwardRef<HTMLDivElement, DropdownMenuProps>(function DropdownMenu({ className, placement = 'auto', ...props }, ref) {
+export const DropdownMenu = forwardRef<HTMLDivElement, DropdownMenuProps>(function DropdownMenu({ className, placement = 'auto', onContextMenu, ...props }, ref) {
   const own = useRef<HTMLDivElement>(null)
   useStayInWindow(own, placement)
-  return <div ref={useRefs(own, ref)} className={cx(styles.menu, className)} {...props} />
+  return (
+    <div
+      ref={useRefs(own, ref)}
+      className={cx(styles.menu, className)}
+      onContextMenu={(event) => {
+        if (!(event.target instanceof HTMLElement && event.target.matches('input, textarea'))) event.preventDefault()
+        onContextMenu?.(event)
+      }}
+      {...props}
+    />
+  )
 })
 
 /** The rows, edge to edge; it scrolls when the menu is capped. Give it a role (`listbox`, `menu`) and a name. */
