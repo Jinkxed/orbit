@@ -12,10 +12,16 @@ import type { ThreadStartParams } from './protocol/v2/ThreadStartParams'
 /** Calls into an app-server: a request and its answer. */
 export type Rpc = (method: string, params: unknown) => Promise<unknown>
 
-/** Starts an app-server in `cwd`; tests pass a stand-in. */
-export type SpawnAppServer = (bin: string, cwd: string) => ChildLike
+/** Starts an app-server in `cwd`, with `args` after `app-server` (`-c` overrides); tests pass a stand-in. */
+export type SpawnAppServer = (bin: string, cwd: string, args: readonly string[]) => ChildLike
 
-const spawnAppServer: SpawnAppServer = (bin, cwd) => spawnChild(bin, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+const spawnAppServer: SpawnAppServer = (bin, cwd, args) => spawnChild(bin, ['app-server', ...args], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+
+/** `args` go after `app-server`; `cwd` runs it in a folder the caller owns (kept on close) instead of a fresh scratch one. */
+export interface AppServerOptions {
+  args?: readonly string[]
+  cwd?: string
+}
 
 /** An initialized app-server of its own, in a fresh scratch folder (`cwd`); close() stops it and removes the folder. */
 export interface AppServer {
@@ -30,11 +36,17 @@ export interface AppServer {
  * process, not a clock: every request settles with its answer, or rejects when the child exits (its stderr then says
  * why) or `signal` stops it (a forced refresh, or the quit). The server's own requests are refused with `refusal`.
  */
-export async function openAppServer(bin: string, signal: AbortSignal, refusal: string, spawn: SpawnAppServer = spawnAppServer): Promise<AppServer> {
+export async function openAppServer(
+  bin: string,
+  signal: AbortSignal,
+  refusal: string,
+  spawn: SpawnAppServer = spawnAppServer,
+  options: AppServerOptions = {},
+): Promise<AppServer> {
   // Stopped before it starts (a quit, or a forced refresh, while the binary was looked up): nothing starts.
   if (signal.aborted) throw Object.assign(new Error('stopped'), { code: 'ABORTED' })
-  const folder = scratchFolder()
-  const child = spawn(bin, folder.path)
+  const folder = options.cwd ? { path: options.cwd, remove: () => {} } : scratchFolder()
+  const child = spawn(bin, folder.path, options.args ?? [])
   const stop = stopper(child)
   const exited = new Promise<void>((resolve) => child.on('close', () => resolve()))
   const stderr = collectStderr(child.stderr)

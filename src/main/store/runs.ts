@@ -53,6 +53,7 @@ interface RunRow {
   output_seen_at: number | null
   stopping_at: number | null
   stop_shortfall: string | null
+  execution: string | null
   extra_folders: string | null
 }
 
@@ -86,6 +87,7 @@ function toRun(r: RunRow): Run {
     effort: r.effort,
     fast: r.fast === 1,
     permissionProfile: (r.permission_profile ?? 'auto') as PermissionProfile,
+    ...(r.execution === 'shift' ? { execution: 'shift' as const } : {}),
     folder: r.folder ?? '',
     ...runExtraFolders(r),
     nativeRef: r.native_ref,
@@ -154,6 +156,8 @@ export interface NewRun {
   parentRef?: string | null
   /** 'starting' when omitted. */
   status?: RunStatus
+  /** 'shift' for a shift worker (Run.execution); absent for every other run. */
+  execution?: 'shift'
 }
 
 /**
@@ -216,13 +220,13 @@ export function createRun(db: DatabaseSync, input: NewRun): Run {
   stmt(
     db,
     `INSERT INTO runs(id, instruction, provider, model, effort, fast, permission_profile, folder, native_ref, origin, status, title,
-       started_at, last_event_at, parent_ref, extra_folders)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       started_at, last_event_at, parent_ref, extra_folders, execution)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     runId, input.instruction, input.provider, input.model, input.effort, input.fast ? 1 : 0, input.permissionProfile,
     input.folder, input.nativeRef ?? null, input.origin ?? 'orbit', input.status ?? 'starting', runTitle(input.instruction.trim() ? input.instruction : (input.untitled ?? '')), now, now,
     // Orbit's own run has decided its folders, even as none; a filed outside session names none until Chad sets some.
-    input.parentRef ?? null, input.origin === 'external' ? null : folderListJson(input.extraFolders ?? []),
+    input.parentRef ?? null, input.origin === 'external' ? null : folderListJson(input.extraFolders ?? []), input.execution ?? null,
   )
   return getRun(db, runId)!
 }
@@ -238,6 +242,14 @@ export function setRunExtraFolders(db: DatabaseSync, runId: string, folders: str
 export function getRun(db: DatabaseSync, id: string): Run | null {
   const row = stmt(db, `${RUN_SELECT} WHERE r.id = ?`).get(id) as unknown as RunRow | undefined
   return row ? toRun(row) : null
+}
+
+/**
+ * Whether a run is a shift worker's (Run.execution 'shift'). One indexed row, not getRun's join: the session tools
+ * server asks it of every relayed MCP message from every session.
+ */
+export function isShiftRun(db: DatabaseSync, runId: string): boolean {
+  return stmt(db, "SELECT 1 FROM runs WHERE id = ? AND execution = 'shift'").get(runId) !== undefined
 }
 
 /** The model a run continues on (an outside session Orbit takes over with an unknown model gets the default). */

@@ -1,0 +1,89 @@
+/* Wide enough for a brief's fields and the summary's lines; it scrolls inside the window when taller. */
+.content {
+  width: min(640px, calc(100vw - 2 * var(--padding-2xl)));
+  max-height: calc(100vh - 2 * var(--padding-3xl));
+  overflow-y: auto;
+}
+
+.title {
+  margin: 0;
+}
+
+/* A text box its rows set the height of, rather than the field's own three-line floor; it still stretches. Doubled to
+   outrank the field's rule, whichever stylesheet loads last. */
+.rows.rows {
+  min-height: auto;
+}
+
+.mono input,
+textarea.mono {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+
+/* The preset, then the cutoff field beside its words. */
+.when {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--padding-md);
+}
+
+.cutoff {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+}
+
+.time {
+  width: 220px;
+}
+
+/* The summary is Settings' group and rows: a row's name at its left, its value at its right. */
+.label {
+  flex: none;
+}
+
+.value {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+  text-align: right;
+}
+
+/* The checkbox row's fill is none of its own, its box at the row's left edge. */
+.check.check[data-state] {
+  --item-fill: transparent;
+  padding-inline: 0;
+}
+
+/* Under the folder's row, inside its band (Settings' group pads it). */
+.readiness {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--gap-sm);
+  text-align: right;
+}
+
+.readyLine {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.files {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--gap-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Why Start shift is off, taking the row's room at the left of the buttons. */
+.problem {
+  flex: 1;
+  min-width: 0;
+}

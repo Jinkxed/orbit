@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { type ChildProcess, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { cleanUpWorktree } from '../../../src/main/outside/worktreeCleanup'
+import { workspacesDir } from '../../../src/main/shifts/workspace'
 import { commitIn, git } from '../git/repo'
 
 /**
@@ -37,6 +38,30 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
   let wt: string
   let remote: string
   const children: ChildProcess[] = []
+  let priorHome: string | undefined
+
+  /** Adds a repository of one commit to repo as the submodule `sub`, committed, and resets wt onto it: its folder empty. */
+  const addSubmodule = async () => {
+    const sub = join(root, 'sub')
+    mkdirSync(sub)
+    await git(sub, 'init', '-q', '-b', 'main')
+    await commitIn(sub, 'S')
+    await git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sub')
+    await git(repo, 'commit', '-q', '-m', 'sub')
+    await git(wt, 'reset', '-q', '--hard', 'main')
+  }
+
+  /**
+   * Moves wt to where a shift's workspace is, under Orbit's data root (this case's folder for the case), and returns its
+   * new path: cleanup reads a worktree there as one a worker wrote. Before any submodule: git moves no worktree holding one.
+   */
+  const asWorkspace = async (): Promise<string> => {
+    process.env['ORBIT_HOME'] = root
+    mkdirSync(workspacesDir(), { recursive: true })
+    const moved = join(workspacesDir(), 'wt')
+    await git(repo, 'worktree', 'move', wt, moved)
+    return moved
+  }
 
   const branches = async () => (await git(repo, 'branch', '--format=%(refname:short)')).split('\n')
   const remoteBranches = async () =>
@@ -70,6 +95,7 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
   afterAll(() => rmSync(fixtures, { recursive: true, force: true }))
 
   beforeEach(() => {
+    priorHome = process.env['ORBIT_HOME']
     root = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-cleanup-')))
     repo = join(root, 'repo')
     wt = join(root, 'wt')
@@ -78,6 +104,8 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
   })
   afterEach(() => {
     for (const child of children.splice(0)) child.kill()
+    if (priorHome === undefined) delete process.env['ORBIT_HOME']
+    else process.env['ORBIT_HOME'] = priorHome
     rmSync(root, { recursive: true, force: true })
   })
 
@@ -143,13 +171,7 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
 
   it('locks a worktree again, with its reason, when git refuses the remove after the unlock', async () => {
     // A worktree holding a submodule passes every check, then a plain remove refuses it.
-    const sub = join(root, 'sub')
-    mkdirSync(sub)
-    await git(sub, 'init', '-q', '-b', 'main')
-    await commitIn(sub, 'S')
-    await git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sub')
-    await git(repo, 'commit', '-q', '-m', 'sub')
-    await git(wt, 'reset', '-q', '--hard', 'main')
+    await addSubmodule()
     await git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init')
     await git(repo, 'worktree', 'lock', '--reason', 'claude agent', wt)
 
@@ -157,6 +179,72 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     expect(existsSync(join(wt, 'sub', 'S'))).toBe(true)
     const listed = (await git(repo, 'worktree', 'list', '--porcelain')).split('\n\n')
     expect(listed.find((entry) => entry.startsWith(`worktree ${wt}\n`))).toContain('\nlocked claude agent')
+  })
+
+  it("in a shift's workspace, never runs a hook a filled submodule's config names: kept, then removed when forced", async () => {
+    // The worker could fill a submodule's folder with a repository of its own; git reading it would run that config's
+    // fsmonitor program as the user.
+    wt = await asWorkspace()
+    await addSubmodule()
+    const marker = join(root, 'hook-ran')
+    const hook = join(root, 'hook.sh')
+    writeFileSync(hook, `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`)
+    chmodSync(hook, 0o755)
+    await git(join(wt, 'sub'), 'init', '-q', '-b', 'main')
+    appendFileSync(join(wt, 'sub', '.git', 'config'), `[core]\n\tfsmonitor = ${hook}\n`)
+    writeFileSync(join(wt, 'draft.txt'), 'unsaved')
+
+    // The submodule counts beside the draft: what it holds is in no commit.
+    expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 2, unsaved: 0, running: 0 })
+    expect(existsSync(marker)).toBe(false)
+
+    expect(await clean(wt, true)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+    expect(existsSync(wt)).toBe(false)
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it("removes a shift's workspace whose submodule folder is empty, as any clean worktree", async () => {
+    wt = await asWorkspace()
+    await addSubmodule()
+
+    expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+    expect(existsSync(wt)).toBe(false)
+  })
+
+  it("in a shift's workspace, runs no hook the repository's relative hooks path finds in the worktree", async () => {
+    // A husky repository: core.hooksPath `.husky/_` resolves inside the worktree git runs in, which a worker wrote.
+    await git(repo, 'config', 'core.hooksPath', '.husky/_')
+    const marker = join(root, 'hook-ran')
+    const plant = (tree: string) => {
+      mkdirSync(join(tree, '.husky', '_'), { recursive: true })
+      writeFileSync(join(tree, '.husky', '_', 'post-index-change'), `#!/bin/sh\necho ran >> '${marker}'\n`)
+      chmodSync(join(tree, '.husky', '_', 'post-index-change'), 0o755)
+    }
+    // The hook is live: an ordinary worktree's check runs it (its own, there).
+    plant(wt)
+    expect(await clean(wt, false)).toMatchObject({ status: 'kept', uncommitted: 1 })
+    expect(existsSync(marker)).toBe(true)
+    rmSync(marker)
+    wt = await asWorkspace()
+    expect(await clean(wt, false)).toMatchObject({ status: 'kept', uncommitted: 1 })
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  it("in a shift's workspace, runs no program the repository's config names while it removes a clean one", async () => {
+    // A repository whose fsmonitor is a program in the worktree (kept out of status by the shared exclude file), which a
+    // worker wrote: every status there runs it, and a plain `git worktree remove` runs a status of its own inside first.
+    await git(repo, 'config', 'core.fsmonitor', './fsmonitor.sh')
+    appendFileSync(join(repo, '.git', 'info', 'exclude'), 'fsmonitor.sh\n')
+    wt = await asWorkspace()
+    const marker = join(root, 'fsmonitor-ran')
+    writeFileSync(join(wt, 'fsmonitor.sh'), `#!/bin/sh\necho ran >> '${marker}'\nexit 1\n`)
+    chmodSync(join(wt, 'fsmonitor.sh'), 0o755)
+    // The program is live: a plain status in the worktree runs it.
+    await git(wt, 'status', '--porcelain')
+    expect(existsSync(marker)).toBe(true)
+    rmSync(marker)
+    expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+    expect(existsSync(marker)).toBe(false)
   })
 
   it('counts a detached worktree commit as unsaved, and names no branch', async () => {

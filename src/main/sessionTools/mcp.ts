@@ -222,14 +222,45 @@ const result = (id: RequestId, value: unknown) => ({ jsonrpc: '2.0', id, result:
 const failure = (id: RequestId | null, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } })
 const text = (id: RequestId, body: string, isError = false) => result(id, { content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) })
 
+/** One MCP server's protocol side: what initialize and tools/list answer, and its tools/call. */
+export interface McpServerSpec {
+  name: string
+  instructions: string
+  tools: readonly object[]
+  /** Runs tool `name`: its text, or a rejection with why it refused; null for a tool the server does not have. */
+  call(name: unknown, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<string> | null
+}
+
+/** The `orbit` server of run `runId`: Orbit's session tools. */
+export const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerSpec => ({
+  name: SESSION_TOOLS_SERVER,
+  instructions: INSTRUCTIONS,
+  tools: TOOLS,
+  call(name, args, signal) {
+    if (name === START_TOOL) return tools.start(runId, args, signal)
+    if (name === SEND_TOOL) return tools.send(runId, args, signal)
+    if (name === WAIT_TOOL) return tools.wait(runId, args, signal)
+    if (name === READ_TOOL) return tools.read(runId, args)
+    if (name === LIST_TOOL) return tools.list(runId)
+    if (name === COST_TOOL) return tools.cost(runId)
+    if (name === NOTIFY_TOOL) return tools.notify(runId, args)
+    return null
+  },
+})
+
 /**
- * The answer to one MCP message from run `runId`'s CLI, or null for a notification (nothing is sent back). A tool that
- * fails answers with its reason as an error result the model reads, never a protocol error.
+ * The answer to one MCP message from run `runId`'s CLI to its `orbit` server, or null for a notification (nothing is
+ * sent back). A tool that fails answers with its reason as an error result the model reads, never a protocol error.
  */
-export async function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
+export function answerMcp(runId: string, message: unknown, tools: SessionToolHandlers, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
+  return answerMcpWith(sessionToolsSpec(runId, tools), message, version, signal, calls)
+}
+
+/** The answer to one MCP message to `spec`'s server, or null for a notification. */
+export async function answerMcpWith(spec: McpServerSpec, message: unknown, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
   // A batch (MCP 2025-03-26): its answers as one array, in its order; nothing when it holds only notifications.
   if (Array.isArray(message)) {
-    const answers = (await Promise.all(message.map((m) => answerMcp(runId, m, tools, version, signal, calls)))).filter((a) => a !== null)
+    const answers = (await Promise.all(message.map((m) => answerMcpWith(spec, m, version, signal, calls)))).filter((a) => a !== null)
     return message.length === 0 ? failure(null, -32600, 'Invalid request') : answers.length ? answers : null
   }
   if (!isRecord(message) || typeof message['method'] !== 'string') {
@@ -250,35 +281,29 @@ export async function answerMcp(runId: string, message: unknown, tools: SessionT
       return result(id, {
         protocolVersion: typeof asked === 'string' && PROTOCOLS.has(asked) ? asked : LATEST_PROTOCOL,
         capabilities: { tools: {} },
-        serverInfo: { name: SESSION_TOOLS_SERVER, title: 'Orbit', version },
-        instructions: INSTRUCTIONS,
+        serverInfo: { name: spec.name, title: 'Orbit', version },
+        instructions: spec.instructions,
       })
     }
     case 'ping':
       return result(id, {})
     case 'tools/list':
-      return result(id, { tools: TOOLS })
+      return result(id, { tools: spec.tools })
     case 'tools/call':
-      return calls ? calls.track(id, signal, (s) => callTool(runId, id, params, tools, s)) : callTool(runId, id, params, tools, signal)
+      return calls ? calls.track(id, signal, (s) => callTool(spec, id, params, s)) : callTool(spec, id, params, signal)
     default:
       return failure(id, -32601, `Method not found: ${message['method']}`)
   }
 }
 
-/** Answers tools/call request `id` of run `runId`: the tool's text, or why it refused. */
-async function callTool(runId: string, id: RequestId, params: Record<string, unknown>, tools: SessionToolHandlers, signal: AbortSignal | undefined): Promise<object> {
-  const name = params['name']
+/** Answers tools/call request `id`: the tool's text, or why it refused. */
+async function callTool(spec: McpServerSpec, id: RequestId, params: Record<string, unknown>, signal: AbortSignal | undefined): Promise<object> {
   const args = isRecord(params['arguments']) ? params['arguments'] : {}
   try {
-    if (name === START_TOOL) return text(id, await tools.start(runId, args, signal))
-    if (name === SEND_TOOL) return text(id, await tools.send(runId, args, signal))
-    if (name === WAIT_TOOL) return text(id, await tools.wait(runId, args, signal))
-    if (name === READ_TOOL) return text(id, await tools.read(runId, args))
-    if (name === LIST_TOOL) return text(id, await tools.list(runId))
-    if (name === COST_TOOL) return text(id, await tools.cost(runId))
-    if (name === NOTIFY_TOOL) return text(id, await tools.notify(runId, args))
+    const running = spec.call(params['name'], args, signal)
+    if (running) return text(id, await running)
   } catch (err) {
     return text(id, errorMessage(err), true)
   }
-  return failure(id, -32602, `Unknown tool ${JSON.stringify(name)}`)
+  return failure(id, -32602, `Unknown tool ${JSON.stringify(params['name'])}`)
 }

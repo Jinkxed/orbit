@@ -61,6 +61,7 @@ import {
   FOLDERS_IN_TERMINAL,
   FOLDERS_RECONNECTING,
   FOLDERS_SENDING,
+  FOLDERS_SHIFT,
   foldersHeldThere,
   startSession,
 } from '../../src/main/sessions'
@@ -367,6 +368,17 @@ describe('extra folders', () => {
     expect(getRun(db, runId)!.extraFolders).toEqual(extras)
     expect(told).not.toHaveBeenCalled()
   }
+
+  it('refuses a change on a shift worker, saving nothing: its fence holds it to its own copy', async () => {
+    const a = extraDir('docs')
+    const run = await startSession(deps, valid())
+    claude.emit(run.id, { type: 'turn.completed' })
+    db.prepare("UPDATE runs SET execution = 'shift' WHERE id = ?").run(run.id)
+    const told = vi.fn()
+    claude.foldersChanged = told
+    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a])).rejects.toThrow(new Error(FOLDERS_SHIFT))
+    unchanged(run.id, [], told)
+  })
 
   it("refuses a change while Orbit's terminal holds the session, saving nothing", async () => {
     const a = extraDir('docs')

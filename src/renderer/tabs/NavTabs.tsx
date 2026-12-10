@@ -1,18 +1,18 @@
 import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, Globe, House, ListTodo, type LucideIcon } from 'lucide-react'
+import { Bot, Globe, House, ListTodo, MoonStar, type LucideIcon } from 'lucide-react'
 import type { LinearTicket } from '../../shared/tickets'
 import { TicketMark } from '../board/TicketChip'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
-import { AGENTS, BOARD, FOR_YOU, SITES, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { FoldButton } from '../board/status'
 import { RailEdge } from './RailEdge'
 import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
 
 export interface NavTabsProps {
-  /** What is showing: the board, Tasks, Agents or Sites; null lights no tab (Settings covers the view). */
+  /** What is showing: the board, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
   view: View | null
   layout: Layout
   /**
@@ -31,6 +31,11 @@ export interface NavTabsProps {
   forYouCount?: number
   /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
   agentsCount?: number
+  /**
+   * Whether the Shifts tab shows: Codex can run a shift's worker, or a shift is on record. Shown when absent. Hidden, it
+   * is left out of the tabs in either layout, as a feature that cannot run hides itself.
+   */
+  shifts?: boolean
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
   /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
@@ -45,19 +50,25 @@ export interface NavTabsProps {
 
 /**
  * The tabs, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
- * follow-ups), Agents (what runs without Chad), and Sites (the pages his agents published).
+ * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work handed off
+ * to a contained worker and handed back for review).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
   { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: AGENTS, name: 'Agents', Icon: Bot },
   { view: SITES, name: 'Sites', Icon: Globe },
+  { view: SHIFTS, name: 'Shifts', Icon: MoonStar },
 ]
+type FixedTab = (typeof FIXED)[number]
+
+/** The tabs this window shows: every fixed one, but Shifts when it is hidden. */
+const shownTabs = (shifts: boolean): FixedTab[] => (shifts ? FIXED : FIXED.filter((t) => t.view !== SHIFTS))
 
 /** Each fixed tab's count by its view key: Tasks' due follow-ups, Agents' running count; the others have none. */
 type TabCounts = Partial<Record<string, number>>
 
-const fixedCount = (tab: (typeof FIXED)[number], counts: TabCounts) => counts[viewKey(tab.view)] ?? 0
+const fixedCount = (tab: FixedTab, counts: TabCounts) => counts[viewKey(tab.view)] ?? 0
 
 /** The tabs as a top strip or a left rail. Same order and selection in both. */
 export function NavTabs({
@@ -70,14 +81,17 @@ export function NavTabs({
   onSelect,
   forYouCount = 0,
   agentsCount = 0,
+  shifts = true,
   controls,
   notice,
   title,
   titleTickets,
   titleAside,
 }: NavTabsProps) {
-  const current = view ? viewKey(view) : ''
+  // A picked shift is still the Shifts tab.
+  const current = view ? viewKey(view.kind === 'shifts' ? SHIFTS : view) : ''
   const counts: TabCounts = { [viewKey(FOR_YOU)]: forYouCount, [viewKey(AGENTS)]: agentsCount }
+  const tabs = shownTabs(shifts)
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
   const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
@@ -87,7 +101,7 @@ export function NavTabs({
   const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
     <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
-      <TopTabs current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
+      <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
       {title ? (
         <div className={styles.stripCenter}>
           <StripTitle title={title} tickets={titleTickets} />
@@ -117,7 +131,7 @@ export function NavTabs({
         className={styles.vertical}
         value={current}
         onValueChange={(v) => onSelect(viewFromKey(v))}
-        items={FIXED.map((t) => ({
+        items={tabs.map((t) => ({
           value: viewKey(t.view),
           label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} />,
           tooltip: tip(t.name),
@@ -136,11 +150,13 @@ export function NavTabs({
 
 /** The horizontal strip: underlined tabs, one tab stop, arrow keys move the selection. */
 function TopTabs({
+  tabs,
   current,
   counts,
   iconOnly,
   onSelect,
 }: {
+  tabs: FixedTab[]
   /** The selected view's key. */
   current: string
   counts: TabCounts
@@ -149,7 +165,7 @@ function TopTabs({
   /** Receives the picked tab's view key. */
   onSelect(key: string): void
 }) {
-  const values = FIXED.map((t) => viewKey(t.view))
+  const values = tabs.map((t) => viewKey(t.view))
   // The strip's one tab stop: the selected tab, or the first when what shows has no tab (Settings).
   const stop = values.includes(current) ? current : values[0]
   const listRef = useRef<HTMLDivElement>(null)
@@ -178,7 +194,7 @@ function TopTabs({
 
   return (
     <div ref={listRef} role="tablist" aria-label="Navigation" aria-orientation="horizontal" className={styles.tabs} onKeyDown={onKeyDown}>
-      {FIXED.map((t) => {
+      {tabs.map((t) => {
         const value = viewKey(t.view)
         return (
           // Its name is its tooltip only when just its icon shows.
@@ -230,7 +246,7 @@ function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[
 }
 
 /**
- * Home's, Tasks', Agents' or Sites' name, or its icon with the name kept for screen readers; its count after it when
+ * Home's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
  * above zero (Tasks' due and overdue follow-ups, Agents' running count). The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
  * heavier only when chosen.
  */

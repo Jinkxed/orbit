@@ -40,12 +40,13 @@
   cursor: pointer;
 }
 
-/* Home, Tasks, Agents and Sites are short and never shrink; icon-only tabs (the strip's, and the pinned row's and a
-   card's sessions', which compose .tab) are as wide as their icon. */
+/* Home, Tasks, Agents, Sites and Shifts are short and never shrink; icon-only tabs (the strip's, and the pinned row's
+   and a card's sessions', which compose .tab) are as wide as their icon. */
 .tab[data-value='board'],
 .tab[data-value='for-you'],
 .tab[data-value='agents'],
 .tab[data-value='sites'],
+.tab[data-value='shifts'],
 [data-labels='icons'] .tab {
   flex: none;
   min-width: 0;

@@ -4,7 +4,7 @@
 # per message, so it keeps working across an Orbit restart. Messages are in flight at once (a slow start never holds
 # up a call behind it), and each of Orbit's answers, one JSON-RPC message, is printed whole as it arrives.
 #
-#   orbit-session-tools.pl SOCKET RUN WAIT
+#   orbit-session-tools.pl SOCKET RUN WAIT   (ORBIT_SHIFT_CAP in the environment for a shift worker's reporting server)
 #
 # WAIT is how many seconds one message may take in Orbit (launch.ts relayWaitS, just under the CLI's own limit for one
 # call): starting a session waits for its CLI, and a wait on a side session for its turn.
@@ -21,6 +21,11 @@ use List::Util qw(max min);
 
 my ($sock, $run, $WAIT) = @ARGV;
 exit 2 unless defined $sock && defined $run && $run =~ /\A[A-Za-z0-9-]{1,128}\z/ && defined $WAIT && $WAIT =~ /\A[1-9][0-9]{0,4}\z/;
+# A shift worker's relay carries its attempt's capability (ORBIT_SHIFT_CAP, from Orbit, never on the command line) in
+# every envelope: Orbit then answers as that attempt's reporting server, and as nothing else.
+my $cap = $ENV{ORBIT_SHIFT_CAP};
+exit 2 if defined $cap && $cap !~ /\A[A-Za-z0-9_-]{32,128}\z/;
+my $cap_field = defined $cap ? qq(,"cap":"$cap") : '';
 
 $| = 1;
 $SIG{PIPE} = 'IGNORE';
@@ -75,7 +80,7 @@ sub send_line {
   my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM(), Peer => $sock);
   return unanswered($line, 'it is not reachable; is Orbit running?') unless $s;
   $s->blocking(0);
-  $inflight{$s} = { sock => $s, line => $line, out => qq({"orbit":1,"run":"$run","message":$line}\n), got => '', deadline => time + $WAIT };
+  $inflight{$s} = { sock => $s, line => $line, out => qq({"orbit":1,"run":"$run"$cap_field,"message":$line}\n), got => '', deadline => time + $WAIT };
   $reading->add($s);
   $writing->add($s);
 }

@@ -140,7 +140,8 @@ export class CodexLiveVoice {
       if ('reason' in checked) throw new Error(checked.reason ?? NOT_CODEX)
       const voice = await this.chosenVoice().catch(rejectWhy)
       superseded()
-      // Orbit's app-server holds the thread (resumed when not live there), so the realtime session can start on it.
+      // Orbit's app-server holds the thread (resumed when not live there), so the realtime session can start on it. A
+      // shift worker is taken over first, as a message of the engineer's would take it: the voice's work is its turn.
       await this.deps.runs.holdForVoice(checked.run.id, checked.nativeRef).catch(rejectWhy)
       superseded()
       return await this.goLive(key, checked.run.id, voice, sdpOffer)

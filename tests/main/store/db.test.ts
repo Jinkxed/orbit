@@ -585,7 +585,7 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     'r-opinion': { done_at: expect.any(Number) },
   }
   const runs = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
-  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, extra_folders: null, ...changed[r['id'] as string] })))
+  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, extra_folders: null, execution: null, ...changed[r['id'] as string] })))
   expect(runs.find((r) => (r as { id: string }).id === 'r-memo')).toMatchObject({ waits_on_you_at: 1500, done_at: null })
   expect(runs.map((r) => [(r as { rowid: number }).rowid, (r as { id: string }).id, (r as { instruction: string }).instruction])).toEqual([
     [10, 'r-memo', 'Draft the quokkafish memo'],

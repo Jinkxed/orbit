@@ -19,7 +19,7 @@ import { agoWords, nextWords } from './words'
  * Each run result's mark, in the board's language: Working's spinning arc in blue, Needs you's triangle in amber, a
  * finished run's check in Done's green, a failure's cross in the system's red, and a skip in slate.
  */
-const RESULT_LOOK: Record<AgentRunResult, { Icon: LucideIcon; color: string; label: string }> = {
+export const RESULT_LOOK: Record<AgentRunResult, { Icon: LucideIcon; color: string; label: string }> = {
   running: { ...STATUS_LOOK.working, label: 'Running' },
   'needs-you': { ...STATUS_LOOK.needs_you, label: 'Needs you' },
   ok: { ...STATUS_LOOK.done, label: 'Done' },
@@ -219,9 +219,11 @@ function Cell({ children }: { children: ReactNode }) {
 /**
  * One background job running now, on the same columns: the brand mark and the job's name with its session (over the
  * schedule's and switch's columns, which a job has none of), then "Running 12m", and the arrow that goes to the session
- * in Orbit. The session's title goes there too.
+ * in Orbit. The session's title goes there too. A shift's worker reads "Shift work in X", what its item is doing in
+ * place of the time, and View shift.
  */
-export function RunningRow({ job, now, onGoTo }: { job: RunningJob; now: number; onGoTo(job: RunningJob): void }) {
+export function RunningRow({ job, now, onGoTo, onViewShift }: { job: RunningJob; now: number; onGoTo(job: RunningJob): void; onViewShift?(shiftId: string): void }) {
+  const shift = job.shift
   return (
     <li className={styles.row} aria-label={`${job.label} in ${job.session}`}>
       <div className={styles.line}>
@@ -243,9 +245,26 @@ export function RunningRow({ job, now, onGoTo }: { job: RunningJob; now: number;
           </span>
         </span>
         <span className={styles.cell}>
-          <RunningCell startedAt={job.startedAt} now={now} />
+          {shift ? (
+            <span className={styles.result}>
+              <ResultMark result="running" />
+              <Text variant="body-sm" tone="tertiary" as="span" className={styles.clip}>
+                {shift.state}
+              </Text>
+            </span>
+          ) : (
+            <RunningCell startedAt={job.startedAt} now={now} />
+          )}
         </span>
-        <span />
+        {shift && onViewShift ? (
+          <span className={styles.cell}>
+            <Button hierarchy="ghost" size="xs" onClick={() => onViewShift(shift.shiftId)}>
+              View shift
+            </Button>
+          </span>
+        ) : (
+          <span />
+        )}
         <GoToButton label={`Go to session ${job.session}`} onClick={() => onGoTo(job)} />
       </div>
     </li>

@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS runs (
   stop_shortfall TEXT,
   -- The session's extra folders beyond its main one: a JSON list of absolute paths ('[]' for none, as Orbit decided);
   -- null for a filed outside session no one has set any on.
-  extra_folders TEXT
+  extra_folders TEXT,
+  -- 'shift' for a shift worker, which only ever runs under its contained route (RunConfig.contained); null otherwise.
+  execution TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -734,3 +736,120 @@ CREATE TRIGGER session_search_title_upd AFTER UPDATE OF title ON session_titles 
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows
     WHERE kind = 'run' AND ref_id IN (SELECT id FROM runs WHERE provider = new.provider AND native_ref = new.native_ref);
 END;
+
+-- Shifts (docs/superpowers/specs/2026-12-10-shifts.md): a bounded handoff of one or more outcomes, each run by a
+-- contained worker (runs.execution 'shift') and checked by Orbit. Times are epoch ms. Only a confirmed handoff writes
+-- these rows; ordinary sessions never have any.
+CREATE TABLE IF NOT EXISTS shifts (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  -- 'night' | 'away'
+  preset TEXT NOT NULL,
+  -- The Mac's IANA timezone when confirmed: the window is shown in it.
+  timezone TEXT NOT NULL,
+  starts_at INTEGER NOT NULL,
+  -- The dispatch cutoff: no work starts after it, and active workers are asked to stop at it.
+  stop_starting_at INTEGER NOT NULL,
+  keep_awake INTEGER NOT NULL DEFAULT 0,
+  -- The thread it was handed off from (provider:native_ref, and its run when Orbit has one); null when none.
+  source_ref TEXT,
+  source_run_id TEXT,
+  -- The confirmed brief (JSON ShiftBrief) and its revision: each worker turn gets this revision.
+  brief TEXT NOT NULL,
+  brief_revision INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  -- Written before anything is interrupted, so a cancelled shift stays cancelled across a restart.
+  cancelled_at INTEGER,
+  finished_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS shift_items (
+  id TEXT PRIMARY KEY,
+  shift_id TEXT NOT NULL REFERENCES shifts(id),
+  position INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  -- The project checkout the workspace is made from, and the commit it starts at.
+  source_folder TEXT NOT NULL,
+  base_commit TEXT,
+  -- The worker's linked worktree and its local branch, made and owned by Orbit (shifts/workspace.ts); null until made,
+  -- and the reservation that keeps cleanup from removing it until the item is handed back.
+  workspace TEXT,
+  branch TEXT,
+  workspace_released_at INTEGER,
+  model TEXT,
+  effort TEXT,
+  -- ShiftItemPhase, and why when there is more to say.
+  phase TEXT NOT NULL,
+  phase_detail TEXT,
+  -- The worker's run once started.
+  run_id TEXT,
+  repairs INTEGER NOT NULL DEFAULT 0,
+  -- The engineer's review: 'accepted' | 'rework'; null until given.
+  review TEXT,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shift_items_shift ON shift_items(shift_id);
+CREATE INDEX IF NOT EXISTS shift_items_run ON shift_items(run_id);
+
+-- One dispatch of an item's worker: the capability its reporting tools authenticate, the brief revision it carries, and
+-- its private temp folder. Written before the worker starts. The capability is kept as is, so a resume after a restart
+-- hands the same one to the reporting server: the data root is denied to the worker, which cannot read it here.
+CREATE TABLE IF NOT EXISTS shift_attempts (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES shift_items(id),
+  run_id TEXT,
+  brief_revision INTEGER NOT NULL,
+  capability TEXT NOT NULL UNIQUE,
+  scratch TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS shift_attempts_run ON shift_attempts(run_id);
+
+-- What a worker reported through its tools: a checkpoint note or a submission for checking (JSON body). `dedupe` keeps
+-- a repeated report from being recorded twice.
+CREATE TABLE IF NOT EXISTS shift_reports (
+  id TEXT PRIMARY KEY,
+  attempt_id TEXT NOT NULL REFERENCES shift_attempts(id),
+  item_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  dedupe TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shift_reports_item ON shift_reports(item_id);
+
+-- A reserved decision a worker asked, with its recommended answer and consequence, and the one answer it gets.
+CREATE TABLE IF NOT EXISTS shift_decisions (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES shift_items(id),
+  attempt_id TEXT,
+  brief_revision INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  recommended TEXT NOT NULL,
+  consequence TEXT NOT NULL,
+  answer TEXT,
+  answered_at INTEGER,
+  dedupe TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shift_decisions_item ON shift_decisions(item_id);
+
+-- Each run of an item's confirmed check, bound to the content it ran on (a git tree), with its bounded log.
+CREATE TABLE IF NOT EXISTS shift_verifications (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES shift_items(id),
+  attempt_id TEXT,
+  command TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  base_commit TEXT,
+  input_tree TEXT,
+  result TEXT NOT NULL,
+  exit_code INTEGER,
+  log_path TEXT,
+  snapshot_commit TEXT,
+  detail TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shift_verifications_item ON shift_verifications(item_id);

@@ -62,6 +62,16 @@ const orbit: OrbitBridge = {
     saveKey: (key) => ipcRenderer.invoke('orbit:openrouter:saveKey', key),
     removeKey: () => ipcRenderer.invoke('orbit:openrouter:removeKey'),
   },
+  shifts: {
+    list: () => ipcRenderer.invoke('orbit:shifts:list'),
+    get: (shiftId) => ipcRenderer.invoke('orbit:shifts:get', shiftId),
+    readiness: (folder) => ipcRenderer.invoke('orbit:shifts:readiness', folder),
+    confirm: (draft) => ipcRenderer.invoke('orbit:shifts:confirm', draft),
+    stop: (shiftId) => ipcRenderer.invoke('orbit:shifts:stop', shiftId),
+    answer: (decisionId, answer) => ipcRenderer.invoke('orbit:shifts:answer', decisionId, answer),
+    takeOver: (itemId) => ipcRenderer.invoke('orbit:shifts:takeOver', itemId),
+    review: (itemId, review) => ipcRenderer.invoke('orbit:shifts:review', itemId, review),
+  },
   storage: {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),
     reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),

@@ -24,6 +24,7 @@ import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
 import { useTurnTime } from '../state/useNow'
 import { stepLine } from '../thread/toolViews'
+import { ShiftLine } from '../shifts/ShiftLinks'
 
 /**
  * What the dot's card says while its realtime socket is down and Orbit reads its conversation every minute instead
@@ -116,6 +117,8 @@ export interface SessionCardProps {
   now: number
   /** Opens its thread inside Orbit. */
   onView(row: OutsideRow): void
+  /** Shows its shift (row.shift) on the Shifts tab; without it the card shows no shift line. */
+  onViewShift?(shiftId: string): void
   /** Opens it in the app it lives in (when it has one). */
   onOpen(id: string): Promise<unknown>
   /** Marks it done, or not done. */
@@ -162,6 +165,7 @@ export function SessionCard({
   done,
   now,
   onView,
+  onViewShift,
   onOpen,
   onSetDone,
   onRename,
@@ -264,6 +268,7 @@ export function SessionCard({
         )}
       </div>
       {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
+      {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
       <div className={styles.foot}>
         <ReasonTag reason={reason} />
         {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}

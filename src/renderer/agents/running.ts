@@ -1,17 +1,21 @@
 import { jobLabel } from '../../shared/jobs'
 import { rowTitle } from '../../shared/outside'
+import { ACTIVE_PHASES, itemLabel, type ShiftView } from '../../shared/shifts'
 import type { StandingList } from '../../shared/standing'
 import { liveBackgroundJobs } from '../../shared/status'
 import type { SessionRef } from '../../shared/thread'
 import type { BackgroundJob, OutsideRow, Provider } from '../../shared/types'
 
-/** One background job running now, as the Agents tab's Running now lists it: the job, and the session it runs in. */
+/**
+ * One job running now, as the Agents tab's Running now lists it: a background job, or a shift's worker at work, and the
+ * session it runs in.
+ */
 export interface RunningJob {
-  /** `<row kind>:<row id>:<job id>`. */
+  /** `<row kind>:<row id>:<job id>`, or `shift:<item id>` for a shift's worker. */
   key: string
   provider: Provider
-  kind: BackgroundJob['kind']
-  /** The job's name as a card says it (jobLabel). */
+  kind: BackgroundJob['kind'] | 'shift'
+  /** The job's name as a card says it (jobLabel); a worker's is "Shift work". */
   label: string
   /** ISO time it started; null when unknown. */
   startedAt: string | null
@@ -19,6 +23,34 @@ export interface RunningJob {
   session: string
   /** The session, for Go to session. */
   ref: SessionRef
+  /** A worker's shift and what its item is doing ("Working", "Verifying"), for View shift. */
+  shift?: { shiftId: string; state: string }
+}
+
+/**
+ * Shift workers at work (their item running or being checked), each on its board row, as Running now lists them. Agents
+ * manages nothing: View shift and Go to session reach the shift and the worker's thread.
+ */
+export function shiftWorkers(rows: readonly OutsideRow[], shifts: readonly ShiftView[]): RunningJob[] {
+  const byRun = new Map(rows.flatMap((row) => (row.kind === 'run' ? [[row.id, row] as const] : [])))
+  return shifts.flatMap((shift) =>
+    shift.items.flatMap((item): RunningJob[] => {
+      const row = item.runId ? byRun.get(item.runId) : undefined
+      if (!row || !ACTIVE_PHASES.has(item.phase)) return []
+      return [
+        {
+          key: `shift:${item.id}`,
+          provider: row.provider,
+          kind: 'shift',
+          label: 'Shift work',
+          startedAt: null,
+          session: rowTitle(row),
+          ref: { type: 'run', id: row.id },
+          shift: { shiftId: shift.id, state: itemLabel(item) },
+        },
+      ]
+    }),
+  )
 }
 
 /**

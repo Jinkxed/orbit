@@ -195,7 +195,7 @@ export interface DropdownLook {
 export const PROMPT_BOX_LOOK: DropdownLook = { hierarchy: 'ghost', size: 'sm' }
 
 /** One of the run's settings as a dropdown named "`name`: `shown`" (ghost unless `look` says), opening a menu of its values. */
-function RunMenu({ name, shown, items, disabled, look = PROMPT_BOX_LOOK }: { name: string; shown: string; items: MenuItem[]; disabled?: boolean; look?: DropdownLook }) {
+export function RunMenu({ name, shown, items, disabled, look = PROMPT_BOX_LOOK }: { name: string; shown: string; items: MenuItem[]; disabled?: boolean; look?: DropdownLook }) {
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   return (
     <div ref={rootRef} className={dialogStyles.menuRoot}>

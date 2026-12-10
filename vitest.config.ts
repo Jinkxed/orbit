@@ -30,6 +30,7 @@ const REAL_PROCESSES = [
   'tests/main/providers/fakeCodex.test.ts',
   'tests/main/sessionTools/relay.process.test.ts',
   'tests/main/shell.test.ts',
+  'tests/main/shifts/**/*.process.test.ts',
   'tests/main/sites/**/*.process.test.ts',
   'tests/main/standing/codexCloud.process.test.ts',
   'tests/main/terminal/**/*.process.test.ts',

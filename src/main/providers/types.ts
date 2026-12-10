@@ -50,6 +50,24 @@ export interface RunConfig {
    * Absent: the run's turn outlives Orbit where its adapter can keep it.
    */
   endsWithOrbit?: true
+  /**
+   * A shift worker's fence (Run.execution 'shift'): it writes only its workspace (`folder`), its scratch folder and
+   * /tmp, reads nothing in `denied`, has no network (TCP or Unix sockets), never asks for approval (a refused command
+   * just fails), inherits only core environment variables, and gets no MCP server but its shift's reporting tools. Set
+   * on every start, resume and reattach of such a run (the supervisor refuses one without it), and only Codex runs it
+   * (docs/feasibility.md, Shifts route proof). Never set with `tools: 'none'`, `sessionTools` or `chrome`.
+   */
+  contained?: ContainedExecution
+}
+
+/** What a contained run needs beside its folder (RunConfig.contained). */
+export interface ContainedExecution {
+  /** Its private temp folder (its TMPDIR), under /tmp: Apple's git and toolchain shims need a writable temp folder. */
+  scratch: string
+  /** Absolute paths it can neither read nor write: Orbit's data root and the user's credential stores. */
+  denied: readonly string[]
+  /** Its one MCP server: its shift attempt's reporting tools, authenticated by the attempt's capability in `env`. */
+  report: { command: string; args: string[]; env: Record<string, string> }
 }
 
 /**
@@ -59,8 +77,12 @@ export interface RunConfig {
  */
 export type InjectSkills = (folder: string) => Promise<{ dir: string; skills: readonly Pick<Skill, 'name' | 'dir'>[] }>
 
-/** The folder whose skills from the other providers a run loads: its working folder, or null for a tool-less run (none). */
-export const skillsFolder = (cfg: { folder: string; tools?: 'none' | undefined }): string | null => (cfg.tools === 'none' ? null : cfg.folder)
+/**
+ * The folder whose skills from the other providers a run loads: its working folder, or null for a tool-less run and a
+ * contained one (their injection folder is under Orbit's data root, which a fence denies).
+ */
+export const skillsFolder = (cfg: { folder: string; tools?: 'none' | undefined; contained?: ContainedExecution | undefined }): string | null =>
+  cfg.tools === 'none' || cfg.contained ? null : cfg.folder
 
 /**
  * What reattaching a run at launch found: its process still running and taken back ('attached'), its process ended

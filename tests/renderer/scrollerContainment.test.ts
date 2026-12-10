@@ -21,6 +21,8 @@ const cssFiles = (dir: string): string[] =>
 const POSITIONED_ELSEWHERE = new Set([
   // Dialog.Content, fixed by dialog.module.css's .content beside it (SendDialog.tsx); positioning it here would un-fix it.
   'src/renderer/foryou/SendDialog.module.css .content',
+  // The shift sheet's Dialog.Content, fixed the same way (ShiftSheet.tsx).
+  'src/renderer/shifts/ShiftSheet.module.css .content',
 ])
 
 const SCROLLS =/overflow(?:-[xy])?\s*:\s*(?:auto|scroll)/

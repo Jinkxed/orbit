@@ -31,6 +31,8 @@ export interface BoardProps {
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
+  /** Shows a card's shift on the Shifts tab; without it a card shows no shift line. */
+  onViewShift?(shiftId: string): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
    * nor flashes). Without it the column cannot fold. */
   fold?: PreviousFold
@@ -119,6 +121,7 @@ export function Board({
   onSetRowDone = ignore,
   onRenameRow,
   onViewSession = noop,
+  onViewShift,
   fold,
   order,
   layout = EMPTY_LAYOUT,
@@ -256,6 +259,7 @@ export function Board({
                       jobs={c.jobs}
                       now={now}
                       onView={onViewSession}
+                      onViewShift={onViewShift}
                       onOpen={onOpenOutside}
                       onSetDone={onSetRowDone}
                       onRename={onRenameRow}

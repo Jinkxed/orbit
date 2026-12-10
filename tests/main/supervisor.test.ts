@@ -3257,3 +3257,97 @@ describe('the send signal', () => {
     expect(sup.folderChangeBusy(run.id)).toBeNull()
   })
 })
+
+describe('a shift worker driven by hand', () => {
+  /** A supervisor that fences shift runs (a stand-in fence) and asks `beforeContinue` before anyone but Orbit drives one. */
+  const shiftSupervisor = (beforeContinue: (run: { id: string }) => Promise<void>) =>
+    new RunSupervisor(
+      db,
+      { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
+      () => {},
+      {},
+      {
+        contained: () => ({ scratch: join(root, 'scratch'), denied: [], report: { command: '/usr/bin/true', args: [], env: {} } }),
+        beforeContinue,
+      },
+    )
+
+  it("sending a shift worker's undelivered first message again takes it over first, before it starts fresh", async () => {
+    // A Stop kept the brief from the worker's session: Send again starts the run fresh, never through continueRun.
+    const asked: { runId: string; starts: number }[] = []
+    // As the dispatcher's takeover of a worker at work does, it stops the run: a Stop of its own, which must not refuse
+    // the send it is taking the worker over for.
+    const shifts: RunSupervisor = shiftSupervisor(async (run) => {
+      asked.push({ runId: run.id, starts: codex.callsOf('start').length })
+      await shifts.interrupt(run.id)
+    })
+    codex.startError = new StoppedBeforeSendError()
+    const worker = await shifts.startRun('codex', msg('Fix the export'), { folder: root, execution: 'shift' })
+    expect(listEventsForRun(db, worker.id).at(-1)).toMatchObject({ type: 'delivery.uncertain', resend: 'fresh' })
+    codex.startError = undefined
+    const starts = codex.callsOf('start').length
+    expect(await shifts.resolveDelivery(worker.id, 'resend')).toEqual({ ok: true })
+    expect(asked).toEqual([{ runId: worker.id, starts }])
+    expect(codex.callsOf('start')).toHaveLength(starts + 1)
+  })
+
+  it("opening a shift worker's agent terminal takes it over first, before the resume; an ordinary run's does not", async () => {
+    codex.terminalShares = true
+    const asked: { runId: string; resumes: number }[] = []
+    const shifts = shiftSupervisor(async (run) => void asked.push({ runId: run.id, resumes: codex.callsOf('resume').length }))
+    const worker = await shifts.startRun('codex', msg('Fix the export'), { folder: root, execution: 'shift' })
+    codex.emit(worker.id, { type: 'turn.completed' })
+    const plain = await shifts.startRun('codex', msg('Look around'), { folder: root })
+    codex.emit(plain.id, { type: 'turn.completed' })
+
+    await shifts.openTerminal(plain.id)
+    expect(asked).toEqual([])
+
+    const resumes = codex.callsOf('resume').length
+    const launch = await shifts.openTerminal(worker.id)
+    expect(launch.args).toEqual(['resume', getRun(db, worker.id)!.nativeRef])
+    // Asked before the resume that joins the thread, which still carries the worker's fence.
+    expect(asked).toEqual([{ runId: worker.id, resumes }])
+    expect(codex.callsOf('resume').slice(resumes).map((c) => [c.cfg.runId, c.cfg.contained?.scratch])).toEqual([[worker.id, join(root, 'scratch')]])
+
+    // The same hook a message of the engineer's goes through; Orbit's own sends skip it.
+    await shifts.continueRun(worker.id, msg('One more thing'))
+    await shifts.continueRun(worker.id, msg('Repair it'), { byOrbit: true })
+    expect(asked.map((a) => a.runId)).toEqual([worker.id, worker.id])
+  })
+
+  it("live voice on a shift worker takes it over first, before the resume that holds it; an ordinary run's does not", async () => {
+    // The work a live voice hands Codex runs as an ordinary turn on the run, never through continueRun: untaken, its end
+    // would be checked and committed as the worker's own verified result.
+    const asked: { runId: string; resumes: number }[] = []
+    const shifts = shiftSupervisor(async (run) => void asked.push({ runId: run.id, resumes: codex.callsOf('resume').length }))
+    const worker = await shifts.startRun('codex', msg('Fix the export'), { folder: root, execution: 'shift' })
+    codex.emit(worker.id, { type: 'turn.completed' })
+    const plain = await shifts.startRun('codex', msg('Look around'), { folder: root })
+    codex.emit(plain.id, { type: 'turn.completed' })
+
+    await shifts.holdForVoice(plain.id, getRun(db, plain.id)!.nativeRef!)
+    expect(asked).toEqual([])
+
+    const resumes = codex.callsOf('resume').length
+    await shifts.holdForVoice(worker.id, getRun(db, worker.id)!.nativeRef!)
+    expect(asked).toEqual([{ runId: worker.id, resumes }])
+    // The hold's resume still carries the worker's fence, as a takeover's does.
+    expect(codex.callsOf('resume').slice(resumes).map((c) => [c.cfg.runId, c.cfg.contained?.scratch])).toEqual([[worker.id, join(root, 'scratch')]])
+  })
+
+  it('a Stop begun while a voice hold takes a shift worker over refuses the hold, resuming nothing', async () => {
+    let takeover!: () => void
+    const shifts = shiftSupervisor(() => new Promise<void>((done) => (takeover = done)))
+    const worker = await shifts.startRun('codex', msg('Fix the export'), { folder: root, execution: 'shift' })
+    codex.emit(worker.id, { type: 'turn.completed' })
+    const resumes = codex.callsOf('resume').length
+    const holding = shifts.holdForVoice(worker.id, getRun(db, worker.id)!.nativeRef!)
+    await vi.waitFor(() => expect(takeover).toBeTypeOf('function'))
+    const stop = shifts.interrupt(worker.id)
+    takeover()
+    await expect(holding).rejects.toThrow(STOP_UNDER_WAY)
+    await stop
+    expect(codex.callsOf('resume')).toHaveLength(resumes)
+  })
+})

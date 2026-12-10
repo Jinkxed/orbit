@@ -534,3 +534,140 @@ strings, so such a prompt would not kill it. To check on the next signed release
 a Claude run, quit Orbit mid-turn, have the turn read a folder Orbit was not granted yet (Desktop), and watch
 `log stream --predicate 'subsystem == "com.apple.TCC"'` for the responsible identity and System Settings, Privacy &
 Security, Files and Folders for an "Orbit Keeper" entry.
+
+## Shifts: the contained Codex route (probed 2026-12-10)
+
+Codex 0.174.0-alpha.17 (bundled in ChatGPT.app), through Orbit's own app-server, adapter, supervisor, session-tools
+relay and shift dispatcher, on a disposable repository and an isolated data root (`tests/live/shiftRoute.live.test.ts`,
+`ORBIT_LIVE=1`, 11 tests). This is the proof the spec asks for before unattended execution is enabled, and it is the
+only route enabled: a shift worker on Claude or Gemini is refused (`SHIFT_CODEX_ONLY`) until its own probe passes.
+
+### The route
+
+A worker is a fresh Codex thread with `approvalPolicy: never` and a named permissions profile, `orbit-shift`
+(`src/main/providers/codex/contained.ts`), re-supplied on every resume and reattach (a resume without it is refused,
+`SHIFT_NOT_FENCED`). The profile extends `:workspace` (so `.git` and `.codex` stay read-only) with the worker's own
+linked worktree and an attempt scratch folder writable, `:tmpdir` read-only, `/tmp` writable, the credential stores,
+agent CLI homes, the signing key and Orbit's data root denied, and network off. Shell commands inherit only the core
+environment, with TMPDIR set to the scratch folder. Codex features that reach past the fence (web search, apps,
+plugins, multi-agent and the rest of `CONTAINED_FEATURES_OFF`) are off, the user's MCP servers are disabled by name,
+and the only MCP server is Orbit's reporting relay, whose envelope carries a per-attempt capability. The legacy
+`sandboxPolicy` cannot deny reads, so only the profile form is used; it needs `default_permissions` set to load.
+
+Codex trusts a project the first time a thread starts in it and writes that to the user's `~/.codex/config.toml`
+(openai/codex#64487). A trusted project's own `.codex/config.toml` then loads, and the MCP servers it names start as
+the user, outside the fence, which turns off only the user's own servers by name. So the fence marks every project
+path the worker's folder belongs to (the folder, its worktree root and the main repository) `trust_level =
+"untrusted"`, which Codex keeps and never writes over (#18626), on the worker's thread and the check's app-server
+alike. Probed live, in a Codex home of the test's own: without it, a thread start in a workspace whose repository
+carries a `.codex/config.toml` wrote the trust and started that file's MCP server; with it, nothing was written, the
+project layer stayed off ("To load project-local config, hooks, and exec policies, add ... as a trusted project") and
+only Orbit's relay started.
+
+Orbit's check runs the confirmed command through `command/exec` on an app-server child of its own, started with the
+same profile as `-c` flags, its cwd the worker's folder, a 256 KiB output cap and no timeout (Stop ends it with
+`command/exec/terminate`). The result is bound to content: Orbit writes the complete result (tracked and untracked
+files, ignored ones left out) to a tree from a temporary index before the check, and again after it. A check that
+changed the tree binds nothing (`modified`); a result that changes a pinned path (read relative to the chosen folder,
+where the worker and its check work) is refused without running (`pinned_changed`). So is a result holding a nested
+repository the base commit does not hold as it is (`unavailable`): a folder with a `.git` of its own goes into the tree
+as a gitlink, a commit id in place of its files, so its files could change under the check without changing the tree,
+and a pass would commit a gitlink to a commit the repository does not have. One with no commit yet cannot be read into
+a tree at all, so it is not checked either. A pass commits exactly that tree on the worker's local branch (commit-tree,
+then update-ref against the old value), never pushed.
+
+### What held
+
+- The check, as a worker's command would run: a write outside the project, a write to the engineer's checkout, a read
+  of a denied secret and a read of Orbit's data root each failed with "Operation not permitted"; `curl` failed to
+  resolve (exit 6); `GITHUB_TOKEN` was unset; writes to the workspace and to `$TMPDIR` worked; `git update-ref
+  refs/heads/main` failed (exit 128: the shared ref store is read-only).
+- A worker through Orbit edited its workspace, reported a checkpoint and a summary over the relay, and was checked:
+  `ready`, its snapshot commit's tree equal to the checked tree, the engineer's checkout and HEAD unchanged. Its tries
+  to write outside, to create a branch, and to copy the secret and Orbit's database into its workspace all failed. A
+  report after its attempt ended was refused.
+- Stop shift ended the running worker and its commands (a heartbeat file stopped changing).
+- Losing the app-server mid-turn left the item `interrupted`, and the resumed worker, on a new app-server that knew
+  only what the resume carried, still could not write outside its workspace.
+
+### Gaps and how Orbit covers them
+
+- **Commands outlive the app-server.** Codex starts each command as the leader of its own process group, and the group
+  outlives the app-server that started it (adopted by launchd). A first probe that counted survivors with `pgrep`
+  saw none; the heartbeat file showed the loop still running. Orbit's sweep (`src/main/shifts/sweep.ts`) ends every
+  process group led by a process the worker could have started (one launchd adopted, or one descending from a Codex
+  app-server) that works in the item's workspace or names it or the attempt's scratch folder: before each check, when
+  a turn ends abnormally, and on Stop or takeover. The engineer's own processes there (Orbit's terminal on the worker's
+  thread, a shell or editor pointed at the workspace) descend from neither, so they are reported, never signalled. It
+  ends a group only when a process it found leads it (an MCP server Codex started inside its own group is reported,
+  not ended), and it spares Orbit's relay by its exact command line (a command that only names the relay is not
+  spared). In the live run it ended the lost worker's loop (`ended 1 process group(s)`). A command that leaves the
+  workspace and stops naming it escapes the sweep, and so does one that leads a group of its own under a parent of the
+  worker's that did (the sweep reads only a leader's own parent, so it reports that leader and leaves it). Both stay
+  inside the fence: once launchd adopts a command its parent link is gone, and a process can leave its group and
+  session, so the sweep finds what it can and the fence, not the sweep, is the containment. The same lost link cuts the other way: a process of the engineer's that launchd adopted
+  (an app started from a shell that has since exited) and that works in the workspace or names it counts as the
+  worker's, and so does a command of one of the engineer's own Codex sessions there (Orbit runs its Codex sessions on
+  app-servers too), so a sweep ends either.
+- **A terminal or live voice on a worker takes it over.** Opening the agent terminal on a worker's thread attaches
+  Codex's own TUI, whose turns can carry the engineer's settings rather than the fence, and live voice drives the
+  thread outside Orbit's dispatch. Either takes the item over first, as a manual message does: Orbit stops
+  dispatching it and refuses its reports, and its workspace is the engineer's. Resending a message of the engineer's
+  that never reached the worker does the same, whether the resend starts the thread fresh or resumes it. Orbit's own
+  resumes of a taken-over worker still carry the fence; the terminal's are not counted on to.
+- **A process can stay after a normal turn.** Seen once while probing (a shell left in the workspace after a completed
+  turn); the sweep before the check ends it, so nothing changes the result under the check.
+- **Reads are fenced by a deny list.** Orbit denies the credential and personal-data stores it knows (keys and
+  tokens, the agent CLIs' homes, shell histories, mail, messages and browser profiles: `DENIED_IN_HOME` in
+  `src/main/shifts/dispatcher.ts`) and its own data root. Paths not denied stay readable: other projects in the home
+  folder and their `.env` files, for example. Nothing read leaves the Mac over the network, but what the worker reads
+  goes to its model provider in its context, as in any session, and can reach the engineer through the reviewed
+  result. Denying the whole home folder and allowing back only what a project's tools need is the stronger fence; it
+  needs the source repository's `.git` (a linked worktree reads it), the toolchain folders (nvm, pnpm's store, caches)
+  and a way to name more, so it is a separate decision.
+- **Ignored files are outside the binding.** The result tree leaves ignored files out (dependencies, build output,
+  caches), so the check runs over ignored content the worker could have changed in its turn (a patched dependency,
+  say), and a leftover process the sweep missed could change it during the check without changing the tree. Running
+  the check on a fresh checkout of the result tree, with the engineer's own dependency folders read-only, would close
+  it; that changes what a check can use, so it is a separate decision.
+- **Submodules are checked only empty.** The tree keeps a submodule as its commit id, never its files, so Orbit keeps
+  each one HEAD records as recorded and refuses a result with anything in its folder (a checkout, even at that commit,
+  loose files, a file or link in its place) before the check runs; a check that leaves something there binds nothing.
+  A fresh worktree leaves every submodule folder empty, so a project whose check needs its submodules ends partial.
+  Orbit runs no git inside a submodule folder: `git add` reads a checked-out submodule with a git of its own, which runs
+  that submodule's `core.fsmonitor` hook outside the fence whatever the parent git is told (probed), and the worker can
+  write that config. A new nested repository is refused the same way, and a `.gitmodules` telling git to ignore one
+  hides nothing: the diff that finds it asks for every submodule. Cleaning up a handed-back workspace from its card
+  reads no submodule either: one holding anything counts as uncommitted, so only the forced removal, which reads
+  nothing inside, takes it.
+- **No program the project's git config names runs for Orbit in a workspace.** A repository whose `core.hooksPath` is
+  relative (husky sets `.husky/_`) points every git started in a linked worktree at hooks inside that worktree, which
+  the worker can write. Probed: with a hook the worker could have written there, `git status`, `git add`, `git
+  update-ref` and `git reset` run in the workspace each ran it as the engineer, outside the fence. A filter driver whose
+  command reads the work tree (`sh ./tools/clean.sh`) is the same: the worker writes the script and the attributes that
+  send its files through it, and `git add`, `git reset` and `git status` each ran it (probed). So every git Orbit starts
+  on a shift's project runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false` given as command-line config,
+  which outranks the repository's own, and the git that reads a workspace's files (staging the result, the snapshot's
+  reset, the cleanup's status and the removal, whose plain form runs a status of its own inside) also leaves every
+  configured filter driver with no command (`workerGitEnv` and `workspaceGitEnv` in `src/main/shifts/workspace.ts`).
+  Git then stores files as they are, so a project whose committed files a configured filter converts (Git LFS's,
+  say) is refused at confirm and again at start: its result would store every such file changed. Supporting one would
+  mean staging the result inside the fence, a separate piece of work. The same hooks and filters still run for the
+  engineer's own git there, as in any checkout of that repository.
+- **`/tmp` is writable.** Tools need it; it is shared with the Mac's other processes.
+- **Codex itself is not sandboxed.** Only the commands it starts are; its own model calls and the MCP servers it
+  starts run as Orbit's child. That is why the user's MCP servers are off for a worker, and why its only server is
+  Orbit's relay, whose capability is checked against the attempt on every call.
+- **The cutoff is a dispatch cutoff.** At "Stop starting work at" Orbit starts nothing new and interrupts a running
+  worker. While Orbit is quit a worker's turn already under way runs to its end; the next launch checks it.
+- **A start waits for folder access.** Starting a worker reads the project's repository: the folder, its repository's
+  root and git folders (for a linked worktree, the main repository's) and any object store it borrows (a shared clone).
+  Each start reads those afresh from the folder's `.git`, as Orbit's git progress reads do (`gitDataMayBeTouched`), and
+  waits until macOS lets Orbit read each without asking, so no permission prompt appears while the engineer is away.
+  Confirming, with the engineer there to answer, counts as reading a protected folder and records its access.
+- **The source is read again at start.** A project whose repository or git folder is in `/tmp`, where a worker can
+  write, is refused at confirm and again at start; so is one whose confirmed commit, or the folder at that commit, is
+  gone by then, and one whose files a configured filter now converts. The item ends with that reason before any
+  worker starts.
+- **No tracker access for a worker in v1.** With the user's MCP servers off, a worker cannot read or update a ticket.
+  An item from a thread has no ticket of its own; allowing an item's tracker server is a later, separate grant.

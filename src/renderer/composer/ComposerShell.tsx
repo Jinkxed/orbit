@@ -1,5 +1,5 @@
 import { Button, HStack, HoverTooltip, Text } from '@orbit/design-system'
-import { ArrowUp, Mic, MicOff, PhoneOff, Square, VolumeX } from 'lucide-react'
+import { ArrowUp, Mic, MicOff, MoonStar, PhoneOff, Square, VolumeX } from 'lucide-react'
 import { useContext, useEffect, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { STOPPING } from '../../shared/runs'
@@ -82,6 +82,11 @@ export interface ComposerShellProps extends ShellProps {
   /** Where the session can take extra folders: the `+` menu's Add folder (PlusMenu, useExtraFolders). None without it. */
   folders?: FolderMenu | undefined
   /**
+   * Run as a shift, beside voice and Send (or Stop): called with the box's text, which stays in the box with its files.
+   * None without it.
+   */
+  onRunAsShift?: ((text: string) => void) | undefined
+  /**
    * The box's accessible name where another composer shares the screen (Tell Tasks); its Add, Send, Stop and voice
    * buttons name it too (labelled). Absent: "Message", with the plain button names.
    */
@@ -123,6 +128,7 @@ export function ComposerShell({
   resend = 0,
   draft,
   folders,
+  onRunAsShift,
   label,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
@@ -282,6 +288,11 @@ export function ComposerShell({
               {cost}
               {ratio && <RatioChip className={styles.ratio} />}
             </span>
+            {onRunAsShift && (
+              <HoverTooltip inline focusable={false} content="Run as a shift">
+                <Button hierarchy="ghost" size="sm" iconOnly startIcon={<MoonStar />} aria-label="Run as a shift" onClick={() => onRunAsShift(text)} />
+              </HoverTooltip>
+            )}
             {voice.available && <VoiceControls voice={voice} label={label} />}
             {showStop ? (
               <HoverTooltip inline focusable={false} content={stopping ? STOPPING : "Stop the session's turn"}>

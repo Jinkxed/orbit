@@ -42,7 +42,7 @@ export function gitPointerOf(folder: string): PointerRead {
  * is a file. Null when no `.git` is above it, or one names no git dir. `refused` when a `.git` could not be read (EPERM
  * included): a parent's answer would not be this folder's. Only the folder, its parents and that `.git` are read.
  */
-function readGitPointer(folder: string): PointerRead {
+export function readGitPointer(folder: string): PointerRead {
   for (let dir = folder; ; dir = dirname(dir)) {
     const git = join(dir, '.git')
     try {

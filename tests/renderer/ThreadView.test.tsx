@@ -2217,3 +2217,46 @@ describe("ThreadView's session cost", () => {
     await waitFor(async () => expect(await costChip()).toHaveTextContent(/^<\$0\.01$/))
   })
 })
+
+describe('ThreadView: Run as a shift', () => {
+  const canStart = { link: null, item: null, canStart: true, onView: vi.fn() }
+  const showWith = (t: SessionThread, shift: Parameters<typeof ThreadView>[0]['shift'] = canStart) => {
+    const f = fakeBridge(t)
+    const view = render(<ThreadView bridge={f.bridge} sessionRef={t.ref} onBack={vi.fn()} onShow={vi.fn()} shift={shift} />)
+    return { ...f, view }
+  }
+  const runAsShift = () => screen.queryByRole('button', { name: 'Run as a shift' })
+
+  it('is offered beside Stop while a turn runs, a tab stop like the rest, and Enter still sends', async () => {
+    const { fake } = showWith(thread({ title: 'Busy one', working: true, status: { text: 'Working', tone: 'tertiary' } }))
+    await screen.findByRole('heading', { name: 'Busy one' })
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    const button = runAsShift()!
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveAttribute('tabindex', '-1')
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'One more thing' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledTimes(1))
+  })
+
+  it('is offered on a thread with nothing in it yet', async () => {
+    showWith(thread({ title: 'Fresh one', thread: { items: [] } }))
+    await screen.findByRole('heading', { name: 'Fresh one' })
+    expect(runAsShift()).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Codex cannot run workers', thread({ title: 'No Codex' }), { ...canStart, canStart: false }],
+    ['a shift worker', thread({ title: 'No Codex', run: run({ id: 'r1', provider: 'codex', execution: 'shift' }) }), canStart],
+    ['the dot', thread({ title: 'No Codex', provider: 'dot', run: run({ id: 'r1', provider: 'dot' }) }), canStart],
+    // A shift links back to its source by the run Orbit drives: one from a session Orbit only observes would link to nothing.
+    ['a session Orbit only observes', thread({ title: 'No Codex', ref: OUTSIDE_REF, run: null }), canStart],
+    ['no shift context at all', thread({ title: 'No Codex' }), null],
+  ] as const)('is not offered when %s', async (_, t, shift) => {
+    showWith(t, shift)
+    await screen.findByRole('heading', { name: 'No Codex' })
+    expect(screen.getByRole('combobox', { name: 'Message' })).toBeInTheDocument()
+    expect(runAsShift()).toBeNull()
+  })
+})

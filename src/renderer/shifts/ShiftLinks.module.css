@@ -1,0 +1,8 @@
+/* A thread's shift line, under its top row: words, then its quiet actions, no fill. */
+.strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-md);
+  min-width: 0;
+}

@@ -1944,6 +1944,73 @@ describe('board channels', () => {
     })
   })
 
+  it('refuses to clean up a worktree holding a shift workspace, confirmed or not, until its item hands it back', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { createShift, releaseWorkspace, setItemWorkspace } = await import('../../src/main/store/shifts')
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'pipe' })
+    const repo = join(root, 'repo')
+    const wt = join(root, 'wt')
+    mkdirSync(repo)
+    git(repo, 'init', '-q', '-b', 'main')
+    writeFileSync(join(repo, 'README'), 'x')
+    git(repo, 'add', 'README')
+    git(repo, 'commit', '-q', '-m', 'init')
+    git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    mkdirSync(join(wt, 'src'))
+    const id = upsertExternalSession(db, { provider: 'claude', nativeRef: '00000000-0000-4000-8000-0000000000d3', folder: join(wt, 'src'), title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+    const { itemIds } = createShift(db, {
+      title: 'Exports', preset: 'away', timezone: 'UTC', startsAt: 1_000, stopStartingAt: 2_000, keepAwake: false, sourceRef: null, sourceRunId: null,
+      brief: { outcome: 'Fix it', context: '', reserved: [], check: '', pinned: [] },
+      items: [{ outcome: 'Fix it', sourceFolder: repo, model: 'gpt-6.1-terra', effort: null }],
+    })
+    // The item works in a subfolder of the worktree, written through the temp folder's link: the worktree, by its real
+    // path, holds it.
+    setItemWorkspace(db, itemIds[0]!, { workspace: join(wt, 'src'), branch: 'feat', baseCommit: 'b'.repeat(40) })
+    const refusal = "This worktree holds a shift's work: review it or take it over first"
+
+    await withBoard(async (call, sent) => {
+      await expect(call('orbit:board:cleanUpWorktree', 'outside', id, false)).rejects.toThrow(refusal)
+      await expect(call('orbit:board:cleanUpWorktree', 'outside', id, true)).rejects.toThrow(refusal)
+      expect(existsSync(join(wt, 'README'))).toBe(true)
+      expect(sent).toEqual([])
+      // Handed back (accepted, taken over or stopped): an ordinary worktree again.
+      releaseWorkspace(db, itemIds[0]!)
+      expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+      expect(existsSync(wt)).toBe(false)
+    })
+  })
+
+  it("cleans up a handed-back shift workspace without reading its submodules: one holding anything keeps it until forced", async () => {
+    const { upsertExternalSession } = await import('../../src/main/store/external')
+    const { workspacesDir } = await import('../../src/main/shifts/workspace')
+    const { git, tempRepo } = await import('./git/repo')
+    const project = await tempRepo('orbit-ipc-shift-')
+    const submodule = await tempRepo('orbit-ipc-shift-sub-')
+    try {
+      const { repo } = project
+      const wt = join(workspacesDir(), 'item-1')
+      await git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', submodule.repo, 'sub')
+      await git(repo, 'commit', '-q', '-m', 'sub')
+      mkdirSync(workspacesDir(), { recursive: true })
+      await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+      // The worker filled the submodule's folder; a check that read it would count it clean.
+      writeFileSync(join(wt, 'sub', 'notes.txt'), 'worker')
+      const id = upsertExternalSession(db, { provider: 'codex', nativeRef: '00000000-0000-4000-8000-0000000000d4', folder: wt, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
+
+      await withBoard(async (call) => {
+        expect(await call('orbit:board:cleanUpWorktree', 'outside', id, false)).toEqual({ status: 'kept', name: 'item-1', branch: 'feat', uncommitted: 1, unsaved: 0, running: 0 })
+        expect(existsSync(join(wt, 'sub', 'notes.txt'))).toBe(true)
+        expect(await call('orbit:board:cleanUpWorktree', 'outside', id, true)).toEqual({ status: 'removed', name: 'item-1', branch: 'feat' })
+        expect(existsSync(wt)).toBe(false)
+      })
+    } finally {
+      rmSync(project.root, { recursive: true, force: true })
+      rmSync(submodule.root, { recursive: true, force: true })
+    }
+  })
+
   it('marking a card done reads its folder where background work may not, and records the grant it got', async () => {
     const { mkdirSync } = await import('node:fs')
     const { upsertExternalSession } = await import('../../src/main/store/external')
@@ -2803,6 +2870,110 @@ describe('openrouter channels', () => {
     expect(await call('orbit:openrouter:refresh')).toEqual({ source: null, usage: null, error: null })
     expect(await call('orbit:openrouter:removeKey')).toEqual({ source: null, usage: null, error: null })
     await expect(call('orbit:openrouter:saveKey', 'sk-or-v1-0123456789abcdef')).rejects.toThrow('OpenRouter is not available in this launch')
+  })
+})
+
+describe('shifts channels', () => {
+  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+  const draft = {
+    title: 'Exports',
+    preset: 'away',
+    timezone: 'UTC',
+    startsAt: 1_000,
+    stopStartingAt: 2_000,
+    keepAwake: true,
+    sourceRunId: null,
+    folder: '/tmp/project',
+    model: 'gpt-6.1-terra',
+    effort: null,
+    brief: { outcome: 'Fix the export', context: '', reserved: ['Include archived?'], check: 'sh check.sh', pinned: ['tests'] },
+  }
+  const fakeShifts = () => ({
+    readiness: vi.fn(async () => ({ reason: null, uncommitted: ['notes.md'] })),
+    confirm: vi.fn(async () => ({}) as never),
+    stop: vi.fn(async () => {}),
+    answer: vi.fn(async () => {}),
+    takeOver: vi.fn(async () => true),
+    review: vi.fn(() => {}),
+  })
+
+  it('passes a well-formed draft on as a copy of its known fields only', async () => {
+    const shifts = fakeShifts()
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts })
+    await call('orbit:shifts:confirm', { ...draft, extra: 'dropped', brief: { ...draft.brief, extra: 'dropped' } })
+    expect(shifts.confirm).toHaveBeenCalledWith(draft)
+  })
+
+  it('refuses a malformed draft before the dispatcher sees it', async () => {
+    const shifts = fakeShifts()
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts })
+    for (const bad of [
+      null,
+      { ...draft, preset: 'forever' },
+      { ...draft, startsAt: '1000' },
+      { ...draft, stopStartingAt: Number.NaN },
+      { ...draft, keepAwake: 'yes' },
+      { ...draft, brief: { ...draft.brief, reserved: 'Include archived?' } },
+      { ...draft, brief: { ...draft.brief, reserved: Array.from({ length: 21 }, () => 'q') } },
+      { ...draft, brief: { ...draft.brief, outcome: 'x'.repeat(8001) } },
+      { ...draft, brief: undefined },
+    ]) {
+      await expect(call('orbit:shifts:confirm', bad)).rejects.toThrow('Invalid shift')
+    }
+    expect(shifts.confirm).not.toHaveBeenCalled()
+  })
+
+  it('checks ids, answers, reviews and folders for shape before the dispatcher sees them', async () => {
+    const shifts = fakeShifts()
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts })
+    await expect(call('orbit:shifts:stop', 42)).rejects.toThrow('Invalid shift id')
+    await expect(call('orbit:shifts:get', 42)).rejects.toThrow('Invalid shift id')
+    await expect(call('orbit:shifts:takeOver', '')).rejects.toThrow('Invalid shift id')
+    await expect(call('orbit:shifts:takeOver', 'x'.repeat(101))).rejects.toThrow('Invalid shift id')
+    await expect(call('orbit:shifts:answer', 'd1', 7)).rejects.toThrow('Invalid answer')
+    await expect(call('orbit:shifts:review', 'i1', 'approved')).rejects.toThrow('Invalid review')
+    await expect(call('orbit:shifts:readiness', 'relative/path')).rejects.toThrow('Invalid folder')
+    await expect(call('orbit:shifts:readiness', null)).rejects.toThrow('Invalid folder')
+    expect(shifts.stop).not.toHaveBeenCalled()
+    expect(shifts.takeOver).not.toHaveBeenCalled()
+    expect(shifts.answer).not.toHaveBeenCalled()
+    expect(shifts.review).not.toHaveBeenCalled()
+    expect(shifts.readiness).not.toHaveBeenCalled()
+    await call('orbit:shifts:stop', 's1')
+    await call('orbit:shifts:answer', 'd1', 'Keep them out')
+    await call('orbit:shifts:review', 'i1', 'rework')
+    expect(await call('orbit:shifts:readiness', '/tmp/project')).toEqual({ reason: null, uncommitted: ['notes.md'] })
+    expect(shifts.stop).toHaveBeenCalledWith('s1')
+    expect(shifts.answer).toHaveBeenCalledWith('d1', 'Keep them out')
+    expect(shifts.review).toHaveBeenCalledWith('i1', 'rework')
+  })
+
+  it('reads one shift by its id, listed or not, and nothing for an id no shift has', async () => {
+    const { createShift } = await import('../../src/main/store/shifts')
+    const { shiftId } = createShift(db, {
+      title: 'Exports',
+      preset: 'away',
+      timezone: 'UTC',
+      startsAt: 1_000,
+      stopStartingAt: 2_000,
+      keepAwake: false,
+      sourceRef: null,
+      sourceRunId: null,
+      brief: draft.brief,
+      items: [{ outcome: 'Fix the export', sourceFolder: '/tmp/project', model: 'gpt-6.1-terra', effort: null }],
+    })
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts: fakeShifts() })
+    expect(await call('orbit:shifts:get', shiftId)).toMatchObject({ id: shiftId, title: 'Exports', items: [{ outcome: 'Fix the export' }] })
+    expect(await call('orbit:shifts:get', 'no-such-shift')).toBeNull()
+  })
+
+  it('without a dispatcher the list is empty and every action says shifts are not available', async () => {
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS })
+    expect(await call('orbit:shifts:list')).toEqual([])
+    expect(await call('orbit:shifts:get', 's1')).toBeNull()
+    await expect(call('orbit:shifts:confirm', draft)).rejects.toThrow('Shifts are not available in this launch')
+    await expect(call('orbit:shifts:stop', 's1')).rejects.toThrow('Shifts are not available in this launch')
   })
 })
 

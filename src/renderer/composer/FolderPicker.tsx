@@ -24,11 +24,15 @@ export function folderLabels(folders: string[]): string[] {
   })
 }
 
-/** Where a new session runs: Scratch (a new folder of its own), a recent folder, or one picked in the native dialog. */
+/**
+ * Where a new session runs: Scratch (a new folder of its own), a recent folder, or one picked in the native dialog.
+ * Without `scratch`, Scratch is not offered (a shift needs a project of Chad's).
+ */
 export function FolderPicker({
   value,
   recent,
   disabled,
+  scratch = true,
   onChange,
   onChoose,
 }: {
@@ -36,6 +40,7 @@ export function FolderPicker({
   value: string | null
   recent: string[]
   disabled?: boolean
+  scratch?: boolean
   onChange(folder: string): void
   /** Opens the native folder dialog. */
   onChoose(): void
@@ -43,7 +48,7 @@ export function FolderPicker({
   const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
   const labels = folderLabels(recent)
   const items: MenuItem[] = [
-    { label: SCRATCH_LABEL, onSelect: () => onChange(SCRATCH) },
+    ...(scratch ? [{ label: SCRATCH_LABEL, onSelect: () => onChange(SCRATCH) }] : []),
     // A folder of Chad's that is itself called Scratch reads as its path, so the two rows never look (or key) alike.
     ...recent.map((f, i) => ({ label: labels[i] === SCRATCH_LABEL ? f : labels[i]!, onSelect: () => onChange(f) })),
     { label: CHOOSE_FOLDER, onSelect: onChoose },

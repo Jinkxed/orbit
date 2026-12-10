@@ -90,6 +90,11 @@ export type ComposerMode =
       }
       /** `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
       onClear?(): void
+      /**
+       * Run as a shift is offered beside Send (and Stop), and runs this with the box's unsent text, which it leaves in
+       * the box. Not offered without it.
+       */
+      onRunAsShift?(text: string): void
     }
   | {
       kind: 'tell'

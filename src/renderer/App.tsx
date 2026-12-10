@@ -19,7 +19,11 @@ import { familyMembers, familyOf, rowTitle, sessionFamilies, sideSessionsUnder }
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
-import { liveRunningAgents, runningNow } from './agents/running'
+import { liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
+import { Shifts } from './shifts/Shifts'
+import { findItem, shiftsCanStart, useShifts } from './shifts/useShifts'
+import type { ShiftItemView, ShiftView } from '../shared/shifts'
+import type { SessionRef } from '../shared/thread'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchBar } from './search/Search'
@@ -52,7 +56,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { VoiceProvider } from './voice/VoiceProvider'
-import { BOARD, HAS_COMPOSER, sessionView, viewFromKey, viewKey } from './views'
+import { BOARD, HAS_COMPOSER, sessionView, shiftView, SHIFTS, viewFromKey, viewKey } from './views'
 import { inertWhen } from './inert'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import styles from './App.module.css'
@@ -221,9 +225,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const at = Date.now()
     return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
   }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use.
-  // Read on every view, for the tab's count: those jobs and the standing agents running live.
-  const running = useMemo(() => runningNow(boardRows, now), [boardRows, now])
+  // Shifts, read on every view: the tab shows while Codex can run workers or any shift is on record, cards and threads
+  // link to theirs, and Running now lists their workers at work.
+  const shifts = useShifts(bridge)
+  const canStartShifts = shiftsCanStart(agents.detected)
+  // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use,
+  // and every shift worker at work. Read on every view, for the tab's count: those and the standing agents running live.
+  const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(boardRows, shifts ?? [])], [boardRows, now, shifts])
   const agentsCount = running.length + liveRunningAgents(orbit.standing, running)
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
@@ -310,6 +318,32 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const landingOn = (target: SearchTarget['view']) => (landing?.view === target ? landing : null)
   // A session a row points at (an agent's job, a site's publisher): its thread.
   const goToSession = ({ ref }: Pick<SiteSession, 'ref'>) => void orbit.viewSession(ref)
+  // A shift on the Shifts tab, from a card's shift line, a thread's strip or a worker's row in Running now.
+  const viewShift = (shiftId: string) => {
+    setSettingsSection(null)
+    void orbit.select(shiftView(shiftId))
+  }
+  // The shift whose brief opened the session on screen (its worker's, or the thread it came from). Its thread's Back
+  // returns to that brief while the view stays on that session's card, its family tabs included; any other view drops it.
+  const [openedFrom, setOpenedFrom] = useState<{ shiftId: string; sessionId: string } | null>(null)
+  const backToShift =
+    openedFrom && view.kind === 'session' && (view.ref.id === openedFrom.sessionId || (family !== null && familyMembers(family).some((m) => m.row.id === openedFrom.sessionId)))
+      ? openedFrom.shiftId
+      : null
+  useEffect(() => {
+    if (openedFrom && !backToShift) setOpenedFrom(null)
+  }, [openedFrom, backToShift])
+  // A session a shift's brief names, by its run when Orbit has one, else by its card key (`provider:nativeRef`) on the
+  // board.
+  const openShiftSession = (shiftId: string, runId: string | null, key: string | null) => {
+    const row = !runId && key ? boardRows.find((r) => r.cardKey === key) : undefined
+    const ref: SessionRef | null = runId ? { type: 'run', id: runId } : row ? { type: row.kind, id: row.id } : null
+    if (!ref) return
+    setOpenedFrom({ shiftId, sessionId: ref.id })
+    void orbit.viewSession(ref)
+  }
+  // The open session's shift: its row's link, the item it points at, and whether a shift can start from it.
+  const viewedShift = viewedRow?.shift ? findItem(shifts, viewedRow.shift.itemId) : null
   const openPinned = (key: string) => {
     setSettingsSection(null)
     const pin = pins.find((p) => p.card.key === key)
@@ -389,6 +423,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               forYouCount={forYouCount}
               agentsCount={agentsCount}
+              shifts={canStartShifts || (shifts?.length ?? 0) > 0}
               layout={layout}
               labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
               railWidth={orbit.railWidth}
@@ -528,6 +563,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onRefresh={orbit.refreshStanding}
                       onOpen={orbit.openStanding}
                       onGoTo={goToSession}
+                      onViewShift={viewShift}
                       focus={landingOn('agents')}
                       onFocused={() => setLanding(null)}
                     />
@@ -549,6 +585,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       focus={landingOn('sites')}
                       onFocused={() => setLanding(null)}
                     />
+                  ) : view.kind === 'shifts' ? (
+                    <Shifts
+                      bridge={bridge}
+                      shifts={shifts}
+                      selectedId={view.shiftId}
+                      canStart={canStartShifts}
+                      now={now}
+                      onSelect={(shiftId) => void orbit.select(shiftId ? shiftView(shiftId) : SHIFTS)}
+                      onOpenSession={(shift: ShiftView, item: ShiftItemView) => openShiftSession(shift.id, item.runId, item.sessionKey)}
+                      onOpenSource={(shift: ShiftView) => openShiftSession(shift.id, shift.sourceRunId, shift.sourceKey)}
+                    />
                   ) : view.kind === 'session' ? (
                     <div className={styles.threadView}>
                       <div
@@ -569,8 +616,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             opened={orbit.opened}
                             drafts={threadDrafts}
                             sideCosts={sideCosts}
+                            shift={{
+                              link: viewedRow?.shift ?? null,
+                              item: viewedShift?.item ?? null,
+                              canStart: canStartShifts,
+                              onView: viewShift,
+                            }}
                             wideDefault={orbit.threadWidth === 'wide'}
-                            onBack={() => void orbit.select(BOARD)}
+                            onBack={() => void orbit.select(backToShift ? shiftView(backToShift) : BOARD)}
+                            {...(backToShift ? { backTo: 'Shift' } : {})}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
                             // New Child Session starts under the card's top session, so it joins this card's tabs. A card
                             // whose top keeps one conversation of its own (the dot) takes none: no button, no `/clear`.
@@ -618,6 +672,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onSetRowDone={orbit.setRowDone}
                         onRenameRow={orbit.renameRow}
                         onViewSession={viewRow}
+                        onViewShift={viewShift}
                         fold={previousFold}
                         order={boardOrder}
                         layout={orbit.boardLayout}

@@ -310,11 +310,11 @@ describe('App', () => {
     expect(screen.queryByText('Checking runs from last time')).not.toBeInTheDocument()
   })
 
-  it('a stored view key that names no view opens the board, under Home, Tasks, Agents and Sites', async () => {
+  it('a stored view key that names no view opens the board, under Home, Tasks, Agents, Sites and Shifts', async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'vendor' } })} />)
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
     const nav = screen.getByRole('tablist', { name: 'Navigation' })
-    expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites'])
+    await waitFor(() => expect(within(nav).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Home', expect.stringMatching(/^Tasks\d*$/), expect.stringMatching(/^Agents\d*$/), 'Sites', 'Shifts']))
     expect(within(nav).getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     const main = within(screen.getByRole('main'))
     expect(await main.findByRole('listitem', { name: 'Rebuild the pricing workbook model' })).toBeInTheDocument()

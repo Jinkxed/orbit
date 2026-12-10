@@ -16,6 +16,47 @@ const GIT_TIMEOUT_MS = 10_000
  */
 export const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
 
+/** git options naming Orbit as the author of a commit it makes itself, so commit-tree never fails on a missing identity. */
+export const ORBIT_IDENTITY: readonly string[] = ['-c', 'user.name=Orbit', '-c', 'user.email=orbit@localhost']
+
+/**
+ * `pairs` as GIT_CONFIG_* variables, git config of command-line scope (over every config file): they take a key and its
+ * value apart, so a key with `=` in it (a filter driver's name) cannot slip past the way it could in `-c name=value`.
+ * They are numbered after any the environment already sets (Orbit takes the login shell's), which stay as they are.
+ */
+export function configEnv(pairs: readonly (readonly [string, string])[], env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (pairs.length === 0) return {}
+  const inherited = Number(env['GIT_CONFIG_COUNT'])
+  const from = Number.isInteger(inherited) && inherited > 0 ? inherited : 0
+  return Object.fromEntries([
+    ['GIT_CONFIG_COUNT', String(from + pairs.length)],
+    ...pairs.flatMap(([key, value], i) => [
+      [`GIT_CONFIG_KEY_${from + i}`, key],
+      [`GIT_CONFIG_VALUE_${from + i}`, value],
+    ]),
+  ])
+}
+
+/** The filter drivers configured where `folder` reads its config (any scope), by name; none on git's exit 1. */
+export async function filterDrivers(folder: string, options: GitOptions = {}): Promise<string[]> {
+  let keys: string
+  try {
+    keys = await git(folder, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'], options)
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 1) return []
+    throw err
+  }
+  return [...new Set(keys.split('\n').filter(Boolean).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))))]
+}
+
+/** Config leaving each named filter driver with no command and not required (for configEnv): git stores files as they are. */
+export const filtersOff = (names: readonly string[]): [string, string][] =>
+  names.flatMap((n): [string, string][] => [
+    [`filter.${n}.clean`, ''],
+    [`filter.${n}.process`, ''],
+    [`filter.${n}.required`, 'false'],
+  ])
+
 /** How a git command runs: `env` adds to the environment (GIT_ENV always applies). */
 interface GitOptions {
   timeout?: number
@@ -71,8 +112,7 @@ export async function squashMerged(cwd: string, commonDir: string, baseRef: stri
   const scratch = await mkdtemp(scratchPrefix())
   try {
     const env = { GIT_OBJECT_DIRECTORY: scratch, GIT_ALTERNATE_OBJECT_DIRECTORIES: alternateEntry(join(commonDir, 'objects')) }
-    // The identity is set so commit-tree never fails on it.
-    const squash = await git(cwd, ['-c', 'user.name=Orbit', '-c', 'user.email=orbit@localhost', 'commit-tree', `${commit}^{tree}`, '-p', base, '-m', 'squash'], { env })
+    const squash = await git(cwd, [...ORBIT_IDENTITY, 'commit-tree', `${commit}^{tree}`, '-p', base, '-m', 'squash'], { env })
     return (await git(cwd, ['cherry', baseRef, squash], { env })).startsWith('-')
   } finally {
     await rm(scratch, { recursive: true, force: true })

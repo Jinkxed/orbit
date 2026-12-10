@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -118,6 +119,18 @@ export function isInside(root: string, path: string): boolean {
 
 /** A path's realpath, or the path resolved as written when it does not resolve (missing, or unreadable). */
 export const realOrResolved = (path: string): Promise<string> => realpath(path).catch(() => resolve(path))
+
+/**
+ * realOrResolved, synchronously: every symlink resolved (realpath(3), so the on-disk letter case, as Codex keys projects),
+ * or the path resolved as written when it cannot be (it is gone).
+ */
+export const realOrSelf = (path: string): string => {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return resolve(path)
+  }
+}
 
 let realHomeOf: { home: string; real: Promise<string> } | null = null
 /** The home folder's real path (realOrResolved), resolved once for as long as HOME names the same folder. */

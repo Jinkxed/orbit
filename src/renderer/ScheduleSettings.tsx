@@ -13,7 +13,7 @@ type Settings = OrbitBridge['settings']
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-const SYSTEM_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
+export const SYSTEM_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /** Every IANA timezone the runtime knows, read once; underscores read as spaces. */
 let zones: { value: string; label: string }[] | null = null
@@ -23,7 +23,7 @@ const zoneOptions = (current: string) => {
   return zones.some((z) => z.value === current) ? zones : [{ value: current, label: current.replace(/_/g, ' ') }, ...zones]
 }
 
-const readSchedule = async (settings: Settings): Promise<WorkSchedule> => parseSchedule(await settings.get(SCHEDULE_KEY), SYSTEM_TZ)
+export const readSchedule = async (settings: Settings): Promise<WorkSchedule> => parseSchedule(await settings.get(SCHEDULE_KEY), SYSTEM_TZ)
 
 /** Why a start and end cannot be saved, or null when they can. */
 const timesProblem = (start: string, end: string) => {

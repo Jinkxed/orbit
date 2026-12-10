@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import {
-  appendEvent, createRun, getRun, listBoardRuns, listEventsForRun, openPending, setRunExtraFolders, setRunStatus,
+  appendEvent, createRun, getRun, isShiftRun, listBoardRuns, listEventsForRun, openPending, setRunExtraFolders, setRunStatus,
   storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
 import { RUN_FOLDERS_DAMAGED } from '../../../src/shared/extraFolders'
@@ -230,5 +230,18 @@ describe('extra folders', () => {
 
   it('reads [] from a run made without any', () => {
     expect(make().extraFolders).toEqual([])
+  })
+})
+
+describe('isShiftRun', () => {
+  it('is true only for a run started as a shift worker, and false for an unknown run', () => {
+    const worker = createRun(db, {
+      instruction: 'Work', provider: 'codex', model: 'gpt-5.5', effort: null, permissionProfile: 'auto', folder: '/tmp',
+      execution: 'shift',
+    })
+    expect(worker.execution).toBe('shift')
+    expect(isShiftRun(db, worker.id)).toBe(true)
+    expect(isShiftRun(db, newRun())).toBe(false)
+    expect(isShiftRun(db, 'nope')).toBe(false)
   })
 })

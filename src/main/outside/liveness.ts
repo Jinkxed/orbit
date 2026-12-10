@@ -84,6 +84,62 @@ export async function ps(args: string[], env?: NodeJS.ProcessEnv): Promise<strin
   }
 }
 
+/** Room for every process's full command line in one listing. */
+const LISTING_BYTES = 64 * 1024 * 1024
+
+/**
+ * Runs a system-wide listing program from / (so lsof never counts itself inside a folder asked about) to its end, with
+ * no time limit: process starts wait on the process. Exit 1 with output is a partial listing (lsof could not read some
+ * processes); any other failure rejects, so a failed listing never passes as "nothing running".
+ */
+function listing(command: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile(command, args, { cwd: '/', encoding: 'utf8', maxBuffer: LISTING_BYTES }, (err, out) => {
+      if (err && !((err as { code?: unknown }).code === 1 && out)) return reject(err)
+      resolve(out)
+    }),
+  )
+}
+
+/** A process as ps lists it. */
+export interface ListedProcess {
+  ppid: number
+  pgid: number
+  /** Its whole command line. */
+  command: string
+}
+
+/** Every process at one moment (listProcesses). */
+export interface ProcessListing {
+  table: Map<number, ListedProcess>
+  /** The working folder of each process lsof could read, by pid, as lsof reports it (the resolved path). */
+  cwds: Map<number, string>
+  /** Orbit's own process and its ancestors. */
+  ours: Set<number>
+}
+
+/** Read only: every process with its parent, group and command line (one ps), and its working folder (one lsof). */
+export async function listProcesses(): Promise<ProcessListing> {
+  const [procs, folders] = await Promise.all([
+    listing('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,pgid=,command=']),
+    listing('/usr/sbin/lsof', ['-b', '-w', '-d', 'cwd', '-Fpn']),
+  ])
+  const table = new Map<number, ListedProcess>()
+  for (const line of procs.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)$/.exec(line)
+    if (m) table.set(Number(m[1]), { ppid: Number(m[2]), pgid: Number(m[3]), command: m[4]! })
+  }
+  const cwds = new Map<number, string>()
+  let pid = 0
+  for (const line of folders.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n')) cwds.set(pid, line.slice(1))
+  }
+  const ours = new Set<number>()
+  for (let p = process.pid; p > 1 && !ours.has(p); p = table.get(p)?.ppid ?? 0) ours.add(p)
+  return { table, cwds, ours }
+}
+
 /** One spelling of a start time: ps pads a one-digit day with a space, the record may not. */
 const normalizeStart = (s: string): string => s.trim().replace(/\s+/g, ' ')
 

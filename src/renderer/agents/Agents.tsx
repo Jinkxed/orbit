@@ -25,6 +25,8 @@ export interface AgentsProps {
   onOpen(key: string, runId?: string): Promise<unknown>
   /** Shows a session in Orbit: a running job's, or a standing agent's that is one (StandingAgent.session). */
   onGoTo(target: Pick<RunningJob, 'ref'>): void
+  /** Shows a shift worker's shift on the Shifts tab (View shift on its row). */
+  onViewShift?(shiftId: string): void
   /** A standing agent to land on (a search result picked, by its key): it flashes once the tab lists it. */
   focus?: LandOn | null
   /** The landing was handled, so a later return to the tab does not repeat it. */
@@ -51,12 +53,12 @@ const STANDING_SECTIONS = [
 
 /**
  * The Agents tab: what runs for Chad without him. Scheduled (standing agents with a schedule), In the cloud (cloud runs,
- * which have none), and Running now (every background job on the board's sessions). Each section hides
+ * which have none), and Running now (every background job on the board's sessions, and each shift worker at work). Each section hides
  * when empty; a source that could not be read says so in its
  * section's place; with nothing at all, one quiet line. The tab manages nothing: Open reaches each provider's app, or
  * the agent's session in Orbit when it is one (the dot).
  */
-export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGoTo, focus = null, onFocused }: AgentsProps) {
+export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   useLandOn(pageRef, focus, standing !== null, onFocused)
   // A click while a refresh runs asks again (main stops a fetch that hangs and starts anew); the spinner follows the
@@ -117,7 +119,7 @@ export function Agents({ standing, errors, running, now, onRefresh, onOpen, onGo
       {running.length > 0 && (
         <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={running.length} problems={[]}>
           {running.map((job) => (
-            <RunningRow key={job.key} job={job} now={now} onGoTo={onGoTo} />
+            <RunningRow key={job.key} job={job} now={now} onGoTo={onGoTo} onViewShift={onViewShift} />
           ))}
         </Section>
       )}

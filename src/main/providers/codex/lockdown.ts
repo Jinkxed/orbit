@@ -104,16 +104,17 @@ export function mcpServerCache(): (request: RequestFn, configPath: string) => Pr
  * The thread settings of a run with no tools: read-only sandbox, approvals never asked, every DISABLED_FEATURES flag
  * off, and the user's own MCP servers off. Housekeeping adds ephemeral: true; the Tasks session keeps its thread.
  */
-export function codexLockdown(userServers: string[]): Pick<ThreadStartParams, 'sandbox' | 'approvalPolicy' | 'config'> {
+export function codexLockdown(userServers: readonly string[]): Pick<ThreadStartParams, 'sandbox' | 'approvalPolicy' | 'config'> {
   return { sandbox: 'read-only', approvalPolicy: 'never', config: threadConfig(userServers) }
 }
 
-export function threadConfig(userServers: string[]): NonNullable<ThreadStartParams['config']> {
+/** The lockdown's thread config, which a shift worker's fence goes over (contained.ts codexContained). */
+export function threadConfig(userServers: readonly string[]) {
   return {
     // config.toml's `notify` program (Chad's computer-use client) runs after every turn unless replaced (probed).
     notify: [],
     web_search: 'disabled',
     features: Object.fromEntries(DISABLED_FEATURES.map((f) => [f, false])),
     mcp_servers: Object.fromEntries(userServers.map((name) => [name, { enabled: false }])),
-  }
+  } satisfies NonNullable<ThreadStartParams['config']>
 }

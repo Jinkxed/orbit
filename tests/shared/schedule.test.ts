@@ -3,6 +3,7 @@ import {
   SCHEDULE_KEY,
   defaultSchedule,
   formatHours,
+  nextWorkdayStart,
   parseSchedule,
   scheduledMs,
   weekHours,
@@ -158,6 +159,54 @@ describe('scheduledMs', () => {
     process.env.TZ = 'America/New_York'
     // Saturday 2026-12-05 00:00 to Sunday 00:00 Tokyo is Friday 15:00Z to Saturday 15:00Z.
     expect(scheduledMs(tokyo, at('2026-12-04T15:00:00Z'), at('2026-12-05T15:00:00Z'))).toBe(0)
+  })
+})
+
+describe('nextWorkdayStart', () => {
+  // Thursday 2026-12-10 in Los Angeles; 09:00 PST is 17:00Z.
+  it('is today\'s start on a work day before it', () => {
+    expect(nextWorkdayStart(la, at('2026-12-10T16:00:00Z'))).toBe(at('2026-12-10T17:00:00Z'))
+  })
+
+  it('is the next work day\'s start from the start itself or after it', () => {
+    expect(nextWorkdayStart(la, at('2026-12-10T17:00:00Z'))).toBe(at('2026-12-11T17:00:00Z'))
+    expect(nextWorkdayStart(la, at('2026-12-10T18:00:00Z'))).toBe(at('2026-12-11T17:00:00Z'))
+  })
+
+  it('skips the weekend: from Friday after the start, Saturday or Sunday, it is Monday', () => {
+    expect(nextWorkdayStart(la, at('2026-12-11T18:00:00Z'))).toBe(at('2026-12-14T17:00:00Z'))
+    expect(nextWorkdayStart(la, at('2026-12-12T16:00:00Z'))).toBe(at('2026-12-14T17:00:00Z'))
+    expect(nextWorkdayStart(la, at('2026-12-13T20:00:00Z'))).toBe(at('2026-12-14T17:00:00Z'))
+  })
+
+  it('is a week on when the only work day is today and its start has passed', () => {
+    expect(nextWorkdayStart({ ...la, days: [4] }, at('2026-12-10T18:00:00Z'))).toBe(at('2026-12-17T17:00:00Z'))
+  })
+
+  it('is null with no work days', () => {
+    expect(nextWorkdayStart({ ...la, days: [] }, at('2026-12-10T16:00:00Z'))).toBeNull()
+  })
+
+  it('reads the day and the start in the schedule\'s timezone, not the system\'s', () => {
+    process.env.TZ = 'Asia/Kolkata'
+    // The same instant is Thursday 08:00 in Los Angeles and Friday 01:00 in Tokyo; Friday is the only work day.
+    const from = at('2026-12-10T16:00:00Z')
+    expect(nextWorkdayStart({ ...la, days: [5] }, from)).toBe(at('2026-12-11T17:00:00Z'))
+    expect(nextWorkdayStart({ ...tokyo, days: [5] }, from)).toBe(at('2026-12-11T00:00:00Z'))
+    // Thursday 09:00 has not come in Los Angeles; in Tokyo it is already Friday, before its 09:00.
+    expect(nextWorkdayStart(la, from)).toBe(at('2026-12-10T17:00:00Z'))
+    expect(nextWorkdayStart(tokyo, from)).toBe(at('2026-12-11T00:00:00Z'))
+  })
+
+  it('places the start by local time across the DST changes', () => {
+    // Friday 2026-03-06 18:00 PST to Monday 2026-03-09 09:00 PDT (16:00Z).
+    expect(nextWorkdayStart(la, at('2026-03-07T02:00:00Z'))).toBe(at('2026-03-09T16:00:00Z'))
+    // Friday 2026-10-30 18:00 PDT to Monday 2026-11-02 09:00 PST (17:00Z).
+    expect(nextWorkdayStart(la, at('2026-10-31T01:00:00Z'))).toBe(at('2026-11-02T17:00:00Z'))
+  })
+
+  it('a start the clock skips (02:30 on the spring change) comes at the change, 03:00 PDT', () => {
+    expect(nextWorkdayStart({ ...la, days: [0], start: '02:30' }, at('2026-03-07T20:00:00Z'))).toBe(at('2026-03-08T10:00:00Z'))
   })
 })
 

@@ -29,6 +29,17 @@ import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
 import { keyFromPaste, NO_OPENROUTER, type OpenRouterStatus } from '../../shared/openrouter'
 import {
+  answerProblem,
+  canReview,
+  SETTLED_PHASES,
+  shiftLinksOf,
+  shiftOpen,
+  type ShiftDraft,
+  type ShiftItemView,
+  type ShiftReadiness,
+  type ShiftView,
+} from '../../shared/shifts'
+import {
   AGENT_PREFERRED_KEY,
   type DetectedAgents,
   everyAgent,
@@ -179,6 +190,12 @@ export interface FixtureSeed {
   dot?: DotStatus
   /** OpenRouter's key and spend; none seeded: no key. */
   openrouter?: OpenRouterStatus
+  /** Shifts as main lists them, newest first; none seeded: none. */
+  shifts?: ShiftView[]
+  /** What a folder's readiness check finds, by folder; absent: ready, with nothing uncommitted. */
+  shiftReadiness?: Record<string, ShiftReadiness>
+  /** The board row each seeded run was started under, by run id (a shift's worker under its source thread); none: none. */
+  runParents?: Record<string, string>
   /** Why making a pairing code fails; absent: it makes one that works for 10 minutes. */
   remoteControlPairError?: string
   /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
@@ -351,7 +368,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** A run that continues an outside session's history (a fork, or one Orbit took over): that history comes first. */
   const runHistory = new Map<string, ThreadItem[]>(Object.entries(clone(seed.runThreads ?? {})))
   /** The board row each run started from a thread view was started under (main keeps runs.parent_ref; the fixture's rows have no native refs). */
-  const runParents = new Map<string, string>()
+  const runParents = new Map<string, string>(Object.entries(seed.runParents ?? {}))
+  /** Shifts as main keeps them, newest first; each run's board row carries its link (main's shiftLinks). */
+  let shiftList: ShiftView[] = clone(seed.shifts ?? [])
   const listeners = new Set<(e: ChangeEvent) => void>()
   /** Chad's board arrangement, kept like main's board_groups and board_cards (a dissolved group is gone). */
   const boardGroups: BoardGroup[] = clone(seed.board?.groups ?? [])
@@ -640,6 +659,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const at = r.lastEventAt ?? r.startedAt
     const waitingReason = runWaitingReason(r, openPending(r.id).map((p) => p.kind))
     const route = modelRoute(r.model, r.provider)
+    const shift = shiftLinksOf(shiftList).get(r.id)
     return {
       id: r.id,
       kind: 'run',
@@ -666,6 +686,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       ...(seed.runCosts?.[r.id] ? { cost: clone(seed.runCosts[r.id]!) } : {}),
       // As main's routeField: a run on a routed model (OpenRouter's) carries the route for its mark.
       ...(route ? { route } : {}),
+      // As main's shiftLinks: a worker's run its item, the thread a shift was handed off from that shift.
+      ...(shift ? { shift } : {}),
     }
   }
 
@@ -1369,6 +1391,103 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           return set({ source: 'keychain', usage: { label: null, total: 0, daily: 0, weekly: 0, monthly: 0, limit: null, remaining: null }, error: null })
         },
         removeKey: async () => set(NO_OPENROUTER),
+      }
+    })(),
+    // Like main, over the seeded shifts: a confirmed shift is queued (nothing works it here), Stop stops what is not
+    // settled and a worker held on a decision, an answer is taken only while its item waits on it and resumes it while
+    // its window is open (after it, hands it back), and a review is kept on a handed-back item not reviewed yet.
+    shifts: (() => {
+      // A shift's change is also the board rows' (their shift links), as main broadcasts both.
+      const changed = () => {
+        emit({ kind: 'shifts' })
+        emit({ kind: 'sessions' })
+      }
+      const itemOf = (itemId: string) => shiftList.flatMap((s) => s.items).find((i) => i.id === itemId)
+      return {
+        list: async () => clone(shiftList),
+        get: async (shiftId: string) => clone(shiftList.find((s) => s.id === shiftId) ?? null),
+        readiness: async (folder: string) => clone(seed.shiftReadiness?.[folder] ?? { reason: null, uncommitted: [] }),
+        confirm: async (draft: ShiftDraft) => {
+          const now = new Date().toISOString()
+          const shift: ShiftView = {
+            id: crypto.randomUUID(),
+            title: draft.title,
+            preset: draft.preset,
+            timezone: draft.timezone,
+            startsAt: new Date(draft.startsAt).toISOString(),
+            stopStartingAt: new Date(draft.stopStartingAt).toISOString(),
+            keepAwake: draft.keepAwake,
+            sourceKey: null,
+            sourceRunId: draft.sourceRunId,
+            brief: clone(draft.brief),
+            briefRevision: 1,
+            createdAt: now,
+            cancelledAt: null,
+            finishedAt: null,
+            state: draft.startsAt > Date.now() ? 'upcoming' : 'active',
+            items: [
+              {
+                id: crypto.randomUUID(),
+                outcome: draft.brief.outcome,
+                phase: 'queued',
+                phaseDetail: null,
+                runId: null,
+                sessionKey: null,
+                sourceFolder: draft.folder,
+                workspace: null,
+                branch: null,
+                baseCommit: null,
+                decisions: [],
+                verification: null,
+                checkpoints: [],
+                summary: null,
+                repairs: 0,
+                review: null,
+              },
+            ],
+          }
+          shiftList = [shift, ...shiftList]
+          changed()
+          return clone(shift)
+        },
+        stop: async (shiftId: string) => {
+          const shift = shiftList.find((s) => s.id === shiftId)
+          if (!shift || shift.cancelledAt) return
+          shift.cancelledAt = shift.finishedAt = new Date().toISOString()
+          shift.state = 'past'
+          for (const item of shift.items) if (!SETTLED_PHASES.has(item.phase) || item.phase === 'needs_decision') item.phase = 'stopped'
+          changed()
+        },
+        answer: async (decisionId: string, answer: string) => {
+          const shift = shiftList.find((s) => s.items.some((i) => i.decisions.some((d) => d.id === decisionId)))
+          const item = shift?.items.find((i) => i.decisions.some((d) => d.id === decisionId))
+          const decision = item?.decisions.find((d) => d.id === decisionId)
+          if (!shift || !item || !decision) throw new Error('That decision is gone')
+          if (decision.answer !== null) throw new Error('That decision already has an answer')
+          const problem = answerProblem(item.phase)
+          if (problem) throw new Error(problem)
+          decision.answer = answer.trim()
+          decision.answeredAt = new Date().toISOString()
+          if (item.decisions.every((d) => d.answer !== null)) {
+            const resumes = shiftOpen(shift, Date.now())
+            item.phase = resumes ? 'running' : 'partial'
+            item.phaseDetail = resumes ? 'Resuming with your answer' : 'Answered after the shift stopped starting work: take over to continue'
+          }
+          changed()
+        },
+        takeOver: async (itemId: string) => {
+          const item = itemOf(itemId)
+          if (!item || item.phase === 'taken_over' || item.phase === 'stopped') return false
+          item.phase = 'taken_over'
+          changed()
+          return true
+        },
+        review: async (itemId: string, review: 'accepted' | 'rework') => {
+          const item = itemOf(itemId)
+          if (!item || !canReview(item)) throw new Error('Only a handed-back item awaiting review is reviewed')
+          item.review = review
+          changed()
+        },
       }
     })(),
     // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
@@ -2208,6 +2327,249 @@ export function withHandoffPreview(seed: FixtureSeed, name: string | null, now =
           { kind: 'assistant', id: 'h2-6', text: 'Fixed: the switch updates every tier.', at: ago(2) },
         ],
       },
+    },
+  }
+}
+
+/**
+ * Shifts in every state, for the Shifts tab, Home's cards, Running now and the thread strip (the preview adds them unless
+ * `?shifts=none`): last night's Night Shift handed off from a Claude thread, back with a decision outstanding, a result
+ * whose check passed and was committed, and one whose check failed; a While I'm away shift with its worker at work; and
+ * tonight's Night Shift, queued. Its workers are Codex runs under the thread they came from.
+ */
+export function withShiftsPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name === 'none') return seed
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const ahead = (min: number) => new Date(now + min * 60_000).toISOString()
+  const ledger = '/Users/you/work/ledger'
+  const shiftsRoot = '/Users/you/Library/Application Support/Orbit/Data/shifts'
+  const run = (id: string, provider: Run['provider'], title: string, extra: Partial<Run>): Run => ({
+    id,
+    provider,
+    model: DEFAULT_MODEL[provider].model,
+    effort: defaultEffort(DEFAULT_MODEL[provider].model),
+    fast: false,
+    permissionProfile: 'auto',
+    folder: ledger,
+    extraFolders: [],
+    extraFoldersSet: false,
+    nativeRef: `native-${id}`,
+    origin: 'orbit',
+    status: 'idle',
+    error: null,
+    startedAt: ago(60),
+    lastEventAt: ago(30),
+    endedAt: null,
+    hasOutput: true,
+    outputSeenAt: null,
+    title,
+    generatedTitle: null,
+    sessionTitle: null,
+    sessionSync: null,
+    waitsOnYou: false,
+    outside: null,
+    ...extra,
+  })
+  const worker = (id: string, title: string, slug: string, extra: Partial<Run>): Run =>
+    run(id, 'codex', title, { execution: 'shift', folder: `${shiftsRoot}/night/${slug}`, ...extra })
+  const ev = (runId: string, seq: number, minAgo: number, event: NormalizedEvent): RunEvent => ({ runId, seq, at: ago(minAgo), event })
+  const say = (role: 'user' | 'assistant', text: string): NormalizedEvent => ({ type: 'message', role, text, final: true })
+  const item = (id: string, outcome: string, over: Partial<ShiftItemView>): ShiftItemView => ({
+    id,
+    outcome,
+    phase: 'queued',
+    phaseDetail: null,
+    runId: null,
+    sessionKey: null,
+    sourceFolder: ledger,
+    workspace: null,
+    branch: null,
+    baseCommit: '4b067c7e2a9d18f05c3b6a7e1d4f9c2b8a6e3d10',
+    decisions: [],
+    verification: null,
+    checkpoints: [],
+    summary: null,
+    repairs: 0,
+    review: null,
+    ...over,
+  })
+  const check = 'pnpm vitest run tests/export'
+  const nightOutcome = 'Keep archived rows in the CSV export, stream it instead of building it in memory, and speed up its query'
+  const night: ShiftView = {
+    id: 'shift-night-1',
+    title: 'Export fixes',
+    preset: 'night',
+    timezone: 'America/Los_Angeles',
+    startsAt: ago(60 * 15),
+    stopStartingAt: ago(60 * 2),
+    keepAwake: true,
+    sourceKey: 'claude:native-sh-src',
+    sourceRunId: 'sh-src',
+    brief: {
+      outcome: nightOutcome,
+      context: 'Finance reconciles the monthly export against the ledger, so totals must not change. The export lives in src/export.',
+      reserved: ['How archived rows count toward totals', 'Any change to the CSV column order'],
+      check,
+      pinned: ['tests/export/fixtures', 'tests/export/totals.test.ts'],
+    },
+    briefRevision: 1,
+    createdAt: ago(60 * 15),
+    cancelledAt: null,
+    finishedAt: ago(60 * 2),
+    state: 'past',
+    items: [
+      item('item-archived', 'Keep archived rows in the CSV export, marked by a status column', {
+        phase: 'needs_decision',
+        runId: 'sh-w1',
+        sessionKey: 'codex:native-sh-w1',
+        workspace: `${shiftsRoot}/night/archived-rows`,
+        branch: 'shift/archived-rows',
+        decisions: [
+          {
+            id: 'decision-totals',
+            itemId: 'item-archived',
+            question: 'Archived rows have no invoice total. Export them with an empty total, or with the total they had before they were archived?',
+            recommended: 'An empty total, so the export sums still match the ledger',
+            consequence: 'Using the old totals changes the monthly sums finance reconciles against.',
+            answer: null,
+            answeredAt: null,
+            createdAt: ago(60 * 9),
+          },
+        ],
+        checkpoints: [
+          { note: 'Found the filter in src/export/rows.ts that drops archived rows', at: ago(60 * 12) },
+          { note: 'Added the status column; asking about totals before changing any sums', at: ago(60 * 9) },
+        ],
+      }),
+      item('item-stream', 'Stream the CSV export instead of building it in memory', {
+        phase: 'ready',
+        runId: 'sh-w2',
+        sessionKey: 'codex:native-sh-w2',
+        workspace: `${shiftsRoot}/night/stream-export`,
+        branch: 'shift/stream-export',
+        summary: 'The export now writes rows to the response as it reads them, so a 200k-row ledger no longer holds the whole file in memory. Added a test that streams 50k rows.',
+        checkpoints: [
+          { note: 'Replaced the string builder with a row stream', at: ago(60 * 11) },
+          { note: 'Added the 50k-row streaming test', at: ago(60 * 8) },
+        ],
+        verification: {
+          id: 'check-stream',
+          command: check,
+          result: 'passed',
+          exitCode: 0,
+          inputTree: '3f9a1c27e8b4d6052c1e9f7a2b3c4d5e6f708192',
+          baseCommit: '4b067c7e2a9d18f05c3b6a7e1d4f9c2b8a6e3d10',
+          snapshotCommit: 'a7d2e91f04c3b8e6d5a1f2e3d4c5b6a7980716f5',
+          logPath: `${shiftsRoot}/night/stream-export/check.log`,
+          detail: '43 tests passed',
+          ranAt: ago(60 * 7),
+        },
+      }),
+      item('item-query', 'Speed up the export query for large ledgers', {
+        phase: 'check_failed',
+        runId: 'sh-w3',
+        sessionKey: 'codex:native-sh-w3',
+        workspace: `${shiftsRoot}/night/export-query`,
+        branch: 'shift/export-query',
+        repairs: 1,
+        summary: 'Replaced the per-row lookups with one joined query. The totals test still fails after one repair.',
+        checkpoints: [{ note: 'Joined the invoice lookup into the export query', at: ago(60 * 10) }],
+        verification: {
+          id: 'check-query',
+          command: check,
+          result: 'failed',
+          exitCode: 1,
+          inputTree: '9c4e2a7b1d3f5e6a8b0c2d4e6f8a0b1c3d5e7f90',
+          baseCommit: '4b067c7e2a9d18f05c3b6a7e1d4f9c2b8a6e3d10',
+          snapshotCommit: null,
+          logPath: `${shiftsRoot}/night/export-query/check.log`,
+          detail: '2 tests failed in tests/export/totals.test.ts: the monthly totals now count archived rows',
+          ranAt: ago(60 * 5),
+        },
+      }),
+    ],
+  }
+  const away: ShiftView = {
+    id: 'shift-away-1',
+    title: 'Audit log pagination',
+    preset: 'away',
+    timezone: 'America/Los_Angeles',
+    startsAt: ago(30),
+    stopStartingAt: ahead(180),
+    keepAwake: true,
+    sourceKey: null,
+    sourceRunId: null,
+    brief: { outcome: 'Add cursor pagination to the audit log API', context: '', reserved: [], check: 'pnpm test -- audit', pinned: [] },
+    briefRevision: 1,
+    createdAt: ago(35),
+    cancelledAt: null,
+    finishedAt: null,
+    state: 'active',
+    items: [
+      item('item-audit', 'Add cursor pagination to the audit log API', {
+        phase: 'running',
+        runId: 'sh-w4',
+        sessionKey: 'codex:native-sh-w4',
+        workspace: `${shiftsRoot}/away/audit-pagination`,
+        branch: 'shift/audit-pagination',
+        checkpoints: [{ note: 'Read the audit log handler and its tests', at: ago(20) }],
+      }),
+    ],
+  }
+  const tonight: ShiftView = {
+    id: 'shift-night-2',
+    title: 'Date library upgrade',
+    preset: 'night',
+    timezone: 'America/Los_Angeles',
+    startsAt: ahead(60 * 6),
+    stopStartingAt: ahead(60 * 20),
+    keepAwake: true,
+    sourceKey: null,
+    sourceRunId: null,
+    brief: { outcome: 'Upgrade the date library and fix what breaks', context: '', reserved: ['Dropping support for any locale'], check: 'pnpm test', pinned: [] },
+    briefRevision: 1,
+    createdAt: ago(10),
+    cancelledAt: null,
+    finishedAt: null,
+    state: 'upcoming',
+    items: [item('item-dates', 'Upgrade the date library and fix what breaks', {})],
+  }
+  return {
+    ...seed,
+    runs: [
+      ...(seed.runs ?? []),
+      run('sh-src', 'claude', 'Fix the CSV export dropping archived rows', { startedAt: ago(60 * 16), lastEventAt: ago(60 * 15), outputSeenAt: ago(60 * 15) }),
+      worker('sh-w1', 'Keep archived rows in the CSV export', 'archived-rows', { startedAt: ago(60 * 14), lastEventAt: ago(60 * 9) }),
+      worker('sh-w2', 'Stream the CSV export', 'stream-export', { startedAt: ago(60 * 14), lastEventAt: ago(60 * 7) }),
+      worker('sh-w3', 'Speed up the export query', 'export-query', { startedAt: ago(60 * 14), lastEventAt: ago(60 * 5) }),
+      run('sh-w4', 'codex', 'Add cursor pagination to the audit log API', {
+        execution: 'shift',
+        folder: `${shiftsRoot}/away/audit-pagination`,
+        status: 'running',
+        hasOutput: false,
+        startedAt: ago(28),
+        lastEventAt: ago(1),
+      }),
+    ],
+    events: [
+      ...(seed.events ?? []),
+      ev('sh-src', 1, 60 * 16, say('user', 'The CSV export drops archived rows. Keep them, stream the export instead of building it in memory, and speed up the query for big ledgers.')),
+      ev('sh-src', 2, 60 * 15, say('assistant', 'Three changes: keep archived rows with a status column, stream rows to the response, and replace the per-row lookups with one query. Totals must not move.')),
+      ev('sh-w1', 1, 60 * 14, say('user', 'Keep archived rows in the CSV export, marked by a status column.')),
+      ev('sh-w1', 2, 60 * 9, say('assistant', 'Archived rows have no invoice total. I am asking how they should count before changing any sums.')),
+      ev('sh-w2', 1, 60 * 14, say('user', 'Stream the CSV export instead of building it in memory.')),
+      ev('sh-w2', 2, 60 * 7, say('assistant', 'The export streams rows now, and a 50k-row test covers it.')),
+      ev('sh-w3', 1, 60 * 14, say('user', 'Speed up the export query for large ledgers.')),
+      ev('sh-w3', 2, 60 * 5, say('assistant', 'One joined query replaces the per-row lookups. The totals test fails: the totals now count archived rows.')),
+      ev('sh-w4', 1, 28, say('user', 'Add cursor pagination to the audit log API.')),
+      ev('sh-w4', 2, 20, { type: 'tool.started', name: 'shell', summary: 'rg -n "auditLog" src/api' }),
+      ev('sh-w4', 3, 1, { type: 'tool.started', name: 'apply_patch', summary: 'src/api/audit.ts' }),
+    ],
+    runParents: { ...seed.runParents, 'sh-w1': 'sh-src', 'sh-w2': 'sh-src', 'sh-w3': 'sh-src' },
+    shifts: [tonight, away, night, ...(seed.shifts ?? [])],
+    shiftReadiness: {
+      ...seed.shiftReadiness,
+      [ledger]: { reason: null, uncommitted: ['src/export/rows.ts', 'notes/export-todo.md'] },
     },
   }
 }

@@ -1,0 +1,260 @@
+/* The Shifts tab: the rail of shifts beside the picked one's brief, as Settings lays out its sections. Settings' size
+   container, so at narrow widths the two take turns. */
+.page {
+  composes: page from '../Settings.module.css';
+}
+
+/* The row sits one level inside the size container: a container's own @container rules cannot restyle it. Not Settings'
+   frame, which stacks its sidebar over the section at narrow widths where this one takes turns. */
+.frame {
+  display: flex;
+  height: 100%;
+}
+
+/* The list on the navigation's own tinted surface, ruled off as Settings' sidebar is. Wider than that sidebar (248px),
+   for shift titles, and inset from the top as the brief is, so the two titles line up. */
+.rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--padding-xl);
+  box-sizing: border-box;
+  width: 280px;
+  padding: var(--padding-3xl) var(--padding-md) var(--padding-xl);
+  position: relative;
+  overflow-y: auto;
+  background: var(--sidebar-bg);
+  border-right: var(--border-width-thin) solid var(--border-primary);
+}
+
+.page :is(h1, h2, h3, p) {
+  margin: 0;
+}
+
+/* The title and New shift, at the rows' inset. */
+.railHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-lg);
+  padding: 0 var(--padding-md);
+}
+
+.empty {
+  padding: 0 var(--padding-md);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.sectionHead {
+  padding: 0 var(--padding-md);
+}
+
+/* A shift's title on its tab's one line, cut with an ellipsis: clamped rather than kept from wrapping, so the tab, not
+   the title, sets how wide it is. */
+.rowTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* The picked shift's brief, at the thread's reading measure. */
+.detail {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow-y: auto;
+  padding: var(--padding-3xl) var(--padding-2xl);
+}
+
+.emptyDetail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--padding-lg);
+  max-width: 800px;
+}
+
+.shift {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-2xl);
+  max-width: 800px;
+}
+
+/* Back shows only while the rail and the brief take turns. */
+.back {
+  display: none;
+  align-self: flex-start;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  min-width: 0;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The items as Agents lists its rows: no fills, the faintest rule between them. */
+.items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  padding: var(--padding-lg) 0;
+  border-bottom: var(--border-width-thin) solid var(--border-disabled);
+}
+
+.item:first-child {
+  padding-top: 0;
+}
+
+.state,
+.checkLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-md);
+  min-width: 0;
+}
+
+.outcome {
+  overflow-wrap: anywhere;
+}
+
+/* What a worker or a check wrote: kept as written, wrapping rather than cut short. */
+.prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evidence {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xs);
+}
+
+/* A command or path, as written: the sheet's uncommitted files use it too. */
+.code {
+  font-family: var(--font-mono);
+  font-size: var(--type-body-xs-size);
+  font-variant-ligatures: none;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.checkpoints {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* An open decision: set off by a rule at its left, no fill. */
+.decision {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+  padding-left: var(--padding-lg);
+  border-left: var(--border-width-thick) solid var(--status-needs-you);
+}
+
+/* Its rows set its height (the field's own three-line floor does not). */
+.answer {
+  composes: rows from './ShiftSheet.module.css';
+  max-width: 560px;
+}
+
+.actions {
+  flex-wrap: wrap;
+}
+
+.brief {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+}
+
+.briefFields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
+  margin: 0;
+}
+
+.briefRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+}
+
+.briefValue {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lines {
+  margin: 0;
+  padding-left: var(--padding-lg);
+}
+
+@container (max-width: 720px) {
+  /* Alone, the list is the page: the content's own background, and no tab lit for a brief that is not showing (the
+     chosen tab's tint is VerticalTabs' highlight layer), so the chosen one takes hover as the others do. */
+  .rail {
+    width: 100%;
+    border-right: none;
+    background: none;
+  }
+
+  .tabs > span[aria-hidden] {
+    display: none;
+  }
+
+  .tabs > [aria-selected='true']:is(:hover, :focus-visible) {
+    background: var(--bg-interactive-ghost-light-hover);
+  }
+
+  .detail {
+    display: none;
+    padding: var(--padding-xl) var(--padding-md);
+  }
+
+  .frame[data-picked] .rail {
+    display: none;
+  }
+
+  .frame[data-picked] .detail {
+    display: block;
+  }
+
+  .back {
+    display: inline-flex;
+  }
+}

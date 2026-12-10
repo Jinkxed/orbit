@@ -5,8 +5,8 @@
  * comes only over its stdin, a pipe only Orbit and the keeper hold, never from a file another process could write.
  * Electron-free: the keeper process imports this.
  */
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
+import { realOrSelf } from '../paths'
 import { pidAlive } from '../outside/liveness'
 import { LSOF_TIMEOUT_MS, processExecutable } from '../detached'
 import { currentUid } from '../fsAtomic'
@@ -38,14 +38,6 @@ export async function launcherRefusal(launcher: KeeperLauncher, parent: ParentPr
   return null
 }
 
-/** `path` with every symlink in it resolved, or as it is (absolute) when it cannot be (it is gone). */
-export const realOrSelf = (path: string): string => {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return resolve(path)
-  }
-}
 
 /**
  * Reads a file a keeper only reads for what it shows, never for what it runs (the Codex watcher's titles), only when

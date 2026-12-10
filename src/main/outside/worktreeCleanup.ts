@@ -1,13 +1,12 @@
-import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { errorMessage } from '../../shared/errors'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
 import { git, squashMerged } from '../git/cli'
-import { isInside } from '../paths'
-import { ps } from './liveness'
+import { isInside, realOrSelf } from '../paths'
+import { filledSubmodules, headSubmodules, workspaceGitEnv, workspacesDir } from '../shifts/workspace'
+import { listProcesses } from './liveness'
 
-const execFileAsync = promisify(execFile)
 /** How long a remote branch delete may take before it counts as failed. */
 const PUSH_TIMEOUT_MS = 20_000
 
@@ -69,32 +68,10 @@ async function unsavedCommits(cwd: string, common: string, branch: string | null
 
 /** How many processes outside Orbit's own ancestry have their working directory in `path` or below it. */
 async function processesIn(path: string): Promise<number> {
-  const [table, listing] = await Promise.all([
-    ps(['-A', '-o', 'pid=,ppid=']),
-    // From /, or lsof would count itself inside the worktree.
-    execFileAsync('lsof', ['-d', 'cwd', '-Fpn'], { cwd: '/', encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 }).then(
-      (r) => r.stdout,
-      (err: { code?: unknown; stdout?: unknown }) => {
-        // lsof exits 1 when it could not read some processes; anything else must not pass as "nothing running".
-        if (err.code !== 1 || typeof err.stdout !== 'string') throw err
-        return err.stdout
-      },
-    ),
-  ])
-  if (table === null) throw new Error('Could not list processes to check that nothing runs in the worktree')
-  const parents = new Map(table.split('\n').map((line) => line.trim().split(/\s+/).map(Number) as [number, number]))
-  const ours = new Set<number>()
-  for (let pid = process.pid; pid > 1; pid = parents.get(pid) ?? 0) ours.add(pid)
-  const found = new Set<number>()
-  let pid = 0
-  for (const line of listing.split('\n')) {
-    if (line.startsWith('p')) pid = Number(line.slice(1))
-    else if (line.startsWith('n') && !ours.has(pid)) {
-      const cwd = line.slice(1)
-      if (isInside(path, cwd)) found.add(pid)
-    }
-  }
-  return found.size
+  const { cwds, ours } = await listProcesses().catch((err: unknown) => {
+    throw new Error(`Could not list processes to check that nothing runs in the worktree: ${errorMessage(err)}`)
+  })
+  return [...cwds].filter(([pid, cwd]) => !ours.has(pid) && isInside(path, cwd)).length
 }
 
 /**
@@ -129,6 +106,11 @@ async function deleteMergedRemote(common: string, branch: string, upstream: Upst
  * running inside it is kept untouched and reported. Refuses (throws) anything but a linked worktree's root, so a main
  * checkout is never removed. A remote delete that fails after the local removal throws, saying what was removed.
  * `running` counts the processes inside; the default reads every process's working directory (a system-wide lsof).
+ * A shift's workspace (under Orbit's data root) is a folder a worker wrote, handed back or not: its status and its
+ * removal (a plain remove runs a status of its own inside) run no hook, fsmonitor or filter program (workspaceGitEnv),
+ * and no git inside its submodules (a submodule's own config can name a program git runs, as the user), so the check
+ * skips submodules and counts each one holding anything as uncommitted, which leaves its removal to the forced remove,
+ * which reads nothing inside it.
  */
 export async function cleanUpWorktree(
   { name, path }: Worktree,
@@ -137,6 +119,9 @@ export async function cleanUpWorktree(
 ): Promise<WorktreeCleanup> {
   if (!existsSync(path)) return { status: 'none' }
   const real = realpathSync(path) // git and lsof report resolved paths
+  const workerWritable = isInside(realOrSelf(workspacesDir()), real)
+  /** For the git that reads the worktree's files: in a shift's workspace, none of the programs its config names. */
+  const readsFiles = workerWritable ? { env: await workspaceGitEnv(real) } : {}
   const [gitDir, common, top] = (
     await git(real, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'])
   ).split('\n')
@@ -148,10 +133,14 @@ export async function cleanUpWorktree(
   /** The reason of a lock this cleanup took off (git keeps it as the file `locked`), to put back if the remove fails. */
   let lockReason: string | null = null
   if (!force) {
-    const [status, unsaved] = await Promise.all([git(real, ['status', '--porcelain']), unsavedCommits(real, common, branch, upstream)])
+    const [status, unsaved, filled] = await Promise.all([
+      workerWritable ? git(real, ['status', '--porcelain', '--ignore-submodules=all'], readsFiles) : git(real, ['status', '--porcelain']),
+      unsavedCommits(real, common, branch, upstream),
+      workerWritable ? headSubmodules(real).then((submodules) => filledSubmodules(real, submodules)) : [],
+    ])
     // After the git checks, not beside them: their own git processes run inside the worktree and would count.
     const inside = await running(real)
-    const uncommitted = status ? status.split('\n').length : 0
+    const uncommitted = (status ? status.split('\n').length : 0) + filled.length
     if (uncommitted || unsaved || inside) return { status: 'kept', name, branch, uncommitted, unsaved, running: inside }
     // Claude Code locks the worktrees it makes for agents and background sessions (a `claude -p` run leaves the lock),
     // and a plain remove refuses a locked one. Unlocked only now that nothing would be lost and nothing runs inside; a
@@ -165,7 +154,7 @@ export async function cleanUpWorktree(
 
   // Run from the repo's own git dir: never from inside the folder being removed.
   try {
-    await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real])
+    await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real], readsFiles)
   } catch (err) {
     // A refused remove (one holding submodules, say) leaves the worktree as it was, lock and all.
     if (lockReason !== null) {

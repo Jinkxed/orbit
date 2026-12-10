@@ -86,6 +86,9 @@ import { TITLE_EDIT_MAX } from '../shared/siteCollections'
 import { isSiteKey, SITE_GROUP_MAX } from '../shared/siteGroups'
 import { openableLink, standingLink, type StandingHub } from './standing'
 import { orbitHome } from './paths'
+import type { ShiftDispatcher } from './shifts/dispatcher'
+import { getShift, listShifts, workspaceReserved } from './store/shifts'
+import { parseShiftDraft, type ShiftReadiness, type ShiftView } from '../shared/shifts'
 
 type Hours = ReturnType<typeof createHours>
 
@@ -260,6 +263,8 @@ export interface IpcOptions {
    * saved.
    */
   openrouter?: Pick<OpenRouterService, 'status' | 'refresh' | 'saveKey' | 'removeKey'>
+  /** Shifts (the Shifts page, the handoff sheet, the thread strip). Without it there are none, and none can be made. */
+  shifts?: Pick<ShiftDispatcher, 'readiness' | 'confirm' | 'stop' | 'answer' | 'takeOver' | 'review'>
   /** Shows the session an orbit:// link in a message names (DeepLinks.follow); without it such a link fails to open. */
   openSession?: (url: string) => void
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
@@ -330,6 +335,7 @@ export function registerIpc(
     remoteControl,
     dot,
     openrouter,
+    shifts,
     openSession = () => {
       throw new Error('Orbit cannot open sessions from links here')
     },
@@ -533,6 +539,36 @@ export function registerIpc(
     return openrouter.saveKey(key)
   })
   handle('orbit:openrouter:removeKey', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.removeKey() : NO_OPENROUTER))
+  /** A non-empty string from the renderer, at most `max` long. */
+  const id = (v: unknown, what: string, max = Infinity): string => {
+    if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
+    return v
+  }
+  // Shifts. Ids and answers are checked for shape here; the dispatcher checks what they say.
+  const shiftsOrThrow = () => {
+    if (!shifts) throw new Error('Shifts are not available in this launch')
+    return shifts
+  }
+  const shiftId = (v: unknown): string => id(v, 'shift id', 100)
+  handle('orbit:shifts:list', (): ShiftView[] => (shifts ? listShifts(db) : []))
+  // One shift by its id: the one picked when the list leaves it out (older, with nothing waiting on Chad).
+  handle('orbit:shifts:get', (_e, id: unknown): ShiftView | null => (shifts ? getShift(db, shiftId(id)) : null))
+  handle('orbit:shifts:readiness', (_e, folder: unknown): Promise<ShiftReadiness> => {
+    const path = parseFolder(folder)
+    if (!path) throw new Error('Invalid folder')
+    return shiftsOrThrow().readiness(path)
+  })
+  handle('orbit:shifts:confirm', (_e, draft: unknown): Promise<ShiftView> => shiftsOrThrow().confirm(parseShiftDraft(draft)))
+  handle('orbit:shifts:stop', (_e, id: unknown) => shiftsOrThrow().stop(shiftId(id)))
+  handle('orbit:shifts:answer', (_e, decisionId: unknown, answer: unknown) => {
+    if (typeof answer !== 'string') throw new Error('Invalid answer')
+    return shiftsOrThrow().answer(shiftId(decisionId), answer)
+  })
+  handle('orbit:shifts:takeOver', (_e, itemId: unknown) => shiftsOrThrow().takeOver(shiftId(itemId)))
+  handle('orbit:shifts:review', (_e, itemId: unknown, review: unknown) => {
+    if (review !== 'accepted' && review !== 'rework') throw new Error('Invalid review')
+    shiftsOrThrow().review(shiftId(itemId), review)
+  })
   // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
   handle('orbit:storage:locations', () => storageLocations())
   handle('orbit:storage:reveal', async (_e, kind: unknown) => {
@@ -551,11 +587,6 @@ export function registerIpc(
     return approvals ? approvals.full(approvalId) : null
   })
 
-  /** A non-empty string from the renderer, at most `max` long. */
-  const id = (v: unknown, what: string, max = Infinity): string => {
-    if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
-    return v
-  }
   // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
   // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
   early('orbit:outside:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'outside' }), outsideChanged)
@@ -689,6 +720,9 @@ export function registerIpc(
     if (!folder) return { status: 'none' }
     const { tree, reached } = rowWorktree(folder)
     if (!tree) return { status: 'none' }
+    // A shift's workspace holds its verified snapshot until the item is handed back (accepted, taken over or stopped):
+    // checked here, right before the removal, whatever the card or its confirm showed.
+    if (await workspaceReserved(db, tree.path)) throw new Error("This worktree holds a shift's work: review it or take it over first")
     const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
     try {
       const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)

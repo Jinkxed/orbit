@@ -31,7 +31,7 @@ import { attachKept, spawnKept, type KeptChild } from '../src/main/keeper/client
 import { codexWatcherLogPath, readCodexWatcherRecord } from '../src/main/keeper/codexWatch.ts'
 import { keeperHelperExecutable, orbitKeeperLaunch, type KeeperLaunch } from '../src/main/keeper/mode.ts'
 import { KEEPER_FILES, keeperDir } from '../src/main/keeper/protocol.ts'
-import { realOrSelf } from '../src/main/keeper/trust.ts'
+import { realOrSelf } from '../src/main/paths.ts'
 import { CODEX_INITIALIZE, codexServerSocket, ensureCodexServer, stopCodexServer } from '../src/main/providers/codex/server.ts'
 import { startCodexWatcher, stopCodexWatcher } from '../src/main/providers/codex/watcher.ts'
 import { connectWsLines } from '../src/main/providers/codex/wsLines.ts'

@@ -8,8 +8,9 @@ import { readLines } from '../../../src/main/lines'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CALL_LIMIT_S, relayWaitS, sessionToolsRelayPath, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
-import type { SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { type SessionToolHandlers, TOOL_NAMES } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
+import { SHIFT_TOOL_NAMES, type ShiftReporter } from '../../../src/main/shifts/tools'
 import { readFirstLine } from '../../../src/main/unixSocket'
 import { deferred } from '../../deferred'
 
@@ -354,5 +355,100 @@ describe('the session tools relay and socket', () => {
     const [res] = await relay(sessionToolsSocketPath(), 'run-3', [{ jsonrpc: '2.0', id: 1, method: 'ping' }])
     expect(res).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
     expect(logs).toEqual([])
+  })
+})
+
+describe('shift workers on the session tools socket', () => {
+  const CAP = 'Cap_-0123456789abcdefghijklmnopqrstuvwxyzAB'
+  /** What the bound reporter heard, call by call. */
+  const reports: { run: string; cap: string; tool: unknown; args: Record<string, unknown> }[] = []
+  const sessionCalls: string[] = []
+  const report: ShiftReporter = (run, cap, tool, args) => {
+    if (!SHIFT_TOOL_NAMES.includes(tool as string)) return null
+    reports.push({ run, cap, tool, args })
+    return Promise.resolve(`reported ${String(tool)} for ${run}`)
+  }
+
+  beforeEach(async () => {
+    reports.length = 0
+    sessionCalls.length = 0
+    await server.listen(join(root, 'tools.sock'))
+    server.bind({ ...handlers, list: async (runId) => (sessionCalls.push(runId), `children of ${runId}`), start: async (runId) => (sessionCalls.push(runId), 'started') })
+  })
+
+  /** One envelope on a connection of its own: the parsed answer, or null when Orbit closed it unanswered. */
+  const send = (envelope: object) =>
+    new Promise<Record<string, unknown> | null>((done, fail) => {
+      let got = ''
+      const c = connect(join(root, 'tools.sock'), () => c.write(`${JSON.stringify(envelope)}\n`))
+      c.setEncoding('utf8')
+      c.on('data', (d: string) => (got += d))
+      c.on('close', () => done(got === '' ? null : (JSON.parse(got) as Record<string, unknown>)))
+      c.on('error', fail)
+    })
+  const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+  const callOf = (name: string, args: object = {}) => ({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } })
+  const toolNames = (answer: Record<string, unknown> | null) => (answer as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name)
+
+  it('an envelope with a capability reaches the shift reporter with its run and capability, and lists only the reporting tools', async () => {
+    server.bindShifts({ report, isWorker: (run) => run === 'worker-1' })
+    expect(toolNames(await send({ orbit: 1, run: 'worker-1', cap: CAP, message: list }))).toEqual(['checkpoint', 'ask_decision', 'submit_result'])
+    expect(await send({ orbit: 1, run: 'worker-1', cap: CAP, message: callOf('checkpoint', { note: 'Halfway' }) })).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { content: [{ type: 'text', text: 'reported checkpoint for worker-1' }] },
+    })
+    expect(reports).toEqual([{ run: 'worker-1', cap: CAP, tool: 'checkpoint', args: { note: 'Halfway' } }])
+    // A session tool through the capability is not one of the reporting server's.
+    expect(await send({ orbit: 1, run: 'worker-1', cap: CAP, message: callOf('start_side_session', { prompt: 'x' }) })).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      error: { code: -32602, message: 'Unknown tool "start_side_session"' },
+    })
+    expect(sessionCalls).toEqual([])
+  })
+
+  it('an invalid capability closes the connection unanswered, the reporter never called', async () => {
+    server.bindShifts({ report, isWorker: (run) => run === 'worker-1' })
+    for (const cap of ['a'.repeat(31), 'a'.repeat(129), `${'a'.repeat(40)}!`, `${'a'.repeat(40)} `, `${'a'.repeat(40)}\n`, '', 7, null, { cap: CAP }]) {
+      expect(await send({ orbit: 1, run: 'worker-1', cap, message: callOf('checkpoint', { note: 'x' }) }), JSON.stringify(cap)).toBeNull()
+    }
+    expect(reports).toEqual([])
+    expect(sessionCalls).toEqual([])
+    // The shortest and longest capabilities it takes.
+    for (const cap of ['a'.repeat(32), 'a'.repeat(128)]) expect(toolNames(await send({ orbit: 1, run: 'worker-1', cap, message: list }))).toHaveLength(3)
+  })
+
+  it('a worker without a capability sees no tools and every call is refused, never reaching the session tools', async () => {
+    server.bindShifts({ report, isWorker: (run) => run === 'worker-1' })
+    expect(toolNames(await send({ orbit: 1, run: 'worker-1', message: list }))).toEqual([])
+    expect(await send({ orbit: 1, run: 'worker-1', message: callOf('list_side_sessions') })).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { content: [{ type: 'text', text: 'A shift worker has only its reporting tools' }], isError: true },
+    })
+    expect(sessionCalls).toEqual([])
+    expect(reports).toEqual([])
+  })
+
+  it('any other run still gets the session tools', async () => {
+    server.bindShifts({ report, isWorker: (run) => run === 'worker-1' })
+    expect(toolNames(await send({ orbit: 1, run: 'run-1', message: list }))).toEqual([...TOOL_NAMES])
+    expect(await send({ orbit: 1, run: 'run-1', message: callOf('list_side_sessions') })).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { content: [{ type: 'text', text: 'children of run-1' }] },
+    })
+    expect(sessionCalls).toEqual(['run-1'])
+  })
+
+  it('before the dispatcher binds, a reporting call says Orbit is still starting, and a run without a capability gets the session tools', async () => {
+    expect(await send({ orbit: 1, run: 'worker-1', cap: CAP, message: callOf('submit_result', { summary: 'x' }) })).toEqual({
+      jsonrpc: '2.0',
+      id: 2,
+      result: { content: [{ type: 'text', text: 'Orbit is still starting; try again in a moment' }], isError: true },
+    })
+    expect(toolNames(await send({ orbit: 1, run: 'worker-1', message: list }))).toEqual([...TOOL_NAMES])
+    expect(reports).toEqual([])
   })
 })

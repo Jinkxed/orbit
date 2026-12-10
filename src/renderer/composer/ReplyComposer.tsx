@@ -44,6 +44,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
       answer={mode.answer ?? null}
       prompts={mode.prompts}
       folders={folders.menu}
+      onRunAsShift={mode.onRunAsShift}
       pickers={
         <>
           <ReplyFacts mode={mode} />

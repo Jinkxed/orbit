@@ -55,7 +55,7 @@ const seed = (pinned: string[], settings: Record<string, string> = {}) => ({
   settings: { 'ui.layout': 'top', 'ui.selected': 'board', ...settings },
 })
 
-/** The top navigation: Home, Tasks, Agents and Sites. */
+/** The top navigation: Home, Tasks, Agents, Sites and Shifts. */
 const navStrip = () => screen.getByRole('tablist', { name: 'Navigation' })
 /** The pinned tabs in the row under it. */
 const pinRow = () => screen.getByRole('tablist', { name: 'Pinned' })
@@ -88,11 +88,15 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/** The navigation in the window's top strip holds only Home, Tasks, Agents and Sites, whatever is pinned. */
-const expectNavUntouched = () => {
-  expect(namesIn(navStrip())).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
-  expect(navStrip().querySelector('[data-pin]')).toBeNull()
-}
+/**
+ * The navigation in the window's top strip holds only Home, Tasks, Agents, Sites and Shifts, whatever is pinned. Shifts
+ * joins once the agent check finds Codex can run its workers, so this waits for it.
+ */
+const expectNavUntouched = () =>
+  waitFor(() => {
+    expect(namesIn(navStrip())).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(navStrip().querySelector('[data-pin]')).toBeNull()
+  })
 
 /** The row sits between the top navigation and the view: just over the main content, after the navigation. */
 const expectRowAboveMain = (list: HTMLElement) => {
@@ -111,7 +115,7 @@ describe('The pinned row in the app', () => {
       await findPinTab('Quiet work')
       expect(titlesIn(pinRow())).toEqual(['Quiet work', 'Vendor review', 'Pricing model'])
       expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['group:quiet', 'claude:s1', 'claude:pm'])
-      expectNavUntouched()
+      await expectNavUntouched()
       expect(within(navStrip()).queryByRole('tab', { name: /Quiet work|Vendor review|Pricing model/ })).not.toBeInTheDocument()
       expectRowAboveMain(pinRow())
     },
@@ -139,7 +143,7 @@ describe('The pinned row in the app', () => {
     // A session that is gone, a group with no member here, a group that is no more, a side session and a group member
     // have no card of their own, so no tab.
     expect(titlesIn(pinRow())).toEqual(['Vendor review'])
-    expectNavUntouched()
+    await expectNavUntouched()
   })
 
   it('a stored pin that names no card shows no tab, while the session and group pins beside it still do', async () => {
@@ -148,7 +152,7 @@ describe('The pinned row in the app', () => {
     await findPinTab('Quiet work')
     expect(tabsIn(pinRow()).map((t) => t.getAttribute('data-pin'))).toEqual(['claude:s1', 'group:quiet'])
     expect(titlesIn(pinRow())).toEqual(['Vendor review', 'Quiet work'])
-    expectNavUntouched()
+    await expectNavUntouched()
   })
 
   it('the row shows in every view while something is pinned: the board, Agents, Tasks and a thread', async () => {
@@ -228,7 +232,7 @@ describe('The pinned row in the app', () => {
       expect(pinRow().compareDocumentPosition(familyRow()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(familyRow().compareDocumentPosition(after()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expectRowAboveMain(familyRow())
-      expectNavUntouched()
+      await expectNavUntouched()
 
       // Picking a session tab opens that session, as before.
       fireEvent.click(tabTitled(familyRow(), 'Release notes'))
@@ -391,7 +395,7 @@ describe('The pinned row in the app', () => {
     const pin = vi.spyOn(bridge.board, 'pin')
     render(<App bridge={bridge} />)
     const tab = await findPinTab('Pricing model')
-    expectNavUntouched()
+    await expectNavUntouched()
     fireEvent.contextMenu(tab)
     expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Move left', 'Move right', 'Unpin'])
     await act(async () => {
@@ -400,7 +404,7 @@ describe('The pinned row in the app', () => {
     expect(pin).toHaveBeenCalledWith('claude:pm', false)
     await waitFor(() => expect(queryPinRow()).not.toBeInTheDocument())
     expect(screen.getByRole('main').previousElementSibling).toContainElement(screen.getByRole('combobox', { name: 'Search' }))
-    expectNavUntouched()
+    await expectNavUntouched()
   })
 
   it('unpinning a session from its tab removes the tab', async () => {

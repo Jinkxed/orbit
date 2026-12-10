@@ -1,7 +1,7 @@
 import { dirname } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import type { GitState } from '../../shared/git'
-import { git, mergeBase, squashMerged } from './cli'
+import { configEnv, filterDrivers, filtersOff, git, mergeBase, squashMerged } from './cli'
 
 /** What one read of a folder's repository found, as the git_progress table keeps it. */
 export interface GitReading {
@@ -191,41 +191,6 @@ async function standingOf(cwd: string, commonDir: string, commit: string, refs: 
   return standing
 }
 
-/** The filter drivers configured where `folder` reads its config (any scope), by name; none on git's exit 1. */
-async function filterDrivers(folder: string, env: Record<string, string>): Promise<string[]> {
-  let keys: string
-  try {
-    keys = await git(folder, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'], { env })
-  } catch (err) {
-    if ((err as { code?: unknown }).code === 1) return []
-    throw err
-  }
-  return [...new Set(keys.split('\n').filter(Boolean).map((key) => key.slice('filter.'.length, key.lastIndexOf('.'))))]
-}
-
-/**
- * Config that leaves each named filter driver with no command and not required, as GIT_CONFIG_* variables: they take
- * a key and its value apart, so a driver named with `=` in it cannot slip past the way it could in `-c name=value`.
- * They are numbered after any the environment already sets (Orbit takes the login shell's), which stay as they are.
- */
-function withoutFilters(names: string[], env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const pairs = names.flatMap((n) => [
-    [`filter.${n}.clean`, ''],
-    [`filter.${n}.process`, ''],
-    [`filter.${n}.required`, 'false'],
-  ])
-  if (pairs.length === 0) return {}
-  const inherited = Number(env['GIT_CONFIG_COUNT'])
-  const from = Number.isInteger(inherited) && inherited > 0 ? inherited : 0
-  return Object.fromEntries([
-    ['GIT_CONFIG_COUNT', String(from + pairs.length)],
-    ...pairs.flatMap(([key, value], i) => [
-      [`GIT_CONFIG_KEY_${from + i}`, key],
-      [`GIT_CONFIG_VALUE_${from + i}`, value],
-    ]),
-  ])
-}
-
 /**
  * Reads where an existing folder's code stands in git, from its local repository only: never a fetch, never a ref or
  * object written (status takes no optional lock; a squash check writes its commit to Orbit's own object dir), and no
@@ -263,11 +228,11 @@ export async function probeGitAt(folder: string, commonDir: string, toplevel: st
     // these overrides, so a filter in a submodule's own config would run (a submodule moved to another commit still
     // shows). Untracked files count as git lists them by default, a new folder once: listing every file of a large
     // untracked tree could pass the buffer or the time limit on every read.
-    filterDrivers(folder, ceiling).then((drivers) =>
+    filterDrivers(folder, { env: ceiling }).then((drivers) =>
       git(
         folder,
         ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch', '--ignore-submodules=dirty'],
-        { env: { ...ceiling, ...withoutFilters(drivers) } },
+        { env: { ...ceiling, ...configEnv(filtersOff(drivers)) } },
       ),
     ),
     git(folder, ['for-each-ref', REF_FORMAT, ...BASE_PATTERNS], { env: ceiling }),

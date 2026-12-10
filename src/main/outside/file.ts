@@ -11,6 +11,7 @@ import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep, thoughtStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
+import type { ShiftLink } from '../../shared/shifts'
 import { modelRoute } from '../../shared/models'
 import type { ModelRoute } from '../../shared/openrouter'
 import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
@@ -23,6 +24,7 @@ import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
 import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder } from '../store/gitProgress'
+import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, type TurnStep } from '../store/runs'
 import { ticketsBySession } from '../store/tickets'
 import { openChecks } from '../store/todos'
@@ -232,6 +234,7 @@ export function runRows(
   const git = gitProgressByFolder(db)
   const work = workFoldersByRef(db)
   const dotWork = dotWorkOf(rowByRef, dot, dotTaskIds)
+  const shifts = shiftLinks(db)
   return listBoardRuns(db).map(({ run, instruction, doneAt, waitingReason, parentRef, ...turn }) => {
     const at = workFolderIn(work, run.provider, run.nativeRef, run.folder)
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
@@ -275,6 +278,7 @@ export function runRows(
       ...checksField(run.nativeRef ? checks.get(sessionRefKey(run.provider, run.nativeRef)) : undefined),
       ...costField(runCost(costs, run)),
       ...gitField(at ? git.get(at) : undefined),
+      ...shiftField(shifts.get(run.id)),
     }
   })
 }
@@ -340,6 +344,7 @@ export const costField = (cost: SessionCost | undefined): { cost?: SessionCost }
 
 /** A row's or thread's `git` field: present only once its folder was read in a repository. */
 export const gitField = (git: GitProgress | null | undefined): { git?: GitProgress } => (git ? { git } : {})
+const shiftField = (shift: ShiftLink | undefined): { shift?: ShiftLink } => (shift ? { shift } : {})
 
 /**
  * Files an outside session as a run Orbit drives (Chad replied to it from its thread view), which the board shows as a

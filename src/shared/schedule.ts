@@ -128,6 +128,23 @@ function zonedInstant(day: number, minutes: number, timeZone: string): number {
 }
 
 /**
+ * The next scheduled workday start after `from`: the start time on the soonest work day, in the schedule's timezone,
+ * that is later than `from` (today's when it has not come yet). Null when the schedule has no work days, so the caller
+ * asks for a time instead. Placed by local wall-clock time like scheduledMs, so it holds across DST changes.
+ */
+export function nextWorkdayStart(schedule: WorkSchedule, from: number): number | null {
+  if (schedule.days.length === 0) return null
+  const today = localDay(from, schedule.timeZone)
+  for (let offset = 0; offset <= 7; offset++) {
+    const day = today + offset
+    if (!schedule.days.includes(new Date(day * DAY_MS).getUTCDay())) continue
+    const start = zonedInstant(day, minutesOf(schedule.start), schedule.timeZone)
+    if (start > from) return start
+  }
+  return null
+}
+
+/**
  * Scheduled working time between `from` and `to`: each local day in the schedule's timezone that is a work day
  * contributes the part of its start-to-end window inside the range. Windows are placed by local wall-clock time, so a
  * 09:00 to 17:00 day is 8 hours on either side of a DST change; a window that spans the change itself counts the time
