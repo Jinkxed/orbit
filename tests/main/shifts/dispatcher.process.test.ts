@@ -1,16 +1,17 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { dbPath, orbitHome } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { RunConfig } from '../../../src/main/providers/types'
-import { deniedPaths, type DispatcherDeps, ShiftDispatcher } from '../../../src/main/shifts/dispatcher'
+import { deniedPaths, type DispatcherDeps, SCRATCH_ELSEWHERE, ShiftDispatcher, TEMP_UNUSABLE } from '../../../src/main/shifts/dispatcher'
 import { canReview, canTakeOver, itemLabel, shiftDraftProblem, type ShiftDraft } from '../../../src/shared/shifts'
 import { ASK_TOOL, shiftReporter } from '../../../src/main/shifts/tools'
 import type { Verified, VerifyInput } from '../../../src/main/shifts/verify'
@@ -153,9 +154,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Here, not in the test: a test that times out has not reached its own cleanup when the next one sets up.
+  vi.unstubAllEnvs()
   setBackgroundAccess(() => true)
   dispatcher.close()
-  // Each attempt's scratch folder is in /tmp, outside the test's data root: removed with it.
+  // Each attempt's scratch folder is in the temp folder, outside the test's data root: removed with it.
   const scratches = db.prepare('SELECT scratch FROM shift_attempts').all() as { scratch: string }[]
   for (const { scratch } of scratches) rmSync(scratch, { recursive: true, force: true })
   db.close()
@@ -187,6 +190,7 @@ const finish = (runId: string) => {
   codex.emit(runId, { type: 'turn.completed' })
 }
 const capabilityOf = (runId: string) => (db.prepare('SELECT capability FROM shift_attempts WHERE run_id = ? ORDER BY created_at DESC LIMIT 1').get(runId) as { capability: string }).capability
+const latestScratch = (runId: string) => (db.prepare('SELECT scratch FROM shift_attempts WHERE run_id = ? ORDER BY created_at DESC LIMIT 1').get(runId) as { scratch: string }).scratch
 const attemptEnded = (runId: string) => (db.prepare('SELECT ended_at FROM shift_attempts WHERE run_id = ? ORDER BY created_at DESC LIMIT 1').get(runId) as { ended_at: number | null }).ended_at !== null
 /** How many of an item's attempts are still open, bound to a run or not. */
 const openAttemptsOf = (itemId: string) => (db.prepare('SELECT count(*) AS n FROM shift_attempts WHERE item_id = ? AND ended_at IS NULL').get(itemId) as { n: number }).n
@@ -238,7 +242,9 @@ describe('ShiftDispatcher', () => {
     expect(claude.callsOf('start')[0]!.cfg.chrome).toBe(true)
     expect(cfg.chrome).toBeUndefined()
     expect(cfg.contained!.denied).toEqual(['/denied'])
-    expect(cfg.contained!.scratch).toMatch(/^\/tmp\/orbit-shift-[0-9a-f]{12}$/)
+    // In the temp folder, which the worker reads and never writes: no link or folder of its own can take its place.
+    expect(dirname(cfg.contained!.scratch)).toBe(realpathSync(tmpdir()))
+    expect(basename(cfg.contained!.scratch)).toMatch(/^orbit-shift-[0-9a-f]{12}$/)
     expect(existsSync(cfg.contained!.scratch)).toBe(true)
     expect(cfg.contained!.report.args).toContain(runId)
     expect(cfg.contained!.report.env['ORBIT_SHIFT_CAP']).toBe(capabilityOf(runId))
@@ -538,7 +544,7 @@ describe('ShiftDispatcher', () => {
     expect(phase(shiftId)).toBe('taken_over')
     expect(attemptEnded(runId)).toBe(true)
     expect(codex.callsOf('interrupt').map((c) => c.runId)).toEqual([runId])
-    expect(swept).toEqual([{ root: join(workspacesDir(), itemOf(shiftId).id), scratch: expect.stringMatching(/^\/tmp\/orbit-shift-/) }])
+    expect(swept).toEqual([{ root: join(workspacesDir(), itemOf(shiftId).id), scratch: startCfg().contained!.scratch }])
     expect(codex.callsOf('send').at(-1)!.text).toBe('Hold on, use the v2 API')
   })
 
@@ -577,7 +583,7 @@ describe('ShiftDispatcher', () => {
     moveItem(db, itemOf(shiftId).id, ['ready'], 'checking')
     db.prepare('UPDATE shifts SET finished_at = NULL').run()
     db.prepare('UPDATE shift_attempts SET ended_at = NULL').run()
-    // The relaunch found /tmp cleared: the worker's scratch folder is gone, and the check runs anyway.
+    // The relaunch found the temp folder cleared: the worker's scratch folder is gone, and the check runs anyway.
     rmSync(startCfg().contained!.scratch, { recursive: true, force: true })
     await dispatcher.reconcile()
     await waitUntil(() => expect(phase(shiftId)).toBe('ready'))
@@ -593,7 +599,8 @@ describe('ShiftDispatcher', () => {
     finish(runId)
     await waitUntil(() => expect(phase(shiftId)).toBe('ready'))
     const scratch = verifyCalls[0]!.fence.scratch
-    expect(scratch).toMatch(/^\/tmp\/orbit-shift-check-/)
+    expect(dirname(scratch)).toBe(realpathSync(tmpdir()))
+    expect(basename(scratch)).toMatch(/^orbit-shift-check-/)
     expect(scratch).not.toBe(startCfg().contained!.scratch)
     expect(scratchAtCheck).toEqual([true])
     expect(existsSync(scratch)).toBe(false)
@@ -1097,6 +1104,18 @@ describe('ShiftDispatcher', () => {
       expect(phase(second.id)).toBe('running')
     }
 
+    it('its scratch folder would be in /tmp, where a worker can write (the temp folder set there), so nothing is made', async () => {
+      vi.stubEnv('TMPDIR', '/tmp')
+      const shift = await dispatcher.confirm(draft({ startsAt: clock + 60_000 }))
+      clock += 61_000
+      await dispatcher.tick()
+      await waitUntil(() => expect(phase(shift.id)).toBe('interrupted'))
+      expect(itemOf(shift.id).phaseDetail).toBe(`Could not start its worker: ${TEMP_UNUSABLE}`)
+      expect(itemOf(shift.id).workspace).toBeNull()
+      expect((db.prepare('SELECT count(*) AS n FROM shift_attempts').get() as { n: number }).n).toBe(0)
+      expect(codex.callsOf('start')).toHaveLength(0)
+    })
+
     it('its start refused', async () => {
       await firstFails(() => (startRefusal = new Error('codex is not installed')), 'codex is not installed')
       // It got as far as its attempt, which ended.
@@ -1241,6 +1260,54 @@ describe('the supervisor never writes a shift worker it cannot fence', () => {
     await expect(supervisor.startRun('codex', { text: 'x', images: [] }, { folder: repo, execution: 'shift' })).rejects.toThrow(SHIFT_NOT_FENCED)
     expect((db.prepare('SELECT count(*) AS n FROM runs').get() as { n: number }).n).toBe(0)
     expect(codex.callsOf('start')).toHaveLength(0)
+  })
+
+  it('refuses to resume a worker whose scratch folder is anywhere but the temp folder, saying why, granting nothing there', async () => {
+    const { runId } = await started()
+    finish(runId)
+    await waitUntil(() => expect(getRun(db, runId)!.status).not.toBe('running'))
+    // A scratch folder in /tmp, where a worker or a command it left running could have put a link to anywhere.
+    const target = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-shift-target-')))
+    const planted = `/tmp/orbit-shift-${randomBytes(6).toString('hex')}`
+    symlinkSync(target, planted)
+    // The attempt's row stops naming its own scratch folder here, so afterEach would not remove it.
+    const own = startCfg().contained!.scratch
+    try {
+      db.prepare('UPDATE shift_attempts SET scratch = ? WHERE run_id = ?').run(planted, runId)
+      await supervisor.continueRun(runId, { text: 'more', images: [] })
+      expect(getRun(db, runId)).toMatchObject({ status: 'failed', error: SCRATCH_ELSEWHERE })
+      expect(codex.callsOf('resume')).toHaveLength(0)
+      expect(codex.callsOf('send')).toHaveLength(0)
+      // Kept as it was: a thread Codex still has loaded would keep the old fence whatever a resume says.
+      expect(latestScratch(runId)).toBe(planted)
+      expect(lstatSync(planted).isSymbolicLink()).toBe(true)
+      expect(readdirSync(target)).toEqual([])
+    } finally {
+      for (const path of [planted, target, own]) rmSync(path, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to resume a worker while the temp folder is one a worker writes, or missing, saying why', async () => {
+    const { runId } = await started()
+    finish(runId)
+    await waitUntil(() => expect(getRun(db, runId)!.status).not.toBe('running'))
+    vi.stubEnv('TMPDIR', '/tmp')
+    await supervisor.continueRun(runId, { text: 'more', images: [] })
+    expect(getRun(db, runId)).toMatchObject({ status: 'failed', error: TEMP_UNUSABLE })
+    vi.stubEnv('TMPDIR', join(home, 'no-such-temp-folder'))
+    await supervisor.continueRun(runId, { text: 'again', images: [] })
+    expect(getRun(db, runId)).toMatchObject({ status: 'failed', error: TEMP_UNUSABLE })
+    expect(codex.callsOf('resume')).toHaveLength(0)
+    expect(codex.callsOf('send')).toHaveLength(0)
+  })
+
+  it('a check whose scratch folder would be in /tmp does not run: the result is left unchecked, saying why', async () => {
+    const { shiftId, runId } = await started()
+    vi.stubEnv('TMPDIR', '/tmp')
+    finish(runId)
+    await waitUntil(() => expect(phase(shiftId)).toBe('partial'))
+    expect(itemOf(shiftId).phaseDetail).toBe(`The result could not be checked: ${TEMP_UNUSABLE}`)
+    expect(verifyCalls).toHaveLength(0)
   })
 
   it('refuses to resume a worker whose fence it cannot give', async () => {

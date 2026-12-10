@@ -164,7 +164,7 @@ describe('codex tool-less runs', () => {
 
 describe('codex contained runs (a shift worker)', () => {
   const contained: ContainedExecution = {
-    scratch: '/tmp/orbit-shift-0123456789ab',
+    scratch: '/private/var/folders/zz/T/orbit-shift-0123456789ab',
     denied: ['/denied'],
     report: { command: '/usr/bin/perl', args: ['/relay.pl'], env: { ORBIT_SHIFT_CAP: 'cap' } },
   }

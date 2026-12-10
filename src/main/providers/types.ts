@@ -62,7 +62,7 @@ export interface RunConfig {
 
 /** What a contained run needs beside its folder (RunConfig.contained). */
 export interface ContainedExecution {
-  /** Its private temp folder (its TMPDIR), under /tmp: Apple's git and toolchain shims need a writable temp folder. */
+  /** Its private temp folder (its TMPDIR), in scratchParent (contained.ts): Apple's git and toolchain shims need one. */
   scratch: string
   /** Absolute paths it can neither read nor write: Orbit's data root and the user's credential stores. */
   denied: readonly string[]

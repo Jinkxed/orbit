@@ -2825,7 +2825,7 @@ describe('CodexAdapter skills and commands', () => {
 
   it("a contained run's turns and commands list run with no extra roots too: its injection folder is in the denied data root", async () => {
     const { adapter, order, injected } = skillSetup()
-    const contained = { scratch: '/tmp/orbit-shift-0123456789ab', denied: ['/denied'], report: { command: '/usr/bin/perl', args: ['/relay.pl'], env: {} } }
+    const contained = { scratch: '/private/var/folders/zz/T/orbit-shift-0123456789ab', denied: ['/denied'], report: { command: '/usr/bin/perl', args: ['/relay.pl'], env: {} } }
     await adapter.start(cfg({ runId: 'a', folder: '/w/a' }), msg('hi'))
     await adapter.start(cfg({ runId: 'c', folder: '/w/a', contained }), msg('task'))
     await adapter.send('c', msg('more'))

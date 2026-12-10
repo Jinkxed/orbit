@@ -9,7 +9,8 @@ import { FakeAppServer, HOLD } from '../providers/fakeAppServer'
 // `-c` flags for the check runner's own app-server. Paths carry a space, a quote and a backslash, which TOML must escape.
 
 const FOLDER = '/Users/me/Orbit Data/shifts/work/item-1/My "app"'
-const SCRATCH = '/tmp/orbit-shift-0123456789ab'
+const SCRATCH = '/private/var/folders/zz/T/orbit-shift-0123456789ab'
+const TEMP = '/private/var/folders/zz/T'
 const DENIED = ['/Users/me/Library/Application Support/Orbit/Data', '/Users/me/.ssh', 'C:\\odd\\path']
 const CAP = 'abcDEF0123456789_-abcDEF0123456789_-abcDEF0'
 const contained: ContainedExecution = {
@@ -44,6 +45,7 @@ const PROFILE = {
     '/Users/me/.ssh': 'deny',
     'C:\\odd\\path': 'deny',
     [FOLDER]: 'write',
+    [TEMP]: 'read',
     [SCRATCH]: 'write',
     ':tmpdir': 'read',
     ':slash_tmp': 'write',
@@ -65,7 +67,7 @@ describe('codexContained', () => {
     const profile = (settings.config!['permissions'] as Record<string, unknown>)['orbit-shift']
     expect(profile).toEqual(PROFILE)
     // The workspace and scratch come after the denials (the source says the more specific path wins, probed).
-    expect(Object.keys((profile as typeof PROFILE).filesystem)).toEqual([...DENIED, FOLDER, SCRATCH, ':tmpdir', ':slash_tmp'])
+    expect(Object.keys((profile as typeof PROFILE).filesystem)).toEqual([...DENIED, FOLDER, TEMP, SCRATCH, ':tmpdir', ':slash_tmp'])
     expect(Object.keys(settings.config!['permissions'] as object)).toEqual(['orbit-shift'])
   })
 

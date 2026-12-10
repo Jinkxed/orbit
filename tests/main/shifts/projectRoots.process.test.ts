@@ -65,7 +65,7 @@ describe('the fence marks every project path untrusted', () => {
     const worktree = join(root, 'work')
     await git(repo, 'worktree', 'add', '-q', '--detach', worktree)
     const untrusted = { [worktree]: { trust_level: 'untrusted' }, [repo]: { trust_level: 'untrusted' } }
-    const fence = { scratch: '/tmp/orbit-shift-test', denied: [] }
+    const fence = { scratch: '/private/var/folders/zz/T/orbit-shift-test', denied: [] }
     const thread = codexContained(worktree, { ...fence, report: { command: '/usr/bin/perl', args: [], env: {} } }, [])
     expect(thread.config!['projects']).toEqual(untrusted)
     const flags = shiftProfileFlags(worktree, fence)

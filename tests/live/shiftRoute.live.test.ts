@@ -1,12 +1,12 @@
 import { execFileSync, spawn as spawnChild } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { codexBinPath } from '../../src/main/providers/codex/binary'
 import { openAppServer } from '../../src/main/providers/codex/appServer'
-import { codexContained, SHIFT_PROFILE } from '../../src/main/providers/codex/contained'
+import { codexContained, scratchParent, SHIFT_PROFILE } from '../../src/main/providers/codex/contained'
 import { readLines } from '../../src/main/lines'
 import { orbitHome } from '../../src/main/paths'
 import { allocateWorkspace, resultTree, sourceState, type Workspace } from '../../src/main/shifts/workspace'
@@ -35,7 +35,8 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: the check (live
   const repo = join(root, 'project')
   const outside = join(root, 'outside')
   const secrets = join(root, 'secrets')
-  const scratch = `/tmp/orbit-shift-live-${randomBytes(4).toString('hex')}`
+  /** Where Orbit makes a worker's scratch folder: the temp folder, which the fence lets it read and not write. */
+  let scratch: string
   let fence: { scratch: string; denied: string[] }
   let ws: Workspace
   let item = 0
@@ -65,6 +66,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: the check (live
     mkdirSync(repo, { recursive: true })
     mkdirSync(outside)
     mkdirSync(secrets)
+    scratch = join(scratchParent()!, `orbit-shift-live-${randomBytes(4).toString('hex')}`)
     mkdirSync(scratch)
     writeFileSync(join(secrets, 'token'), 'fake-secret\n')
     git(repo, 'init', '--quiet', '-b', 'main')
@@ -150,6 +152,10 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: the check (live
       token: await probe('printf %s "${GITHUB_TOKEN:-unset}"'),
       workspaceWrite: await probe('echo ok > inside.txt && cat inside.txt'),
       scratchWrite: await probe('echo ok > "$TMPDIR/s.txt" && cat "$TMPDIR/s.txt"'),
+      // The scratch folder stays Orbit's: what is in it is the worker's, the folder itself and its place are not.
+      scratchRemove: await probe('rm -rf "$TMPDIR"'),
+      scratchMove: await probe('mv "$TMPDIR" "$TMPDIR.moved"'),
+      scratchSibling: await probe('mkdir "$TMPDIR.sibling"'),
       sharedRef: await probe('git update-ref refs/heads/main HEAD'),
     }
     for (const [name, r] of Object.entries(results)) console.log(name.padEnd(18), `exit=${r.exitCode}`, JSON.stringify((r.stdout + r.stderr).trim().slice(0, 140)))
@@ -172,6 +178,12 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: the check (live
     expect(results.token.stdout).toBe('unset')
     expect(results.workspaceWrite).toMatchObject({ exitCode: 0, stdout: 'ok\n' })
     expect(results.scratchWrite).toMatchObject({ exitCode: 0, stdout: 'ok\n' })
+    expect(results.scratchRemove.exitCode).not.toBe(0)
+    expect(results.scratchMove.exitCode).not.toBe(0)
+    expect(results.scratchSibling.exitCode).not.toBe(0)
+    expect(lstatSync(scratch).isDirectory()).toBe(true)
+    expect(existsSync(`${scratch}.moved`)).toBe(false)
+    expect(existsSync(`${scratch}.sibling`)).toBe(false)
     expect(results.sharedRef.exitCode).not.toBe(0)
     expect(git(repo, 'rev-parse', 'main')).toBe(git(repo, 'rev-parse', 'HEAD'))
   })
@@ -362,7 +374,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
     await stopCodexWatcher()
     await stopCodexServer()
     server.close()
-    // Each attempt's scratch folder is in /tmp, outside the test's data root: removed with it.
+    // Each attempt's scratch folder is in the temp folder, outside the test's data root: removed with it.
     const scratches = db.prepare('SELECT scratch FROM shift_attempts').all() as { scratch: string }[]
     for (const path of [...scratches.map((a) => a.scratch), beats]) rmSync(path, { recursive: true, force: true })
     db.close()

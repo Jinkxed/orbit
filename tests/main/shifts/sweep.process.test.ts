@@ -171,6 +171,19 @@ describe('endLeftovers', () => {
     }
   })
 
+  it('ends a group whose leader works in the scratch folder, naming neither path on its command line', async () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'orbit-sweep-scratch-'))
+    try {
+      const leader = await startAdopted('stay.mjs', scratch, ['scratch-cwd-mark'])
+      const command = commandOf(leader.pid)
+      expect(command).not.toContain(scratch)
+      expect(await endLeftovers(root, scratch)).toEqual({ ended: [command], left: [] })
+      await gone(leader.pid)
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  })
+
   it('ends a group a Codex app-server started in the root while that server still runs', async () => {
     const server = spawn(interpreter(), [join(scripts, 'codex'), 'app-server'], { cwd: elsewhere, stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, SWEEP_CWD: root } })
     pids.push(server.pid!)

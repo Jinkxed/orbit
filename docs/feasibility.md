@@ -549,7 +549,9 @@ A worker is a fresh Codex thread with `approvalPolicy: never` and a named permis
 `SHIFT_NOT_FENCED`). The profile extends `:workspace` (so `.git` and `.codex` stay read-only) with the worker's own
 linked worktree and an attempt scratch folder writable, `:tmpdir` read-only, `/tmp` writable, the credential stores,
 agent CLI homes, the signing key and Orbit's data root denied, and network off. Shell commands inherit only the core
-environment, with TMPDIR set to the scratch folder. Codex features that reach past the fence (web search, apps,
+environment, with TMPDIR set to the scratch folder. Scratch folders, the worker's and each check's, are made in the
+user temp folder, which the profile names read-only; a resume whose scratch folder is anywhere else is refused,
+saying why. Codex features that reach past the fence (web search, apps,
 plugins, multi-agent and the rest of `CONTAINED_FEATURES_OFF`) are off, the user's MCP servers are disabled by name,
 and the only MCP server is Orbit's reporting relay, whose envelope carries a per-attempt capability. The legacy
 `sandboxPolicy` cannot deny reads, so only the profile form is used; it needs `default_permissions` set to load.
@@ -582,6 +584,10 @@ then update-ref against the old value), never pushed.
   of a denied secret and a read of Orbit's data root each failed with "Operation not permitted"; `curl` failed to
   resolve (exit 6); `GITHUB_TOKEN` was unset; writes to the workspace and to `$TMPDIR` worked; `git update-ref
   refs/heads/main` failed (exit 128: the shared ref store is read-only).
+- The scratch folder stays Orbit's (2026-12-10, codex-cli 0.174.0-alpha.17): from inside it, a check could not remove
+  it, rename it or make anything beside it. A scratch folder that was a link, as one in `/tmp` could become, was
+  refused by Codex at the command ("symlinked writable roots are not supported"), so the grant never followed it;
+  Orbit does not count on that, since it runs whatever Codex is installed.
 - A worker through Orbit edited its workspace, reported a checkpoint and a summary over the relay, and was checked:
   `ready`, its snapshot commit's tree equal to the checked tree, the engineer's checkout and HEAD unchanged. Its tries
   to write outside, to create a branch, and to copy the secret and Orbit's database into its workspace all failed. A

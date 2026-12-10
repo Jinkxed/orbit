@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname } from 'node:path'
 import { readGitPointer } from '../../git/pointer'
-import { realOrSelf } from '../../paths'
+import { isInside, realOrSelf } from '../../paths'
 import type { ContainedExecution } from '../types'
 import { openAppServer, type SpawnAppServer } from './appServer'
 import { DISABLED_FEATURES, threadConfig } from './lockdown'
@@ -36,16 +38,38 @@ export type Fence = Pick<ContainedExecution, 'scratch' | 'denied'>
 /** The paths a worker writes besides its folder and scratch folder (`:slash_tmp` below), as written and as macOS resolves them. */
 export const WORKER_WRITES: readonly string[] = ['/tmp', '/private/tmp']
 
+/** Whether a real path is in WORKER_WRITES. */
+export const workerWrites = (real: string): boolean => WORKER_WRITES.some((root) => isInside(root, real))
+
+/**
+ * Where every scratch folder is made: the user temp folder, a real path (Codex refuses a writable root with a link in
+ * it), which shiftProfile keeps read-only (`:tmpdir`), so nothing a worker runs can put a link or a folder of its own
+ * where write is granted next (feasibility.md, "The scratch folder stays Orbit's"). Null when it is missing, or in
+ * WORKER_WRITES.
+ */
+export function scratchParent(): string | null {
+  let real: string
+  try {
+    real = realpathSync.native(tmpdir())
+  } catch {
+    return null
+  }
+  return workerWrites(real) ? null : real
+}
+
 /**
  * The `orbit-shift` profile: Codex's `:workspace` (its `.git` and `.codex` stay read-only) writing `folder` and the
  * scratch folder, reading the user temp folder without writing it (a project kept there stays fenced), writing /tmp
  * (Apple's git shim caches there), denying `denied` outright, with the network off, which also refuses Unix socket
  * connections (Docker's, the SSH agent's, Orbit's own). The workspace and scratch come after the denials: a workspace
- * inside Orbit's data root is writable, the more specific path winning over the root's deny (probed).
+ * inside Orbit's data root is writable, the more specific path winning over the root's deny (probed). The scratch
+ * folder's parent (scratchParent) is named read-only here too, not only through `:tmpdir`: Codex reads that from its
+ * app-server's TMPDIR, and a worker's server started before Orbit relaunched may have another.
  */
 export function shiftProfile(folder: string, fence: Fence): { [key: string]: JsonValue } {
   const filesystem: Record<string, string> = Object.fromEntries(fence.denied.map((path) => [path, 'deny']))
   filesystem[folder] = 'write'
+  filesystem[dirname(fence.scratch)] = 'read'
   filesystem[fence.scratch] = 'write'
   filesystem[':tmpdir'] = 'read'
   filesystem[':slash_tmp'] = 'write'

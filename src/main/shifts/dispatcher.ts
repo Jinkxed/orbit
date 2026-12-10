@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join, normalize } from 'node:path'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
 import {
@@ -30,9 +30,9 @@ import type { Run } from '../../shared/types'
 import { mayTouchInBackground } from '../backgroundAccess'
 import { git } from '../git/cli'
 import { gitDataMayBeTouched } from '../git/progress'
-import { isInside, orbitHome, realOrResolved, sessionToolsSocketPath } from '../paths'
+import { orbitHome, realOrResolved, sessionToolsSocketPath } from '../paths'
 import { claudeConfigDir } from '../providers/claude/configDir'
-import { WORKER_WRITES } from '../providers/codex/contained'
+import { scratchParent, workerWrites } from '../providers/codex/contained'
 import { codexHome } from '../providers/codex/lockdown'
 import type { ContainedExecution } from '../providers/types'
 import { sessionToolsRelayPath } from '../sessionTools/launch'
@@ -101,8 +101,17 @@ const IN_TMP = 'The project is in /tmp, where a shift worker can write: move it 
 const FILTERED = "Git passes some of the project's files through a filter (Git LFS, say), which a shift cannot check yet"
 /** Why a due item waits: reading its folder now could set off a macOS privacy prompt with no one there to answer it. */
 const WAITING_FOR_ACCESS = 'Waiting for macOS to let Orbit into its folder: open a session there once while you are here'
-/** A check's own scratch folder, made for it and removed after (its TMPDIR inside the fence). */
-const CHECK_SCRATCH_PREFIX = '/tmp/orbit-shift-check-'
+/** Why no worker starts or resumes and no check runs: there is no folder to make their scratch folders in (scratchParent). */
+export const TEMP_UNUSABLE = "Orbit's temporary folder is missing, or in /tmp where a shift worker can write: check TMPDIR"
+/** Why a worker does not resume: write is granted only on a scratch folder in the temp folder Orbit has now. */
+export const SCRATCH_ELSEWHERE = "Its scratch folder is not in Orbit's temporary folder now, so Orbit cannot fence it again: start a new shift for it"
+
+/** The path of a scratch folder named `name`, a worker's or a check's, in scratchParent; throws TEMP_UNUSABLE when none. */
+function scratchPath(name: string): string {
+  const parent = scratchParent()
+  if (!parent) throw new Error(TEMP_UNUSABLE)
+  return join(parent, name)
+}
 
 /**
  * Credential and personal-data stores in the home folder a shift worker can never read: what it reads goes to its model
@@ -149,9 +158,8 @@ interface SourceCheck {
  * no file of that commit may pass through a filter the repository's config names (filteredPaths).
  */
 async function sourceCheck(folder: string, source: SourceHead): Promise<SourceCheck> {
-  const writable = (real: string) => WORKER_WRITES.some((root) => isInside(root, real))
   const root = await realOrResolved(source.root)
-  if (writable(root)) return { reason: IN_TMP, reads: [root] }
+  if (workerWrites(root)) return { reason: IN_TMP, reads: [root] }
   const [out, filtered] = await Promise.all([
     // `<commit>:./` names the tree at the folder's own place in that commit, read from the folder: no path is joined.
     // No time limit: a start waits on the process, not a clock.
@@ -162,7 +170,7 @@ async function sourceCheck(folder: string, source: SourceHead): Promise<SourceCh
   // The tree id is the last line; the git folder is everything before it, a newline in its name included.
   const common = await realOrResolved(out.slice(0, out.lastIndexOf('\n')))
   const reads = [...new Set([root, common])]
-  if (writable(common)) return { reason: IN_TMP, reads }
+  if (workerWrites(common)) return { reason: IN_TMP, reads }
   return { reason: filtered.length > 0 ? `${FILTERED}: ${filtered[0]}` : null, reads }
 }
 
@@ -312,11 +320,16 @@ export class ShiftDispatcher {
    * attempt's scratch folder and reporting capability. Orbit's own resumes of a taken-over or stopped worker keep its
    * fence (its reports are refused once its attempt ended); the agent terminal's Codex is not counted on to (feasibility.md,
    * "A terminal or live voice on a worker takes it over"). Null when the run has no attempt: then it is not started or
-   * resumed at all.
+   * resumed at all. Throws, saying why, when there is no temp folder to keep its scratch folder in, or its scratch folder
+   * is elsewhere (in /tmp, or a temp folder Orbit no longer has), where it could be a link or a folder a worker put. Its
+   * scratch folder is never swapped for a new one: a thread Codex still has loaded keeps the fence it was started with.
    */
   contained(run: Run): ContainedExecution | null {
     const attempt = latestAttemptOfRun(this.db, run.id)
     if (!attempt) return null
+    const parent = scratchParent()
+    if (!parent) throw new Error(TEMP_UNUSABLE)
+    if (dirname(attempt.scratch) !== parent) throw new Error(SCRATCH_ELSEWHERE)
     mkdirSync(attempt.scratch, { recursive: true, mode: 0o700 })
     return { scratch: attempt.scratch, denied: this.denied(), report: { ...relayLaunch(run.id), env: { ORBIT_SHIFT_CAP: attempt.capability } } }
   }
@@ -616,13 +629,14 @@ export class ShiftDispatcher {
       // Checked again: the repository may have moved into /tmp, or lost the folder or the commit, since the confirm.
       const { reason } = await sourceCheck(item.sourceFolder, { root: source.root, head: base })
       if (reason) throw new Error(reason === NOT_IN_HEAD ? GONE_FROM_BASE : reason)
+      // Before anything is made: a temp folder a worker writes refuses the start.
+      const scratch = scratchPath(`orbit-shift-${randomBytes(6).toString('hex')}`)
       // The commit confirmed with the brief, not the folder's HEAD now: the engineer may have moved on since.
       const ws = await allocateWorkspace(item.sourceFolder, source, item.id, base)
       setItemWorkspace(this.db, item.id, { workspace: ws.folder, branch: ws.branch, baseCommit: base }, this.now())
       // Stopped or taken over while the workspace was made: no worker starts.
       if (getItem(this.db, itemId)?.phase !== 'running') return true
       const capability = randomBytes(32).toString('base64url')
-      const scratch = `/tmp/orbit-shift-${randomBytes(6).toString('hex')}`
       const id = createAttempt(this.db, { itemId: item.id, briefRevision: shift.briefRevision, capability, scratch }, this.now())
       await this.deps.runs.startRun('codex', { text: briefMessage(shift, item, ws.folder, ws.branch), images: [] }, {
         execution: 'shift',
@@ -687,8 +701,8 @@ export class ShiftDispatcher {
       // Stopped, taken over or quitting while the sweep ran: their phase is set and told already, and nothing is checked.
       if (check.signal.aborted || this.closed || getItem(this.db, item.id)?.phase !== 'checking') return
       // A TMPDIR of the check's own, never the worker's scratch folder: what the worker left there (a tool's cache) is
-      // an input the result tree does not bind. Made fresh, so a /tmp a relaunch cleared holds the check up nowhere.
-      scratch = await mkdtemp(CHECK_SCRATCH_PREFIX)
+      // an input the result tree does not bind. Made fresh, so a temp folder macOS cleared holds the check up nowhere.
+      scratch = await mkdtemp(scratchPath('orbit-shift-check-'))
       startedAt = this.now()
       verified = await (this.deps.verify ?? verifyResult)({
         bin: this.deps.codexBin(),

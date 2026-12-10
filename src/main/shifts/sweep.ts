@@ -3,8 +3,8 @@
  * a command outlives the app-server that started it (probed 2026-12-10, codex 0.174.0-alpha.17: a loop still wrote its
  * heartbeat after Orbit's app-server was stopped mid-turn, adopted by launchd). It stays inside the fence, but out of
  * Orbit's reach, and could change the workspace under a check. So before Orbit checks a result, and once a worker's turn
- * was cut off, stopped or taken over, every process the worker could have started that works in the item's workspace,
- * or names it or the attempt's scratch folder on its command line, is ended with its whole process group. The
+ * was cut off, stopped or taken over, every process the worker could have started that works in the item's workspace
+ * or the attempt's scratch folder, or names either on its command line, is ended with its whole process group. The
  * engineer's own processes there (Orbit's terminal on the worker's thread, a shell or editor pointed at the workspace)
  * are reported, never signalled.
  */
@@ -44,7 +44,7 @@ function startedByWorker(table: ReadonlyMap<number, ListedProcess>, pid: number)
 
 /**
  * Ends the process groups led by a process the worker could have started (startedByWorker) working inside `root` or
- * naming `root` or `scratch` on its command line, other than Orbit, its ancestors, and any whose whole command line is
+ * `scratch` or naming either on its command line, other than Orbit, its ancestors, and any whose whole command line is
  * one of `spare` (an exact match, so a command that only mentions a spared program is not spared). Only a group whose
  * leader is such a process is ended: every command Codex runs leads its own group, so its children go with it, while a
  * process that is a member of someone else's group (an MCP server Codex started in its own) is never the reason a group
@@ -54,11 +54,10 @@ function startedByWorker(table: ReadonlyMap<number, ListedProcess>, pid: number)
 export async function endLeftovers(root: string, scratch: string | null, spare: readonly string[] = []): Promise<Swept> {
   const paths = scratch ? [root, scratch] : [root]
   const [real, { table, cwds, ours }] = await Promise.all([Promise.all(paths.map(realOrResolved)), listProcesses()])
-  const inside = [...new Set([root, real[0]!])]
   const named = [...new Set([...paths, ...real])]
   const ownGroup = table.get(process.pid)?.pgid
   const found = new Set<number>()
-  for (const [pid, cwd] of cwds) if (inside.some((r) => isInside(r, cwd))) found.add(pid)
+  for (const [pid, cwd] of cwds) if (named.some((r) => isInside(r, cwd))) found.add(pid)
   for (const [pid, info] of table) if (named.some((n) => info.command.includes(n))) found.add(pid)
   const candidates = [...found].flatMap((p) => {
     const info = table.get(p)
