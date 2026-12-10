@@ -6,6 +6,7 @@ import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
+import type { SiteLayout } from '../../shared/siteGroups'
 import { sessionPlacement } from '../../shared/outside'
 import { errorMessage } from '../../shared/errors'
 import { opensStarted } from '../composer/send'
@@ -129,6 +130,10 @@ export function useOrbit(bridge: OrbitBridge) {
   const standingRefreshes = useRef(0)
   /** Published sites and the sources that could not be read, for the Sites tab; null until first read there. */
   const [sites, setSites] = useState<SiteList | null>(null)
+  /** Chad's groups of sites; null until first read on the Sites tab, empty after a first read that failed. */
+  const [siteLayout, setSiteLayout] = useState<SiteLayout | null>(null)
+  /** Why the last read of the groups failed; apart from the list's, so neither clears the other. */
+  const [siteLayoutError, setSiteLayoutError] = useState<string | null>(null)
   /** Why the last sites read failed, and why the latest refresh failed, kept apart as the standing ones are. */
   const [sitesReadError, setSitesReadError] = useState<string | null>(null)
   const [sitesRefreshError, setSitesRefreshError] = useState<string | null>(null)
@@ -289,15 +294,31 @@ export function useOrbit(bridge: OrbitBridge) {
       ),
     [bridge],
   )
+  // Chad's groups are the database's alone: read on arriving, on Refresh and on each 'siteGroups' broadcast. A failed
+  // read keeps the groups last read (none, before one worked), and the page says why.
+  const readSiteLayout = useCallback(
+    () =>
+      bridge.sites.layout().then(
+        (layout) => {
+          setSiteLayout((old) => keep(old ?? undefined, layout))
+          setSiteLayoutError(null)
+        },
+        (err: unknown) => setSiteLayoutError(errorMessage(err)),
+      ),
+    [bridge],
+  )
   // As with standing: a forced refresh replaces one still running, and only the latest request's outcome counts.
   const refreshSites = useCallback(
     (force: boolean) => {
       const asked = ++sitesRefreshes.current
       const latest = () => asked === sitesRefreshes.current
       setSitesFetching(true)
+      // Refresh reads the groups again too, at once (they are the database's, never waiting on a provider's CLI), so
+      // groups that once failed to read come back with it.
+      const groupsRead = force ? readSiteLayout() : undefined
       // Busy until the list it may have changed is read here too: a change's broadcast and its read may land after the
       // refresh answers, and the tab must not say it has nothing in between.
-      return bridge.sites
+      const listRead = bridge.sites
         .refresh(force)
         .then(
           () => latest() && setSitesRefreshError(null),
@@ -305,9 +326,9 @@ export function useOrbit(bridge: OrbitBridge) {
         )
         // Only while the tab still shows: the next arrival reads anyway.
         .then(() => (sitesShownRef.current ? readSites() : undefined))
-        .finally(() => latest() && setSitesFetching(false))
+      return Promise.all([groupsRead, listRead]).finally(() => latest() && setSitesFetching(false))
     },
-    [bridge, readSites],
+    [bridge, readSites, readSiteLayout],
   )
   const sitesShown = view.kind === 'sites'
   const sitesShownRef = useRef(sitesShown)
@@ -320,6 +341,7 @@ export function useOrbit(bridge: OrbitBridge) {
     let pending: ReturnType<typeof setTimeout> | undefined
     const off = bridge.onChange((e) => {
       if (e.kind === 'sites') void readSites()
+      else if (e.kind === 'siteGroups') void readSiteLayout()
       else if ((e.kind === 'sessions' || e.kind === 'outside') && pending === undefined) {
         pending = setTimeout(() => {
           pending = undefined
@@ -328,15 +350,16 @@ export function useOrbit(bridge: OrbitBridge) {
       }
     })
     void readSites()
+    void readSiteLayout()
     void refreshSites(false)
     return () => {
       clearTimeout(pending)
       off()
     }
-  }, [bridge, sitesShown, readSites, refreshSites])
+  }, [bridge, sitesShown, readSites, readSiteLayout, refreshSites])
   const sitesErrors = useMemo(
-    () => [...new Set([sitesRefreshError, sitesReadError].filter((e): e is string => e !== null))],
-    [sitesRefreshError, sitesReadError],
+    () => [...new Set([sitesRefreshError, sitesReadError, siteLayoutError].filter((e): e is string => e !== null))],
+    [sitesRefreshError, sitesReadError, siteLayoutError],
   )
 
   /**
@@ -576,19 +599,25 @@ export function useOrbit(bridge: OrbitBridge) {
     openStanding: (key: string, runId?: string) => bridge.standing.open(key, runId),
     /** Published sites for the Sites tab, read while it shows; null until the first read there. */
     sites,
-    /** Why the last sites read and the latest refresh failed, each until its own next success. */
+    /** Why the last sites read, groups read and latest refresh failed, each until its own next success. */
     sitesErrors,
     /** A sites refresh runs (arriving on the tab, or Refresh): only the latest one's end clears it. */
     sitesFetching,
     /**
      * Fetches the network sources again, whatever their age, replacing a refresh still running, then reads the list
-     * again (main broadcasts only a change). Never rejects: a failure shows in sitesErrors.
+     * again (main broadcasts only a change); reads the groups again at once. Never rejects: a failure shows in sitesErrors.
      */
     refreshSites: () => refreshSites(true),
     /** Opens a site's address in the browser; rejects to the row, which shows why. */
     openSite: (key: string) => bridge.sites.open(key),
     changeSiteTitle: (collectionKey: string, id: string, title: string) => bridge.sites.changeTitle(collectionKey, id, title),
     changeSiteAddress: (collectionKey: string, id: string, name: string, confirmed: boolean) => bridge.sites.changeAddress(collectionKey, id, name, confirmed),
+    /** Chad's groups of sites, read on the Sites tab; null until a read works. */
+    siteLayout,
+    /** The groups' read failed and none worked before: the sites list without groups, and grouping waits for a read. */
+    siteGroupsUnreadable: siteLayout === null && siteLayoutError !== null,
+    /** Making, joining, leaving, renaming and dissolving site groups; each rejects to the page, and its broadcast rereads. */
+    siteGroups: bridge.sites,
     /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
     tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
     resumeForYou: () => bridge.foryou.resume(),

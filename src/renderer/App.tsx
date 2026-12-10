@@ -541,6 +541,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       onGoTo={goToSession}
                       onChangeTitle={orbit.changeSiteTitle}
                       onChangeAddress={orbit.changeSiteAddress}
+                      layout={orbit.siteLayout}
+                      groupsUnreadable={orbit.siteGroupsUnreadable}
+                      groups={orbit.siteGroups}
                       focus={landingOn('sites')}
                       onFocused={() => setLanding(null)}
                     />

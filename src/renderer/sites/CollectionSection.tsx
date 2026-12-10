@@ -1,18 +1,19 @@
 import { Button, HoverTooltip, Input, Text, ToggleGroup, useDropdown } from '@orbit/design-system'
 import { Globe, LoaderCircle, MoreHorizontal } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { type CollectionSite, type SiteCollection, shownAddress, titleEditable } from '../../shared/siteCollections'
+import { type RefObject, useEffect, useRef, useState } from 'react'
+import { type CollectionSite, type SiteCollection, shownAddress, siteGroupKey, titleEditable } from '../../shared/siteCollections'
 import { formatWhen } from '../../shared/status'
 import { agoWords } from '../agents/words'
 import { ColumnHead } from '../board/status'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
+import type { DropSpot } from '../state/useDragDrop'
 import { useCopy } from '../state/useCopy'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { ChangeAddress } from './ChangeAddress'
 import own from './Collections.module.css'
-import { RowError, SiteLinks } from './SiteRow'
+import { litClass, RowError, type RowDrag, rowClass, SiteLinks } from './SiteRow'
 import styles from './Sites.module.css'
 
 export interface CollectionSectionProps {
@@ -26,6 +27,12 @@ export interface CollectionSectionProps {
   onChangeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<unknown>
   /** A site being landed on (a search result picked): when Mine hides it, the section switches to Everyone. */
   reveal?: string | null
+  /** Sites listed in one of Chad's groups instead, by siteGroupKey: left out here. */
+  grouped?: ReadonlySet<string>
+  /** A row's part in grouping sites (useSiteDrag). */
+  rowDrag?(site: CollectionSite): RowDrag
+  /** Makes the section a drop target: a grouped site dropped on it leaves its group. */
+  drop?: DropSpot
 }
 
 const WHOSE = [
@@ -46,22 +53,24 @@ function headNote(c: SiteCollection, now: number): string {
 
 /**
  * One site collection (an MCP server's sites, through the CLI that has it): its head with the count, how fresh it is
- * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, newest first. A collection
- * that could not be read says why in its rows' place, above the list it kept. Nothing here knows a vendor.
+ * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, newest first, less those
+ * in one of Chad's groups. A collection that could not be read says why in its rows' place, above the list it kept.
+ * Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null }: CollectionSectionProps) {
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, grouped, rowDrag, drop }: CollectionSectionProps) {
   const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
+  const listed = grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites
   // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
-  const revealsOther = c.hasMine && chosen === 'mine' && c.sites.some((s) => s.key === reveal && s.mine !== true)
+  const revealsOther = c.hasMine && chosen === 'mine' && listed.some((s) => s.key === reveal && s.mine !== true)
   useEffect(() => {
     if (revealsOther) setChosen('everyone')
   }, [revealsOther])
   const whose = revealsOther ? 'everyone' : chosen
-  const [addressOf, setAddressOf] = useState<CollectionSite | null>(null)
+  const rows = c.hasMine && whose === 'mine' ? listed.filter((s) => s.mine === true) : listed
   const sectionRef = useRef<HTMLElement>(null)
-  const rows = c.hasMine && whose === 'mine' ? c.sites.filter((s) => s.mine === true) : c.sites
+  const address = useChangeAddress(onChangeAddress, sectionRef, () => c)
   return (
-    <section ref={sectionRef} aria-label={c.label} className={styles.section}>
+    <section ref={sectionRef} {...drop?.props} aria-label={c.label} className={litClass(styles.section, drop, styles.dropSection)}>
       <ColumnHead
         icon={
           <span className={`${styles.sectionMark} ${own.quiet}`}>
@@ -85,7 +94,8 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
             </Text>
           </li>
         )}
-        {!c.error && rows.length === 0 && (
+        {/* Every site moved to a group, or every one of mine, leaves nothing to say here. */}
+        {!c.error && rows.length === 0 && (c.sites.length === 0 || (listed.length > 0 && !c.sites.some((s) => s.mine === true))) && (
           <li className={styles.problem}>
             <Text variant="body-sm" tone="tertiary">
               {c.sites.length === 0 ? 'No sites yet' : 'None of these are yours yet'}
@@ -96,67 +106,93 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
           <CollectionRow
             key={site.key}
             site={site}
+            collection={c}
             now={now}
-            canChangeTitle={c.canChangeTitle}
-            canChangeAddress={c.canChangeAddress && site.name !== null}
             onOpen={onOpen}
-            onChangeTitle={(title) => onChangeTitle(c.key, site.id, title)}
-            onChangeAddress={() => setAddressOf(site)}
+            onChangeTitle={onChangeTitle}
+            onChangeAddress={() => address.open(site, c)}
+            {...rowDrag?.(site)}
           />
         ))}
       </ul>
-      <ChangeAddress
-        site={addressOf}
-        breaksLinks={c.addressBreaksLinks}
-        onClose={() => setAddressOf(null)}
-        onChange={async (name) => {
-          const site = addressOf!
-          await onChangeAddress(c.key, site.id, name, c.addressBreaksLinks)
-          setAddressOf(null)
-          // The new link is one keystroke from shared: its row's Copy link takes the focus.
-          requestAnimationFrame(() => sectionRef.current?.querySelector<HTMLElement>(`[data-site-key="${CSS.escape(site.key)}"]`)?.focus())
-        }}
-      />
+      {address.dialog}
     </section>
   )
 }
 
 /**
- * One site on one line, in the Sites page's columns: its title, its address, whose it is (when not the caller's), when
- * it last changed, then Copy link, Open and a menu of the changes its collection offers. Change title edits in place
- * (Enter saves, Escape cancels); a change being saved shows a spinner where the menu was; a refusal shows the server's
- * sentence under the row.
+ * One Change address dialog for the rows within `scope`: open(site, collection) shows it for that site; once its change
+ * is saved it closes and the site's Copy link takes the focus, the new link one keystroke from shared. The site and its
+ * collection are read through `collectionOf` at each render, so a refresh while it is open (a changed link policy, say)
+ * reaches the warning, the confirm and what is sent together; a site no longer listed closes it.
  */
-function CollectionRow({
+export function useChangeAddress(
+  onChangeAddress: CollectionSectionProps['onChangeAddress'],
+  scope: RefObject<HTMLElement | null>,
+  collectionOf: (key: string) => SiteCollection | undefined,
+) {
+  const [of, setOf] = useState<{ collectionKey: string; id: string } | null>(null)
+  const collection = of ? collectionOf(of.collectionKey) : undefined
+  const site = (of && collection?.sites.find((s) => s.id === of.id)) ?? null
+  // A site no longer listed closes the dialog for good: listed again later, it does not reopen by itself.
+  const gone = of !== null && site === null
+  useEffect(() => {
+    if (gone) setOf(null)
+  }, [gone])
+  const dialog = (
+    <ChangeAddress
+      site={site}
+      breaksLinks={collection?.addressBreaksLinks ?? false}
+      onClose={() => setOf(null)}
+      onChange={async (name) => {
+        await onChangeAddress(collection!.key, site!.id, name, collection!.addressBreaksLinks)
+        setOf(null)
+        requestAnimationFrame(() => scope.current?.querySelector<HTMLElement>(`[data-site-key="${CSS.escape(site!.key)}"]`)?.focus())
+      }}
+    />
+  )
+  return { open: (site: CollectionSite, collection: SiteCollection) => setOf({ collectionKey: collection.key, id: site.id }), dialog }
+}
+
+/**
+ * One site of a collection on one line, in the Sites page's columns: its title, its address, whose it is (when not the
+ * caller's), when it last changed, then Copy link, Open and a menu of the changes its collection offers. Change title
+ * edits in place (Enter saves, Escape cancels); Change address asks for its dialog (useChangeAddress); a change being saved shows a spinner
+ * where the menu was; a refusal shows the server's sentence under the row. It lists the same in one of Chad's groups.
+ */
+export function CollectionRow({
   site,
+  collection: c,
   now,
-  canChangeTitle,
-  canChangeAddress,
   onOpen,
   onChangeTitle,
   onChangeAddress,
+  drag,
+  drop,
+  onLeave,
 }: {
   site: CollectionSite
+  collection: SiteCollection
   now: number
-  canChangeTitle: boolean
-  canChangeAddress: boolean
   onOpen(key: string): Promise<unknown>
-  onChangeTitle(title: string): Promise<unknown>
+  onChangeTitle: CollectionSectionProps['onChangeTitle']
+  /** Opens Change address for this site. */
   onChangeAddress(): void
-}) {
+} & RowDrag) {
   // Open and a change are apart: an Open under way neither hides the menu nor reads as saving.
   const opening = useAction()
   const changing = useAction()
   const { copied, copy } = useCopy(site.url ?? '')
-  const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(title)))
+  const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(c.key, site.id, title)))
   const more = useDropdown<HTMLButtonElement>()
   const items: MenuItem[] = [
-    ...(canChangeTitle && titleEditable(site.title) ? [{ label: 'Change title', onSelect: edit.begin }] : []),
-    ...(canChangeAddress ? [{ label: 'Change address', onSelect: onChangeAddress }] : []),
+    ...(c.canChangeTitle && titleEditable(site.title) ? [{ label: 'Change title', onSelect: edit.begin }] : []),
+    ...(c.canChangeAddress && site.name !== null ? [{ label: 'Change address', onSelect: onChangeAddress }] : []),
+    ...(onLeave ? [{ label: 'Remove from group', onSelect: () => void changing.run(onLeave) }] : []),
   ]
   const owner = site.mine === false && site.owner ? site.owner : ''
   return (
-    <li className={styles.row} aria-label={site.title} data-land-key={site.key}>
+    <li {...(edit.editing ? {} : drag)} {...drop?.props} className={rowClass(drop)} aria-label={site.title} data-land-key={site.key}>
       <div className={styles.line}>
         <span className={styles.name}>
           <span className={styles.mark}>

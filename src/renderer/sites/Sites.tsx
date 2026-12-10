@@ -1,18 +1,23 @@
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowUpRight, RefreshCw } from 'lucide-react'
-import { useContext, useRef } from 'react'
-import type { SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
+import { useContext, useRef, useState } from 'react'
+import { type CollectionSite, type SiteCollection, siteGroupKey } from '../../shared/siteCollections'
+import { EMPTY_SITE_LAYOUT, type SiteGroup, type SiteLayout } from '../../shared/siteGroups'
+import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { SITE_SOURCES } from '../../shared/sites'
-import type { Provider } from '../../shared/types'
+import type { OrbitBridge, Provider } from '../../shared/types'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
 import { ColumnHead } from '../board/status'
 import { OpenExternal } from '../openExternal'
+import { useAction } from '../state/useAction'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import { PROVIDER_NAME } from '../../shared/providerNames'
-import { CollectionSection, type CollectionSectionProps } from './CollectionSection'
-import { SiteRow } from './SiteRow'
+import { CollectionRow, CollectionSection, type CollectionSectionProps, useChangeAddress } from './CollectionSection'
+import { SiteGroupSection } from './SiteGroupSection'
+import { litClass, SiteRow } from './SiteRow'
 import styles from './Sites.module.css'
+import { useSiteDrag } from './useSiteDrag'
 
 export interface SitesProps {
   /** Published sites and unreadable sources, in main's order; null until the first read. */
@@ -34,6 +39,15 @@ export interface SitesProps {
   onChangeTitle: CollectionSectionProps['onChangeTitle']
   /** Changes a collection site's address; `confirmed` confirms a change that breaks the old link. */
   onChangeAddress: CollectionSectionProps['onChangeAddress']
+  /** Chad's groups of sites, and which group each grouped site is in; null until first read (no site lists until then). */
+  layout: SiteLayout | null
+  /**
+   * The groups could not be read and none were before: the sites list in their own sections, with nothing to drag or
+   * drop, so no change can move a site out of a group the page cannot show. Refresh reads them again.
+   */
+  groupsUnreadable?: boolean
+  /** Makes, joins, leaves, renames and dissolves groups; each rejects with why. */
+  groups: Pick<OrbitBridge['sites'], 'group' | 'join' | 'leave' | 'renameGroup' | 'ungroup'>
   /** A site to land on (a search result picked, by its key): it flashes once the tab lists it. */
   focus?: LandOn | null
   /** The landing was handled, so a later return to the tab does not repeat it. */
@@ -42,29 +56,116 @@ export interface SitesProps {
 
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
 
+/** A site in one of Chad's groups, by the key its group holds it by: a source's, or a collection's with its collection. */
+type Member = { key: string } & ({ kind: 'source'; site: Site } | { kind: 'collection'; site: CollectionSite; collection: SiteCollection })
+
+/** A group's order: newest update first (a site that does not say when, last), then by title. */
+const newestMemberFirst = (a: Member, b: Member): number =>
+  (b.site.updatedAt ?? '').localeCompare(a.site.updatedAt ?? '') || a.site.title.localeCompare(b.site.title)
+
 /**
- * The Sites tab: the pages Chad's agents published. First one section per site collection (an MCP server the user
- * installed that meets Orbit's site contract: the sites the user's own team publishes, the only ones Orbit manages),
- * then one section per source in SITE_SOURCES' order, rows in main's order (newest first). Each source section hides
- * when it has nothing to show; a source that could not be read says so in its section's place; with nothing at all, one
+ * Which group each listed site shows in: its group, while at least two of that group's sites are listed (one deleted at
+ * its provider leaves the other in its own section, never a group of one); null for none.
+ */
+function shownGroups(sites: SiteList | null, layout: SiteLayout): (key: string) => string | null {
+  const listed = [...(sites?.sites ?? []).map((s) => s.key), ...(sites?.collections ?? []).flatMap((c) => c.sites.map((s) => siteGroupKey(c, s)))]
+  const counts = new Map<string, number>()
+  for (const key of listed) {
+    const id = layout.groupOf[key]
+    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return (key) => {
+    const id = layout.groupOf[key]
+    return id !== undefined && (counts.get(id) ?? 0) >= 2 ? id : null
+  }
+}
+
+/**
+ * Each of Chad's groups with the sites in it that show under the host filter, in the order he made them; a group with
+ * none showing is left out.
+ */
+function groupMembers(sites: SiteList | null, layout: SiteLayout, groupOf: (key: string) => string | null, host: Provider | null): { group: SiteGroup; members: Member[] }[] {
+  const byGroup = new Map<string, Member[]>(layout.groups.map((g) => [g.id, []]))
+  const add = (m: Member) => byGroup.get(groupOf(m.key) ?? '')?.push(m)
+  for (const site of sites?.sites ?? []) if (host === null || site.provider === host) add({ key: site.key, kind: 'source', site })
+  for (const collection of sites?.collections ?? []) {
+    if (host === null || collection.via === host) {
+      for (const site of collection.sites) add({ key: siteGroupKey(collection, site), kind: 'collection', site, collection })
+    }
+  }
+  return layout.groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(newestMemberFirst) })).filter((g) => g.members.length > 0)
+}
+
+/**
+ * The Sites tab: the pages Chad's agents published. First Chad's own groups of sites, in the order he made them (a site
+ * dragged onto another makes one, onto a group joins it, onto any other section leaves it: useSiteDrag); then one
+ * section per site collection (an MCP server the user installed that meets Orbit's site contract: the sites the user's
+ * own team publishes, the only ones Orbit manages), then one section per source in SITE_SOURCES' order, rows in main's
+ * order (newest first). A grouped site lists only in its group, with the row and actions it has in its own section. Each source section hides
+ * when it has nothing to show (one whose sites are all in groups keeps its head, and its Manage link); a source that could not be read says so in its section's place; with nothing at all, one
  * quiet line. Source sections manage nothing (each links to the provider's
  * own gallery); a collection changes a site's title or address when its server offers it.
  */
-export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, onGoTo, onChangeTitle, onChangeAddress, focus = null, onFocused }: SitesProps) {
+export function Sites({
+  sites: read,
+  errors,
+  host,
+  now,
+  fetching,
+  onRefresh,
+  onOpen,
+  onGoTo,
+  onChangeTitle,
+  onChangeAddress,
+  layout: layoutRead,
+  groupsUnreadable = false,
+  groups,
+  focus = null,
+  onFocused,
+}: SitesProps) {
+  // Nothing lists before the groups are read, so a grouped site never shows in its own section first and then moves
+  // (and a landing never finds it there).
+  const sites = layoutRead === null && !groupsUnreadable ? null : read
+  const layout = layoutRead ?? EMPTY_SITE_LAYOUT
+  const canGroup = layoutRead !== null
   const openExternal = useContext(OpenExternal)
   const pageRef = useRef<HTMLDivElement>(null)
+  // A drop's failure shows under the page's head; a group a drop just made opens its name.
+  const dropping = useAction()
+  const [naming, setNaming] = useState<string | null>(null)
+  const drag = useSiteDrag({ ...groups, run: dropping.run, onGrouped: (g) => setNaming(g.id) })
+  const groupOf = shownGroups(sites, layout)
+  const grouped = new Set(Object.keys(layout.groupOf).filter((key) => groupOf(key) !== null))
+  // A row drags as its site (by the key its group holds it by); one in no group also takes a dragged site, to make a
+  // group of the two; one in a group offers Remove from group.
+  const rowDrag = (key: string) => {
+    if (!canGroup) return {}
+    const group = groupOf(key)
+    return group === null
+      ? { drag: drag.source(key, null), drop: drag.target({ kind: 'site', key }) }
+      : { drag: drag.source(key, group), onLeave: () => groups.leave(key) }
+  }
+  // A section takes a grouped site dropped on it, out of its group.
+  const sectionDrop = (id: string) => (canGroup ? drag.target({ kind: 'section', id }) : undefined)
+  // Change address for a group's collection sites (each collection's own section has its own).
+  const address = useChangeAddress(onChangeAddress, pageRef, (key) => sites?.collections.find((c) => c.key === key))
+  const shownGroupList = groupMembers(sites, layout, groupOf, host)
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
   const sections = SOURCE_IDS.map((id) => {
     const source = SITE_SOURCES[id]
+    const own = (sites?.sites ?? []).filter((s) => s.source === id && (host === null || s.provider === host))
+    const rows = own.filter((s) => !grouped.has(s.key))
     return {
       id,
       source,
-      rows: (sites?.sites ?? []).filter((s) => s.source === id && (host === null || s.provider === host)),
+      rows,
+      // Every site of the source is in a group: the section stays, for its Manage link and as a place to drop one back.
+      allGrouped: own.length > 0 && rows.length === 0,
       problems: host === null || source.provider === host ? (sites?.problems ?? []).filter((p) => p.source === id) : [],
     }
   })
-  const shown = sections.filter((s) => s.rows.length > 0 || s.problems.length > 0)
+  const shown = sections.filter((s) => s.rows.length > 0 || s.allGrouped || s.problems.length > 0)
   // The site MCPs' collections, before the sources: each its own section, narrowed by the CLI whose sign-in it uses.
   const collections = (sites?.collections ?? []).filter((c) => host === null || c.via === host)
   const collectionProblems = (sites?.collectionProblems ?? []).filter((p) => host === null || p.via === host)
@@ -94,11 +195,45 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
           {error}
         </Text>
       ))}
-      {sites !== null && !fetching && shown.length === 0 && collections.length === 0 && collectionProblems.length === 0 && (
+      {dropping.error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert">
+          {dropping.error}
+        </Text>
+      )}
+      {sites !== null && !fetching && shown.length === 0 && collections.length === 0 && collectionProblems.length === 0 && shownGroupList.length === 0 && (
         <Text variant="body-sm" tone="tertiary">
           {host === null ? 'No published sites yet.' : `No published sites from ${HOST[host]}.`}
         </Text>
       )}
+      {shownGroupList.map(({ group, members }) => (
+        <SiteGroupSection
+          key={group.id}
+          group={group}
+          count={members.length}
+          onRename={groups.renameGroup}
+          onDissolve={groups.ungroup}
+          drop={canGroup ? drag.target({ kind: 'group', groupId: group.id }) : undefined}
+          naming={naming === group.id}
+          onNamed={() => setNaming(null)}
+        >
+          {members.map((m) =>
+            m.kind === 'source' ? (
+              <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(m.key)} />
+            ) : (
+              <CollectionRow
+                key={m.site.key}
+                site={m.site}
+                collection={m.collection}
+                now={now}
+                onOpen={onOpen}
+                onChangeTitle={onChangeTitle}
+                onChangeAddress={() => address.open(m.site, m.collection)}
+                {...rowDrag(m.key)}
+              />
+            ),
+          )}
+        </SiteGroupSection>
+      ))}
       {collections.map((c) => (
         <CollectionSection
           key={c.key}
@@ -108,6 +243,9 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
           onChangeTitle={onChangeTitle}
           onChangeAddress={onChangeAddress}
           reveal={focus?.key}
+          grouped={grouped}
+          rowDrag={(site) => rowDrag(siteGroupKey(c, site))}
+          drop={sectionDrop(c.key)}
         />
       ))}
       {/* An agent CLI that could not be checked may hold collections the page cannot show: it says so. */}
@@ -116,51 +254,56 @@ export function Sites({ sites, errors, host, now, fetching, onRefresh, onOpen, o
           {p.message}
         </Text>
       ))}
-      {shown.map(({ id, source, rows, problems }) => (
-        <section key={id} aria-label={source.name} className={styles.section}>
-          <ColumnHead
-            icon={
-              <span className={styles.sectionMark} style={{ color: HOST_COLOR[source.provider] }}>
-                <HostMark provider={source.provider} size={14} />
-              </span>
-            }
-            label={source.name}
-            count={rows.length}
-            action={
-              // Button labels are title-cased, so the provider's name rides in the tooltip and the accessible name.
-              <HoverTooltip content={`Manage in ${PROVIDER_NAME[source.provider]}`} focusable={false}>
-                <Button
-                  hierarchy="link"
-                  size="xs"
-                  endIcon={<ArrowUpRight />}
-                  aria-label={`Manage in ${PROVIDER_NAME[source.provider]}`}
-                  onClick={() => openExternal(source.gallery)}
-                >
-                  Manage
-                </Button>
-              </HoverTooltip>
-            }
-          />
-          <ul className={styles.rows}>
-            {rows.map((site) => (
-              <SiteRow
-                key={site.key}
-                site={site}
-                now={now}
-                onOpen={onOpen}
-                onGoTo={onGoTo}
-              />
-            ))}
-            {problems.map((p) => (
-              <li key={p.source} className={styles.problem}>
-                <Text variant="body-sm" tone="system-destructive">
-                  Couldn't read {source.name}: {p.message}
-                </Text>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      {shown.map(({ id, source, rows, allGrouped, problems }) => {
+        const drop = sectionDrop(id)
+        return (
+          <section key={id} {...drop?.props} aria-label={source.name} className={litClass(styles.section, drop, styles.dropSection)}>
+            <ColumnHead
+              icon={
+                <span className={styles.sectionMark} style={{ color: HOST_COLOR[source.provider] }}>
+                  <HostMark provider={source.provider} size={14} />
+                </span>
+              }
+              label={source.name}
+              count={rows.length}
+              action={
+                // Button labels are title-cased, so the provider's name rides in the tooltip and the accessible name.
+                <HoverTooltip content={`Manage in ${PROVIDER_NAME[source.provider]}`} focusable={false}>
+                  <Button
+                    hierarchy="link"
+                    size="xs"
+                    endIcon={<ArrowUpRight />}
+                    aria-label={`Manage in ${PROVIDER_NAME[source.provider]}`}
+                    onClick={() => openExternal(source.gallery)}
+                  >
+                    Manage
+                  </Button>
+                </HoverTooltip>
+              }
+            />
+            <ul className={styles.rows}>
+              {allGrouped && problems.length === 0 && (
+                <li className={styles.problem}>
+                  <Text variant="body-sm" tone="tertiary">
+                    Every site here is in a group
+                  </Text>
+                </li>
+              )}
+              {rows.map((site) => (
+                <SiteRow key={site.key} site={site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(site.key)} />
+              ))}
+              {problems.map((p) => (
+                <li key={p.source} className={styles.problem}>
+                  <Text variant="body-sm" tone="system-destructive">
+                    Couldn't read {source.name}: {p.message}
+                  </Text>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )
+      })}
+      {address.dialog}
     </div>
   )
 }

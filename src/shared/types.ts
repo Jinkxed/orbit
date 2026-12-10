@@ -16,6 +16,7 @@ import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
+import type { SiteGroup, SiteLayout } from './siteGroups'
 import type { StandingList } from './standing'
 import type { AgentActionResult, AgentAuth, AgentDetection, UpdatableProvider } from './agents'
 import type { CommandListing, CommandTarget, SlashCall } from './commands'
@@ -94,6 +95,8 @@ export type ChangeEvent =
   | { kind: 'standing' }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
+  /** Chad's groups of sites changed (sites.layout); the list itself did not. */
+  | { kind: 'siteGroups' }
   /** A provider's phone connection changed (remote control turned on or off, connected, lost); remoteControl.status() reads it. */
   | { kind: 'remoteControl'; provider: RemoteControlProvider }
   /** The ChatGPT dot's state changed (found, lost, live or polling, failed); dot.status() reads it. */
@@ -841,6 +844,20 @@ export interface OrbitBridge {
      * link; without it such a change is refused before it reaches the server. A 'sites' change follows.
      */
     changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
+    /** Chad's groups of sites (siteGroups.ts): live groups in the order made, and which group each grouped key is in. */
+    layout(): Promise<SiteLayout>
+    /**
+     * Makes a group of these sites (at least two distinct keys) under label, each leaving any group it was in (one left
+     * with fewer than two sites dissolves); resolves to it. A 'siteGroups' change follows, as after each change below.
+     */
+    group(siteKeys: string[], label: string): Promise<SiteGroup>
+    /** Puts a site in a live group, out of any group it was in (one left with fewer than two sites dissolves). */
+    join(siteKey: string, groupId: string): Promise<void>
+    /** Takes a site out of its group; the group dissolves when fewer than two sites remain. A site in none is left as is. */
+    leave(siteKey: string): Promise<void>
+    renameGroup(groupId: string, label: string): Promise<void>
+    /** Dissolves the group: its sites are back in their own sections. */
+    ungroup(groupId: string): Promise<void>
   }
   foryou: {
     /**

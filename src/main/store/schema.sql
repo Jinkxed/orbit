@@ -568,6 +568,23 @@ CREATE TABLE IF NOT EXISTS board_cards (
 );
 CREATE INDEX IF NOT EXISTS idx_board_cards_group ON board_cards(group_id);
 
+-- Chad's groups of sites on the Sites tab (src/shared/siteGroups.ts), made the way board groups are. A dissolved group
+-- is soft deleted (dissolved_at set) and keeps no members. Times are epoch ms.
+CREATE TABLE IF NOT EXISTS site_groups (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  dissolved_at INTEGER
+);
+
+-- One row per grouped site, by its site key (Site.key or CollectionSite.key), naming the live group it is in. A site in
+-- no group has no row.
+CREATE TABLE IF NOT EXISTS site_group_members (
+  site_key TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES site_groups(id)
+);
+CREATE INDEX IF NOT EXISTS idx_site_group_members_group ON site_group_members(group_id);
+
 -- Messages Orbit holds for a run (kind 'run', key the run id) or an outside session not yet filed (kind 'outside', key its
 -- id) until they may go: behind a slash command, or until the session is quiet where it runs. A row goes once the run
 -- records its message, or once it is sent or dropped; what is left at a launch goes out then (outbox.ts).

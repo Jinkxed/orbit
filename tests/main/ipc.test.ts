@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
+import { SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
@@ -79,6 +80,7 @@ describe('registerIpc before the launch check finishes', () => {
     'orbit:outside:list',
     'orbit:sessions:list',
     'orbit:settings:get',
+    'orbit:sites:layout',
     'orbit:tasks:groups',
     'orbit:themes:list',
     'orbit:todos:list',
@@ -1452,6 +1454,70 @@ describe('the Sites tab', () => {
     expect(openExternal.mock.calls.map((c) => c[0])).toEqual(['https://claude.ai/artifact/A'])
     await expect(call('orbit:sites:open', 'https://evil.example/')).rejects.toThrow('This site is no longer listed.')
     expect(openExternal).toHaveBeenCalledTimes(1)
+  })
+  /** Runs fn over the channels with no hub (sites never read), collecting what every window is told. */
+  async function withSiteGroups(fn: (call: (channel: string, ...args: unknown[]) => Promise<unknown>, sent: unknown[]) => Promise<void>) {
+    const { BrowserWindow } = await import('electron')
+    const sent: unknown[] = []
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ webContents: { send: (_c: string, e: unknown) => sent.push(e) } }] as never)
+    try {
+      await fn(setup(), sent)
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
+    }
+  }
+  const X = 'claude-artifacts:A'
+  const Y = 'chatgpt-sites:faq'
+  const Z = 'collection:acme:site-1'
+
+  it('groups, joins, leaves, renames and ungroups sites before any are read, telling the windows after each write', async () => {
+    await withSiteGroups(async (call, sent) => {
+      expect(await call('orbit:sites:layout')).toEqual({ groups: [], groupOf: {} })
+      const g = (await call('orbit:sites:group', [X, Y], '  Launch  ')) as { id: string; label: string }
+      expect(g).toEqual({ id: expect.any(String), label: 'Launch' })
+      await call('orbit:sites:join', Z, g.id)
+      expect(await call('orbit:sites:layout')).toEqual({ groups: [g], groupOf: { [X]: g.id, [Y]: g.id, [Z]: g.id } })
+      await call('orbit:sites:leave', Z)
+      await call('orbit:sites:renameGroup', g.id, 'Docs')
+      expect(await call('orbit:sites:layout')).toEqual({ groups: [{ id: g.id, label: 'Docs' }], groupOf: { [X]: g.id, [Y]: g.id } })
+      await call('orbit:sites:ungroup', g.id)
+      expect(await call('orbit:sites:layout')).toEqual({ groups: [], groupOf: {} })
+      expect(sent).toEqual(Array(5).fill({ kind: 'siteGroups' }))
+    })
+  })
+
+  it('refuses bad keys, group ids and labels without writing or telling the windows', async () => {
+    await withSiteGroups(async (call, sent) => {
+      await expect(call('orbit:sites:group', [X], 'One')).rejects.toThrow('A group needs at least two distinct sites')
+      await expect(call('orbit:sites:group', [X, X], 'Twice')).rejects.toThrow('A group needs at least two distinct sites')
+      await expect(call('orbit:sites:group', 'nope', 'Label')).rejects.toThrow('Invalid sites')
+      await expect(call('orbit:sites:group', [X, 7], 'Number')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:group', [X, ''], 'Empty')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:group', [X, `${Y}\nzzz`], 'Two lines')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:group', [X, `${Y}\u2028zzz`], 'Line separator')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:group', [X, 'k'.repeat(SITE_KEY_MAX + 1)], 'Long')).rejects.toThrow('Invalid site')
+      const many = Array.from({ length: SITE_GROUP_MAX + 1 }, (_, i) => `claude-artifacts:${i}`)
+      await expect(call('orbit:sites:group', many, 'Many')).rejects.toThrow('Invalid sites')
+      await expect(call('orbit:sites:group', [X, Y], '   ')).rejects.toThrow('Invalid group label')
+      await expect(call('orbit:sites:group', [X, Y], 'x'.repeat(GROUP_LABEL_MAX + 1))).rejects.toThrow('Invalid group label')
+      await expect(call('orbit:sites:join', 5, 'g')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:join', X, '')).rejects.toThrow('Invalid group')
+      await expect(call('orbit:sites:join', X, 'g'.repeat(513))).rejects.toThrow('Invalid group')
+      await expect(call('orbit:sites:join', X, 'no-such-group')).rejects.toThrow(/Unknown group/)
+      await expect(call('orbit:sites:leave', '')).rejects.toThrow('Invalid site')
+      await expect(call('orbit:sites:renameGroup', 'no-such-group', 'Label')).rejects.toThrow(/Unknown group/)
+      await expect(call('orbit:sites:renameGroup', 7, 'Label')).rejects.toThrow('Invalid group')
+      await expect(call('orbit:sites:ungroup', 5)).rejects.toThrow('Invalid group')
+      await expect(call('orbit:sites:ungroup', 'no-such-group')).rejects.toThrow(/Unknown group/)
+      expect(sent).toEqual([])
+      expect(await call('orbit:sites:layout')).toEqual({ groups: [], groupOf: {} })
+
+      // At the caps: a SITE_KEY_MAX-character key, and SITE_GROUP_MAX sites.
+      const g = (await call('orbit:sites:group', [X, 'k'.repeat(SITE_KEY_MAX)], 'x'.repeat(GROUP_LABEL_MAX))) as { label: string }
+      expect(g.label).toHaveLength(GROUP_LABEL_MAX)
+      await call('orbit:sites:group', many.slice(0, SITE_GROUP_MAX), 'Two hundred')
+      expect(sent).toEqual(Array(2).fill({ kind: 'siteGroups' }))
+    })
   })
 })
 

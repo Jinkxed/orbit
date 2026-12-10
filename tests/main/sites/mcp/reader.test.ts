@@ -35,6 +35,7 @@ describe('siteCollectionsReader', () => {
     const [c] = reader.read()
     expect(c).toMatchObject({
       key: 'mcp:claude:claude.ai Acme Sites:staff',
+      identity: 'mcp-server:acme:staff',
       label: 'Acme Sites',
       via: 'claude',
       error: null,
@@ -191,25 +192,28 @@ describe('siteCollectionsReader', () => {
     expect(await reader.refresh()).toEqual({ changed: false, ok: null })
   })
 
-  it('shows a collection once when it moves from one CLI to the other', async () => {
+  it('shows a collection once when it moves from one CLI to the other, under the same identity (its sites keep their groups)', async () => {
     const claude = standInCli([{ name: 'claude.ai Acme', connector: true, serverName: 'acme' }])
     const codex = standInCli([{ name: 'acme-in-codex', serverName: 'acme' }])
     const { reader } = readerOver({ claude, codex })
     await reader.refresh()
-    expect(reader.read().map((c) => c.key)).toEqual(['mcp:claude:claude.ai Acme:'])
+    expect(reader.read().map((c) => [c.key, c.identity])).toEqual([['mcp:claude:claude.ai Acme:', 'mcp-server:acme:']])
     claude.set('claude.ai Acme', { status: 'needs-auth' })
     await reader.refresh(true)
-    expect(reader.read().map((c) => [c.key, c.error])).toEqual([['mcp:codex:acme-in-codex:', null]])
+    expect(reader.read().map((c) => [c.key, c.identity, c.error])).toEqual([['mcp:codex:acme-in-codex:', 'mcp-server:acme:', null]])
   })
 
-  it('keeps two servers of one CLI apart even when they run the same software', async () => {
+  it('keeps two servers of one CLI apart even when they run the same software, down to the identity their groups use', async () => {
     const claude = standInCli([
       { name: 'acme prod', serverName: 'acme' },
       { name: 'acme staging', serverName: 'acme' },
     ])
     const { reader } = readerOver({ claude })
     await reader.refresh()
-    expect(reader.read().map((c) => c.key)).toEqual(['mcp:claude:acme prod:', 'mcp:claude:acme staging:'])
+    expect(reader.read().map((c) => [c.key, c.identity])).toEqual([
+      ['mcp:claude:acme prod:', 'mcp:claude:acme prod:'],
+      ['mcp:claude:acme staging:', 'mcp:claude:acme staging:'],
+    ])
   })
 
   it('keeps a collection whose server is down or still starting, with its last list and why', async () => {

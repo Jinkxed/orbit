@@ -209,7 +209,8 @@ export function ColumnHead({
   className,
 }: {
   icon: ReactNode
-  label: string
+  /** Its name: text, or (a Sites group's) a control to rename it. */
+  label: ReactNode
   count: number
   note?: string
   expanded?: boolean

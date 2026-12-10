@@ -51,7 +51,10 @@ function Form({
   onSaving(saving: boolean): void
 }) {
   const current = site.name ?? ''
-  const [name, setName] = useState(current)
+  // Untouched, the field follows the site's name (renamed elsewhere while open, it shows the new one and stays
+  // unchanged, so Enter never sends the old one back); once typed in, it keeps what was typed.
+  const [draft, setName] = useState<string | null>(null)
+  const name = draft ?? current
   const { run, busy: saving, error } = useAction()
   useEffect(() => onSaving(saving), [saving, onSaving])
   const next = name.trim()

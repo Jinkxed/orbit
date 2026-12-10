@@ -21,6 +21,7 @@ const site = (id: string, over: Partial<CollectionSite> = {}): CollectionSite =>
 
 const collection = (over: Partial<SiteCollection> = {}): SiteCollection => ({
   key: KEY,
+  identity: 'mcp-server:acme:staff',
   label: 'Acme Sites',
   via: 'claude',
   sites: [site('a'), site('b', { mine: false, owner: 'Dana' }), site('c', { name: null, url: null })],
@@ -148,6 +149,56 @@ describe('CollectionSection', () => {
     await waitFor(() => expect(document.activeElement).toHaveAttribute('aria-label', 'Copy link to Site a'))
   })
 
+  it('reads the link policy as it is now: a refresh while the dialog is open changes its warning, its confirm and what is sent', async () => {
+    const onChangeAddress = vi.fn().mockResolvedValue(undefined)
+    const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn() }
+    const { rerender } = render(<CollectionSection collection={collection({ addressBreaksLinks: false })} now={NOW} onChangeAddress={onChangeAddress} {...handlers} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Change address' })
+    expect(within(dialog).getByText('The old link keeps working.')).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByLabelText('Address name'), { target: { value: 'board-deck' } })
+
+    rerender(<CollectionSection collection={collection({ addressBreaksLinks: true })} now={NOW} onChangeAddress={onChangeAddress} {...handlers} />)
+    expect(within(dialog).getByText('The old link will stop working. Anyone who has it will need the new one.')).toBeInTheDocument()
+    // What was typed stays.
+    expect(within(dialog).getByLabelText('Address name')).toHaveValue('board-deck')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Change Address and Break Old Link' }))
+    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'board-deck', true))
+  })
+
+  it('follows a rename made elsewhere while untouched, so Enter never sends the old name back; keeps what was typed', async () => {
+    const onChangeAddress = vi.fn().mockResolvedValue(undefined)
+    const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn(), onChangeAddress }
+    const renamed = (name: string) => collection({ sites: [site('a', { name, url: `https://${name}.sites.example.test/` })] })
+    const { rerender } = render(<CollectionSection collection={renamed('plan-a')} now={NOW} {...handlers} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Change address' })
+    rerender(<CollectionSection collection={renamed('plan-new')} now={NOW} {...handlers} />)
+    const field = within(dialog).getByLabelText('Address name')
+    expect(field).toHaveValue('plan-new')
+    expect(within(dialog).getByRole('button', { name: 'Change Address and Break Old Link' })).toBeDisabled()
+    fireEvent.submit(field.closest('form')!)
+    expect(onChangeAddress).not.toHaveBeenCalled()
+
+    fireEvent.change(field, { target: { value: 'mine' } })
+    rerender(<CollectionSection collection={renamed('plan-newer')} now={NOW} {...handlers} />)
+    expect(within(dialog).getByLabelText('Address name')).toHaveValue('mine')
+  })
+
+  it('closes for good when its site stops listing: listed again, the dialog does not reopen by itself', async () => {
+    const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn(), onChangeAddress: vi.fn() }
+    const { rerender } = render(<CollectionSection collection={collection()} now={NOW} {...handlers} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
+    await screen.findByRole('dialog', { name: 'Change address' })
+    rerender(<CollectionSection collection={collection({ sites: [site('b', { mine: false, owner: 'Dana' })] })} now={NOW} {...handlers} />)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<CollectionSection collection={collection()} now={NOW} {...handlers} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it("keeps the dialog open with the server's sentence when the change is refused, and says the link survives when it does", async () => {
     const onChangeAddress = vi.fn().mockRejectedValue(new Error('The address launch is taken.'))
     const { section } = renderSection({ addressBreaksLinks: false }, { onChangeAddress })
@@ -185,6 +236,25 @@ describe('CollectionSection while changing', () => {
   it("says none are the caller's when only others' sites are listed", () => {
     const { section } = renderSection({ sites: [site('b', { mine: false, owner: 'Dana' })] })
     expect(within(section).getByText('None of these are yours yet')).toBeInTheDocument()
+  })
+
+  it('says nothing of whose sites are when every one of the caller’s, or every site, moved to a group', () => {
+    // a and c are the caller's, both grouped: b (Dana's) still lists, under Everyone; Mine shows nothing and says nothing.
+    const { section } = renderSection({}, { grouped: new Set(['mcp-server:acme:staff:a', 'mcp-server:acme:staff:c']) })
+    expect(rowNames(section)).toEqual([])
+    expect(within(section).queryByText('None of these are yours yet')).toBeNull()
+    expect(within(section).queryByText('No sites yet')).toBeNull()
+    fireEvent.click(within(section).getByRole('radio', { name: 'Everyone' }))
+    expect(rowNames(section)).toEqual(['Site b'])
+  })
+
+  it('says nothing when every site moved to a group, though none is the caller’s', () => {
+    const { section } = renderSection(
+      { hasMine: true, sites: [site('b', { mine: false, owner: 'Dana' }), site('d', { mine: false, owner: 'Dana' })] },
+      { grouped: new Set(['mcp-server:acme:staff:b', 'mcp-server:acme:staff:d']) },
+    )
+    expect(rowNames(section)).toEqual([])
+    expect(within(section).queryByText('None of these are yours yet')).toBeNull()
   })
 
   it('shows a spinner in place of the menu while a title is saved', async () => {

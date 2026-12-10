@@ -86,3 +86,46 @@
 .rowError {
   padding-left: calc(14px + var(--gap-md));
 }
+
+/* Grouping sites by drag (useSiteDrag), lit as Home lights its drops: a row a dragged site would make a group with, a
+   group it would join (solid), a section it would go back to out of its group (dashed). */
+.dropOn {
+  border-radius: var(--border-radius-sm);
+  outline: var(--border-width-thin) solid var(--border-input-controls-primary-focus);
+}
+
+.dropSection {
+  border-radius: var(--border-radius-sm);
+  outline: var(--border-width-thin) dashed var(--border-input-controls-primary-focus);
+  outline-offset: var(--padding-xs);
+}
+
+.row[draggable='true'] {
+  cursor: grab;
+}
+
+/* A group's head: its mark in the quiet tone, and its name, a plain button that turns into a field to rename it. */
+.groupMark {
+  align-self: center;
+  flex-shrink: 0;
+  color: var(--fg-tertiary);
+}
+
+.groupName {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: text;
+}
+
+.groupName:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.groupNameField {
+  width: 240px;
+}

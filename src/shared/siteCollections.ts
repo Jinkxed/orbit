@@ -30,6 +30,9 @@ export interface CollectionSite extends McpSite {
   key: string
 }
 
+/** `${collection identity}:${id}`: the key a collection site's group holds it by, kept when the other CLI takes its collection over. */
+export const siteGroupKey = (collection: Pick<SiteCollection, 'identity'>, site: Pick<McpSite, 'id'>): string => `${collection.identity}:${site.id}`
+
 /** The longest title Change title takes (and sends back): a longer one is listed clipped, and not offered for change. */
 export const TITLE_EDIT_MAX = 10_000
 
@@ -48,6 +51,12 @@ export interface CollectionProblem {
 export interface SiteCollection {
   /** `mcp:<cli>:<server>:<prefix>`. */
   key: string
+  /**
+   * `mcp-server:<the server's own name>:<prefix>`: the same collection whichever CLI reads it (the key names the CLI, so it
+   * changes when the other CLI takes the collection over). What a site's group remembers it by (siteGroupKey). Two
+   * installations of one server in a CLI each take their key instead, so they never share it.
+   */
+  identity: string
   label: string
   /** The CLI whose sign-in makes the calls. */
   via: SiteCli

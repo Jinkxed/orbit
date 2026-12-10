@@ -99,9 +99,18 @@ function failure(k: Known, err: unknown, prefix: string): string {
 /** `sites` with `site` in it, as the server now has it, newest change first. */
 const withSite = (sites: McpSite[], site: McpSite): McpSite[] => [site, ...sites.filter((s) => s.id !== site.id)].sort(newestFirst)
 
-function view(k: Known): SiteCollection {
+/**
+ * Each collection as the page gets it. Its identity holds across CLIs only while it names one collection: two
+ * installations of the same server in one CLI (prod and staging, say) keep their own keys as their identities, so a
+ * site of one never shares a group with the other's.
+ */
+const views = (all: Known[]): SiteCollection[] => all.map((k) => view(k, all.some((o) => o !== k && o.identity === k.identity)))
+
+function view(k: Known, shared: boolean): SiteCollection {
   return {
     key: k.key,
+    // Its own prefix, so a server's identity never reads as some installation's key.
+    identity: shared ? k.key : `mcp-server:${k.identity.replace('\0', ':')}`,
     label: k.label,
     via: k.cli,
     sites: k.sites.map((s) => ({ key: `${k.key}:${s.id}`, ...s })),
@@ -203,7 +212,7 @@ export function siteCollectionsReader({
   }
 
   async function readAll(signal: AbortSignal): Promise<RefreshResult> {
-    const before = JSON.stringify(known.map(view))
+    const before = JSON.stringify(views(known))
     const problemsBefore = JSON.stringify(problems)
     const changedBefore = changed.length
     const { next, failures } = await withClis(CLIS, signal, undefined, async (started) => {
@@ -287,7 +296,7 @@ export function siteCollectionsReader({
     changed.length = 0
     // Fresh unless a CLI failed: a collection's own error (a sign-in, a refusal) stays until the next read in
     // SITES_REFRESH_AFTER_MS or a forced one, as no fresh start of every CLI would fix it.
-    return { changed: JSON.stringify(known.map(view)) !== before || JSON.stringify(failures) !== problemsBefore, ok: failures.length === 0 }
+    return { changed: JSON.stringify(views(known)) !== before || JSON.stringify(failures) !== problemsBefore, ok: failures.length === 0 }
   }
 
   const fetches = latestFetch(readAll, STOPPED)
@@ -333,7 +342,7 @@ export function siteCollectionsReader({
   }
 
   return {
-    read: () => known.map(view),
+    read: () => views(known),
     problems: () => problems,
     savedAt: saved?.fetchedAt ?? null,
     refresh: (force) => fetches.refresh(force),

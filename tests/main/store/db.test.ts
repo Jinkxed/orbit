@@ -653,7 +653,7 @@ describe('store', () => {
     const names = (
       db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]
     ).map((r) => r.name)
-    for (const t of ['runs', 'events', 'pending_requests', 'settings', 'external_sessions', 'todos', 'board_cards']) {
+    for (const t of ['runs', 'events', 'pending_requests', 'settings', 'external_sessions', 'todos', 'board_cards', 'site_groups', 'site_group_members']) {
       expect(names).toContain(t)
     }
     expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1)

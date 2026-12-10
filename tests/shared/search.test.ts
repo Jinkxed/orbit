@@ -21,6 +21,7 @@ const site = (key: string, title: string, over: Partial<Site> = {}): Site => ({
 
 const collection = (over: Partial<SiteCollection> = {}): SiteCollection => ({
   key: 'mcp:codex:acme:sites',
+  identity: 'mcp-server:acme:sites',
   label: 'Acme Sites',
   via: 'codex',
   sites: [],

@@ -7,6 +7,7 @@ import { Sites } from '../../src/renderer/sites/Sites'
 import type { SitesProps } from '../../src/renderer/sites/Sites'
 import { SITES_SESSION_READ_MS, useOrbit } from '../../src/renderer/state/useOrbit'
 import { BOARD, SITES } from '../../src/renderer/views'
+import { EMPTY_SITE_LAYOUT } from '../../src/shared/siteGroups'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../src/shared/sites'
 import type { Site, SiteList } from '../../src/shared/sites'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
@@ -41,6 +42,8 @@ function renderSites(props: Partial<SitesProps> = {}, openExternal = vi.fn()) {
     onGoTo: vi.fn(),
     onChangeTitle: vi.fn(async () => {}),
     onChangeAddress: vi.fn(async () => {}),
+    layout: EMPTY_SITE_LAYOUT,
+    groups: { group: vi.fn(), join: vi.fn(), leave: vi.fn(), renameGroup: vi.fn(), ungroup: vi.fn() },
     ...props,
   }
   const view = render(

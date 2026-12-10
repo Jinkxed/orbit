@@ -151,6 +151,12 @@ const orbit: OrbitBridge = {
     open: (key) => ipcRenderer.invoke('orbit:sites:open', key),
     changeTitle: (collectionKey, id, title) => ipcRenderer.invoke('orbit:sites:changeTitle', collectionKey, id, title),
     changeAddress: (collectionKey, id, name, confirmed) => ipcRenderer.invoke('orbit:sites:changeAddress', collectionKey, id, name, confirmed),
+    layout: () => ipcRenderer.invoke('orbit:sites:layout'),
+    group: (siteKeys, label) => ipcRenderer.invoke('orbit:sites:group', siteKeys, label),
+    join: (siteKey, groupId) => ipcRenderer.invoke('orbit:sites:join', siteKey, groupId),
+    leave: (siteKey) => ipcRenderer.invoke('orbit:sites:leave', siteKey),
+    renameGroup: (groupId, label) => ipcRenderer.invoke('orbit:sites:renameGroup', groupId, label),
+    ungroup: (groupId) => ipcRenderer.invoke('orbit:sites:ungroup', groupId),
   },
   foryou: {
     tell: (text, images) => ipcRenderer.invoke('orbit:foryou:tell', text, images),

@@ -28,6 +28,7 @@ import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
 import { getRun, markOutputSeen } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
+import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
@@ -82,6 +83,7 @@ import { PROVIDER_NAME } from '../shared/providerNames'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
 import { TITLE_EDIT_MAX } from '../shared/siteCollections'
+import { isSiteKey, SITE_GROUP_MAX } from '../shared/siteGroups'
 import { openableLink, standingLink, type StandingHub } from './standing'
 import { orbitHome } from './paths'
 
@@ -1029,6 +1031,26 @@ export function registerIpc(
     if (typeof confirmed !== 'boolean') throw new Error('Invalid confirm')
     return hub.changeAddress(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(name, 'address name', 512), confirmed)
   })
+  // Chad's groups of sites: the database's alone, so they read early (changes wait for the launch, as board's do). Keys,
+  // group ids and labels are checked here; the store checks the rest (at least two distinct sites, that a group is live and not full).
+  const sitesChanged: ChangeEvent = { kind: 'siteGroups' }
+  const siteKey = (v: unknown): string => {
+    if (!isSiteKey(v)) throw new Error('Invalid site')
+    return v
+  }
+  early('orbit:sites:layout', () => siteLayout(db))
+  mutate(
+    'orbit:sites:group',
+    (keys: unknown, label: unknown) => {
+      if (!Array.isArray(keys) || keys.length > SITE_GROUP_MAX) throw new Error('Invalid sites')
+      return makeSiteGroup(db, keys.map(siteKey), checkGroupLabel(label))
+    },
+    sitesChanged,
+  )
+  mutate('orbit:sites:join', (key: unknown, groupId: unknown) => joinSiteGroup(db, siteKey(key), id(groupId, 'group', 512)), sitesChanged)
+  mutate('orbit:sites:leave', (key: unknown) => leaveSiteGroup(db, siteKey(key)), sitesChanged)
+  mutate('orbit:sites:renameGroup', (groupId: unknown, label: unknown) => renameSiteGroup(db, id(groupId, 'group', 512), checkGroupLabel(label)), sitesChanged)
+  mutate('orbit:sites:ungroup', (groupId: unknown) => ungroupSites(db, id(groupId, 'group', 512)), sitesChanged)
   handle('orbit:search', (_e, query: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
     const text = query.trim().slice(0, MAX_QUERY)

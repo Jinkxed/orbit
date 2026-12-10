@@ -57,6 +57,8 @@ import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
+import { isSiteKey, SITE_GROUP_MAX } from '../../shared/siteGroups'
+import type { SiteGroup, SiteLayout } from '../../shared/siteGroups'
 import type { CollectionSite, SiteCollection } from '../../shared/siteCollections'
 import type {
   AgentChoice,
@@ -210,6 +212,8 @@ export interface FixtureSeed {
   standing?: StandingList
   /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
   sites?: SiteList
+  /** Chad's groups of sites, as sites.layout returns them; absent: none. */
+  siteLayout?: SiteLayout
   /** This week's hours as main counts them; absent: no agent time and no scheduled time yet. */
   hours?: WeekHours
   /** Folders macOS kept a run's tools from, by run id, as main reads them from its record. */
@@ -291,6 +295,33 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const sites: SiteList = clone(seed.sites ?? { sites: [], problems: [], collections: [], collectionProblems: [] })
   /** When ChatGPT Sites was last fetched, as main keeps it: never, until the first refresh. */
   let sitesFetchedAt = -Infinity
+  /** Chad's site groups, kept like main's site_groups and site_group_members (a dissolved group's id is remembered). */
+  const siteGroups: SiteGroup[] = clone(seed.siteLayout?.groups ?? [])
+  const siteGroupOf = new Map(Object.entries(seed.siteLayout?.groupOf ?? {}))
+  const dissolvedSiteGroups = new Set<string>()
+  const siteGroup = (id: string) => {
+    const g = siteGroups.find((x) => x.id === id)
+    if (g) return g
+    throw new Error(dissolvedSiteGroups.has(id) ? 'That group is dissolved' : `Unknown group ${id}`)
+  }
+  const siteGroupSize = (groupId: string) => [...siteGroupOf.values()].filter((g) => g === groupId).length
+  const dissolveSiteGroup = (id: string) => {
+    for (const [key, g] of [...siteGroupOf]) if (g === id) siteGroupOf.delete(key)
+    const at = siteGroups.findIndex((g) => g.id === id)
+    if (at >= 0) siteGroups.splice(at, 1)
+    dissolvedSiteGroups.add(id)
+  }
+  const checkSiteKey = (key: string) => {
+    if (!isSiteKey(key)) throw new Error('Invalid site')
+    return key
+  }
+  /** Takes a site out of its group; a group left under two sites dissolves. */
+  const leaveSiteGroup = (siteKey: string) => {
+    const id = siteGroupOf.get(siteKey)
+    if (id === undefined) return
+    siteGroupOf.delete(siteKey)
+    if (siteGroupSize(id) < 2) dissolveSiteGroup(id)
+  }
   /** Changes a collection site in place, as now, newest first again; tells the windows. */
   const changeSite = (collectionKey: string, id: string, change: (s: CollectionSite) => void): CollectionSite => {
     const c = sites.collections.find((x) => x.key === collectionKey)
@@ -1469,6 +1500,44 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           }),
         )
       },
+      layout: async () => clone({ groups: siteGroups, groupOf: Object.fromEntries(siteGroupOf) }),
+      // Like main: at least two distinct site keys, each leaving its old group.
+      group: async (siteKeys, label) => {
+        if (!Array.isArray(siteKeys) || siteKeys.length > SITE_GROUP_MAX) throw new Error('Invalid sites')
+        siteKeys.forEach(checkSiteKey)
+        const checked = checkGroupLabel(label)
+        if (new Set(siteKeys).size !== siteKeys.length || siteKeys.length < 2) throw new Error('A group needs at least two distinct sites')
+        const g: SiteGroup = { id: nextId('site-group'), label: checked }
+        siteKeys.forEach(leaveSiteGroup)
+        siteGroups.push(g)
+        for (const key of siteKeys) siteGroupOf.set(key, g.id)
+        emit({ kind: 'siteGroups' })
+        return clone(g)
+      },
+      join: async (siteKey, groupId) => {
+        checkSiteKey(siteKey)
+        siteGroup(groupId)
+        if (siteGroupOf.get(siteKey) === groupId) return
+        if (siteGroupSize(groupId) >= SITE_GROUP_MAX) throw new Error('That group is full')
+        leaveSiteGroup(siteKey)
+        siteGroupOf.set(siteKey, groupId)
+        emit({ kind: 'siteGroups' })
+      },
+      leave: async (siteKey) => {
+        leaveSiteGroup(checkSiteKey(siteKey))
+        emit({ kind: 'siteGroups' })
+      },
+      renameGroup: async (groupId, label) => {
+        const checked = checkGroupLabel(label)
+        siteGroup(groupId).label = checked
+        emit({ kind: 'siteGroups' })
+      },
+      // Like main: dissolving a dissolved group changes nothing but still tells the windows.
+      ungroup: async (groupId) => {
+        if (!dissolvedSiteGroups.has(groupId)) siteGroup(groupId)
+        dissolveSiteGroup(groupId)
+        emit({ kind: 'siteGroups' })
+      },
     },
     // Like main: list never fetches; refresh fetches Codex Cloud only when forced or stale, which stamps its rows as known
     // now and broadcasts the change; open refuses what has nothing to open.
@@ -2197,6 +2266,7 @@ export function sampleCollections(now = Date.now()): SiteCollection[] {
   return [
     {
       key,
+      identity: 'mcp-server:fieldnotes:staff',
       label: 'Fieldnotes Sites',
       via: 'claude',
       sites: [
