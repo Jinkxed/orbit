@@ -290,6 +290,16 @@ describe('terminals at a quit', () => {
     expect(atQuit()).toBe(1)
   })
 
+  it("a session's shell has the artifact tools on, as its `!` commands do, whatever Orbit inherited", async () => {
+    vi.stubEnv('CLAUDE_CODE_ARTIFACT', undefined)
+    try {
+      await sessions.open(await idleRun(), 'shell', SIZE)
+      expect(spawns().at(-1)?.env['CLAUDE_CODE_ARTIFACT']).toBe('1')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('a shell still holds a quit while a job may run in it, beside an idle agent TUI', async () => {
     const ref = await idleRun()
     await sessions.open(ref, 'agent', SIZE)

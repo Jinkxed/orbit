@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ClaudeAdapter } from '../../../src/main/providers/claude/adapter'
+import { ARTIFACT_TOOLS_VAR } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
 
 const SESSION = '0b8f7d2a-3c4e-4f1a-9b6d-5e2c1a7f8d90'
@@ -33,6 +34,11 @@ describe("Claude's terminal launch", () => {
     expect(added(launch.args)).toEqual([SKILLS, '/orbit-test/extra-a', '/orbit-test/extra-b'])
     expect(launch.args.slice(-2)).toEqual(['--resume', SESSION])
     expect(launch.args).not.toContain('-p')
+  })
+
+  it('turns the artifact tools on, except for a tool-less run', async () => {
+    expect((await adapter().terminalLaunch(cfg())).env[ARTIFACT_TOOLS_VAR]).toBe('1')
+    expect((await adapter().terminalLaunch(cfg({ tools: 'none' }))).env[ARTIFACT_TOOLS_VAR]).toBeUndefined()
   })
 
   it('with no extra folders adds only the injection folder', async () => {

@@ -9,6 +9,7 @@ import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { TERMINAL_CANCELLED, TERMINAL_NO_AGENT, TERMINAL_NOT_LOCAL, terminalKey, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { Run } from '../../shared/types'
+import { claudeSessionEnv } from '../providers/claude/binary'
 import { agentTerminalRefusal, resolveSession, sessionFolder, TERMINAL_HELD_ELSEWHERE } from '../sessions'
 import { loginShell } from '../shell'
 import { externalSessionOfRun } from '../store/external'
@@ -58,7 +59,8 @@ export class SessionTerminals {
     const running = terminals.find(key, kind)
     if (running?.running) return running
     if (kind === 'shell') {
-      const spec: TerminalSpec = { file: loginShell(false), args: ['-l'], cwd: sessionFolder(this.deps, ref), env: ptyEnv(process.env) }
+      // With the artifact tools on, as for the session's `!` commands (claudeSessionEnv).
+      const spec: TerminalSpec = { file: loginShell(false), args: ['-l'], cwd: sessionFolder(this.deps, ref), env: ptyEnv(claudeSessionEnv()) }
       return terminals.open(key, kind, spec, size)
     }
     if (!run) throw new Error(TERMINAL_NO_AGENT)

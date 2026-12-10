@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildClaudeArgs } from '../../../src/main/providers/claude/args'
-import { claudeChildEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
+import { ARTIFACT_TOOLS_VAR, claudeChildEnv, claudeSessionEnv, INHERITED_SESSION_VARS } from '../../../src/main/providers/claude/binary'
 import type { RunConfig } from '../../../src/main/providers/types'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { useTempOrbitHome } from '../../processes'
@@ -152,6 +152,25 @@ describe('claudeChildEnv', () => {
 
   it('names the ties a desktop child session carries', () => {
     expect(INHERITED_SESSION_VARS).toEqual(expect.arrayContaining(['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_SOCKET']))
+  })
+})
+
+describe('claudeSessionEnv', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('turns the artifact tools on for a session, whatever Orbit inherited, and drops the same session ties', () => {
+    expect(ARTIFACT_TOOLS_VAR).toBe('CLAUDE_CODE_ARTIFACT')
+    vi.stubEnv(ARTIFACT_TOOLS_VAR, undefined)
+    vi.stubEnv('CLAUDECODE', '1')
+    expect(claudeSessionEnv()[ARTIFACT_TOOLS_VAR]).toBe('1')
+    expect(claudeSessionEnv({ [ARTIFACT_TOOLS_VAR]: '0' })[ARTIFACT_TOOLS_VAR]).toBe('1')
+    expect(claudeSessionEnv()['CLAUDECODE']).toBeUndefined()
+  })
+
+  it("leaves them off for Orbit's own reads (claudeChildEnv), even when Orbit was started from a session", () => {
+    vi.stubEnv(ARTIFACT_TOOLS_VAR, '1')
+    expect(claudeChildEnv()[ARTIFACT_TOOLS_VAR]).toBeUndefined()
+    expect(claudeChildEnv({ [ARTIFACT_TOOLS_VAR]: '1' })[ARTIFACT_TOOLS_VAR]).toBeUndefined()
   })
 })
 

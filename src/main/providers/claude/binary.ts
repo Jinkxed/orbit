@@ -75,11 +75,31 @@ export const INHERITED_SESSION_VARS = [
 ] as const
 
 /**
+ * Turns on Claude Code's artifact tools, which create, publish and edit claude.ai artifacts and their data on the CLI's
+ * own sign-in (in Claude Code 2.1.340, the built-in `claude-artifacts` MCP server on a claude.ai sign-in, and tools
+ * named Artifact, ArtifactData and ArtifactComments on an API key). Claude desktop sets it for its Code sessions;
+ * without it a CLI has none of them. Not a documented setting: tests/live/artifactTools.live.test.ts checks the tools
+ * still come with it.
+ */
+export const ARTIFACT_TOOLS_VAR = 'CLAUDE_CODE_ARTIFACT'
+
+/**
  * The environment for a Claude CLI Orbit starts: `env` over Orbit's own, less the session ties Orbit may have inherited
- * (INHERITED_SESSION_VARS), so each CLI is its own session as it is when Orbit is opened from Finder.
+ * (INHERITED_SESSION_VARS), so each CLI is its own session as it is when Orbit is opened from Finder, and less
+ * ARTIFACT_TOOLS_VAR, which only a session gets (claudeSessionEnv), even when Orbit was started from one.
  */
 export function claudeChildEnv(env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...process.env, ...env }
-  for (const name of INHERITED_SESSION_VARS) delete out[name]
+  for (const name of [...INHERITED_SESSION_VARS, ARTIFACT_TOOLS_VAR]) delete out[name]
   return out
+}
+
+/**
+ * The environment for a Claude session Orbit runs, or hands to its terminal or a `!` command: claudeChildEnv with the
+ * artifact tools on (ARTIFACT_TOOLS_VAR), as in a Claude desktop Code session, whatever Orbit inherited. Orbit's own
+ * reads (usage, models, version, housekeeping, Sites) keep claudeChildEnv, so they start no artifacts server and a
+ * housekeeping run reaches only the tools it allows.
+ */
+export function claudeSessionEnv(env: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { ...claudeChildEnv(env), [ARTIFACT_TOOLS_VAR]: '1' }
 }

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stoppableByKey } from '../../src/main/serial'
-import { adoptTerminalEnv, readToEnd, SHELL_SCRIPT, ShellRuns, spawnLoginShell, warmTerminalEnv, type ShellChild, type SpawnShell } from '../../src/main/shell'
+import { adoptTerminalEnv, readToEnd, SHELL_SCRIPT, ShellRuns, spawnLoginShell, terminalEnv, warmTerminalEnv, type ShellChild, type SpawnShell } from '../../src/main/shell'
 import type { ShellRun } from '../../src/shared/shell'
 import { alive, waitUntil } from '../processes'
 
@@ -256,6 +256,20 @@ describe('ShellRuns', () => {
   })
 })
 
+describe('terminalEnv', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it("reads a login shell's environment without the session ties or the artifact tools, which are the sessions' own", async () => {
+    vi.stubEnv('CLAUDECODE', '1')
+    vi.stubEnv('CLAUDE_CODE_ARTIFACT', '1')
+    vi.stubEnv('ORBIT_PROBE_KEPT', 'yes')
+    const env = await terminalEnv('/bin/sh')
+    expect(env['ORBIT_PROBE_KEPT']).toBe('yes')
+    expect(env['CLAUDECODE']).toBeUndefined()
+    expect(env['CLAUDE_CODE_ARTIFACT']).toBeUndefined()
+  })
+})
+
 describe('adoptTerminalEnv', () => {
   /** Every variable these tests read or their shell sets, cleared first and restored after each test. */
   const TOUCHED = [
@@ -384,6 +398,8 @@ describe('adoptTerminalEnv', () => {
 })
 
 describe('spawnLoginShell', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   it("runs the command in Chad's login shell, in the folder given, with what his login profile and rc file set", async () => {
     runs = new ShellRuns(() => {}, spawnLoginShell)
     const terminal = await warmTerminalEnv()
@@ -397,6 +413,18 @@ describe('spawnLoginShell', () => {
     // The terminal's environment as it is: its PATH not reordered by a login profile, and what the profile set.
     expect(path).toBe(terminal['PATH'])
     expect(set).toBe('en_US.UTF-8:1')
+  })
+
+  it("gives a session's `!` command the artifact tools, as the session has them, and an installer's command none", async () => {
+    vi.stubEnv('CLAUDE_CODE_ARTIFACT', undefined)
+    /** What a command run by `make()` sees of the variable. */
+    const artifacts = async (make: () => ShellRuns) => {
+      runs.dispose()
+      runs = make()
+      return (await ended('run:r1', runs.start('run:r1', dir, 'echo "${CLAUDE_CODE_ARTIFACT-unset}"').id)).stdout
+    }
+    expect(await artifacts(() => new ShellRuns(() => {}))).toBe('1\n')
+    expect(await artifacts(() => new ShellRuns(() => {}, spawnLoginShell))).toBe('unset\n')
   })
 
   it('names the command line after the shell and gives it no arguments, as a terminal does', async () => {

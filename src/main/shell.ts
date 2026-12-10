@@ -6,7 +6,7 @@ import { basename, delimiter, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { errorMessage } from '../shared/errors'
 import type { ShellRun } from '../shared/shell'
-import { claudeChildEnv } from './providers/claude/binary'
+import { claudeChildEnv, claudeSessionEnv } from './providers/claude/binary'
 import { throttleByKey } from './throttle'
 import { withDeadline } from './timeout'
 
@@ -176,13 +176,18 @@ export async function rereadTerminalEnv(log?: (message: string) => void): Promis
 }
 
 /**
- * The command in Chad's login shell (SHELL_SCRIPT, `-c`) with his terminal's environment (terminalEnv), in the
- * session's folder, without the session ties Orbit may have inherited (claudeChildEnv). Not a login shell itself:
- * macOS's /etc/zprofile would reorder that PATH. Its own process group (detached), so Stop ends a whole pipeline; no
- * stdin, so a command that asks for input reads end of file instead of hanging.
+ * The command in Chad's login shell (SHELL_SCRIPT, `-c`) with his terminal's environment (terminalEnv), in `cwd`,
+ * without the session ties Orbit may have inherited (claudeChildEnv). Not a login shell itself: macOS's /etc/zprofile
+ * would reorder that PATH. Its own process group (detached), so Stop ends a whole pipeline; no stdin, so a command that
+ * asks for input reads end of file instead of hanging.
  */
-export const spawnLoginShell: SpawnShell = async (command, cwd) => {
-  const env = claudeChildEnv(await warmTerminalEnv())
+export const spawnLoginShell: SpawnShell = (command, cwd) => loginShellWith(claudeChildEnv, command, cwd)
+
+/** A session's `!` command: spawnLoginShell with the artifact tools on, as for the session itself (claudeSessionEnv). */
+export const spawnSessionShell: SpawnShell = (command, cwd) => loginShellWith(claudeSessionEnv, command, cwd)
+
+async function loginShellWith(envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv, command: string, cwd: string): Promise<ShellChild> {
+  const env = envOf(await warmTerminalEnv())
   const shell = loginShell()
   return spawn(shell, ['-c', SHELL_SCRIPT, basename(shell), command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
 }
@@ -294,7 +299,7 @@ export class ShellRuns {
 
   constructor(
     changed: (key: string, shells: ShellRun[]) => void,
-    private readonly spawnShell: SpawnShell = spawnLoginShell,
+    private readonly spawnShell: SpawnShell = spawnSessionShell,
   ) {
     this.changed = throttleByKey((key) => changed(key, this.list(key)), OUTPUT_BROADCAST_MS)
   }

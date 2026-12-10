@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { HOST_STOPPED, REPLAY_MAX, TerminalManager, type HostChannel } from '../../../src/main/terminal/manager'
 import type { FromHost, ToHost } from '../../../src/main/terminal/protocol'
 import { ptyEnv } from '../../../src/main/terminal/env'
+import { ARTIFACT_TOOLS_VAR, claudeSessionEnv } from '../../../src/main/providers/claude/binary'
 import { cleanUpWithTerminals } from '../../../src/main/terminal/cleanup'
 import type { TerminalInfo } from '../../../src/shared/terminal'
 import type { WorktreeCleanup } from '../../../src/shared/types'
@@ -354,6 +355,10 @@ describe('terminal environment', () => {
       LANG: 'en_US.UTF-8',
     })
     expect(env).toEqual({ PATH: '/bin', LANG: 'en_US.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Orbit' })
+  })
+
+  it("passes the artifact tools variable through, so a session's terminals keep it", () => {
+    expect(ptyEnv(claudeSessionEnv())[ARTIFACT_TOOLS_VAR]).toBe('1')
   })
 })
 

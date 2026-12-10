@@ -42,7 +42,7 @@ import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, Provi
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
 import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
-import { claudeChildEnv, resolveClaudeBin } from './binary'
+import { claudeChildEnv, claudeSessionEnv, resolveClaudeBin } from './binary'
 import { claudeVersionReader, runClaudeVersion } from './version'
 import { fastUnavailable, findModel, SPEED_WAITS } from '../../../shared/models'
 import {
@@ -1170,7 +1170,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     const bin = await this.bin.get()
     // Orbit quitting (dispose) stops the restricted children it has and starts none.
     if (this.disposed) throw new Error('Orbit is quitting')
-    const child = this.launchChild(bin, buildStopLoopArgs(cfg), cfg.folder)
+    // A restricted child, not the session: Orbit's own environment, without the artifact tools.
+    const child = this.launchChild(bin, buildStopLoopArgs(cfg), cfg.folder, claudeChildEnv(this.env))
     const ms = this.opts.stopLoopMs ?? STOP_LOOP_MS
     const closed = closeOf(child)
     this.trackClosing(runId, child, closed)
@@ -1324,7 +1325,12 @@ export class ClaudeAdapter implements ProviderAdapter {
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
     const injected = await this.inject(cfg)
     const args = buildClaudeArgs(cfg, { resume: true, interactive: true, ...(injected ? { skillsDir: injected.dir } : {}) }, this.env)
-    return { file: await this.bin.get(), args, env: claudeChildEnv(this.env) }
+    return { file: await this.bin.get(), args, env: this.runEnv(cfg) }
+  }
+
+  /** A run's environment: a session's (claudeSessionEnv, the artifact tools on), or Orbit's own for a tool-less run. */
+  private runEnv(cfg: { tools?: 'none' | undefined }): NodeJS.ProcessEnv {
+    return cfg.tools === 'none' ? claudeChildEnv(this.env) : claudeSessionEnv(this.env)
   }
 
   /**
@@ -1773,7 +1779,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const launch: ClaudeLaunch = { resume, ...(skills ? { skillsDir: skills.dir } : {}) }
     // A kept child's command line is its keeper's to build; spawnKept checks its values by the same rule first.
     const args = () => buildClaudeArgs(cfg, launch, this.env)
-    const child = this.opts.spawn || cfg.endsWithOrbit ? this.launchChild(bin, args(), cfg.folder) : this.spawnUnderKeeper(cfg, bin, launch)
+    const child = this.opts.spawn || cfg.endsWithOrbit ? this.launchChild(bin, args(), cfg.folder, this.runEnv(cfg)) : this.spawnUnderKeeper(cfg, bin, launch)
     if (child instanceof KeptChild) {
       this.unconfirmed.add(child)
       child.ready.then(
@@ -1784,9 +1790,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     Object.assign(this.wire(session, child, `claude at ${bin}`), { skills: skills?.loaded ?? null, skillsDir: skills?.dir ?? null })
   }
 
-  /** A child that ends with Orbit (the tests' spawn when given), in `folder`, sent initialize. */
-  private launchChild(bin: string, args: string[], folder: string): ChildLike {
-    const child = this.opts.spawn ? this.opts.spawn(bin, args, folder) : spawnChild(bin, args, { cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(this.env) })
+  /** A child that ends with Orbit (the tests' spawn when given), in `folder` with `env`, sent initialize. */
+  private launchChild(bin: string, args: string[], folder: string, env: NodeJS.ProcessEnv): ChildLike {
+    const child = this.opts.spawn ? this.opts.spawn(bin, args, folder) : spawnChild(bin, args, { cwd: folder, stdio: ['pipe', 'pipe', 'pipe'], env })
     // Writes after the child died surface through 'close', not as unhandled stream errors.
     child.stdin.on('error', () => {})
     writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
@@ -1808,7 +1814,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       child: keptChildOf(cfg, launch),
       cwd: cfg.folder,
       jobsCheckMs: this.opts.jobsCheckMs ?? JOBS_CHECK_MS,
-      env: claudeChildEnv(this.env),
+      env: this.runEnv(cfg),
       ...(this.opts.keeperLaunch ? { launch: this.opts.keeperLaunch } : {}),
     })
     writeMessage(child.stdin, controlRequest('init', { subtype: 'initialize' }))
