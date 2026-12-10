@@ -93,7 +93,7 @@ vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
-You need Node 22, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper.
+You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper.
 
 ```sh
 pnpm install

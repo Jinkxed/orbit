@@ -78,6 +78,11 @@ jobs:
           ref: main # for scripts/release-version.mjs; what it reports comes from the API
           persist-credentials: false
 
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !inputs.dry_run }}
+        with:
+          node-version-file: package.json # engines.node, the Node Orbit's Electron ships
+
       - name: See whether main's head is already released
         id: head
         if: ${{ !inputs.dry_run }}
@@ -113,7 +118,7 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 22
+          node-version-file: package.json
           cache: pnpm
 
       # SHA is the commit being built: the tag goes on it even if main moves during the build.

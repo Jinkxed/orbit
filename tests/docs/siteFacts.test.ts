@@ -12,6 +12,7 @@ import { COLOR_THEMES } from '../../src/renderer/theme/color'
 import { HUES, ICONS } from '../../src/renderer/theme/icons/glyphs'
 import type { ToolKind } from '../../src/renderer/thread/toolViews'
 import { DOT_RETRY_MAX_MS, DOT_RETRY_MS } from '../../src/main/dot/service'
+import { engines } from '../../package.json'
 
 /**
  * The website repeats lists the app owns: Settings > Supported features (features.html), and the names a theme file may
@@ -223,6 +224,12 @@ describe('website', () => {
     const urls = [...css.matchAll(/url\('([^')]+)'\)/g)].map((m) => m[1]!)
     expect(urls.length).toBeGreaterThan(0)
     for (const url of urls) expect(existsSync(join(site, url)), `site.css: ${url}`).toBe(true)
+  })
+
+  it("the README and features.html name the Node version package.json's engines supports", () => {
+    const major = engines.node.split('.')[0]
+    expect(readFileSync(join(__dirname, '../../README.md'), 'utf8')).toContain(`You need Node ${major},`)
+    expect(page('features.html')).toContain(`<p>You need Node ${major},`)
   })
 
   it("the README's links into the site name pages and anchors that exist", () => {

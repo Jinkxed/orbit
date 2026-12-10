@@ -76,6 +76,10 @@ jobs:
           sparse-checkout: scripts
           persist-credentials: false
 
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: package.json # engines.node, the Node Orbit's Electron ships (cone mode checks out root files)
+
       # A repo without every secret a release needs (a fork) starts nothing: release.yml's plan would fail at once.
       # The same check as that plan's. An attempt that failed though GitHub took its start is normally listed by the next
       # attempt, 30 s on, which then starts none; if not, the second release only queues behind the first (see above).
