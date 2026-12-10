@@ -1015,6 +1015,9 @@ export const dotRunOf = (db: DatabaseSync, roomId: string): Run | null => newest
  */
 export function refsOfSession(db: DatabaseSync, provider: Provider, nativeRef: string): { outside: string[]; runs: string[] } {
   const outside = (stmt(db, "SELECT id FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new'").all(provider, nativeRef) as { id: string }[]).map((r) => r.id)
-  const runs = (stmt(db, 'SELECT id FROM runs WHERE provider = ? AND native_ref = ?').all(provider, nativeRef) as { id: string }[]).map((r) => r.id)
-  return { outside, runs }
+  return { outside, runs: runIdsOfSession(db, provider, nativeRef) }
 }
+
+/** The ids of the runs under provider session `nativeRef` (a session resumed in several runs has one each). */
+export const runIdsOfSession = (db: DatabaseSync, provider: Provider, nativeRef: string): string[] =>
+  (stmt(db, 'SELECT id FROM runs WHERE provider = ? AND native_ref = ?').all(provider, nativeRef) as { id: string }[]).map((r) => r.id)

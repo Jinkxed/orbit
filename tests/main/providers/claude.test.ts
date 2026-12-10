@@ -729,16 +729,22 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       const { adapter, spawned, events, types } = setup('two-turns', {}, {}, { idleTimeoutMs: IDLE })
       await adapter.start(cfg(), msg('first'))
       await until(() => types().includes('turn.completed'))
+      expect(adapter.holdsLive('run-1')).toBe(true)
+      expect(adapter.holdsLive('run-2')).toBe(false)
       vi.advanceTimersByTime(IDLE - 1)
       expect(spawned[0]!.child.killed).toBe(false)
+      // Idle with its child alive, a background agent's approval still reaches Orbit: the session counts as held.
+      expect(adapter.holdsLive('run-1')).toBe(true)
       let closed = false
       spawned[0]!.child.once('close', () => (closed = true))
       vi.advanceTimersByTime(1)
       await until(() => spawned[0]!.child.killed)
       // The kill lands as 'close' a few ticks later; a stopped child never fails its run.
       await until(() => closed)
+      expect(adapter.holdsLive('run-1')).toBe(false)
       expect(events.some((x) => x.e.type === 'run.failed')).toBe(false)
       await adapter.send('run-1', msg('second'))
+      expect(adapter.holdsLive('run-1')).toBe(true)
       expect(spawned).toHaveLength(2)
       expect(spawned[1]!.args).toContain('--resume')
       await until(() => spawned[1]!.child.userMessages.length === 1)
@@ -816,6 +822,7 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       const { adapter, spawned, types } = setup('two-turns', {}, {}, { idleTimeoutMs: IDLE, pendingJobs: async () => jobs })
       await adapter.start(cfg(), msg('first'))
       await until(() => types().includes('turn.completed'))
+      expect(adapter.holdsLive('run-1')).toBe(true)
       adapter.releaseWhenIdle('run-1')
       const flush = async () => {
         for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
@@ -824,6 +831,8 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
       await flush()
       // Its own agent still runs: kept, and checked again.
       expect(spawned[0]!.child.killed).toBe(false)
+      // Alive but released: the session's approvals are no longer Orbit's to answer.
+      expect(adapter.holdsLive('run-1')).toBe(false)
       jobs = []
       vi.advanceTimersByTime(JOBS_CHECK_MS)
       await until(() => spawned[0]!.child.killed)

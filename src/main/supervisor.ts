@@ -45,6 +45,7 @@ import {
   openDeliveryMessage,
   openPending,
   reopenPending,
+  runIdsOfSession,
   runsToReconcile,
   setNativeRef,
   setRunEffort,
@@ -57,6 +58,7 @@ import {
   restoreRun,
   setRunError,
   setRunStatus,
+  drivenNow,
   touch,
   type StoredUserTurn,
 } from './store/runs'
@@ -894,6 +896,16 @@ export class RunSupervisor {
   releaseWhenIdle(runId: string): void {
     const run = getRun(this.db, runId)
     if (run) this.adapters[run.provider].releaseWhenIdle?.(runId)
+  }
+
+  /**
+   * Whether Orbit drives provider session `nativeRef`: a run of it has a turn running, or its adapter holdsLive one that
+   * has not ended (a stopped run's requests open no pending, so the outside approval box still shows them).
+   */
+  drivesSession(provider: Provider, nativeRef: string): boolean {
+    const adapter = this.adapters[provider]
+    if (drivenNow(this.db, provider, nativeRef)) return true
+    return runIdsOfSession(this.db, provider, nativeRef).some((id) => adapter.holdsLive?.(id) && !isTerminal(getRun(this.db, id)!.status))
   }
 
   /** Whether Orbit's terminal holds the run's session (openTerminal): nothing of Orbit's is sent there until it ends. */

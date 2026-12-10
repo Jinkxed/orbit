@@ -908,6 +908,17 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /**
+   * A child of the run's that this Orbit holds and has not stopped, let go of, or released to another process
+   * (releaseWhenIdle: its own requests are declined while its jobs finish, and the session's approvals belong to the
+   * process it went to). ProviderAdapter.holdsLive.
+   */
+  holdsLive(runId: string): boolean {
+    const session = this.sessions.get(runId)
+    const proc = session?.proc
+    return proc != null && !proc.gone && !proc.stopped && !proc.detached && !session!.releasing
+  }
+
+  /**
    * After a reattach that took nothing back: when the run's newest keeper still runs (another client holds it, it
    * speaks another protocol, or it did not answer in time), why, naming the keeper, and the run counts as held by Orbit
    * from then on (hold, ownPids), so nothing reads its session as continued elsewhere. Null when no keeper of the run

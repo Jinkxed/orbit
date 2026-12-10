@@ -356,6 +356,14 @@ export interface ProviderAdapter {
    */
   unreachable?(runId: string, why?: string): Promise<string | null>
   /**
+   * Whether this Orbit holds a live process for the run, idle or not, that still answers its own tool approvals (not
+   * released to another process). For a run that has not ended (RunSupervisor.drivesSession), those approvals become
+   * Needs you cards, so the permission hook leaves the session to that flow: a background agent can still ask after the
+   * turn ended. The hook cannot tell processes apart, so while it holds, a second process resumed on the same session
+   * elsewhere gets its own app's prompt instead of Orbit's outside approval box. Absent: only a running turn counts.
+   */
+  holdsLive?(runId: string): boolean
+  /**
    * Chad changed the run's speed mid-session: the session's next messages run at it as soon as the CLI can (Codex: the
    * next turn; Claude: once its child can be relaunched without cutting a turn or job short). A no-op when no session
    * is live: the next launch reads the run's speed. Absent: speed is fixed for the session.

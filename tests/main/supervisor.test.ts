@@ -84,6 +84,29 @@ describe('RunSupervisor', () => {
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: DEFAULT_MODEL.claude.model, effort: 'high' })
   })
 
+  it('drivesSession: a running turn, or an idle run whose live process Orbit still holds (a background agent asking)', async () => {
+    const run = await sup.startRun('claude', msg('Run the pipeline in the background'), { folder: root })
+    const ref = getRun(db, run.id)!.nativeRef!
+    expect(sup.drivesSession('claude', ref)).toBe(true)
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(getRun(db, run.id)!.status).toBe('idle')
+    // An adapter that cannot tell counts only a running turn.
+    expect(sup.drivesSession('claude', ref)).toBe(false)
+    const live = new Set([run.id])
+    Object.assign(claude, { holdsLive: (id: string) => live.has(id) })
+    expect(sup.drivesSession('claude', ref)).toBe(true)
+    expect(sup.drivesSession('codex', ref)).toBe(false)
+    expect(sup.drivesSession('claude', 'someone-elses-session')).toBe(false)
+    live.clear()
+    expect(sup.drivesSession('claude', ref)).toBe(false)
+    // Stopped with its child still alive (Stop interrupts the turn, a background agent goes on): its requests open no
+    // pending on an ended run, so the session is not Orbit's to answer and the hook shows them.
+    live.add(run.id)
+    await sup.interrupt(run.id)
+    expect(getRun(db, run.id)!.status).toBe('interrupted')
+    expect(sup.drivesSession('claude', ref)).toBe(false)
+  })
+
   it('a fast run is stored fast and starts and resumes fast; a model without fast mode refuses it before any row', async () => {
     const run = await sup.startRun('claude', msg('Quick one'), { folder: root, model: 'claude-opus-5-5', fast: true })
     expect(run.fast).toBe(true)

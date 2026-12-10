@@ -445,7 +445,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   if (MANAGES_USER_HOOKS) {
     approvals = new ApprovalServer({
       home: homedir(),
-      drivenByOrbit: (provider, sessionId) => drivenNow(db, provider, sessionId),
+      drivenByOrbit: (provider, sessionId) => runSupervisor?.drivesSession(provider, sessionId) ?? drivenNow(db, provider, sessionId),
       holdsCodex: (sessionId) =>
         BrowserWindow.getFocusedWindow() !== null || shownInThread(db, (key) => watches?.watching(key) ?? false, 'codex', sessionId),
       movedOn: (request) => claudeMovedOn(request),
