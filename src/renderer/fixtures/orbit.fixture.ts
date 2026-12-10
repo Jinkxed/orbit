@@ -25,7 +25,7 @@ import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
-import { NO_OPENROUTER, NOT_AN_OPENROUTER_KEY, OPENROUTER_KEY_PATTERN, type OpenRouterStatus } from '../../shared/openrouter'
+import { keyFromPaste, NO_OPENROUTER, type OpenRouterStatus } from '../../shared/openrouter'
 import {
   AGENT_PREFERRED_KEY,
   type DetectedAgents,
@@ -1327,7 +1327,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         status,
         refresh: status,
         saveKey: async (key: string) => {
-          if (!OPENROUTER_KEY_PATTERN.test(key.trim())) throw new Error(NOT_AN_OPENROUTER_KEY)
+          keyFromPaste(key)
           return set({ source: 'keychain', usage: { label: null, total: 0, daily: 0, weekly: 0, monthly: 0, limit: null, remaining: null }, error: null })
         },
         removeKey: async () => set(NO_OPENROUTER),

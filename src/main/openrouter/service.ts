@@ -1,6 +1,6 @@
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
-import { OPENROUTER_ENV_KEY, type OpenRouterKeySource, type OpenRouterStatus, type OpenRouterUsage } from '../../shared/openrouter'
+import { keyFromPaste, OPENROUTER_ENV_KEY, type OpenRouterKeySource, type OpenRouterStatus, type OpenRouterUsage } from '../../shared/openrouter'
 import { serialByKey } from '../serial'
 import type { Keychain } from './keychain'
 import { type CodexRoute, OPENROUTER_NO_KEY, openRouterRoute } from './route'
@@ -121,8 +121,9 @@ export function createOpenRouter({ keychain, env = process.env, fetch: fetchImpl
       return snapshot()
     },
     saveKey: (raw) => keyChanges(null, async () => {
-      const key = raw.trim()
-      // Refuses what is not a key (NOT_AN_OPENROUTER_KEY) before asking OpenRouter, and a key OpenRouter refuses.
+      // The key in what was pasted (a .env line, quoted), refused unsent when there is none; then refused when
+      // OpenRouter refuses it.
+      const key = keyFromPaste(raw)
       const spent = await readSpend(key, fetchImpl)
       await keychain.save(key)
       generation++

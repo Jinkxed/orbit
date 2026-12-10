@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { keychainReadArgs, keychainService, type Keychain } from '../../../src/main/openrouter/keychain'
-import { NOT_AN_OPENROUTER_KEY } from '../../../src/shared/openrouter'
+import { ANOTHER_PROVIDERS_KEY, MORE_THAN_ONE_KEY, NOT_A_WHOLE_KEY, NOT_AN_OPENROUTER_KEY } from '../../../src/shared/openrouter'
 import { OPENROUTER_AUTH_SCRIPT, OPENROUTER_NO_KEY } from '../../../src/main/openrouter/route'
 import { createOpenRouter } from '../../../src/main/openrouter/service'
 import { OPENROUTER_KEY_URL, OPENROUTER_REFUSED, parseUsage, readSpend } from '../../../src/main/openrouter/spend'
@@ -179,17 +179,48 @@ describe('createOpenRouter', () => {
     expect(await refused.refresh()).toEqual({ source: 'keychain', usage: null, error: OPENROUTER_REFUSED })
   })
 
-  it('a key that does not look like one is refused without touching the Keychain or the network', async () => {
+  it('a paste with no key in it is refused, saying why, without touching the Keychain or the network', async () => {
     const { keychain, calls } = memoryKeychain()
     const { fetch, keys } = fakeFetch()
     const onChange = vi.fn()
     const openRouter = createOpenRouter({ keychain, env: {}, fetch, onChange })
-    for (const bad of ['', 'sk-proj-abcdefghijkl', 'sk-or-short', `${KEY}" -w "x`, `${KEY}\nadd-generic-password`]) {
-      await expect(openRouter.saveKey(bad)).rejects.toThrow(NOT_AN_OPENROUTER_KEY)
+    const refusals: [string, string][] = [
+      ['', NOT_AN_OPENROUTER_KEY],
+      ['hello', NOT_AN_OPENROUTER_KEY],
+      ['sk-proj-abcdefghijkl', ANOTHER_PROVIDERS_KEY],
+      ['OPENAI_API_KEY="sk-abcdefghijklmnop"', ANOTHER_PROVIDERS_KEY],
+      ['sk-or-short', NOT_A_WHOLE_KEY],
+      [`${KEY} ${KEY.replace('0123', '9876')}`, MORE_THAN_ONE_KEY],
+    ]
+    for (const [bad, why] of refusals) {
+      const err = await openRouter.saveKey(bad).then(() => null, (e: unknown) => e as Error)
+      expect(err?.message).toBe(why)
     }
     expect(calls).toEqual([])
     expect(keys).toEqual([])
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('a key pasted as copied (a .env line, quoted, Bearer, a comment after it) saves only the key, checked and sent bare', async () => {
+    const pastes = [
+      `OPENROUTER_API_KEY=${KEY}`,
+      `export OPENROUTER_API_KEY="${KEY}"`,
+      `OPENROUTER_API_KEY='${KEY}' # roadmap`,
+      `"${KEY}"`,
+      `Bearer ${KEY}`,
+      `  ${KEY}\n`,
+      // Nothing past the key reaches the Keychain's command line or OpenRouter, whatever follows it.
+      `${KEY}" -w "x`,
+      `${KEY}\nadd-generic-password -s other`,
+    ]
+    for (const pasted of pastes) {
+      const { keychain, calls } = memoryKeychain()
+      const { fetch, keys } = fakeFetch()
+      const openRouter = createOpenRouter({ keychain, env: {}, fetch, onChange: () => {} })
+      expect((await openRouter.saveKey(pasted)).source).toBe('keychain')
+      expect(calls).toEqual([`save ${KEY}`])
+      expect(keys).toEqual([KEY])
+    }
   })
 
   it('a key OpenRouter refuses is not saved', async () => {

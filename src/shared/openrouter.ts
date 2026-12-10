@@ -43,6 +43,31 @@ export const OPENROUTER_ROUTING_URL = 'https://openrouter.ai/settings/routing'
 /** What an OpenRouter key looks like (`sk-or-v1-` and hex, as OpenRouter issues them); anything else is refused unsaved. */
 export const OPENROUTER_KEY_PATTERN = /^sk-or-[A-Za-z0-9_-]{8,200}$/
 
+/** What a pasted key from another provider hears (OpenAI's and Anthropic's start sk- too); nothing is saved or sent. */
+export const ANOTHER_PROVIDERS_KEY = "That is another provider's key: OpenRouter's start with sk-or-"
+
+/** What a paste holding an OpenRouter key cut short (or with characters keys never have) hears; nothing is saved or sent. */
+export const NOT_A_WHOLE_KEY = 'That OpenRouter key is not whole: copy it again from openrouter.ai/keys'
+
+/** What a paste holding more than one OpenRouter key hears; nothing is saved or sent. */
+export const MORE_THAN_ONE_KEY = 'That holds more than one OpenRouter key: paste just one'
+
+/** An OpenRouter key standing alone in text: nothing of a key's own characters right before or after it. */
+const KEY_IN_TEXT = /(?<![\w-])sk-or-[\w-]{8,200}(?![\w-])/g
+
+/**
+ * The OpenRouter key in what was pasted, however it came: alone, or as copied with what surrounds it (quotes, an
+ * `OPENROUTER_API_KEY=` or `export` line from a .env, `Bearer `, a trailing comment). Throws a message that never
+ * repeats what was pasted: more than one key, a key cut short, another provider's sk- key, or no key at all.
+ */
+export function keyFromPaste(pasted: string): string {
+  const found = new Set(pasted.match(KEY_IN_TEXT) ?? [])
+  if (found.size === 1) return [...found][0]!
+  if (found.size > 1) throw new Error(MORE_THAN_ONE_KEY)
+  if (/(?<![\w-])sk-or-/.test(pasted)) throw new Error(NOT_A_WHOLE_KEY)
+  throw new Error(/(?<![\w-])sk-/.test(pasted) ? ANOTHER_PROVIDERS_KEY : NOT_AN_OPENROUTER_KEY)
+}
+
 /** Where Orbit's OpenRouter key comes from: the one saved in Settings (macOS Keychain), else OPENROUTER_API_KEY from the shell. */
 export type OpenRouterKeySource = 'keychain' | 'shell'
 
