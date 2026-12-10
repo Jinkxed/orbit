@@ -18,6 +18,7 @@ const REAL_PROCESSES = [
   'tests/main/housekeeping/**/*.test.ts',
   'tests/main/ipc.test.ts',
   'tests/main/keeper/**/*.test.ts',
+  'tests/main/openrouter/**/*.process.test.ts',
   'tests/main/outside/liveness.test.ts',
   'tests/main/outside/watcher.process.test.ts',
   'tests/main/outside/worktreeCleanup.test.ts',

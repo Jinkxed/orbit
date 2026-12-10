@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { sessionHit } from '../../src/shared/outside'
 import type { SearchResults, SessionHit } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
+import { PATHS } from '../../src/renderer/board/brands'
 import { SearchBar } from '../../src/renderer/search/Search'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
@@ -557,6 +558,22 @@ describe('SearchBar', () => {
     expect(onOpenSession).toHaveBeenCalledTimes(1)
     expect(onOpenSession).toHaveBeenCalledWith(result)
     expect(search).toHaveBeenCalledWith('ledger')
+  })
+
+  it("a result on OpenRouter's route carries OpenRouter's mark and name, not its provider's", async () => {
+    const routed: SessionHit = { id: 'r-10', kind: 'run', provider: 'codex', route: 'openrouter', title: 'Route the ledger', folder: '~/work/ledger', activityAt: new Date(now - 5 * 60_000).toISOString() }
+    const plain: SessionHit = { id: 'r-11', kind: 'run', provider: 'codex', title: 'Plain ledger', folder: '~/work/ledger', activityAt: new Date(now - 6 * 60_000).toISOString() }
+    const search = vi.fn(async (): Promise<SearchResults> => ({ ...noLists, sessions: [routed, plain] }))
+    render(<SearchBar today="2026-12-08" onLand={vi.fn()} search={search} onOpenSession={vi.fn()} />)
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'ledger' } })
+    const option = await screen.findByRole('option', { name: /Route the ledger/ })
+    expect(option.textContent).toMatch(/^OpenRouterRoute the ledger/)
+    expect(option.querySelector('path')!.getAttribute('d')).toBe(PATHS.openrouter)
+    const other = screen.getByRole('option', { name: /Plain ledger/ })
+    expect(other.textContent).toMatch(/^OpenAIPlain ledger/)
+    expect(other.querySelector('path')!.getAttribute('d')).toBe(PATHS.codex)
   })
 
   it('the second Escape hands focus back to what had it before the field', () => {

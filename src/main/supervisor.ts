@@ -8,7 +8,7 @@ import { errorMessage } from '../shared/errors'
 import { joinParagraphs } from '../shared/text'
 import { SOURCE_LABEL } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
-import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, geminiModelId, speedChangeable, supportsFast, switchableModels } from '../shared/models'
+import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, findModel, geminiModelId, modelRoute, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
 import { isCliProvider } from '../shared/types'
 import type { AnswerResult, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
@@ -244,6 +244,12 @@ const stopOutcome = (r: StopOutcome | string | void): StopOutcome => (typeof r =
 /** A stored user message event. */
 type UserEvent = Extract<NormalizedEvent, { type: 'message' }>
 const isUserEvent = (e: NormalizedEvent): e is UserEvent => e.type === 'message' && e.role === 'user'
+
+/**
+ * Why a session cannot switch between OpenRouter's models and its provider's own: Codex cannot move a thread to another
+ * model provider (switchableModels keeps a run on its model's route).
+ */
+export const ROUTE_SWITCH_REFUSED = "A session can't switch between OpenRouter's models and Codex's own: start a new session on that model"
 
 /** Why a slash command cannot start a session that never started: the message that never arrived must go first. */
 export const NEVER_STARTED_COMMAND = 'This session never started, so a command cannot be its first message. Send your request again first.'
@@ -1152,6 +1158,9 @@ export class RunSupervisor {
     const model = opts.model ?? defaults.model
     if (opts.fast && !supportsFast(model, provider)) throw new Error(`Fast mode is not available on ${model}`)
     assertEffort(model, opts.effort, provider)
+    // A model its provider cannot start now (OpenRouter's with no key) is refused before the run is written.
+    await this.adapters[provider].checkModel?.(model)
+    this.assertOpen()
     const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? instruction })
     const run = transaction(this.db, () => {
       const created = createRun(this.db, {
@@ -1952,9 +1961,11 @@ export class RunSupervisor {
   private async changeModel(runId: string, model: string): Promise<void> {
     const run = this.requireRun(runId)
     if (!switchableModels(run).includes(model)) {
+      const target = findModel(model, run.provider)
       throw new Error(
         !controllable(run) ? `Switching model is not available on ${run.model}`
         : isObserved(run) ? 'Switching model is not available while the session continues outside Orbit'
+        : target && target.route !== modelRoute(run.model, run.provider) ? ROUTE_SWITCH_REFUSED
         : `${model} is not a ${run.provider} model`,
       )
     }

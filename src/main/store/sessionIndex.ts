@@ -58,6 +58,8 @@ export interface SessionMatch {
   /** The title its listing gave an outside session, or a run's own short title. */
   title: string | null
   generatedTitle: string | null
+  /** A run's model (its route marks the hit, routeField); null for an outside session. */
+  model: string | null
   /** The start of its first message (a run's instruction), read only when nothing above names it. */
   message: string | null
   folder: string | null
@@ -97,7 +99,7 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
   return stmt(
     db,
     `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
-       coalesce(os.title, r.title) AS title, r.generated_title AS generatedTitle,
+       coalesce(os.title, r.title) AS title, r.generated_title AS generatedTitle, r.model,
        CASE WHEN st.title IS NULL AND os.title IS NULL AND r.generated_title IS NULL
          THEN substr(coalesce(os.first_message, r.instruction), 1, ${Math.trunc(messageChars)}) END AS message,
        coalesce(os.folder, r.folder) AS folder, os.last_activity_at AS lastActivityAt,

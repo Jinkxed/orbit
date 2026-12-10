@@ -64,6 +64,22 @@ describe('costLines: what a card host tooltip says the work would cost', () => {
     expect(costLines(cost(0, { unpriced: ['gpt-5.5-codex-mini'] }), [])).toEqual(['Cost not known for gpt-5.5-codex-mini'])
     expect(costLines(cost(0, { unpriced: ['a-model'] }), [cost(0, { unpriced: ['b-model'] })])).toEqual(['Cost not known for a-model, b-model'])
   })
+
+  it('ends with "Billed by OpenRouter" when a host bills some of the work, after the price and the unpriced models', () => {
+    const openRouter = { billedBy: ['OpenRouter'] }
+    expect(costLines(cost(0, openRouter), [])).toEqual(['Billed by OpenRouter'])
+    // A mixed session: priced work and routed work.
+    expect(costLines(cost(4.12, openRouter), [])).toEqual(['$4.12 at API prices', 'Billed by OpenRouter'])
+    expect(costLines(cost(4.12, { ...openRouter, partial: true, unpriced: ['side-only-model'] }), [])).toEqual([
+      '$4.12 at API prices so far',
+      'Not counted, no price yet: side-only-model',
+      'Billed by OpenRouter',
+    ])
+    expect(costLines(cost(0, { ...openRouter, unpriced: ['gpt-5.5-codex-mini'] }), [])).toEqual(['Cost not known for gpt-5.5-codex-mini', 'Billed by OpenRouter'])
+    // A routed side session adds its host, not dollars, so the total is not "side sessions included".
+    expect(costLines(cost(3), [cost(0, openRouter)])).toEqual(['$3.00 at API prices', 'Billed by OpenRouter'])
+    expect(costLines(cost(3), [cost(1, openRouter), undefined])).toEqual(['$4.00 at API prices, side sessions included', 'Billed by OpenRouter'])
+  })
 })
 
 describe('addCosts: a card and its side sessions together', () => {
@@ -78,6 +94,11 @@ describe('addCosts: a card and its side sessions together', () => {
     )
     // Only a side session used an unpriced model: it is still named.
     expect(addCosts([cost(1), cost(0.5, { unpriced: ['side-only-model'] })])).toEqual(cost(1.5, { unpriced: ['side-only-model'] }))
+  })
+
+  it('unions the hosts that bill their own work, sorted and once each, and leaves billedBy off when none did', () => {
+    expect(addCosts([cost(1, { billedBy: ['OpenRouter'] }), cost(2), cost(0, { billedBy: ['OpenRouter'] })])).toEqual(cost(3, { billedBy: ['OpenRouter'] }))
+    expect(addCosts([cost(1), cost(2)])).not.toHaveProperty('billedBy')
   })
 
   it('is partial when any session it adds is', () => {

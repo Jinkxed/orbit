@@ -6,6 +6,8 @@ import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { APPROVAL_HOOK_KEYS, type HookProvider, isHookProvider } from '../shared/approvalHook'
 import type { DotStatus } from '../shared/dot'
+import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
+import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
 import { isStrings } from '../shared/guards'
@@ -249,6 +251,11 @@ export interface IpcOptions {
    * Without it the dot reads as off.
    */
   dot?: { status(): DotStatus; refresh(): Promise<DotStatus>; board?(): DotBoard | null; taskIds?(): ReadonlySet<string> }
+  /**
+   * OpenRouter's key and spend (Settings > Providers). Without it OpenRouter reads as having no key, and a key cannot be
+   * saved.
+   */
+  openrouter?: Pick<OpenRouterService, 'status' | 'refresh' | 'saveKey' | 'removeKey'>
   /** Shows the session an orbit:// link in a message names (DeepLinks.follow); without it such a link fails to open. */
   openSession?: (url: string) => void
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
@@ -318,6 +325,7 @@ export function registerIpc(
     onClaudeVersion,
     remoteControl,
     dot,
+    openrouter,
     openSession = () => {
       throw new Error('Orbit cannot open sessions from links here')
     },
@@ -511,6 +519,16 @@ export function registerIpc(
   // Settings > Experimental, the picker and the dot's thread: where the dot stands.
   handle('orbit:dot:status', (): DotStatus => (dot ? dot.status() : { state: 'off' }))
   handle('orbit:dot:refresh', (): DotStatus | Promise<DotStatus> => (dot ? dot.refresh() : { state: 'off' }))
+  // Settings > Providers' OpenRouter band. The key comes in here and never goes back out; it is never in an error.
+  handle('orbit:openrouter:status', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.status() : NO_OPENROUTER))
+  handle('orbit:openrouter:refresh', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.refresh() : NO_OPENROUTER))
+  handle('orbit:openrouter:saveKey', (_e, key: unknown) => {
+    // Far longer than any key: refused before it is trimmed or matched.
+    if (typeof key !== 'string' || key.length > 1000) throw new Error('Invalid OpenRouter key')
+    if (!openrouter) throw new Error('OpenRouter is not available in this launch')
+    return openrouter.saveKey(key)
+  })
+  handle('orbit:openrouter:removeKey', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.removeKey() : NO_OPENROUTER))
   // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
   handle('orbit:storage:locations', () => storageLocations())
   handle('orbit:storage:reveal', async (_e, kind: unknown) => {

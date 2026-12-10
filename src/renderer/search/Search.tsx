@@ -15,7 +15,7 @@ import { SECTION_SHOWN } from '../../shared/search'
 import type { AgentHit, SiteHit, TaskHit } from '../../shared/search'
 import { formatAgo } from '../../shared/status'
 import type { Provider, SearchResults, SessionHit } from '../../shared/types'
-import { HostBadge } from '../board/brands'
+import { HostBadge, type HostKey } from '../board/brands'
 import { folderName } from '../board/folders'
 import styles from './Search.module.css'
 
@@ -112,7 +112,7 @@ const under = (text: string, title?: string) => (
   </span>
 )
 
-const host = (provider: Provider) => <HostBadge provider={provider} size={12} />
+const host = (key: HostKey) => <HostBadge provider={key} size={12} />
 
 const TASK_STATE: Record<Exclude<TaskHit['state'], 'open'>, string> = { done: 'Done', dismissed: 'Dismissed' }
 
@@ -122,7 +122,7 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
     case 'session': {
       const { session } = item
       return {
-        label: named(host(session.provider), session.title),
+        label: named(host(session.route ?? session.provider), session.title),
         // The folder's name, as the session's card shows it; the whole path on hover.
         description: session.folder ? under(folderName(session.folder), session.folder) : undefined,
         count: formatAgo(session.activityAt, now),

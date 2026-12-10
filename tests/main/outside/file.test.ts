@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { dismissOutsideSession, fileOutsideSession, runRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
+import { dismissOutsideSession, fileOutsideSession, runOpenWays, runRows, openWays, outsideRows, sessionRefKey } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
@@ -342,6 +342,14 @@ describe('outsideRows', () => {
     expect(runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!.git).toEqual(progress)
   })
 
+  it("names a run's route when its model takes one (OpenRouter's), and none on a provider's own model", () => {
+    const routed = createRun(db, { instruction: 'Routed', provider: 'codex', model: 'openrouter/auto-code', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'idle' })
+    const own = createRun(db, { instruction: 'Own', provider: 'codex', model: 'gpt-6.1-terra', effort: null, permissionProfile: 'auto', folder: FOLDER, status: 'idle' })
+    const rows = new Map(runRows(db, '/Users/placeholder', SOURCES).map((r) => [r.id, r]))
+    expect(rows.get(routed.id)!.route).toBe('openrouter')
+    expect(rows.get(own.id)!).not.toHaveProperty('route')
+  })
+
   it('a session that moved into a worktree shows that worktree and its git progress, still named by the folder it started in', async () => {
     const repo = '/Users/placeholder/code/app'
     const wt = `${repo}/.claude/worktrees/fix-login`
@@ -421,6 +429,15 @@ describe('opening a session in its app', () => {
     expect(openWays(SOURCES, s({ provider: 'claude' }))).toEqual({ url: null, resume: 'claude --resume 01a1d0a2-b2a7-7a10-a2b7-3557588a4341' })
     expect(openWays(SOURCES, s({ provider: 'codex', nativeRef: '../../etc?x=1' }))).toEqual({ url: null, resume: null })
     expect(openWays(SOURCES, s({ provider: 'claude', nativeRef: '../../etc?x=1' }))).toEqual({ url: null, resume: null })
+  })
+
+  it("a run Orbit started on OpenRouter offers neither the Codex app nor `codex resume`: its model provider is only Orbit's to give", () => {
+    const ref = '01a1d0a2-b2a7-7a10-a2b7-3557588a4341'
+    const ways = { url: `codex://threads/${ref}`, resume: `codex resume ${ref}` }
+    expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'openrouter/auto-code', origin: 'orbit' })).toEqual({ url: null, resume: null })
+    expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'gpt-6.2-sol', origin: 'orbit' })).toEqual(ways)
+    // One taken over from outside, on OpenRouter through the user's own Codex config, opens there as before.
+    expect(runOpenWays(SOURCES, { provider: 'codex', nativeRef: ref, model: 'openrouter/auto', origin: 'external' })).toEqual(ways)
   })
 })
 

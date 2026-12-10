@@ -15,7 +15,8 @@ import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
 import { isRecord } from '../../../shared/guards'
-import { effortsFor, findModel, replacementEffort } from '../../../shared/models'
+import { effortsFor, findModel, modelRoute, replacementEffort } from '../../../shared/models'
+import { type CodexRoute, OPENROUTER_NO_KEY, OPENROUTER_PROVIDER_ID, type ResolveRoute } from '../../openrouter/route'
 import { newestHeadline } from '../../../shared/text'
 import { sameFolders } from '../../../shared/extraFolders'
 import { APPROVAL_METHODS, QUESTION_METHOD, requestKey } from './requests'
@@ -30,6 +31,7 @@ import {
   ensureCodexServer,
   NO_THREAD_RE,
   removeStaleTerminalSockets,
+  serverEnvKey,
   stopCodexServer,
   trustedCodexSocket,
 } from './server'
@@ -145,6 +147,43 @@ export interface CodexAdapterOptions {
   serverSteps?: CodexServerSteps
   /** Brings the folder's injection folder (the skills of other providers, as Codex skills) up to date, for skills/extraRoots/set. Required, so none skips the built-ins (skillInjector). */
   injectSkills: InjectSkills
+  /**
+   * The route of a run's model (OpenRouter's, main/openrouter): the model provider a new, forked or resumed thread on it
+   * names and that provider's config entry; undefined for Codex's own models. Rejects when the model cannot run (no
+   * OpenRouter key), before any Codex call. Default: no route known, so a routed model is refused (OPENROUTER_NO_KEY).
+   */
+  route?: ResolveRoute
+}
+
+/** Why a run on the shell's OpenRouter key waits: Orbit's app-server still holds the key it started with. */
+export const SHELL_KEY_STALE =
+  "OPENROUTER_API_KEY changed since Orbit's Codex server started, and that server, kept for the turns it was running, still holds the old one: save the key in Settings > Providers, or quit and reopen Orbit once those turns end"
+
+/** A route refused for want of a key, read as none (a reattach's); any other failure stands. */
+const noKeyIsNoRoute = (err: unknown): undefined => {
+  if (err instanceof Error && err.message === OPENROUTER_NO_KEY) return undefined
+  throw err
+}
+
+/** No route known: Codex's own models run as they are, and OpenRouter's are refused for want of a key. */
+const NO_ROUTE: ResolveRoute = async (model) => {
+  if (modelRoute(model, 'codex')) throw new Error(OPENROUTER_NO_KEY)
+  return undefined
+}
+
+/**
+ * Thread params on a route: the route's model provider named, and its entry added to `config.model_providers` beside
+ * whatever the config holds already (the thread's mcp_servers, the lockdown's settings), never over it. Off a route,
+ * the params as they are.
+ */
+function routed<P extends Pick<ThreadStartParams, 'config' | 'modelProvider'>>(params: P, route: CodexRoute | undefined): P {
+  if (!route) return params
+  const providers = params.config?.['model_providers']
+  return {
+    ...params,
+    modelProvider: route.modelProvider,
+    config: { ...params.config, model_providers: { ...(isRecord(providers) ? providers : {}), [route.modelProvider]: route.providerConfig } },
+  }
 }
 
 /** What the adapter does with Orbit's own app-server and its watcher (keeper/codexWatch.ts). */
@@ -329,6 +368,11 @@ interface Landing {
 interface Session {
   runId: string
   threadId: string
+  /**
+   * Reattached, so the key new work needs was never asked for (resumeParams, newWork false): the next resume to send on
+   * asks before the session takes a turn (resume).
+   */
+  keyUnchecked?: boolean
   /** The run's working folder, whose skills Orbit's turns load (skills/extraRoots/set) unless the run is tool-less. */
   folder: string
   tools?: 'none'
@@ -456,6 +500,8 @@ interface Link {
   closed: Promise<void>
   /** Ends Orbit's side: kills a child; closes the socket, and Orbit's app-server keeps running. */
   close(): void
+  /** Orbit's app-server's OpenRouter key digest (serverEnvKey) once it is ensured; a child's: never set. */
+  serverEnvKey?: string
 }
 
 interface Connection {
@@ -618,6 +664,8 @@ export class CodexAdapter implements ProviderAdapter {
    */
   private turnStarts = 0
   private env: NodeJS.ProcessEnv
+  /** The route of a run's model (CodexAdapterOptions.route). */
+  private modelRoute: ResolveRoute
   /** The adapter-wide roots lock (withRoots): one hold at a time. */
   private rootsLock = serialByKey<'roots'>()
   /** By thread, the call that starts or steers its turn (landing): told it landed by turn/started or turn/completed. */
@@ -625,6 +673,31 @@ export class CodexAdapter implements ProviderAdapter {
 
   constructor(private opts: CodexAdapterOptions) {
     this.env = opts.env ?? process.env
+    this.modelRoute = opts.route ?? NO_ROUTE
+  }
+
+  /**
+   * The route of new work (a start, a resume to send on): a route on the shell's OPENROUTER_API_KEY reads it from Orbit's
+   * app-server's environment, the one it started with, so a server kept running past a change of the key (it had turns
+   * running, ensureCodexServer) holds the old one, and new work on it is refused until it restarts rather than billed
+   * to the old key. A reattach (the turns that kept it) is never refused.
+   */
+  private async keyCurrent(route: CodexRoute | undefined): Promise<CodexRoute | undefined> {
+    if (route?.keySource !== 'shell') return route
+    await this.connect()
+    const held = this.conn?.link.serverEnvKey
+    // The environment ensureCodexServer hashes: the process's, with the adapter's over it.
+    if (held !== undefined && held !== serverEnvKey({ ...process.env, ...this.env })) throw new Error(SHELL_KEY_STALE)
+    return route
+  }
+
+  /**
+   * Refuses a model on a route Orbit cannot take now (OpenRouter's with no key), before a run is written
+   * (ProviderAdapter.checkModel). Starts nothing: whether the server holds a shell key is start's to ask (keyCurrent),
+   * once the run exists and can be stopped.
+   */
+  async checkModel(model: string): Promise<void> {
+    await this.modelRoute(model)
   }
 
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void {
@@ -807,6 +880,9 @@ export class CodexAdapter implements ProviderAdapter {
   async terminalLaunch(cfg: RunConfig & { nativeRef: string }): Promise<TerminalLaunch> {
     if (this.opts.spawn) throw new Error('This Codex connection has no app-server for a terminal to join')
     await this.connect()
+    // The TUI's own thread/resume names no model provider, so a thread on Orbit's route is loaded on it first (resume,
+    // which names it); the TUI then finds it loaded. Without a key this refuses, saying so.
+    if (await this.resumeRoute(cfg)) await this.resume(cfg)
     const bin = this.opts.binPath ?? codexBinPath(this.env)
     await removeStaleTerminalSockets(new Set([...this.relays].map((r) => r.path)))
     const relay = await startTerminalRelay(codexTerminalSocket(), () => trustedCodexSocket(codexServerSocket()), this.terminalGate(cfg))
@@ -898,11 +974,10 @@ export class CodexAdapter implements ProviderAdapter {
     let folder: string
     if (typeof named === 'string') folder = named
     else {
-      const params: ThreadReadParams = { threadId: thread, includeTurns: false }
       // Within the call deadline; not asked, or given up, once the terminal went.
-      const res = (await this.request(await this.connect(), 'thread/read', params, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, ended)) as ThreadReadResponse
+      const read = await this.readThread(thread, ended)
       // A turn that names none works in the thread's selected environment, as its turns before it did.
-      folder = res.thread.environments?.[0]?.cwd ?? res.thread.cwd
+      folder = read.environments?.[0]?.cwd ?? read.cwd
     }
     const run = [...this.sessions.values()].find((s) => s.threadId === thread) ?? (thread === cfg.nativeRef ? cfg : null)
     return run ? skillsFolder({ folder, tools: run.tools }) : folder
@@ -1002,20 +1077,24 @@ export class CodexAdapter implements ProviderAdapter {
   async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
     // A command is checked before the thread starts, so a /goal with no objective starts nothing.
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
+    // A model on a route Orbit cannot take (OpenRouter with no key) is refused here, before any Codex call.
+    const found = await this.modelRoute(cfg.model)
     const res = await this.beforeSession(
       signal,
       async () => {
+        // Whether the server holds a shell key asks the connection: inside, so a Stop ends that wait too.
+        const route = await this.keyCurrent(found)
         const settings = { ...(await this.startSettings(cfg)), ...(await this.threadServers(cfg)) }
         // Named on a fork even with no extras, so the child holds exactly the run's roots, never its parent's, whatever
         // a Codex version gives a fork that names none (0.173 gave it [cwd]).
         const runtimeWorkspaceRoots = rootsFor(cfg.folder, cfg.extraFolders ?? [])
         return cfg.forkFrom
-          ? this.call<ThreadForkResponse>('thread/fork', {
+          ? this.call<ThreadForkResponse>('thread/fork', routed({
               threadId: cfg.forkFrom, cwd: cfg.folder, model: cfg.model, runtimeWorkspaceRoots, excludeTurns: true, ...settings,
-            } satisfies ThreadForkParams)
-          : this.call<ThreadStartResponse>('thread/start', {
+            } satisfies ThreadForkParams, route))
+          : this.call<ThreadStartResponse>('thread/start', routed({
               cwd: cfg.folder, model: cfg.model, ...(cfg.extraFolders?.length ? { runtimeWorkspaceRoots } : {}), ...settings,
-            } satisfies ThreadStartParams)
+            } satisfies ThreadStartParams, route))
       },
       (late) => this.letGoLate(late.thread.id, cfg.runId),
     )
@@ -1105,7 +1184,8 @@ export class CodexAdapter implements ProviderAdapter {
     let effort = cfg.effort
     if (!effort && thread !== null && findModel(cfg.model) && !effortsFor(cfg.model).includes(thread)) {
       effort = replacementEffort(cfg.model) ?? undefined
-      if (!effort) console.warn(`[orbit] codex thread ${cfg.nativeRef} keeps effort ${thread}: ${cfg.model} takes no effort`)
+      // A routed model (OpenRouter's) picks its own effort per request: the thread's stored one is expected, not news.
+      if (!effort && !modelRoute(cfg.model, 'codex')) console.warn(`[orbit] codex thread ${cfg.nativeRef} keeps effort ${thread}: ${cfg.model} takes no effort`)
     }
     try {
       if (!effort || thread === effort) return
@@ -1434,9 +1514,16 @@ export class CodexAdapter implements ProviderAdapter {
   /** Idempotent: a live session stands, and a resume of the run already out is waited on rather than sent again. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
     const live = this.sessions.get(cfg.runId)
-    // A live session's next turn/start names the list if it changed (a change made while it was live already reached
-    // the thread through foldersChanged).
-    if (live) return this.takeFolders(live, cfg)
+    if (live) {
+      // A reattached thread takes no new turn on a route Orbit cannot take now (no key, or a shell key its server lacks).
+      if (live.keyUnchecked) {
+        await this.keyCurrent(await this.resumeRoute(cfg))
+        live.keyUnchecked = false
+      }
+      // A live session's next turn/start names the list if it changed (a change made while it was live already reached
+      // the thread through foldersChanged).
+      return this.takeFolders(live, cfg)
+    }
     const pending = this.resuming.get(cfg.runId)
     if (pending) {
       await pending
@@ -1460,7 +1547,7 @@ export class CodexAdapter implements ProviderAdapter {
     const res = await this.beforeSession(
       signal,
       async () => {
-        const resumed = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+        const resumed = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true, true))
         await this.alignEffort(cfg, resumed.reasoningEffort)
         return resumed
       },
@@ -1486,9 +1573,31 @@ export class CodexAdapter implements ProviderAdapter {
     if (cfg.extraFolders !== undefined) this.rootsOwned.add(session.threadId)
   }
 
-  private async resumeParams(cfg: RunConfig & { nativeRef: string }, excludeTurns: boolean): Promise<ThreadResumeParams> {
+  /**
+   * The route a resumed thread is given: its model's, when the thread was made on that route's model provider. A thread
+   * on the same model id under a provider of its own (OpenRouter set up in the user's Codex config, a session Orbit
+   * takes over) keeps that provider and its key, never Orbit's.
+   */
+  private async resumeRoute(cfg: RunConfig & { nativeRef: string }): Promise<CodexRoute | undefined> {
+    if (!modelRoute(cfg.model, 'codex')) return undefined
+    const thread = await this.readThread(cfg.nativeRef)
+    return thread.modelProvider === OPENROUTER_PROVIDER_ID ? this.modelRoute(cfg.model) : undefined
+  }
+
+  /** The thread as Codex has it, without its turns, within the call deadline (given up once `ended` aborts). */
+  private async readThread(threadId: string, ended?: AbortSignal): Promise<Thread> {
+    const read: ThreadReadParams = { threadId, includeTurns: false }
+    return ((await this.request(await this.connect(), 'thread/read', read, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, ended)) as ThreadReadResponse).thread
+  }
+
+  /** `newWork`: a resume to send on (keyCurrent), not a reattach to turns already running. */
+  private async resumeParams(cfg: RunConfig & { nativeRef: string }, excludeTurns: boolean, newWork: boolean): Promise<ThreadResumeParams> {
     const tier = resumedTier(cfg)
-    return {
+    // A routed thread names its provider on every resume: Codex holds no provider config for it otherwise.
+    // A reattach takes back turns already running on the server, which holds their provider: no key is asked for then.
+    const found = newWork ? await this.resumeRoute(cfg) : await this.resumeRoute(cfg).catch(noKeyIsNoRoute)
+    const route = newWork ? await this.keyCurrent(found) : found
+    return routed({
       threadId: cfg.nativeRef,
       cwd: cfg.folder,
       model: cfg.model,
@@ -1499,7 +1608,7 @@ export class CodexAdapter implements ProviderAdapter {
       ...(tier !== null ? { serviceTier: tier } : {}),
       ...(await this.permissions(cfg)),
       ...(await this.threadServers(cfg)),
-    }
+    }, route)
   }
 
   /**
@@ -1548,6 +1657,7 @@ export class CodexAdapter implements ProviderAdapter {
     // the running turn's next items) is routed, and held until the replay is out.
     const session = this.addSession(cfg, cfg.nativeRef, resumedTier(cfg))
     session.held = []
+    session.keyUnchecked = true
     const abandon = () => {
       if (this.dropSession(session)) this.abandoned.add(session.threadId)
     }
@@ -1557,7 +1667,7 @@ export class CodexAdapter implements ProviderAdapter {
     try {
       // Resumed without turns, then read a page at a time: a long thread's whole history in one message can pass the
       // WebSocket's limit. What the thread sends meanwhile is held, and the replay leaves out what it already shows.
-      res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true))
+      res = await this.call<ThreadResumeResponse>('thread/resume', await this.resumeParams(cfg, true, false))
       turns = await this.threadTurns(await this.connect(), cfg.nativeRef, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
     } catch (err) {
       this.dropSession(session)
@@ -2159,8 +2269,7 @@ export class CodexAdapter implements ProviderAdapter {
    * Mac's, so the run's folders mean nothing there and are left out of it.
    */
   private async setThreadRoots(threadId: string, roots: string[]): Promise<void> {
-    const read: ThreadReadParams = { threadId, includeTurns: false }
-    const { thread } = (await this.request(await this.connect(), 'thread/read', read, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)) as ThreadReadResponse
+    const thread = await this.readThread(threadId)
     const reported = thread.environments ?? []
     if (reported.length === 0) throw new Error('the thread reports no environment to give them to')
     const environments: TurnEnvironmentParams[] = reported.map((e, i) => ({
@@ -2787,6 +2896,8 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
       // Recorded before the server is ensured, so a watcher deciding to stop it meanwhile sees Orbit is back.
       await writeOrbitPresence()
       const server = await ensureCodexServer({ bin, args, env, signal: stopping.signal })
+      // An older record's key is unknown, read as none (ensureCodexServer does the same).
+      link.serverEnvKey = server.envKey ?? ''
       logFrom = codexServerLogSize()
       lines = await connectCodexServer(server.sock)
     } catch (err) {
@@ -2803,7 +2914,7 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
     const reason = error ? `codex app-server connection failed: ${error.message}` : 'codex app-server closed the connection'
     end(withStderr(reason, codexServerLogSince(logFrom)))
   })
-  return {
+  const link: Link = {
     stdin,
     stdout,
     connecting,
@@ -2815,4 +2926,5 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
       lines?.close()
     },
   }
+  return link
 }

@@ -22,6 +22,8 @@ export class FakeAdapter implements ProviderAdapter {
   beforeResume?: (cfg: RunConfig & { nativeRef: string }) => void | Promise<void>
   /** When set, the supervisor checks a message's command with it before recording anything (ProviderAdapter.checkMessage). */
   checkMessage?: (message: UserMessage) => void
+  /** When set, the supervisor checks a new run's model with it before writing the run (ProviderAdapter.checkModel). */
+  checkModel?: (model: string) => Promise<void>
   /** When set, start() rejects with this error instead of emitting anything. */
   startError?: Error
   /** When set, send() rejects with this error. */

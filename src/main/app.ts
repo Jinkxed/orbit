@@ -104,6 +104,8 @@ import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_M
 import { ClaudeAdapter } from './providers/claude/adapter'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
+import { createKeychain, keychainService } from './openrouter/keychain'
+import { createOpenRouter } from './openrouter/service'
 import { QUIT_LET_GO_MS, QUIT_MS, type ProviderAdapter } from './providers/types'
 import { DotAdapter } from './providers/dot/adapter'
 import { dotSource } from './providers/dot/source'
@@ -470,13 +472,27 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // kept Claude run's turn state is stored with the events of the line it follows, so a reattach handles each line
   // once; a Codex reattach reads the item ids Orbit already stored for the run, so each item lands once.
   // Each injects the skills only other providers read, less any named like one of its built-in commands (skillInjector).
+  // OpenRouter's key (Keychain, else the shell's OPENROUTER_API_KEY) and spend, for Settings > Providers and the Codex
+  // runs on its models. Whether a key is saved is read once, as the window first asks (its pickers); the spend only when
+  // the band opens, after a save or a removal.
+  const openRouter = createOpenRouter({
+    keychain: createKeychain(keychainService(orbitHome())),
+    onChange: () => broadcast({ kind: 'openrouter' }),
+    readsUsage: () => readsUsage(process.env, SMOKE),
+  })
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
     new ClaudeAdapter({
       keeperState: keeperStateStore(db),
       injectSkills: skillInjector(db, 'claude'),
       onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
     }),
-    new CodexAdapter({ storedItemIds: (runId) => storedItemIds(db, runId), lastUserTurn: (runId) => lastUserTurn(db, runId), injectSkills: skillInjector(db, 'codex') }),
+    new CodexAdapter({
+      storedItemIds: (runId) => storedItemIds(db, runId),
+      lastUserTurn: (runId) => lastUserTurn(db, runId),
+      injectSkills: skillInjector(db, 'codex'),
+      // OpenRouter's models run as Codex threads given OpenRouter as their model provider, with the key Orbit has.
+      route: (model) => openRouter.codexRoute(model),
+    }),
     new GeminiAdapter({ injectSkills: skillInjector(db, 'gemini') }),
   ]
   claude = claudeAdapter
@@ -899,6 +915,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
     dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },
+    openrouter: openRouter,
   })
   registerUsageIpc(usageService, hours, ready)
   registerModelsIpc(modelService)

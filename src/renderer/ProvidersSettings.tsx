@@ -1,4 +1,4 @@
-import { Button, InputControlItem, Text } from '@orbit/design-system'
+import { Button, Text } from '@orbit/design-system'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { effectiveHidden, installedAgents } from '../shared/agents'
@@ -11,15 +11,17 @@ import type { CliProvider, OrbitBridge } from '../shared/types'
 import { severityOf } from '../shared/usage'
 import type { ProviderUsage, UsageWindow } from '../shared/usage'
 import { AgentStatus } from './AgentActions'
-import { HOST_COLOR, HostMark } from './board/brands'
 import { ChromeLine } from './ChromeSettings'
 import { SettingsError } from './HousekeepingPicker'
 import { PROVIDER_NAME } from '../shared/providerNames'
 import { ModelsSettings } from './ModelsSettings'
+import { OpenRouterSettings } from './OpenRouterSettings'
+import { BandHeader, UsageLine } from './ProviderBand'
 import { RemoteControlLine } from './RemoteControlSettings'
 import styles from './Settings.module.css'
 import { useAgents } from './state/useAgents'
 import { useNow } from './state/useNow'
+import { useOpenRouter } from './state/useOpenRouter'
 import { saveFailed } from './state/useSettingsChoice'
 import { failedLine, SEVERITY_TONE, windowParts } from './usage/format'
 import { useUsage } from './usage/useUsage'
@@ -40,7 +42,7 @@ const RESET_TICK_MS = 60_000
  * or shown, and after Check again's fresh detection. Claude and ChatGPT each have a Chrome line under that (ChromeLine), and
  * Check again looks for Google Chrome again too; then a Phone line (RemoteControlLine), whether their sessions open from
  * the maker's phone app. Every shown, installed provider ends with its Models checklist (ModelsSettings), which models
- * its pickers list.
+ * its pickers list. OpenRouter's band follows them (OpenRouterSettings), and Check again reads its key's spend again too.
  */
 export function ProvidersSettings({
   settings,
@@ -52,6 +54,7 @@ export function ProvidersSettings({
   remoteControl: Pick<OrbitBridge, 'remoteControl' | 'onChange'>
 }) {
   const { raw, hidden, storedHidden, refresh, setHidden } = useAgents()
+  const openRouter = useOpenRouter()
   const snapshot = useUsage() ?? {}
   const now = useNow(RESET_TICK_MS)
   const [checking, setChecking] = useState(false)
@@ -86,7 +89,8 @@ export function ProvidersSettings({
     setChecking(true)
     setError(null)
     try {
-      await Promise.all([refresh(), readChrome()])
+      // With an OpenRouter key, its spend is read again too; without one there is none to read.
+      await Promise.all([refresh(), readChrome(), ...(openRouter.status?.source ? [openRouter.refresh()] : [])])
     } catch (err) {
       setError(`Could not check: ${errorMessage(err)}`)
     } finally {
@@ -116,6 +120,7 @@ export function ProvidersSettings({
             </Provider>
           )
         })}
+        <OpenRouterSettings />
       </div>
       <div>
         <Button hierarchy="secondary" size="xs" disabled={checking} onClick={() => void check()}>
@@ -155,32 +160,7 @@ function Provider({
   return (
     <div role="group" aria-label={name} className={styles.provider}>
       <AgentStatus provider={provider} presence={presence} fallback={presence ? PRESENCE[presence] : 'Checking'} noteClassName={styles.providerNote} updatable>
-        {(status) => (
-          <div className={styles.row}>
-            <span className={styles.providerName}>
-              <span className={styles.mark} style={{ color: HOST_COLOR[provider] }}>
-                <HostMark provider={provider} size={16} />
-              </span>
-              <Text variant="body-sm" tone="secondary">
-                {name}
-              </Text>
-              {status}
-            </span>
-            <InputControlItem
-              variant="checkbox"
-              className={styles.show}
-              label={
-                <Text as="span" variant="body-sm" tone="inherit">
-                  Show
-                </Text>
-              }
-              aria-label={`Show ${name}`}
-              state={shown ? 'selected' : 'enabled'}
-              disabled={last}
-              onToggle={() => onShow(!shown)}
-            />
-          </div>
-        )}
+        {(status) => <BandHeader host={provider} name={name} note={status} shown={shown} last={last} onShow={onShow} />}
       </AgentStatus>
       {shown && presence === 'installed' && <Usage usage={usage} now={now} />}
       {shown && presence === 'installed' && <div className={styles.lines}>{children}</div>}
@@ -222,17 +202,5 @@ function Usage({ usage, now }: { usage: ProviderUsage | undefined; now: number }
 /** One window's line: its label, how much is used (tinted from 75% and 90%), and when it resets. */
 function Window({ window: w, now }: { window: UsageWindow; now: number }) {
   const { label, used, reset } = windowParts(w, now)
-  return (
-    <>
-      <Text variant="body-sm" tone="tertiary">
-        {label}
-      </Text>
-      <Text variant="body-sm" tone={SEVERITY_TONE[severityOf(w.percentUsed)]}>
-        {used}
-      </Text>
-      <Text variant="body-sm" tone="tertiary">
-        {reset ?? ''}
-      </Text>
-    </>
-  )
+  return <UsageLine label={label} amount={used} tone={SEVERITY_TONE[severityOf(w.percentUsed)]} after={reset ?? ''} />
 }

@@ -13,7 +13,7 @@ import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { shownChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } from '../../src/shared/dot'
-import { choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, startingChoice, switchableModels } from '../../src/shared/models'
+import { availableDefault, choiceForModel, DEFAULT_MODEL, DOT_MODEL, MODELS_SHOWN_KEY, startingChoice, switchableModels } from '../../src/shared/models'
 import { SCRATCH, type ChildDefaults } from '../../src/shared/thread'
 import type { AgentChoice, OrbitBridge } from '../../src/shared/types'
 import { run } from './helpers'
@@ -208,6 +208,18 @@ describe('ModelPicker with detection', () => {
     // The fallback lands on the stored default when it is the preferred agent's.
     const saved = { model: 'claude-sonnet-5-5', effort: 'max', fast: false }
     expect(shownChoice(sol, ['codex'], 'claude', saved).model).toBe('claude-sonnet-5-5')
+  })
+
+  it("an OpenRouter pick stays with ChatGPT hidden: its showing is OpenRouter's own, not its engine's", () => {
+    const autoCode = choiceForModel('openrouter/auto-code', false, undefined, 'codex')
+    expect(shownChoice(autoCode, ['codex'], 'claude', null)).toBe(autoCode)
+    // Not offered, it gives way to Codex's own default; and a hidden provider's fallback to a saved OpenRouter default
+    // gives way the same.
+    expect(shownChoice(autoCode, [], 'claude', null, true).model).toBe(availableDefault('codex'))
+    const opus = choiceForModel('claude-opus-5-5')
+    const savedAuto = { model: 'openrouter/auto-code', effort: null, fast: false }
+    expect(shownChoice(opus, ['claude'], 'codex', savedAuto).model).toBe('openrouter/auto-code')
+    expect(shownChoice(opus, ['claude'], 'codex', savedAuto, true)).toMatchObject({ provider: 'codex', model: availableDefault('codex') })
   })
 
   it("a new session starts on the stored default while it is the preferred agent's listed model, else the provider's own", () => {

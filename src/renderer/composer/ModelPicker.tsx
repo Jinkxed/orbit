@@ -4,12 +4,14 @@ import type { KeyboardEvent } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot'
 import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelKey, modelLabel as label, modelShown, otherModelRoute, pickerRows, supportsFast } from '../../shared/models'
+import { OPENROUTER_NAME } from '../../shared/openrouter'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
 import { HostMark } from '../board/brands'
 import { useAgents } from '../state/useAgents'
 import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
+import { useOpenRouter } from '../state/useOpenRouter'
 import { useClaudeVersion } from './claudeVersion'
 import { PROMPT_BOX_LOOK, type DropdownLook } from './RunSettings'
 import styles from './Composer.module.css'
@@ -47,7 +49,10 @@ const FAST = '__fast__'
  * installed shows dimmed, says so, and cannot be picked; a hidden provider's models are not listed at all. The board's
  * new-session picker (`offerOneConversation`) starts the top group with the ChatGPT dot under its own name (dotRow),
  * dimmed as Unavailable while it has failed, or while it is the pick and cannot start (dotUnavailable): a dot pick is
- * never swapped for another agent. A session already running (its provider fixed) shows RunSettings instead.
+ * never swapped for another agent. OpenRouter's models (pickerRows' `openrouter`) end More, each with OpenRouter's mark,
+ * while OpenRouter is offered (a key, and its own Show on: useOpenRouter), whatever ChatGPT's Show says, since its band
+ * has its own; they run on Codex, so a Codex not installed dims them. Not offered, they are left out, but the pick itself
+ * stays, dimmed with why. A session already running (its provider fixed) shows RunSettings instead.
  */
 export function ModelPicker({
   choice,
@@ -83,7 +88,8 @@ export function ModelPicker({
   const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(choice.model, fast, null, choice.provider)
   const shown = note ? `${named} ${note}` : named
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
-  const { detected, hidden } = useAgents()
+  const { detected, hidden, raw } = useAgents()
+  const openRouter = useOpenRouter()
   // A hidden provider (in effect) is left out, and so is one keeping one conversation where it is not offered, or the
   // dot while it has no row. Only a provider detection found missing is marked; one not yet detected, or whose lookup
   // failed, is offered as before.
@@ -96,9 +102,19 @@ export function ModelPicker({
     }
     return foundMissing(detected, provider) ? { listed: true, unavailable: { count: 'Not installed' } } : { listed: true }
   }
+  // OpenRouter's rows: its own Show and key decide them (the pick always listed), then Codex's install.
+  const routedAvailability = (row: string): Availability => {
+    if (!openRouter.offered) {
+      if (row !== value) return { listed: false }
+      const why = openRouter.hidden ? `${OPENROUTER_NAME} is hidden in Settings > Providers` : `Add an ${OPENROUTER_NAME} key in Settings > Providers`
+      return { listed: true, unavailable: { count: 'Unavailable', why } }
+    }
+    return foundMissing(raw, 'codex') ? { listed: true, unavailable: { count: 'Not installed' } } : { listed: true }
+  }
   const rowAvailability = (row: string): Availability => {
-    const provider = findModel(row)?.provider
-    return provider === undefined ? { listed: true } : availability(provider)
+    const model = findModel(row)
+    if (model?.route) return routedAvailability(row)
+    return model === undefined ? { listed: true } : availability(model.provider)
   }
   const listed = (row: string) => rowAvailability(row).listed
   // The models Chad's checklist shows, and the chosen one whether shown or not, read again when discovery changes the
@@ -111,7 +127,7 @@ export function ModelPicker({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog pickerRows reads
   const picker = useMemo(() => pickerRows(checked, keep), [checked, keep, version])
   const top = [DOT_MODEL, ...picker.top].filter(listed)
-  const rest = picker.more.filter(listed)
+  const rest = [...picker.more, ...picker.openrouter].filter(listed)
   const [moreOpen, setMoreOpen] = useState(rest.includes(value))
   // The window's Claude Code version, read again as the menu opens (main reads `claude --version` only when the
   // install changes or the last read is old).
@@ -242,6 +258,14 @@ export function ModelPicker({
                           <HostMark provider="dot" size={10} />
                         </span>
                         {dotShown.label}
+                      </span>
+                    ) : picker.openrouter.includes(row) ? (
+                      // Marked like the dot's row, in the row's own text color: OpenRouter's mark is monochrome.
+                      <span className={styles.dotLabel}>
+                        <span className={styles.dotMark}>
+                          <HostMark provider="openrouter" size={10} />
+                        </span>
+                        {label(row)}
                       </span>
                     ) : (
                       label(row)

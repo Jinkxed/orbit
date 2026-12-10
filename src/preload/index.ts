@@ -56,6 +56,12 @@ const orbit: OrbitBridge = {
     status: () => ipcRenderer.invoke('orbit:dot:status'),
     refresh: () => ipcRenderer.invoke('orbit:dot:refresh'),
   },
+  openrouter: {
+    status: () => ipcRenderer.invoke('orbit:openrouter:status'),
+    refresh: () => ipcRenderer.invoke('orbit:openrouter:refresh'),
+    saveKey: (key) => ipcRenderer.invoke('orbit:openrouter:saveKey', key),
+    removeKey: () => ipcRenderer.invoke('orbit:openrouter:removeKey'),
+  },
   storage: {
     locations: () => ipcRenderer.invoke('orbit:storage:locations'),
     reveal: (kind) => ipcRenderer.invoke('orbit:storage:reveal', kind),

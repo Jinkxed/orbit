@@ -2,6 +2,7 @@ import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
+import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
 import { isObserved, outsideLine } from '../../shared/outside'
 import { stopOwed } from '../../shared/status'
@@ -683,7 +684,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
       <div className={styles.titleRow}>
         <span className={styles.host}>
           {data.worktree && <WorktreeBadge worktree={data.worktree} size={16} />}
-          <HostBadge provider={data.provider} size={16} />
+          <HostBadge provider={modelRoute(data.run?.model, data.provider) ?? data.provider} size={16} />
         </span>
         <TicketChip tickets={data.tickets} />
         {edit.editing ? (

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
 import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
+import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
@@ -395,6 +396,21 @@ describe('ThreadView', () => {
     show(thread())
     const heading = await screen.findByRole('heading', { name: 'Tidy the release script' })
     expect(within(heading.closest('header')!).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+  })
+
+  it("a run on OpenRouter's route shows OpenRouter's mark in the host corner; a plain Codex run, OpenAI's", async () => {
+    const header = async () => within((await screen.findByRole('heading', { name: 'Tidy the release script' })).closest('header')!)
+    const routed = show(thread({ provider: 'codex', run: run({ id: 'r1', provider: 'codex', model: 'openrouter/auto-code' }) }))
+    // The host corner: the mark beside its screen-reader name.
+    const corner = (await header()).getByText('OpenRouter').parentElement!
+    expect(corner).toHaveTextContent(/^OpenRouter$/)
+    expect(corner.querySelector('path')!.getAttribute('d')).toBe(PATHS.openrouter)
+    expect((await header()).queryByText('OpenAI')).toBeNull()
+    routed.view.unmount()
+    show(thread({ provider: 'codex', run: run({ id: 'r1', provider: 'codex' }) }))
+    const plain = (await header()).getByText('OpenAI').parentElement!
+    expect(plain).toHaveTextContent(/^OpenAI$/)
+    expect(plain.querySelector('path')!.getAttribute('d')).toBe(PATHS.codex)
   })
 
   it('a session outside a worktree has no branch mark', async () => {

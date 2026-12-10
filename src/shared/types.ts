@@ -8,6 +8,7 @@ import type { Attachment, StoredAttachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
 import type { DotStatus } from './dot'
+import type { ModelRoute, OpenRouterStatus } from './openrouter'
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
@@ -96,6 +97,8 @@ export type ChangeEvent =
   | { kind: 'remoteControl'; provider: RemoteControlProvider }
   /** The ChatGPT dot's state changed (found, lost, live or polling, failed); dot.status() reads it. */
   | { kind: 'dot' }
+  /** OpenRouter's key was saved or removed, or its spend read again; openrouter.status() reads it. */
+  | { kind: 'openrouter' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -363,6 +366,8 @@ export interface OutsideRow {
   /** 'outside': started outside Orbit and only observed; 'run': a run Orbit drives. */
   kind: 'outside' | 'run'
   provider: Provider
+  /** The route a run's model takes to its host (OpenRouter's), for its mark; absent on a provider's own models. */
+  route?: ModelRoute
   /** The session's name: Chad's rename or the app's title (session_titles) first, else its own title, when it has one. */
   title: string | null
   /**
@@ -473,6 +478,8 @@ export interface SessionHit {
   id: string
   kind: OutsideRow['kind']
   provider: Provider
+  /** As its board row (OutsideRow.route). */
+  route?: ModelRoute
   /** As its card names it: its title, else its first message. */
   title: string
   /** Its working folder, relative to home (~) when under it; null when its record names none. */
@@ -601,6 +608,23 @@ export interface OrbitBridge {
     status(): Promise<DotStatus>
     /** Looks the dot up again (after a sign-in or a failure) and answers where it stands then. */
     refresh(): Promise<DotStatus>
+  }
+  /**
+   * OpenRouter's key and spend (Settings > Providers). The key goes in and never comes back out: the window only ever
+   * learns where it comes from (OpenRouterStatus.source).
+   */
+  openrouter: {
+    /** Where OpenRouter stands now, as last read. */
+    status(): Promise<OpenRouterStatus>
+    /** Reads the key's spend again from OpenRouter and answers where it stands then. */
+    refresh(): Promise<OpenRouterStatus>
+    /**
+     * Checks the key with OpenRouter, then saves it in the macOS Keychain; rejects with why, saving nothing, when it does
+     * not look like a key or OpenRouter refuses it.
+     */
+    saveKey(key: string): Promise<OpenRouterStatus>
+    /** Removes the saved key; OPENROUTER_API_KEY from the shell, when set, is used again. */
+    removeKey(): Promise<OpenRouterStatus>
   }
   /** Where session history lives on this Mac (Settings > Export). */
   storage: {

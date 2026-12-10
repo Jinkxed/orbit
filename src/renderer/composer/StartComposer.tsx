@@ -1,10 +1,10 @@
 import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
 import { useEffect, useState } from 'react'
-import { choiceForModel, findModel, startingChoice } from '../../shared/models'
+import { choiceForModel, findModel, modelRoute, startingChoice } from '../../shared/models'
 import { withImages } from '../../shared/attachments'
 import { ORBIT_COMMANDS } from '../../shared/commands'
 import type { Attachment } from '../../shared/attachments'
-import { SCRATCH, FORK_CONTEXT_AS_OF } from '../../shared/thread'
+import { SCRATCH, FORK_CONTEXT_AS_OF, FORK_MID_TURN } from '../../shared/thread'
 import type { NewSession } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isPermissionProfile } from '../../shared/types'
@@ -49,12 +49,20 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   const [how, setHow] = useState<StartHow>('fresh')
   // Bumped by `/model`, which opens the model picker.
   const [modelRequest, setModelRequest] = useState(0)
-  // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session.
-  const forkBlocked = child?.defaults.forkBlocked[picks.choice.provider] ?? null
+  // Between OpenRouter and its engine's own models on the parent's provider: Codex cannot move a thread between model
+  // providers, so that fork, like one across providers, carries the parent's context.
+  const offRoute =
+    child !== null &&
+    child.defaults.provider === picks.choice.provider &&
+    modelRoute(child.defaults.model, child.defaults.provider) !== modelRoute(picks.choice.model, picks.choice.provider)
+  // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session. The
+  // parent's own provider is blocked for its own route (a native fork); off it, a running turn does not stop the fork.
+  const providerBlock = child?.defaults.forkBlocked[picks.choice.provider] ?? null
+  const forkBlocked = offRoute && providerBlock === FORK_MID_TURN ? null : providerBlock
   const forking = how === 'fork' && !forkBlocked
-  // Across providers a fork carries the parent's context, read from its record as it stands: while the parent works,
-  // that is as of its last finished turn.
-  const forkAcross = forking && child !== null && child.defaults.provider !== picks.choice.provider
+  // A fork carrying the parent's context reads its record as it stands: while the parent works, that is as of its last
+  // finished turn.
+  const forkAcross = forking && child !== null && (child.defaults.provider !== picks.choice.provider || offRoute)
   const forkNote = forkAcross && child?.defaults.live ? FORK_CONTEXT_AS_OF : null
   // A provider that cannot fork puts the choice back to Fresh, so returning to one that can does not fork unasked.
   useEffect(() => {

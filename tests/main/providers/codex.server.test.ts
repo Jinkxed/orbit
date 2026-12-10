@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
-import { CodexAdapter, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
+import { CodexAdapter, SHELL_KEY_STALE, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
 import { KEEPER_ANSWER_MS } from '../../../src/main/keeper/trust'
 import { CODEX_DISPOSE_MS, QUIT_LET_GO_MS } from '../../../src/main/providers/types'
 import { codexOrbitsDir, orbitRunning } from '../../../src/main/keeper/codexWatch'
@@ -26,6 +26,8 @@ import {
   timedRequest,
 } from '../../../src/main/providers/codex/server'
 import { connectWsLines } from '../../../src/main/providers/codex/wsLines'
+import { keychainReadArgs } from '../../../src/main/openrouter/keychain'
+import { openRouterRoute } from '../../../src/main/openrouter/route'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
@@ -119,6 +121,58 @@ describe('ensureCodexServer', () => {
     expect(base.args).toEqual(['app-server'])
     expect(alive(first.pid)).toBe(false)
     expect(readCodexServerRecord()).toEqual(base)
+  })
+
+  it("restarts, once idle, a server started with another OPENROUTER_API_KEY, recording a hash of it and never the key", async () => {
+    const first = await ensure({ FAKE_CODEX_LOADED: 't-idle', OPENROUTER_API_KEY: 'sk-or-v1-first' })
+    expect(await ensure({ OPENROUTER_API_KEY: 'sk-or-v1-first' })).toEqual(first)
+    const changed = await ensure({ OPENROUTER_API_KEY: 'sk-or-v1-second' })
+    expect(changed.pid).not.toBe(first.pid)
+    expect(alive(first.pid)).toBe(false)
+    expect(changed.envKey).toMatch(/^[0-9a-f]{16}$/)
+    expect(changed.envKey).not.toBe(first.envKey)
+    expect(readFileSync(codexServerRecordPath(), 'utf8')).not.toContain('sk-or-v1')
+  })
+
+  it('restarts, once idle, a server started with an OPENROUTER_API_KEY once the key is gone from the environment', async () => {
+    const inherited = process.env['OPENROUTER_API_KEY']
+    delete process.env['OPENROUTER_API_KEY']
+    try {
+      const first = await ensure({ FAKE_CODEX_LOADED: 't-idle', OPENROUTER_API_KEY: 'sk-or-v1-first' })
+      expect(first.envKey).toMatch(/^[0-9a-f]{16}$/)
+      const removed = await ensure()
+      expect(removed.pid).not.toBe(first.pid)
+      expect(alive(first.pid)).toBe(false)
+      expect(removed.envKey ?? '').toBe('')
+      expect(readCodexServerRecord()).toEqual(removed)
+    } finally {
+      if (inherited !== undefined) process.env['OPENROUTER_API_KEY'] = inherited
+    }
+  })
+
+  it('keeps a server whose only difference is its OPENROUTER_API_KEY while a turn runs on it', async () => {
+    const first = await ensure({ FAKE_CODEX_LOADED: 't-busy', FAKE_CODEX_ACTIVE: 't-busy', OPENROUTER_API_KEY: 'sk-or-v1-first' })
+    const again = await ensure({ OPENROUTER_API_KEY: 'sk-or-v1-second' })
+    expect(again.pid).toBe(first.pid)
+    expect(alive(first.pid)).toBe(true)
+  })
+
+  it('reuses a server recorded before envKey existed when no OPENROUTER_API_KEY is set', async () => {
+    const first = await ensure({ OPENROUTER_API_KEY: '' })
+    const { envKey: _envKey, ...old } = first
+    writeFileSync(codexServerRecordPath(), JSON.stringify(old))
+    const again = await ensure({ OPENROUTER_API_KEY: '' })
+    expect(again.pid).toBe(first.pid)
+  })
+
+  it('restarts, once idle, a server recorded before envKey existed when an OPENROUTER_API_KEY is set: its own cannot be told', async () => {
+    const first = await ensure({ FAKE_CODEX_LOADED: 't-idle', OPENROUTER_API_KEY: '' })
+    const { envKey: _envKey, ...old } = first
+    writeFileSync(codexServerRecordPath(), JSON.stringify(old))
+    const again = await ensure({ OPENROUTER_API_KEY: 'sk-or-v1-new' })
+    expect(again.pid).not.toBe(first.pid)
+    expect(alive(first.pid)).toBe(false)
+    expect(again.envKey).toMatch(/^[0-9a-f]{16}$/)
   })
 
   it('errors on a mismatch, naming it, while a loaded thread has an active turn, and leaves that server running', async () => {
@@ -546,22 +600,29 @@ describe("the Codex terminal's relay", () => {
   })
 
   /**
-   * A thread Codex has, working in `cwd` (or the first of its selected `environments`); `turnError` makes Codex refuse
-   * a turn/start on it.
+   * A thread Codex has, working in `cwd` (or the first of its selected `environments`), on `modelProvider` when given;
+   * `turnError` makes Codex refuse a turn/start on it.
    */
-  const thread = (adapter: CodexAdapter, id: string, cwd: string, more: { turnError?: string; environments?: { cwd: string }[] } = {}) =>
+  const thread = (adapter: CodexAdapter, id: string, cwd: string, more: { turnError?: string; environments?: { cwd: string }[]; modelProvider?: string } = {}) =>
     adapter.call('fake/thread', {
-      thread: { id, cwd, status: { type: 'idle' }, turns: [], environments: (more.environments ?? []).map((e) => ({ environmentId: 'local', runtimeWorkspaceRoots: [], ...e })) },
+      thread: {
+        id,
+        cwd,
+        status: { type: 'idle' },
+        turns: [],
+        environments: (more.environments ?? []).map((e) => ({ environmentId: 'local', runtimeWorkspaceRoots: [], ...e })),
+        ...(more.modelProvider ? { modelProvider: more.modelProvider } : {}),
+      },
       turnError: more.turnError,
     })
 
   /**
    * The terminal's Codex on the relay terminalLaunch made, on the run's thread (in the run's folder unless `cwd` says
-   * otherwise): a request goes there and resolves with its answer. `close` ends its terminal as Orbit does (the launch's
+   * otherwise, on `modelProvider` when given): a request goes there and resolves with its answer. `close` ends its terminal as Orbit does (the launch's
    * own end, then terminalEnded).
    */
-  async function tui(adapter: CodexAdapter, cfg: RunConfig & { nativeRef: string }, cwd = cfg.folder) {
-    await thread(adapter, cfg.nativeRef, cwd)
+  async function tui(adapter: CodexAdapter, cfg: RunConfig & { nativeRef: string }, cwd = cfg.folder, modelProvider?: string) {
+    await thread(adapter, cfg.nativeRef, cwd, { modelProvider })
     const launch = await adapter.terminalLaunch(cfg)
     started.add(readCodexServerRecord()!.pid)
     ends.push(() => launch.end?.())
@@ -609,6 +670,93 @@ describe("the Codex terminal's relay", () => {
       // Already /w/a's: not set again.
       'turn/steer',
     ])
+    await adapter.dispose()
+  })
+
+  it("loads a thread on OpenRouter on its route before the terminal joins it, the resume naming the model provider", async () => {
+    const route = openRouterRoute('keychain', keychainReadArgs('Orbit OpenRouter'))
+    const adapter = new CodexAdapter({
+      injectSkills: inject,
+      binPath: FAKE,
+      env: { FAKE_CODEX_VERSION: '1.0.0' },
+      route: async (model) => (model.startsWith('openrouter/') ? route : undefined),
+    })
+    const { launch } = await tui(adapter, runCfg({ model: 'openrouter/auto-code' }), '/w/a', 'orbit-openrouter')
+    expect(launch.args.slice(0, 2)).toEqual(['resume', 'thr-a'])
+    const resumes = (await adapter.call<{ method: string; params: Record<string, unknown> }[]>('fake/log', {})).filter((m) => m.method === 'thread/resume')
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0]!.params).toMatchObject({
+      threadId: 'thr-a',
+      model: 'openrouter/auto-code',
+      modelProvider: 'orbit-openrouter',
+      config: { model_providers: { 'orbit-openrouter': route.providerConfig } },
+    })
+    await adapter.dispose()
+  })
+
+  it("leaves a thread on OpenRouter's model id but a provider of the user's own on that provider, needing no key of Orbit's", async () => {
+    const adapter = new CodexAdapter({
+      injectSkills: inject,
+      binPath: FAKE,
+      env: { FAKE_CODEX_VERSION: '1.0.0' },
+      route: async () => Promise.reject(new Error('no key of Orbit asked for')),
+    })
+    await tui(adapter, runCfg({ model: 'openrouter/auto' }), '/w/a', 'openrouter')
+    // Orbit loads nothing first: the terminal resumes it itself, on the provider it was made on.
+    const methods = (await adapter.call<{ method: string }[]>('fake/log', {})).map((m) => m.method)
+    expect(methods).toContain('thread/read')
+    expect(methods).not.toContain('thread/resume')
+    await adapter.dispose()
+  })
+
+  it("refuses a run on the shell's OpenRouter key while Orbit's server, kept for a running turn, holds an older one", async () => {
+    const env = { FAKE_CODEX_VERSION: '1.0.0', FAKE_CODEX_LOADED: 't-busy', FAKE_CODEX_ACTIVE: 't-busy' }
+    const first = new CodexAdapter({ injectSkills: inject, binPath: FAKE, env: { ...env, OPENROUTER_API_KEY: 'sk-or-v1-first' } })
+    await first.call('fake/log', {})
+    started.add(readCodexServerRecord()!.pid)
+    const shellRoute = openRouterRoute('shell', keychainReadArgs('Orbit OpenRouter'))
+    const keychainRoute = openRouterRoute('keychain', keychainReadArgs('Orbit OpenRouter'))
+    const later = (route: typeof shellRoute) =>
+      new CodexAdapter({ injectSkills: inject, binPath: FAKE, env: { ...env, OPENROUTER_API_KEY: 'sk-or-v1-second' },
+        route: async () => route,
+        storedItemIds: () => [],
+        lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }),
+      })
+    const onShell = later(shellRoute)
+    // The preflight before a run is written starts nothing and asks nothing of the server: only the key is checked there.
+    await expect(onShell.checkModel('openrouter/auto')).resolves.toBeUndefined()
+    // The thread the server kept running, its turn in progress, on Orbit's OpenRouter provider.
+    await onShell.call('fake/thread', {
+      thread: {
+        id: 't-busy',
+        cwd: '/w/a',
+        status: { type: 'active', activeFlags: [] },
+        modelProvider: 'orbit-openrouter',
+        turns: [{ id: 'turn-busy', status: 'inProgress', items: [] }],
+      },
+    })
+    const busyRun = runCfg({ runId: 'r-busy', model: 'openrouter/auto', nativeRef: 't-busy' })
+    // New work on the shell key is refused: a start, and a resume to send on.
+    await expect(onShell.start(runCfg({ runId: 'r-new', model: 'openrouter/auto' }), { text: 'hi', images: [] })).rejects.toThrow(SHELL_KEY_STALE)
+    await expect(onShell.resume(busyRun)).rejects.toThrow(SHELL_KEY_STALE)
+    // A reattach to the turn that kept the server never is: it is taken back.
+    await expect(onShell.reattach(busyRun)).resolves.toBe('attached')
+    // Taken back, it still takes no new turn on that key: the next resume to send on, live now, asks as a cold one does.
+    await expect(onShell.resume(busyRun)).rejects.toThrow(SHELL_KEY_STALE)
+    // A saved key is read through the Keychain, never the server's environment: new work runs.
+    const onKeychain = later(keychainRoute)
+    await expect(onKeychain.resume({ ...busyRun, runId: 'r-keychain' })).resolves.toBeUndefined()
+    // The same key the server holds runs on the shell too.
+    const same = new CodexAdapter({ injectSkills: inject, binPath: FAKE, env: { ...env, OPENROUTER_API_KEY: 'sk-or-v1-first' }, route: async () => shellRoute })
+    await expect(same.resume({ ...busyRun, runId: 'r-same' })).resolves.toBeUndefined()
+    for (const a of [first, onShell, onKeychain, same]) await a.dispose()
+  })
+
+  it("loads nothing first for a thread on one of Codex's own models: the terminal resumes it itself", async () => {
+    const adapter = adapterWith()
+    await tui(adapter, runCfg())
+    const methods = (await adapter.call<{ method: string }[]>('fake/log', {})).map((m) => m.method)
+    expect(methods).not.toContain('thread/resume')
     await adapter.dispose()
   })
 

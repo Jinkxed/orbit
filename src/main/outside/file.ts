@@ -11,6 +11,8 @@ import type { GitProgress } from '../../shared/git'
 import { oneLine } from '../../shared/text'
 import { sessionStep, thoughtStep, timedStep } from '../../shared/thread'
 import type { LinearTicket } from '../../shared/tickets'
+import { modelRoute } from '../../shared/models'
+import type { ModelRoute } from '../../shared/openrouter'
 import type { BackgroundJob, CheckRef, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, SessionStep } from '../../shared/types'
 import { cap } from '../../shared/untrusted'
 import { parseJsonObject } from '../jsonl'
@@ -248,6 +250,7 @@ export function runRows(
       id: run.id,
       kind: 'run',
       provider: run.provider,
+      ...routeField(run),
       title: boardRunTitle(run, instruction),
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),
       sync: run.sessionSync,
@@ -274,6 +277,12 @@ export function runRows(
       ...gitField(at ? git.get(at) : undefined),
     }
   })
+}
+
+/** A run's route when its model takes one (OpenRouter's), so its card shows that host's mark before any cost is read. */
+export function routeField(run: Pick<Run, 'provider'> & { model: string | null }): { route?: ModelRoute } {
+  const route = modelRoute(run.model, run.provider)
+  return route ? { route } : {}
 }
 
 /** A run's title on its card: runDisplayTitle, falling back to the line the card shows for its instruction. */
@@ -403,7 +412,11 @@ export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'prov
  * How a run's session opens, by its provider and native ref: a Claude one by the link that hands it to the Claude app
  * (claudeResumeLink, which imports it the first time); none before it has a native ref.
  */
-export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef'>): OpenWays {
+export function runOpenWays(sources: SessionLinks[], run: Pick<Run, 'provider' | 'nativeRef' | 'origin'> & { model: string | null }): OpenWays {
+  // A session Orbit started on a route (OpenRouter's) has its model provider only in what Orbit gives Codex: the Codex
+  // app or a plain `codex resume` would find it unconfigured (modelProviderNotConfigured), so neither is offered. One
+  // taken over from outside runs on a provider of its own config, which they find as before.
+  if (run.origin === 'orbit' && routeField(run).route) return { url: null, resume: null }
   const source = run.nativeRef ? sources.find((s) => s.provider === run.provider) : undefined
   return source && run.nativeRef ? source.open({ nativeRef: run.nativeRef, desktopSessionId: null, ofRun: true }) : { url: null, resume: null }
 }

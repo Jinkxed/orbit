@@ -10,6 +10,8 @@ import { msg } from '../helpers'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
+import { keychainReadArgs } from '../../../src/main/openrouter/keychain'
+import { OPENROUTER_NO_KEY, openRouterRoute, type ResolveRoute } from '../../../src/main/openrouter/route'
 
 useTempOrbitHome()
 
@@ -2904,5 +2906,128 @@ describe('Chrome', () => {
     await adapter.start(cfg({ tools: 'none', chrome: false }), msg('hi'))
     expect(server().sent('config/read')).toEqual([])
     expect(JSON.stringify(server().sent('thread/start')[0]!['params'])).not.toContain('BROWSER_USE_AVAILABLE_BACKENDS')
+  })
+})
+
+describe('OpenRouter route', () => {
+  const orbitServer = (runId: string) => ({ orbit: { ...sessionToolsServer(runId, 'codex'), tool_timeout_sec: CALL_LIMIT_S.codex } })
+  const keychainRoute = openRouterRoute('keychain', keychainReadArgs('Orbit OpenRouter'))
+  const routes = (model: string) => Promise.resolve(model.startsWith('openrouter/') ? keychainRoute : undefined)
+  const provider = keychainRoute.providerConfig
+  /** Codex's answer to thread/read: the thread recorded on Orbit's OpenRouter provider (or `modelProvider`). */
+  const onProvider = (modelProvider = 'orbit-openrouter') => (s: FakeAppServer) =>
+    s.handlers.set('thread/read', (p) => ({ thread: { id: p['threadId'], cwd: '/tmp', modelProvider, turns: [] } }))
+
+  it('a new thread on a routed model names OpenRouter as its provider, beside its MCP servers', async () => {
+    const { adapter, server } = setup('simple', {}, undefined, { route: routes })
+    await adapter.start(cfg({ runId: 'run-or', model: 'openrouter/auto-code', sessionTools: true }), msg('hi'))
+    expect(server().sent('thread/start')[0]!['params']).toMatchObject({
+      model: 'openrouter/auto-code',
+      modelProvider: 'orbit-openrouter',
+      config: { mcp_servers: orbitServer('run-or'), model_providers: { 'orbit-openrouter': provider } },
+    })
+  })
+
+  it('a fork and a resume of a routed thread name it too, every time', async () => {
+    const forked = fixtureThreadId('simple')
+    const fork = setup('simple', {}, (s) => s.handlers.set('thread/fork', () => ({ thread: { id: forked } })), { route: routes })
+    await fork.adapter.start(cfg({ runId: 'run-f', model: 'openrouter/auto', forkFrom: '019a0000-0000-7000-8000-00000000f0c1', sessionTools: true }), msg('hi'))
+    expect(fork.server().sent('thread/fork')[0]!['params']).toMatchObject({
+      modelProvider: 'orbit-openrouter',
+      config: { mcp_servers: orbitServer('run-f'), model_providers: { 'orbit-openrouter': provider } },
+    })
+
+    const resumed = setup('simple', {}, onProvider(), { route: routes })
+    await resumed.adapter.resume({ ...cfg({ runId: 'run-r', model: 'openrouter/auto-code', sessionTools: true }), nativeRef: '019a0000-0000-7000-8000-00000000f0c2' })
+    expect(resumed.server().sent('thread/resume')[0]!['params']).toMatchObject({
+      threadId: '019a0000-0000-7000-8000-00000000f0c2',
+      modelProvider: 'orbit-openrouter',
+      config: { mcp_servers: orbitServer('run-r'), model_providers: { 'orbit-openrouter': provider } },
+    })
+  })
+
+  it('a thread taken back at launch on a routed model names it in its resume', async () => {
+    const { adapter, server } = setup('simple', {}, (s) => {
+      onProvider()(s)
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [] } }))
+    }, {
+      route: routes,
+      storedItemIds: () => [],
+      lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }),
+    })
+    await adapter.reattach({ ...cfg({ model: 'openrouter/auto-code' }), nativeRef: '019a0000-0000-7000-8000-00000000f0c3' })
+    const params = server().sent('thread/resume')[0]!['params'] as Json
+    expect(params).toMatchObject({ modelProvider: 'orbit-openrouter', config: { model_providers: { 'orbit-openrouter': provider } } })
+  })
+
+  it('a thread taken back with no key is followed, yet takes no new turn until there is one', async () => {
+    let route: ResolveRoute = async () => Promise.reject(new Error(OPENROUTER_NO_KEY))
+    const { adapter, server } = setup('simple', {}, (s) => {
+      onProvider()(s)
+      // The server still runs the turn that kept it: the reattach takes it back, live.
+      s.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [{ id: 'turn-kept', status: 'inProgress', items: [], error: null }] } }))
+    }, {
+      route: async (m) => route(m),
+      storedItemIds: () => [],
+      lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }),
+    })
+    const taken = { ...cfg({ runId: 'run-kept', model: 'openrouter/auto-code' }), nativeRef: '019a0000-0000-7000-8000-00000000f0c6' }
+    expect(await adapter.reattach(taken)).toBe('attached')
+    // The send's resume, the session live, asks for the key a reattach never did, and resumes nothing again.
+    await expect(adapter.resume(taken)).rejects.toThrow(OPENROUTER_NO_KEY)
+    expect(server().sent('thread/resume')).toHaveLength(1)
+    // Once a key is saved it is asked once, and the live session is used as it stands.
+    route = routes
+    await expect(adapter.resume(taken)).resolves.toBeUndefined()
+    expect(server().sent('thread/resume')).toHaveLength(1)
+  })
+
+  it("a shell key's route names the same auth command, which reads the key from the app-server's environment, never the key", async () => {
+    const shell = openRouterRoute('shell', keychainReadArgs('Orbit OpenRouter'))
+    const { adapter, server } = setup('simple', {}, undefined, { route: async () => shell })
+    await adapter.start(cfg({ model: 'openrouter/auto-code' }), msg('hi'))
+    const config = (server().sent('thread/start')[0]!['params'] as Json)['config'] as Json
+    expect(config).toEqual({ model_providers: { 'orbit-openrouter': provider } })
+  })
+
+  it("a resume of a thread on the routed model id under the user's own provider names none of Orbit's, asking for no key", async () => {
+    const noKey = async () => Promise.reject(new Error(OPENROUTER_NO_KEY))
+    const { adapter, server } = setup('simple', {}, onProvider('openrouter'), { route: noKey })
+    await adapter.resume({ ...cfg({ runId: 'run-own-or', model: 'openrouter/auto' }), nativeRef: '019a0000-0000-7000-8000-00000000f0c5' })
+    const resumed = server().sent('thread/resume')[0]!['params'] as Json
+    expect(resumed).not.toHaveProperty('modelProvider')
+    expect(resumed).not.toHaveProperty('config')
+  })
+
+  it("Codex's own models take no route: their params are as before", async () => {
+    const { adapter, server } = setup('simple', {}, undefined, { route: routes })
+    await adapter.start(cfg({ runId: 'run-own', sessionTools: true }), msg('hi'))
+    const started = server().sent('thread/start')[0]!['params'] as Json
+    expect(started).not.toHaveProperty('modelProvider')
+    expect(started['config']).toEqual({ mcp_servers: orbitServer('run-own') })
+    await adapter.resume({ ...cfg({ runId: 'run-own-2' }), nativeRef: '019a0000-0000-7000-8000-00000000f0c4' })
+    const resumed = server().sent('thread/resume')[0]!['params'] as Json
+    expect(resumed).not.toHaveProperty('modelProvider')
+    expect(resumed).not.toHaveProperty('config')
+  })
+
+  it('a routed start with no key is refused before any Codex call; checkModel refuses it the same way', async () => {
+    const noKey = async (model: string) => {
+      if (model.startsWith('openrouter/')) throw new Error(OPENROUTER_NO_KEY)
+      return undefined
+    }
+    const { adapter, servers } = setup('simple', {}, undefined, { route: noKey })
+    await expect(adapter.start(cfg({ model: 'openrouter/auto-code' }), msg('hi'))).rejects.toThrow(OPENROUTER_NO_KEY)
+    await expect(adapter.checkModel('openrouter/auto')).rejects.toThrow(OPENROUTER_NO_KEY)
+    await expect(adapter.checkModel('gpt-6.1-terra')).resolves.toBeUndefined()
+    expect(servers).toHaveLength(0)
+  })
+
+  it('without a route resolver, OpenRouter models are refused for want of a key and Codex models start', async () => {
+    const { adapter, servers, server } = setup('simple')
+    await expect(adapter.start(cfg({ model: 'openrouter/auto' }), msg('hi'))).rejects.toThrow(OPENROUTER_NO_KEY)
+    expect(servers).toHaveLength(0)
+    await adapter.start(cfg(), msg('hi'))
+    expect(server().sent('thread/start')[0]!['params']).not.toHaveProperty('modelProvider')
   })
 })

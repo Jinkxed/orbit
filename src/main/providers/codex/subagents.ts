@@ -36,7 +36,8 @@ function logOnce(message: string): void {
 export async function codexSubagentJobs(codex: CodexCaller, parentThreadId: string, now = Date.now()): Promise<BackgroundJob[] | null> {
   const children: Thread[] = []
   try {
-    const params = { parentThreadId, sourceKinds: ['subAgentThreadSpawn' as const], useStateDbOnly: true, limit: CODEX_PAGE_SIZE }
+    // modelProviders []: every provider's, so a session on OpenRouter (its own model provider) has its sub-agents listed too.
+    const params = { parentThreadId, sourceKinds: ['subAgentThreadSpawn' as const], useStateDbOnly: true, limit: CODEX_PAGE_SIZE, modelProviders: [] }
     for await (const page of codexThreadPages(codex, params)) children.push(...page)
   } catch (err) {
     logOnce(`could not list the codex sub-agents of thread ${parentThreadId}: ${errorMessage(err)}`)

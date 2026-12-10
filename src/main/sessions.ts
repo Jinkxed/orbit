@@ -9,7 +9,7 @@ import { folderList, FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
 import { sessionContextOf } from '../shared/orbitContext'
-import { assertEffort, DEFAULT_MODEL, findModel } from '../shared/models'
+import { assertEffort, DEFAULT_MODEL, findModel, modelRoute } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
@@ -297,7 +297,7 @@ export async function startSession(
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
   if (parent && !parent.nativeRef) throw new Error(PARENT_NOT_STARTED)
-  const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider) : null
+  const fork = parent && s.parent?.fork ? await forkStart(deps, parent, s.provider, s.model) : null
   const message = await acceptMessage(s.text, s.images)
   return sendOrDiscard(message, async () => {
     // A first message prepared around Chad's words (a fork's context) is Orbit's, never a command, but the `/name` words
@@ -434,15 +434,21 @@ function parentFacts(deps: SessionsDeps, parent: ResolvedSession): ParentFacts {
 }
 
 /**
- * Why a new `provider` session may not fork from the parent now, without reading anything: on the parent's own
- * provider the fork is native, so not mid-turn (it would copy a half-written turn); a parent still starting has
- * nothing to fork. Nothing forks into the dot (its one conversation).
+ * Whether a `provider` session on `model` forks the parent natively: on its provider and route (forkStart). With no
+ * model, the parent's own route is assumed (childDefaults, asked before a model is picked).
  */
-function forkBlockedNow(p: ParentFacts, provider: Provider): string | null {
+const forksNatively = (p: ParentFacts, provider: Provider, model?: string): boolean =>
+  p.provider === provider && (model === undefined || modelRoute(p.model, p.provider) === modelRoute(model, provider))
+
+/**
+ * Why a new `provider` session may not fork from the parent now, without reading anything: a native fork not mid-turn
+ * (it would copy a half-written turn), where one carrying the parent's context reads its record as of its last
+ * finished turn; a parent still starting has nothing to fork. Nothing forks into the dot (its one conversation).
+ */
+function forkBlockedNow(p: ParentFacts, provider: Provider, model?: string): string | null {
   if (PROVIDER_TRAITS[provider].oneConversation) return FORK_INTO_DOT
   if (!p.nativeRef) return PARENT_NOT_STARTED
-  if (p.provider !== provider) return null
-  return p.live ? FORK_MID_TURN : null
+  return p.live && forksNatively(p, provider, model) ? FORK_MID_TURN : null
 }
 
 /**
@@ -459,16 +465,17 @@ async function forkBlockedReason(p: ParentFacts, provider: Provider, readable: (
 type ForkStart = { kind: 'native'; from: { provider: Provider; nativeRef: string } } | { kind: 'context'; context: string }
 
 /**
- * A forked child's start. On the parent's own provider it is that provider's native fork (Claude's --fork-session,
- * Codex's thread/fork, agy's ACP session/fork), which never writes the parent's record. Across providers it starts
- * fresh with the parent's title, folder, first message and last answer from its record as the thread view reads it.
- * Rejects with why when it cannot fork.
+ * A forked child's start. On the parent's own provider and route it is that provider's native fork (Claude's
+ * --fork-session, Codex's thread/fork, agy's ACP session/fork), which never writes the parent's record. Across
+ * providers, or between OpenRouter and the provider's own models (Codex cannot move a thread between model
+ * providers), it starts fresh with the parent's title, folder, first message and last answer from its record as the
+ * thread view reads it. Rejects with why when it cannot fork.
  */
-async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider): Promise<ForkStart> {
-  const blocked = forkBlockedNow(p, provider)
+async function forkStart(deps: SessionsDeps, p: ParentFacts, provider: Provider, model: string): Promise<ForkStart> {
+  const blocked = forkBlockedNow(p, provider, model)
   if (blocked) throw new Error(blocked)
   const nativeRef = p.nativeRef!
-  if (p.provider === provider) return { kind: 'native', from: { provider, nativeRef } }
+  if (forksNatively(p, provider, model)) return { kind: 'native', from: { provider, nativeRef } }
   const thread = await threadOf(deps, p.provider, nativeRef)
   if (!thread) throw new Error(FORK_UNREADABLE)
   return { kind: 'context', context: sessionContextOf({ title: p.title, folder: p.folder, thread }) }

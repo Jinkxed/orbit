@@ -5,7 +5,7 @@
 import { checkGroupLabel, fitGroupLabel, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, oneRowPerCard, parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
 import { attachmentExtension, attachmentKind, attachmentsTitle, fileNames, isFile, withImages } from '../../shared/attachments'
 import type { Attachment, StoredAttachment } from '../../shared/attachments'
-import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, SPEED_WAITS } from '../../shared/models'
+import { choiceForModel, DEFAULT_MODEL, defaultEffort, DOT_MODEL, findModel, modelRoute, SPEED_WAITS } from '../../shared/models'
 import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
 import { sessionContextOf } from '../../shared/orbitContext'
@@ -25,6 +25,7 @@ import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
+import { NO_OPENROUTER, NOT_AN_OPENROUTER_KEY, OPENROUTER_KEY_PATTERN, type OpenRouterStatus } from '../../shared/openrouter'
 import {
   AGENT_PREFERRED_KEY,
   type DetectedAgents,
@@ -86,6 +87,7 @@ import type {
   WorktreeCleanup,
 } from '../../shared/types'
 import { NO_UPDATE, shouldDownload } from '../../shared/updates'
+import type { SessionCost } from '../../shared/cost'
 import { fixtureTerminals } from './terminals.fixture'
 
 /** Two background jobs as a working fixture session shows them: an agent mid-step and a shell. */
@@ -152,6 +154,8 @@ export interface FixtureSeed {
   runThreads?: Record<string, ThreadItem[]>
   /** Runs' background jobs as main puts them on their rows (the dot's running tasks), by run id. */
   runJobs?: Record<string, BackgroundJob[]>
+  /** Runs' cost as main puts it on their rows and threads, by run id; absent: none read. */
+  runCosts?: Record<string, SessionCost>
   /** Outside sessions' task lists, by outside id, as their records leave them. */
   taskLists?: Record<string, TaskStep[]>
   /** Runs Chad marked done: run id to ISO time. */
@@ -169,6 +173,8 @@ export interface FixtureSeed {
   remoteControlDevices?: RemoteControlDevices | null
   /** Where the ChatGPT dot stands while its setting is not off. Absent: off (no dot). */
   dot?: DotStatus
+  /** OpenRouter's key and spend; none seeded: no key. */
+  openrouter?: OpenRouterStatus
   /** Why making a pairing code fails; absent: it makes one that works for 10 minutes. */
   remoteControlPairError?: string
   /** Codex's hook as Orbit finds it; absent: trusted, so the hook follows the setting. */
@@ -595,6 +601,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const first = events.find((e) => e.runId === r.id && e.event.type === 'message' && e.event.role === 'user')
     const at = r.lastEventAt ?? r.startedAt
     const waitingReason = runWaitingReason(r, openPending(r.id).map((p) => p.kind))
+    const route = modelRoute(r.model, r.provider)
     return {
       id: r.id,
       kind: 'run',
@@ -618,6 +625,9 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       parentId: boardParent(runParents.get(r.id)),
       cardKey: sessionCardKey(r.provider, r.nativeRef, r.id),
       ...(seed.runJobs?.[r.id]?.length ? { jobs: clone(seed.runJobs[r.id]!) } : {}),
+      ...(seed.runCosts?.[r.id] ? { cost: clone(seed.runCosts[r.id]!) } : {}),
+      // As main's routeField: a run on a routed model (OpenRouter's) carries the route for its mark.
+      ...(route ? { route } : {}),
     }
   }
 
@@ -731,6 +741,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         approvals,
         opensIn: row.opensIn,
         resumeCommand: row.resumeCommand,
+        ...(row.cost ? { cost: clone(row.cost) } : {}),
         reply: { mode: 'continue', message: null },
         held: [],
         shells: [],
@@ -1302,6 +1313,25 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     dot: (() => {
       const status = async (): Promise<DotStatus> => (settings.get(DOT_ENABLED_KEY) === 'off' ? { state: 'off' } : clone(seed.dot ?? { state: 'off' }))
       return { status, refresh: status }
+    })(),
+    // Like main: no key until one is saved (a key that does not look like one is refused); a saved key reads the seed's spend.
+    openrouter: (() => {
+      let state: OpenRouterStatus = clone(seed.openrouter ?? NO_OPENROUTER)
+      const status = async (): Promise<OpenRouterStatus> => clone(state)
+      const set = (next: OpenRouterStatus) => {
+        state = next
+        emit({ kind: 'openrouter' })
+        return clone(state)
+      }
+      return {
+        status,
+        refresh: status,
+        saveKey: async (key: string) => {
+          if (!OPENROUTER_KEY_PATTERN.test(key.trim())) throw new Error(NOT_AN_OPENROUTER_KEY)
+          return set({ source: 'keychain', usage: { label: null, total: 0, daily: 0, weekly: 0, monthly: 0, limit: null, remaining: null }, error: null })
+        },
+        removeKey: async () => set(NO_OPENROUTER),
+      }
     })(),
     // Like main: each provider's hook follows its setting (unset is on), unless the seed says how its file reads.
     approvalHook: (() => {
@@ -1900,6 +1930,39 @@ export function withDotPreview(seed: FixtureSeed, name: string | null, now = Dat
   const dot = name ? (DOT_PREVIEWS[name] ?? (name in DOT_RUN_PREVIEWS ? DOT_PREVIEWS['ready'] : undefined)) : undefined
   if (!dot || !name) return seed
   return dot.state === 'ready' ? dotRun({ ...seed, dot }, dot, now, DOT_RUN_PREVIEWS[name] ?? 'confirm') : { ...seed, dot }
+}
+
+/** The OpenRouter run `?openrouter=key` adds: a Codex session on Auto Code, billed by OpenRouter. */
+export const OPENROUTER_PREVIEW_RUN = 'fixture-openrouter'
+
+/**
+ * OpenRouter's previews over the sample (`?openrouter=` in the fixture preview). `key`: a key saved in the Keychain with
+ * its spend read (a $50 limit), and a Codex session on OpenRouter Auto Code on the board, its cost billed by OpenRouter.
+ * `shell`: the key from the shell's OPENROUTER_API_KEY, spend not read. Unchanged for any other name.
+ */
+export function withOpenRouterPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name === 'shell') return { ...seed, openrouter: { source: 'shell', usage: null, error: null } }
+  if (name !== 'key') return seed
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString()
+  const id = OPENROUTER_PREVIEW_RUN
+  const run: Run = {
+    id, provider: 'codex', model: 'openrouter/auto-code', effort: null, fast: false, permissionProfile: 'auto', folder: '~/work/orbit',
+    extraFolders: [], extraFoldersSet: false, nativeRef: `native-${id}`, origin: 'orbit', status: 'idle', error: null, startedAt: ago(40),
+    lastEventAt: ago(8), endedAt: null, hasOutput: true, outputSeenAt: null, title: 'Tidy the release notes script', generatedTitle: null,
+    sessionTitle: null, sessionSync: null, waitsOnYou: false, outside: null,
+  }
+  const ev = (seq: number, minAgo: number, event: NormalizedEvent): RunEvent => ({ runId: id, seq, at: ago(minAgo), event })
+  return {
+    ...seed,
+    openrouter: { source: 'keychain', usage: { label: 'Orbit', total: 12.4, daily: 0.93, weekly: 5.87, monthly: 12.4, limit: 50, remaining: 37.6 }, error: null },
+    runs: [...(seed.runs ?? []), run],
+    events: [
+      ...(seed.events ?? []),
+      ev(1, 40, { type: 'message', role: 'user', text: 'Tidy the release notes script: one function per section, and keep the output the same.', final: true }),
+      ev(2, 8, { type: 'message', role: 'assistant', text: 'Split it into three functions and checked the notes for the last two releases: identical output.', final: true }),
+    ],
+    runCosts: { ...seed.runCosts, [id]: { usd: 0, unpriced: [], partial: false, billedBy: ['OpenRouter'] } },
+  }
 }
 
 /** The seed with a preview's agents and settings in place of its own preferred agent; unchanged for an unknown name. */

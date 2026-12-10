@@ -2635,6 +2635,65 @@ describe('remote control channels', () => {
   })
 })
 
+describe('openrouter channels', () => {
+  const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
+  const usage = { label: 'Orbit', total: 4, daily: 1, weekly: 2, monthly: 3, limit: null, remaining: null }
+
+  it('answers status, refresh, save and removal from the service, the key passed through as given', async () => {
+    const service = {
+      status: vi.fn(async () => ({ source: 'shell' as const, usage: null, error: null })),
+      refresh: vi.fn(async () => ({ source: 'shell' as const, usage, error: null })),
+      saveKey: vi.fn(async () => ({ source: 'keychain' as const, usage, error: null })),
+      removeKey: vi.fn(async () => ({ source: null, usage: null, error: null })),
+    }
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, openrouter: service })
+    expect(await call('orbit:openrouter:status')).toEqual({ source: 'shell', usage: null, error: null })
+    expect(await call('orbit:openrouter:refresh')).toEqual({ source: 'shell', usage, error: null })
+    expect(await call('orbit:openrouter:saveKey', 'sk-or-v1-0123456789abcdef')).toEqual({ source: 'keychain', usage, error: null })
+    expect(service.saveKey).toHaveBeenCalledWith('sk-or-v1-0123456789abcdef')
+    expect(await call('orbit:openrouter:removeKey')).toEqual({ source: null, usage: null, error: null })
+    expect(service.removeKey).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a key that is not text before the service sees it, never echoing it', async () => {
+    const saveKey = vi.fn()
+    registerIpc(db, sup(), NO_JOBS, {
+      agents: AGENTS,
+      openrouter: { status: vi.fn(), refresh: vi.fn(), saveKey, removeKey: vi.fn() },
+    })
+    for (const bad of [undefined, null, 42, { key: 'sk-or-v1-0123456789abcdef' }]) {
+      const err = (await call('orbit:openrouter:saveKey', bad).catch((e: Error) => e)) as Error
+      expect(err.message).toBe('Invalid OpenRouter key')
+    }
+    expect(saveKey).not.toHaveBeenCalled()
+  })
+
+  it('refuses text far longer than any key (over 1000 characters) before the service sees it', async () => {
+    const saveKey = vi.fn(async () => ({ source: 'keychain' as const, usage: null, error: null }))
+    registerIpc(db, sup(), NO_JOBS, {
+      agents: AGENTS,
+      openrouter: { status: vi.fn(), refresh: vi.fn(), saveKey, removeKey: vi.fn() },
+    })
+    const long = `sk-or-v1-${'a'.repeat(1001 - 'sk-or-v1-'.length)}`
+    expect(long).toHaveLength(1001)
+    const err = (await call('orbit:openrouter:saveKey', long).catch((e: Error) => e)) as Error
+    expect(err.message).toBe('Invalid OpenRouter key')
+    expect(saveKey).not.toHaveBeenCalled()
+    // 1000 characters is still passed on for the service to judge.
+    await call('orbit:openrouter:saveKey', long.slice(0, 1000))
+    expect(saveKey).toHaveBeenCalledWith(long.slice(0, 1000))
+  })
+
+  it('without the service OpenRouter has no key, and a key cannot be saved', async () => {
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS })
+    expect(await call('orbit:openrouter:status')).toEqual({ source: null, usage: null, error: null })
+    expect(await call('orbit:openrouter:refresh')).toEqual({ source: null, usage: null, error: null })
+    expect(await call('orbit:openrouter:removeKey')).toEqual({ source: null, usage: null, error: null })
+    await expect(call('orbit:openrouter:saveKey', 'sk-or-v1-0123456789abcdef')).rejects.toThrow('OpenRouter is not available in this launch')
+  })
+})
+
 describe('dot channels', () => {
   const sup = () => new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))

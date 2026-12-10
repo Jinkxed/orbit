@@ -183,4 +183,17 @@ describe('sessionCost', () => {
   it('is zero with nothing unpriced for no rows', () => {
     expect(sessionCost([])).toEqual({ usd: 0, unpriced: [] })
   })
+
+  it("files OpenRouter's router models as billed by OpenRouter: neither priced nor unpriced", () => {
+    const cost = sessionCost([
+      { provider: 'codex', bucket: bucket('gpt-6.1-sol', { output: M }) },
+      { provider: 'codex', bucket: bucket('openrouter/auto-code', { input: M, output: M }) },
+      { provider: 'codex', bucket: bucket('openrouter/auto', { input: 5 }, 'fast') },
+    ])
+    expect(usd(cost.usd)).toBe(10)
+    expect(cost.unpriced).toEqual([])
+    expect(cost.billedBy).toEqual(['OpenRouter'])
+    // A routed model that used nothing bills nothing.
+    expect(sessionCost([{ provider: 'codex', bucket: bucket('openrouter/auto-code', {}) }])).toEqual({ usd: 0, unpriced: [] })
+  })
 })

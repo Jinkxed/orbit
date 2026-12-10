@@ -63,7 +63,8 @@ describe('ProvidersSettings', () => {
   it('lists every provider in order with its presence and its usage, or the reason it has none', async () => {
     setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
     await waitFor(() => expect(block('ChatGPT').getByText('78% used')).toBeInTheDocument())
-    expect(group().getAllByRole('checkbox', { name: /^Show / }).map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini'])
+    // The agent CLIs in order, then OpenRouter's band (OpenRouter.test.tsx).
+    expect(group().getAllByRole('checkbox', { name: /^Show / }).map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini', 'Show OpenRouter'])
     expect(block('Claude').getByText('Installed')).toBeInTheDocument()
     expect(block('Gemini').getByText('Not found')).toBeInTheDocument()
     // Every window, with its reset in local time when it has one.

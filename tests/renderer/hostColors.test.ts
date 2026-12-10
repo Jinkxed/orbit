@@ -21,7 +21,7 @@ describe('host mark colors', () => {
     expect(declared!.hue, `theme.css ${token}: ${expected}`).toBeCloseTo(h, 1)
   })
 
-  it.each(['--host-codex', '--host-dot'])("%s, an OpenAI mark, is the theme's text: OpenAI's marks are monochrome", (token) => {
+  it.each(['--host-codex', '--host-dot', '--host-openrouter'])("%s, a monochrome mark (OpenAI's, OpenRouter's), is the theme's text", (token) => {
     expect(root[token]).toBe('var(--fg-primary)')
   })
 

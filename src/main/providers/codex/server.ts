@@ -4,6 +4,7 @@
  */
 import { type ChildProcess, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { OPENROUTER_ENV_KEY } from '../../../shared/openrouter'
 import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
@@ -53,6 +54,12 @@ export interface CodexServerRecord {
   sock: string
   version: string
   args: string[]
+  /**
+   * Which OPENROUTER_API_KEY the server was started with (serverEnvKey: a short hash, never the key; empty for none):
+   * Codex reads a shell key from its own environment (OpenRouter's route, TOOL-410), so a server started before the key
+   * was set or changed is restarted once idle. Absent on a record from before it: as none.
+   */
+  envKey?: string
   /**
    * The pid of the process stopping it (stopCodexServer), while it does: a launch never reuses it, and waits for the
    * stop to end before it starts another on the same socket.
@@ -135,6 +142,7 @@ export function readCodexServerRecord(): CodexServerRecord | null {
     typeof r.sock === 'string' &&
     typeof r.version === 'string' &&
     Array.isArray(r.args) &&
+    (r.envKey === undefined || typeof r.envKey === 'string') &&
     (r.stopping === undefined || Number.isInteger(r.stopping))
   if (valid) return r as CodexServerRecord
   console.warn(`[orbit] ignoring an unreadable codex app-server record at ${codexServerRecordPath()}`)
@@ -184,7 +192,7 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     void checking.then((c) => c?.close())
     throw err
   }
-  const want = { sock, version, args: opts.args }
+  const want = { sock, version, args: opts.args, envKey: serverEnvKey(env) }
   const check = await checking
   // A server answering on the socket that no record names is never started over: that would unlink its socket, and
   // codex refuses a second server on a path one still holds.
@@ -196,8 +204,15 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
       console.warn(`[orbit] codex app-server ${record.pid} does not answer on ${record.sock}; starting a new one`)
     } else {
       try {
-        if (record.version === want.version && sameArgs(record.args, want.args)) return stillCurrent(record) ? record : null
+        const sameCommand = record.version === want.version && sameArgs(record.args, want.args)
+        // A record from before keys were recorded is read as started with none: reused while the shell has none, else
+        // treated as another key (restarted once idle; while busy, kept, and new work on the shell key refused), since
+        // what its environment held cannot be told.
+        if (sameCommand && (record.envKey ?? '') === want.envKey) return stillCurrent(record) ? record : null
         const busy = await activeThreadIds(check.rpc)
+        // Only its OpenRouter key differs: kept while turns run (only a session on OpenRouter's shell key needs the new
+        // one, and it says so if it is missing), restarted once idle.
+        if (busy.length && sameCommand) return stillCurrent(record) ? record : null
         // One taken back is used while its turns run, so Orbit can follow them and answer what they ask.
         if (busy.length && record.version === UNKNOWN_VERSION) return stillCurrent(record) ? record : null
         if (busy.length) {
@@ -271,7 +286,13 @@ function stillCurrent(record: CodexServerRecord): boolean {
 }
 
 /** The record without its stopping mark. */
-const unmarked = ({ pid, sock, version, args }: CodexServerRecord): CodexServerRecord => ({ pid, sock, version, args })
+const unmarked = ({ stopping: _stopping, ...rest }: CodexServerRecord): CodexServerRecord => rest
+
+/** A short hash of the OPENROUTER_API_KEY in `env`, empty when it has none: what CodexServerRecord.envKey records. */
+export const serverEnvKey = (env: NodeJS.ProcessEnv): string => {
+  const key = env[OPENROUTER_ENV_KEY]?.trim()
+  return key ? createHash('sha256').update(key).digest('hex').slice(0, 16) : ''
+}
 
 /**
  * Waits (up to STOPPING_WAIT_MS) until the stop of the server `record` names is over: its record removed, replaced or

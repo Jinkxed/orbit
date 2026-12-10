@@ -265,6 +265,11 @@ export interface ProviderAdapter {
    */
   checkMessage?(message: UserMessage): void
   /**
+   * Rejects when a new run on `model` cannot start now (Codex: an OpenRouter model with no OpenRouter key), so it is
+   * refused before the run is written. Absent: every model of the provider can start.
+   */
+  checkModel?(model: string): Promise<void>
+  /**
    * Idempotent: an adapter MUST no-op when it already holds a live session for cfg.runId
    * (for example after interrupt(), when the CLI process is still alive). `signal` is the send's it resumes for (as
    * for send): an adapter that starts a process for the session refuses (StoppedBeforeSendError) once it aborted.

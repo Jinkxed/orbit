@@ -5,7 +5,8 @@
 }
 
 .pickerMenu {
-  width: 220px;
+  /* Wide enough for an OpenRouter row under More: its mark and "OpenRouter Auto Code". */
+  width: 248px;
 }
 
 /* The Fast row sits apart from the models it qualifies. */

@@ -234,6 +234,14 @@ describe('parseSessionRef and parseNewSession', () => {
     // The message itself is checked when it is accepted, after the settings.
     expect(parseNewSession({ ...valid(), text: 7, images: 'x' })).toMatchObject({ text: 7, images: 'x' })
   })
+
+  it("takes OpenRouter's models as Codex models, with no effort of their own", () => {
+    for (const model of ['openrouter/auto-code', 'openrouter/auto']) {
+      expect(parseNewSession({ ...valid(), provider: 'codex', model, effort: null })).toMatchObject({ provider: 'codex', model })
+    }
+    expect(() => parseNewSession({ ...valid(), provider: 'claude', model: 'openrouter/auto' })).toThrow('Unknown claude model openrouter/auto')
+    expect(() => parseNewSession({ ...valid(), provider: 'codex', model: 'openrouter/auto', effort: 'high' })).toThrow()
+  })
 })
 
 describe('startSession', () => {

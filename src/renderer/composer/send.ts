@@ -1,10 +1,11 @@
 import { useMemo } from 'react'
 import type { VoiceStart } from '../views'
-import { allowedEffort, availableDefault, choiceForModel, findModel, modelShown, otherModelRoute, startingChoice, supportsFast } from '../../shared/models'
+import { allowedEffort, availableDefault, choiceForModel, findModel, modelRoute, modelShown, otherModelRoute, startingChoice, supportsFast } from '../../shared/models'
 import { foundMissing, isHiddenProvider, type AgentDefault } from '../../shared/agents'
 import { isCliProvider, type AgentChoice, type OrbitBridge, type Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
+import { useOpenRouter } from '../state/useOpenRouter'
 
 export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', dot: 'dot' }
 
@@ -22,11 +23,19 @@ export function useStartingChoice(): AgentChoice {
 /**
  * What a new session or run starts on: the choice, unless its provider is hidden (`hidden`, in effect), when it is the
  * preferred agent's starting model (startingChoice) instead, its effort and speed carried as a pick carries them
- * (choiceForModel), so nothing new starts on a provider Chad hid. Existing runs are never passed through here: they keep
- * their provider.
+ * (choiceForModel), so nothing new starts on a provider Chad hid. A model on OpenRouter is OpenRouter's to show, whether
+ * or not its engine's provider is hidden: it stays while OpenRouter is offered, and while it is not (`routeOff`: its key
+ * removed, or Show off) gives way to its engine's available default, read as any choice on that provider then is.
+ * Existing runs are never passed through here: they keep their provider.
  */
-export const shownChoice = (choice: AgentChoice, hidden: readonly Provider[], preferred: Provider, saved: AgentDefault | null): AgentChoice =>
-  hidden.includes(choice.provider) ? choiceForModel(startingChoice(preferred, saved).model, choice.fast, choice, preferred) : choice
+export function shownChoice(choice: AgentChoice, hidden: readonly Provider[], preferred: Provider, saved: AgentDefault | null, routeOff = false): AgentChoice {
+  // Off OpenRouter while it is not offered: the engine's available default (the preferred agent's own start too).
+  const offRoute = (c: AgentChoice): AgentChoice =>
+    routeOff && modelRoute(c.model, c.provider) ? choiceForModel(availableDefault(c.provider), c.fast, c, c.provider) : c
+  if (modelRoute(choice.model, choice.provider) && !routeOff) return choice
+  const shown = offRoute(choice)
+  return hidden.includes(shown.provider) ? offRoute(choiceForModel(startingChoice(preferred, saved).model, shown.fast, shown, preferred)) : shown
+}
 
 /**
  * The choice as the catalog has it now: a retired model (its CLI no longer lists it, such as a New run after a run on
@@ -44,22 +53,25 @@ export function fitChoice(choice: AgentChoice): AgentChoice {
 
 /**
  * The choice as shown (shownChoice), read against the hidden set and preferred agent in effect (useAgents), and fitted
- * to the catalog (fitChoice). A catalog change (useModels) renders the caller again, so a choice it builds from the
- * catalog (choiceForModel), or one picked before the change, is read again on the models main discovered.
+ * to the catalog (fitChoice); OpenRouter counts as not offered only once its status is read. A catalog change
+ * (useModels) renders the caller again, so a choice it builds from the catalog (choiceForModel), or one picked before
+ * the change, is read again on the models main discovered.
  */
 export function useShownChoice(choice: AgentChoice, keepProvider = false): AgentChoice {
   const { shown, version } = useModels()
   const { hidden, preferred, saved, detected } = useAgents()
+  const openRouter = useOpenRouter()
+  const routeOff = openRouter.status !== null && !openRouter.offered
   // eslint-disable-next-line react-hooks/exhaustive-deps -- version stands for the catalog read by findModel and fitChoice.
   return useMemo(() => {
-    const available = fitChoice(shownChoice(choice, hidden, preferred, saved))
+    const available = fitChoice(shownChoice(choice, hidden, preferred, saved, routeOff))
     const model = findModel(available.model, available.provider)
     const other = model && otherModelRoute(model)
     if (!keepProvider && model && other && !modelShown(model, shown) && modelShown(other, shown) && !isHiddenProvider(hidden, other.provider) && !foundMissing(detected, other.provider)) {
       return choiceForModel(other.id, available.fast, available, other.provider)
     }
     return available
-  }, [choice, hidden, preferred, saved, detected, shown, version, keepProvider])
+  }, [choice, hidden, preferred, saved, detected, shown, version, keepProvider, routeOff])
 }
 
 /** Whether a session started from a composer opens its thread ('open', the default) or stays where Chad is ('stay'). */

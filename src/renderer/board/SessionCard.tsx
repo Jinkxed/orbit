@@ -194,6 +194,7 @@ export function SessionCard({
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   // The card's cost is its own and its side sessions' together.
   const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
+  const host = row.route ?? row.provider
 
   return (
     // While its title is a field the card does not drag, so a drag inside the field selects text.
@@ -238,13 +239,13 @@ export function SessionCard({
           )}
           {row.worktree && <WorktreeBadge worktree={row.worktree} />}
           <HoverTooltip
-            content={[`Hosted by ${HOST[row.provider]}`, ...costs].map((text) => (
+            content={[`Hosted by ${HOST[host]}`, ...costs].map((text) => (
               <div key={text}>{text}</div>
             ))}
             focusable={false}
-            data-host={row.provider}
+            data-host={host}
           >
-            <HostBadge provider={row.provider} />
+            <HostBadge provider={host} />
             {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
           </HoverTooltip>
         </span>

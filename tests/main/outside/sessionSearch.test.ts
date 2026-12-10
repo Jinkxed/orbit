@@ -11,7 +11,7 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
+import { appendEvent, createRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
@@ -58,6 +58,18 @@ const written = (fn: () => void): number => {
 }
 
 describe('searchSessions', () => {
+  it("a run on OpenRouter's model carries its route, so its hit shows OpenRouter's mark as its card does", () => {
+    const run = (model: string, instruction: string) =>
+      createRun(db, { instruction, provider: 'codex', model, effort: null, permissionProfile: 'auto', folder: `${HOME}/projects/app` })
+    const routed = run('openrouter/auto-code', 'quokkaroute routed ask')
+    const plain = run('gpt-6.2-sol', 'quokkaroute plain ask')
+    const hits = find('quokkaroute')
+    expect(hits.find((h) => h.id === routed.id)?.route).toBe('openrouter')
+    expect(hits.find((h) => h.id === plain.id)).not.toHaveProperty('route')
+    // The board row reads the same.
+    expect(runRows(db, HOME, SOURCES).find((r) => r.id === routed.id)?.route).toBe('openrouter')
+  })
+
   it('finds an outside session by its title, its first message and its folder, in any letter case', () => {
     const login = add({ title: 'Fix the login bug', firstMessage: 'users cannot sign in', folder: `${HOME}/code/app`, lastActivityAt: NOW - 3_000 })
     const untitled = add({ title: null, firstMessage: 'Why does LOGIN redirect twice?', folder: `${HOME}/code/web`, lastActivityAt: NOW - 2_000 })

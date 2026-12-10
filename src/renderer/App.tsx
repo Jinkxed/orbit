@@ -32,6 +32,7 @@ import { Covered, SetupCovers } from './state/covered'
 import { AgentsProvider, useAgents } from './state/useAgents'
 import { DotProvider } from './state/useDot'
 import { ModelsProvider } from './state/useModels'
+import { OpenRouterProvider } from './state/useOpenRouter'
 import { useOrbit } from './state/useOrbit'
 import { useToday } from './state/useToday'
 import { NavTabs } from './tabs/NavTabs'
@@ -75,23 +76,26 @@ export function App({ bridge = window.orbit }: { bridge?: OrbitBridge }) {
       <AgentsProvider bridge={bridge}>
         {/* The new-session pickers, setup and Settings > Experimental read the ChatGPT dot's status through it. */}
         <DotProvider bridge={bridge}>
-          {/* Pickers and Settings read the models main discovered, and Chad's checklist of them, from one place. */}
-          <ModelsProvider bridge={bridge}>
-            {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
-                from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
-            <CommandList.Provider value={bridge.commands.list}>
-              <FileList.Provider value={bridge.files.list}>
-                {/* The composers' extra folder chips: which are gone, after a send or save failed. */}
-                <GoneFolders.Provider value={bridge.sessions.goneFolders}>
-                  <WeekHoursProvider bridge={bridge}>
-                    <UsageProvider bridge={bridge}>
-                      <Shell bridge={bridge} />
-                    </UsageProvider>
-                  </WeekHoursProvider>
-                </GoneFolders.Provider>
-              </FileList.Provider>
-            </CommandList.Provider>
-          </ModelsProvider>
+          {/* The pickers and Settings > Providers read OpenRouter's key, spend and Show through it. */}
+          <OpenRouterProvider bridge={bridge}>
+            {/* Pickers and Settings read the models main discovered, and Chad's checklist of them, from one place. */}
+            <ModelsProvider bridge={bridge}>
+              {/* The composers' `/` and `@` menus list commands and files through them. Every composer's hours ratio reads this week's hours
+                  from one place, and the usage corner and Settings' Providers tab read usage from one place. */}
+              <CommandList.Provider value={bridge.commands.list}>
+                <FileList.Provider value={bridge.files.list}>
+                  {/* The composers' extra folder chips: which are gone, after a send or save failed. */}
+                  <GoneFolders.Provider value={bridge.sessions.goneFolders}>
+                    <WeekHoursProvider bridge={bridge}>
+                      <UsageProvider bridge={bridge}>
+                        <Shell bridge={bridge} />
+                      </UsageProvider>
+                    </WeekHoursProvider>
+                  </GoneFolders.Provider>
+                </FileList.Provider>
+              </CommandList.Provider>
+            </ModelsProvider>
+          </OpenRouterProvider>
         </DotProvider>
       </AgentsProvider>
     </ClaudeVersionProvider>

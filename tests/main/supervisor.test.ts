@@ -27,7 +27,7 @@ import { runState } from '../../src/shared/runs'
 import {
   appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runNotices, runTitle, setRunExtraFolders, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
-import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
+import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, ROUTE_SWITCH_REFUSED, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
@@ -332,6 +332,27 @@ describe('RunSupervisor', () => {
     await expect(sup.setModel(outside.id, 'gpt-6.2-astra')).rejects.toThrow('Switching model is not available on gpt-6.2-sol')
     expect(getRun(db, run.id)?.model).toBe('gpt-6.2-sol')
     expect(getRun(db, outside.id)?.model).toBe('gpt-6.2-sol')
+  })
+
+  it("setModel keeps a session on its route: OpenRouter's models switch among themselves, never with Codex's own", async () => {
+    const own = await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol' })
+    await expect(sup.setModel(own.id, 'openrouter/auto')).rejects.toThrow(ROUTE_SWITCH_REFUSED)
+    const routed = await sup.startRun('codex', msg('Go'), { folder: root, model: 'openrouter/auto-code', effort: null })
+    await expect(sup.setModel(routed.id, 'gpt-6.2-sol')).rejects.toThrow(ROUTE_SWITCH_REFUSED)
+    await sup.setModel(routed.id, 'openrouter/auto')
+    expect(getRun(db, own.id)?.model).toBe('gpt-6.2-sol')
+    expect(getRun(db, routed.id)?.model).toBe('openrouter/auto')
+  })
+
+  it("startRun refuses a model its adapter cannot start now before writing anything", async () => {
+    codex.checkModel = async (model) => {
+      if (model.startsWith('openrouter/')) throw new Error('Add an OpenRouter key in Settings > Providers to use OpenRouter Auto and Auto Code')
+    }
+    await expect(sup.startRun('codex', msg('Go'), { folder: root, model: 'openrouter/auto-code', effort: null })).rejects.toThrow('Add an OpenRouter key')
+    expect(runCount()).toBe(0)
+    expect(codex.calls.filter((c) => c.method === 'start')).toEqual([])
+    await sup.startRun('codex', msg('Go'), { folder: root, model: 'gpt-6.2-sol' })
+    expect(runCount()).toBe(1)
   })
 
   it('setModel takes an older model of the provider, which pickers show only when checked in Settings', async () => {
@@ -1273,7 +1294,7 @@ describe('models', () => {
   it('catalog, defaults and picker order', () => {
     expect(catalog().map((m) => m.id)).toEqual([
       'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2',
-      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gemini-4-hydrogen', 'dot',
+      'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'openrouter/auto-code', 'openrouter/auto', 'gemini-4-hydrogen', 'dot',
     ])
     expect(DEFAULT_MODEL.codex.model).toBe('gpt-6.2-sol')
     expect(DEFAULT_MODEL.gemini).toEqual({ model: 'gemini-4-hydrogen', effort: 'high' })

@@ -1,6 +1,7 @@
 import type { AgentDefault, AgentPresence, DetectedAgents } from './agents'
 import { isRecord } from './guards'
 import { compareVersions, parseModelId } from './modelFamilies'
+import { isOpenRouterModel, OPENROUTER_MODELS, type ModelRoute } from './openrouter'
 import { isObserved } from './outside'
 import { CLI_PROVIDERS, type CliProvider, isCliProvider, PROVIDERS } from './types'
 import type { AgentChoice, Provider, Run } from './types'
@@ -27,6 +28,11 @@ export interface ModelInfo {
    * For You never offer it; a run already on it still lists it for that run.
    */
   retired?: true
+  /**
+   * The route the model takes to its host when that is not its provider's own: OpenRouter's router models run as Codex
+   * sessions billed to OpenRouter (openrouter.ts). Absent on a provider's own models. A session never switches route.
+   */
+  route?: ModelRoute
 }
 
 /**
@@ -74,6 +80,8 @@ export const SEED_CATALOG: ModelInfo[] = [
   { id: 'gpt-6.2-sol', provider: 'codex', label: 'GPT-6.2 Sol', fast: true },
   { id: 'gpt-6.2-astra', provider: 'codex', label: 'GPT-6.2 Astra', fast: true },
   { id: 'gpt-6.1-terra', provider: 'codex', label: 'GPT-6.1 Terra', fast: true },
+  // OpenRouter's router models, run on Codex: no CLI lists them, so discovery never replaces or retires them.
+  ...OPENROUTER_MODELS,
   { id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' },
   // The ChatGPT dot's one conversation. Never among pickerRows: the picker shows it from the dot's status.
   { id: DOT_MODEL, provider: 'dot', label: 'dot' },
@@ -94,8 +102,10 @@ const SEED_BY_ID = new Map(SEED_CATALOG.map((m) => [m.id, m]))
 interface Built {
   all: ModelInfo[]
   byId: Map<string, ModelInfo>
-  /** Each provider's models in providerCatalog order. */
+  /** Each provider's own models in providerCatalog order: routed ones (ModelInfo.route) are in routeCatalog instead. */
   byProvider: Record<Provider, ModelInfo[]>
+  /** The routed models (OpenRouter's), by route, in seed order. */
+  byRoute: Record<ModelRoute, ModelInfo[]>
   /** Each model's family (parseModelId), or its id when it does not parse. */
   family: Map<string, string>
 }
@@ -109,7 +119,7 @@ function build(all: ModelInfo[]): Built {
   const byProvider = Object.fromEntries(
     PROVIDERS.map((provider) => {
       const ranked = all
-        .filter((m) => m.provider === provider)
+        .filter((m) => m.provider === provider && !m.route)
         .map((model) => {
           const parsed = parseModelId(provider, model.id)
           const family = parsed?.family ?? model.id
@@ -126,7 +136,7 @@ function build(all: ModelInfo[]): Built {
       return [provider, ranked.map((r) => r.model)]
     }),
   ) as Record<Provider, ModelInfo[]>
-  return { all, byId: new Map(all.map((m) => [modelKey(m.id, m.provider), m])), byProvider, family: familyOf }
+  return { all, byId: new Map(all.map((m) => [modelKey(m.id, m.provider), m])), byProvider, byRoute: { openrouter: all.filter((m) => m.route === 'openrouter') }, family: familyOf }
 }
 
 /** Fold old Antigravity caches that listed Max as an additional model into the base model, before the next CLI read. */
@@ -159,15 +169,17 @@ export function setDiscovered(models: DiscoveredModels): void {
       const seed = SEED_CATALOG.filter((m) => m.provider === provider)
       const found = isCliProvider(provider) ? models[provider] : undefined
       if (!found) return seed
+      // A routed model (OpenRouter's) is Orbit's own entry, never in its CLI's list: it stays as seeded.
       const ids = new Set(found.map((m) => m.id))
       return [
+        ...seed.filter((m) => m.route && !ids.has(m.id)),
         // A seed model whose fast mode needs a newer Claude Code keeps that version, and fast mode only as its CLI
         // reports it: a CLI below the version lists it without, and fastUnavailable then says which version it needs.
         ...(provider === 'gemini' ? geminiCatalog(found) : found).map((m) => {
           const since = provider === 'claude' ? SEED_BY_ID.get(m.id)?.fastSince : undefined
           return since ? { ...m, fastSince: since } : m
         }),
-        ...seed.filter((m) => !ids.has(m.id)).map((m): ModelInfo => ({ ...m, current: false, retired: true })),
+        ...seed.filter((m) => !m.route && !ids.has(m.id)).map((m): ModelInfo => ({ ...m, current: false, retired: true })),
       ]
     }),
   )
@@ -181,6 +193,23 @@ export const catalog = (): ModelInfo[] => live.all
  * its CLI first lists each), newest version first. The array is the catalog's own: callers must not change it.
  */
 export const providerCatalog = (provider: Provider): readonly ModelInfo[] => live.byProvider[provider]
+
+/**
+ * The models on a route (OpenRouter's), in the order its band and pickers list them. Kept out of their provider's
+ * catalog: a provider's default, checklist, housekeeping and Tasks choices are its own models only. The array is the
+ * catalog's own: callers must not change it.
+ */
+export const routeCatalog = (route: ModelRoute): readonly ModelInfo[] => live.byRoute[route]
+
+/**
+ * The route a model takes (ModelInfo.route), or, for an id outside the catalog (a usage record's), OpenRouter's when
+ * the id is one of its own (isOpenRouterModel); undefined on a provider's own route.
+ */
+export const modelRoute = (id: string | null | undefined, provider?: Provider): ModelRoute | undefined => {
+  if (typeof id !== 'string') return undefined
+  const model = findModel(id, provider)
+  return model ? model.route : isOpenRouterModel(id) ? 'openrouter' : undefined
+}
 
 /** The setting holding Chad's model checklist: model id to shown or not, only where he changed it from the default. */
 export const MODELS_SHOWN_KEY = 'models.shown'
@@ -242,9 +271,12 @@ export function withModelShown(shown: Record<string, boolean>, id: string, on: b
 
 /** The provider's models pickers list, and its own current choice when it is a running session. */
 export function listedModels(provider: Provider, shown: Record<string, boolean>, keep?: string): ModelInfo[] {
-  const kept = findModel(keep, provider)
-  return providerCatalog(provider).filter((m) => m === kept || modelShown(m, shown))
+  return listedIn(providerCatalog(provider), shown, findModel(keep, provider))
 }
+
+/** The models of `models` pickers list: those Chad's checklist shows, and `kept` (a running session's own) whether or not. */
+const listedIn = (models: readonly ModelInfo[], shown: Record<string, boolean>, kept: ModelInfo | undefined): ModelInfo[] =>
+  models.filter((m) => m === kept || modelShown(m, shown))
 
 /** Unqualified IDs keep their native Claude meaning. Use the provider for a known run or a wire ID. */
 export function findModel(id: string | undefined, provider?: Provider): ModelInfo | undefined {
@@ -331,12 +363,15 @@ export const effortChangeable = (run: (Pick<Run, 'origin' | 'model'> & Partial<P
  * The models a run may switch to mid-session (setModel): every catalog model of its own provider, in picker order
  * (top, then More), whether Chad's checklist shows it or not; what a picker offers of them is listedModels' call. None
  * for a run that is not controllable, nor while another app drives its session (isObserved: taking it back reads the
- * model from that app's record). Another provider's model never counts: a session stays with its CLI.
+ * model from that app's record). Another provider's model never counts: a session stays with its CLI, and on its
+ * model's route (ModelInfo.route).
  */
 export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'> & Partial<Pick<Run, 'provider'>>): string[] {
   const model = findModel(run.model, run.provider)
   const provider = model?.provider
   if (!controllable(run) || provider === undefined || isObserved(run)) return []
+  // Codex cannot move a thread to another model provider, so a run stays on its model's route (OpenRouter's, or none).
+  if (model?.route) return routeCatalog(model.route).filter((m) => !m.retired || m === model).map((m) => m.id)
   const { top, more } = inPickerOrder((p) => (p === provider ? providerCatalog(p).filter((m) => !m.retired || m === model) : []))
   return [...top, ...more].map((m) => m.id)
 }
@@ -457,12 +492,14 @@ function inPickerOrder(models: (provider: CliProvider) => readonly ModelInfo[]):
  * The picker's rows. The selected route (already fitted to the available providers) takes precedence over a second
  * route to that model, so a hidden or missing provider cannot make the current row vanish.
  */
-export function pickerRows(shown: Record<string, boolean>, keep?: string): { top: string[]; more: string[] } {
+export function pickerRows(shown: Record<string, boolean>, keep?: string): { top: string[]; more: string[]; openrouter: string[] } {
   const kept = findModel(keep)
   const other = kept && otherModelRoute(kept)
   const { top, more } = inPickerOrder((provider) =>
     providerCatalog(provider).filter((m) => m === kept || (m !== other && modelShown(m, shown))),
   )
   const key = (m: ModelInfo) => modelKey(m.id, m.provider)
-  return { top: top.map(key), more: more.map(key) }
+  // OpenRouter's rows, for the picker to list under More when OpenRouter is offered (openRouterOffered).
+  const openrouter = listedIn(routeCatalog('openrouter'), shown, kept)
+  return { top: top.map(key), more: more.map(key), openrouter: openrouter.map(key) }
 }

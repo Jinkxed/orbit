@@ -211,6 +211,8 @@ export async function listCodexSubRecords(codex: CodexCaller, recordPath: string
       sourceKinds: SUBAGENT_CODEX_SOURCES,
       ancestorThreadId: nativeRef,
       archived,
+      // Every model provider's: thread/list asks only the server's own without it, and misses OpenRouter sessions'.
+      modelProviders: [],
     }
     for await (const page of codexThreadPages(codex, params)) threads.push(...page)
     return threads
@@ -283,7 +285,7 @@ export const CODEX_ARCHIVED_CHECK = 100
 export async function listArchivedCodexIds(codex: CodexCaller, ids: string[]): Promise<Set<string>> {
   const asked = ids.slice(0, CODEX_ARCHIVED_CHECK)
   if (!asked.length) return new Set()
-  const params: ThreadListParams = { archived: true, includedThreadIds: asked, limit: asked.length }
+  const params: ThreadListParams = { archived: true, includedThreadIds: asked, limit: asked.length, modelProviders: [] }
   const page = await codex.call<ThreadListResponse>('thread/list', params)
   const wanted = new Set(asked)
   return new Set(page.data.map((t) => t.id).filter((id) => wanted.has(id)))

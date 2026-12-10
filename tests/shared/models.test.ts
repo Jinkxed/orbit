@@ -17,11 +17,13 @@ import {
   findModel,
   listedModels,
   modelKey,
+  modelRoute,
   modelShown,
   parseShown,
   pickerRows,
   providerCatalog,
   replacementEffort,
+  routeCatalog,
   SEED_CATALOG,
   setDiscovered,
   speedChangeable,
@@ -32,6 +34,7 @@ import {
   type ModelInfo,
 } from '../../src/shared/models'
 import { markCurrent } from '../../src/shared/modelFamilies'
+import { NO_OPENROUTER, openRouterOffered } from '../../src/shared/openrouter'
 import type { CliProvider, Provider, RunOutside } from '../../src/shared/types'
 
 beforeEach(() => setDiscovered({}))
@@ -512,5 +515,66 @@ describe('Claude models offered through Gemini', () => {
     expect(startingChoice('gemini', { model: id, effort: 'max', fast: false })).toEqual({
       provider: 'gemini', model: id, effort: 'max', fast: false,
     })
+  })
+})
+
+describe('OpenRouter models', () => {
+  const orbit = { origin: 'orbit' as const, outside: null }
+
+  it("lists Auto Code then Auto on its route, and keeps them out of Codex's own catalog", () => {
+    expect(routeCatalog('openrouter').map((m) => [m.id, m.provider, m.route])).toEqual([
+      ['openrouter/auto-code', 'codex', 'openrouter'],
+      ['openrouter/auto', 'codex', 'openrouter'],
+    ])
+    const codex = providerCatalog('codex').map((m) => m.id)
+    expect(codex).toContain('gpt-6.2-sol')
+    expect(codex.filter((id) => id.startsWith('openrouter/'))).toEqual([])
+  })
+
+  it("keeps its models as seeded when Codex's models are discovered, still off Codex's own catalog", () => {
+    setDiscovered({ codex: CODEX() })
+    expect(routeCatalog('openrouter').map((m) => m.id)).toEqual(['openrouter/auto-code', 'openrouter/auto'])
+    expect(routeCatalog('openrouter').every((m) => !m.retired)).toBe(true)
+    expect(providerCatalog('codex').some((m) => m.route)).toBe(false)
+    expect(availableDefault('codex')).toBe('gpt-6.2-sol')
+  })
+
+  it("modelRoute reads a catalog model's route, an unknown openrouter/ id as OpenRouter's, and nothing else", () => {
+    expect(modelRoute('openrouter/auto-code')).toBe('openrouter')
+    expect(modelRoute('openrouter/auto', 'codex')).toBe('openrouter')
+    // A usage record's id outside the catalog still bills OpenRouter, by its prefix.
+    expect(findModel('openrouter/x')).toBeUndefined()
+    expect(modelRoute('openrouter/x')).toBe('openrouter')
+    expect(modelRoute('gpt-6.2-sol', 'codex')).toBeUndefined()
+    expect(modelRoute('claude-opus-5-5')).toBeUndefined()
+    expect(modelRoute('some-unknown-model')).toBeUndefined()
+    expect(modelRoute(null)).toBeUndefined()
+    expect(modelRoute(undefined)).toBeUndefined()
+  })
+
+  it('pickerRows lists its models apart from top and More, by the checklist, keeping the chosen one', () => {
+    const rows = pickerRows({})
+    expect(rows.openrouter).toEqual(['openrouter/auto-code', 'openrouter/auto'])
+    expect([...rows.top, ...rows.more].filter((id) => id.startsWith('openrouter/'))).toEqual([])
+    expect(pickerRows({ 'openrouter/auto': false }).openrouter).toEqual(['openrouter/auto-code'])
+    expect(pickerRows({ 'openrouter/auto': false }, 'openrouter/auto').openrouter).toEqual(['openrouter/auto-code', 'openrouter/auto'])
+  })
+
+  it("switchableModels keeps a routed run on OpenRouter's models and a plain Codex run off them", () => {
+    expect(switchableModels({ ...orbit, provider: 'codex', model: 'openrouter/auto-code' })).toEqual(['openrouter/auto-code', 'openrouter/auto'])
+    expect(switchableModels({ ...orbit, provider: 'codex', model: 'openrouter/auto' })).toEqual(['openrouter/auto-code', 'openrouter/auto'])
+    const plain = switchableModels({ ...orbit, provider: 'codex', model: 'gpt-6.2-sol' })
+    expect(plain).toEqual(['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra'])
+    expect(plain.filter((id) => id.startsWith('openrouter/'))).toEqual([])
+    // Another app's session on a routed model is not Orbit's to switch.
+    expect(switchableModels({ origin: 'external', outside: null, provider: 'codex', model: 'openrouter/auto' })).toEqual([])
+  })
+
+  it('openRouterOffered needs a key and Show on', () => {
+    expect(openRouterOffered(null, false)).toBe(false)
+    expect(openRouterOffered(NO_OPENROUTER, false)).toBe(false)
+    expect(openRouterOffered({ ...NO_OPENROUTER, source: 'keychain' }, true)).toBe(false)
+    expect(openRouterOffered({ ...NO_OPENROUTER, source: 'keychain' }, false)).toBe(true)
+    expect(openRouterOffered({ ...NO_OPENROUTER, source: 'shell' }, false)).toBe(true)
   })
 })

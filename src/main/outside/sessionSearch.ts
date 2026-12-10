@@ -7,7 +7,7 @@ import { iso } from '../store/db'
 import { liveJobs, recordRead } from '../store/external'
 import { matchSessions } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
-import { FIRST_LINE_READ, firstLine, boardRunTitle, runActivity } from './file'
+import { FIRST_LINE_READ, firstLine, boardRunTitle, routeField, runActivity } from './file'
 
 /**
  * A query word as matched: as typed, and, when it is a path inside the home folder, in the `~/...` form folders are
@@ -47,7 +47,7 @@ function line(m: SessionMatch, home: string): SessionLine {
       ? { recordActivityAt: iso(m.recordActivityAt), jobs: recordRead(m.drivenAt, m.status!) ? liveJobs(m.jobList, m.desktopRunning, m.drivenAt !== null) : [] }
       : null,
   }
-  return { id: m.id, kind: 'run', provider: m.provider, title: boardRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
+  return { id: m.id, kind: 'run', provider: m.provider, ...routeField(m), title: boardRunTitle(run, m.message ?? ''), firstMessage: '', folder, ...runActivity(run) }
 }
 
 /** The longest search query Orbit takes (⌘K cuts one short; read_session refuses it). */

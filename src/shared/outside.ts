@@ -119,13 +119,14 @@ export const rowTitle = (row: Pick<OutsideRow, 'title' | 'firstMessage'>): strin
 export const SESSION_HITS_MAX = 20
 
 /** What a search result needs of a session's board row. */
-export type SessionLine = Pick<OutsideRow, 'id' | 'kind' | 'provider' | 'title' | 'firstMessage' | 'folder' | 'recordActivityAt' | 'lastActivityAt'>
+export type SessionLine = Pick<OutsideRow, 'id' | 'kind' | 'provider' | 'route' | 'title' | 'firstMessage' | 'folder' | 'recordActivityAt' | 'lastActivityAt'>
 
 /** A session as a search result: named, placed and dated as its board row is. */
 export const sessionHit = (row: SessionLine): SessionHit => ({
   id: row.id,
   kind: row.kind,
   provider: row.provider,
+  ...(row.route ? { route: row.route } : {}),
   title: rowTitle(row),
   folder: row.folder,
   activityAt: activityAt(row),

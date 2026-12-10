@@ -24,7 +24,8 @@ import { jobsText, markContinuedElsewhere, setOwnRecord, upsertExternalSession }
 import { appendEvent, getRun, openPending, setRunStatus } from '../../../src/main/store/runs'
 import { StoppedBeforeSendError } from '../../../src/main/providers/types'
 import { RunSupervisor } from '../../../src/main/supervisor'
-import { DEFAULT_MODEL, supportsFast } from '../../../src/shared/models'
+import { availableDefault, DEFAULT_MODEL, supportsFast } from '../../../src/shared/models'
+import { OPENROUTER_SHOWN_KEY } from '../../../src/shared/openrouter'
 import { isObserved } from '../../../src/shared/outside'
 import { runDisplayTitle, runState } from '../../../src/shared/runs'
 import { OUTSIDE_STALE_AFTER_MS } from '../../../src/shared/status'
@@ -426,6 +427,16 @@ describe('the provider a side session runs on', () => {
     expect(newestRun()).toMatchObject({ provider: 'claude', model: 'claude-sonnet-5-5' })
   })
 
+  it('a Settings default on OpenRouter is not taken while OpenRouter is hidden: the side session starts on Codex\'s own default', async () => {
+    const parent = await session()
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'openrouter/auto', effort: null, fast: false }))
+    await start(parent.id, { prompt: 'x', provider: 'codex' })
+    expect(newestRun()).toMatchObject({ provider: 'codex', model: 'openrouter/auto' })
+    setSetting(db, OPENROUTER_SHOWN_KEY, 'off')
+    await start(parent.id, { prompt: 'x', provider: 'codex' })
+    expect(newestRun()).toMatchObject({ provider: 'codex', model: availableDefault('codex') })
+  })
+
   it('a full parent may start a side session on any provider', async () => {
     const parent = await parentOn('gemini', 'full')
     await start(parent.id, { prompt: 'x', provider: 'claude' })
@@ -755,6 +766,16 @@ describe('session_cost', () => {
     expect(await sessionCostText(db, parent.id, noRead)).toBe('$4.00 at API prices')
     // Nothing priced every session meanwhile: a read of one session still prices that one alone.
     expect([...costOfSession(db, 'claude', parent.nativeRef!).keys()]).toEqual([`claude:${parent.nativeRef}`])
+  })
+
+  it('says a session on OpenRouter is billed by OpenRouter, never $0.00, beside what it priced', async () => {
+    const routed = await session()
+    used(routed, 'openrouter/auto-code', 1_000_000, 100_000)
+    expect(await sessionCostText(db, routed.id, noRead)).toBe('Billed by OpenRouter')
+    const mixed = await session()
+    used(mixed, 'claude-opus-5-5', 1_000_000, 100_000)
+    used(mixed, 'openrouter/auto', 1_000, 100)
+    expect(await sessionCostText(db, mixed.id, noRead)).toBe('$6.00 at API prices\nBilled by OpenRouter')
   })
 
   it('names the models it could not price, on a line of their own', async () => {

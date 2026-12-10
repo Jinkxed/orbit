@@ -17,6 +17,8 @@
  * unpriced, never guessed (`codex-auto-review` has no published price, so it stays out).
  */
 import type { SessionCost } from '../../shared/cost'
+import { modelRoute } from '../../shared/models'
+import { OPENROUTER_NAME } from '../../shared/openrouter'
 import type { CliProvider } from '../../shared/types'
 import { hasTokens, type Tokens, type UsageBucket, type Variant } from './types'
 
@@ -185,19 +187,26 @@ function unpricedName(provider: CliProvider, bucket: UsageBucket): string {
 }
 
 /**
- * A session's cost over its records' buckets: dollars over every bucket the table prices, and what it could not price
- * (with any tokens at all), sorted: a model by its name, or, when only a mode of it has no price, by its name and that
+ * A session's cost over its records' buckets: dollars over every bucket the table prices, the hosts that bill a
+ * bucket's work themselves (an `openrouter/` model: SessionCost.billedBy), and what it could not price (with any tokens
+ * at all), sorted: a model by its name, or, when only a mode of it has no price, by its name and that
  * mode ("claude-opus-4-6 (fast mode)"), so a model whose other work is counted is not read as left out whole. Whether
  * the records are all read (SessionCost.partial) is the store's to say, from their scans.
  */
 export function sessionCost(rows: readonly { provider: CliProvider; bucket: UsageBucket }[]): Omit<SessionCost, 'partial'> {
   let usd = 0
   const unpriced = new Set<string>()
+  const billedBy = new Set<string>()
   for (const { provider, bucket } of rows) {
     if (!hasTokens(bucket.tokens)) continue
+    // OpenRouter's router models bill whichever model each request went to, at OpenRouter's price: never guessed here.
+    if (modelRoute(bucket.model, provider) === 'openrouter') {
+      billedBy.add(OPENROUTER_NAME)
+      continue
+    }
     const price = priceBucket(provider, bucket)
     if (price === null) unpriced.add(unpricedName(provider, bucket))
     else usd += price
   }
-  return { usd, unpriced: [...unpriced].sort() }
+  return { usd, unpriced: [...unpriced].sort(), ...(billedBy.size ? { billedBy: [...billedBy].sort() } : {}) }
 }

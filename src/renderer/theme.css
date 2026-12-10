@@ -61,10 +61,11 @@
 
   /* Hosts: the theme's accent turned to each brand's hue, its chroma capped at the brand's own, so a vivid accent does
      not push a mark out of gamut and off its hue; tests/renderer/hostColors.test.ts derives the numbers. OpenAI's marks
-     (Codex and the dot) are monochrome: the theme's text. */
+     (Codex and the dot) and OpenRouter's are monochrome: the theme's text. */
   --host-claude: oklch(from var(--fg-accent-blue) l min(c, 0.131) 38.75);
   --host-codex: var(--fg-primary);
   --host-dot: var(--fg-primary);
+  --host-openrouter: var(--fg-primary);
   --host-gemini: oklch(from var(--fg-accent-blue) l min(c, 0.197) 258.17);
 
   /* Type: Codex uses the system faces */

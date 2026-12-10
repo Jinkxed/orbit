@@ -21,7 +21,7 @@ import { extraFolderGone } from '../../src/shared/extraFolders'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import { setDiscovered } from '../../src/shared/models'
 import { pasteFiles } from './helpers'
-import { FORK_CONTEXT_AS_OF, FORK_INTO_DOT } from '../../src/shared/thread'
+import { FORK_CONTEXT_AS_OF, FORK_INTO_DOT, FORK_MID_TURN } from '../../src/shared/thread'
 import type { ChildDefaults, NewSession } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
 
@@ -573,6 +573,23 @@ describe('SessionComposer for a new session under a card', () => {
     expect(screen.getByText(FORK_CONTEXT_AS_OF)).toBeInTheDocument()
     fireEvent.click(freshChoice())
     expect(screen.queryByText(FORK_CONTEXT_AS_OF)).not.toBeInTheDocument()
+  })
+
+  it("a fork from OpenRouter to its engine's own model carries context, as across providers, saying so for a working parent", async () => {
+    // What childDefaults gives a working Codex parent: its own provider blocked mid-turn (a native fork's block).
+    const forkBlocked = { claude: null, codex: FORK_MID_TURN, gemini: null, dot: FORK_INTO_DOT }
+    const { mode } = childMode(defaults({ live: true, provider: 'codex', model: 'openrouter/auto-code', forkBlocked }))
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: parent-app' })
+    // On the parent's own route the fork is native: off while the turn runs.
+    expect(screen.getByText(FORK_MID_TURN)).toBeInTheDocument()
+    expect(forkChoice()).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    // Off it, the fork carries the parent's context, so the running turn does not stop it.
+    expect(screen.queryByText(FORK_MID_TURN)).not.toBeInTheDocument()
+    fireEvent.click(forkChoice())
+    expect(screen.getByText(FORK_CONTEXT_AS_OF)).toBeInTheDocument()
   })
 
   it('a native fork from a working parent is off, so it never shows the context note', async () => {

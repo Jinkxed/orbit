@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { DISABLED_FEATURES, codexLockdown } from '../../../src/main/providers/codex/lockdown'
+import { keychainReadArgs } from '../../../src/main/openrouter/keychain'
+import { openRouterRoute } from '../../../src/main/openrouter/route'
 import type { RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
@@ -47,6 +49,28 @@ describe('codex tool-less runs', () => {
     for (const f of DISABLED_FEATURES) expect(config.features[f]).toBe(false)
     expect(config).toMatchObject({ web_search: 'disabled', notify: [] })
     expect(config.mcp_servers).toEqual({ mine: { enabled: false } })
+    adapter.dispose()
+  })
+
+  it('a tool-less run on OpenRouter adds its model provider beside the lockdown config, every lockdown key kept', async () => {
+    const route = openRouterRoute('keychain', keychainReadArgs('Orbit OpenRouter'))
+    const server = new FakeAppServer(loadFixture('simple'))
+    server.handlers.set('mcpServerStatus/list', () => ({ data: [{ name: 'mine', pluginId: null }], nextCursor: null }))
+    server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'] } }))
+    // The thread was made on OpenRouter, so its resume is routed too.
+    server.handlers.set('thread/read', (p) => ({ thread: { id: p['threadId'], turns: [], modelProvider: 'orbit-openrouter' } }))
+    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server, route: async () => route })
+
+    await adapter.start(cfg({ tools: 'none', model: 'openrouter/auto-code' }), msg('hello'))
+    const lockdown = codexLockdown(['mine'])
+    const started = server.sent('thread/start')[0]!['params'] as Json
+    expect(started['modelProvider']).toBe('orbit-openrouter')
+    expect(started['config']).toEqual({ ...lockdown.config, model_providers: { 'orbit-openrouter': route.providerConfig } })
+    expect(started).toMatchObject({ sandbox: 'read-only', approvalPolicy: 'never' })
+
+    await adapter.resume({ ...cfg({ runId: 'run-2', tools: 'none', model: 'openrouter/auto-code' }), nativeRef: 'thr-1' })
+    const resumed = server.sent('thread/resume')[0]!['params'] as Json
+    expect(resumed['config']).toEqual({ ...lockdown.config, model_providers: { 'orbit-openrouter': route.providerConfig } })
     adapter.dispose()
   })
 

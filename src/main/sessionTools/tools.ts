@@ -11,6 +11,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, parseAgentDefault } from '../../shared/agents'
 import { choiceForModel, findModel, startingChoice } from '../../shared/models'
+import { onUnlessOff } from '../../shared/onOff'
+import { OPENROUTER_SHOWN_KEY } from '../../shared/openrouter'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { DOT_PARENT_REF } from '../../shared/dot'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -251,7 +253,9 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
   if (PROVIDER_TRAITS[provider].oneConversation) throw new Error('A side session runs on claude, codex or gemini, never the dot')
   const saved = parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))
   const preferred = getSetting(db, AGENT_PREFERRED_KEY)
-  const savedModel = saved && (preferred === 'gemini' ? findModel(saved.model, 'gemini') ?? findModel(saved.model) : findModel(saved.model))
+  const savedFound = saved && (preferred === 'gemini' ? findModel(saved.model, 'gemini') ?? findModel(saved.model) : findModel(saved.model))
+  // A default on OpenRouter with OpenRouter hidden is not taken (no key: the start says so, OPENROUTER_NO_KEY).
+  const savedModel = savedFound?.route && !onUnlessOff(getSetting(db, OPENROUTER_SHOWN_KEY)) ? undefined : savedFound
   const starting = (p: Provider) => startingChoice(p, savedModel?.provider === p ? saved : null).model
   const own = findModel(parent.model, parent.provider)?.id ?? starting(parent.provider)
   const model = args.model ?? (provider === parent.provider ? own : starting(provider))

@@ -258,6 +258,46 @@ describe('a forked child session', () => {
     expect(rowOf(child.id).parentId).toBe(parent.id)
   })
 
+  it('between OpenRouter and Codex’s own models, a Codex fork starts fresh with the parent’s context (Codex cannot move a thread between model providers)', async () => {
+    const routed = await parentRun('codex', 'openrouter/auto-code')
+    setThread(routed.nativeRef!, PARENT_THREAD)
+    await startSession(deps, codexFork({ type: 'run', id: routed.id }))
+    const toOwn = codex.callsOf('start').at(-1)!
+    expect(toOwn.cfg.forkFrom).toBeUndefined()
+    expect(toOwn.firstMessage).toContain('<orbit_context>')
+    expect(toOwn.firstMessage).toContain('Placeholder last answer')
+
+    const own = await parentRun('codex')
+    setThread(own.nativeRef!, PARENT_THREAD)
+    await startSession(deps, input({ provider: 'codex', model: 'openrouter/auto-code', effort: null, parent: { ref: { type: 'run', id: own.id }, fork: true } }))
+    const toRouted = codex.callsOf('start').at(-1)!
+    expect(toRouted.cfg).toMatchObject({ model: 'openrouter/auto-code' })
+    expect(toRouted.cfg.forkFrom).toBeUndefined()
+    expect(toRouted.firstMessage).toContain('<orbit_context>')
+  })
+
+  it('a working OpenRouter run forks off its route mid-turn (its context), never natively on it', async () => {
+    const routed = await parentRun('codex', 'openrouter/auto-code')
+    setThread(routed.nativeRef!, PARENT_THREAD)
+    db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(routed.id)
+    expect(await childDefaults(deps, { type: 'run', id: routed.id })).toMatchObject({ forkBlocked: { codex: FORK_MID_TURN }, live: true })
+    const onRoute = input({ provider: 'codex', model: 'openrouter/auto', effort: null, parent: { ref: { type: 'run', id: routed.id }, fork: true } })
+    await expect(startSession(deps, onRoute)).rejects.toThrow(FORK_MID_TURN)
+    await startSession(deps, codexFork({ type: 'run', id: routed.id }))
+    const toOwn = codex.callsOf('start').at(-1)!
+    expect(toOwn.cfg.forkFrom).toBeUndefined()
+    expect(toOwn.firstMessage).toContain('Placeholder last answer')
+  })
+
+  it('on the same route a Codex fork stays native, OpenRouter to OpenRouter', async () => {
+    const routed = await parentRun('codex', 'openrouter/auto-code')
+    const before = codex.calls.length
+    await startSession(deps, input({ provider: 'codex', model: 'openrouter/auto', effort: null, parent: { ref: { type: 'run', id: routed.id }, fork: true } }))
+    const calls = codex.calls.slice(before)
+    expect(calls.map((c) => c.method)).toEqual(['start'])
+    expect(calls[0]).toMatchObject({ firstMessage: 'Placeholder child ask', cfg: { forkFrom: routed.nativeRef, model: 'openrouter/auto' } })
+  })
+
   it('an outside Codex thread forks natively too, and not mid-turn', async () => {
     const ref = '019a0000-0000-7000-8000-0000000000c6'
     const parent = outsideSession('codex', ref)
