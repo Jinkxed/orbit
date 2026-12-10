@@ -908,12 +908,16 @@ export interface OrbitBridge {
     /** Quits Orbit and installs the downloaded update; rejects until one is downloaded. */
     install(): Promise<void>
   }
-  /** Orbit's own notifications (the bell): what a newly installed version brought, and later kinds. */
+  /** Orbit's own notifications (the bell): what a newly installed version brought, and what sessions sent. */
   notifications: {
     /** Every notification, newest first. */
     list(): Promise<OrbitNotification[]>
-    /** Marks every notification read; a `notifications` change follows when any was unread. */
-    markAllRead(): Promise<void>
+    /**
+     * Marks what the bell showed read: every release, and the sessions' notifications up to `sessionsThrough` (the
+     * newest it listed, newestSessionNotice; null for none), so one sent since stays unread. A `notifications` change
+     * follows when any was unread.
+     */
+    markAllRead(sessionsThrough: number | null): Promise<void>
   }
   releaseNotes: {
     /** The release history this copy carries, newest first, with whether it carries one and why it did not read. */

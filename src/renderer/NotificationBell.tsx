@@ -1,41 +1,68 @@
 import { Button, DropdownMenu, DropdownMenuFooter, DropdownMenuList, Text, useDropdown } from '@orbit/design-system'
 import { Bell } from 'lucide-react'
-import { memo, useEffect, useId } from 'react'
-import { dayLabel } from '../shared/dates'
+import { memo, useCallback, useEffect, useId } from 'react'
+import { addDays, dayLabel, todayLocal } from '../shared/dates'
+import { formatAgo } from '../shared/status'
+import { newestSessionNotice, type ReleaseNotification, type SessionNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
+import { useAttended } from './state/attended'
 import { useAction } from './state/useAction'
 import { useNotifications } from './state/useNotifications'
+import { useNow } from './state/useNow'
 import { useToday } from './state/useToday'
 import dialogStyles from './dialog.module.css'
 import styles from './NotificationBell.module.css'
 
+/** How often a session notification's "5m ago" moves on. */
+const AGO_TICK_MS = 60_000
+
+/** When a session's notification was sent: "5m ago" through Yesterday, then its day, with the year when not this one's. */
+function sentLabel(at: string, now: number): string {
+  const day = todayLocal(Date.parse(at))
+  const today = todayLocal(now)
+  return day >= addDays(today, -1) ? formatAgo(at, now) : dayLabel(day, today)
+}
+
 /**
  * The bell in the navigation, between the update arrow and the gear: always there, with a dot in the theme's accent
  * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first:
- * each one's title, date and, for a release, its notes. While it is open, anything unread in it is marked read (also
- * what arrives after it opened). All release notes, at the foot, opens Settings at Release notes. Not a modal: Escape
- * closes it, and only while it is open does it take the key.
+ * a release's title, date and notes; a session's title, how long ago it was sent, what it said and the session it is
+ * from. A session's notification is a button that opens that session, closing the list once it has opened (a failure
+ * stays in the list, saying why). While it is open, anything unread in it is marked read (also what arrives after it
+ * opened) while the window is in front. All release notes, at the foot, opens Settings at Release notes. Not a modal: Escape closes it, and only
+ * while it is open does it take the key.
  */
 export const NotificationBell = memo(function NotificationBell({
   bridge,
   onAllReleaseNotes,
+  onSessionOpened,
 }: {
-  bridge: Pick<OrbitBridge, 'notifications' | 'onChange'>
+  bridge: Pick<OrbitBridge, 'notifications' | 'onChange' | 'openLink'>
   onAllReleaseNotes(): void
+  /** After a session's notification opened its session: whatever covers the session (Settings) goes. */
+  onSessionOpened(): void
 }) {
   const { list, error: readError } = useNotifications(bridge)
   const menu = useDropdown()
   const { run, error } = useAction()
-  const today = useToday()
+  const attended = useAttended()
   const panelId = useId()
   const unread = list.filter((n) => !n.read).length
+  // The newest session notification it lists: marking read stops there, so one sent since stays unread.
+  const newest = newestSessionNotice(list)
 
-  // On the unread count, not the click: a list that answers after the bell opened is marked read too. A failed mark
-  // shows in the list and is not retried until the count changes.
+  // On the unread count and the newest listed, not the click: a list that answers after the bell opened is marked read
+  // too, but only while the window is in front, so one that arrives while the open list is out of sight stays unread
+  // until Chad comes back. A failed mark shows in the list and is not retried until either changes.
   useEffect(() => {
-    if (menu.open && unread > 0) void run(() => bridge.notifications.markAllRead())
-  }, [menu.open, unread, run, bridge])
+    if (menu.open && attended && unread > 0) void run(() => bridge.notifications.markAllRead(newest))
+  }, [menu.open, attended, unread, newest, run, bridge])
+  const { close } = menu
+  const opened = useCallback(() => {
+    close()
+    onSessionOpened()
+  }, [close, onSessionOpened])
 
   return (
     <div ref={menu.rootRef} className={dialogStyles.menuRoot} onKeyDown={menu.open ? menu.onMenuKeyDown : undefined}>
@@ -64,19 +91,9 @@ export const NotificationBell = memo(function NotificationBell({
               </Text>
             ) : (
               <ul className={styles.items}>
-                {list.map((n) => (
-                  <li key={n.id} className={styles.item}>
-                    <div className={styles.head}>
-                      <Text variant="body-emphasis-sm" as="span">
-                        {n.title}
-                      </Text>
-                      <Text variant="body-xs" tone="tertiary" as="span" className={styles.date}>
-                        {dayLabel(n.date, today)}
-                      </Text>
-                    </div>
-                    <ReleaseNoteLines notes={n.notes} />
-                  </li>
-                ))}
+                {list.map((n) =>
+                  n.kind === 'release' ? <ReleaseRow key={n.id} n={n} /> : <SessionRow key={n.id} n={n} bridge={bridge} onOpened={opened} />,
+                )}
               </ul>
             )}
             {error && (
@@ -102,3 +119,62 @@ export const NotificationBell = memo(function NotificationBell({
     </div>
   )
 })
+
+/** A notification's first line: its title, and when on the right. */
+function Head({ title, when }: { title: string; when: string }) {
+  return (
+    <span className={styles.head}>
+      <Text variant="body-emphasis-sm" as="span">
+        {title}
+      </Text>
+      <Text variant="body-xs" tone="tertiary" as="span" className={styles.date}>
+        {when}
+      </Text>
+    </span>
+  )
+}
+
+/** A release: its title, date and notes. */
+function ReleaseRow({ n }: { n: ReleaseNotification }) {
+  const today = useToday()
+  return (
+    <li className={styles.item}>
+      <Head title={n.title} when={dayLabel(n.date, today)} />
+      <ReleaseNoteLines notes={n.notes} />
+    </li>
+  )
+}
+
+/**
+ * A session's notification: its title, how long ago it was sent, what it said and the session it is from, as a button
+ * that opens the session, then `onOpened` (the list closes); a failure stays under it, saying why. Its clock ticks only
+ * while the list shows it.
+ */
+function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: Pick<OrbitBridge, 'openLink'>; onOpened(): void }) {
+  const opening = useAction()
+  const now = useNow(AGO_TICK_MS)
+  return (
+    <li>
+      <button
+        type="button"
+        className={`${styles.item} ${styles.open}`}
+        onClick={() => void opening.run(() => bridge.openLink(n.link, null)).then((opened) => opened && onOpened())}
+      >
+        <Head title={n.title} when={sentLabel(n.at, now)} />
+        {n.body && (
+          <Text variant="body-sm" tone="secondary" as="span">
+            {n.body}
+          </Text>
+        )}
+        <Text variant="body-xs" tone="tertiary" as="span">
+          {n.session}
+        </Text>
+      </button>
+      {opening.error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.empty}>
+          {`Could not open the session: ${opening.error}`}
+        </Text>
+      )}
+    </li>
+  )
+}

@@ -75,7 +75,7 @@ import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub }
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
-import { nativeNotices } from './notices'
+import { listedNotices, nativeNotices } from './notices'
 import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
@@ -852,6 +852,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
   }
   const visibilitySetting = visibilityOnSetting(usageService, modelService)
+  // The bell's notifications: what each release since this Mac's first brought, from the release history the packaged
+  // app carries (a dev build carries none; read once, when first asked for, and one that is there but does not read is
+  // logged and said in Settings), and the notifications sessions send.
+  const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
+  const notifications = new Notifications(db, app.getVersion(), releaseNotes, () => broadcast({ kind: 'notifications' }))
   registerIpc(db, supervisor, jobs, {
     agents,
     agentRuns,
@@ -877,10 +882,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
     sessionTools: { server: tools, waits: turnWaits },
-    // Where this Mac shows no notifications from Orbit, notify says Orbit cannot show them.
-    showNotice: Notification.isSupported()
-      ? nativeNotices({ create: (options) => new Notification(options), open: (link) => deepLinks.open(link) })
-      : undefined,
+    // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
+    showNotice: listedNotices(
+      (notice) => notifications.addSessionNotice(notice),
+      Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open: (link) => deepLinks.open(link) }) : undefined,
+    ),
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     terminals,
@@ -926,10 +932,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerVoiceIpc(liveVoice, speech, ready)
   // A check asked for while electron-updater still loads waits for it, rather than finding no updater.
   registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
-  // What each release since this Mac's first brought, from the release history the packaged app carries (a dev build
-  // carries none), read once, when first asked for. One that is there but does not read is logged and said in Settings.
-  const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
-  const notifications = new Notifications(db, app.getVersion(), releaseNotes, () => broadcast({ kind: 'notifications' }))
   registerNotificationsIpc(notifications, releaseNotes)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))

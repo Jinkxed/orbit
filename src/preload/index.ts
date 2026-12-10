@@ -195,7 +195,7 @@ const orbit: OrbitBridge = {
   },
   notifications: {
     list: () => ipcRenderer.invoke('orbit:notifications:list'),
-    markAllRead: () => ipcRenderer.invoke('orbit:notifications:markAllRead'),
+    markAllRead: (sessionsThrough) => ipcRenderer.invoke('orbit:notifications:markAllRead', sessionsThrough),
   },
   releaseNotes: {
     list: () => ipcRenderer.invoke('orbit:releaseNotes:list'),

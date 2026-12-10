@@ -2558,10 +2558,24 @@ describe('registerNotificationsIpc', () => {
     registerNotificationsIpc(new Notifications(db, '0.1.2', read, changed), read)
     expect(read).not.toHaveBeenCalled()
     expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', title: "What's new in Orbit 0.1.2", notes: ['A bell'], read: false }])
-    await handlers.get('orbit:notifications:markAllRead')!({})
+    await handlers.get('orbit:notifications:markAllRead')!({}, null)
     expect(changed).toHaveBeenCalledTimes(1)
     expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', read: true }])
     expect(await handlers.get('orbit:releaseNotes:list')!({})).toEqual(history)
+  })
+
+  it("marks the sessions' notifications read up to the newest the bell listed, and none for anything but a whole number", async () => {
+    const { Notifications } = await import('../../src/main/notifications')
+    const store = new Notifications(db, '0.1.0', () => ({ releases: null, error: null }))
+    registerNotificationsIpc(store, () => ({ releases: null, error: null }))
+    const notice = (title: string) => ({ title, body: '', session: 'A session', link: 'orbit://session/claude/abc' })
+    store.addSessionNotice(notice('first'), 1_000)
+    store.addSessionNotice(notice('second'), 2_000)
+    const unread = async () => ((await handlers.get('orbit:notifications:list')!({})) as { title: string; read: boolean }[]).filter((n) => !n.read).map((n) => n.title)
+    for (const bad of ['2', 2.5, undefined, null]) await handlers.get('orbit:notifications:markAllRead')!({}, bad)
+    expect(await unread()).toEqual(['second', 'first'])
+    await handlers.get('orbit:notifications:markAllRead')!({}, 1)
+    expect(await unread()).toEqual(['second'])
   })
 
   it('a failed write rejects markAllRead, so the bell can say so, and tells no change', async () => {
@@ -2573,7 +2587,7 @@ describe('registerNotificationsIpc', () => {
     registerNotificationsIpc(new Notifications(db, '0.1.2', () => history, changed), () => history)
     db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = '${LAST_READ_VERSION_KEY}' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
     // ipcMain.handle turns a handler's throw into the invoke's rejection.
-    await expect(Promise.resolve().then(() => handlers.get('orbit:notifications:markAllRead')!({}))).rejects.toThrow('disk I/O error')
+    await expect(Promise.resolve().then(() => handlers.get('orbit:notifications:markAllRead')!({}, null))).rejects.toThrow('disk I/O error')
     expect(changed).not.toHaveBeenCalled()
     expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', read: false }])
   })

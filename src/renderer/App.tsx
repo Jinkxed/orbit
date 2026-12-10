@@ -262,6 +262,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
   const settingsOpen = settingsSection !== null
   const openReleaseNotes = useCallback(() => setSettingsSection('releases'), [])
+  // A session opened from elsewhere (the bell) shows: Settings goes even when it was over that same session.
+  const dismissSettings = useCallback(() => setSettingsSection(null), [])
   // The board or Sites is on screen (ready, that view, Settings closed). The host filter shows left of search only then,
   // filtering either, and holds its place otherwise.
   const hostFilterShown = orbit.ready && (view.kind === 'board' || view.kind === 'sites') && !settingsOpen
@@ -343,7 +345,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         </Tag>
       )}
       {/* The bell sits between the update arrow (the strip's notice, before these) and the gear. */}
-      <NotificationBell bridge={bridge} onAllReleaseNotes={openReleaseNotes} />
+      <NotificationBell bridge={bridge} onAllReleaseNotes={openReleaseNotes} onSessionOpened={dismissSettings} />
       {/* The gear opens Settings, or, while Settings shows, goes back. */}
       <Button
         ref={gearRef}

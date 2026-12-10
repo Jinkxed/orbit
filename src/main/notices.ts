@@ -1,3 +1,5 @@
+import { errorMessage } from '../shared/errors'
+
 /**
  * Sessions' notifications (the `orbit` server's notify tool) as macOS shows them: the session's title under the
  * notification's, and a click that opens the session in Orbit.
@@ -20,6 +22,30 @@ export type NoticeOutcome = 'shown' | 'waiting'
 
 /** Shows a session's notification and says how it stands; rejects with why when it cannot (none in this launch, or macOS refused it). */
 export type ShowNotice = (notice: SessionNotice) => Promise<NoticeOutcome>
+
+/**
+ * Each notice listed by `keep` (Orbit's bell) first, then shown by `show`: so one macOS does not show is still listed,
+ * and the refusal says so, so the agent does not send it again. A failure to list it is logged and never stops it
+ * showing. Without `show` (this Mac shows no notifications from Orbit), the call says Orbit cannot show them.
+ */
+export function listedNotices(keep: (notice: SessionNotice) => void, show?: ShowNotice): ShowNotice {
+  return async (notice) => {
+    let listed = true
+    try {
+      keep(notice)
+    } catch (err) {
+      listed = false
+      console.error('[orbit] a notification could not be listed in the bell:', err)
+    }
+    try {
+      if (!show) throw new Error('Orbit cannot show notifications in this launch.')
+      return await show(notice)
+    } catch (err) {
+      if (!listed) throw err
+      throw new Error(`${errorMessage(err)} It is listed in Orbit's notifications (the bell) all the same, so do not send it again.`)
+    }
+  }
+}
 
 /** The part of Electron's Notification Orbit uses, so tests can pass a fake. */
 export interface NativeNotice {

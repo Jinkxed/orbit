@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { HELD_NOTICES, type NativeNotice, nativeNotices, SHOW_WAIT_MS } from '../../src/main/notices'
+import { HELD_NOTICES, listedNotices, type NativeNotice, nativeNotices, SHOW_WAIT_MS } from '../../src/main/notices'
 
 /** A listener as the fake calls it: every event gets Electron's event object and, for `failed`, the error. */
 type Listener = (event: unknown, error: string) => void
@@ -119,5 +119,61 @@ describe('session notifications', () => {
     const { held, show } = fakeNotices('throw')
     await expect(show(NOTICE)).rejects.toThrow('native failure')
     expect(held.size).toBe(0)
+  })
+})
+
+describe('listedNotices', () => {
+  it('lists each notice before showing it, and answers as the shower does', async () => {
+    const order: string[] = []
+    const show = listedNotices(
+      (n) => order.push(`kept ${n.title}`),
+      async (n) => (order.push(`shown ${n.title}`), 'shown'),
+    )
+    await expect(show(NOTICE)).resolves.toBe('shown')
+    expect(order).toEqual([`kept ${NOTICE.title}`, `shown ${NOTICE.title}`])
+  })
+
+  it('a notice macOS refuses stays listed, and the refusal is passed on', async () => {
+    const kept: string[] = []
+    const show = listedNotices((n) => kept.push(n.title), () => Promise.reject(new Error('macOS did not show the notification.')))
+    await expect(show(NOTICE)).rejects.toThrow(
+      /^macOS did not show the notification\. It is listed in Orbit's notifications \(the bell\) all the same, so do not send it again\.$/,
+    )
+    expect(kept).toEqual([NOTICE.title])
+  })
+
+  it('a failure to list it is logged, and the notice still shows', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const shown: string[] = []
+    const show = listedNotices(
+      () => {
+        throw new Error('database is locked')
+      },
+      async (n) => (shown.push(n.title), 'shown'),
+    )
+    await expect(show(NOTICE)).resolves.toBe('shown')
+    expect(shown).toEqual([NOTICE.title])
+    expect(error).toHaveBeenCalledWith('[orbit] a notification could not be listed in the bell:', expect.objectContaining({ message: 'database is locked' }))
+    error.mockRestore()
+  })
+
+  it('a notice neither listed nor shown passes the refusal on as it is, claiming no bell', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const show = listedNotices(
+      () => {
+        throw new Error('database is locked')
+      },
+      () => Promise.reject(new Error('macOS did not show the notification.')),
+    )
+    await expect(show(NOTICE)).rejects.toThrow(/^macOS did not show the notification\.$/)
+    error.mockRestore()
+  })
+
+  it('where this Mac shows none, it still lists the notice and says Orbit cannot show it', async () => {
+    const kept: string[] = []
+    await expect(listedNotices((n) => kept.push(n.title))(NOTICE)).rejects.toThrow(
+      "Orbit cannot show notifications in this launch. It is listed in Orbit's notifications (the bell) all the same",
+    )
+    expect(kept).toEqual([NOTICE.title])
   })
 })

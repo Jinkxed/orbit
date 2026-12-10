@@ -22,7 +22,10 @@
   list-style: none;
 }
 
-/* One notification: its title and date on a line, its notes (ReleaseNoteLines) under them. A hairline between notifications. */
+/*
+ * One notification: its title and date (a session's: how long ago) on a line, under them a release's notes
+ * (ReleaseNoteLines) or what a session said and the session's title. A hairline between notifications.
+ */
 .item {
   display: flex;
   flex-direction: column;
@@ -30,8 +33,30 @@
   padding: var(--padding-sm) var(--padding-lg);
 }
 
-.item + .item {
+.items > li + li {
   border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* A session's notification, the whole row a flat button that opens the session: a menu row's hover, the focus ring inside it. */
+.open {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.open:hover {
+  background: var(--bg-interactive-ghost-light-hover);
+}
+
+.open:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: calc(-1 * var(--border-width-thick));
 }
 
 .head {

@@ -1142,6 +1142,9 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
  */
 export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
   ipcMain.handle('orbit:notifications:list', () => notifications.list())
-  ipcMain.handle('orbit:notifications:markAllRead', () => notifications.markAllRead())
+  // Anything but a whole number marks no session's notification read.
+  ipcMain.handle('orbit:notifications:markAllRead', (_e, sessionsThrough: unknown) =>
+    notifications.markAllRead(Number.isSafeInteger(sessionsThrough) ? (sessionsThrough as number) : null),
+  )
   ipcMain.handle('orbit:releaseNotes:list', () => releaseNotes())
 }

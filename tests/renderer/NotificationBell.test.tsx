@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { NotificationBell } from '../../src/renderer/NotificationBell'
 import { createFixtureBridge, sampleReleases, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
@@ -18,14 +18,33 @@ const note = (version: string, read: boolean, notes: string[] = ['Behind-the-sce
   read,
 })
 
+/** A session's notification, sent `min` minutes ago. */
+const sent = (n: number, title: string, body: string, min: number, read = true): OrbitNotification => ({
+  id: `session:${n}`,
+  kind: 'session',
+  title,
+  body,
+  session: 'Orbit: todo due dates',
+  link: `orbit://session/claude/fixture-${n}`,
+  at: new Date(Date.now() - min * 60_000).toISOString(),
+  read,
+})
+
+// The window is in front unless a test says otherwise: the bell marks read only then (jsdom's document never has focus).
+let windowFocused: ReturnType<typeof vi.spyOn>
+beforeEach(() => {
+  windowFocused = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+})
+afterEach(() => windowFocused.mockRestore())
+
 const bell = () => screen.getByRole('button', { name: /^Notifications/ })
 /** The bell's unread dot, or null when it shows none. */
 const dot = () => bell().parentElement!.querySelector('[data-unread-dot]')
 const panel = () => screen.queryByRole('group', { name: 'Notifications' })
 
-async function renderBell(notifications: OrbitNotification[], onAllReleaseNotes = () => {}) {
+async function renderBell(notifications: OrbitNotification[], onAllReleaseNotes = () => {}, onSessionOpened = () => {}) {
   const bridge = createFixtureBridge({ notifications })
-  render(<NotificationBell bridge={bridge} onAllReleaseNotes={onAllReleaseNotes} />)
+  render(<NotificationBell bridge={bridge} onAllReleaseNotes={onAllReleaseNotes} onSessionOpened={onSessionOpened} />)
   await act(async () => {})
   return bridge
 }
@@ -99,11 +118,72 @@ describe('NotificationBell', () => {
   it('a list that cannot be read says why, not that there is nothing', async () => {
     const bridge = createFixtureBridge({ notifications: [] })
     vi.spyOn(bridge.notifications, 'list').mockRejectedValue(new Error('database is locked'))
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} />)
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
     await act(async () => {})
     fireEvent.click(bell())
     expect(within(panel()!).getByRole('alert')).toHaveTextContent('Could not read notifications: database is locked')
     expect(within(panel()!).queryByText('No notifications')).toBeNull()
+  })
+
+  it("shows a session's notification: its title, how long ago, what it said and the session", async () => {
+    await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)])
+    fireEvent.click(bell())
+    const item = within(panel()!).getByRole('button', { name: /^Due date editor fixed/ })
+    expect([...item.children].map((c) => c.textContent)).toEqual(['Due date editor fixed5m ago', 'Ready for review.', 'Orbit: todo due dates'])
+  })
+
+  it('a session notification that said only its title shows no body', async () => {
+    // Minutes, not hours: an hours-old notice reads "Yesterday" in the hours after midnight.
+    await renderBell([sent(1, 'Pricing table ready', '', 3)])
+    fireEvent.click(bell())
+    const item = within(panel()!).getByRole('button', { name: /^Pricing table ready/ })
+    expect([...item.children].map((c) => c.textContent)).toEqual(['Pricing table ready3m ago', 'Orbit: todo due dates'])
+  })
+
+  it("a session's notification from before yesterday shows its day, and its year when not this one's", async () => {
+    const day = 24 * 60
+    await renderBell([sent(1, 'Last week', '', 7 * day), sent(2, 'Long ago', '', 400 * day)])
+    fireEvent.click(bell())
+    const when = (title: string) => within(panel()!).getByRole('button', { name: new RegExp(`^${title}`) }).firstElementChild!.lastElementChild!.textContent
+    const sentDay = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+    const label = (d: Date, withYear: boolean) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) })
+    const lastWeek = sentDay(7 * day)
+    expect(when('Last week')).toBe(label(lastWeek, lastWeek.getFullYear() !== new Date().getFullYear()))
+    expect(when('Long ago')).toBe(label(sentDay(400 * day), true))
+  })
+
+  it('lists both kinds in the order main gives them', async () => {
+    await renderBell([sent(2, 'Suite passed', 'All green.', 2), note('0.1.2', true), sent(1, 'Pricing table ready', '', 30), note('0.1.1', true)])
+    fireEvent.click(bell())
+    const titles = ['Suite passed', "What's new in Orbit 0.1.2", 'Pricing table ready', "What's new in Orbit 0.1.1"]
+    // The notifications' own items (the outer list's), not a release's notes.
+    const items = [...within(panel()!).getAllByRole('list')[0]!.children]
+    expect(items.map((li) => titles.find((t) => li.textContent!.startsWith(t)))).toEqual(titles)
+    // A session's is a button that opens it; a release's is not.
+    expect(items.map((li) => li.querySelector('button') !== null)).toEqual([true, false, true, false])
+  })
+
+  it("clicking a session's notification opens the session, then closes the list, hands focus back to the bell and says so", async () => {
+    const onSessionOpened = vi.fn()
+    const bridge = await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)], () => {}, onSessionOpened)
+    const openLink = vi.spyOn(bridge, 'openLink').mockResolvedValue(undefined)
+    fireEvent.click(bell())
+    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    expect(openLink).toHaveBeenCalledExactlyOnceWith('orbit://session/claude/fixture-1', null)
+    await waitFor(() => expect(panel()).toBeNull())
+    expect(bell()).toHaveFocus()
+    expect(onSessionOpened).toHaveBeenCalledTimes(1)
+  })
+
+  it('a session that does not open says why in the list, which stays open', async () => {
+    // The fixture's openLink, as a browser preview's: it has no sessions to open.
+    const bridge = await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)])
+    const openLink = vi.spyOn(bridge, 'openLink')
+    fireEvent.click(bell())
+    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    expect(await within(panel()!).findByRole('alert')).toHaveTextContent('Could not open the session: A browser preview has no sessions to open')
+    expect(openLink).toHaveBeenCalledTimes(1)
+    expect(panel()).not.toBeNull()
   })
 
   it('Escape closes the list and hands focus back to the bell', async () => {
@@ -123,6 +203,7 @@ describe('NotificationBell following main', () => {
     const list = vi.fn(async () => state.now)
     const bridge = {
       notifications: { list, markAllRead: vi.fn(async () => {}) },
+      openLink: vi.fn(async () => {}),
       onChange: (cb: (e: ChangeEvent) => void) => {
         listeners.add(cb)
         return () => listeners.delete(cb)
@@ -134,7 +215,7 @@ describe('NotificationBell following main', () => {
 
   it("shows and clears the dot on main's 'notifications' change, without opening the bell", async () => {
     const { bridge, state, tell } = liveBridge([note('0.1.1', true)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} />)
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
     await act(async () => {})
     expect(dot()).toBeNull()
     // An update launched: main lists a new, unread release.
@@ -153,7 +234,7 @@ describe('NotificationBell following main', () => {
     const { bridge, list } = liveBridge([])
     const first = deferred<OrbitNotification[]>()
     list.mockReturnValueOnce(first.promise)
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} />)
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
     fireEvent.click(bell())
     expect(panel()).not.toBeNull()
     expect(bridge.notifications.markAllRead).not.toHaveBeenCalled()
@@ -164,7 +245,7 @@ describe('NotificationBell following main', () => {
 
   it('another kind of change does not read the list again', async () => {
     const { bridge, state, list, tell } = liveBridge([note('0.1.1', true)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} />)
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
     await act(async () => {})
     expect(list).toHaveBeenCalledTimes(1)
     state.now = [note('0.1.2', false)]
@@ -174,13 +255,47 @@ describe('NotificationBell following main', () => {
     expect(dot()).toBeNull()
   })
 
+  it('open while Orbit is out of sight, it leaves what arrives unread until the window is back in front', async () => {
+    const { bridge, state, tell } = liveBridge([note('0.1.1', true)])
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    await act(async () => {})
+    fireEvent.click(bell())
+    windowFocused.mockReturnValue(false)
+    await act(async () => window.dispatchEvent(new Event('blur')))
+    // A session notifies while Chad is in another app, the list still open.
+    state.now = [sent(1, 'Suite passed', '', 1, false), note('0.1.1', true)]
+    await tell({ kind: 'notifications' })
+    expect(dot()).not.toBeNull()
+    expect(bridge.notifications.markAllRead).not.toHaveBeenCalled()
+    windowFocused.mockReturnValue(true)
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect(bridge.notifications.markAllRead).toHaveBeenCalledTimes(1)
+  })
+
   it("the fixture bridge's markAllRead announces the change, as main's does, and only when something was unread", async () => {
     const bridge = createFixtureBridge({ notifications: [note('0.1.2', false)] })
     const heard: ChangeEvent[] = []
     bridge.onChange((e) => heard.push(e))
-    await bridge.notifications.markAllRead()
-    await bridge.notifications.markAllRead()
+    await bridge.notifications.markAllRead(null)
+    await bridge.notifications.markAllRead(null)
     expect(heard.filter((e) => e.kind === 'notifications')).toHaveLength(1)
+  })
+
+  it("the fixture bridge's markAllRead reads sessions' notifications only up to the one given, by number", async () => {
+    const bridge = createFixtureBridge({ notifications: [sent(10, 'Ten', '', 1, false), sent(9, 'Nine', '', 2, false)] })
+    await bridge.notifications.markAllRead(9)
+    expect((await bridge.notifications.list()).map((n) => [n.title, n.read])).toEqual([
+      ['Ten', false],
+      ['Nine', true],
+    ])
+  })
+
+  it('marks read only up to the newest session notification it lists', async () => {
+    const { bridge } = liveBridge([sent(7, 'Seven', '', 1, false), note('0.1.2', false), sent(3, 'Three', '', 9, false)])
+    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    await act(async () => {})
+    fireEvent.click(bell())
+    expect(bridge.notifications.markAllRead).toHaveBeenCalledExactlyOnceWith(7)
   })
 })
 
@@ -191,7 +306,7 @@ describe('NotificationBell in the navigation', () => {
     before(bridge)
     render(<App bridge={bridge} />)
     await screen.findByRole('button', { name: 'Settings' })
-    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 1 unread'))
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 2 unread'))
     return bridge
   }
 
@@ -204,7 +319,7 @@ describe('NotificationBell in the navigation', () => {
     // Found once the layout is in: the rail mounts its foot anew.
     if (layout === 'left') await screen.findByRole('navigation', { name: 'Main navigation' })
     await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
-    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 1 unread'))
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 2 unread'))
     const arrow = screen.getByRole('button', { name: 'Restart to update to 0.2.0' })
     const gear = screen.getByRole('button', { name: 'Settings' })
     expect(before(arrow, bell())).toBe(true)
@@ -225,6 +340,16 @@ describe('NotificationBell in the navigation', () => {
     expect(bell()).toHaveAttribute('aria-expanded', 'true')
     expect(bell().getAttribute('aria-controls')).toBe(panel()!.id)
     expect(panel()!.id).not.toBe('')
+  })
+
+  it("a session's notification opened over Settings closes Settings, even when that session is the one under it", async () => {
+    await renderBellIn((bridge) => vi.spyOn(bridge, 'openLink').mockResolvedValue(undefined))
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await screen.findByRole('heading', { name: 'Settings' })
+    fireEvent.click(bell())
+    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull())
+    expect(panel()).toBeNull()
   })
 
   it('over Settings, Escape closes the open list first, and the next Escape goes Back', async () => {

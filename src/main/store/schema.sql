@@ -600,6 +600,19 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_by_key ON outbox(kind, key, id);
 
+-- Notifications sessions sent (the orbit server's notify tool), as the bell lists them beside release notes: kept from the
+-- notify call, whether or not macOS showed it, the newest MAX_NOTIFICATIONS of them (notifications.ts). `session` is the
+-- sending session's title then, `link` the orbit:// link that opens it.
+CREATE TABLE IF NOT EXISTS session_notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  session TEXT NOT NULL,
+  link TEXT NOT NULL,
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.
 -- session_search_index is the keyed content table the triggers keep in step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
 -- it at launch whenever the stored copy of the view's definition differs from the view (so a change to what is indexed

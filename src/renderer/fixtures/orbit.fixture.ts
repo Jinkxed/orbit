@@ -10,6 +10,7 @@ import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
 import { sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
+import { sessionLink } from '../../shared/orbitLinks'
 import { homeRelative as relativeTo, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
@@ -21,7 +22,7 @@ import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, Threa
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
-import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle } from '../../shared/notifications'
+import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber } from '../../shared/notifications'
 import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
@@ -1445,9 +1446,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: marking read tells the bell only when something was unread.
     notifications: {
       list: async () => clone(notifications),
-      markAllRead: async () => {
-        if (notifications.every((n) => n.read)) return
-        notifications = notifications.map((n) => ({ ...n, read: true }))
+      markAllRead: async (sessionsThrough) => {
+        const shown = (n: OrbitNotification) => n.kind === 'release' || (sessionsThrough !== null && sessionNoticeNumber(n) <= sessionsThrough)
+        if (notifications.every((n) => n.read || !shown(n))) return
+        notifications = notifications.map((n) => (shown(n) ? { ...n, read: true } : n))
         emit({ kind: 'notifications' })
       },
     },
@@ -2586,11 +2588,23 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     models: sampleModels(),
     // A downloaded update, so the preview shows the update badge.
     update: '0.2.0',
-    // The bell: the newest release unread (its dot shows), the one before read. Settings > Release notes lists four,
-    // one with no notes.
-    notifications: sampleReleases(day)
-      .slice(0, 2)
-      .map((r, i) => ({ id: `release:${r.version}`, kind: 'release' as const, title: releaseTitle(r.version), version: r.version, notes: r.notes, date: r.date, read: i > 0 })),
+    // The bell, newest first: a session's notification from minutes ago and the newest release, both unread (the dot
+    // shows, two unread); a session's from yesterday that said only its title, and the release before, read.
+    // Settings > Release notes lists four releases, one with no notes.
+    notifications: (() => {
+      const [newest, before] = sampleReleases(day).map((r, i) => ({
+        id: `release:${r.version}`, kind: 'release' as const, title: releaseTitle(r.version), version: r.version, notes: r.notes, date: r.date, read: i > 0,
+      }))
+      const fromSession = (n: number, row: string, provider: Provider, session: string, title: string, body: string, min: number, read: boolean): OrbitNotification => ({
+        id: `session:${n}`, kind: 'session', title, body, session, link: sessionLink(provider, `fixture-${row}`), at: ago(min), read,
+      })
+      return [
+        fromSession(2, 'o12', 'claude', 'Orbit: todo due dates', 'Due date editor fixed', 'The picker keeps the day you chose across time zones. Ready for review.', 4, false),
+        newest!,
+        fromSession(1, 'o5', 'codex', 'Pull the public pricing pages into a table', 'Pricing table ready', '', 24 * 60, true),
+        before!,
+      ]
+    })(),
     releaseNotes: { releases: sampleReleases(day), error: null },
     // One provider per usage shape: Claude on monthly credits only, Codex near its weekly limit, Gemini comfortable.
     usage: {

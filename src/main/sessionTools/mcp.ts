@@ -198,7 +198,8 @@ const TOOLS = [
     name: NOTIFY_TOOL,
     title: 'Notify the user',
     description:
-      'Shows the user a desktop notification from this session, which opens this session in Orbit when clicked. Use it ' +
+      'Shows the user a desktop notification from this session, also listed in Orbit\'s notifications (the bell); either ' +
+      'opens this session in Orbit when clicked. Use it ' +
       'when the user asked to be notified, or when work running without them finishes, fails or needs them. Keep the ' +
       'title to a few words and the body to a sentence or two: what happened and what, if anything, the user should do.',
     inputSchema: {

@@ -14,7 +14,7 @@ import {
 } from '../../src/main/notifications'
 import { openDb } from '../../src/main/store/db'
 import { getSetting } from '../../src/main/store/settings'
-import type { Release, ReleaseNotes } from '../../src/shared/notifications'
+import type { OrbitNotification, Release, ReleaseNotification, ReleaseNotes } from '../../src/shared/notifications'
 
 let dir: string
 let db: DatabaseSync
@@ -47,8 +47,11 @@ function launch(version: string, notes: ReleaseNotes, onChange?: () => void): No
   return store
 }
 
-const versions = (store: Notifications) => store.list().map((n) => n.version)
-const unread = (store: Notifications) => store.list().filter((n) => !n.read).map((n) => n.version)
+/** Each notification listed: a release by its version, a session's by its title. */
+const named = (n: OrbitNotification) => (n.kind === 'release' ? n.version : n.title)
+const versions = (store: Notifications) => store.list().map(named)
+const releasesIn = (store: Notifications) => store.list().filter((n): n is ReleaseNotification => n.kind === 'release')
+const unread = (store: Notifications) => store.list().filter((n) => !n.read).map(named)
 
 describe('Notifications', () => {
   it('a fresh install shows nothing, whatever the history holds, and records its version as the first seen', () => {
@@ -92,7 +95,7 @@ describe('Notifications', () => {
     expect(unread(again)).toEqual([])
     expect(versions(again)).toEqual(['0.1.110', '0.1.109'])
     const later = launch('0.1.111', history(...releasesUpTo(111)))
-    expect(later.list().map((n) => [n.version, n.read])).toEqual([
+    expect(releasesIn(later).map((n) => [n.version, n.read])).toEqual([
       ['0.1.111', false],
       ['0.1.110', true],
       ['0.1.109', true],
@@ -112,9 +115,9 @@ describe('Notifications', () => {
 
   it('a note rewritten in a newer bundle shows its new text', () => {
     launch('0.1.108', history(...releasesUpTo(108)))
-    expect(launch('0.1.109', history(...releasesUpTo(109))).list()[0]!.notes).toEqual(['Notes for 0.1.109'])
+    expect(releasesIn(launch('0.1.109', history(...releasesUpTo(109))))[0]!.notes).toEqual(['Notes for 0.1.109'])
     const store = launch('0.1.110', history(release('0.1.110'), release('0.1.109', ['Rewritten']), ...releasesUpTo(108)))
-    expect(store.list().find((n) => n.version === '0.1.109')!.notes).toEqual(['Rewritten'])
+    expect(releasesIn(store).find((n) => n.version === '0.1.109')!.notes).toEqual(['Rewritten'])
   })
 
   it('a dev build (older, carrying no history) neither shows nor moves anything back', () => {
@@ -167,6 +170,95 @@ describe('Notifications', () => {
     expect(listed).toHaveLength(MAX_NOTIFICATIONS)
     expect(listed[0]).toBe('0.1.160')
     expect(listed.at(-1)).toBe('0.1.111')
+  })
+})
+
+describe('Notifications from sessions', () => {
+  const notice = (title: string, body = '') => ({ title, body, session: 'Fix the flaky suite', link: 'orbit://session/claude/abc' })
+  const at = (iso: string) => Date.parse(iso)
+
+  it('keeps one as sent, unread, says so, and lists it with what the bell shows', () => {
+    const onChange = vi.fn()
+    const store = launch('0.1.0', NONE, onChange)
+    store.addSessionNotice(notice('Build finished', 'All 412 tests pass.'), at('2026-12-10T15:04:05.000Z'))
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(store.list()).toEqual([
+      {
+        id: 'session:1',
+        kind: 'session',
+        title: 'Build finished',
+        body: 'All 412 tests pass.',
+        session: 'Fix the flaky suite',
+        link: 'orbit://session/claude/abc',
+        at: '2026-12-10T15:04:05.000Z',
+        read: false,
+      },
+    ])
+  })
+
+  it('lists them with releases, newest first: a release by the start of its day', () => {
+    launch('0.1.108', history(...releasesUpTo(108)))
+    const store = launch('0.1.110', history({ ...release('0.1.110'), date: '2026-12-10' }, { ...release('0.1.109'), date: '2026-12-08' }, ...releasesUpTo(108)))
+    store.addSessionNotice(notice('Tuesday'), at('2026-12-09T12:00:00Z'))
+    store.addSessionNotice(notice('This morning'), at('2026-12-10T09:00:00Z'))
+    store.addSessionNotice(notice('Last week'), at('2026-12-01T09:00:00Z'))
+    expect(versions(store)).toEqual(['This morning', '0.1.110', 'Tuesday', '0.1.109', 'Last week'])
+  })
+
+  it('a dev build, with no history, lists them all the same', () => {
+    const store = launch('0.1.0', NONE)
+    store.addSessionNotice(notice('Done'))
+    expect(versions(store)).toEqual(['Done'])
+  })
+
+  it('marking read reads both kinds, tells once, keeps across launches, and a later one is unread', () => {
+    launch('0.1.108', history(...releasesUpTo(108)))
+    const onChange = vi.fn()
+    const store = launch('0.1.109', history(...releasesUpTo(109)), onChange)
+    store.addSessionNotice(notice('First'), at('2026-12-11T09:00:00Z'))
+    expect(unread(store)).toEqual(['First', '0.1.109'])
+    onChange.mockClear()
+    store.markAllRead()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(unread(store)).toEqual([])
+    store.markAllRead()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    const next = launch('0.1.109', history(...releasesUpTo(109)))
+    expect(unread(next)).toEqual([])
+    next.addSessionNotice(notice('Second'), at('2026-12-11T10:00:00Z'))
+    expect(unread(next)).toEqual(['Second'])
+  })
+
+  it('marking read with only a session unread reads it, and tells', () => {
+    const onChange = vi.fn()
+    const store = launch('0.1.0', NONE, onChange)
+    store.markAllRead()
+    onChange.mockClear()
+    store.addSessionNotice(notice('Only one'))
+    onChange.mockClear()
+    store.markAllRead()
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(unread(store)).toEqual([])
+  })
+
+  it('marking read up to the newest the bell listed leaves one sent since unread; with none listed, reads no session', () => {
+    const store = launch('0.1.0', NONE)
+    store.addSessionNotice(notice('Listed'), at('2026-12-10T09:00:00Z'))
+    store.addSessionNotice(notice('Sent since'), at('2026-12-10T09:00:01Z'))
+    store.markAllRead(null)
+    expect(unread(store)).toEqual(['Sent since', 'Listed'])
+    store.markAllRead(1)
+    expect(unread(store)).toEqual(['Sent since'])
+  })
+
+  it(`keeps the newest ${MAX_NOTIFICATIONS}, letting the oldest go`, () => {
+    const store = launch('0.1.0', NONE)
+    for (let i = 1; i <= MAX_NOTIFICATIONS + 3; i++) store.addSessionNotice(notice(`n${i}`), at('2026-12-10T00:00:00Z') + i * 1000)
+    const listed = versions(store)
+    expect(listed).toHaveLength(MAX_NOTIFICATIONS)
+    expect(listed[0]).toBe(`n${MAX_NOTIFICATIONS + 3}`)
+    expect(listed.at(-1)).toBe('n4')
+    expect(db.prepare('SELECT COUNT(*) AS n FROM session_notices').get()).toEqual({ n: MAX_NOTIFICATIONS })
   })
 })
 
