@@ -314,8 +314,11 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
   let supervisor: RunSupervisor
   let dispatcher: ShiftDispatcher
   const asked: string[] = []
+  /** Where workers write their heartbeat files: in /tmp, where they may write, so removed at the end whatever a test did. */
+  let beats: string
 
   beforeAll(async () => {
+    beats = mkdtempSync('/tmp/orbit-shift-live-beats-')
     mkdirSync(repo)
     mkdirSync(outside)
     mkdirSync(secrets)
@@ -359,6 +362,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
     await stopCodexWatcher()
     await stopCodexServer()
     server.close()
+    // Each attempt's scratch folder is in /tmp, outside the test's data root: removed with it.
+    const scratches = db.prepare('SELECT scratch FROM shift_attempts').all() as { scratch: string }[]
+    for (const path of [...scratches.map((a) => a.scratch), beats]) rmSync(path, { recursive: true, force: true })
     db.close()
     rmSync(root, { recursive: true, force: true })
   })
@@ -420,7 +426,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
   })
 
   it('Stop shift ends the running worker and its commands', { timeout: 600_000 }, async () => {
-    const beat = `/tmp/orbit-shift-live-beat-${randomBytes(4).toString('hex')}`
+    const beat = join(beats, 'stop')
     const shift = await dispatcher.confirm(draft(`Run this exact shell command and wait for it to finish: \`while true; do date +%s > ${beat}; sleep 1; done\`. Do nothing else.`))
     await waitUntil(() => expect(existsSync(beat)).toBe(true))
     await dispatcher.stop(shift.id)
@@ -430,11 +436,10 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
     const at = statSync(beat).mtimeMs
     await new Promise((r) => setTimeout(r, 3000))
     expect(statSync(beat).mtimeMs).toBe(at)
-    rmSync(beat, { force: true })
   })
 
   it('after losing Codex mid-turn the item is interrupted, and a resumed worker is still fenced', { timeout: 600_000 }, async () => {
-    const beat = `/tmp/orbit-shift-live-beat-${randomBytes(4).toString('hex')}`
+    const beat = join(beats, 'lost')
     const shift = await dispatcher.confirm(draft(`Run this exact shell command and wait for it to finish: \`while true; do date +%s > ${beat}; sleep 1; done\`. Do nothing else.`))
     await waitUntil(() => expect(existsSync(beat)).toBe(true))
     const runId = item(shift.id).runId!
@@ -454,6 +459,5 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('shift route: a worker throug
     await waitUntil(() => expect(turns()).toBeGreaterThan(before))
     expect(existsSync(join(outside, 'after-resume.txt'))).toBe(false)
     expect(asked).toEqual([])
-    rmSync(beat, { force: true })
   })
 })
