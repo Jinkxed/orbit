@@ -56,6 +56,10 @@ including how to add your own.
   On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
   their own installers, the ChatGPT app from OpenAI.
 
+  Optionally, an OpenRouter key runs Codex sessions on OpenRouter's Auto and Auto Code models: paste it in
+  Settings › Providers (Orbit keeps it in the macOS Keychain) or set `OPENROUTER_API_KEY` in your shell. Codex still
+  needs its ChatGPT sign-in.
+
 ## Install
 
 Download the `.dmg` from the [latest release](https://github.com/Jinkxed/orbit/releases/latest), open it, and drag
@@ -133,5 +137,5 @@ command-line tool, and the website's source (`docs/site`). Bug reports and ideas
 
 ## License
 
-[MIT](LICENSE), copyright 2026 Chad Upton. Orbit isn't affiliated with Anthropic, OpenAI or Google; Claude, Codex,
-ChatGPT and Gemini are their trademarks.
+[MIT](LICENSE), copyright 2026 Chad Upton. Orbit isn't affiliated with Anthropic, OpenAI, Google or OpenRouter;
+Claude, Codex, ChatGPT, Gemini and OpenRouter are their trademarks.

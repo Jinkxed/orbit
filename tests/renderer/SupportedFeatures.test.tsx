@@ -36,6 +36,14 @@ describe('Supported features', () => {
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })
 
+  // Pinned: OpenRouter's routers run as Codex sessions (TOOL-410), which Codex still needs a ChatGPT sign-in for, and the
+  // ChatGPT app cannot open them, since their provider exists only in what Orbit sends Codex.
+  it("OpenRouter's models run on ChatGPT's Codex only, and its sessions do not open in Codex", () => {
+    const table = rows()
+    expect(table).toContainEqual(["OpenRouter's Auto and Auto Code models", 'No', 'Yes; with an OpenRouter key, still on a ChatGPT sign-in', 'No'])
+    expect(table).toContainEqual(['Open in Claude, Open in Codex', 'Yes; the Claude app adds one Orbit started', 'Yes, except sessions on OpenRouter', 'No'])
+  })
+
   // Pinned on purpose: Chad confirmed computer use works on both providers, and the table must keep saying so.
   it('computer use works with both Claude and ChatGPT', () => {
     expect(rows()).toContainEqual(['Computer use', 'Yes', 'Yes', 'No'])
