@@ -75,6 +75,9 @@ export const waitsOnYou = (r: { status: RunStatus; waitsOnYou: boolean }): boole
 /** NeedsYouReason from most to least explicit: an approval, then a question card, then a question asked in text. */
 const NEEDS_YOU_REASONS = ['approval', 'question', 'text'] as const satisfies readonly NeedsYouReason[]
 
+/** Why a session in Needs you waits, in words: the board's reason chip and the menu bar's list say it alike. */
+export const NEEDS_YOU_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Asked in text' }
+
 /** The one precedence rule: of the reasons that apply (falsy entries are none), the most explicit; undefined when none does. */
 export const needsYouReason = (...reasons: (NeedsYouReason | false | null | undefined)[]): NeedsYouReason | undefined =>
   NEEDS_YOU_REASONS.find((r) => reasons.includes(r))

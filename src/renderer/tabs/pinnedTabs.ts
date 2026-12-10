@@ -1,6 +1,5 @@
-import { arrangeBoard, sessionToOpen } from '../../shared/board'
+import { arrangeBoard, cardTitle, sessionToOpen } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
-import { rowTitle } from '../../shared/outside'
 import type { SessionFamily } from '../../shared/outside'
 import type { BoardLayout, OutsideRow } from '../../shared/types'
 import { sessionView, viewKey } from '../views'
@@ -28,7 +27,7 @@ function tabOf(card: BoardCard): PinnedTab {
   const families = card.kind === 'session' ? [card.family] : card.members
   return {
     card,
-    title: card.kind === 'session' ? rowTitle(card.family.row) : card.group.label,
+    title: cardTitle(card),
     opens: opens && rowView(opens),
     selects: families.flatMap((f) => [f.row, ...f.children.map((c) => c.row)]).map((row) => viewKey(rowView(row))),
   }

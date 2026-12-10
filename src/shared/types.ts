@@ -1002,8 +1002,8 @@ export interface OrbitBridge {
   /** Subscribe to main-process change broadcasts. Returns an unsubscribe function. */
   onChange(cb: (event: ChangeEvent) => void): () => void
   /**
-   * The session key (`outside:<id>` or `run:<id>`) of the orbit:// link waiting to be shown, cleared as it is taken; null
-   * when none waits. Main holds the newest link until the page takes it, so one that arrives before the page is ready waits.
+   * What waits to be shown, cleared as it is taken: the session key (`outside:<id>` or `run:<id>`) of an orbit:// link, or
+   * RELEASE_NOTES_PLACE (Settings > Release notes, from the menu bar); null when nothing waits. Main holds the newest link until the page takes it, so one that arrives before the page is ready waits.
    */
   pendingNavigate(): Promise<string | null>
   /** Subscribe to orbit:// link arrivals; cb then takes the link with pendingNavigate(). Returns an unsubscribe function. */

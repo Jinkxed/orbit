@@ -426,13 +426,13 @@ describe('SessionWatcher scanning', () => {
     expect(calls).toBe(2)
   })
 
-  it('is idle while there is no window and scans on its interval otherwise', async () => {
+  it('is idle while nothing shows sessions and scans on its interval otherwise', async () => {
     let calls = 0
     let open = false
     const timers: (() => void)[] = []
     const { w } = watcher({
       listClaude: async () => (calls++, []),
-      hasWindow: () => open,
+      shown: () => open,
       setInterval: (fn) => (timers.push(fn), { unref() {} } as unknown as NodeJS.Timeout),
       clearInterval: () => {},
     })
@@ -569,7 +569,7 @@ describe('SessionWatcher scanning', () => {
       const logs: string[] = []
       let open = false
       const { w, calls, write, elapse, closed } = watchedWatcher({
-        hasWindow: () => open,
+        shown: () => open,
         log: (m) => logs.push(m),
         folders: [...FOLDERS, { provider: 'codex', dir: '/records/missing' }],
       })

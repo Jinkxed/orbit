@@ -12,6 +12,7 @@ import { errorMessage } from '../../shared/errors'
 import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
+import { RELEASE_NOTES_PLACE } from '../../shared/navigate'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
@@ -80,11 +81,20 @@ const rowRef = (row: OutsideRow): RowRef => ({ kind: row.kind, id: row.id })
 const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
   now.uncommitted > shown.uncommitted || now.unsaved > shown.unsaved || now.running > shown.running
 
+/** What useOrbit tells its caller (the shell) when main asks it to show something (a link, the menu bar). */
+export interface OrbitHooks {
+  /** A session was asked for: it shows over anything covering the view, Settings included. */
+  onSession?(): void
+  /** Settings > Release notes were asked for. */
+  onReleaseNotes?(): void
+}
+
 /**
  * The app's state, read through the bridge: the board's sessions, Tasks, layout and selection. Main's change broadcasts
  * reload the lists they touch.
  */
-export function useOrbit(bridge: OrbitBridge) {
+
+export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const [ready, setReady] = useState(false)
   /** Main's launch has finished (bridge.launched): from then on a session's thread can be read. */
   const [launched, setLaunched] = useState(false)
@@ -398,15 +408,23 @@ export function useOrbit(bridge: OrbitBridge) {
   // selectLatest keeps that to one take per load rather than one per selection change.
   const selectLatest = useRef(select)
   selectLatest.current = select
+  const hooksLatest = useRef(hooks)
+  hooksLatest.current = hooks
   useEffect(() => {
     if (!ready) return
     const take = (): void =>
       void act(async () => {
         const key = await bridge.pendingNavigate()
         if (key === null) return
+        if (key === RELEASE_NOTES_PLACE) {
+          hooksLatest.current.onReleaseNotes?.()
+          return
+        }
         const ref = sessionFromKey(key)
-        if (ref) await selectLatest.current(sessionView(ref))
-        else console.warn(`[orbit] ignored a link to ${key}: not a session key`)
+        if (ref) {
+          hooksLatest.current.onSession?.()
+          await selectLatest.current(sessionView(ref))
+        } else console.warn(`[orbit] ignored a link to ${key}: not a session key`)
       })
     const off = bridge.onNavigate(take)
     take()

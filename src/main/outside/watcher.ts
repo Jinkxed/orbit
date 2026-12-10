@@ -116,8 +116,11 @@ export interface WatcherDeps {
   releaseWhenIdle?: (runId: string) => void
   /** A session Orbit drove was continued in another process: what waits to go to it through Orbit is dropped. */
   continuedElsewhere?: (runId: string) => void
-  /** Whether any window is open; with none, interval ticks do nothing. Default: always. */
-  hasWindow?: () => boolean
+  /**
+   * Whether anything shows sessions (a window, the menu bar); with nothing, interval ticks and record writes scan nothing.
+   * Default: always.
+   */
+  shown?: () => boolean
   now?: () => number
   log?: (message: string) => void
   setInterval?: (fn: () => void, ms: number) => NodeJS.Timeout
@@ -218,11 +221,11 @@ export class SessionWatcher {
     this.inFlightProviders = this.allProviders
   }
 
-  /** Scans now (when a window is open) and every SCAN_INTERVAL_MS after. */
+  /** Scans now (while anything shows sessions: shown) and every SCAN_INTERVAL_MS after. */
   start(): void {
     if (this.timer || this.disposed) return
     const tick = () => {
-      if (this.deps.hasWindow?.() ?? true) void this.scan()
+      if (this.deps.shown?.() ?? true) void this.scan()
     }
     this.timer = (this.deps.setInterval ?? setInterval)(tick, SCAN_INTERVAL_MS)
     this.timer.unref?.()
@@ -271,7 +274,7 @@ export class SessionWatcher {
     if (pending) clear(pending)
     const timer = set(() => {
       this.debounce.delete(provider)
-      if (this.disposed || !(this.deps.hasWindow?.() ?? true)) return
+      if (this.disposed || !(this.deps.shown?.() ?? true)) return
       // A write landing while a scan runs may be missed by it: scan that provider again once it ends.
       if (this.inFlight) this.queued.add(provider)
       else void this.scan(new Set([provider]))

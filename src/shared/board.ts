@@ -1,4 +1,4 @@
-import { familyOpens, liftWorking, waitingMember } from './outside'
+import { familyOpens, liftWorking, rowTitle, sessionFamilies, waitingMember } from './outside'
 import type { BoardColumn, Placement, SessionFamily } from './outside'
 import { PROVIDER_TRAITS } from './providerTraits'
 import { isProvider } from './types'
@@ -227,6 +227,16 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
   // Stable: within each band the cards keep keepPlaces' order.
   return keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`).sort((a, b) => band(b) - band(a))
 }
+
+/** What a card is called: a group's label, else its session's title. */
+export const cardTitle = (card: BoardCard): string => (card.kind === 'session' ? rowTitle(card.family.row) : card.group.label)
+
+/**
+ * The board's session families from its rows, as the board computes them at `now`: one row per card, side sessions
+ * folded in, and Chad's pinned cards kept past the board's age limit. The window's board and the menu bar both start here.
+ */
+export const boardFamilies = (rows: OutsideRow[], layout: BoardLayout, now: number): SessionFamily[] =>
+  sessionFamilies(oneRowPerCard(rows), now, keptOnBoard(layout))
 
 /**
  * The session a click on this card opens: the one that needs Chad when there is one (a side session, or a group's

@@ -14,8 +14,8 @@ import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
-import { boardCardKey, groupCardKey, keptOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
-import { familyMembers, familyOf, rowTitle, sessionFamilies, sideSessionsUnder } from '../shared/outside'
+import { boardCardKey, boardFamilies, groupCardKey, keptOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
+import { familyMembers, familyOf, rowTitle, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
@@ -141,7 +141,10 @@ function StartDock({
 }
 
 function Shell({ bridge }: { bridge: OrbitBridge }) {
-  const orbit = useOrbit(bridge)
+  // The Settings section showing; null while Settings is closed. The gear opens General, the bell's All release notes
+  // and the menu bar's release notifications Release notes.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
+  const orbit = useOrbit(bridge, { onSession: () => setSettingsSection(null), onReleaseNotes: () => setSettingsSection('releases') })
   // Setup covers the content area until a preferred agent is chosen or one is installed, and on a first run until its
   // Continue; the tab strip waits under it.
   const agents = useAgents()
@@ -223,7 +226,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // stay on the board past 30 days, so their cards keep their tabs too.
   const { families, now } = useMemo(() => {
     const at = Date.now()
-    return { families: sessionFamilies(boardRows, at, keptOnBoard(orbit.boardLayout)), now: at }
+    return { families: boardFamilies(boardRows, orbit.boardLayout, at), now: at }
   }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
   // Shifts, read on every view: the tab shows while Codex can run workers or any shift is on record, cards and threads
   // link to theirs, and Running now lists their workers at work.
@@ -265,9 +268,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
   // and a live voice conversation are all still there on Back. Any change of view (a search hit, a link) leaves Settings
   // for it, and so does picking a tab, a pin or a hit for the view already under it.
-  // The Settings section showing; null while Settings is closed. The gear opens General, the bell's All release notes
-  // Release notes.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
   const settingsOpen = settingsSection !== null
   const openReleaseNotes = useCallback(() => setSettingsSection('releases'), [])
   // A session opened from elsewhere (the bell) shows: Settings goes even when it was over that same session.

@@ -3,7 +3,8 @@ import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
 import type { ReactNode } from 'react'
 import type { BoardColumn, Placement } from '../../shared/outside'
-import type { StatusKind, NeedsYouReason } from '../../shared/types'
+import { NEEDS_YOU_LABEL } from '../../shared/status'
+import type { StatusKind } from '../../shared/types'
 import { COLUMN_LOOK, placementLook, STATUS_LABEL, STATUS_LOOK } from './look'
 import styles from './Board.module.css'
 
@@ -60,9 +61,6 @@ export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'backg
   )
 }
 
-/** What a Needs you card's reason chip says. */
-const REASON_LABEL: Record<NeedsYouReason, string> = { approval: 'Approval', question: 'Question', text: 'Asked in text' }
-
 /**
  * Why a card in Needs you waits (an approval, a question, or a question asked in text), as a chip in the column's amber;
  * nothing when no reason is known (only a Needs you placement carries one). Its words are its name.
@@ -71,7 +69,7 @@ export function ReasonTag({ reason }: Pick<Placement, 'reason'>) {
   if (!reason) return null
   return (
     <Tag color="warning" className={styles.reason}>
-      {REASON_LABEL[reason]}
+      {NEEDS_YOU_LABEL[reason]}
     </Tag>
   )
 }

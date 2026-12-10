@@ -3,7 +3,7 @@ import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, powerMonitor, powerSaveBlocker, protocol, shell } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, shell, Tray } from 'electron'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
 import type { DatabaseSync } from 'node:sqlite'
@@ -11,7 +11,7 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
 import { chromeFor, chromeInstalled } from './chrome'
-import type { CliProvider, Provider } from '../shared/types'
+import type { CliProvider, OutsideRow, Provider } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
 import { forYouRunHooks } from './foryou/queue'
@@ -80,7 +80,7 @@ import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { listedNotices, nativeNotices } from './notices'
 import { ORBIT_SCHEME } from '../shared/orbitLinks'
 import { Updater } from './updater'
-import { NAVIGATE_PENDING_CHANNEL } from '../shared/navigate'
+import { NAVIGATE_PENDING_CHANNEL, RELEASE_NOTES_PLACE } from '../shared/navigate'
 import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
 import { guardNavigation, onAppReload } from './navigation'
@@ -123,6 +123,9 @@ import { orbitKeeperLaunch } from './keeper/mode'
 import { dotRunOf, drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
 import { getSetting } from './store/settings'
+import { boardLayout } from './store/board'
+import { ATTENTION_ICON, type MenuBarIconImages, PLAIN_ICON } from './menuBar/icons'
+import { MenuBar, type MenuBarState, needsYouItems } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { throttle } from './throttle'
@@ -207,6 +210,7 @@ let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
 let sideSessionWaits: TurnWaits | undefined
 let shellRuns: ShellRuns | undefined
+let menuBar: MenuBar | undefined
 /**
  * Agent installs and Claude Code's sign-in and status reads (each stoppable): a quit kills what still runs and waits,
  * bounded, for its cleanup.
@@ -801,9 +805,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     const bin = codexBinPath()
     return isExecutable(bin) ? bin : null
   }
+  // The board's rows as the window's board reads them (the same arguments ipc.ts lists them with), for the dot's updates
+  // and the menu bar.
+  const readBoardRows = (): OutsideRow[] =>
+    boardRows(db, sources, { waiting: approvals ? (provider, ref) => approvals!.waiting(provider, ref) : undefined, dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
-  // Its updates watch the board's rows as the board reads them (the same arguments ipc.ts lists them with), and hear
-  // every broadcast change; its Agents entry is read again when its run or its state changes.
+  // Its updates watch the board's rows (readBoardRows) and hear every broadcast change; its Agents entry is read again
+  // when its run or its state changes.
   const dotParts = wireDot({
     db,
     adapter: dot,
@@ -813,7 +821,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     dataRoot: orbitHome(),
     broadcast,
     allowed: looksForDot(process.env),
-    rows: () => boardRows(db, sources, { waiting: approvals ? (provider, ref) => approvals!.waiting(provider, ref) : undefined, dot: dotParts.board(), dotTaskIds: dotParts.taskIds() }),
+    rows: readBoardRows,
     standingChanged: () => void standing?.invalidate('dot'),
   })
   dotWiring = dotParts
@@ -975,6 +983,21 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   createWindow()
   // After the window is on its way, so reading the history never holds it up.
   notifications.noteLaunch()
+  // The menu bar icon: what waits on Chad, reachable without the window. Not in smoke, which checks a headless launch.
+  // It reads the board once the launch is ready, after the window's first reads.
+  if (!SMOKE) {
+    const bar = openMenuBar(
+      () => ({ needsYou: needsYouItems(readBoardRows(), boardLayout(db), Date.now()), notifications: notifications.list() }),
+      (sessionsThrough) => notifications.markAllRead(sessionsThrough),
+    )
+    menuBar = bar
+    onBroadcast((event) => bar.changed(event))
+    // A launch that fails is reported by its own handler; the icon then never reads.
+    ready.then(
+      () => bar.start(),
+      () => {},
+    )
+  }
   app.on('activate', () => {
     // Not during a quit's teardown, which has closed the windows for good.
     if (!quitGuard.quitting && BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -1104,7 +1127,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
           const claude = appStates.get('claude')
           if (claude) claudeAppState = claude
           invalidateAfterScan(hub, claude !== undefined)
-          gitProgress?.refreshNow().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
+          // Git progress shows only in a window on screen: with just the menu bar, or Orbit hidden, none is read (a window's
+          // focus scan catches up).
+          if (inView()) {
+            gitProgress?.refreshNow().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
+          }
         },
         // Session rename, app to Orbit: the sessions a scan found named by their app (or whose Orbit rename landed there)
         // re-read in every view that shows them, each view told once per scan; onChange, called after, already covers
@@ -1119,7 +1146,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         orbitHold: (runId) => supervisor.orbitHold(runId),
         releaseWhenIdle: (runId) => supervisor.releaseWhenIdle(runId),
         continuedElsewhere: (runId) => supervisor.continuedElsewhere(runId),
-        hasWindow: () => BrowserWindow.getAllWindows().length > 0,
+        // Sessions are read while anything shows them: a window, or the menu bar, which shows Needs you with none open.
+        shown: () => menuBar !== undefined || BrowserWindow.getAllWindows().length > 0,
       })
       watcher.start()
       // Open Linear tickets' states, re-read every ten minutes through the housekeeping lookup (read only, Claude's own
@@ -1230,6 +1258,7 @@ app.on('before-quit', (event) => {
   }
   speech?.cancelAll()
   gemini?.dispose()
+  menuBar?.dispose()
   // The dot's sync, its socket and any sign-in read under way stop.
   stopDotListening?.()
   stopTodoRows?.()
@@ -1302,6 +1331,52 @@ async function prepareQuit(): Promise<void> {
   // Claude and Codex turns still running go on without Orbit, each adapter deciding what of its own outlives the quit;
   // Codex once the launch's stop of the last Codex watcher settled, since its letting go may start the watcher again.
   if (claude && codex) await letRunsGo([claude, codex], QUIT_MS, watcherStopped)
+}
+
+/** The menu bar icon at both of macOS's scales, as a template image: macOS draws it in the menu bar's color. */
+function menuBarImage({ x1, x2 }: MenuBarIconImages): Electron.NativeImage {
+  const icon = nativeImage.createEmpty()
+  icon.addRepresentation({ scaleFactor: 1, dataURL: x1 })
+  icon.addRepresentation({ scaleFactor: 2, dataURL: x2 })
+  icon.setTemplateImage(true)
+  return icon
+}
+
+/** Orbit's menu bar icon, reading `state` for its dot and menu; its items open sessions and Orbit through deepLinks. */
+function openMenuBar(state: () => MenuBarState, markRead: (sessionsThrough: number | null) => void): MenuBar {
+  const plain = menuBarImage(PLAIN_ICON)
+  const attention = menuBarImage(ATTENTION_ICON)
+  const tray = new Tray(plain)
+  return new MenuBar({
+    tray: {
+      setAttention: (on) => tray.setImage(on ? attention : plain),
+      setToolTip: (text) => tray.setToolTip(text),
+      onClick: (listener) => {
+        tray.on('click', listener)
+        tray.on('right-click', listener)
+      },
+      popUp: (template) => tray.popUpContextMenu(Menu.buildFromTemplate(template)),
+      destroy: () => tray.destroy(),
+    },
+    state,
+    actions: {
+      session: (key) => deepLinks.showPlace(key),
+      // A notification's session Orbit no longer lists still brings Orbit forward, where the bell lists it.
+      link: (href) => {
+        try {
+          deepLinks.follow(href)
+        } catch (err) {
+          console.warn(`[orbit] the menu bar could not open ${href}: ${errorMessage(err)}`)
+          deepLinks.show()
+        }
+      },
+      releaseNotes: () => deepLinks.showPlace(RELEASE_NOTES_PLACE),
+      show: () => void deepLinks.show(),
+      markRead,
+      quit: () => app.quit(),
+    },
+    log: (message) => console.error(message),
+  })
 }
 
 app.on('window-all-closed', () => {

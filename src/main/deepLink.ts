@@ -73,7 +73,7 @@ export class DeepLinks {
     this.early = []
   }
 
-  /** The session key of the link waiting to be shown, cleared as it is taken; null when none waits. */
+  /** What waits to be shown (a session key, or RELEASE_NOTES_PLACE: showPlace), cleared as it is taken; null when nothing does. */
   take(): string | null {
     const key = this.pending
     this.pending = null
@@ -83,6 +83,20 @@ export class DeepLinks {
   /** Brings Orbit's window forward (restored, focused), opening one when none is; nothing before the app is ready. */
   show(): LinkWindow | null {
     return this.deps ? this.bringForward(this.deps) : null
+  }
+
+  /**
+   * Brings Orbit's window forward showing `key`: a session key (`outside:<id>`, `run:<id>`), or RELEASE_NOTES_PLACE. It
+   * waits for the page to take it, as a link's session does; nothing before the app is ready or once closed.
+   */
+  showPlace(key: string): void {
+    if (this.deps) this.place(this.deps, key)
+  }
+
+  /** Leaves `key` for the page to take and tells it, bringing the window forward (a page still loading takes it once loaded). */
+  private place(deps: DeepLinkDeps, key: string): void {
+    this.pending = key
+    this.bringForward(deps).webContents.send(NAVIGATE_CHANNEL)
   }
 
   private bringForward(deps: DeepLinkDeps): LinkWindow {
@@ -117,9 +131,7 @@ export class DeepLinks {
     if (!link) return 'not orbit://session/<provider>/<session id>'
     const ref = deps.resolve(link)
     if (!ref) return `Orbit lists no ${link.provider} session ${link.ref}`
-    this.pending = sessionKey(ref)
-    // A page still loading has no listener yet; it takes the link once its first load is in.
-    this.bringForward(deps).webContents.send(NAVIGATE_CHANNEL)
+    this.place(deps, sessionKey(ref))
     return null
   }
 }
