@@ -1,13 +1,20 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { RatioChip } from '../../src/renderer/usage/RatioChip'
+import { formatMoment } from '../../src/renderer/usage/format'
 import { WeekHoursProvider } from '../../src/renderer/usage/useWeekHours'
 import { SCHEDULE_KEY, type WeekHours } from '../../src/shared/schedule'
 import type { FixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { pollUntil, tooltipOf } from './tooltip'
+
+// The chip's hover words, spied on: each call is a render of the chip (its tooltip names when the week began).
+vi.mock('../../src/renderer/usage/format', async (original) => {
+  const real = await original<typeof import('../../src/renderer/usage/format')>()
+  return { ...real, formatMoment: vi.fn(real.formatMoment) }
+})
 
 const HOUR = 3_600_000
 /** Two days ago at 4:00 PM local, as the week's start, named by its weekday. */
@@ -17,6 +24,7 @@ start.setHours(16, 0, 0, 0)
 const WEEK_START = start.getTime()
 const SINCE = `since ${start.toLocaleDateString('en-US', { weekday: 'short' })} 4:00 PM`
 const HOURS: WeekHours = { weekStart: WEEK_START, agentMs: 61 * HOUR, humanMs: 24 * HOUR, ratio: 61 / 24, previousRatio: 1.8 }
+const REPLY = { kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {} } as const
 
 function renderChip(hours: WeekHours, ui: ReactNode = <RatioChip />) {
   const bridge = createFixtureBridge({ hours })
@@ -78,7 +86,7 @@ describe('RatioChip', () => {
       HOURS,
       <>
         <SessionComposer mode={{ kind: 'start', onStart: async () => {}, folders: async () => ['/w'], chooseFolder: async () => null, settings }} />
-        <SessionComposer mode={{ kind: 'reply', model: null, provider: 'claude', folder: '/w', onReply: async () => {} }} />
+        <SessionComposer mode={REPLY} />
       </>,
     )
     await pollUntil(() => expect(screen.getAllByRole('group', { name: /hours/ })).toHaveLength(2))
@@ -97,6 +105,20 @@ describe('RatioChip', () => {
       expect(row).toContainElement(plus)
       expect(right).not.toContainElement(plus)
     })
+  })
+
+  it('typing in the composer never renders it again, while a new read of the hours still shows', async () => {
+    const bridge = renderChip(HOURS, <SessionComposer mode={REPLY} />)
+    await pollUntil(() => expect(chip()).toHaveTextContent('2.5x'))
+    const before = vi.mocked(formatMoment).mock.calls.length
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    for (const text of ['F', 'Fi', 'Fix', 'Fix t', 'Fix the', 'Fix the build']) fireEvent.change(box, { target: { value: text } })
+    expect(box).toHaveValue('Fix the build')
+    expect(vi.mocked(formatMoment).mock.calls.length).toBe(before)
+    // Memoized on its hours, not frozen: the next read's ratio shows.
+    bridge.hours.get = async () => ({ ...HOURS, humanMs: 30 * HOUR, ratio: 61 / 30 })
+    act(() => bridge.setUsage({}))
+    await pollUntil(() => expect(chip()).toHaveTextContent('2.0x'))
   })
 
   it('shows nothing outside a WeekHoursProvider', () => {
