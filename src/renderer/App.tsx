@@ -557,6 +557,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             opened={orbit.opened}
                             drafts={threadDrafts}
                             sideCosts={sideCosts}
+                            wideDefault={orbit.threadWidth === 'wide'}
                             onBack={() => void orbit.select(BOARD)}
                             onShow={(ref) => void orbit.select(sessionView(ref))}
                             // New Child Session starts under the card's top session, so it joins this card's tabs. A card
@@ -633,6 +634,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     onTopLabels={orbit.setTopLabels}
                     railLabels={orbit.railLabels}
                     onRailLabels={orbit.setRailLabels}
+                    threadWidth={orbit.threadWidth}
+                    threadWidthError={orbit.threadWidthError}
+                    onThreadWidth={orbit.setThreadWidth}
                     settings={bridge.settings}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}

@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
-import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, Plus, SquareTerminal } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
@@ -93,6 +93,8 @@ export interface ThreadViewProps {
    * own, as the card does; none when it has none or sits on no card.
    */
   sideCosts?: readonly (SessionCost | undefined)[]
+  /** Whether the thread opens wide (Settings' Session width) until this session's own toggle says otherwise. */
+  wideDefault?: boolean
 }
 
 interface ThreadCard {
@@ -114,7 +116,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false, drafts, sideCosts }: ThreadViewProps) {
+export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, onStarted, card = null, opened = false, drafts, sideCosts, wideDefault = false }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [data, setData] = useState<SessionThread | null>(null)
@@ -126,8 +128,10 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
   const moveTo = (next: SessionRef, sent?: string) => {
     voiceFollow(next, sent)
     // The session goes on under its new ref, and so does its draft: what was typed for it, or a reply still going out,
-    // whose clear then lands in the box the view moves to.
+    // whose clear then lands in the box the view moves to. So does its width, when it was toggled.
     if (drafts) moveDraft(drafts, key, sessionKey(next))
+    const toggled = wideSessions.get(key)
+    if (toggled !== undefined) wideSessions.set(sessionKey(next), toggled)
     onShow(next)
   }
 
@@ -283,6 +287,12 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
     redraw()
   }
   const terminalReady = data?.folder != null
+  // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
+  const wide = wideSessions.get(key) ?? wideDefault
+  const setWide = (next: boolean) => {
+    wideSessions.set(key, next)
+    redraw()
+  }
   // Relative paths in the thread (images, file links) are where the session works now: a worktree it moved into.
   const pathsFolder = data?.workFolder ?? data?.folder ?? null
   // Starts as Fresh; `/clear` in the composer opens it too.
@@ -422,7 +432,7 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
 
   return (
     // The viewer steps through every image on the page: the thread's, and those in the cards waiting on Chad.
-    <div className={styles.view} data-image-scope="">
+    <div className={styles.view} data-image-scope="" data-wide={wide || undefined}>
       <div className={styles.bar}>
         <div className={styles.measure}>
           <div className={styles.topRow}>
@@ -456,6 +466,18 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
                 tabIndex={terminalReady ? undefined : -1}
                 aria-hidden={terminalReady ? undefined : true}
                 onClick={() => setTerminalOpen(!terminalOpen)}
+              />
+            </HoverTooltip>
+            <HoverTooltip content={wide ? 'Standard width' : 'Wide'} focusable={false}>
+              <Button
+                hierarchy="ghost"
+                size="xs"
+                iconOnly
+                startIcon={<MoveHorizontal />}
+                aria-label="Wide"
+                aria-pressed={wide}
+                className={ACCENT_ICON}
+                onClick={() => setWide(!wide)}
               />
             </HoverTooltip>
             {card && (
@@ -658,6 +680,8 @@ export function ThreadView({ bridge, sessionRef, onBack, onShow, parent = null, 
 
 /** The sessions whose terminal panel is open in this window, so it stays open across leaving and coming back. */
 const openTerminals = new Set<string>()
+/** The sessions toggled wide or not in this window, each kept as left; the others follow Settings' Session width. */
+const wideSessions = new Map<string, boolean>()
 
 /**
  * Title, where it runs, what it is doing, and the ways out: the app it lives in and the terminal command. A renamable

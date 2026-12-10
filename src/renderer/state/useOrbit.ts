@@ -12,7 +12,7 @@ import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
-import type { Layout, NavLabels, View, ViewIntent, VoiceStart } from '../views'
+import type { Layout, NavLabels, ThreadWidth, View, ViewIntent, VoiceStart } from '../views'
 import { useSettingsChoice } from './useSettingsChoice'
 import { clampRailWidth, RAIL_DEFAULT } from '../tabs/railSize'
 
@@ -34,6 +34,10 @@ const readRailWidth = async (settings: OrbitBridge['settings']): Promise<number>
   const stored = await settings.get(RAIL_WIDTH_KEY)
   return stored ? clampRailWidth(Number(stored)) : RAIL_DEFAULT
 }
+export const THREAD_WIDTH_KEY = 'ui.threadWidth'
+/** The stored default thread width; anything but 'wide' is the reading measure. */
+const readThreadWidth = async (settings: OrbitBridge['settings']): Promise<ThreadWidth> =>
+  (await settings.get(THREAD_WIDTH_KEY)) === 'wide' ? 'wide' : 'standard'
 export const SELECTED_KEY = 'ui.selected'
 /** How long after the last session change (a 'sessions' or 'outside' broadcast) the Sites tab reads its list again. */
 export const SITES_SESSION_READ_MS = 1_000
@@ -87,6 +91,7 @@ export function useOrbit(bridge: OrbitBridge) {
   const topLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readTopLabels)
   const railLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readRailLabels)
   const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
+  const threadWidth = useSettingsChoice<ThreadWidth>(bridge.settings, 'standard', readThreadWidth)
   /** The stored view key ('board', 'for-you', a session's); see views.ts. */
   const [selectedSetting, setSelectedSetting] = useState<string | null>(null)
   /** A one-shot intent carried by the last navigation (with its view's key), until that view consumes it. */
@@ -391,8 +396,9 @@ export function useOrbit(bridge: OrbitBridge) {
   const shared = (row: OutsideRow) => worktreeShared(row, [...outside, ...sessionRows], boardLayout, doneAt.current, Date.now())
 
   return {
-    // Ready once the stored layout, labels and rail width are applied too, so the shell never shows its defaults first.
-    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready,
+    // Ready once the stored layout, labels, rail width and thread width are applied too, so the shell never shows its
+    // defaults first.
+    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready && threadWidth.ready,
     /** Main's launch has finished; until then a session's thread is not read. */
     launched,
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
@@ -420,6 +426,9 @@ export function useOrbit(bridge: OrbitBridge) {
     /** The left rail's width with its names showing; a failed save puts the stored width back with its error. */
     railWidth: railWidth.value,
     railWidthError: railWidth.error,
+    /** How wide a session's thread opens, until its own toggle says otherwise; a failed save puts the stored one back. */
+    threadWidth: threadWidth.value,
+    threadWidthError: threadWidth.error,
     /** What the content area shows. */
     view,
     /** The one-shot intent of the last navigation, while its view shows and until consumeIntent clears it. */
@@ -432,6 +441,7 @@ export function useOrbit(bridge: OrbitBridge) {
     setTopLabels: (next: NavLabels) => topLabels.write(next, [[TOP_LABELS_KEY, next]]),
     setRailLabels: (next: NavLabels) => railLabels.write(next, [[RAIL_LABELS_KEY, next]]),
     setRailWidth: (next: number) => railWidth.write(next, [[RAIL_WIDTH_KEY, String(next)]]),
+    setThreadWidth: (next: ThreadWidth) => threadWidth.write(next, [[THREAD_WIDTH_KEY, next]]),
     /** Opening resolves or rejects to the card, which shows its own error. */
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */

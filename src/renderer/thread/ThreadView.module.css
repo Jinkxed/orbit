@@ -1,5 +1,8 @@
 /* The thread scrolls; the composer stays on the bottom edge, as on the board. */
 .view {
+  /* The reading measure. The board's composer (App.module.css) and the usage corner's gutter (UsageCorner) are sized
+     to the same 800px by hand: change them together. */
+  --measure: 800px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -11,6 +14,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* A classic scrollbar's room is kept whether or not the thread overflows, as the bar above keeps it, so the two
+     measures line up and the thread does not shift once it starts to scroll. Overlay scrollbars take none. */
+  scrollbar-gutter: stable;
   /* Sized for the left-off marker, which sits in the gutter only when the thread is wide enough to have one. */
   container-type: inline-size;
 }
@@ -19,14 +25,25 @@
 .measure {
   box-sizing: border-box;
   width: 100%;
-  max-width: 800px;
+  max-width: var(--measure);
   margin: 0 auto;
   padding: 0 var(--padding-2xl);
+}
+
+/* Wide: the bar and the thread take the width less a 120px gutter on each side for the left-off label (the 1040px
+   container query below is 800 + 2 x 120), never narrower than the reading measure. The composer keeps the reading
+   measure: the usage corner sits in the gutter beside it (UsageCorner). */
+.view[data-wide] .bar > .measure,
+.view[data-wide] .scroll > .measure {
+  max-width: max(var(--measure), calc(100% - 240px));
 }
 
 /* Back to the board, New Child Session and Mark done, above the scrolling thread so they stay in view however long it runs. */
 .bar {
   flex: none;
+  /* The scroller's gutter (.scroll), so the bar's measure is the thread's below it. */
+  overflow: hidden;
+  scrollbar-gutter: stable;
   padding: var(--padding-xl) 0 var(--padding-md);
 }
 
@@ -340,6 +357,7 @@
   white-space: nowrap;
 }
 
+/* 1040px: the reading measure and a 120px gutter each side, the wide measure's gutter too. */
 @container (max-width: 1040px) {
   .leftOffLabel {
     position: static;

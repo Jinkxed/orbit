@@ -1,5 +1,5 @@
 import { Button, Text, ToggleGroup, VerticalTabs } from '@orbit/design-system'
-import { ArrowLeft, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
+import { ArrowLeft, FoldHorizontal, MoveHorizontal, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
@@ -16,7 +16,7 @@ import { ScheduleSettings } from './ScheduleSettings'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
-import type { Layout, NavLabels } from './views'
+import type { Layout, NavLabels, ThreadWidth } from './views'
 import styles from './Settings.module.css'
 
 const LAYOUTS = [
@@ -27,6 +27,11 @@ const LAYOUTS = [
 const NAV_LABELS = [
   { value: 'text', label: 'Text', icon: <Type /> },
   { value: 'icons', label: 'Icons', icon: <Shapes /> },
+] as const
+
+const THREAD_WIDTHS = [
+  { value: 'standard', label: 'Standard', icon: <FoldHorizontal /> },
+  { value: 'wide', label: 'Wide', icon: <MoveHorizontal /> },
 ] as const
 
 /** `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes. */
@@ -50,7 +55,7 @@ const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
  * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
- * whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
+ * how wide a session's thread opens, whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
  * presence, whether it is shown, and its usage; Schedule the work days and hours behind the agents-to-you hours ratio,
  * with this week's; Approvals the Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, Export (where session history lives and how to reach it without Orbit), and Experimental (the
@@ -67,6 +72,9 @@ export function SettingsPage({
   onTopLabels,
   railLabels,
   onRailLabels,
+  threadWidth,
+  threadWidthError,
+  onThreadWidth,
   settings,
   approvalHook,
   chrome,
@@ -90,6 +98,11 @@ export function SettingsPage({
    * the rail's own button does. */
   railLabels: NavLabels
   onRailLabels(labels: NavLabels): void
+  /** How wide a session's thread opens; its own toggle widens or narrows one session from there. */
+  threadWidth: ThreadWidth
+  /** Why the last Session width pick was not saved, until the next pick. */
+  threadWidthError?: string | null
+  onThreadWidth(width: ThreadWidth): void
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
@@ -160,6 +173,18 @@ export function SettingsPage({
                 onValueChange={(v) => onRailLabels(v as NavLabels)}
               />
             </div>
+            <div className={styles.row}>
+              <Text variant="body-sm" tone="secondary">
+                Session width
+              </Text>
+              <ToggleGroup
+                aria-label="Session width"
+                items={THREAD_WIDTHS}
+                value={threadWidth}
+                onValueChange={(v) => onThreadWidth(v as ThreadWidth)}
+              />
+            </div>
+            {threadWidthError && <SettingsError error={threadWidthError} />}
             <OpenStartedPicker settings={settings} />
             <HousekeepingPicker settings={settings} />
             <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />

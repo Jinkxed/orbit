@@ -775,6 +775,17 @@ describe('ThreadView', () => {
     expect(within(screen.getByRole('list', { name: 'Thread' })).getByText('Also check logout')).toBeInTheDocument()
   })
 
+  it("a session's Wide toggle goes with it to where a held reply moved it", async () => {
+    const from: SessionRef = { type: 'outside', id: 'o-wide' }
+    const to: SessionRef = { type: 'run', id: 'fork-wide' }
+    const { emit, view } = show(thread({ ref: from, held: [{ text: 'x', images: [], shells: [], error: null }] }), from)
+    fireEvent.click(await screen.findByRole('button', { name: 'Wide' }))
+    act(() => emit({ kind: 'thread', key: 'outside:o-wide', movedTo: to }))
+    view.unmount()
+    show(thread({ ref: to }), to)
+    expect(await screen.findByRole('button', { name: 'Wide' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('moves to where a held reply went once it is sent', async () => {
     const { emit, onShow } = show(thread({ ref: OUTSIDE_REF, held: [{ text: 'x', images: [], shells: [], error: null }] }), OUTSIDE_REF)
     await screen.findByRole('region', { name: 'Held reply' })

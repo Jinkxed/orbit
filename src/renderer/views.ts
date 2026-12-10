@@ -7,6 +7,9 @@ export type Layout = 'top' | 'left'
 /** How the navigation's tabs read, in either layout: their names, or only their icons (the name in a tooltip). */
 export type NavLabels = 'text' | 'icons'
 
+/** How wide a session's thread reads: the reading measure, or the window's width less a gutter on each side. */
+export type ThreadWidth = 'standard' | 'wide'
+
 /** What the content area shows: the board, Tasks, Agents, Sites, or one board session's thread. */
 export type View =
   | { kind: 'board' }
