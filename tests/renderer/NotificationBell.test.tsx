@@ -42,9 +42,15 @@ const bell = () => screen.getByRole('button', { name: /^Notifications/ })
 const dot = () => bell().parentElement!.querySelector('[data-unread-dot]')
 const panel = () => screen.queryByRole('group', { name: 'Notifications' })
 
+type BellProps = Parameters<typeof NotificationBell>[0]
+
+/** The bell on `bridge`, each handler a no-op unless `props` gives one. */
+const renderOn = (bridge: BellProps['bridge'], props: Partial<Omit<BellProps, 'bridge'>> = {}) =>
+  render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} {...props} />)
+
 async function renderBell(notifications: OrbitNotification[], onAllReleaseNotes = () => {}, onSessionOpened = () => {}) {
   const bridge = createFixtureBridge({ notifications })
-  render(<NotificationBell bridge={bridge} onAllReleaseNotes={onAllReleaseNotes} onSessionOpened={onSessionOpened} />)
+  renderOn(bridge, { onAllReleaseNotes, onSessionOpened })
   await act(async () => {})
   return bridge
 }
@@ -118,7 +124,7 @@ describe('NotificationBell', () => {
   it('a list that cannot be read says why, not that there is nothing', async () => {
     const bridge = createFixtureBridge({ notifications: [] })
     vi.spyOn(bridge.notifications, 'list').mockRejectedValue(new Error('database is locked'))
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     await act(async () => {})
     fireEvent.click(bell())
     expect(within(panel()!).getByRole('alert')).toHaveTextContent('Could not read notifications: database is locked')
@@ -215,7 +221,7 @@ describe('NotificationBell following main', () => {
 
   it("shows and clears the dot on main's 'notifications' change, without opening the bell", async () => {
     const { bridge, state, tell } = liveBridge([note('0.1.1', true)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     await act(async () => {})
     expect(dot()).toBeNull()
     // An update launched: main lists a new, unread release.
@@ -234,7 +240,7 @@ describe('NotificationBell following main', () => {
     const { bridge, list } = liveBridge([])
     const first = deferred<OrbitNotification[]>()
     list.mockReturnValueOnce(first.promise)
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     fireEvent.click(bell())
     expect(panel()).not.toBeNull()
     expect(bridge.notifications.markAllRead).not.toHaveBeenCalled()
@@ -245,7 +251,7 @@ describe('NotificationBell following main', () => {
 
   it('another kind of change does not read the list again', async () => {
     const { bridge, state, list, tell } = liveBridge([note('0.1.1', true)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     await act(async () => {})
     expect(list).toHaveBeenCalledTimes(1)
     state.now = [note('0.1.2', false)]
@@ -257,7 +263,7 @@ describe('NotificationBell following main', () => {
 
   it('open while Orbit is out of sight, it leaves what arrives unread until the window is back in front', async () => {
     const { bridge, state, tell } = liveBridge([note('0.1.1', true)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     await act(async () => {})
     fireEvent.click(bell())
     windowFocused.mockReturnValue(false)
@@ -276,14 +282,14 @@ describe('NotificationBell following main', () => {
     const bridge = createFixtureBridge({ notifications: [note('0.1.2', false)] })
     const heard: ChangeEvent[] = []
     bridge.onChange((e) => heard.push(e))
-    await bridge.notifications.markAllRead(null)
-    await bridge.notifications.markAllRead(null)
+    await bridge.notifications.markAllRead({ sessions: null, update: null })
+    await bridge.notifications.markAllRead({ sessions: null, update: null })
     expect(heard.filter((e) => e.kind === 'notifications')).toHaveLength(1)
   })
 
   it("the fixture bridge's markAllRead reads sessions' notifications only up to the one given, by number", async () => {
     const bridge = createFixtureBridge({ notifications: [sent(10, 'Ten', '', 1, false), sent(9, 'Nine', '', 2, false)] })
-    await bridge.notifications.markAllRead(9)
+    await bridge.notifications.markAllRead({ sessions: 9, update: null })
     expect((await bridge.notifications.list()).map((n) => [n.title, n.read])).toEqual([
       ['Ten', false],
       ['Nine', true],
@@ -292,10 +298,43 @@ describe('NotificationBell following main', () => {
 
   it('marks read only up to the newest session notification it lists', async () => {
     const { bridge } = liveBridge([sent(7, 'Seven', '', 1, false), note('0.1.2', false), sent(3, 'Three', '', 9, false)])
-    render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} />)
+    renderOn(bridge)
     await act(async () => {})
     fireEvent.click(bell())
-    expect(bridge.notifications.markAllRead).toHaveBeenCalledExactlyOnceWith(7)
+    expect(bridge.notifications.markAllRead).toHaveBeenCalledExactlyOnceWith({ sessions: 7, update: null })
+  })
+})
+
+describe('NotificationBell: a downloaded update', () => {
+  it('lists it first, unread, and a click restarts into it, held until the install answers', async () => {
+    const install = deferred<void>()
+    const onInstallUpdate = vi.fn(() => install.promise)
+    const bridge = createFixtureBridge({ notifications: [sent(1, 'Build finished', '', 1, true)], update: '0.2.0' })
+    renderOn(bridge, { onInstallUpdate })
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 1 unread'))
+    windowFocused.mockReturnValue(false)
+    fireEvent.click(bell())
+    const rows = await within(panel()!).findAllByRole('button')
+    expect(rows[0]).toHaveTextContent('Orbit 0.2.0 is ready to install')
+    expect(rows[0]).toHaveTextContent('Restart to update')
+    expect(rows[1]).toHaveTextContent('Build finished')
+    fireEvent.click(rows[0]!)
+    fireEvent.click(rows[0]!)
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1)
+    expect(rows[0]).toBeDisabled()
+    expect(rows[0]).toHaveTextContent('Restarting…')
+    await act(async () => install.resolve())
+    expect(rows[0]).toBeEnabled()
+    expect(rows[0]).toHaveTextContent('Restart to update')
+  })
+
+  it('opening the bell marks it read, and the dot goes', async () => {
+    const bridge = createFixtureBridge({ notifications: [], update: '0.2.0' })
+    renderOn(bridge)
+    await waitFor(() => expect(dot()).not.toBeNull())
+    fireEvent.click(bell())
+    await waitFor(() => expect(dot()).toBeNull())
+    expect((await bridge.notifications.list()).map((n) => [n.id, n.read])).toEqual([['update:0.2.0', true]])
   })
 })
 
@@ -306,7 +345,7 @@ describe('NotificationBell in the navigation', () => {
     before(bridge)
     render(<App bridge={bridge} />)
     await screen.findByRole('button', { name: 'Settings' })
-    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 2 unread'))
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 3 unread'))
     return bridge
   }
 
@@ -319,7 +358,7 @@ describe('NotificationBell in the navigation', () => {
     // Found once the layout is in: the rail mounts its foot anew.
     if (layout === 'left') await screen.findByRole('navigation', { name: 'Main navigation' })
     await screen.findByRole('button', { name: 'Restart to update to 0.2.0' })
-    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 2 unread'))
+    await waitFor(() => expect(bell()).toHaveAccessibleName('Notifications, 3 unread'))
     const arrow = screen.getByRole('button', { name: 'Restart to update to 0.2.0' })
     const gear = screen.getByRole('button', { name: 'Settings' })
     expect(before(arrow, bell())).toBe(true)

@@ -402,6 +402,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setActionError(errorMessage(err))
     }
   }, [])
+  // Stable, so the bell's memo holds (it takes this as a prop).
+  const installUpdate = useCallback(() => act(() => bridge.updates.install()), [act, bridge])
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
@@ -488,7 +490,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** Opens a board session's thread. */
     viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
-    installUpdate: () => act(() => bridge.updates.install()),
+    installUpdate,
     /**
      * Starts a session from the board's composer; opens its thread unless Settings says to run it in the background.
      * Started by voice, its thread always opens and its voice carries on there. Rejects to the composer.

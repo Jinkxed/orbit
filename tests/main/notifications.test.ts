@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   FIRST_SEEN_VERSION_KEY,
+  LAST_READ_UPDATE_KEY,
   LAST_READ_VERSION_KEY,
   MAX_NOTIFICATIONS,
   Notifications,
@@ -39,15 +40,15 @@ const NONE: ReleaseNotes = { releases: null, error: null }
  * Orbit at `version` launching over this test's database, as each launch opens it (a new store over the same file),
  * carrying `notes`.
  */
-function launch(version: string, notes: ReleaseNotes, onChange?: () => void): Notifications {
+function launch(version: string, notes: ReleaseNotes, onChange?: () => void, ready?: () => string | null): Notifications {
   db.close()
   db = openDb(join(dir, 'orbit.db'))
-  const store = new Notifications(db, version, () => notes, onChange)
+  const store = new Notifications(db, version, () => notes, { onChange, ready })
   store.noteLaunch()
   return store
 }
 
-/** Each notification listed: a release by its version, a session's by its title. */
+/** Each notification listed: a release by its version, a session's or an update's by its title. */
 const named = (n: OrbitNotification) => (n.kind === 'release' ? n.version : n.title)
 const versions = (store: Notifications) => store.list().map(named)
 const releasesIn = (store: Notifications) => store.list().filter((n): n is ReleaseNotification => n.kind === 'release')
@@ -245,9 +246,9 @@ describe('Notifications from sessions', () => {
     const store = launch('0.1.0', NONE)
     store.addSessionNotice(notice('Listed'), at('2026-12-10T09:00:00Z'))
     store.addSessionNotice(notice('Sent since'), at('2026-12-10T09:00:01Z'))
-    store.markAllRead(null)
+    store.markAllRead({ sessions: null, update: null })
     expect(unread(store)).toEqual(['Sent since', 'Listed'])
-    store.markAllRead(1)
+    store.markAllRead({ sessions: 1, update: null })
     expect(unread(store)).toEqual(['Sent since'])
   })
 
@@ -323,5 +324,49 @@ describe('readReleaseNotes', () => {
     expect(load()).toBe(first)
     expect(error).toHaveBeenCalledTimes(1)
     error.mockRestore()
+  })
+})
+
+describe('A downloaded update', () => {
+  const notice = (title: string) => ({ title, body: '', session: 'Fix the flaky suite', link: 'orbit://session/claude/abc' })
+
+  it('is listed first, unread, while it waits, and not at all when none does', () => {
+    let ready: string | null = null
+    const store = launch('0.1.108', history(...releasesUpTo(108)), undefined, () => ready)
+    store.addSessionNotice(notice('Build finished'), Date.parse('2030-01-01T00:00:00Z'))
+    expect(versions(store)).toEqual(['Build finished'])
+    ready = '0.1.109'
+    expect(store.list()[0]).toEqual({ id: 'update:0.1.109', kind: 'update', title: 'Orbit 0.1.109 is ready to install', version: '0.1.109', read: false })
+    expect(versions(store)).toEqual(['Orbit 0.1.109 is ready to install', 'Build finished'])
+    expect(unread(store)).toEqual(['Orbit 0.1.109 is ready to install', 'Build finished'])
+  })
+
+  it('marking read reads it, tells once, keeps it read across launches, and a newer download is unread again', () => {
+    let ready: string | null = '0.1.109'
+    const onChange = vi.fn()
+    const store = launch('0.1.108', NONE, onChange, () => ready)
+    // A list that did not show it (it arrived since) leaves it unread.
+    store.markAllRead({ sessions: null, update: null })
+    store.markAllRead({ sessions: null, update: '0.1.108' })
+    expect(unread(store)).toEqual(['Orbit 0.1.109 is ready to install'])
+    onChange.mockClear()
+    store.markAllRead({ sessions: null, update: '0.1.109' })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(getSetting(db, LAST_READ_UPDATE_KEY)).toBe('0.1.109')
+    expect(unread(store)).toEqual([])
+    store.markAllRead({ sessions: null, update: '0.1.109' })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    const relaunched = launch('0.1.108', NONE, undefined, () => ready)
+    expect(unread(relaunched)).toEqual([])
+    ready = '0.1.110'
+    expect(unread(relaunched)).toEqual(['Orbit 0.1.110 is ready to install'])
+  })
+
+  it('counts within the most listed', () => {
+    const store = launch('0.1.0', NONE, undefined, () => '0.1.1')
+    for (let i = 0; i < MAX_NOTIFICATIONS; i++) store.addSessionNotice(notice(`Notice ${i}`))
+    const listed = store.list()
+    expect(listed).toHaveLength(MAX_NOTIFICATIONS)
+    expect(listed[0]!.kind).toBe('update')
   })
 })

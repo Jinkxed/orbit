@@ -11,6 +11,9 @@ import {
   releaseTitle,
   sessionNoticeId,
   type SessionNotification,
+  type ShownThrough,
+  type UpdateNotification,
+  updateNotification,
 } from '../shared/notifications'
 import { readTextSync } from './jsonl'
 import type { SessionNotice } from './notices'
@@ -27,6 +30,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 export const FIRST_SEEN_VERSION_KEY = 'notifications.firstSeenVersion'
 /** The newest release whose notification has been read: releases after it are unread. */
 export const LAST_READ_VERSION_KEY = 'notifications.lastReadVersion'
+/** The downloaded update whose notification has been read (the bell or the menu showed it). */
+export const LAST_READ_UPDATE_KEY = 'notifications.lastReadUpdate'
 /** The most notifications listed (and session notifications kept); older ones are left out. */
 export const MAX_NOTIFICATIONS = 50
 
@@ -82,7 +87,7 @@ export function releaseNotesLoader(file: string): () => ReleaseNotes {
 }
 
 /** When a notification happened, to order the list: a session's when it was sent, a release's the start of its day (UTC). */
-const orderOf = (n: OrbitNotification): number => Date.parse(n.kind === 'session' ? n.at : `${n.date}T00:00:00Z`)
+const orderOf = (n: ReleaseNotification | SessionNotification): number => Date.parse(n.kind === 'session' ? n.at : `${n.date}T00:00:00Z`)
 
 interface NoticeRow {
   id: number
@@ -102,8 +107,11 @@ interface NoticeRow {
  * data root's settings table), so a note rewritten in a later history shows its new text. Neither ever moves back, so a
  * dev build (version 0.1.0) changes nothing.
  *
- * Sessions' notifications (the notify tool) are kept as sent in the session_notices table, the newest
- * MAX_NOTIFICATIONS of them, each unread until marked read.
+ * Sessions' notifications (the notify tool, and a session entering Needs you) are kept as sent in the session_notices
+ * table, the newest MAX_NOTIFICATIONS of them, each unread until marked read.
+ *
+ * A downloaded update waiting for a restart (`ready`) is listed first while it waits, unread until marked read (the
+ * version read is kept in the settings table), and goes once the restart installs it.
  *
  * `onChange` hears a notification kept and marking read, so the bell can follow them.
  */
@@ -113,8 +121,21 @@ export class Notifications {
     /** The running Orbit's version. */
     private readonly version: string,
     private readonly history: () => ReleaseNotes,
-    private readonly onChange: () => void = () => {},
+    private readonly hooks: {
+      /** Hears a notification kept, and marking read. */
+      onChange?: () => void
+      /** The downloaded update a restart installs, or null when none waits. */
+      ready?: () => string | null
+    } = {},
   ) {}
+
+  private onChange(): void {
+    this.hooks.onChange?.()
+  }
+
+  private ready(): string | null {
+    return this.hooks.ready?.() ?? null
+  }
 
   /**
    * At launch: the first launch of a released build (a plain X.Y.Z version whose own release is in the history it
@@ -131,7 +152,7 @@ export class Notifications {
     }
   }
 
-  /** Keeps a notification a session sent, unread, letting the oldest past MAX_NOTIFICATIONS go. */
+  /** Keeps a notification about a session, unread, letting the oldest past MAX_NOTIFICATIONS go. */
   addSessionNotice(notice: SessionNotice, at: number = Date.now()): void {
     transaction(this.db, () => {
       const { lastInsertRowid } = stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at) VALUES (?, ?, ?, ?, ?)').run(
@@ -148,19 +169,25 @@ export class Notifications {
   }
 
   /**
-   * Every notification, newest first: the releases since the first version seen (none before one is, or without a
-   * readable history) and the sessions'.
+   * Every notification, newest first: a waiting update, then the releases since the first version seen (none before one
+   * is, or without a readable history) and the sessions'.
    */
   list(): OrbitNotification[] {
-    return [...this.releases(), ...this.sessionNotices()].sort((a, b) => orderOf(b) - orderOf(a)).slice(0, MAX_NOTIFICATIONS)
+    const update = this.update()
+    const rest = [...this.releases(), ...this.sessionNotices()].sort((a, b) => orderOf(b) - orderOf(a))
+    return [...(update ? [update] : []), ...rest].slice(0, MAX_NOTIFICATIONS)
   }
 
   /**
-   * Marks the notifications the bell showed read: the newest release listed (or the running version) becomes the last
-   * read, never an older one, and the sessions' up to `sessionsThrough` (the newest the bell listed, its number in
-   * `session:<n>`; null when it listed none; every one when not given), so one sent since stays unread.
+   * Marks the notifications a list showed (`shown`; everything when not given) read: the newest release listed (or the
+   * running version) becomes the last read, never an older one; the waiting update, when it is the one shown; and the
+   * sessions' up to the newest shown. One that arrived since stays unread.
    */
-  markAllRead(sessionsThrough?: number | null): void {
+  markAllRead(shown?: ShownThrough): void {
+    const sessionsThrough = shown?.sessions
+    const update = this.update()
+    const updateRead = update !== null && !update.read && (shown === undefined || shown.update === update.version)
+    if (updateRead) setSetting(this.db, LAST_READ_UPDATE_KEY, update.version)
     const newest = this.releases()[0]?.version ?? this.version
     const lastRead = getSetting(this.db, LAST_READ_VERSION_KEY)
     const releasesRead = lastRead === null || versionOrder(newest, lastRead) > 0
@@ -173,7 +200,13 @@ export class Notifications {
           : stmt(this.db, 'UPDATE session_notices SET read = 1 WHERE read = 0 AND id <= ?').run(sessionsThrough)
         ).changes,
       ) > 0
-    if (releasesRead || noticesRead) this.onChange()
+    if (updateRead || releasesRead || noticesRead) this.onChange()
+  }
+
+  private update(): UpdateNotification | null {
+    const version = this.ready()
+    if (version === null) return null
+    return updateNotification(version, getSetting(this.db, LAST_READ_UPDATE_KEY) === version)
   }
 
   private releases(): ReleaseNotification[] {

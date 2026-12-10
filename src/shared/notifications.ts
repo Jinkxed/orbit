@@ -1,7 +1,8 @@
 /**
  * Orbit's own notifications (the bell in the navigation), and the release history the packaged app carries. Each
- * notification has a kind: `release` (what a newly installed version brought) and `session` (a notification a session
- * sent, the same one macOS shows).
+ * notification has a kind: `release` (what a newly installed version brought), `update` (a downloaded update waiting for
+ * a restart) and `session` (a notification about a session: one it sent, or one entering Needs you, the same one macOS
+ * shows).
  */
 
 /** A release Orbit was updated to since it was first installed here, with its notes from the bundled history. */
@@ -19,7 +20,33 @@ export interface ReleaseNotification {
   read: boolean
 }
 
-/** A notification a session sent (the notify tool): what it says, the session it is from, and the link that opens it. */
+/** A downloaded update, which a restart installs: listed while it waits, unread until the bell or menu showed it. */
+export interface UpdateNotification {
+  /** `update:<version>` */
+  id: string
+  kind: 'update'
+  /** "Orbit 0.1.150 is ready to install" */
+  title: string
+  version: string
+  read: boolean
+}
+
+/** An update notification's title. */
+export const updateTitle = (version: string): string => `Orbit ${version} is ready to install`
+
+/** The notification for downloaded update `version`. */
+export const updateNotification = (version: string, read: boolean): UpdateNotification => ({
+  id: `update:${version}`,
+  kind: 'update',
+  title: updateTitle(version),
+  version,
+  read,
+})
+
+/**
+ * A notification about a session (the notify tool, or the session entering Needs you): what it says, the session it is
+ * about, and the link that opens it.
+ */
 export interface SessionNotification {
   /** `session:<n>`, n counting up as they are sent. */
   id: string
@@ -44,15 +71,28 @@ export const sessionNoticeId = (n: number): string => `${SESSION_PREFIX}${n}`
 /** A session notification's number, the n in its id (sessionNoticeId). */
 export const sessionNoticeNumber = (n: SessionNotification): number => Number(n.id.slice(SESSION_PREFIX.length))
 
-/** The newest session notification in `list` by its number, or null when it has none. */
-export function newestSessionNotice(list: readonly OrbitNotification[]): number | null {
-  let newest: number | null = null
-  for (const n of list) if (n.kind === 'session') newest = Math.max(newest ?? 0, sessionNoticeNumber(n))
-  return newest
+/**
+ * What a list of notifications showed, so marking it read stops there and what arrived since stays unread: its newest
+ * session notification's number, and its update's version (each null when it showed none).
+ */
+export interface ShownThrough {
+  sessions: number | null
+  update: string | null
+}
+
+/** What `list` shows (ShownThrough). */
+export function shownThrough(list: readonly OrbitNotification[]): ShownThrough {
+  let sessions: number | null = null
+  let update: string | null = null
+  for (const n of list) {
+    if (n.kind === 'session') sessions = Math.max(sessions ?? 0, sessionNoticeNumber(n))
+    else if (n.kind === 'update') update = n.version
+  }
+  return { sessions, update }
 }
 
 /** Every kind of notification the bell lists. */
-export type OrbitNotification = ReleaseNotification | SessionNotification
+export type OrbitNotification = ReleaseNotification | UpdateNotification | SessionNotification
 
 /** One published release in the bundled history. */
 export interface Release {

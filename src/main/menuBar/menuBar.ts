@@ -1,7 +1,8 @@
 import type { MenuItemConstructorOptions } from 'electron'
-import { arrangeBoard, boardFamilies, cardTitle, sessionToOpen } from '../../shared/board'
+import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
-import { newestSessionNotice, type OrbitNotification } from '../../shared/notifications'
+import { type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
+import { sessionLink } from '../../shared/orbitLinks'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import { oneLine, plural } from '../../shared/text'
 import { sessionKey } from '../../shared/thread'
@@ -10,11 +11,17 @@ import { throttle } from '../throttle'
 
 /** A card in the board's Needs you column, as the menu lists it. */
 export interface NeedsYouItem {
+  /** The card's board key, which stays while the card does (BoardCard.key). */
+  card: string
   title: string
   /** Why it waits, when known. */
   reason?: NeedsYouReason
   /** The session key (`outside:<id>` or `run:<id>`) of the session a click on its card opens. */
   opens: string
+  /** The orbit:// link of that session; null while it has no provider session (a run just started). */
+  link: string | null
+  /** The card's newest activity (epoch ms, BoardCard.at). */
+  since: number
 }
 
 /** What the menu shows: the board's Needs you cards and the bell's notifications, newest first. */
@@ -31,10 +38,12 @@ export interface MenuBarActions {
   link(href: string): void
   /** Shows Settings > Release notes. */
   releaseNotes(): void
+  /** Restarts Orbit into the downloaded update. */
+  installUpdate(): void
   /** Brings Orbit's window forward, opening one when none is. */
   show(): void
-  /** Marks the notifications read through session notification `sessionsThrough` (Notifications.markAllRead). */
-  markRead(sessionsThrough: number | null): void
+  /** Marks the notifications the menu showed read (Notifications.markAllRead). */
+  markRead(shown: ShownThrough): void
   quit(): void
 }
 
@@ -57,7 +66,18 @@ export function needsYouItems(rows: OutsideRow[], layout: BoardLayout, now: numb
   return arrangeBoard(boardFamilies(rows, layout, now), layout).flatMap((card) => {
     const opens = sessionToOpen(card)
     if (card.column !== 'needs_you' || !opens) return []
-    return [{ title: cardTitle(card).trim() || 'Untitled session', ...(card.reason ? { reason: card.reason } : {}), opens: sessionKey({ type: opens.kind, id: opens.id }) }]
+    // A session's board key is `<provider>:<native ref>`, its link's parts; a run with no provider session yet has none.
+    const key = parseCardKey(opens.cardKey)
+    return [
+      {
+        card: card.key,
+        title: cardTitle(card).trim() || 'Untitled session',
+        ...(card.reason ? { reason: card.reason } : {}),
+        opens: sessionKey({ type: opens.kind, id: opens.id }),
+        link: key?.kind === 'session' ? sessionLink(key.provider, key.nativeRef) : null,
+        since: card.at,
+      },
+    ]
   })
 }
 
@@ -97,8 +117,8 @@ const footer = (actions: MenuBarActions): MenuItemConstructorOptions[] => [
 ]
 
 /**
- * The menu: Needs you (each card opens its session), Notifications (each opens its session, or Settings > Release notes
- * for a release; how many were new when it opened), then Open Orbit and Quit Orbit. A section with nothing in it
+ * The menu: Needs you (each card opens its session), Notifications (each opens its session, Settings > Release notes
+ * for a release, or restarts into a downloaded update; how many were new when it opened), then Open Orbit and Quit Orbit. A section with nothing in it
  * says so rather than disappearing, so the menu keeps its shape. With no state (the read failed) it says so above the
  * footer.
  */
@@ -112,13 +132,13 @@ export function menuBarTemplate(state: MenuBarState | null, actions: MenuBarActi
       click: () => actions.session(item.opens),
     }),
   )
-  const notices = state.notifications.slice(0, MENU_ITEMS_MAX).map(
-    (n): MenuItemConstructorOptions => ({
-      label: oneLine(n.title, LABEL_MAX),
-      ...(n.kind === 'session' && n.body ? { sublabel: oneLine(n.body, LABEL_MAX) } : {}),
-      click: () => (n.kind === 'session' ? actions.link(n.link) : actions.releaseNotes()),
-    }),
-  )
+  const notices = state.notifications.slice(0, MENU_ITEMS_MAX).map((n): MenuItemConstructorOptions => {
+    const label = oneLine(n.title, LABEL_MAX)
+    if (n.kind === 'update') return { label, sublabel: 'Restart to update', click: () => actions.installUpdate() }
+    if (n.kind === 'release') return { label, click: () => actions.releaseNotes() }
+    // What it said and the session it is about, so two alike (Needs you, Approval) tell their sessions apart.
+    return { label, sublabel: oneLine([n.body, n.session].filter(Boolean).join(' · '), LABEL_MAX), click: () => actions.link(n.link) }
+  })
   return [
     heading('Needs you'),
     ...(needs.length ? needs : [heading('Nothing waiting on you')]),
@@ -147,6 +167,8 @@ export interface MenuBarDeps {
   tray: MenuBarTray
   /** Reads what the menu shows now; it may throw (the database), which is logged and leaves the icon as it was. */
   state(): MenuBarState
+  /** Hears each read that succeeded, after the icon shows it (the Needs you notices follow the column through it). */
+  onRead?(state: MenuBarState): void
   actions: MenuBarActions
   log(message: string): void
 }
@@ -193,6 +215,7 @@ export class MenuBar {
     }
     this.deps.tray.setAttention(needsAttention(state))
     this.deps.tray.setToolTip(menuBarTooltip(state))
+    this.deps.onRead?.(state)
     return state
   }
 
@@ -204,7 +227,7 @@ export class MenuBar {
     const shown = state?.notifications.slice(0, MENU_ITEMS_MAX) ?? []
     if (state && shown.some((n) => !n.read) && !state.notifications.slice(MENU_ITEMS_MAX).some((n) => !n.read)) {
       try {
-        this.deps.actions.markRead(newestSessionNotice(shown))
+        this.deps.actions.markRead(shownThrough(shown))
         this.refresh()
       } catch (err) {
         this.deps.log(`[orbit] the menu bar could not mark its notifications read: ${errorMessage(err)}`)

@@ -6,6 +6,7 @@ import {
   type MenuBarActions,
   type MenuBarState,
   type MenuBarTray,
+  type NeedsYouItem,
   menuBarTemplate,
   menuBarTooltip,
   LABEL_MAX,
@@ -15,7 +16,7 @@ import {
   TICK_MS,
 } from '../../src/main/menuBar/menuBar'
 import { EMPTY_LAYOUT } from '../../src/shared/board'
-import type { ReleaseNotification, SessionNotification } from '../../src/shared/notifications'
+import type { ReleaseNotification, SessionNotification, ShownThrough } from '../../src/shared/notifications'
 import { RECENT_MS } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { outsideRow } from '../renderer/helpers'
@@ -26,6 +27,16 @@ const ago = (ms: number): string => new Date(NOW - ms).toISOString()
 /** A session waiting on Chad, active a minute ago. */
 const waiting = (id: string, over: Partial<OutsideRow> = {}): OutsideRow =>
   outsideRow({ id, title: `Session ${id}`, needsYou: true, lastActivityAt: ago(60_000), recordActivityAt: ago(60_000), ...over })
+
+/** A Needs you item as the menu takes one, its card keyed by what it opens. */
+const card = (title: string, opens: string, reason?: NeedsYouItem['reason']): NeedsYouItem => ({
+  card: opens,
+  title,
+  ...(reason ? { reason } : {}),
+  opens,
+  link: null,
+  since: 0,
+})
 
 const session = (n: number, over: Partial<SessionNotification> = {}): SessionNotification => ({
   id: `session:${n}`,
@@ -55,8 +66,9 @@ function fakeActions() {
     session: vi.fn<(key: string) => void>(),
     link: vi.fn<(href: string) => void>(),
     releaseNotes: vi.fn<() => void>(),
+    installUpdate: vi.fn<() => void>(),
     show: vi.fn<() => void>(),
-    markRead: vi.fn<(sessionsThrough: number | null) => void>(),
+    markRead: vi.fn<(shown: ShownThrough) => void>(),
     quit: vi.fn<() => void>(),
   } satisfies MenuBarActions
 }
@@ -79,8 +91,8 @@ describe('needsYouItems', () => {
     ]
     const items = needsYouItems(rows, EMPTY_LAYOUT, NOW)
     expect(items).toHaveLength(2)
-    expect(items).toContainEqual({ title: 'Session a', reason: 'approval', opens: 'outside:a' })
-    expect(items).toContainEqual({ title: 'Session b', opens: 'outside:b' })
+    expect(items).toContainEqual({ card: 'claude:a', title: 'Session a', reason: 'approval', opens: 'outside:a', link: 'orbit://session/claude/a', since: Date.parse(ago(60_000)) })
+    expect(items).toContainEqual({ card: 'codex:b', title: 'Session b', opens: 'outside:b', link: 'orbit://session/codex/b', since: Date.parse(ago(60_000)) })
   })
 
   it('leaves out a session that has waited longer than the board keeps it in Needs you', () => {
@@ -89,22 +101,22 @@ describe('needsYouItems', () => {
     expect(needsYouItems([stale], EMPTY_LAYOUT, NOW - 2 * 60_000)).toHaveLength(1)
   })
 
-  it('names a group card by its label and opens its waiting member', () => {
+  it('names a group card by its label, keeps the group as the card, and opens its waiting member', () => {
     const layout: BoardLayout = { ...EMPTY_LAYOUT, groups: [{ id: 'g', label: 'Billing' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' } }
     const rows = [outsideRow({ id: 'a', lastActivityAt: ago(60_000), recordActivityAt: ago(60_000) }), waiting('b')]
-    expect(needsYouItems(rows, layout, NOW)).toEqual([{ title: 'Billing', opens: 'outside:b' }])
+    expect(needsYouItems(rows, layout, NOW)).toEqual([{ card: 'group:g', title: 'Billing', opens: 'outside:b', link: 'orbit://session/claude/b', since: Date.parse(ago(60_000)) }])
   })
 
-  it('opens a run with no provider session yet by its run, and names an untitled session', () => {
+  it('opens a run with no provider session yet by its run, with no link, and names an untitled session', () => {
     const run = waiting('r1', { kind: 'run', title: '  ', firstMessage: '  ', cardKey: 'run:r1' })
-    expect(needsYouItems([run], EMPTY_LAYOUT, NOW)).toEqual([{ title: 'Untitled session', opens: 'run:r1' }])
+    expect(needsYouItems([run], EMPTY_LAYOUT, NOW)).toEqual([{ card: 'run:r1', title: 'Untitled session', opens: 'run:r1', link: null, since: Date.parse(ago(60_000)) }])
   })
 })
 
 describe('menuBarTemplate', () => {
   it('lists Needs you, then notifications with how many are new, then Open Orbit and Quit Orbit', () => {
     const state: MenuBarState = {
-      needsYou: [{ title: 'Fix the webhook', reason: 'question', opens: 'outside:a' }],
+      needsYou: [card('Fix the webhook', 'outside:a', 'question')],
       notifications: [session(1, { body: 'Tests pass.\nAll of them.' }), release({ read: true })],
     }
     const t = menuBarTemplate(state, fakeActions())
@@ -122,14 +134,14 @@ describe('menuBarTemplate', () => {
     ])
     expect(item(t, 'Needs you').enabled).toBe(false)
     expect(item(t, 'Fix the webhook').sublabel).toBe('Question')
-    expect(item(t, 'Notice 1').sublabel).toBe('Tests pass. All of them.')
+    expect(item(t, 'Notice 1').sublabel).toBe('Tests pass. All of them. · Some session')
     expect(item(t, "What's new in Orbit 0.1.120").sublabel).toBeUndefined()
   })
 
   it('each item does what it says: sessions open by link, a release opens Release notes, the rest act on Orbit', () => {
     const actions = fakeActions()
     const t = menuBarTemplate(
-      { needsYou: [{ title: 'Waiting one', opens: 'run:r1' }], notifications: [session(1), release()] },
+      { needsYou: [card('Waiting one', 'run:r1')], notifications: [session(1), release()] },
       actions,
     )
     click(item(t, 'Waiting one'))
@@ -144,6 +156,17 @@ describe('menuBarTemplate', () => {
     expect(actions.quit).toHaveBeenCalledTimes(1)
   })
 
+  it('lists a downloaded update, which restarts into it, and counts it as new while unread', () => {
+    const actions = fakeActions()
+    const update = { id: 'update:0.2.0', kind: 'update' as const, title: 'Orbit 0.2.0 is ready to install', version: '0.2.0', read: false }
+    const t = menuBarTemplate({ needsYou: [], notifications: [update, release({ read: true })] }, actions)
+    expect(labels(t)).toContain('Notifications (1 new)')
+    expect(item(t, 'Orbit 0.2.0 is ready to install').sublabel).toBe('Restart to update')
+    click(item(t, 'Orbit 0.2.0 is ready to install'))
+    expect(actions.installUpdate).toHaveBeenCalledTimes(1)
+    expect(actions.releaseNotes).not.toHaveBeenCalled()
+  })
+
   it('says when a section is empty, and counts no new notifications when none is unread', () => {
     const t = menuBarTemplate({ needsYou: [], notifications: [release({ read: true })] }, fakeActions())
     expect(labels(t)).toEqual(['Needs you', 'Nothing waiting on you', '---', 'Notifications', "What's new in Orbit 0.1.120", '---', 'Open Orbit', '---', 'Quit Orbit'])
@@ -153,7 +176,7 @@ describe('menuBarTemplate', () => {
 
   it(`lists the first ${MENU_ITEMS_MAX} of each section and says how many more are in Orbit, which opens it`, () => {
     const actions = fakeActions()
-    const needsYou = Array.from({ length: MENU_ITEMS_MAX + 2 }, (_, i) => ({ title: `Waiting ${i}`, opens: `run:${i}` }))
+    const needsYou = Array.from({ length: MENU_ITEMS_MAX + 2 }, (_, i) => card(`Waiting ${i}`, `run:${i}`))
     const notifications = Array.from({ length: MENU_ITEMS_MAX + 1 }, (_, i) => session(i + 1, { read: true }))
     const t = menuBarTemplate({ needsYou, notifications }, actions)
     expect(labels(t).filter((l) => l.startsWith('Waiting '))).toHaveLength(MENU_ITEMS_MAX)
@@ -167,7 +190,7 @@ describe('menuBarTemplate', () => {
 describe('labels', () => {
   it('puts a title and a body on one line, cut to the label length with an ellipsis', () => {
     const long = 'x'.repeat(LABEL_MAX + 20)
-    const t = menuBarTemplate({ needsYou: [{ title: `two\n  lines ${long}`, opens: 'run:a' }], notifications: [session(1, { body: long })] }, fakeActions())
+    const t = menuBarTemplate({ needsYou: [card(`two\n  lines ${long}`, 'run:a')], notifications: [session(1, { body: long })] }, fakeActions())
     const label = t[1]!.label!
     expect(label.startsWith('two lines x')).toBe(true)
     expect(Array.from(label)).toHaveLength(LABEL_MAX)
@@ -181,13 +204,13 @@ describe('needsAttention and menuBarTooltip', () => {
     expect(needsAttention({ needsYou: [], notifications: [] })).toBe(false)
     expect(needsAttention({ needsYou: [], notifications: [release({ read: true })] })).toBe(false)
     expect(needsAttention({ needsYou: [], notifications: [release()] })).toBe(true)
-    expect(needsAttention({ needsYou: [{ title: 'a', opens: 'run:a' }], notifications: [] })).toBe(true)
+    expect(needsAttention({ needsYou: [card('a', 'run:a')], notifications: [] })).toBe(true)
   })
 
   it('says what waits, in counts', () => {
     expect(menuBarTooltip({ needsYou: [], notifications: [] })).toBe('Orbit')
-    expect(menuBarTooltip({ needsYou: [{ title: 'a', opens: 'run:a' }], notifications: [session(1)] })).toBe('Orbit: 1 session needs you, 1 new notification')
-    expect(menuBarTooltip({ needsYou: [{ title: 'a', opens: 'run:a' }, { title: 'b', opens: 'run:b' }], notifications: [session(1), session(2), release({ read: true })] })).toBe(
+    expect(menuBarTooltip({ needsYou: [card('a', 'run:a')], notifications: [session(1)] })).toBe('Orbit: 1 session needs you, 1 new notification')
+    expect(menuBarTooltip({ needsYou: [card('a', 'run:a'), card('b', 'run:b')], notifications: [session(1), session(2), release({ read: true })] })).toBe(
       'Orbit: 2 sessions need you, 2 new notifications',
     )
   })
@@ -216,9 +239,10 @@ describe('MenuBar', () => {
     const { tray, fire } = fakeTray()
     const log = vi.fn<(message: string) => void>()
     const actions = fakeActions()
-    const bar = new MenuBar({ tray, state: read, actions, log })
+    const onRead = vi.fn<(state: MenuBarState) => void>()
+    const bar = new MenuBar({ tray, state: read, onRead, actions, log })
     if (start) bar.start()
-    return { bar, tray, fire, read, log, actions, set: (next: MenuBarState) => (state = next) }
+    return { bar, tray, fire, read, onRead, log, actions, set: (next: MenuBarState) => (state = next) }
   }
 
   it('reads nothing until started, changes included, then shows the dot and says what waits', () => {
@@ -233,6 +257,21 @@ describe('MenuBar', () => {
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Orbit: 1 new notification')
   })
 
+  it('tells onRead each read that succeeded, with what it read, and not a failed one', () => {
+    const first: MenuBarState = { needsYou: [card('a', 'run:a')], notifications: [] }
+    const { bar, read, onRead, set } = setup(first)
+    expect(onRead).toHaveBeenCalledExactlyOnceWith(first)
+    const second: MenuBarState = { needsYou: [], notifications: [] }
+    set(second)
+    bar.refresh()
+    expect(onRead).toHaveBeenLastCalledWith(second)
+    read.mockImplementation(() => {
+      throw new Error('database is locked')
+    })
+    bar.refresh()
+    expect(onRead).toHaveBeenCalledTimes(2)
+  })
+
   it('drops the dot once nothing waits', () => {
     const { bar, tray, set } = setup({ needsYou: [], notifications: [session(1)] })
     set({ needsYou: [], notifications: [session(1, { read: true })] })
@@ -244,7 +283,7 @@ describe('MenuBar', () => {
   it('reads again once a burst of changes that can move what waits settles, once, and ignores other changes', () => {
     const { bar, read, tray, set } = setup({ needsYou: [], notifications: [] })
     expect(read).toHaveBeenCalledTimes(1)
-    set({ needsYou: [{ title: 'a', opens: 'run:a' }], notifications: [] })
+    set({ needsYou: [card('a', 'run:a')], notifications: [] })
     bar.changed({ kind: 'usage' })
     bar.changed({ kind: 'themes' })
     vi.advanceTimersByTime(SETTLE_MS)
@@ -260,7 +299,7 @@ describe('MenuBar', () => {
   })
 
   it('reads again every minute with nothing changing, so a card aging out of Needs you drops the dot', () => {
-    const { read, tray, set } = setup({ needsYou: [{ title: 'a', opens: 'run:a' }], notifications: [] })
+    const { read, tray, set } = setup({ needsYou: [card('a', 'run:a')], notifications: [] })
     expect(tray.setAttention).toHaveBeenLastCalledWith(true)
     set({ needsYou: [], notifications: [] })
     vi.advanceTimersByTime(TICK_MS)
@@ -270,7 +309,7 @@ describe('MenuBar', () => {
 
   it('a click opens the menu as things stand at that moment, each time', () => {
     const { fire, tray, set } = setup({ needsYou: [], notifications: [] })
-    set({ needsYou: [{ title: 'Just now', opens: 'run:j' }], notifications: [] })
+    set({ needsYou: [card('Just now', 'run:j')], notifications: [] })
     fire()
     expect(labels(tray.popUp.mock.calls[0]![0])).toContain('Just now')
     fire()
@@ -283,7 +322,7 @@ describe('MenuBar', () => {
     // What a read after the marking returns: nothing unread any more.
     actions.markRead.mockImplementation(() => set({ needsYou: [], notifications: notifications.map((n) => ({ ...n, read: true })) }))
     fire()
-    expect(actions.markRead).toHaveBeenCalledWith(7)
+    expect(actions.markRead).toHaveBeenCalledWith({ sessions: 7, update: null })
     expect(labels(tray.popUp.mock.calls[0]![0])).toContain('Notifications (2 new)')
     // Read again at once, so the dot goes as the menu opens rather than at the next change.
     expect(read).toHaveBeenCalledTimes(3)
@@ -305,7 +344,7 @@ describe('MenuBar', () => {
       notifications: notifications.map((n, i) => (i === MENU_ITEMS_MAX ? { ...n, read: true } : n)),
     })
     fire2()
-    expect(actions2.markRead).toHaveBeenCalledWith(MENU_ITEMS_MAX + 1)
+    expect(actions2.markRead).toHaveBeenCalledWith({ sessions: MENU_ITEMS_MAX + 1, update: null })
   })
 
   it('a failed mark is logged and the menu still opens', () => {
@@ -318,14 +357,21 @@ describe('MenuBar', () => {
     expect(labels(tray.popUp.mock.calls[0]![0])).toContain('Notice 1')
   })
 
+  it('marks the update it listed read by its version', () => {
+    const update = { id: 'update:0.2.0', kind: 'update' as const, title: 'Orbit 0.2.0 is ready to install', version: '0.2.0', read: false }
+    const { fire, actions } = setup({ needsYou: [], notifications: [update, session(3)] })
+    fire()
+    expect(actions.markRead).toHaveBeenCalledWith({ sessions: 3, update: '0.2.0' })
+  })
+
   it('marks releases read with no session notification listed (none through), so a session one sent since stays unread', () => {
     const { fire, actions } = setup({ needsYou: [], notifications: [release()] })
     fire()
-    expect(actions.markRead).toHaveBeenCalledWith(null)
+    expect(actions.markRead).toHaveBeenCalledWith({ sessions: null, update: null })
   })
 
   it('a failed read is logged and leaves the icon as it was; the menu then says so and still opens and quits Orbit', () => {
-    const { fire, tray, read, log, actions } = setup({ needsYou: [{ title: 'a', opens: 'run:a' }], notifications: [] })
+    const { fire, tray, read, log, actions } = setup({ needsYou: [card('a', 'run:a')], notifications: [] })
     read.mockImplementation(() => {
       throw new Error('database is locked')
     })

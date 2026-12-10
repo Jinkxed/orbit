@@ -25,7 +25,7 @@ import type { UsageSnapshot } from './usage'
 import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
-import type { OrbitNotification, ReleaseNotes } from './notifications'
+import type { OrbitNotification, ReleaseNotes, ShownThrough } from './notifications'
 
 /** The states a status icon and label show (STATUS_LOOK): a card's, an agent's, a task's. */
 export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
@@ -937,11 +937,11 @@ export interface OrbitBridge {
     /** Every notification, newest first. */
     list(): Promise<OrbitNotification[]>
     /**
-     * Marks what the bell showed read: every release, and the sessions' notifications up to `sessionsThrough` (the
-     * newest it listed, newestSessionNotice; null for none), so one sent since stays unread. A `notifications` change
-     * follows when any was unread.
+     * Marks what the bell showed read (`shown`, shownThrough): every release, the update it listed, and the sessions'
+     * notifications up to the newest it listed, so one that arrived since stays unread. A `notifications` change follows
+     * when any was unread.
      */
-    markAllRead(sessionsThrough: number | null): Promise<void>
+    markAllRead(shown: ShownThrough): Promise<void>
   }
   releaseNotes: {
     /** The release history this copy carries, newest first, with whether it carries one and why it did not read. */

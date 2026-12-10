@@ -22,7 +22,7 @@ import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, Threa
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
-import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber } from '../../shared/notifications'
+import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber, updateNotification } from '../../shared/notifications'
 import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
@@ -306,6 +306,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
   let notifications = clone(seed.notifications ?? [])
+  // Like main: a downloaded update is listed first while it waits, unread until marked read.
+  let updateRead: string | null = null
+  const listed = (): OrbitNotification[] => [
+    ...(update.ready === null ? [] : [updateNotification(update.ready, updateRead === update.ready)]),
+    ...notifications,
+  ]
   let usage: UsageSnapshot = seed.usage ?? {}
   const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
@@ -1564,10 +1570,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     // Like main: marking read tells the bell only when something was unread.
     notifications: {
-      list: async () => clone(notifications),
-      markAllRead: async (sessionsThrough) => {
-        const shown = (n: OrbitNotification) => n.kind === 'release' || (sessionsThrough !== null && sessionNoticeNumber(n) <= sessionsThrough)
-        if (notifications.every((n) => n.read || !shown(n))) return
+      list: async () => clone(listed()),
+      markAllRead: async (through) => {
+        const shown = (n: OrbitNotification) =>
+          n.kind === 'release' ||
+          (n.kind === 'update' ? n.version === through.update : through.sessions !== null && sessionNoticeNumber(n) <= through.sessions)
+        if (listed().every((n) => n.read || !shown(n))) return
+        if (update.ready === through.update) updateRead = update.ready
         notifications = notifications.map((n) => (shown(n) ? { ...n, read: true } : n))
         emit({ kind: 'notifications' })
       },
@@ -1578,6 +1587,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     setUpdate: (version) => {
       update = { ...update, ready: version, downloading: update.downloading === version ? null : update.downloading }
       emit({ kind: 'update', ...update })
+      emit({ kind: 'notifications' })
     },
     setNewestRelease: (version) => {
       newest = version

@@ -10,7 +10,7 @@ import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
 import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
-import { isStrings } from '../shared/guards'
+import { isRecord, isStrings } from '../shared/guards'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
@@ -1176,9 +1176,11 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
  */
 export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
   ipcMain.handle('orbit:notifications:list', () => notifications.list())
-  // Anything but a whole number marks no session's notification read.
-  ipcMain.handle('orbit:notifications:markAllRead', (_e, sessionsThrough: unknown) =>
-    notifications.markAllRead(Number.isSafeInteger(sessionsThrough) ? (sessionsThrough as number) : null),
-  )
+  // Anything but a whole number marks no session's notification read, and anything but a version no update.
+  ipcMain.handle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
+    const sessions = isRecord(shown) && Number.isSafeInteger(shown['sessions']) ? (shown['sessions'] as number) : null
+    const update = isRecord(shown) && typeof shown['update'] === 'string' ? shown['update'] : null
+    notifications.markAllRead({ sessions, update })
+  })
   ipcMain.handle('orbit:releaseNotes:list', () => releaseNotes())
 }

@@ -3,7 +3,7 @@ import { Bell } from 'lucide-react'
 import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { formatAgo } from '../shared/status'
-import { newestSessionNotice, type ReleaseNotification, type SessionNotification } from '../shared/notifications'
+import { type OrbitNotification, type ReleaseNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
 import { useAttended } from './state/attended'
@@ -27,9 +27,9 @@ function sentLabel(at: string, now: number): string {
 /**
  * The bell in the navigation, between the update arrow and the gear: always there, with a dot in the theme's accent
  * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first:
- * a release's title, date and notes; a session's title, how long ago it was sent, what it said and the session it is
- * from. A session's notification is a button that opens that session, closing the list once it has opened (a failure
- * stays in the list, saying why). While it is open, anything unread in it is marked read (also what arrives after it
+ * a downloaded update, which a click restarts into (`onInstallUpdate`); a release's title, date and notes; a session's
+ * title, how long ago it was sent, what it said and the session it is from. A session's notification is a button that
+ * opens that session, closing the list once it has opened (a failure stays in the list, saying why). While it is open, anything unread in it is marked read (also what arrives after it
  * opened) while the window is in front. All release notes, at the foot, opens Settings at Release notes. Not a modal: Escape closes it, and only
  * while it is open does it take the key.
  */
@@ -37,11 +37,14 @@ export const NotificationBell = memo(function NotificationBell({
   bridge,
   onAllReleaseNotes,
   onSessionOpened,
+  onInstallUpdate,
 }: {
   bridge: Pick<OrbitBridge, 'notifications' | 'onChange' | 'openLink'>
   onAllReleaseNotes(): void
   /** After a session's notification opened its session: whatever covers the session (Settings) goes. */
   onSessionOpened(): void
+  /** Restarts into the downloaded update (as the update arrow does), saying any failure on the shell's error line. */
+  onInstallUpdate(): Promise<void>
 }) {
   const { list, error: readError } = useNotifications(bridge)
   const menu = useDropdown()
@@ -49,15 +52,15 @@ export const NotificationBell = memo(function NotificationBell({
   const attended = useAttended()
   const panelId = useId()
   const unread = list.filter((n) => !n.read).length
-  // The newest session notification it lists: marking read stops there, so one sent since stays unread.
-  const newest = newestSessionNotice(list)
+  // What it lists: marking read stops there, so what arrived since stays unread.
+  const { sessions, update } = shownThrough(list)
 
-  // On the unread count and the newest listed, not the click: a list that answers after the bell opened is marked read
+  // On the unread count and what it lists, not the click: a list that answers after the bell opened is marked read
   // too, but only while the window is in front, so one that arrives while the open list is out of sight stays unread
   // until Chad comes back. A failed mark shows in the list and is not retried until either changes.
   useEffect(() => {
-    if (menu.open && attended && unread > 0) void run(() => bridge.notifications.markAllRead(newest))
-  }, [menu.open, attended, unread, newest, run, bridge])
+    if (menu.open && attended && unread > 0) void run(() => bridge.notifications.markAllRead({ sessions, update }))
+  }, [menu.open, attended, unread, sessions, update, run, bridge])
   const { close } = menu
   const opened = useCallback(() => {
     close()
@@ -91,9 +94,9 @@ export const NotificationBell = memo(function NotificationBell({
               </Text>
             ) : (
               <ul className={styles.items}>
-                {list.map((n) =>
-                  n.kind === 'release' ? <ReleaseRow key={n.id} n={n} /> : <SessionRow key={n.id} n={n} bridge={bridge} onOpened={opened} />,
-                )}
+                {list.map((n) => (
+                  <Row key={n.id} n={n} bridge={bridge} onOpened={opened} onInstallUpdate={onInstallUpdate} />
+                ))}
               </ul>
             )}
             {error && (
@@ -131,6 +134,38 @@ function Head({ title, when }: { title: string; when: string }) {
         {when}
       </Text>
     </span>
+  )
+}
+
+/** One notification, as its kind shows. */
+function Row({
+  n,
+  bridge,
+  onOpened,
+  onInstallUpdate,
+}: {
+  n: OrbitNotification
+  bridge: Pick<OrbitBridge, 'openLink'>
+  onOpened(): void
+  onInstallUpdate(): Promise<void>
+}) {
+  if (n.kind === 'release') return <ReleaseRow n={n} />
+  if (n.kind === 'update') return <UpdateRow n={n} onInstall={onInstallUpdate} />
+  return <SessionRow n={n} bridge={bridge} onOpened={onOpened} />
+}
+
+/** A downloaded update: a button that restarts into it, held from the click until the install answers. */
+function UpdateRow({ n, onInstall }: { n: UpdateNotification; onInstall(): Promise<void> }) {
+  const restart = useAction()
+  return (
+    <li>
+      <button type="button" className={`${styles.item} ${styles.open}`} disabled={restart.busy} onClick={() => void restart.run(onInstall)}>
+        <Head title={n.title} when="" />
+        <Text variant="body-sm" tone="secondary" as="span">
+          {restart.busy ? 'Restarting…' : 'Restart to update'}
+        </Text>
+      </button>
+    </li>
   )
 }
 

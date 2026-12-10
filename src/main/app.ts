@@ -76,6 +76,7 @@ import { siteStore } from './sites/saved'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub } from './standing/index'
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
+import { NeedsYouNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { listedNotices, nativeNotices } from './notices'
 import { ORBIT_SCHEME } from '../shared/orbitLinks'
@@ -122,10 +123,10 @@ import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
 import { dotRunOf, drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
-import { getSetting } from './store/settings'
+import { getSetting, setSetting } from './store/settings'
 import { boardLayout } from './store/board'
 import { ATTENTION_ICON, type MenuBarIconImages, PLAIN_ICON } from './menuBar/icons'
-import { MenuBar, type MenuBarState, needsYouItems } from './menuBar/menuBar'
+import { MenuBar, type MenuBarActions, type MenuBarDeps, needsYouItems } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { throttle } from './throttle'
@@ -895,7 +896,27 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // app carries (a dev build carries none; read once, when first asked for, and one that is there but does not read is
   // logged and said in Settings), and the notifications sessions send.
   const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
-  const notifications = new Notifications(db, app.getVersion(), releaseNotes, () => broadcast({ kind: 'notifications' }))
+  const notifications = new Notifications(db, app.getVersion(), releaseNotes, {
+    onChange: () => broadcast({ kind: 'notifications' }),
+    ready: () => updater?.state().ready ?? null,
+  })
+  // macOS notifications: a session's click opens that session; an update's brings Orbit forward, where it waits.
+  const desktop = (open: (link: string) => void) =>
+    Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open }) : undefined
+  const sessionDesktop = desktop((link) => deepLinks.open(link))
+  const attention = { focused: () => BrowserWindow.getFocusedWindow() !== null, log: (message: string) => console.warn(message) }
+  const needsYouNotices = new NeedsYouNotices({
+    ...attention,
+    show: sessionDesktop,
+    keep: (notice) => notifications.addSessionNotice(notice),
+    startedAt: Date.now() - process.uptime() * 1000,
+  })
+  const updateNotice = updateNotices({
+    ...attention,
+    show: desktop(() => void deepLinks.show()),
+    shown: () => getSetting(db, UPDATE_SHOWN_KEY),
+    markShown: (version) => setSetting(db, UPDATE_SHOWN_KEY, version),
+  })
   registerIpc(db, supervisor, jobs, {
     agents,
     agentRuns,
@@ -922,10 +943,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     approvals: approvals ?? null,
     sessionTools: { server: tools, waits: turnWaits },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
-    showNotice: listedNotices(
-      (notice) => notifications.addSessionNotice(notice),
-      Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open: (link) => deepLinks.open(link) }) : undefined,
-    ),
+    showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     terminals,
@@ -986,10 +1004,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The menu bar icon: what waits on Chad, reachable without the window. Not in smoke, which checks a headless launch.
   // It reads the board once the launch is ready, after the window's first reads.
   if (!SMOKE) {
-    const bar = openMenuBar(
-      () => ({ needsYou: needsYouItems(readBoardRows(), boardLayout(db), Date.now()), notifications: notifications.list() }),
-      (sessionsThrough) => notifications.markAllRead(sessionsThrough),
-    )
+    const bar = openMenuBar({
+      state: () => ({ needsYou: needsYouItems(readBoardRows(), boardLayout(db), Date.now()), notifications: notifications.list() }),
+      // Each read of the Needs you column tells the cards that entered it since the last.
+      onRead: (state) => needsYouNotices.seen(state.needsYou),
+      markRead: (shown) => notifications.markAllRead(shown),
+    })
     menuBar = bar
     onBroadcast((event) => bar.changed(event))
     // A launch that fails is reported by its own handler; the icon then never reads.
@@ -1193,12 +1213,19 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
     // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
     if (app.isPackaged && !SMOKE) {
+      let lastReady: string | null = null
       updaterLoad = import('electron-updater')
         .then(({ default: { autoUpdater } }) => {
           if (quitGuard.quitting) return undefined
           // Squirrel.Mac (Electron's own autoUpdater) says when each download is staged, so a restart installs it.
           updater = new Updater(autoUpdater, nativeUpdater, {
-            onChange: (state) => broadcast({ kind: 'update', ...state }),
+            // The bell lists a downloaded update (told as a notifications change when it changes), and the desktop tells it once.
+            onChange: (state) => {
+              broadcast({ kind: 'update', ...state })
+              if (state.ready !== lastReady) broadcast({ kind: 'notifications' })
+              lastReady = state.ready
+              updateNotice(state)
+            },
             // Restart to update quits as Cmd+Q does: through the quit guard, whose preparation lets Claude and Codex
             // runs go before the install (installOnQuit, in before-quit) restarts Orbit.
             quit: () => app.quit(),
@@ -1343,7 +1370,11 @@ function menuBarImage({ x1, x2 }: MenuBarIconImages): Electron.NativeImage {
 }
 
 /** Orbit's menu bar icon, reading `state` for its dot and menu; its items open sessions and Orbit through deepLinks. */
-function openMenuBar(state: () => MenuBarState, markRead: (sessionsThrough: number | null) => void): MenuBar {
+function openMenuBar({
+  state,
+  onRead,
+  markRead,
+}: Pick<MenuBarDeps, 'state' | 'onRead'> & Pick<MenuBarActions, 'markRead'>): MenuBar {
   const plain = menuBarImage(PLAIN_ICON)
   const attention = menuBarImage(ATTENTION_ICON)
   const tray = new Tray(plain)
@@ -1359,6 +1390,7 @@ function openMenuBar(state: () => MenuBarState, markRead: (sessionsThrough: numb
       destroy: () => tray.destroy(),
     },
     state,
+    onRead,
     actions: {
       session: (key) => deepLinks.showPlace(key),
       // A notification's session Orbit no longer lists still brings Orbit forward, where the bell lists it.
@@ -1371,6 +1403,17 @@ function openMenuBar(state: () => MenuBarState, markRead: (sessionsThrough: numb
         }
       },
       releaseNotes: () => deepLinks.showPlace(RELEASE_NOTES_PLACE),
+      // The menu lists the update only once one is downloaded; a failure to restart is logged, and Orbit shown.
+      installUpdate: () => {
+        try {
+          updater?.install()
+          if (updater) return
+          console.warn('[orbit] the menu bar could not restart into the update: updates are off in this launch')
+        } catch (err) {
+          console.warn(`[orbit] the menu bar could not restart into the update: ${errorMessage(err)}`)
+        }
+        deepLinks.show()
+      },
       show: () => void deepLinks.show(),
       markRead,
       quit: () => app.quit(),
