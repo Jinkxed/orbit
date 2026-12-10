@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, constants, existsSync, mkdtempSync, openSync
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { releaseEntries } from '../../scripts/changeNotes.mjs'
 import { mayUseSsh, pushEnv } from '../../scripts/pushEnv.mjs'
 import { executable, interpreter } from '../fixtures/nodeLauncher'
 import { killAll, waitUntil } from '../processes'
@@ -398,6 +399,202 @@ try { openSync(process.env.LOCK_PROBE, ${LOCK_FLAGS} | constants.O_NONBLOCK); ap
     expect(existsSync(path)).toBe(true)
   })
 
+  it('refuses a summary that cannot be a release note, before touching main, saying how to write one', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    for (const [summary, why] of [
+      ['x'.repeat(201), 'it is 201 characters, over 200'],
+      ['Adds b. Adds c. Adds d.', 'it is 3 sentences, over two'],
+      ['Adds b \u2014 and c', 'it has an em dash'],
+    ]) {
+      const r = await script(path, 'ship', 'feat', summary!)
+      expect(r.code).toBe(1)
+      expect(r.out).toContain(why)
+      expect(r.out).toContain('the summary is the release note people using Orbit read')
+    }
+    expect(await git(root, 'log', '-1', '--format=%s')).toBe('init')
+    expect(existsSync(path)).toBe(true)
+    expect(await bare(origin, 'rev-list', '--all')).toBe('')
+  })
+
+  it('--internal ends the merge and the public commit with a Release-note: none paragraph', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    const r = await script(path, 'ship', 'feat', '--internal', 'Tests wait on the process')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain('(its first commit): Tests wait on the process (internal: no release note)')
+    expect(await field(origin, 'main', '%B')).toBe('Tests wait on the process\n\nRelease-note: none')
+    expect(await git(root, 'log', '-1', '--format=%B')).toBe('Merge claude/feat: Tests wait on the process\n\nRelease-note: none')
+    expect(existsSync(path)).toBe(false)
+  })
+
+  it("keeps a user's merge.log out of the merge and the public commit, so --internal stays internal", async () => {
+    const root = await repo()
+    appendFileSync(join(root, '.git', 'config'), '[merge]\n\tlog = true\n')
+    const origin = await bareOrigin(root)
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    const r = await script(path, 'ship', 'feat', '--internal', 'Tests wait on the process')
+
+    expect(r.code).toBe(0)
+    expect(await git(root, 'log', '-1', '--format=%B')).toBe('Merge claude/feat: Tests wait on the process\n\nRelease-note: none')
+    expect(await field(origin, 'main', '%B')).toBe('Tests wait on the process\n\nRelease-note: none')
+  })
+
+  it('replays every ship since the last publish, though a revert gave one of them the tree origin already has', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const first = await worktree(root, 'first')
+    await commit(first, 'b.txt')
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
+    const published = await bare(origin, 'rev-parse', 'main')
+    const treeA = await bare(origin, 'rev-parse', 'main^{tree}')
+    // Offline: a ship to tree B, a ship that reverts it to tree A, then one to tree C once origin is back.
+    await git(root, 'remote', 'set-url', 'origin', join(root, '.no-such-origin'))
+    const add = await worktree(root, 'add')
+    await commit(add, 'x.txt')
+    expect((await script(add, 'ship', 'add', 'Adds x.')).out).toContain('publishing to origin failed')
+    const revert = await worktree(root, 'revert')
+    await git(revert, 'rm', '-q', 'x.txt')
+    await git(revert, 'commit', '-q', '-m', 'remove x.txt')
+    expect((await script(revert, 'ship', 'revert', 'Takes x out again.')).out).toContain('publishing to origin failed')
+    expect(await git(root, 'rev-parse', 'main^{tree}')).toBe(treeA)
+    await git(root, 'remote', 'set-url', 'origin', origin)
+    const last = await worktree(root, 'last')
+    await commit(last, 'c.txt')
+
+    const r = await script(last, 'ship', 'last', 'Adds c.')
+
+    expect(r.code).toBe(0)
+    expect(r.out).not.toContain('refs/orbit/published')
+    expect(await bare(origin, 'log', '--format=%B', `${published}..main`)).toBe('Adds c.\n\nTakes x out again.\n\nAdds x.')
+    expect(await bare(origin, 'rev-parse', 'main~1^{tree}')).toBe(treeA)
+    expect(await git(root, 'rev-parse', 'refs/orbit/published')).toBe(await git(root, 'rev-parse', 'main'))
+  })
+
+  it('finds what to publish by origin\'s tree, saying so, when refs/orbit/published is missing', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const first = await worktree(root, 'first')
+    await commit(first, 'b.txt')
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
+    await git(root, 'update-ref', '-d', 'refs/orbit/published')
+    const second = await worktree(root, 'second')
+    await commit(second, 'c.txt')
+
+    const r = await script(second, 'ship', 'second', 'adds c')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain("there is no refs/orbit/published yet, so the ships after")
+    expect(await field(origin, 'main', '%B')).toBe('adds c')
+    expect(await bare(origin, 'rev-list', '--count', 'main')).toBe('2')
+  })
+
+  it('publishes a ship whose publish failed with the next one, each as its own public commit with its own note', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const first = await worktree(root, 'first')
+    await commit(first, 'b.txt')
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
+    const published = await bare(origin, 'rev-parse', 'main')
+    // A's publish fails (origin unreachable), so its merge is on main but not on origin.
+    await git(root, 'remote', 'set-url', 'origin', join(root, '.no-such-origin'))
+    const a = await worktree(root, 'a')
+    await commit(a, 'c.txt')
+    const failed = await script(a, 'ship', 'a', 'You can widen a thread.')
+    expect(failed.code).toBe(0)
+    expect(failed.out).toContain('publishing to origin failed')
+    const treeA = await git(root, 'rev-parse', 'main^{tree}')
+    await git(root, 'remote', 'set-url', 'origin', origin)
+    const b = await worktree(root, 'b')
+    await commit(b, 'd.txt')
+
+    const r = await script(b, 'ship', 'b', '--internal', 'Tests wait on the process')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain(': You can widen a thread.\n')
+    expect(r.out).toContain(': Tests wait on the process (internal: no release note)')
+    expect(await bare(origin, 'rev-list', '--count', 'main')).toBe('3')
+    expect(await parents(origin, 'main~1')).toEqual([published])
+    expect(await field(origin, 'main~1', '%B')).toBe('You can widen a thread.')
+    expect(await bare(origin, 'rev-parse', 'main~1^{tree}')).toBe(treeA)
+    expect(await field(origin, 'main', '%B')).toBe('Tests wait on the process\n\nRelease-note: none')
+    expect(await bare(origin, 'rev-parse', 'main^{tree}')).toBe(await git(root, 'rev-parse', 'main^{tree}'))
+    // The release notes then have A's note, and leave B out.
+    const end = await git(root, 'rev-parse', 'refs/remotes/origin/main')
+    expect(releaseEntries({ end, tag: 'v0.1.0', version: '0.1.0', released: null, rewrites: {}, cwd: root }).at(-1)?.notes).toEqual(['adds b', 'You can widen a thread.'])
+  })
+
+  it('replays no commit, so no note, for a ship that changed nothing after a failed publish', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    const first = await worktree(root, 'first')
+    await commit(first, 'b.txt')
+    expect((await script(first, 'ship', 'first', 'adds b')).code).toBe(0)
+    const published = await bare(origin, 'rev-parse', 'main')
+    await git(root, 'remote', 'set-url', 'origin', join(root, '.no-such-origin'))
+    const a = await worktree(root, 'a')
+    await commit(a, 'c.txt')
+    expect((await script(a, 'ship', 'a', 'You can widen a thread.')).out).toContain('publishing to origin failed')
+    await git(root, 'remote', 'set-url', 'origin', origin)
+    // A --no-ff merge of a branch that changed nothing: main's tree stays A's.
+    const noop = await worktree(root, 'noop')
+    await git(noop, 'commit', '-q', '--allow-empty', '-m', 'nothing')
+
+    const r = await script(noop, 'ship', 'noop', 'You can do nothing new.')
+
+    expect(r.code).toBe(0)
+    expect(await git(root, 'log', '-1', '--format=%s')).toBe('Merge claude/noop: You can do nothing new.')
+    expect(r.out).toContain(': You can widen a thread.\n')
+    expect(r.out).not.toMatch(/published main to origin as \w+: You can do nothing new/)
+    expect(await bare(origin, 'rev-list', '--count', 'main')).toBe('2')
+    expect(await parents(origin, 'main')).toEqual([published])
+    expect(await field(origin, 'main', '%B')).toBe('You can widen a thread.')
+    expect(await bare(origin, 'rev-parse', 'main^{tree}')).toBe(await git(root, 'rev-parse', 'main^{tree}'))
+    expect(await git(root, 'rev-parse', 'refs/orbit/published')).toBe(await git(root, 'rev-parse', 'main'))
+  })
+
+  it('publishes main as one commit, saying so, when no commit on main has the tree origin has', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+    // origin's main was made elsewhere, with a tree local main never had.
+    const elsewhere = await repo()
+    await commit(elsewhere, 'e.txt')
+    await git(elsewhere, 'remote', 'add', 'origin', origin)
+    await git(elsewhere, 'push', '-q', 'origin', 'main')
+    const theirs = await bare(origin, 'rev-parse', 'main')
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    const r = await script(path, 'ship', 'feat', 'adds b')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain("no commit on main's first-parent line has origin's tree, so main goes out as one commit: adds b")
+    expect(await parents(origin, 'main')).toEqual([theirs])
+    expect(await field(origin, 'main', '%B')).toBe('adds b')
+    expect(await bare(origin, 'rev-parse', 'main^{tree}')).toBe(await git(root, 'rev-parse', 'main^{tree}'))
+  })
+
+  it('names --internal in the retry command it prints when publishing an internal ship fails', async () => {
+    const root = await repo()
+    await git(root, 'remote', 'add', 'origin', join(root, '.no-such-origin'))
+    const path = await worktree(root, 'feat')
+    await commit(path, 'b.txt')
+
+    const r = await script(path, 'ship', '--internal', 'feat', 'adds b')
+
+    expect(r.code).toBe(0)
+    expect(r.out).toContain("run `node scripts/worktree.mjs publish --internal 'adds b'` from the main checkout")
+  })
+
   it('refuses a branch with nothing to ship', async () => {
     const root = await repo()
     await worktree(root, 'empty')
@@ -476,6 +673,20 @@ describe('worktree publish', () => {
     expect(await bare(origin, 'rev-parse', 'main^{tree}')).toBe(await git(root, 'rev-parse', 'main^{tree}'))
     expect(await field(origin, 'main', '%s|%an <%ae>|%cn <%ce>')).toBe(`from root|${PUBLIC_AUTHOR}|${PUBLIC_AUTHOR}`)
     expect(await git(root, 'rev-parse', 'refs/remotes/origin/main')).toBe(await bare(origin, 'rev-parse', 'main'))
+  })
+
+  it('refuses a summary that cannot be a release note, and adds the trailer with --internal', async () => {
+    const root = await repo()
+    const origin = await bareOrigin(root)
+
+    const refused = await script(root, 'publish', 'One. Two. Three.')
+    expect(refused.code).toBe(1)
+    expect(refused.out).toContain('it is 3 sentences, over two')
+    expect(await bare(origin, 'rev-list', '--all')).toBe('')
+
+    const r = await script(root, 'publish', '--internal', 'Tooling only')
+    expect(r.code).toBe(0)
+    expect(await field(origin, 'main', '%B')).toBe('Tooling only\n\nRelease-note: none')
   })
 })
 

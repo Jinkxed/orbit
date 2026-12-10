@@ -24,7 +24,8 @@ import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchBar } from './search/Search'
 import type { SearchTarget } from './search/Search'
-import { SettingsPage } from './SettingsPage'
+import { NotificationBell } from './NotificationBell'
+import { SettingsPage, type SettingsSection } from './SettingsPage'
 import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
 import { setupPage, setupState } from '../shared/agents'
@@ -256,17 +257,21 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
   // and a live voice conversation are all still there on Back. Any change of view (a search hit, a link) leaves Settings
   // for it, and so does picking a tab, a pin or a hit for the view already under it.
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  // The Settings section showing; null while Settings is closed. The gear opens General, the bell's All release notes
+  // Release notes.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null)
+  const settingsOpen = settingsSection !== null
+  const openReleaseNotes = useCallback(() => setSettingsSection('releases'), [])
   // The board or Sites is on screen (ready, that view, Settings closed). The host filter shows left of search only then,
   // filtering either, and holds its place otherwise.
   const hostFilterShown = orbit.ready && (view.kind === 'board' || view.kind === 'sites') && !settingsOpen
-  useEffect(() => setSettingsOpen(false), [shownKey])
+  useEffect(() => setSettingsSection(null), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
   // Back and Escape hand focus back to the gear, which the page's controls held.
   const gearRef = useRef<HTMLButtonElement>(null)
   const closeSettings = useCallback(() => {
-    setSettingsOpen(false)
+    setSettingsSection(null)
     gearRef.current?.focus()
   }, [])
 
@@ -288,7 +293,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // so a later visit does not jump to it (its list still unread, or never read).
   const landingReached = useRef(false)
   const landOn = (target: SearchTarget) => {
-    setSettingsOpen(false)
+    setSettingsSection(null)
     // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
     if (target.provider && host !== null && target.provider !== host) setHost(null)
     landingReached.current = false
@@ -304,7 +309,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // A session a row points at (an agent's job, a site's publisher): its thread.
   const goToSession = ({ ref }: Pick<SiteSession, 'ref'>) => void orbit.viewSession(ref)
   const openPinned = (key: string) => {
-    setSettingsOpen(false)
+    setSettingsSection(null)
     const pin = pins.find((p) => p.card.key === key)
     if (!pin) return
     if (pin.opens) {
@@ -337,6 +342,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           Fixture data
         </Tag>
       )}
+      {/* The bell sits between the update arrow (the strip's notice, before these) and the gear. */}
+      <NotificationBell bridge={bridge} onAllReleaseNotes={openReleaseNotes} />
       {/* The gear opens Settings, or, while Settings shows, goes back. */}
       <Button
         ref={gearRef}
@@ -346,7 +353,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         startIcon={<SettingsIcon />}
         aria-label="Settings"
         aria-pressed={settingsOpen}
-        onClick={() => setSettingsOpen((open) => !open)}
+        onClick={() => setSettingsSection((open) => (open === null ? 'general' : null))}
       />
     </>
   )
@@ -386,7 +393,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               onRailWidth={orbit.setRailWidth}
               onRailLabels={orbit.setRailLabels}
               onSelect={(next) => {
-                setSettingsOpen(false)
+                setSettingsSection(null)
                 void orbit.select(next)
               }}
               controls={controls}
@@ -428,7 +435,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       search={bridge.search}
                       today={today}
                       onOpenSession={(session) => {
-                        setSettingsOpen(false)
+                        setSettingsSection(null)
                         void orbit.viewSession({ type: session.kind, id: session.id })
                       }}
                       onLand={landOn}
@@ -621,7 +628,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {/* Usage in the view's empty bottom-right corner, over it and not scrolled with it; on a page with no composer, a
                   row under it. Hidden, not unmounted, under Settings or setup, so it is there at once on Back. */}
               {viewReady && <UsageCorner hidden={covered} footer={!HAS_COMPOSER[view.kind]} />}
-              {settingsOpen && (
+              {settingsSection !== null && (
                 // Under setup too, Settings stays mounted but unseen and out of reach, like the view under it.
                 <div className={styles.settingsLayer} {...coverProps(asking)}>
                   {errorLine}
@@ -644,7 +651,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     voice={bridge.voice}
                     storage={bridge.storage}
                     updates={bridge}
+                    releaseNotes={bridge.releaseNotes}
                     onInstallUpdate={orbit.installUpdate}
+                    section={settingsSection}
+                    onSection={setSettingsSection}
                     onBack={closeSettings}
                   />
                 </div>

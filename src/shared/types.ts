@@ -23,6 +23,7 @@ import type { UsageSnapshot } from './usage'
 import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
+import type { OrbitNotification, ReleaseNotes } from './notifications'
 
 /** The states a status icon and label show (STATUS_LOOK): a card's, an agent's, a task's. */
 export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
@@ -99,6 +100,8 @@ export type ChangeEvent =
   | { kind: 'dot' }
   /** OpenRouter's key was saved or removed, or its spend read again; openrouter.status() reads it. */
   | { kind: 'openrouter' }
+  /** A notification was added, or they were marked read; notifications.list() reads them. */
+  | { kind: 'notifications' }
 
 /** Where the packaged app's update stands. */
 export interface UpdateState {
@@ -887,6 +890,17 @@ export interface OrbitBridge {
     check(): Promise<UpdateState>
     /** Quits Orbit and installs the downloaded update; rejects until one is downloaded. */
     install(): Promise<void>
+  }
+  /** Orbit's own notifications (the bell): what a newly installed version brought, and later kinds. */
+  notifications: {
+    /** Every notification, newest first. */
+    list(): Promise<OrbitNotification[]>
+    /** Marks every notification read; a `notifications` change follows when any was unread. */
+    markAllRead(): Promise<void>
+  }
+  releaseNotes: {
+    /** The release history this copy carries, newest first, with whether it carries one and why it did not read. */
+    list(): Promise<ReleaseNotes>
   }
   /** The installed Claude Code version ("2.1.319"); null when claude is not found or its version does not read. */
   claudeVersion(): Promise<string | null>

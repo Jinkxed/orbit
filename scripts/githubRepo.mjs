@@ -18,8 +18,22 @@ export const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 
 /** The lines of a command's output that are not empty. */
 export const lines = (text) => text.split('\n').filter(Boolean)
 
-/** The tags with a published release on `repo` (drafts are not releases yet); throws when gh cannot list them. */
-export const publishedTags = (repo) => lines(run('gh', ['release', 'list', '-R', repo, '--exclude-drafts', '-L', '1000', '--json', 'tagName', '-q', '.[].tagName']))
+/**
+ * The published releases on `repo`, every page of them, as a Map of tag name to the UTC day it was published
+ * (YYYY-MM-DD): the release history needs all of them, and `gh release list` stops at its limit. gh prints each release
+ * as `<tag>\t<draft>\t<published_at>`, not the releases with their bodies and assets, and drafts are dropped here: a
+ * draft is not a release yet. Throws when gh cannot list them.
+ */
+export const publishedReleases = (repo) =>
+  new Map(
+    lines(run('gh', ['api', '--paginate', `repos/${repo}/releases?per_page=100`, '--jq', '.[] | [.tag_name, (.draft | tostring), (.published_at // "")] | @tsv']))
+      .map((line) => line.split('\t'))
+      .filter(([, draft]) => draft !== 'true')
+      .map(([tag, , publishedAt]) => [tag, publishedAt.slice(0, 10)]),
+  )
+
+/** The tags with a published release on `repo` (publishedReleases). */
+export const publishedTags = (repo) => [...publishedReleases(repo).keys()]
 
 /** origin's GitHub repo for the checkout at `cwd`; throws, saying why, when origin is missing or not on GitHub. */
 export function originRepo(cwd) {

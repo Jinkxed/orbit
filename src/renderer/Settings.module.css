@@ -377,3 +377,10 @@
   margin: 0;
   padding-left: var(--padding-lg);
 }
+
+/* Release notes: each release its heading over its notes, the panel's gap between releases. */
+.release {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-sm);
+}

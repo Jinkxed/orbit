@@ -1,0 +1,50 @@
+/* The unread dot, in the theme's accent, on the bell's upper right; it takes no pointer, so the bell stays the target. */
+.dot {
+  position: absolute;
+  top: var(--padding-sm);
+  right: var(--padding-sm);
+  width: var(--gap-md);
+  height: var(--gap-md);
+  border-radius: var(--border-radius-rounded);
+  background: var(--fg-accent-blue);
+  pointer-events: none;
+}
+
+.panel {
+  width: 360px;
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One notification: its title and date on a line, its notes (ReleaseNoteLines) under them. A hairline between notifications. */
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-sm);
+  padding: var(--padding-sm) var(--padding-lg);
+}
+
+.item + .item {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--padding-sm);
+}
+
+.date {
+  flex: none;
+}
+
+.empty {
+  padding: var(--padding-sm) var(--padding-lg);
+}

@@ -187,6 +187,13 @@ const orbit: OrbitBridge = {
     check: () => ipcRenderer.invoke('orbit:update:check'),
     install: () => ipcRenderer.invoke('orbit:update:install'),
   },
+  notifications: {
+    list: () => ipcRenderer.invoke('orbit:notifications:list'),
+    markAllRead: () => ipcRenderer.invoke('orbit:notifications:markAllRead'),
+  },
+  releaseNotes: {
+    list: () => ipcRenderer.invoke('orbit:releaseNotes:list'),
+  },
   claudeVersion: () => ipcRenderer.invoke('orbit:claude:version'),
   launched: () => ipcRenderer.invoke('orbit:launched'),
   usage: {

@@ -9,9 +9,14 @@ it: changes merge locally through the lifecycle below.
 
 origin's `main` is a squashed public mirror of local `main`, never local `main` itself. Local `main` keeps the full
 history and is never pushed (never run `git push origin main`). `ship` publishes each merge as one new commit on
-origin's `main` whose tree is local `main`'s, with the ship summary as its message and Chad's GitHub noreply address as
-author (`ORBIT_PUBLIC_AUTHOR` overrides it); `node scripts/worktree.mjs publish "<summary>"` does the same by hand, a
-retry after a failed push.
+origin's `main` whose tree is that merge's, with the ship summary as its message and Chad's GitHub noreply address as
+author (`ORBIT_PUBLIC_AUTHOR` overrides it). Every ship origin lacks goes out as its own commit, so a ship whose
+publish failed is published by the next one with its own summary; `node scripts/worktree.mjs publish [--internal]
+"<summary>"` does the same by hand, a retry after a failed push (its summary is used only for a commit on `main` that
+is not a ship's merge). The last commit on `main` that was published is kept in `refs/orbit/published`, a local ref
+that is never pushed (never delete it: without it, publishing falls back to finding origin's tree on `main`, which a
+revert can fool, and says so). When no commit on `main`'s first-parent line has origin's tree, it publishes `main` as
+one commit with that summary and says so.
 
 ## Linear tickets
 
@@ -73,8 +78,15 @@ itself from `Jinkxed/orbit`'s own GitHub Releases (`publish` in `electron-builde
   checks out origin's `main` as it stands then, takes the next version (origin's highest `vX.Y.Z` tag raised by the bump, or
   `package.json`'s version when there is no tag), stamps it, builds, signs, notarizes, verifies the signature and
   notarization, then publishes the dmg, zip, blockmap and `latest-mac.yml` as a GitHub Release here, creating the tag
-  with it on the commit it built. The notes list the public commits (ship summaries) since the previous published
-  release (`scripts/release-notes.mjs <tag>` prints a past release's, after `git fetch --tags origin`). Runners are
+  with it on the commit it built. The notes are the ship summaries of the public commits since the previous published
+  release, less `--internal` and docs-only ships (`scripts/release-notes.mjs <tag>` prints a past release's, after
+  `git fetch --tags origin`); a release with none says "Behind-the-scenes fixes and improvements." Before packaging,
+  the build writes every published release's notes and its own to `out/release-notes.json`
+  (`scripts/release-history.mjs <version> <commit>`), which the app shows in its bell and in Settings > Release notes:
+  the same lines as each GitHub Release, since both read them from `scripts/changeNotes.mjs`, each dated as its GitHub
+  Release is (the UTC day it was published; the one being built by its build day).
+  A summary published before ship checked them is rewritten (or left out, as `null`) by its public commit's SHA in
+  `scripts/release-note-rewrites.json`, since a published commit never changes. Runners are
   free because the repo is public; its logs are public, so nothing secret may be printed by the build. The version
   lives only in the tag: nothing is committed for a release.
 - A run that publishes nothing (it failed, was cancelled, never got a runner, or was replaced while it waited: the
@@ -143,14 +155,15 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    Chad has not made. Chad does not approve merges here; a finished branch waiting on him is a stall.
 
    ```sh
-   node scripts/worktree.mjs ship <slug> "<what it does>"
+   node scripts/worktree.mjs ship <slug> "<what it does>"              # something a person using Orbit can see or use
+   node scripts/worktree.mjs ship <slug> --internal "<what it does>"   # nothing they can see or use
    ```
 
    This merges `--no-ff` into `main`, publishes it to `origin` as one squashed commit (best effort; see the top of this
    file), removes the worktree, deletes the branch, stops any parentless process the worktree left running, prints
    `git worktree list`, and runs `pnpm codex:tidy` (best effort: a failed tidy only says so). It starts no release (see
-   Releases). It refuses, before touching `main`, when the worktree has uncommitted changes, when a
-   process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
+   Releases). It refuses, before touching `main`, when the summary is not a release note (below), when the worktree
+   has uncommitted changes, when a process still runs inside it (stop your dev servers and watchers), or when `main` has moved since your
    last `git merge main`. That last check means the merged tree is exactly the tree you verified, so there is
    no second test run on `main`. Ship holds a lock on `main` from that check through its publish (as
    `publish` does), so a ship started meanwhile waits, saying so, then checks `main` itself. The lock ends with the run
@@ -158,8 +171,12 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    uncommitted edits; leave them alone (never stash, reset, commit or overwrite them). If git refuses the merge because
    of them, tell Chad.
 
-   The summary is also the public commit's message on GitHub and a line in the release notes, so write it for someone
-   outside the project.
+   The summary is the public commit's message on GitHub and the release note people using Orbit read, in the app's
+   bell, in Settings > Release notes and on the GitHub Release. Write it for them: one or two short sentences, at most
+   200 characters, saying what they can now see or use, with no tool names, paths, commands or ticket ids, and no em
+   dashes (ship refuses a longer one, a third sentence or an em dash). Ship with `--internal` when nothing changes for
+   them (tests, refactors, tooling, CI): the merge commit and the public commit end with a `Release-note: none`
+   paragraph and the notes leave it out. A docs-only change is left out without it.
 
    Report the merge commit and the `git worktree list` output.
 

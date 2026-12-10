@@ -307,8 +307,9 @@ describe('release-version', () => {
     // git: origin's URL is ORIGIN_URL; the checkout's own tags are a trap (v9.9.9), since only origin's count.
     cli.tool('git', ['case "$1" in', '  remote) echo "${ORIGIN_URL:-https://github.com/Jinkxed/orbit.git}" ;;', '  tag) echo v9.9.9 ;;', 'esac'].join('\n'))
     // gh: origin has the tags in TAGS (`name commit` lines), main's head is HEAD_SHA, the published releases are the
-    // tags in RELEASED, the Release workflow's runs are RUNS (as its --jq prints them), run N's jobs are JOBS_N (as its
-    // --jq prints them, none when unset), and the files changed between two commits are FILES. A call whose arguments contain FAIL_GH fails.
+    // tags in RELEASED (as `<tag>\t<draft>\t<published_at>` lines, with a draft of DRAFT, v0.0.1 when unset, which is
+    // no release), the Release workflow's runs are RUNS (as its --jq prints them), run N's jobs are JOBS_N (as its --jq prints them,
+    // none when unset), and the files changed between two commits are FILES. A call whose arguments contain FAIL_GH fails.
     cli.tool(
       'gh',
       [
@@ -316,7 +317,7 @@ describe('release-version', () => {
         'case "$*" in',
         '  *"/tags?"*) printf "%s\\n" "$TAGS" ;;',
         '  *"/git/ref/heads/main"*) echo "$HEAD_SHA" ;;',
-        '  "release list"*) printf "%s\\n" "$RELEASED" ;;',
+        `  *"/releases?"*) for t in $RELEASED; do printf '%s\\tfalse\\t2026-11-01T15:00:00Z\\n' "$t"; done; printf '%s\\ttrue\\t\\n' "\${DRAFT:-v0.0.1}" ;;`,
         '  *"/actions/workflows/release.yml/runs"*) echo "${RUNS:-[]}" ;;',
         '  *"/compare/"*) printf "%s\\n" "$FILES" ;;',
         '  *"/actions/runs/"*"/jobs"*) id=$(echo "$*" | sed -n "s#.*/actions/runs/\\([0-9]*\\)/jobs.*#\\1#p"); printenv "JOBS_$id" || echo "[]" ;;',
@@ -382,11 +383,21 @@ describe('release-version', () => {
 
       expect(result.status).toBe(0)
       expect(result.stdout).toBe('v0.3.1\n')
-      expect(calls('gh').map((c) => c.split(' ').slice(0, 4).join(' '))).toEqual([
-        'gh api repos/Jinkxed/orbit/git/ref/heads/main --jq',
-        'gh api --paginate repos/Jinkxed/orbit/tags?per_page=100',
-        'gh release list -R',
+      expect(calls('gh').map((c) => c.split(' ').slice(0, 5).join(' '))).toEqual([
+        'gh api repos/Jinkxed/orbit/git/ref/heads/main --jq .object.sha',
+        'gh api --paginate repos/Jinkxed/orbit/tags?per_page=100 --jq',
+        // Each release as its tag and draft flag only (not its body and assets), drafts dropped by the script.
+        'gh api --paginate repos/Jinkxed/orbit/releases?per_page=100 --jq',
       ])
+      // The lines the stand-in prints are the ones this projection prints.
+      expect(calls('gh')).toContain('gh api --paginate repos/Jinkxed/orbit/releases?per_page=100 --jq .[] | [.tag_name, (.draft | tostring), (.published_at // "")] | @tsv')
+    })
+
+    it("prints nothing when the head's tag has only a draft release, which is not published yet", async () => {
+      const result = await script(['released'], { ...tags('v0.3.0', ['v0.3.1', HEAD]), HEAD_SHA: HEAD, RELEASED: 'v0.3.0', DRAFT: 'v0.3.1' })
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toBe('')
     })
 
     it('prints nothing when main has moved past the last release', async () => {
@@ -408,7 +419,7 @@ describe('release-version', () => {
       const results = await Promise.all([
         script(['released'], { ...state, FAIL_GH: 'heads/main' }),
         script(['released'], { ...state, FAIL_GH: '/tags?' }),
-        script(['released'], { ...state, FAIL_GH: 'release list' }),
+        script(['released'], { ...state, FAIL_GH: '/releases?' }),
         script(['released'], { ...state, HEAD_SHA: '' }),
       ])
 
@@ -460,6 +471,14 @@ describe('release-version', () => {
       // The change is read from the commit the last published release is on, to main's head.
       expect(calls('gh')).toContain(`gh api repos/Jinkxed/orbit/compare/${OLDER}...${HEAD} --jq .files[] | .filename, (.previous_filename // empty)`)
       expect(started()).toEqual([])
+    })
+
+    it("is due when main's head has only a draft release, which is not published yet", async () => {
+      const result = await script(['due'], { ...moved, ...tags('v0.3.0', ['v0.3.1', HEAD]), RELEASED: 'v0.3.0', DRAFT: 'v0.3.1', ...runs() })
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toBe(`${HEAD}\n`)
+      expect(result.stderr).toContain("main's head is not released (the last release is v0.3.0): a patch release is due")
     })
 
     it('tick starts a patch release of main when one is due, and nothing when none is', async () => {
@@ -557,7 +576,7 @@ describe('release-version', () => {
 
     it('fails, starting nothing, when any read fails, so the failed tick shows it', async () => {
       const failing = { ...moved, ...runs(releaseRun({ id: 7, conclusion: 'failure' })) }
-      const reads = ['/runs?', 'heads/main', '/tags?', 'release list', '/jobs', '/compare/']
+      const reads = ['/runs?', 'heads/main', '/tags?', '/releases?', '/jobs', '/compare/']
       const results = await Promise.all(reads.map((read) => script(['tick'], { ...failing, FAIL_GH: read })))
 
       for (const result of results) {

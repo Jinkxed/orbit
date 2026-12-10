@@ -55,7 +55,8 @@ import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
-import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
 import { codexBinPath } from './providers/codex/binary'
 import { isExecutable } from './providers/common'
@@ -925,6 +926,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   registerVoiceIpc(liveVoice, speech, ready)
   // A check asked for while electron-updater still loads waits for it, rather than finding no updater.
   registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
+  // What each release since this Mac's first brought, from the release history the packaged app carries (a dev build
+  // carries none), read once, when first asked for. One that is there but does not read is logged and said in Settings.
+  const releaseNotes = releaseNotesLoader(releaseNotesFile(__dirname))
+  const notifications = new Notifications(db, app.getVersion(), releaseNotes, () => broadcast({ kind: 'notifications' }))
+  registerNotificationsIpc(notifications, releaseNotes)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
   // Usage and model reads skipped while Orbit was out of view are caught up when Chad comes back to it.
@@ -933,6 +939,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     models?.resume()
   })
   createWindow()
+  // After the window is on its way, so reading the history never holds it up.
+  notifications.noteLaunch()
   app.on('activate', () => {
     // Not during a quit's teardown, which has closed the windows for good.
     if (!quitGuard.quitting && BrowserWindow.getAllWindows().length === 0) createWindow()

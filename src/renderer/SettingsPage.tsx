@@ -1,6 +1,6 @@
 import { Button, Text, ToggleGroup, VerticalTabs } from '@orbit/design-system'
 import { ArrowLeft, FoldHorizontal, MoveHorizontal, PanelLeft, PanelTop, Shapes, Type } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
@@ -12,6 +12,7 @@ import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
 import { OpenStartedPicker } from './OpenStartedPicker'
 import { ProvidersSettings } from './ProvidersSettings'
+import { ReleaseNotesSettings } from './ReleaseNotesSettings'
 import { ScheduleSettings } from './ScheduleSettings'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
@@ -34,7 +35,10 @@ const THREAD_WIDTHS = [
   { value: 'wide', label: 'Wide', icon: <MoveHorizontal /> },
 ] as const
 
-/** `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes. */
+/**
+ * `fill`: the section takes the content area's full height and a wider measure, laying out its own scrolling panes.
+ * `onlyShown`: its body mounts only while it shows (read-only, with no pick in flight to keep).
+ */
 const SECTIONS = [
   { value: 'general', label: 'General' },
   { value: 'providers', label: 'Providers' },
@@ -46,11 +50,13 @@ const SECTIONS = [
   { value: 'export', label: 'Export' },
   { value: 'experimental', label: 'Experimental' },
   { value: 'supported', label: 'Supported features' },
+  { value: 'releases', label: 'Release notes', onlyShown: true },
 ] as const
 
-type Section = (typeof SECTIONS)[number]['value']
+export type SettingsSection = (typeof SECTIONS)[number]['value']
 
 const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
+const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s && s.onlyShown
 
 /**
  * Settings as a page in the content area: a sidebar on its own surface (Back, the title, the section nav) and the
@@ -60,7 +66,8 @@ const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
  * with this week's; Approvals the Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, Export (where session history lives and how to reach it without Orbit), and Experimental (the
  * ChatGPT dot); last, Supported
- * features, a reference of what Orbit does and does not do with each provider. Back, or Escape that no open control
+ * features, a reference of what Orbit does and does not do with each provider; and Release notes, every release this copy
+ * carries (the bell's All release notes opens it). The shell owns which section shows (`section`). Back, or Escape that no open control
  * takes, returns to where Settings was opened from.
  */
 export function SettingsPage({
@@ -82,7 +89,10 @@ export function SettingsPage({
   voice,
   storage,
   updates,
+  releaseNotes,
   onInstallUpdate,
+  section,
+  onSection,
   onBack,
 }: {
   layout: Layout
@@ -112,12 +122,21 @@ export function SettingsPage({
   storage: OrbitBridge['storage']
   /** The update's state and its changes, for the Updates row. */
   updates: Pick<OrbitBridge, 'updates' | 'onChange'>
+  releaseNotes: OrbitBridge['releaseNotes']
   /** Restarts into the downloaded update; a failure shows on the shell's error line. */
   onInstallUpdate(): Promise<void>
+  /** The section showing. */
+  section: SettingsSection
+  onSection(section: SettingsSection): void
   onBack(): void
 }) {
-  const [section, setSection] = useState<Section>('general')
   const id = useId()
+  const mainRef = useRef<HTMLDivElement>(null)
+
+  // Every section shares one scroller: each shows from its top.
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0
+  }, [section])
 
   // Escape anywhere goes back, unless something over the page has it: an open select stops it before the window, a
   // dialog keeps it for itself, and setup over Settings leaves it be.
@@ -132,7 +151,7 @@ export function SettingsPage({
     return () => window.removeEventListener('keydown', onKey)
   }, [onBack, setupCovers])
 
-  const sectionBody = (value: Section) => {
+  const sectionBody = (value: SettingsSection) => {
     switch (value) {
       case 'general':
         return (
@@ -213,6 +232,8 @@ export function SettingsPage({
         return <ExperimentalSettings settings={settings} />
       case 'supported':
         return <SupportedFeatures />
+      case 'releases':
+        return <ReleaseNotesSettings releaseNotes={releaseNotes} />
     }
   }
 
@@ -230,12 +251,13 @@ export function SettingsPage({
             aria-label="Settings sections"
             items={SECTIONS.map((s) => ({ ...s, panelId: `${id}-${s.value}` }))}
             value={section}
-            onValueChange={(next) => setSection(next as Section)}
+            onValueChange={(next) => onSection(next as SettingsSection)}
           />
         </div>
-        <div className={styles.main} data-fill={fills(SECTIONS.find((s) => s.value === section)!) || undefined}>
+        <div ref={mainRef} className={styles.main} data-fill={fills(SECTIONS.find((s) => s.value === section)!) || undefined}>
           {/* Every section stays mounted, the others hidden, so a pick still being applied (an approval hook's file
-              write) keeps its row, and its error, when Chad looks at another section. */}
+              write) keeps its row, and its error, when Chad looks at another section. Release notes, the whole
+              history, mounts only while it shows. */}
           {SECTIONS.map((s) => (
             <div
               key={s.value}
@@ -248,7 +270,7 @@ export function SettingsPage({
               <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`}>
                 {s.label}
               </Text>
-              {sectionBody(s.value)}
+              {(s.value === section || !onlyShown(s)) && sectionBody(s.value)}
             </div>
           ))}
         </div>

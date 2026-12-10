@@ -90,6 +90,7 @@ describe('Settings page', () => {
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
       Experimental: (p) => within(p).queryByRole('group', { name: 'Experimental' }),
       'Supported features': (p) => within(p).queryByRole('table', { name: 'Supported features' }),
+      'Release notes': (p) => within(p).queryByText('Release notes come with released builds of Orbit.'),
     }
     for (const name of [...SECTIONS].reverse()) {
       fireEvent.click(section(name))

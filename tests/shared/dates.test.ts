@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { addDays, dueLabel, isDue, msFromIso, todayLocal } from '../../src/shared/dates'
+import { addDays, dayLabel, dueLabel, isDue, msFromIso, todayLocal } from '../../src/shared/dates'
 
 const originalTz = process.env.TZ
 afterEach(() => {
@@ -53,6 +53,21 @@ describe('dueLabel', () => {
     expect(dueLabel('2026-12-14', today)).toBe('Dec 14')
     expect(dueLabel('2026-11-20', today)).toBe('Nov 20')
     expect(dueLabel('2027-01-08', today)).toBe('Jan 8, 2027')
+  })
+})
+
+describe('dayLabel', () => {
+  it('gives the month and day, with the year when it is not this year or when asked for', () => {
+    expect(dayLabel('2026-12-10', '2026-11-30')).toBe('Dec 10')
+    expect(dayLabel('2025-12-10', '2026-11-30')).toBe('Dec 10, 2025')
+    expect(dayLabel('2026-03-04', '2026-11-30', true)).toBe('Mar 4, 2026')
+  })
+
+  it('is the same day in any time zone', () => {
+    process.env.TZ = 'Pacific/Kiritimati'
+    expect(dayLabel('2026-01-01', '2026-11-30')).toBe('Jan 1')
+    process.env.TZ = 'Pacific/Pago_Pago'
+    expect(dayLabel('2026-01-01', '2026-11-30')).toBe('Jan 1')
   })
 })
 

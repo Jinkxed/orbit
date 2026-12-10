@@ -38,17 +38,26 @@ export function addDays(day: string, n: number): string {
   return new Date(dayMs(day) + n * DAY_MS).toISOString().slice(0, 10)
 }
 
+const MONTH_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const MONTH_DAY_YEAR = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+/**
+ * A YYYY-MM-DD day as its month and day ("Dec 10"), with the year ("Jan 8, 2027") when it is not `today`'s year, or
+ * always with `withYear`.
+ */
+export function dayLabel(day: string, today: string, withYear = false): string {
+  return (withYear || day.slice(0, 4) !== today.slice(0, 4) ? MONTH_DAY_YEAR : MONTH_DAY).format(dayMs(day))
+}
+
 /**
  * A due day as a person says it, relative to `today`: Today, Tomorrow, Yesterday, the weekday within the coming week,
- * else the month and day (with the year when it is another year).
+ * else its dayLabel.
  */
 export function dueLabel(dueOn: string, today: string): string {
   const diff = Math.round((dayMs(dueOn) - dayMs(today)) / DAY_MS)
   if (diff === 0) return 'Today'
   if (diff === 1) return 'Tomorrow'
   if (diff === -1) return 'Yesterday'
-  const at = new Date(dayMs(dueOn))
-  if (diff > 1 && diff < 7) return at.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
-  const sameYear = dueOn.slice(0, 4) === today.slice(0, 4)
-  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: sameYear ? undefined : 'numeric', timeZone: 'UTC' })
+  if (diff > 1 && diff < 7) return new Date(dayMs(dueOn)).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
+  return dayLabel(dueOn, today)
 }

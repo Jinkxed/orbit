@@ -410,8 +410,11 @@ export const speedChangeable = (run: (Pick<Run, 'origin' | 'model'> & Partial<Pi
 export const SPEED_WAITS =
   'Claude Code keeps its current model, speed and effort until this turn and any background jobs end; what you picked applies to the message after that.'
 
+/** Dotted versions in order, part by part ("2.1.321" after "2.1.319"): below 0 when a is older, 0 when equal, above 0 when newer. */
+export const versionOrder = (a: string, b: string): number => compareVersions(a.split('.').map(Number), b.split('.').map(Number))
+
 /** Whether dotted version a is at least b ("2.1.321" against "2.1.319"), part by part. */
-export const versionAtLeast = (a: string, b: string): boolean => compareVersions(a.split('.').map(Number), b.split('.').map(Number)) >= 0
+export const versionAtLeast = (a: string, b: string): boolean => versionOrder(a, b) >= 0
 
 /**
  * The Claude Code version fast mode on the model needs when the installed one is older, whether or not that older CLI

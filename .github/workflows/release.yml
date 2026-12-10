@@ -148,6 +148,23 @@ jobs:
 
       - run: pnpm build
 
+      # The release history the app shows in its bell and in Settings > Release notes: every published release's notes
+      # and this one's, the same lines as each GitHub Release (scripts/release-history.mjs). Written into out/ after the
+      # build and before packaging, so it ships inside the app (electron-builder.yml `files`). A history that cannot be
+      # written fails the build: an app must never ship with a wrong or missing one. A dry run of a branch or tag from
+      # before the history has no script to write it, and no app code that reads it, so it goes without and says so.
+      - name: Write the release history
+        env:
+          GH_TOKEN: ${{ github.token }} # lists the published releases
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$DRY_RUN" == "true" && ! -f scripts/release-history.mjs ]]; then
+            echo "::notice::this ref has no scripts/release-history.mjs, so its app carries no release history"
+            exit 0
+          fi
+          node scripts/release-history.mjs "$VERSION" "$SHA" > out/release-notes.json
+          head -c 2000 out/release-notes.json
+
       - name: Package without signing (dry run)
         if: inputs.dry_run
         run: pnpm exec electron-builder --mac --publish never -c.forceCodeSigning=false -c.mac.identity=null -c.mac.notarize=false -c.dmg.sign=false
@@ -210,8 +227,9 @@ jobs:
           test -f dist/latest-mac.yml
           cat dist/latest-mac.yml
 
-      # The release body: the public commit messages (ship summaries) since the previous published release. A dry run
-      # asks the way the script on any older branch or tag also understands, so it can still build any of them.
+      # The release body: the notes of the public commits (ship summaries, less internal and docs-only changes, see
+      # scripts/changeNotes.mjs) since the previous published release, the same lines as the history the app carries. A
+      # dry run asks the way the script on any older branch or tag also understands, so it can still build any of them.
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ github.token }} # lists the published releases

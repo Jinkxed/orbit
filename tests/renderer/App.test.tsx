@@ -461,6 +461,14 @@ describe('App', () => {
     expect(within(group).getAllByRole('button').map((b) => b.getAttribute('aria-label')?.split(':')[0])).toEqual(['Mode', 'Provider', 'Model'])
   })
 
+  it('Cmd+K still focuses Search while the bell list is open: the list is no modal', async () => {
+    await renderHome()
+    fireEvent.click(await screen.findByRole('button', { name: /^Notifications/ }))
+    await screen.findByRole('group', { name: 'Notifications' })
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Search' })).toHaveFocus())
+  })
+
   it('says so when the bridge is missing instead of crashing', () => {
     render(<App bridge={undefined} />)
     expect(screen.getByText('The Orbit bridge did not load. Restart the app.')).toBeInTheDocument()

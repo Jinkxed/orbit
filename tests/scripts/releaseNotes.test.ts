@@ -1,28 +1,21 @@
 // @vitest-environment node
-import { appendFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { releasesGh } from './releaseFixtures'
 import { git as gitIn, run } from './run'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-notes.mjs')
+const GH = releasesGh()
 
 let repo: string
-let bin: string
 const git = (...args: string[]) => gitIn(repo, ...args)
 /** One commit on the public mirror, as `worktree.mjs publish` makes it: its message is the ship summary. */
 const ship = (message: string) => git('commit', '--allow-empty', '-q', '-m', message)
 
 beforeEach(async () => {
   repo = mkdtempSync(join(tmpdir(), 'orbit-release-notes-'))
-  // A stand-in gh on PATH, so no case reaches GitHub: `release list` names the tags in RELEASED (every tag when unset),
-  // or fails when FAIL_GH is set.
-  bin = mkdtempSync(join(tmpdir(), 'orbit-release-notes-bin-'))
-  writeFileSync(
-    join(bin, 'gh'),
-    '#!/bin/sh\nif [ -n "$FAIL_GH" ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi\nif [ -n "${RELEASED+x}" ]; then printf "%s\\n" $RELEASED; else git tag --list; fi\n',
-  )
-  chmodSync(join(bin, 'gh'), 0o755)
   await git('init', '-q', '-b', 'main')
   // The identity, no signing and origin, written as `git config` would: one git launch per case, not six.
   appendFileSync(
@@ -33,14 +26,14 @@ beforeEach(async () => {
 })
 afterEach(() => {
   rmSync(repo, { recursive: true, force: true })
-  rmSync(bin, { recursive: true, force: true })
 })
 
 const release = (args: string[], env: Record<string, string> = {}) =>
-  run(process.execPath, [SCRIPT, ...args], { cwd: repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } })
+  run(process.execPath, [SCRIPT, ...args], { cwd: repo, env: { ...process.env, PATH: `${GH}:${process.env.PATH}`, ...env } })
 const notes = async (args: string[], env: Record<string, string> = {}) => {
   const result = await release(args, env)
-  expect(result.stderr).toBe('')
+  // stderr may hold the runtime's own startup lines, never the script's.
+  expect(result.stderr).not.toContain('release-notes:')
   expect(result.status).toBe(0)
   return result.stdout.trim()
 }
@@ -104,7 +97,8 @@ describe('release notes', () => {
     await ship('Shipped')
     await git('tag', 'v0.1.11')
 
-    expect(await notes(['v0.1.11'], { RELEASED: 'v0.1.9' })).toContain(
+    // A draft of v0.1.10 is no release.
+    expect(await notes(['v0.1.11'], { RELEASED: 'v0.1.9', DRAFT: 'v0.1.10' })).toContain(
       '- Its release run was cancelled\n- Shipped\n\n**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.9...v0.1.11',
     )
     // Released, v0.1.10 is the start: tags sort by version, not by name.
@@ -151,7 +145,43 @@ describe('release notes', () => {
     const result = await release(['v0.1.1'])
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('')
-    expect(result.stderr).toBe('release-notes: v0.1.1 names no commit in this checkout\n')
+    expect(result.stderr).toContain('release-notes: v0.1.1 names no commit in this checkout\n')
+  })
+
+  it('leaves out internal and docs-only changes', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Tests wait on the process\n\nRelease-note: none')
+    writeFileSync(join(repo, 'README.md'), 'signing\n')
+    await git('add', 'README.md')
+    await ship('The README explains signing')
+    await ship('Wide mode for threads')
+    await git('tag', 'v0.1.1')
+
+    expect(await notes(['v0.1.1'])).toBe(
+      [
+        'Orbit 0.1.1 for macOS 26 on Apple silicon.',
+        '## Changes',
+        '- Wide mode for threads',
+        '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.0...v0.1.1',
+      ].join('\n\n'),
+    )
+  })
+
+  it('says the changes were behind the scenes when every one is left out', async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Refactor the store\n\nRelease-note: none')
+    await git('tag', 'v0.1.1')
+
+    expect(await notes(['v0.1.1'])).toBe(
+      [
+        'Orbit 0.1.1 for macOS 26 on Apple silicon.',
+        '## Changes',
+        'Behind-the-scenes fixes and improvements.',
+        '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.0...v0.1.1',
+      ].join('\n\n'),
+    )
   })
 
   it('lists the first commit alone for a release tagged on it, which has nothing before it', async () => {
@@ -198,7 +228,7 @@ describe('release notes for a tag that does not exist yet', () => {
     )
   })
 
-  it('says there are no changes when the commit was already released', async () => {
+  it('says the no-notes line, as any release without notes does, when the commit was already released', async () => {
     await ship('Base')
     await git('tag', 'v0.1.0')
     await ship('Shipped')
@@ -208,8 +238,24 @@ describe('release notes for a tag that does not exist yet', () => {
       [
         'Orbit 0.1.2 for macOS 26 on Apple silicon.',
         '## Changes',
-        'No changes since the previous release.',
+        'Behind-the-scenes fixes and improvements.',
         '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.1...v0.1.2',
+      ].join('\n\n'),
+    )
+  })
+
+  it("a dry run's notes (HEAD) on a released commit list that release's changes, not the no-notes line", async () => {
+    await ship('Base')
+    await git('tag', 'v0.1.0')
+    await ship('Shipped')
+    await git('tag', 'v0.1.1')
+
+    expect(await notes(['HEAD', '0.0.0-dryrun'])).toBe(
+      [
+        'Orbit 0.0.0-dryrun for macOS 26 on Apple silicon.',
+        '## Changes',
+        '- Shipped',
+        '**Full changelog**: https://github.com/Jinkxed/orbit/compare/v0.1.0...HEAD',
       ].join('\n\n'),
     )
   })
@@ -244,6 +290,6 @@ describe('release notes for a tag that does not exist yet', () => {
     const result = await release(['v0.1.1', '0.1.1', '0123456789abcdef0123456789abcdef01234567'])
     expect(result.status).toBe(1)
     expect(result.stdout).toBe('')
-    expect(result.stderr).toBe('release-notes: 0123456789abcdef0123456789abcdef01234567 names no commit in this checkout\n')
+    expect(result.stderr).toContain('release-notes: 0123456789abcdef0123456789abcdef01234567 names no commit in this checkout\n')
   })
 })

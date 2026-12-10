@@ -26,7 +26,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 type IpcOptions = import('../../src/main/ipc').IpcOptions
@@ -2478,6 +2478,38 @@ describe('registerUpdateIpc', () => {
     load({ state: () => ({ ready: null, downloading: null, failed: null }), checkNow, install: vi.fn() })
     expect(await answer).toEqual({ ready: null, downloading: null, failed: null })
     expect(checkNow).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('registerNotificationsIpc', () => {
+  it('lists the notifications, marks them read through the store, and gives the release history when asked', async () => {
+    const { Notifications, FIRST_SEEN_VERSION_KEY } = await import('../../src/main/notifications')
+    const { setSetting } = await import('../../src/main/store/settings')
+    const history = { releases: [{ version: '0.1.2', date: '2026-12-10', notes: ['A bell'] }], error: null }
+    const read = vi.fn(() => history)
+    const changed = vi.fn()
+    setSetting(db, FIRST_SEEN_VERSION_KEY, '0.1.1')
+    registerNotificationsIpc(new Notifications(db, '0.1.2', read, changed), read)
+    expect(read).not.toHaveBeenCalled()
+    expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', title: "What's new in Orbit 0.1.2", notes: ['A bell'], read: false }])
+    await handlers.get('orbit:notifications:markAllRead')!({})
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', read: true }])
+    expect(await handlers.get('orbit:releaseNotes:list')!({})).toEqual(history)
+  })
+
+  it('a failed write rejects markAllRead, so the bell can say so, and tells no change', async () => {
+    const { Notifications, FIRST_SEEN_VERSION_KEY, LAST_READ_VERSION_KEY } = await import('../../src/main/notifications')
+    const { setSetting } = await import('../../src/main/store/settings')
+    const history = { releases: [{ version: '0.1.2', date: '2026-12-10', notes: ['A bell'] }], error: null }
+    const changed = vi.fn()
+    setSetting(db, FIRST_SEEN_VERSION_KEY, '0.1.1')
+    registerNotificationsIpc(new Notifications(db, '0.1.2', () => history, changed), () => history)
+    db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = '${LAST_READ_VERSION_KEY}' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+    // ipcMain.handle turns a handler's throw into the invoke's rejection.
+    await expect(Promise.resolve().then(() => handlers.get('orbit:notifications:markAllRead')!({}))).rejects.toThrow('disk I/O error')
+    expect(changed).not.toHaveBeenCalled()
+    expect(await handlers.get('orbit:notifications:list')!({})).toMatchObject([{ id: 'release:0.1.2', read: false }])
   })
 })
 

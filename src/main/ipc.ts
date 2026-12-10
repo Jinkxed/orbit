@@ -38,6 +38,8 @@ import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
+import type { Notifications } from './notifications'
+import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
@@ -1110,4 +1112,14 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
   ipcMain.handle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
   ipcMain.handle('orbit:update:check', async () => (await loaded()).checkNow())
   ipcMain.handle('orbit:update:install', async () => (await loaded()).install())
+}
+
+/**
+ * Orbit's notifications and the bundled release history (`releaseNotes`, read the first time it is asked for). Marking
+ * them read is saved, and a change reaches the renderer as a 'notifications' event (the store's onChange).
+ */
+export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
+  ipcMain.handle('orbit:notifications:list', () => notifications.list())
+  ipcMain.handle('orbit:notifications:markAllRead', () => notifications.markAllRead())
+  ipcMain.handle('orbit:releaseNotes:list', () => releaseNotes())
 }

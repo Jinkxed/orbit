@@ -1,15 +1,24 @@
 // The worktree lifecycle from AGENTS.md as one command per step.
-//   node scripts/worktree.mjs new <slug>              worktree + claude/<slug> branch from local main, deps installed
-//   node scripts/worktree.mjs ship <slug> "<summary>"   --no-ff merge into main, publish it, remove the worktree and branch, stop what it left running, tidy Codex
-//   node scripts/worktree.mjs clean                   remove every worktree and branch already merged into main, and stop what removed worktrees left running
-//   node scripts/worktree.mjs publish "<summary>"      publish main to origin (what ship does after its merge; a retry)
+//   node scripts/worktree.mjs new <slug>                           worktree + claude/<slug> branch from local main, deps installed
+//   node scripts/worktree.mjs ship <slug> [--internal] "<summary>"   --no-ff merge into main, publish it, remove the worktree and branch, stop what it left running, tidy Codex
+//   node scripts/worktree.mjs clean                                remove every worktree and branch already merged into main, and stop what removed worktrees left running
+//   node scripts/worktree.mjs publish [--internal] "<summary>"      publish main to origin (what ship does after its merge; a retry)
 //
 // origin (the public Jinkxed/orbit) is a squashed mirror of local main: local main keeps its full history and is never
-// pushed. Publishing makes ONE new commit whose tree is main's, whose parent is origin's main and whose author and
-// committer are ORBIT_PUBLIC_AUTHOR ("Name <email>", default Chad's GitHub noreply address), and pushes that commit.
+// pushed. Publishing makes one new commit per ship origin lacks, each with that ship's merged tree and summary, on top of
+// origin's main, with ORBIT_PUBLIC_AUTHOR ("Name <email>", default Chad's GitHub noreply address) as author and committer,
+// and pushes them: a ship whose publish failed goes out with the next one as its own commit, so its note is kept. Where
+// the published part of main ends is kept in refs/orbit/published, a local ref that is never pushed.
+//
+// The summary is the public commit's message and the release note people using Orbit read (the app's bell and Settings,
+// and the GitHub Release; changeNotes.mjs), so ship and publish refuse one that is long, more than two sentences, or has
+// an em dash, before touching main. --internal is for a change with nothing they can see or use (tests, refactors,
+// tooling, CI): the merge commit and the public commit get a `Release-note: none` paragraph, which leaves it out of the
+// notes. Docs-only changes are left out without it.
 import { execFileSync } from 'node:child_process'
 import { closeSync, constants, existsSync, ftruncateSync, openSync, readFileSync, realpathSync, writeSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
+import { INTERNAL_TRAILER, summaryProblem } from './changeNotes.mjs'
 import { pushEnv } from './pushEnv.mjs'
 
 const run = (cmd, args, cwd, opts) => execFileSync(cmd, args, { cwd, encoding: 'utf8', ...opts }).trim()
@@ -87,12 +96,74 @@ const isAncestor = (a, b) => {
 }
 
 /**
- * Publishes main to origin as one commit on top of origin's main (a root commit when origin has none), unless origin's
- * main already has main's tree. Never pushes local history: only the new commit and the objects its tree needs. Each
- * commit it pushes is recorded as origin/main locally, so release.mjs sees it, and the next publish needs no fetch.
+ * A ship's merge commit `message` (`Merge <branch>: <summary>`, with INTERNAL_TRAILER as its last paragraph when it
+ * shipped --internal): its { summary, internal }, or null for any other commit.
  */
-function publish(message, authorEnv) {
+function shipOf(message) {
+  const paragraphs = message.trim().split(/\n\s*\n/)
+  const internal = paragraphs.length > 1 && paragraphs.at(-1).trim() === INTERNAL_TRAILER
+  const match = /^Merge (\S+): ([\s\S]+)$/.exec((internal ? paragraphs.slice(0, -1) : paragraphs).join('\n\n'))
+  return match ? { summary: match[2], internal } : null
+}
+
+/** The local ref naming the commit on main whose tree was last published: local only, never pushed. */
+const PUBLISHED_REF = 'refs/orbit/published'
+
+/** The commit PUBLISHED_REF names, or null when there is none yet. */
+const publishedCommit = () => {
+  try {
+    return git(['rev-parse', '--verify', '--quiet', `${PUBLISHED_REF}^{commit}`], root, { stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The public commits origin's main lacks, oldest first, as { tree, summary, internal }: one per commit on main's
+ * first-parent line after the last one published, each ship's with its own summary, so a ship whose publish failed keeps
+ * its note. Any other commit there (a commit made on main by hand) goes out with the next ship, or, last on the line, as
+ * its own commit with `fallback`'s summary.
+ *
+ * The last one published is PUBLISHED_REF's commit, when it is on the line and has origin's tree (`published`): a tree
+ * alone cannot say, since a revert gives a later commit an earlier tree. Without it (a clone that never published, or
+ * main rewritten under it) the newest commit with origin's tree stands in, said on stderr. When no commit on the line has
+ * that tree (origin was edited, or main was rewritten), main goes out as one commit with `fallback`'s summary, said too.
+ */
+function unpublished(published, fallback) {
+  // A NUL before each sha, tree and message (no message holds one): after the leading empty field, three per commit.
+  const fields = git(['log', '--first-parent', '--format=%x00%H%x00%T%x00%B', 'main'], root, { maxBuffer: LISTING_BYTES }).split('\0').slice(1)
+  const line = []
+  for (let i = 0; i + 2 < fields.length; i += 3) line.push({ sha: fields[i], tree: fields[i + 1], message: fields[i + 2] })
+  const marker = publishedCommit()
+  let at = marker ? line.findIndex((commit) => commit.sha === marker && commit.tree === published) : -1
+  if (at === -1) {
+    const why = marker ? `${PUBLISHED_REF} (${marker.slice(0, 7)}) is not on main's first-parent line with origin's tree` : `there is no ${PUBLISHED_REF} yet`
+    at = line.findIndex((commit) => commit.tree === published)
+    if (at === -1) {
+      console.error(`${why}, and no commit on main's first-parent line has origin's tree, so main goes out as one commit: ${fallback.summary}`)
+      return [{ tree: line[0].tree, ...fallback }]
+    }
+    console.error(`${why}, so the ships after ${line[at].sha.slice(0, 7)}, the newest commit with origin's tree, go out`)
+  }
+  const pending = line.slice(0, at).reverse()
+  return pending.flatMap((commit, i) => {
+    const ship = shipOf(commit.message)
+    if (ship) return [{ tree: commit.tree, ...ship }]
+    return i === pending.length - 1 ? [{ tree: commit.tree, ...fallback }] : []
+  })
+}
+
+/**
+ * Publishes main to origin: each ship origin lacks as its own commit (unpublished), on top of origin's main, or main as
+ * one root commit when origin has none, unless origin's main already has main's tree. Never pushes local history: only
+ * the new commits and the objects their trees need, in one push. The last commit pushed is recorded as origin/main
+ * locally, so release.mjs sees it, and the next publish needs no fetch. `summary` and `internal` name a commit that is
+ * no ship's merge (see unpublished); internal commits carry the trailer that leaves them out of the release notes.
+ */
+function publish(summary, internal, authorEnv) {
+  const main = git(['rev-parse', 'main'])
   const parent = remoteGit(['ls-remote', 'origin', 'refs/heads/main']).split('\t')[0] || null
+  let tree = null // the public head's tree
   if (parent) {
     if (!hasObject(parent)) remoteGit(['fetch', '--quiet', '--no-tags', 'origin', 'refs/heads/main'])
     // A public commit is never in local history. If origin's main is, origin holds the private history, and a commit
@@ -101,15 +172,32 @@ function publish(message, authorEnv) {
       throw new Error(`origin's main (${parent.slice(0, 7)}) is part of local main's history: publishing on top of it would expose that history. Point origin at a fresh repository first.`)
     }
     git(['update-ref', 'refs/remotes/origin/main', parent])
-    if (git(['rev-parse', `${parent}^{tree}`]) === git(['rev-parse', 'main^{tree}'])) {
+    tree = git(['rev-parse', `${parent}^{tree}`])
+    if (tree === git(['rev-parse', `${main}^{tree}`])) {
+      git(['update-ref', PUBLISHED_REF, main])
       console.log("origin's main already has main's tree: nothing to publish")
       return
     }
   }
-  const commit = git(['commit-tree', 'main^{tree}', ...(parent ? ['-p', parent] : []), '-m', message], root, { env: authorEnv })
-  remoteGit(['push', 'origin', `${commit}:refs/heads/main`])
-  git(['update-ref', 'refs/remotes/origin/main', commit])
-  console.log(`published main to origin as ${commit.slice(0, 7)}${parent ? '' : ' (its first commit)'}: ${message}`)
+  const fallback = { summary, internal }
+  const pending = parent ? unpublished(tree, fallback) : [{ tree: git(['rev-parse', `${main}^{tree}`]), ...fallback }]
+  let head = parent
+  const made = []
+  for (const commit of pending) {
+    // A ship that changed nothing (its tree is the one before it) gets no commit, so no release note for nothing.
+    if (commit.tree === tree) continue
+    const message = ['-m', commit.summary, ...(commit.internal ? ['-m', INTERNAL_TRAILER] : [])] // each -m is a paragraph
+    head = git(['commit-tree', commit.tree, ...(head ? ['-p', head] : []), ...message], root, { env: authorEnv })
+    tree = commit.tree
+    made.push({ ...commit, sha: head })
+  }
+  remoteGit(['push', 'origin', `${head}:refs/heads/main`])
+  git(['update-ref', 'refs/remotes/origin/main', head])
+  git(['update-ref', PUBLISHED_REF, main]) // only once the push has landed
+  for (const commit of made) {
+    const note = commit.internal ? ' (internal: no release note)' : ''
+    console.log(`published main to origin as ${commit.sha.slice(0, 7)}${parent ? '' : ' (its first commit)'}: ${commit.summary}${note}`)
+  }
 }
 
 /** Worktrees other than the main checkout, with their branch (null when detached). */
@@ -316,8 +404,17 @@ function remove({ path, branch }) {
   console.log(`removed ${path} and ${branch}`)
 }
 
-const [command, slug, summary] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const internal = args.includes('--internal')
+const [command, slug, summary] = args.filter((arg) => arg !== '--internal')
 const branch = `claude/${slug}`
+/** Refuses a summary that cannot be a release note, before anything touches main. */
+const checkSummary = (text) => {
+  const problem = summaryProblem(text)
+  if (problem) fail(problem)
+}
+/** The publish command that retries this one, for a person to paste. */
+const retryPublish = (text) => `node scripts/worktree.mjs publish ${internal ? '--internal ' : ''}${shellQuote(text)}`
 
 if (command === 'new' && slug) {
   const path = worktreeDir(slug)
@@ -326,6 +423,7 @@ if (command === 'new' && slug) {
   execFileSync('pnpm', ['install'], { cwd: path, stdio: 'inherit' })
   console.log(path)
 } else if (command === 'ship' && slug && summary) {
+  checkSummary(summary)
   const target = worktrees().find((w) => w.branch === branch)
   if (!target) fail(`no worktree on ${branch}`)
   const authorEnv = hasOrigin() ? publicAuthorEnv() : null
@@ -342,7 +440,10 @@ if (command === 'new' && slug) {
   const blocked = blocker(target.path)
   if (blocked) fail(blocked)
   try {
-    git(['merge', '--no-ff', branch, '-m', `Merge ${branch}: ${summary}`])
+    // The trailer paragraph records --internal on main too, so a later publish that replays this ship knows (unpublished).
+    // --no-log: a user's merge.log would append the branch's commit subjects after the trailer, and publish would read
+    // them as part of the summary.
+    git(['merge', '--no-ff', '--no-log', branch, '-m', `Merge ${branch}: ${summary}`, ...(internal ? ['-m', INTERNAL_TRAILER] : [])])
   } catch {
     // The branch contains main, so this is never a conflict: it is the main checkout's own uncommitted edits.
     fail(`git refused to merge into ${root} (its message is above); if another session's edits are in the way, tell Chad`)
@@ -353,8 +454,8 @@ if (command === 'new' && slug) {
   // (worktree.test.ts ships in throwaway repos).
   if (authorEnv) {
     bestEffort(
-      () => publish(summary, authorEnv),
-      `publishing to origin failed: the next ship publishes this change too, or run \`node scripts/worktree.mjs publish ${shellQuote(summary)}\` from the main checkout`,
+      () => publish(summary, internal, authorEnv),
+      `publishing to origin failed: the next ship publishes this change too, or run \`${retryPublish(summary)}\` from the main checkout`,
     )
   }
   unlock()
@@ -403,14 +504,15 @@ if (command === 'new' && slug) {
   console.log(git(['worktree', 'list']))
 } else if (command === 'publish' && slug) {
   // The second argument is the summary here: publish takes no slug.
+  checkSummary(slug)
   if (!hasOrigin()) fail('this repo has no origin to publish to')
   const authorEnv = publicAuthorEnv()
   lockMain() // released as this run ends
   try {
-    publish(slug, authorEnv)
+    publish(slug, internal, authorEnv)
   } catch {
     fail('publish failed (its message is above)')
   }
 } else {
-  fail('usage: new <slug> | ship <slug> "<summary>" | clean | publish "<summary>"')
+  fail('usage: new <slug> | ship <slug> [--internal] "<summary>" | clean | publish [--internal] "<summary>"')
 }

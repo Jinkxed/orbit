@@ -20,7 +20,8 @@ import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { searchTerms } from '../../shared/text'
-import { todayLocal } from '../../shared/dates'
+import { addDays, todayLocal } from '../../shared/dates'
+import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle } from '../../shared/notifications'
 import { searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF } from '../../shared/housekeeping'
@@ -199,6 +200,10 @@ export interface FixtureSeed {
   update?: string
   /** The newest published release a check finds; absent: none newer than the running version. */
   newestRelease?: string
+  /** Orbit's notifications, newest first, as notifications.list returns them; absent: none. */
+  notifications?: OrbitNotification[]
+  /** The release history the build carries, as releaseNotes.list returns it; absent: none bundled (a dev build). */
+  releaseNotes?: ReleaseNotes
   /** Each provider's usage as main's usage service last read it; absent: none read yet. */
   usage?: UsageSnapshot
   /** Standing agents and unreadable sources, in main's order, as standing.list returns them; absent: none. */
@@ -278,6 +283,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   let tasksExtraFolders: string[] = []
   let update: UpdateState = { ...NO_UPDATE, ready: seed.update ?? null }
   let newest = seed.newestRelease ?? null
+  let notifications = clone(seed.notifications ?? [])
   let usage: UsageSnapshot = seed.usage ?? {}
   const standing: StandingList = clone(seed.standing ?? { agents: [], problems: [] })
   /** When the cloud sources were last fetched, as main keeps it: never, until the first refresh. */
@@ -1405,6 +1411,18 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (update.ready === null) throw new Error('No update is downloaded yet')
       },
     },
+    // Like main: marking read tells the bell only when something was unread.
+    notifications: {
+      list: async () => clone(notifications),
+      markAllRead: async () => {
+        if (notifications.every((n) => n.read)) return
+        notifications = notifications.map((n) => ({ ...n, read: true }))
+        emit({ kind: 'notifications' })
+      },
+    },
+    releaseNotes: {
+      list: async () => clone(seed.releaseNotes ?? { releases: null, error: null }),
+    },
     setUpdate: (version) => {
       update = { ...update, ready: version, downloading: update.downloading === version ? null : update.downloading }
       emit({ kind: 'update', ...update })
@@ -2277,6 +2295,35 @@ export function sampleStanding(now = Date.now()): StandingList {
   return { agents, problems: [{ source: 'claude-desktop', message: 'scheduled-tasks.json in one account folder has a shape Orbit does not know' }] }
 }
 
+/** A release history of four releases, newest first, dated back from `day`; the third had nothing to tell. */
+export function sampleReleases(day: string): Release[] {
+  return [
+    {
+      version: '0.1.112',
+      date: day,
+      notes: [
+        'A bell beside Settings now lists what each update brought, with a dot when something is new.',
+        'Settings > Release notes shows the notes of every release.',
+        'Typing in the composer is faster: the weekly usage ratio beside Send no longer redraws on every key.',
+      ],
+    },
+    {
+      version: '0.1.111',
+      date: addDays(day, -2),
+      notes: ['OpenRouter is now a provider: add your key in Settings > Providers to run Codex sessions on OpenRouter\'s Auto routers.'],
+    },
+    { version: '0.1.110', date: addDays(day, -5), notes: ['Behind-the-scenes fixes and improvements.'] },
+    {
+      version: '0.1.109',
+      date: addDays(day, -9),
+      notes: [
+        'Right-click menus in windows and session terminals copy text, links and images and paste into inputs.',
+        'Opening a session that needs you lands on the first approval or question waiting in its thread.',
+      ],
+    },
+  ]
+}
+
 /**
  * What each CLI listed for Chad's accounts on 2026-12-07 (Claude Code 2.1.319's initialize, Codex's model/list with the
  * hidden ones, `agy models`), as main's model service keeps them: one entry per model, current set (markCurrent), and
@@ -2469,6 +2516,12 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     models: sampleModels(),
     // A downloaded update, so the preview shows the update badge.
     update: '0.2.0',
+    // The bell: the newest release unread (its dot shows), the one before read. Settings > Release notes lists four,
+    // one with no notes.
+    notifications: sampleReleases(day)
+      .slice(0, 2)
+      .map((r, i) => ({ id: `release:${r.version}`, kind: 'release' as const, title: releaseTitle(r.version), version: r.version, notes: r.notes, date: r.date, read: i > 0 })),
+    releaseNotes: { releases: sampleReleases(day), error: null },
     // One provider per usage shape: Claude on monthly credits only, Codex near its weekly limit, Gemini comfortable.
     usage: {
       claude: {

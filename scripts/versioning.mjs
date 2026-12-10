@@ -8,16 +8,19 @@ export const isVersionTag = (tag) => /^v\d+\.\d+\.\d+$/.test(tag)
 
 const parts = (tag) => tag.slice(1).split('.').map(Number)
 
+/** Orders version tags `a` and `b` by version (negative when `a` is lower), not by name: v0.1.9 before v0.1.10. */
+export function byVersion(a, b) {
+  const [x, y] = [parts(a), parts(b)]
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
+}
+
 /**
  * The highest version tag among `tags`, or null when none is one (before the first release). Every version tag
  * counts, released or not: a tag that never became a release is skipped, never reused.
  */
 export function highestVersion(tags) {
-  const [highest] = tags
-    .filter(isVersionTag)
-    .map(parts)
-    .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])
-  return highest ? `v${highest.join('.')}` : null
+  const [highest] = tags.filter(isVersionTag).sort((a, b) => byVersion(b, a))
+  return highest ?? null
 }
 
 /** The version (without the v) that raising version tag `tag` by `bump` gives. */
