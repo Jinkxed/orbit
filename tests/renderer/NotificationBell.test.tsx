@@ -4,7 +4,7 @@ import { App } from '../../src/renderer/App'
 import { NotificationBell } from '../../src/renderer/NotificationBell'
 import { createFixtureBridge, sampleReleases, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { todayLocal } from '../../src/shared/dates'
-import type { OrbitNotification } from '../../src/shared/notifications'
+import { type OrbitNotification, updateNotification } from '../../src/shared/notifications'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 
@@ -19,7 +19,7 @@ const note = (version: string, read: boolean, notes: string[] = ['Behind-the-sce
 })
 
 /** A session's notification, sent `min` minutes ago. */
-const sent = (n: number, title: string, body: string, min: number, read = true): OrbitNotification => ({
+const sent = (n: number, title: string, body: string, min: number, read = true, needsYou = false): OrbitNotification => ({
   id: `session:${n}`,
   kind: 'session',
   title,
@@ -28,6 +28,7 @@ const sent = (n: number, title: string, body: string, min: number, read = true):
   link: `orbit://session/claude/fixture-${n}`,
   at: new Date(Date.now() - min * 60_000).toISOString(),
   read,
+  needsYou,
 })
 
 // The window is in front unless a test says otherwise: the bell marks read only then (jsdom's document never has focus).
@@ -167,6 +168,17 @@ describe('NotificationBell', () => {
     expect(items.map((li) => titles.find((t) => li.textContent!.startsWith(t)))).toEqual(titles)
     // A session's is a button that opens it; a release's is not.
     expect(items.map((li) => li.querySelector('button') !== null)).toEqual([true, false, true, false])
+  })
+
+  it('tints each notification by its tone: Needs you, a session message, an update; a release untinted', async () => {
+    await renderBell([updateNotification('0.2.0', true), sent(2, 'Needs you', 'Asked in text', 4, true, true), sent(1, 'Tests pass', '', 9), note('0.1.2', true)])
+    fireEvent.click(bell())
+    const list = within(panel()!)
+    const tone = (title: string | RegExp) => list.getByText(title).closest('[data-tone]')?.getAttribute('data-tone')
+    expect(tone('Orbit 0.2.0 is ready to install')).toBe('update')
+    expect(tone('Needs you')).toBe('needs-you')
+    expect(tone('Tests pass')).toBe('session')
+    expect(tone(/^What's new/)).toBeUndefined()
   })
 
   it("clicking a session's notification opens the session, then closes the list, hands focus back to the bell and says so", async () => {

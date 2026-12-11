@@ -283,6 +283,8 @@ export function migrate(db: DatabaseSync): void {
     { column: 'kind', decl: "TEXT NOT NULL DEFAULT 'yours' CHECK (kind IN ('yours', 'agent', 'check'))" },
     { column: 'kind_at', decl: 'INTEGER' },
   ])
+  // session_notices shipped before it kept which were Needs you's: those it kept then show as news, and age out.
+  addMissingColumns(db, 'session_notices', [{ column: 'needs_you', decl: 'INTEGER NOT NULL DEFAULT 0' }])
   // task_groups shipped before extra folders.
   addMissingColumns(db, 'task_groups', [{ column: 'extra_folders', decl: 'TEXT' }])
   // todo_events shipped before close reasons.

@@ -1,6 +1,8 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  type Attention,
+  attentionOf,
   MENU_ITEMS_MAX,
   MenuBar,
   type MenuBarActions,
@@ -10,13 +12,12 @@ import {
   menuBarTemplate,
   menuBarTooltip,
   LABEL_MAX,
-  needsAttention,
   needsYouItems,
   SETTLE_MS,
   TICK_MS,
 } from '../../src/main/menuBar/menuBar'
 import { EMPTY_LAYOUT } from '../../src/shared/board'
-import type { ReleaseNotification, SessionNotification, ShownThrough } from '../../src/shared/notifications'
+import { type ReleaseNotification, type SessionNotification, type ShownThrough, updateNotification } from '../../src/shared/notifications'
 import { RECENT_MS } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { outsideRow } from '../renderer/helpers'
@@ -47,6 +48,7 @@ const session = (n: number, over: Partial<SessionNotification> = {}): SessionNot
   link: `orbit://session/claude/s${n}`,
   at: ago(n * 1000),
   read: false,
+  needsYou: false,
   ...over,
 })
 
@@ -187,6 +189,29 @@ describe('menuBarTemplate', () => {
   })
 })
 
+describe('menu dots', () => {
+  it("marks Needs you cards and each notification with its tone's dot, a release and every other row with the clear one", () => {
+    const update = updateNotification('0.2.0', false)
+    const dots = { 'needs-you': 'amber.png', session: 'blue.png', update: 'green.png', release: 'clear.png' }
+    const t = menuBarTemplate(
+      { needsYou: [card('Waiting one', 'run:r1')], notifications: [session(1, { title: 'Needs you', needsYou: true }), session(2), update, release()] },
+      fakeActions(),
+      dots,
+    )
+    expect(item(t, 'Waiting one').icon).toBe('amber.png')
+    // The second "Needs you": the first is the section's heading, which takes the clear dot.
+    expect(t.filter((i) => i.label === 'Needs you').map((i) => i.icon)).toEqual(['clear.png', 'amber.png'])
+    expect(item(t, 'Notice 2').icon).toBe('blue.png')
+    expect(item(t, 'Orbit 0.2.0 is ready to install').icon).toBe('green.png')
+    expect(item(t, "What's new in Orbit 0.1.120").icon).toBe('clear.png')
+    expect(item(t, 'Quit Orbit').icon).toBe('clear.png')
+    expect(t.filter((i) => i.type === 'separator').every((i) => !('icon' in i))).toBe(true)
+    expect(menuBarTemplate(null, fakeActions(), dots).filter((i) => i.type !== 'separator').every((i) => i.icon === 'clear.png')).toBe(true)
+    // Without dots, nothing is marked.
+    expect(menuBarTemplate({ needsYou: [card('Waiting one', 'run:r1')], notifications: [] }, fakeActions()).some((i) => 'icon' in i)).toBe(false)
+  })
+})
+
 describe('labels', () => {
   it('puts a title and a body on one line, cut to the label length with an ellipsis', () => {
     const long = 'x'.repeat(LABEL_MAX + 20)
@@ -199,12 +224,16 @@ describe('labels', () => {
   })
 })
 
-describe('needsAttention and menuBarTooltip', () => {
-  it('a Needs you card or an unread notification needs attention; read ones and nothing do not', () => {
-    expect(needsAttention({ needsYou: [], notifications: [] })).toBe(false)
-    expect(needsAttention({ needsYou: [], notifications: [release({ read: true })] })).toBe(false)
-    expect(needsAttention({ needsYou: [], notifications: [release()] })).toBe(true)
-    expect(needsAttention({ needsYou: [card('a', 'run:a')], notifications: [] })).toBe(true)
+describe('attentionOf and menuBarTooltip', () => {
+  it('a Needs you card is needs-you; unread notifications are news, a Needs you one too (its card answered); read ones and nothing are none', () => {
+    expect(attentionOf({ needsYou: [], notifications: [] })).toBeNull()
+    expect(attentionOf({ needsYou: [], notifications: [release({ read: true }), session(1, { needsYou: true, read: true })] })).toBeNull()
+    expect(attentionOf({ needsYou: [], notifications: [release()] })).toBe('news')
+    expect(attentionOf({ needsYou: [], notifications: [session(1)] })).toBe('news')
+    // Its notice still unread once the card has left Needs you: nothing waits, so it is news.
+    expect(attentionOf({ needsYou: [], notifications: [release(), session(1, { needsYou: true })] })).toBe('news')
+    expect(attentionOf({ needsYou: [card('a', 'run:a')], notifications: [] })).toBe('needs-you')
+    expect(attentionOf({ needsYou: [card('a', 'run:a')], notifications: [release()] })).toBe('needs-you')
   })
 
   it('says what waits, in counts', () => {
@@ -220,7 +249,7 @@ describe('needsAttention and menuBarTooltip', () => {
 function fakeTray() {
   let clicked: (() => void) | null = null
   const tray = {
-    setAttention: vi.fn<(attention: boolean) => void>(),
+    setAttention: vi.fn<(attention: Attention) => void>(),
     setToolTip: vi.fn<(text: string) => void>(),
     onClick: vi.fn((cb: () => void) => void (clicked = cb)),
     popUp: vi.fn<(template: MenuItemConstructorOptions[]) => void>(),
@@ -253,7 +282,7 @@ describe('MenuBar', () => {
     bar.start()
     bar.start()
     expect(read).toHaveBeenCalledTimes(1)
-    expect(tray.setAttention).toHaveBeenLastCalledWith(true)
+    expect(tray.setAttention).toHaveBeenLastCalledWith('news')
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Orbit: 1 new notification')
   })
 
@@ -276,7 +305,7 @@ describe('MenuBar', () => {
     const { bar, tray, set } = setup({ needsYou: [], notifications: [session(1)] })
     set({ needsYou: [], notifications: [session(1, { read: true })] })
     bar.refresh()
-    expect(tray.setAttention).toHaveBeenLastCalledWith(false)
+    expect(tray.setAttention).toHaveBeenLastCalledWith(null)
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Orbit')
   })
 
@@ -295,16 +324,16 @@ describe('MenuBar', () => {
     expect(read).toHaveBeenCalledTimes(1)
     vi.advanceTimersByTime(1)
     expect(read).toHaveBeenCalledTimes(2)
-    expect(tray.setAttention).toHaveBeenLastCalledWith(true)
+    expect(tray.setAttention).toHaveBeenLastCalledWith('needs-you')
   })
 
   it('reads again every minute with nothing changing, so a card aging out of Needs you drops the dot', () => {
     const { read, tray, set } = setup({ needsYou: [card('a', 'run:a')], notifications: [] })
-    expect(tray.setAttention).toHaveBeenLastCalledWith(true)
+    expect(tray.setAttention).toHaveBeenLastCalledWith('needs-you')
     set({ needsYou: [], notifications: [] })
     vi.advanceTimersByTime(TICK_MS)
     expect(read).toHaveBeenCalledTimes(2)
-    expect(tray.setAttention).toHaveBeenLastCalledWith(false)
+    expect(tray.setAttention).toHaveBeenLastCalledWith(null)
   })
 
   it('a click opens the menu as things stand at that moment, each time', () => {
@@ -326,7 +355,7 @@ describe('MenuBar', () => {
     expect(labels(tray.popUp.mock.calls[0]![0])).toContain('Notifications (2 new)')
     // Read again at once, so the dot goes as the menu opens rather than at the next change.
     expect(read).toHaveBeenCalledTimes(3)
-    expect(tray.setAttention).toHaveBeenLastCalledWith(false)
+    expect(tray.setAttention).toHaveBeenLastCalledWith(null)
     // Nothing unread: opening it marks nothing.
     fire()
     expect(actions.markRead).toHaveBeenCalledTimes(1)

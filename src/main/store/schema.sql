@@ -610,7 +610,9 @@ CREATE TABLE IF NOT EXISTS session_notices (
   session TEXT NOT NULL,
   link TEXT NOT NULL,
   read INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- 1 for a session entering Needs you (Orbit's own notice), 0 for what a session sent (the notify tool).
+  needs_you INTEGER NOT NULL DEFAULT 0
 );
 
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.

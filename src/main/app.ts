@@ -79,7 +79,7 @@ import { runRetention } from './retention'
 import { NeedsYouNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { listedNotices, nativeNotices } from './notices'
-import { ORBIT_SCHEME } from '../shared/orbitLinks'
+import { ORBIT_SCHEME, parseOrbitUrl } from '../shared/orbitLinks'
 import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL, RELEASE_NOTES_PLACE } from '../shared/navigate'
 import { runOfTerminalKey } from '../shared/terminal'
@@ -125,8 +125,9 @@ import { dotRunOf, drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn,
 import { QuitGuard, quitChoiceAt, quitDialog } from './quitGuard'
 import { getSetting, setSetting } from './store/settings'
 import { boardLayout } from './store/board'
-import { ATTENTION_ICON, type MenuBarIconImages, PLAIN_ICON } from './menuBar/icons'
-import { MenuBar, type MenuBarActions, type MenuBarDeps, needsYouItems } from './menuBar/menuBar'
+import { DOT_COLORS, DOT_POINTS, dotBitmap } from './menuBar/dots'
+import { ATTENTION_ICON, type MenuBarIconImages, NEWS_ICON, PLAIN_ICON } from './menuBar/icons'
+import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, needsYouItems } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { throttle } from './throttle'
@@ -207,6 +208,8 @@ let forYouRunner: ForYouRunner | undefined
 let runSupervisor: RunSupervisor | undefined
 let shiftRunner: ShiftRunner | undefined
 let watches: SessionWatches | undefined
+/** Whether a thread view has session `key` open now: what approvals and Needs you notices take as on screen. */
+const watching = (key: string): boolean => watches?.watching(key) ?? false
 let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
 let sideSessionWaits: TurnWaits | undefined
@@ -456,7 +459,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       home: homedir(),
       drivenByOrbit: (provider, sessionId) => runSupervisor?.drivesSession(provider, sessionId) ?? drivenNow(db, provider, sessionId),
       holdsCodex: (sessionId) =>
-        BrowserWindow.getFocusedWindow() !== null || shownInThread(db, (key) => watches?.watching(key) ?? false, 'codex', sessionId),
+        BrowserWindow.getFocusedWindow() !== null || shownInThread(db, watching, 'codex', sessionId),
       movedOn: (request) => claudeMovedOn(request),
       // A Claude session waiting on Chad: recorded as its marker (read now and at launch), then the board updates.
       onNotify: (notify) =>
@@ -916,6 +919,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     show: sessionDesktop,
     keep: (notice) => notifications.addSessionNotice(notice),
     startedAt: Date.now() - process.uptime() * 1000,
+    viewing: (item) => {
+      const session = item.link ? parseOrbitUrl(item.link) : null
+      return watching(item.opens) || (session !== null && shownInThread(db, watching, session.provider, session.ref))
+    },
+    bounce: () => void app.dock?.bounce('informational'),
   })
   const updateNotice = updateNotices({
     ...attention,
@@ -1384,6 +1392,14 @@ function menuBarImage({ x1, x2 }: MenuBarIconImages): Electron.NativeImage {
   return icon
 }
 
+/** The menu's colored dots (DOT_COLORS), drawn at 2x so they are sharp on a Retina display and scaled down on others. */
+function menuDots(): MenuDots {
+  const px = DOT_POINTS * 2
+  return Object.fromEntries(
+    Object.entries(DOT_COLORS).map(([tone, color]) => [tone, nativeImage.createFromBitmap(dotBitmap(px, color), { width: px, height: px, scaleFactor: 2 })]),
+  )
+}
+
 /** Orbit's menu bar icon, reading `state` for its dot and menu; its items open sessions and Orbit through deepLinks. */
 function openMenuBar({
   state,
@@ -1391,11 +1407,11 @@ function openMenuBar({
   markRead,
 }: Pick<MenuBarDeps, 'state' | 'onRead'> & Pick<MenuBarActions, 'markRead'>): MenuBar {
   const plain = menuBarImage(PLAIN_ICON)
-  const attention = menuBarImage(ATTENTION_ICON)
+  const icons = { 'needs-you': menuBarImage(ATTENTION_ICON), news: menuBarImage(NEWS_ICON) }
   const tray = new Tray(plain)
   return new MenuBar({
     tray: {
-      setAttention: (on) => tray.setImage(on ? attention : plain),
+      setAttention: (attention) => tray.setImage(attention ? icons[attention] : plain),
       setToolTip: (text) => tray.setToolTip(text),
       onClick: (listener) => {
         tray.on('click', listener)
@@ -1406,6 +1422,7 @@ function openMenuBar({
     },
     state,
     onRead,
+    dots: menuDots(),
     actions: {
       session: (key) => deepLinks.showPlace(key),
       // A notification's session Orbit no longer lists still brings Orbit forward, where the bell lists it.

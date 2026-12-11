@@ -193,7 +193,18 @@ describe('Notifications from sessions', () => {
         link: 'orbit://session/claude/abc',
         at: '2026-12-10T15:04:05.000Z',
         read: false,
+        needsYou: false,
       },
+    ])
+  })
+
+  it("keeps whether it is Orbit's Needs you notice, which a session's own (unmarked) never is", () => {
+    const store = launch('0.1.0', NONE)
+    store.addSessionNotice({ ...notice('Needs you', 'Approval'), needsYou: true }, at('2026-12-10T15:00:00Z'))
+    store.addSessionNotice(notice('Needs you', 'A session said this'), at('2026-12-10T15:01:00Z'))
+    expect(store.list().map((n) => (n.kind === 'session' ? [n.body, n.needsYou] : null))).toEqual([
+      ['A session said this', false],
+      ['Approval', true],
     ])
   })
 

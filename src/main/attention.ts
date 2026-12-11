@@ -7,8 +7,10 @@ import type { SessionNotice, ShowNotice } from './notices'
 
 /**
  * What Orbit tells Chad without being asked: a session entering Needs you, and a downloaded update waiting for a
- * restart. Each is always listed in the bell, and shown on the desktop too unless Orbit's window is in front (he is
- * looking at it).
+ * restart. Each is always listed in the bell. An update is shown on the desktop too unless Orbit's window is in front (he
+ * is looking at it). A session entering Needs you is shown on the desktop (with macOS's notification sound) unless
+ * Orbit's window is in front showing that very session, since he works in Orbit and another session waiting is news even
+ * then; while Orbit is not in front, its Dock icon bounces too.
  */
 
 export interface AttentionDeps {
@@ -19,10 +21,9 @@ export interface AttentionDeps {
   log(message: string): void
 }
 
-/** Shows `notice` on the desktop unless Orbit's window is in front; a refusal is logged, never thrown. */
+/** Shows `notice` on the desktop; a refusal is logged, never thrown. */
 function onDesktop(deps: AttentionDeps, notice: SessionNotice): void {
-  if (!deps.show || deps.focused()) return
-  deps.show(notice).catch((err: unknown) => deps.log(`[orbit] could not show "${notice.title}" on the desktop: ${errorMessage(err)}`))
+  deps.show?.(notice).catch((err: unknown) => deps.log(`[orbit] could not show "${notice.title}" on the desktop: ${errorMessage(err)}`))
 }
 
 /** The notice for a card entering Needs you: why it waits (when known), and the session it is. */
@@ -31,6 +32,7 @@ export const needsYouNotice = (item: NeedsYouItem, link: string): SessionNotice 
   body: item.reason ? NEEDS_YOU_LABEL[item.reason] : '',
   session: item.title,
   link,
+  needsYou: true,
 })
 
 export interface NeedsYouNoticeDeps extends AttentionDeps {
@@ -38,6 +40,20 @@ export interface NeedsYouNoticeDeps extends AttentionDeps {
   keep(notice: SessionNotice): void
   /** When this Orbit started (epoch ms): a card whose newest activity is older was waiting before, and is not told. */
   startedAt: number
+  /** Whether the card's session is open in Orbit's thread view, under its key or any other it shows under; it may throw (the database). */
+  viewing(item: NeedsYouItem): boolean
+  /** Bounces Orbit's Dock icon once, asking for attention (macOS bounces only while Orbit is not in front). */
+  bounce(): void
+}
+
+/** Whether he is looking at the card's thread; a check that fails is logged and counts as not, so the notice still shows. */
+function viewing(deps: NeedsYouNoticeDeps, item: NeedsYouItem): boolean {
+  try {
+    return deps.viewing(item)
+  } catch (err) {
+    deps.log(`[orbit] could not tell whether a Needs you session is on screen: ${errorMessage(err)}`)
+    return false
+  }
 }
 
 /**
@@ -66,7 +82,10 @@ export class NeedsYouNotices {
       } catch (err) {
         this.deps.log(`[orbit] a Needs you notification could not be listed in the bell: ${errorMessage(err)}`)
       }
-      onDesktop(this.deps, notice)
+      // Its thread open in Orbit's focused window: he is looking at it.
+      const focused = this.deps.focused()
+      if (!focused || !viewing(this.deps, item)) onDesktop(this.deps, notice)
+      if (!focused) this.deps.bounce()
     }
   }
 }
@@ -96,6 +115,6 @@ export function updateNotices(deps: UpdateNoticeDeps): (state: UpdateState) => v
       deps.log(`[orbit] could not note the update notification as shown: ${errorMessage(err)}`)
       return
     }
-    onDesktop(deps, { title: updateTitle(ready), body: 'Restart Orbit to install it.', session: '', link: '' })
+    if (!deps.focused()) onDesktop(deps, { title: updateTitle(ready), body: 'Restart Orbit to install it.', session: '', link: '' })
   }
 }

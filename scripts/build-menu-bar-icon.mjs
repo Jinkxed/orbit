@@ -1,5 +1,5 @@
 // Renders build/menu-bar-icon.svg into src/main/menuBar/icons.ts: the menu bar icon at 18 and 36 pixels (macOS's 1x
-// and 2x), with and without its attention dot, as PNG data URLs, so the app needs no image files of its own. Run after
+// and 2x), without its attention dot, with it, and with a ring in its place, as PNG data URLs, so the app needs no image files of its own. Run after
 // editing the SVG: node scripts/build-menu-bar-icon.mjs. Uses the installed Chrome.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -8,16 +8,25 @@ import { chromium } from 'playwright'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const svg = readFileSync(join(root, 'build/menu-bar-icon.svg'), 'utf8')
-// The plain icon: the attention dot and its gap left out.
-const plain = svg.replace(/<circle class="attention"[^>]*\/>/g, '')
-if (plain === svg) throw new Error('build/menu-bar-icon.svg has no attention circles to leave out')
+/** The SVG with its circles of these classes left out, throwing for a class it has none of. */
+function without(...classes) {
+  return classes.reduce((source, name) => {
+    const left = source.replace(new RegExp(`\\s*<circle class="${name}"[^>]*/>`, 'g'), '')
+    if (left === source) throw new Error(`build/menu-bar-icon.svg has no ${name} circle to leave out`)
+    return left
+  }, svg)
+}
+// The plain icon has no mark and no gap; the attention icon has the dot, the news icon the ring.
+const plain = without('gap', 'dot', 'ring')
+const attention = without('ring')
+const news = without('dot')
 
 const browser = await chromium.launch({ channel: 'chrome' })
 const shots = {}
 try {
   for (const scale of [1, 2]) {
     const page = await browser.newPage({ viewport: { width: 18, height: 18 }, deviceScaleFactor: scale })
-    for (const [name, source] of [['plain', plain], ['attention', svg]]) {
+    for (const [name, source] of [['plain', plain], ['attention', attention], ['news', news]]) {
       await page.setContent(`<html><body style="margin:0;background:transparent">${source}</body></html>`)
       const png = await page.locator('svg').screenshot({ omitBackground: true })
       shots[`${name}${scale}`] = `data:image/png;base64,${png.toString('base64')}`
@@ -42,10 +51,16 @@ export const PLAIN_ICON: MenuBarIconImages = {
   x2: '${shots.plain2}',
 }
 
-/** The icon with its attention dot, while something waits on Chad. */
+/** The icon with its attention dot, while a session waits on Chad. */
 export const ATTENTION_ICON: MenuBarIconImages = {
   x1: '${shots.attention1}',
   x2: '${shots.attention2}',
+}
+
+/** The icon with a ring for its dot, while only news (a release, an update, a session's message) is unread. */
+export const NEWS_ICON: MenuBarIconImages = {
+  x1: '${shots.news1}',
+  x2: '${shots.news2}',
 }
 `
 writeFileSync(join(root, 'src/main/menuBar/icons.ts'), out)

@@ -2985,17 +2985,18 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
     models: sampleModels(),
     // A downloaded update, so the preview shows the update badge.
     update: '0.2.0',
-    // The bell, newest first: a session's notification from minutes ago and the newest release, both unread (the dot
-    // shows, two unread); a session's from yesterday that said only its title, and the release before, read.
+    // The bell, newest first: a read Needs you from a minute ago (its tone tinted); a session's notification from
+    // minutes ago and the newest release, both unread (the dot shows, two unread); a session's from yesterday that said only its title, and the release before, read.
     // Settings > Release notes lists four releases, one with no notes.
     notifications: (() => {
       const [newest, before] = sampleReleases(day).map((r, i) => ({
         id: `release:${r.version}`, kind: 'release' as const, title: releaseTitle(r.version), version: r.version, notes: r.notes, date: r.date, read: i > 0,
       }))
-      const fromSession = (n: number, row: string, provider: Provider, session: string, title: string, body: string, min: number, read: boolean): OrbitNotification => ({
-        id: `session:${n}`, kind: 'session', title, body, session, link: sessionLink(provider, `fixture-${row}`), at: ago(min), read,
+      const fromSession = (n: number, row: string, provider: Provider, session: string, title: string, body: string, min: number, read: boolean, needsYou = false): OrbitNotification => ({
+        id: `session:${n}`, kind: 'session', title, body, session, link: sessionLink(provider, `fixture-${row}`), at: ago(min), read, needsYou,
       })
       return [
+        fromSession(3, 'o12', 'claude', 'Orbit: todo due dates', 'Needs you', 'Asked in text', 1, true, true),
         fromSession(2, 'o12', 'claude', 'Orbit: todo due dates', 'Due date editor fixed', 'The picker keeps the day you chose across time zones. Ready for review.', 4, false),
         newest!,
         fromSession(1, 'o5', 'codex', 'Pull the public pricing pages into a table', 'Pricing table ready', '', 24 * 60, true),

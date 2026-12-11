@@ -61,6 +61,8 @@ export interface SessionNotification {
   /** When it was sent, ISO. */
   at: string
   read: boolean
+  /** Orbit's notice of the session entering Needs you, not something the session sent. */
+  needsYou: boolean
 }
 
 const SESSION_PREFIX = 'session:'
@@ -93,6 +95,14 @@ export function shownThrough(list: readonly OrbitNotification[]): ShownThrough {
 
 /** Every kind of notification the bell lists. */
 export type OrbitNotification = ReleaseNotification | UpdateNotification | SessionNotification
+
+/**
+ * How a notification looks in the bell and the menu bar's menu, so what waits on Chad stands apart from news: a session
+ * waiting on him (`needs-you`), any other session's (`session`), a downloaded update and a release.
+ */
+export type NoticeTone = 'needs-you' | 'session' | 'update' | 'release'
+
+export const noticeTone = (n: OrbitNotification): NoticeTone => (n.kind === 'session' ? (n.needsYou ? 'needs-you' : 'session') : n.kind)
 
 /** One published release in the bundled history. */
 export interface Release {

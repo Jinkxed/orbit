@@ -1,7 +1,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
-import { type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
+import { type NoticeTone, noticeTone, type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
 import { sessionLink } from '../../shared/orbitLinks'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import { oneLine, plural } from '../../shared/text'
@@ -87,10 +87,15 @@ const counts = (state: MenuBarState): { waiting: number; unread: number } => ({
   unread: state.notifications.filter((n) => !n.read).length,
 })
 
-/** Whether anything waits on Chad: a card in Needs you or an unread notification. */
-export function needsAttention(state: MenuBarState): boolean {
-  const { waiting, unread } = counts(state)
-  return waiting + unread > 0
+/**
+ * What the icon's dot says: `needs-you` (filled) while a card is in Needs you, `news` (a ring) while only notifications
+ * are unread (a Needs you notice among them: its card answered, it is news of what waited), and null (no dot) otherwise.
+ */
+export type Attention = 'needs-you' | 'news' | null
+
+export function attentionOf(state: MenuBarState): Attention {
+  if (state.needsYou.length > 0) return 'needs-you'
+  return state.notifications.some((n) => !n.read) ? 'news' : null
 }
 
 /** The icon's tooltip: what waits, or just Orbit. */
@@ -100,6 +105,22 @@ export function menuBarTooltip(state: MenuBarState): string {
   const said = parts.filter(Boolean)
   return said.length ? `Orbit: ${said.join(', ')}` : 'Orbit'
 }
+
+/**
+ * The dot images the menu marks each item with, by its tone (the bell's colors), so what waits on Chad stands apart
+ * from news; a tone with none is unmarked. A release's is clear (DOT_COLORS).
+ */
+export type MenuDots = Partial<Record<NoticeTone, MenuItemConstructorOptions['icon']>>
+
+/** The icon marking an item of `tone`, when it has a dot. */
+const dotFor = (tone: NoticeTone, dots: MenuDots): Pick<MenuItemConstructorOptions, 'icon'> => (dots[tone] ? { icon: dots[tone] } : {})
+
+/**
+ * Every row but a separator with an image, the clear release dot where it has no mark, so all labels start in line: a
+ * native menu may reserve no room for a row without one.
+ */
+const aligned = (items: MenuItemConstructorOptions[], dots: MenuDots): MenuItemConstructorOptions[] =>
+  dots.release ? items.map((item) => (item.type === 'separator' || item.icon ? item : { ...item, icon: dots.release })) : items
 
 /** A section heading: a disabled item, as macOS menus title their sections. */
 const heading = (label: string): MenuItemConstructorOptions => ({ label, enabled: false })
@@ -122,39 +143,46 @@ const footer = (actions: MenuBarActions): MenuItemConstructorOptions[] => [
  * says so rather than disappearing, so the menu keeps its shape. With no state (the read failed) it says so above the
  * footer.
  */
-export function menuBarTemplate(state: MenuBarState | null, actions: MenuBarActions): MenuItemConstructorOptions[] {
-  if (!state) return [heading('Orbit could not read what waits on you'), ...footer(actions)]
+export function menuBarTemplate(state: MenuBarState | null, actions: MenuBarActions, dots: MenuDots = {}): MenuItemConstructorOptions[] {
+  if (!state) return aligned([heading('Orbit could not read what waits on you'), ...footer(actions)], dots)
   const { unread } = counts(state)
   const needs = state.needsYou.slice(0, MENU_ITEMS_MAX).map(
     (item): MenuItemConstructorOptions => ({
       label: oneLine(item.title, LABEL_MAX),
       ...(item.reason ? { sublabel: NEEDS_YOU_LABEL[item.reason] } : {}),
       click: () => actions.session(item.opens),
+      ...dotFor('needs-you', dots),
     }),
   )
-  const notices = state.notifications.slice(0, MENU_ITEMS_MAX).map((n): MenuItemConstructorOptions => {
-    const label = oneLine(n.title, LABEL_MAX)
-    if (n.kind === 'update') return { label, sublabel: 'Restart to update', click: () => actions.installUpdate() }
-    if (n.kind === 'release') return { label, click: () => actions.releaseNotes() }
-    // What it said and the session it is about, so two alike (Needs you, Approval) tell their sessions apart.
-    return { label, sublabel: oneLine([n.body, n.session].filter(Boolean).join(' · '), LABEL_MAX), click: () => actions.link(n.link) }
-  })
-  return [
-    heading('Needs you'),
-    ...(needs.length ? needs : [heading('Nothing waiting on you')]),
-    ...more(state.needsYou.length, actions),
-    { type: 'separator' },
-    heading(unread ? `Notifications (${unread} new)` : 'Notifications'),
-    ...(notices.length ? notices : [heading('No notifications')]),
-    ...more(state.notifications.length, actions),
-    ...footer(actions),
-  ]
+  const notices = state.notifications.slice(0, MENU_ITEMS_MAX).map((n) => ({ ...noticeItem(n, actions), ...dotFor(noticeTone(n), dots) }))
+  return aligned(
+    [
+      heading('Needs you'),
+      ...(needs.length ? needs : [heading('Nothing waiting on you')]),
+      ...more(state.needsYou.length, actions),
+      { type: 'separator' },
+      heading(unread ? `Notifications (${unread} new)` : 'Notifications'),
+      ...(notices.length ? notices : [heading('No notifications')]),
+      ...more(state.notifications.length, actions),
+      ...footer(actions),
+    ],
+    dots,
+  )
+}
+
+/** A notification's menu item: what it is and what a click on it does. */
+function noticeItem(n: OrbitNotification, actions: MenuBarActions): MenuItemConstructorOptions {
+  const label = oneLine(n.title, LABEL_MAX)
+  if (n.kind === 'update') return { label, sublabel: 'Restart to update', click: () => actions.installUpdate() }
+  if (n.kind === 'release') return { label, click: () => actions.releaseNotes() }
+  // What it said and the session it is about, so two alike (Needs you, Approval) tell their sessions apart.
+  return { label, sublabel: oneLine([n.body, n.session].filter(Boolean).join(' · '), LABEL_MAX), click: () => actions.link(n.link) }
 }
 
 /** The menu bar's icon, as Electron's Tray backs it (app.ts), so tests can pass a fake. */
 export interface MenuBarTray {
-  /** Shows the icon with its attention dot or without. */
-  setAttention(attention: boolean): void
+  /** Shows the icon with the dot `attention` calls for: filled, a ring, or none. */
+  setAttention(attention: Attention): void
   setToolTip(text: string): void
   /** Calls `listener` when the icon is clicked or right-clicked. */
   onClick(listener: () => void): void
@@ -169,13 +197,15 @@ export interface MenuBarDeps {
   state(): MenuBarState
   /** Hears each read that succeeded, after the icon shows it (the Needs you notices follow the column through it). */
   onRead?(state: MenuBarState): void
+  /** The dots marking the menu's items by tone. */
+  dots?: MenuDots
   actions: MenuBarActions
   log(message: string): void
 }
 
 /**
- * Orbit's menu bar icon. Its dot says something waits on Chad (a Needs you card or an unread notification), and a
- * click opens the menu, built from the board and the bell as they are at that moment. The icon reads them again
+ * Orbit's menu bar icon. Its dot says what waits on Chad (attentionOf): filled for a Needs you card, a ring while only
+ * notifications are unread, none otherwise; and a click opens the menu, built from the board and the bell as they are at that moment. The icon reads them again
  * SETTLE_MS after a change that can move them (changed), and every TICK_MS so a card aging out of Needs you drops the
  * dot. It reads them in the main process, so it stays right while Orbit has no window open. Only a click reads them
  * before start(), so the launch's first board read is the window's. Opening the menu shows its notifications, so, as
@@ -213,7 +243,7 @@ export class MenuBar {
       this.deps.log(`[orbit] the menu bar could not read what waits on you: ${errorMessage(err)}`)
       return null
     }
-    this.deps.tray.setAttention(needsAttention(state))
+    this.deps.tray.setAttention(attentionOf(state))
     this.deps.tray.setToolTip(menuBarTooltip(state))
     this.deps.onRead?.(state)
     return state
@@ -222,7 +252,7 @@ export class MenuBar {
   private open(): void {
     if (this.disposed) return
     const state = this.refresh()
-    const template = menuBarTemplate(state, this.deps.actions)
+    const template = menuBarTemplate(state, this.deps.actions, this.deps.dots)
     // What it lists counts as seen; when an unread one is past what it lists, the bell marks them instead.
     const shown = state?.notifications.slice(0, MENU_ITEMS_MAX) ?? []
     if (state && shown.some((n) => !n.read) && !state.notifications.slice(MENU_ITEMS_MAX).some((n) => !n.read)) {

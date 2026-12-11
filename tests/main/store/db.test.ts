@@ -703,6 +703,16 @@ describe('store', () => {
     })
   })
 
+  it("a database from before notifications kept Needs you's gains the column, its notices then kept as news", () => {
+    const made = openDb(dbPath())
+    made.exec('ALTER TABLE session_notices DROP COLUMN needs_you')
+    made.prepare("INSERT INTO session_notices (title, body, session, link, created_at) VALUES ('Needs you', 'Asked in text', 'S', 'orbit://x', 1)").run()
+    made.close()
+    const db = openDb(dbPath())
+    expect(db.prepare('SELECT title, needs_you FROM session_notices').all()).toEqual([{ title: 'Needs you', needs_you: 0 }])
+    db.close()
+  })
+
   it('a database from while Orbit listed Claude Cowork loses its Cowork sessions, their board places and continued_run_id, once', () => {
     const made = openDb(dbPath())
     const run = createRun(made, { instruction: 'Continue the memo', provider: 'claude', model: 'claude-opus-5-5', effort: null, permissionProfile: 'auto', folder: '/opt/work' })

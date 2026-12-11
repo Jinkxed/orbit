@@ -97,6 +97,7 @@ interface NoticeRow {
   link: string
   read: number
   created_at: number
+  needs_you: number
 }
 
 /**
@@ -155,12 +156,13 @@ export class Notifications {
   /** Keeps a notification about a session, unread, letting the oldest past MAX_NOTIFICATIONS go. */
   addSessionNotice(notice: SessionNotice, at: number = Date.now()): void {
     transaction(this.db, () => {
-      const { lastInsertRowid } = stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      const { lastInsertRowid } = stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at, needs_you) VALUES (?, ?, ?, ?, ?, ?)').run(
         notice.title,
         notice.body,
         notice.session,
         notice.link,
         at,
+        notice.needsYou ? 1 : 0,
       )
       // Ids only count up (AUTOINCREMENT), so the newest MAX_NOTIFICATIONS are the ids above this.
       stmt(this.db, 'DELETE FROM session_notices WHERE id <= ?').run(Number(lastInsertRowid) - MAX_NOTIFICATIONS)
@@ -238,6 +240,7 @@ export class Notifications {
       link: r.link,
       at: new Date(r.created_at).toISOString(),
       read: r.read === 1,
+      needsYou: r.needs_you === 1,
     }))
   }
 }

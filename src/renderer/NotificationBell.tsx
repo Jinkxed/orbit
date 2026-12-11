@@ -3,7 +3,7 @@ import { Bell } from 'lucide-react'
 import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { formatAgo } from '../shared/status'
-import { type OrbitNotification, type ReleaseNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
+import { noticeTone, type OrbitNotification, type ReleaseNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
 import { useAttended } from './state/attended'
@@ -26,7 +26,8 @@ function sentLabel(at: string, now: number): string {
 
 /**
  * The bell in the navigation, between the update arrow and the gear: always there, with a dot in the theme's accent
- * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first:
+ * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first, each
+ * tinted by its tone (noticeTone) so what waits on Chad stands apart from news:
  * a downloaded update, which a click restarts into (`onInstallUpdate`); a release's title, date and notes; a session's
  * title, how long ago it was sent, what it said and the session it is from. A session's notification is a button that
  * opens that session, closing the list once it has opened (a failure stays in the list, saying why). While it is open, anything unread in it is marked read (also what arrives after it
@@ -159,7 +160,7 @@ function UpdateRow({ n, onInstall }: { n: UpdateNotification; onInstall(): Promi
   const restart = useAction()
   return (
     <li>
-      <button type="button" className={`${styles.item} ${styles.open}`} disabled={restart.busy} onClick={() => void restart.run(onInstall)}>
+      <button type="button" className={`${styles.item} ${styles.open}`} data-tone={noticeTone(n)} disabled={restart.busy} onClick={() => void restart.run(onInstall)}>
         <Head title={n.title} when="" />
         <Text variant="body-sm" tone="secondary" as="span">
           {restart.busy ? 'Restarting…' : 'Restart to update'}
@@ -193,6 +194,7 @@ function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: P
       <button
         type="button"
         className={`${styles.item} ${styles.open}`}
+        data-tone={noticeTone(n)}
         onClick={() => void opening.run(() => bridge.openLink(n.link, null)).then((opened) => opened && onOpened())}
       >
         <Head title={n.title} when={sentLabel(n.at, now)} />

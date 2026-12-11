@@ -12,6 +12,8 @@ export interface SessionNotice {
   /** The session's title, as its card shows it. */
   session: string
   link: string
+  /** True only for Orbit's own notice of a session entering Needs you; what a session sends never is. */
+  needsYou?: boolean
 }
 
 /**

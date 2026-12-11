@@ -17,10 +17,13 @@ const card = (opens: string, over: Partial<NeedsYouItem> = {}): NeedsYouItem => 
   ...over,
 })
 
-function needsYou(over: { focused?: boolean; keep?: (n: SessionNotice) => void; show?: ShowNotice; unsupported?: boolean } = {}) {
+function needsYou(
+  over: { focused?: boolean; viewing?: (item: NeedsYouItem) => boolean; keep?: (n: SessionNotice) => void; show?: ShowNotice; unsupported?: boolean } = {},
+) {
   const kept: SessionNotice[] = []
   const shown: SessionNotice[] = []
   const log = vi.fn<(message: string) => void>()
+  const bounce = vi.fn<() => void>()
   let focused = over.focused ?? false
   const show: ShowNotice =
     over.show ??
@@ -32,10 +35,12 @@ function needsYou(over: { focused?: boolean; keep?: (n: SessionNotice) => void; 
     keep: over.keep ?? ((n) => void kept.push(n)),
     ...(over.unsupported ? {} : { show }),
     focused: () => focused,
+    viewing: over.viewing ?? (() => false),
+    bounce,
     log,
     startedAt: STARTED,
   })
-  return { notices, kept, shown, log, focus: (on: boolean) => (focused = on) }
+  return { notices, kept, shown, log, bounce, focus: (on: boolean) => (focused = on) }
 }
 
 describe('needsYouNotice', () => {
@@ -45,6 +50,7 @@ describe('needsYouNotice', () => {
       body: 'Approval',
       session: 'Fix the login bug',
       link: 'orbit://session/claude/x',
+      needsYou: true,
     })
     expect(needsYouNotice(card('run:r1'), 'l').body).toBe('')
   })
@@ -55,7 +61,7 @@ describe('NeedsYouNotices', () => {
     const { notices, kept, shown } = needsYou()
     notices.seen([card('run:old', { since: STARTED - 1 })])
     notices.seen([card('run:old', { since: STARTED - 1 }), card('outside:b', { reason: 'question' })])
-    const told = { title: 'Needs you', body: 'Question', session: 'Session outside:b', link: 'orbit://session/claude/outside-b' }
+    const told = { title: 'Needs you', body: 'Question', session: 'Session outside:b', link: 'orbit://session/claude/outside-b', needsYou: true }
     expect(kept).toEqual([told])
     expect(shown).toEqual([told])
   })
@@ -72,15 +78,47 @@ describe('NeedsYouNotices', () => {
     expect(kept.map((n) => n.session)).toEqual(['Session run:a', 'Session run:a'])
   })
 
-  it("lists it but shows nothing on the desktop while Orbit's window is in front", () => {
-    const { notices, kept, shown, focus } = needsYou({ focused: true })
+  it("shows it on the desktop and bounces the Dock icon while Orbit's window is not in front", () => {
+    const { notices, kept, shown, bounce } = needsYou()
+    notices.seen([])
+    notices.seen([card('run:a')])
+    expect(kept).toHaveLength(1)
+    expect(shown.map((n) => n.session)).toEqual(['Session run:a'])
+    expect(bounce).toHaveBeenCalledTimes(1)
+  })
+
+  it("while Orbit's window is in front, shows it (no bounce) unless that very session's thread is open", () => {
+    const open = new Set(['run:a'])
+    const { notices, kept, shown, bounce } = needsYou({ focused: true, viewing: (item) => open.has(item.opens) })
     notices.seen([])
     notices.seen([card('run:a')])
     expect(kept).toHaveLength(1)
     expect(shown).toEqual([])
-    focus(false)
     notices.seen([card('run:a'), card('run:b')])
     expect(shown.map((n) => n.session)).toEqual(['Session run:b'])
+    open.clear()
+    notices.seen([card('run:a'), card('run:b'), card('outside:c')])
+    expect(shown.map((n) => n.session)).toEqual(['Session run:b', 'Session outside:c'])
+    expect(bounce).not.toHaveBeenCalled()
+  })
+
+  it('a thread open in Orbit holds nothing back while Orbit is not in front', () => {
+    const { notices, shown, bounce } = needsYou({ focused: false, viewing: () => true })
+    notices.seen([card('run:a')])
+    expect(shown.map((n) => n.session)).toEqual(['Session run:a'])
+    expect(bounce).toHaveBeenCalledTimes(1)
+  })
+
+  it('a check of the thread on screen that fails is logged, and the notice still shows', () => {
+    const { notices, shown, log } = needsYou({
+      focused: true,
+      viewing: () => {
+        throw new Error('database is locked')
+      },
+    })
+    notices.seen([card('run:a'), card('run:b')])
+    expect(shown.map((n) => n.session)).toEqual(['Session run:a', 'Session run:b'])
+    expect(log).toHaveBeenCalledWith('[orbit] could not tell whether a Needs you session is on screen: database is locked')
   })
 
   it('lists it where this Mac shows no notifications from Orbit', () => {

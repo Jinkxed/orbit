@@ -105,7 +105,9 @@ describe('runCheck', () => {
     const stop = new AbortController()
     const pidFile = join(dir, 'pid')
     const cleaned = join(dir, 'cleaned')
-    const running = check(`trap 'echo cleaned > ${cleaned}; exit 0' TERM; echo $$ > ${pidFile}; sleep 1000`, stop.signal)
+    // The sleep starts before the pid is written, so the Stop never lands while the shell forks it (a child forked after
+    // the signal misses it, and the shell defers its trap until that child ends); `wait` lets the trap run at once.
+    const running = check(`trap 'echo cleaned > ${cleaned}; exit 0' TERM; sleep 1000 & echo $$ > ${pidFile}; wait`, stop.signal)
     const pgid = await pidIn(pidFile, running)
     stop.abort()
     // It exited 0 from its trap, but a stopped check is still stopped.

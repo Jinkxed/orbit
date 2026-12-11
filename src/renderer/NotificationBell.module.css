@@ -37,6 +37,28 @@
   border-top: var(--border-width-thin) solid var(--border-primary);
 }
 
+/*
+ * Each notification tinted by its tone, in the board's colors, so what waits on Chad stands apart from news: a session
+ * waiting on him in Needs you's, a session's other message in Working's, a downloaded update in Ready to review's, each
+ * with a bar of its color at the left. A release is news and stays on the panel's own background.
+ */
+.item[data-tone='needs-you'] {
+  --tone: var(--status-needs-you);
+}
+
+.item[data-tone='session'] {
+  --tone: var(--status-working);
+}
+
+.item[data-tone='update'] {
+  --tone: var(--status-ready-to-review);
+}
+
+.item[data-tone] {
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+  box-shadow: inset var(--border-width-thick) 0 0 var(--tone);
+}
+
 /* A session's notification, the whole row a flat button that opens the session: a menu row's hover, the focus ring inside it. */
 .open {
   box-sizing: border-box;
@@ -50,8 +72,9 @@
   cursor: pointer;
 }
 
-.open:hover {
-  background: var(--bg-interactive-ghost-light-hover);
+/* Every such row is tinted: its hover deepens the tint (as specific as the tint, and after it, to win). */
+.open[data-tone]:hover {
+  background: color-mix(in srgb, var(--tone) 20%, transparent);
 }
 
 .open:focus-visible {
