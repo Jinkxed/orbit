@@ -69,9 +69,9 @@ mkdir -p "$media/themes" "$media/full/themes"
 # An earlier shoot missing a scene (one from before the scene existed) is refused before anything is encoded, so the
 # media are never left half re-encoded.
 missing=""
-for n in board thread tasks agents sites sessions handoff appearance dot cost drag-to-group composer hero; do
+for n in board thread tasks agents sites sessions handoff appearance dot cost shift-brief drag-to-group composer hero shifts; do
   for m in dark light; do
-    case $n in drag-to-group | composer | hero) f="$raw/$n-$m.mp4" ;; *) f="$raw/$n-$m.png" ;; esac
+    case $n in drag-to-group | composer | hero | shifts) f="$raw/$n-$m.mp4" ;; *) f="$raw/$n-$m.png" ;; esac
     [ -f "$f" ] || missing="$missing $(basename "$f")"
   done
 done
@@ -86,7 +86,10 @@ done
 for m in dark light; do
   png "$raw/board-$m.png" "$media/board-$m.png" 1800
   avif "$raw/cost-$m.png" "$media/cost-$m.avif" 1060
-  for v in drag-to-group composer; do
+  # The morning brief is a crop of the page's left column, shown at the width it was taken.
+  avif "$raw/shift-brief-$m.png" "$media/shift-brief-$m.avif" iw
+  cp "$media/shift-brief-$m.avif" "$media/full/shift-brief-$m.avif"
+  for v in drag-to-group composer shifts; do
     publish "$media/$v-$m.mp4" cp "$raw/$v-$m.mp4"
     avif "$raw/$v-$m-poster.png" "$media/$v-$m-poster.avif" 1440 30
   done

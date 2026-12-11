@@ -150,6 +150,19 @@ describe('website', () => {
     expect([DOT_RETRY_MS, DOT_RETRY_MAX_MS]).toEqual([30_000, 10 * 60_000])
   })
 
+  // Chad, 2026-12-11: Shifts is the first thing after the hero on Home and on Features, and the dot's row is the last of
+  // Features' feature rows.
+  it('Shifts comes first after the hero on Home and Features, and the dot last on Features', () => {
+    const eyebrows = (html: string) => [...html.matchAll(/<article class="feature[^"]*">\s*<div class="feature-text">\s*(?:<div class="feature-head">\s*)?<p class="eyebrow">([^<]+)/g)].map((m) => m[1]!.trim())
+    const home = page('index.html')
+    expect(home.indexOf('<p class="eyebrow">Shifts</p>')).toBeGreaterThan(home.indexOf('<div class="hero">'))
+    expect(home.indexOf('<p class="eyebrow">Shifts</p>')).toBeLessThan(home.indexOf('<p class="eyebrow">Why Orbit</p>'))
+    expect(eyebrows(home)[0]).toBe('Shifts')
+    const features = eyebrows(page('features.html'))
+    expect(features.slice(0, 2)).toEqual(['Shifts', 'Morning brief'])
+    expect(features.at(-1)).toBe('ChatGPT dot')
+  })
+
   // Orbit does not support Claude Cowork: the site says so where it lists what Orbit does not do, and promises nothing of it.
   it('says Cowork is not supported, and nowhere else mentions it', () => {
     expect(page('features.html')).toContain('<li>Claude Cowork and chat sessions (Claude Code only supported)</li>')

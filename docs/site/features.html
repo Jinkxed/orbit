@@ -51,6 +51,29 @@
     <article class="feature wide">
       <div class="feature-text">
         <div class="feature-head">
+          <p class="eyebrow">Shifts</p>
+          <h3>Work that gets done while you're away</h3>
+        </div>
+        <div class="feature-body">
+          <p>End the day by handing off what's left. Add a task from any thread or the Shifts tab, and it joins tonight's Night shift, which starts at the time you set. Group other work and start it whenever you like.</p>
+          <p>Each task runs as an ordinary session on the model you pick, in its own copy of your project, so your checkout stays as you left it. Give it a check, like your tests, and a task whose check fails gets one more try at fixing it. Orbit needs to be running (the window can be closed) and the Mac awake.</p>
+        </div>
+      </div>
+      <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/shifts-dark.mp4" data-light="media/shifts-light.mp4" data-dark-poster="media/shifts-dark-poster.avif" data-light-poster="media/shifts-light-poster.avif" aria-label="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/shifts-light-poster.avif"><img src="media/shifts-dark-poster.avif" width="1440" height="900" alt="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></picture></noscript></div>
+    </article>
+
+    <article class="feature">
+      <div class="feature-text">
+        <p class="eyebrow">Morning brief</p>
+        <h3>One page to start the day</h3>
+        <p>Each shift leaves a brief: what needs your answer first, then any check that failed, then what got done, with what each task changed and a link to its session. Read it over coffee and pick up exactly where the agents stopped.</p>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/shift-brief-light.avif"><img loading="lazy" src="media/shift-brief-dark.avif" data-dark="media/shift-brief-dark.avif" data-light="media/shift-brief-light.avif" width="1600" height="1380" alt="Last night&#39;s Night shift brief: one task needs you with its question, one check failed after a repair, and one task done with its check passed"></picture></div>
+    </article>
+
+    <article class="feature wide">
+      <div class="feature-text">
+        <div class="feature-head">
           <p class="eyebrow">The board</p>
           <h3>One board for every session</h3>
         </div>
@@ -60,19 +83,6 @@
         </div>
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/board-light.avif"><img src="media/board-dark.avif" data-dark="media/board-dark.avif" data-light="media/board-light.avif" width="1800" height="1125" alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch"></picture></div>
-    </article>
-
-    <article class="feature wide">
-      <div class="feature-text">
-        <div class="feature-head">
-          <p class="eyebrow">ChatGPT dot <span class="experimental">Experimental</span></p>
-          <h3>Your dot, first on the board</h3>
-        </div>
-        <div class="feature-body">
-          <p>If you use a ChatGPT dot, it lives on your board beside your coding agents, pinned and always first. When it needs your go-ahead, say before it sends an email, it lands in Needs you and you approve it right there.</p>
-        </div>
-      </div>
-      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip as the first tab, and its card first in Recent, its new answer marked New"></picture></div>
     </article>
 
     <article class="feature">
@@ -157,6 +167,19 @@
       </div>
       <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/cost-light.avif"><img loading="lazy" src="media/cost-dark.avif" data-no-zoom data-dark="media/cost-dark.avif" data-light="media/cost-light.avif" width="1060" height="300" alt="Hovering a card's OpenAI mark: Hosted by OpenAI, $4.12 at API prices so far"></picture></div>
     </article>
+
+    <article class="feature wide">
+      <div class="feature-text">
+        <div class="feature-head">
+          <p class="eyebrow">ChatGPT dot <span class="experimental">Experimental</span></p>
+          <h3>Your dot, first on the board</h3>
+        </div>
+        <div class="feature-body">
+          <p>If you use a ChatGPT dot, it lives on your board beside your coding agents, pinned and always first. When it needs your go-ahead, say before it sends an email, it lands in Needs you and you approve it right there.</p>
+        </div>
+      </div>
+      <div class="shot"><picture><source media="(prefers-color-scheme: light)" srcset="media/dot-light.avif"><img loading="lazy" src="media/dot-dark.avif" data-dark="media/dot-dark.avif" data-light="media/dot-light.avif" width="1800" height="588" alt="The board's top: the dot Pip as the first tab, and its card first in Recent, its new answer marked New"></picture></div>
+    </article>
   </div>
 
   <section id="developers">
@@ -167,7 +190,7 @@
       </div>
       <div class="reasons">
         <div><h3>Linear tickets on the card</h3><p>See which tickets each session worked on, and whether they're done, right on its card.</p></div>
-        <div><h3>Git progress at a glance</h3><p>Know whether a session's work is uncommitted, committed or merged without opening a terminal. Orbit only reads your repository, never writes to it.</p></div>
+        <div><h3>Git progress at a glance</h3><p>Know whether a session's work is uncommitted, committed or merged without opening a terminal. Orbit only reads your checkout; shifts work on branches of their own.</p></div>
         <div><h3>Worktrees tidied for you</h3><p>Mark a session done and its worktree and branch are cleaned up, after Orbit checks nothing is left behind.</p></div>
         <div><h3>Commands and skills everywhere</h3><p>Your slash commands and skills work in every agent, so a skill you wrote for Claude runs in Codex too.</p></div>
         <div><h3>Agents that coordinate</h3><p>Agents in Orbit can start each other's sessions, pass work along, read what another session did, and send you a notification when they need you. Nothing to set up.</p></div>
@@ -234,6 +257,7 @@
 <tr><th scope="row">Rename synced with the provider</th><td>Claude desktop, while running</td><td>Yes</td><td>Orbit only</td></tr>
 <tr><th scope="row">Housekeeping (titles, waiting checks)</th><td>Yes</td><td>Yes; Linear ticket checks run on Claude</td><td>Yes; Linear ticket checks run on Claude</td></tr>
 <tr><th scope="row">Tasks</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Shifts: work run while you are away, on a schedule or by hand</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Recovery after a restart</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Worktree cleanup when marked done</th><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Voice</th><td>Turn by turn</td><td>Live in Orbit sessions, else turn by turn</td><td>Turn by turn, not yet tried</td></tr>
@@ -248,7 +272,7 @@
 <li>ChatGPT Chat/Work sessions (ChatGPT Codex only supported)</li>
 <li>Windows and Linux: Orbit is macOS only</li>
 <li>Starting or applying ChatGPT or Claude cloud tasks, and sync across machines</li>
-<li>Creating worktrees or branches (Orbit only cleans them up)</li>
+<li>Creating worktrees or branches for the sessions you start (only shifts make their own)</li>
 <li>Subagent threads as their own cards</li>
 <li>Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)</li>
 <li>Search inside transcripts: search covers session titles, first messages and folders</li>

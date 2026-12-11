@@ -181,6 +181,16 @@ const scenes = {
     await still(page, 'dot', { x: 0, y: 0, width: 1440, height: 470 })
     await context.close()
   },
+  // The morning brief of last night's Night shift: what needs you first, then a failed check, then what got done.
+  async 'shift-brief'() {
+    const { context, page } = await open()
+    await tab(page, /^Shifts/)
+    await page.waitForTimeout(1200)
+    await page.getByText(/· Night shift ·/).first().click()
+    await page.waitForTimeout(1300)
+    await still(page, 'shift-brief', { x: 0, y: 118, width: 800, height: 690 })
+    await context.close()
+  },
   async sites() { const { context, page } = await open(); await tab(page, 'Sites'); await page.waitForTimeout(1300); await still(page, 'sites'); await context.close() },
   async appearance() { const { context, page } = await open(); await page.getByRole('button', { name: /settings/i }).first().click(); await page.waitForTimeout(800); await page.getByText('Appearance', { exact: true }).first().click(); await page.waitForTimeout(1300); await still(page, 'appearance'); await context.close() },
   async cost() {
@@ -200,6 +210,31 @@ const scenes = {
       await send(page, 'Check the tier table against the billing code', ['GPT-6.2 Sol'])
       await page.mouse.move(1430, 890, { steps: 20 })
     }, { poster: 'first' })
+  },
+  // Shifts: a task typed into the add box joins tonight's Night shift, then work waiting in Queued is dragged in after it.
+  async 'shifts-video'() {
+    await record('shifts', async (page) => {
+      await click(page, page.getByRole('tab', { name: /^Shifts/ }), 1500)
+      await click(page, page.getByRole('group', { name: 'Add work' }).locator('textarea'), 150)
+      await page.keyboard.type('Write the release notes for 0.2', { delay: 28 })
+      await page.waitForTimeout(400)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(1500)
+      await page.mouse.move(720, 520, { steps: 12 })
+      for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 60); await page.waitForTimeout(40) }
+      await page.waitForTimeout(700)
+      const from = await center(page.locator('li[aria-label="Investigate why search slows down on big ledgers"]'))
+      const to = await center(page.getByRole('list', { name: 'Waiting in Night shift' }))
+      await page.mouse.move(from.x, from.y, { steps: 25 })
+      await page.waitForTimeout(350)
+      await page.mouse.down()
+      await page.mouse.move(from.x + 10, from.y - 10, { steps: 5 })
+      await page.mouse.move(to.x, to.y, { steps: 40 })
+      await page.waitForTimeout(600)
+      await page.mouse.up()
+      await page.waitForTimeout(1200)
+      await page.mouse.move(1430, 890, { steps: 20 })
+    })
   },
   async 'composer-video'() {
     await record('composer', async (page) => {

@@ -36,6 +36,13 @@ describe('Supported features', () => {
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })
 
+  // Pinned: a shift item runs as an ordinary session on whichever model it is given (TOOL-448), so every provider runs
+  // shifts; and since shifts make worktrees and branches, Not supported no longer says Orbit makes none.
+  it('shifts run on every provider, and only shifts make worktrees', () => {
+    expect(rows()).toContainEqual(['Shifts: work run while you are away, on a schedule or by hand', 'Yes', 'Yes', 'Yes'])
+    expect(NOT_SUPPORTED).toContain('Creating worktrees or branches for the sessions you start (only shifts make their own)')
+  })
+
   // Pinned: OpenRouter's routers run as Codex sessions (TOOL-410), which Codex still needs a ChatGPT sign-in for, and the
   // ChatGPT app cannot open them, since their provider exists only in what Orbit sends Codex.
   it("OpenRouter's models run on ChatGPT's Codex only, and its sessions do not open in Codex", () => {

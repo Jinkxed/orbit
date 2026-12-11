@@ -86,6 +86,24 @@
     </div>
   </div>
 
+  <section class="shifts-intro">
+    <div class="wrap">
+      <article class="feature wide">
+        <div class="feature-text">
+          <div class="feature-head">
+            <p class="eyebrow">Shifts</p>
+            <h3>Leave work behind. Come back to it done.</h3>
+          </div>
+          <div class="feature-body">
+            <p>Drop tasks into tonight's Night shift as they come up. While you're away, each one runs as its own session on the model you pick, in its own copy of your project, and checks its work before it calls it done.</p>
+            <p>In the morning, one brief says what got done, what a check caught, and what's waiting on you.</p>
+          </div>
+        </div>
+        <div class="shot"><video muted loop playsinline controls preload="none" width="1440" height="900" data-dark="media/shifts-dark.mp4" data-light="media/shifts-light.mp4" data-dark-poster="media/shifts-dark-poster.avif" data-light-poster="media/shifts-light-poster.avif" aria-label="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></video><noscript><picture><source media="(prefers-color-scheme: light)" srcset="media/shifts-light-poster.avif"><img src="media/shifts-dark-poster.avif" width="1440" height="900" alt="The Shifts tab: a task typed into the box joins tonight&#39;s Night shift, and work waiting in Queued is dragged in after it"></picture></noscript></div>
+      </article>
+    </div>
+  </section>
+
   <section>
     <div class="wrap">
       <div class="why-top">
@@ -356,6 +374,11 @@
               <dt>Agents you install from Orbit</dt>
               <dd>Install puts an agent where it would land if you installed it yourself.</dd>
               <dd class="detail">Claude Code and <code>agy</code> in <code>~/.local/bin</code>, which Orbit adds to its own PATH (Orbit edits no shell profile itself); the ChatGPT app in <code>/Applications</code>, only after checking it is signed by OpenAI, with an older copy moved to the Trash.</dd>
+            </div>
+            <div>
+              <dt>Shifts work on their own copy</dt>
+              <dd>Each shift task runs in a copy of its project, so your checkout is never touched while you're away.</dd>
+              <dd class="detail">A git worktree in Orbit's data folder, on a new local branch named <code>orbit/shift-&lt;id&gt;</code>; Orbit never pushes it. While a shift runs, Orbit keeps the Mac from sleeping (Settings › Shifts turns that off); closing the lid still sleeps it.</dd>
             </div>
             <div>
               <dt>Your OpenRouter key, in the Keychain</dt>
