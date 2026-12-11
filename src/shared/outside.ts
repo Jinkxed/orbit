@@ -171,19 +171,12 @@ const needsYouPlacement = (
  * is Working in background while those jobs count (liveBackgroundJobs: its record or an agent written lately). Unseen: it finished
  * after Chad last looked. The dot's one conversation (oneConversation) is never finished with: however long it has been
  * quiet it waits in Needs you while its record says so, and idle sits in Recent Work, never Previous Work or off the
- * board; a done mark does not move it. A shift item waiting on Chad (`shift.needsYou`) is Needs you before any of that.
+ * board; a done mark does not move it.
  */
 export function sessionPlacement(row: OutsideRow, now: number, keep = false): Placement | null {
   const at = Date.parse(activityAt(row))
   const quiet = now - at
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
-  // A shift item waiting on Chad (a reserved decision, or a result not yet reviewed) holds Needs you however long it has
-  // been quiet, so a Friday decision is still there on Monday, and through a done mark too: Done files a card, it does
-  // not accept a shift's result. Resolving it (an answer, a review, a takeover) restores the usual aging.
-  if (row.shift?.needsYou && !assistant) {
-    const done = !!row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)
-    return needsYouPlacement(row.needsYou ? row.waitingReason : undefined, { column: 'needs_you', unseen: false, done, background: 0 })
-  }
   if (!assistant) {
     if (quiet >= PREVIOUS_MS && !keep) return null
     // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.

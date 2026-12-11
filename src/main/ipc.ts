@@ -86,9 +86,19 @@ import { TITLE_EDIT_MAX } from '../shared/siteCollections'
 import { isSiteKey, SITE_GROUP_MAX } from '../shared/siteGroups'
 import { openableLink, standingLink, type StandingHub } from './standing'
 import { orbitHome } from './paths'
-import type { ShiftDispatcher } from './shifts/dispatcher'
-import { getShift, listShifts, workspaceReserved } from './store/shifts'
-import { parseShiftDraft, type ShiftReadiness, type ShiftView } from '../shared/shifts'
+import type { ShiftRunner } from './shifts/runner'
+import { addItem, getRun as getShiftRun, groupItems, moveItem, removeItem, renameGroup as renameShiftGroup, shiftsState, updateItem, workspaceReserved } from './store/shifts'
+import {
+  type NewShiftItem,
+  SHIFT_CHECK_CHARS,
+  SHIFT_GROUP_NAME_CHARS,
+  SHIFT_TASK_CHARS,
+  type ShiftGroup,
+  type ShiftItem,
+  type ShiftItemPatch,
+  type ShiftRun,
+  type ShiftsState,
+} from '../shared/shifts'
 
 type Hours = ReturnType<typeof createHours>
 
@@ -138,11 +148,82 @@ function parseTodoPatch(v: unknown): TodoPatch {
   return { text: p.text, dueOn: optional(p.dueOn, isString, 'due date'), kind: p.kind === undefined ? undefined : checkKind(p.kind) }
 }
 
+/** A non-empty string from the renderer, at most `max` long. */
+function id(v: unknown, what: string, max = Infinity): string {
+  if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
+  return v
+}
+
+/** id(), or null for null. */
+const optionalText = (v: unknown, what: string, max: number): string | null => (v === null ? null : id(v, what, max))
+
 /** A folder from the renderer: an absolute path, or null for none. */
 function parseFolder(v: unknown): string | null {
   if (v === null) return null
   if (typeof v !== 'string' || !isAbsolute(v)) throw new Error('Invalid folder')
   return v
+}
+
+/** Why Home's worktree cleanup leaves a shift item's worktree alone (workspaceReserved). */
+export const SHIFT_WORKTREE_IN_USE = "This worktree holds a shift's work in progress: stop its run or wait for it to finish"
+
+/** A shift item's task from the renderer: trimmed, not empty, at most SHIFT_TASK_CHARS. */
+function shiftTask(v: unknown): string {
+  if (typeof v !== 'string' || v.length > SHIFT_TASK_CHARS) throw new Error('Invalid task')
+  const task = v.trim()
+  if (!task) throw new Error('Say what to do')
+  return task
+}
+
+/** A shift item's folder from the renderer: an absolute path. */
+function shiftFolder(v: unknown): string {
+  if (typeof v !== 'string' || !isAbsolute(v)) throw new Error('Choose a folder')
+  return v
+}
+
+/** A shift item's check from the renderer: one command line, trimmed, at most SHIFT_CHECK_CHARS; empty for none. */
+function shiftCheck(v: unknown): string {
+  if (typeof v !== 'string' || v.length > SHIFT_CHECK_CHARS) throw new Error('Invalid check')
+  if (/[\r\n]/.test(v)) throw new Error('The check is one command line')
+  return v.trim()
+}
+
+/** A shift item's model or effort from the renderer: a short name, or null for the shift model's. */
+const shiftChoice = (v: unknown, what: 'model' | 'effort'): string | null => optionalText(v, what, 200)
+
+/** A shift group's name from the renderer: trimmed, not empty, at most SHIFT_GROUP_NAME_CHARS. */
+function shiftName(v: unknown): string {
+  if (typeof v !== 'string') throw new Error('Invalid group name')
+  const name = v.trim()
+  if (!name) throw new Error('Name the group')
+  if (name.length > SHIFT_GROUP_NAME_CHARS) throw new Error(`A group name is at most ${SHIFT_GROUP_NAME_CHARS} characters`)
+  return name
+}
+
+/** A new shift item from the renderer, as a copy of its known fields only, each checked for shape. */
+function parseShiftItem(v: unknown): NewShiftItem {
+  if (!isRecord(v)) throw new Error('Invalid shift item')
+  return {
+    task: shiftTask(v['task']),
+    folder: shiftFolder(v['folder']),
+    model: shiftChoice(v['model'], 'model'),
+    effort: shiftChoice(v['effort'], 'effort'),
+    check: shiftCheck(v['check']),
+    sourceRunId: optionalText(v['sourceRunId'], 'source session', 100),
+    groupId: optionalText(v['groupId'], 'group', 100),
+  }
+}
+
+/** An edit to a shift item from the renderer: only the fields it names, each checked as parseShiftItem checks it. */
+function parseShiftPatch(v: unknown): ShiftItemPatch {
+  if (!isRecord(v)) throw new Error('Invalid edit')
+  const patch: ShiftItemPatch = {}
+  if (v['task'] !== undefined) patch.task = shiftTask(v['task'])
+  if (v['folder'] !== undefined) patch.folder = shiftFolder(v['folder'])
+  if (v['model'] !== undefined) patch.model = shiftChoice(v['model'], 'model')
+  if (v['effort'] !== undefined) patch.effort = shiftChoice(v['effort'], 'effort')
+  if (v['check'] !== undefined) patch.check = shiftCheck(v['check'])
+  return patch
 }
 
 /** A list of ids from the renderer: non-empty strings. */
@@ -263,8 +344,12 @@ export interface IpcOptions {
    * saved.
    */
   openrouter?: Pick<OpenRouterService, 'status' | 'refresh' | 'saveKey' | 'removeKey'>
-  /** Shifts (the Shifts page, the handoff sheet, the thread strip). Without it there are none, and none can be made. */
-  shifts?: Pick<ShiftDispatcher, 'readiness' | 'confirm' | 'stop' | 'answer' | 'takeOver' | 'review'>
+  /**
+   * Shifts (the Shifts page, Add to a shift, a thread's shift link): its runner starts and stops runs, and `changed`
+   * tells the page and the board rows an edit landed. Without it groups and items can still be read and edited, but
+   * nothing starts.
+   */
+  shifts?: { runner: Pick<ShiftRunner, 'start' | 'stop'>; changed(): void }
   /** Shows the session an orbit:// link in a message names (DeepLinks.follow); without it such a link fails to open. */
   openSession?: (url: string) => void
   /** A setting Chad changed, after it is stored and broadcast (showing a hidden provider reads its usage and models). */
@@ -539,36 +624,37 @@ export function registerIpc(
     return openrouter.saveKey(key)
   })
   handle('orbit:openrouter:removeKey', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.removeKey() : NO_OPENROUTER))
-  /** A non-empty string from the renderer, at most `max` long. */
-  const id = (v: unknown, what: string, max = Infinity): string => {
-    if (typeof v !== 'string' || !v || v.length > max) throw new Error(`Invalid ${what}`)
-    return v
-  }
-  // Shifts. Ids and answers are checked for shape here; the dispatcher checks what they say.
-  const shiftsOrThrow = () => {
+  // Shifts. Input is checked for shape here (parseShiftItem, parseShiftPatch, shiftName); the store and the runner check
+  // what it says (a group that is gone, an item that already ran, a group with nothing in it).
+  const runnerOrThrow = () => {
     if (!shifts) throw new Error('Shifts are not available in this launch')
-    return shifts
+    return shifts.runner
   }
   const shiftId = (v: unknown): string => id(v, 'shift id', 100)
-  handle('orbit:shifts:list', (): ShiftView[] => (shifts ? listShifts(db) : []))
-  // One shift by its id: the one picked when the list leaves it out (older, with nothing waiting on Chad).
-  handle('orbit:shifts:get', (_e, id: unknown): ShiftView | null => (shifts ? getShift(db, shiftId(id)) : null))
-  handle('orbit:shifts:readiness', (_e, folder: unknown): Promise<ShiftReadiness> => {
-    const path = parseFolder(folder)
-    if (!path) throw new Error('Invalid folder')
-    return shiftsOrThrow().readiness(path)
+  /** An edit landed: the Shifts page reads its state again, and the board rows their shift links. */
+  const shiftEdited = <T>(result: T): T => {
+    if (shifts) shifts.changed()
+    else broadcast({ kind: 'shifts' })
+    return result
+  }
+  handle('orbit:shifts:state', (): ShiftsState => shiftsState(db))
+  handle('orbit:shifts:run', (_e, runId: unknown): ShiftRun | null => getShiftRun(db, shiftId(runId)))
+  handle('orbit:shifts:add', (_e, item: unknown): ShiftItem => {
+    const input = parseShiftItem(item)
+    if (input.sourceRunId !== null && !getRun(db, input.sourceRunId)) throw new Error('The session it was added from is gone')
+    return shiftEdited(addItem(db, input))
   })
-  handle('orbit:shifts:confirm', (_e, draft: unknown): Promise<ShiftView> => shiftsOrThrow().confirm(parseShiftDraft(draft)))
-  handle('orbit:shifts:stop', (_e, id: unknown) => shiftsOrThrow().stop(shiftId(id)))
-  handle('orbit:shifts:answer', (_e, decisionId: unknown, answer: unknown) => {
-    if (typeof answer !== 'string') throw new Error('Invalid answer')
-    return shiftsOrThrow().answer(shiftId(decisionId), answer)
-  })
-  handle('orbit:shifts:takeOver', (_e, itemId: unknown) => shiftsOrThrow().takeOver(shiftId(itemId)))
-  handle('orbit:shifts:review', (_e, itemId: unknown, review: unknown) => {
-    if (review !== 'accepted' && review !== 'rework') throw new Error('Invalid review')
-    shiftsOrThrow().review(shiftId(itemId), review)
-  })
+  handle('orbit:shifts:update', (_e, itemId: unknown, patch: unknown) => shiftEdited(updateItem(db, shiftId(itemId), parseShiftPatch(patch))))
+  handle('orbit:shifts:remove', (_e, itemId: unknown) => shiftEdited(removeItem(db, shiftId(itemId))))
+  handle('orbit:shifts:move', (_e, itemId: unknown, groupId: unknown) =>
+    shiftEdited(moveItem(db, shiftId(itemId), groupId === null ? null : shiftId(groupId))),
+  )
+  handle('orbit:shifts:group', (_e, name: unknown, itemIds: unknown): ShiftGroup =>
+    shiftEdited(groupItems(db, shiftName(name), parseIds(itemIds, 'item ids').map(shiftId))),
+  )
+  handle('orbit:shifts:rename', (_e, groupId: unknown, name: unknown) => shiftEdited(renameShiftGroup(db, shiftId(groupId), shiftName(name))))
+  handle('orbit:shifts:start', (_e, groupId: unknown): ShiftRun => runnerOrThrow().start(shiftId(groupId)))
+  handle('orbit:shifts:stop', (_e, runId: unknown) => runnerOrThrow().stop(shiftId(runId)))
   // Settings > Export. The renderer names a kind, never a path; main opens only the folders it knows.
   handle('orbit:storage:locations', () => storageLocations())
   handle('orbit:storage:reveal', async (_e, kind: unknown) => {
@@ -720,9 +806,9 @@ export function registerIpc(
     if (!folder) return { status: 'none' }
     const { tree, reached } = rowWorktree(folder)
     if (!tree) return { status: 'none' }
-    // A shift's workspace holds its verified snapshot until the item is handed back (accepted, taken over or stopped):
-    // checked here, right before the removal, whatever the card or its confirm showed.
-    if (await workspaceReserved(db, tree.path)) throw new Error("This worktree holds a shift's work: review it or take it over first")
+    // A shift item's worktree is its session's working folder while it works or is checked: checked here, right before
+    // the removal, whatever the card or its confirm showed.
+    if (await workspaceReserved(db, tree.path)) throw new Error(SHIFT_WORKTREE_IN_USE)
     const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
     try {
       const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)

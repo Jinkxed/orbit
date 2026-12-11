@@ -59,6 +59,7 @@ describe('useSettingsChoice', () => {
     const { result } = renderHook(() => useSettingsChoice(settings, 'a', read))
     await waitFor(() => expect(result.current.error).toBe('Could not read: locked'))
     expect(result.current.value).toBe('a')
+    expect(result.current.loaded).toBe(false)
     await act(async () => result.current.write('b', [[KEY, 'b']]))
     expect(result.current.error).toBeNull()
     expect(result.current.value).toBe('b')

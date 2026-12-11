@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { dotRow, ModelPicker } from '../../src/renderer/composer/ModelPicker'
+import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { runAgent } from '../../src/renderer/composer/RunSettings'
 import { AgentsProvider, useAgents } from '../../src/renderer/state/useAgents'
 import { DotProvider } from '../../src/renderer/state/useDot'
@@ -414,6 +415,31 @@ describe('effort', () => {
     fireEvent.click(picker())
     expect(screen.queryByRole('option', { name: /^Effort/ })).not.toBeInTheDocument()
     expect(screen.getAllByRole('option').map((o) => o.textContent).at(-1)).toBe('FastFaster replies, higher costOn')
+  })
+
+  it('without speed on offer (a shift’s pickers), no Fast row lists and a pick carries none, though the trigger names the choice as given', async () => {
+    const onChange = vi.fn()
+    const { unmount } = render(<ModelPicker choice={choiceForModel('claude-opus-5-5', true)} onChange={onChange} offerFast={false} />)
+    expect(picker()).toHaveAccessibleName('Model: Opus 5.5 · Fast')
+    fireEvent.click(picker())
+    expect(screen.getByRole('option', { name: 'Opus 5.5' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /^Fast/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(choiceForModel('gpt-6.2-astra'))
+    unmount()
+
+    // Fast on a model this Claude Code is too old for is main's to drop at start: no greyed row, and no pick made for it.
+    onChange.mockClear()
+    render(
+      <ClaudeVersionProvider read={async () => '2.1.319'}>
+        <ModelPicker choice={choiceForModel('claude-fable-5-2', true)} onChange={onChange} offerFast={false} />
+      </ClaudeVersionProvider>,
+    )
+    fireEvent.click(picker())
+    expect(await screen.findByRole('option', { name: 'Opus 5.5' })).toBeInTheDocument()
+    await act(async () => {})
+    expect(screen.queryByRole('option', { name: /^Fast/ })).not.toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it("the new-session box has its own Effort dropdown, as a session's reply box does, listing the model's levels", async () => {

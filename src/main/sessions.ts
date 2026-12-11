@@ -27,7 +27,7 @@ import { acceptMessage, discardAttachments, isRecorded, savedBytes, savedIds, se
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
-import { forYouHome, scratchRoot } from './paths'
+import { forYouHome, isInside, orbitHome, scratchRoot } from './paths'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, gitField, openWays, runOpenWays, runStep, sessionRefKey, ticketsField } from './outside/file'
@@ -518,12 +518,10 @@ export const FOLDERS_SENDING = 'This session is sending a message: change its fo
 export const FOLDERS_RECONNECTING = 'Orbit is reconnecting to this session: change its folders once it has reconnected'
 /** Why the Tasks session takes no extra folders: it runs with no tools, so it reads none. */
 const FOLDERS_TOOLLESS = 'The Tasks session works without folders'
-/** Why a shift worker takes no extra folders: its fence holds it to its own working copy, so it would read none. */
-export const FOLDERS_SHIFT = 'A shift worker works only in its own copy of the folder: it takes no extra folders'
 
 /**
  * Why run `run`'s extra folders cannot change now, or null when they can: its agent runs nothing on this Mac (the
- * dot), it works in the tool-less Tasks session's folder, it is a shift worker (fenced to its own copy), a message is on its way to it or Orbit is reconnecting to it
+ * dot), it works in the tool-less Tasks session's folder, a message is on its way to it or Orbit is reconnecting to it
  * (folderChangeBusy: the setter reads this again after its own reads, then saves at once), or its next message goes to
  * a process Orbit did not launch
  * with the new list (Orbit's terminal holds it, a live process outside Orbit holds the Claude session it was filed
@@ -532,7 +530,6 @@ export const FOLDERS_SHIFT = 'A shift worker works only in its own copy of the f
 function folderChangeRefusal(deps: SessionsDeps, run: Run): string | null {
   if (!PROVIDER_TRAITS[run.provider].local) return FOLDERS_NOT_LOCAL
   if (run.folder === forYouHome()) return FOLDERS_TOOLLESS
-  if (run.execution === 'shift') return FOLDERS_SHIFT
   const busy = deps.supervisor.folderChangeBusy?.(run.id)
   if (busy) return busy === 'sending' ? FOLDERS_SENDING : FOLDERS_RECONNECTING
   const held = holderElsewhere(deps, run)
@@ -1569,8 +1566,8 @@ export class HeldReplies {
 
 /**
  * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
- * and of outside sessions (by listed activity), each once, scratch
- * folders (Orbit's and Claude desktop's, isScratchName) aside. A folder
+ * and of outside sessions (by listed activity), each once, scratch folders (Claude desktop's, isScratchName) and every
+ * folder inside Orbit's data root (its Scratch and Tasks folders, shift items' worktrees: none a user picks) aside. A folder
  * `access` may not touch (for `background`: mayTouchInBackground) is listed unchecked; the composer asks as it mounts,
  * and picking one starts a session there, which is Chad's own access.
  */
@@ -1584,9 +1581,10 @@ export function recentFolders(db: DatabaseSync, access: Access, limit = RECENT_F
     )
     .all() as { folder: string }[]
   const out: string[] = []
+  const dataRoot = orbitHome()
   for (const { folder } of rows) {
     if (out.length >= limit) break
-    if (isScratchName(basename(folder))) continue
+    if (isScratchName(basename(folder)) || isInside(dataRoot, folder)) continue
     if (!mayTouch(access, folder) || existsSync(folder)) out.push(folder)
   }
   return out

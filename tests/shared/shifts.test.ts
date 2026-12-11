@@ -1,241 +1,175 @@
 import { describe, expect, it } from 'vitest'
+import type { AgentChoice } from '../../src/shared/types'
 import {
-  answerProblem,
-  BRIEF_TEXT_CHARS,
-  canReview,
-  canTakeOver,
-  itemLabel,
-  itemNeedsYou,
-  parseShiftDraft,
-  PINNED_PATH_CHARS,
-  SHIFT_NOTE_CHARS,
-  shiftDraftProblem,
-  shiftLinksOf,
-  type ShiftDecision,
-  type ShiftDraft,
+  briefOrder,
+  changesWords,
+  DEFAULT_SHIFT_SETTINGS,
+  nextNightStart,
+  nightWords,
+  parseShiftSettings,
+  runCounts,
+  runSummary,
+  shiftModel,
+  shiftStartingChoice,
   type ShiftItemPhase,
-  type ShiftItemView,
-  type ShiftLinkFacts,
-  type ShiftView,
+  type ShiftRunItem,
 } from '../../src/shared/shifts'
 
-// What every surface reads about a shift, from the window and from main alike: each draft rule, once (main's
-// confirm applies the same function: dispatcher.process.test.ts), and the board's links, from a full view or from the
-// counted facts main reads for them.
+// What the Shifts page, the morning brief and the runner read from a run and from Settings > Shifts, derived the same
+// way in the window and in main.
 
-const NOW = 1_000_000
-
-const draft = (over: Partial<ShiftDraft> = {}, brief: Partial<ShiftDraft['brief']> = {}): ShiftDraft => ({
-  title: 'Exports',
-  preset: 'away',
-  timezone: 'UTC',
-  startsAt: NOW,
-  stopStartingAt: NOW + 3_600_000,
-  keepAwake: false,
-  sourceRunId: null,
+const item = (id: string, phase: ShiftItemPhase): ShiftRunItem => ({
+  id,
+  task: `Task ${id}`,
   folder: '/repo',
-  model: 'gpt-6.1-terra',
+  model: null,
   effort: null,
-  ...over,
-  brief: { outcome: 'Fix the export rows', context: '', reserved: [], check: 'sh check.sh', pinned: [], ...brief },
-})
-
-describe('shiftDraftProblem', () => {
-  it('takes a complete draft', () => {
-    expect(shiftDraftProblem(draft(), NOW)).toBeNull()
-  })
-
-  it('needs a short title', () => {
-    expect(shiftDraftProblem(draft({ title: '  ' }), NOW)).toBe('Add a title')
-    expect(shiftDraftProblem(draft({ title: 'x'.repeat(201) }), NOW)).toBe('The title is too long')
-    expect(shiftDraftProblem(draft({ title: 'x'.repeat(200) }), NOW)).toBeNull()
-  })
-
-  it('needs an outcome, and a brief within what Orbit takes', () => {
-    expect(shiftDraftProblem(draft({}, { outcome: ' \n ' }), NOW)).toBe('Add the outcome: what done looks like')
-    expect(shiftDraftProblem(draft({}, { outcome: 'x'.repeat(BRIEF_TEXT_CHARS + 1) }), NOW)).toBe('The brief is longer than Orbit takes')
-    expect(shiftDraftProblem(draft({}, { context: 'x'.repeat(BRIEF_TEXT_CHARS + 1) }), NOW)).toBe('The brief is longer than Orbit takes')
-    expect(shiftDraftProblem(draft({}, { outcome: 'x'.repeat(BRIEF_TEXT_CHARS), context: 'x'.repeat(BRIEF_TEXT_CHARS) }), NOW)).toBeNull()
-  })
-
-  it('takes the check as one command line, or none', () => {
-    expect(shiftDraftProblem(draft({}, { check: 'npm test\nrm -rf /' }), NOW)).toBe('The check is one command line')
-    expect(shiftDraftProblem(draft({}, { check: 'npm test\rrm -rf /' }), NOW)).toBe('The check is one command line')
-    expect(shiftDraftProblem(draft({}, { check: 'x'.repeat(SHIFT_NOTE_CHARS + 1) }), NOW)).toBe('The check is one command line')
-    expect(shiftDraftProblem(draft({}, { check: '' }), NOW)).toBeNull()
-  })
-
-  it('holds at most 20 reserved decisions, each a non-blank line within the note limit', () => {
-    const problem = 'Hold at most 20 decisions, one per line'
-    expect(shiftDraftProblem(draft({}, { reserved: Array.from({ length: 21 }, (_, i) => `Q${i}?`) }), NOW)).toBe(problem)
-    expect(shiftDraftProblem(draft({}, { reserved: ['Include archived?', '  '] }), NOW)).toBe(problem)
-    expect(shiftDraftProblem(draft({}, { reserved: ['x'.repeat(SHIFT_NOTE_CHARS + 1)] }), NOW)).toBe(problem)
-    expect(shiftDraftProblem(draft({}, { reserved: Array.from({ length: 20 }, (_, i) => `Q${i}?`) }), NOW)).toBeNull()
-  })
-
-  it('pins at most 50 paths, none blank', () => {
-    const problem = 'Pin at most 50 paths, one per line'
-    expect(shiftDraftProblem(draft({}, { pinned: Array.from({ length: 51 }, (_, i) => `tests/${i}`) }), NOW)).toBe(problem)
-    expect(shiftDraftProblem(draft({}, { pinned: ['tests', ' '] }), NOW)).toBe(problem)
-    expect(shiftDraftProblem(draft({}, { pinned: Array.from({ length: 50 }, (_, i) => `tests/${i}`) }), NOW)).toBeNull()
-  })
-
-  it('refuses a pinned path longer than the confirm takes, saying so, and takes one at the limit', () => {
-    const tooLong = `tests/${'x'.repeat(PINNED_PATH_CHARS - 5)}`
-    expect(tooLong).toHaveLength(PINNED_PATH_CHARS + 1)
-    expect(shiftDraftProblem(draft({}, { pinned: ['tests', tooLong] }), NOW)).toBe('A pinned path is longer than Orbit takes')
-    expect(() => parseShiftDraft(draft({}, { pinned: ['tests', tooLong] }))).toThrow('Invalid shift')
-    const atLimit = tooLong.slice(0, PINNED_PATH_CHARS)
-    expect(shiftDraftProblem(draft({}, { pinned: [atLimit] }), NOW)).toBeNull()
-    expect(parseShiftDraft(draft({}, { pinned: [atLimit] })).brief.pinned).toEqual([atLimit])
-  })
-
-  it('refuses a pinned path outside the project: absolute, the home shorthand, or climbing out with ..', () => {
-    for (const outside of ['/etc/passwd', ' /etc/passwd', '~', '~/notes', '~chad/notes', '..', '../x', 'src/../../x', './../x', 'a/b/../../../c']) {
-      expect(shiftDraftProblem(draft({}, { pinned: ['tests', outside] }), NOW)).toBe(`A pinned path must be inside the project: ${outside.trim()}`)
-    }
-  })
-
-  it('takes a pinned path that stays inside, however it is written', () => {
-    for (const inside of ['tests', 'tests/fixtures/', './tests', 'src/../tests', 'a/b/../../c', '..notes', 'dir/..hidden', '.']) {
-      expect(shiftDraftProblem(draft({}, { pinned: [inside] }), NOW)).toBeNull()
-    }
-  })
-
-  it('needs a folder and a model', () => {
-    expect(shiftDraftProblem(draft({ folder: '' }), NOW)).toBe('Choose a folder')
-    expect(shiftDraftProblem(draft({ model: '' }), NOW)).toBe('Choose a model')
-  })
-
-  it('needs a stop time later than now and than the start', () => {
-    expect(shiftDraftProblem(draft({ stopStartingAt: Number.NaN }), NOW)).toBe('Choose when to stop starting work')
-    expect(shiftDraftProblem(draft({ stopStartingAt: NOW }), NOW)).toBe('"Stop starting work at" must be later than now')
-    expect(shiftDraftProblem(draft({ startsAt: NOW + 7_200_000, stopStartingAt: NOW + 3_600_000 }), NOW)).toBe('"Stop starting work at" must be later than now')
-    expect(shiftDraftProblem(draft({ startsAt: NOW - 60_000, stopStartingAt: NOW + 1 }), NOW)).toBeNull()
-  })
-})
-
-const decision = (answer: string | null): ShiftDecision => ({ id: 'd', itemId: 'i', question: 'Q?', recommended: 'A', consequence: 'C', answer, answeredAt: null, createdAt: '' })
-const view = (phase: ShiftItemPhase, over: Partial<ShiftItemView> = {}): ShiftItemView => ({
-  id: `item-${phase}`,
-  outcome: 'Fix it',
   phase,
   phaseDetail: null,
-  runId: `run-${phase}`,
-  sessionKey: null,
-  sourceFolder: '/repo',
-  workspace: null,
-  branch: null,
-  baseCommit: null,
-  decisions: [],
-  verification: null,
-  checkpoints: [],
+  runId: null,
+  check: null,
+  changes: null,
   summary: null,
-  repairs: 0,
-  review: null,
-  ...over,
-})
-/** The facts main reads for a link: the view's phase and review, and its open decisions counted. */
-const facts = (item: ShiftItemView) => ({ id: item.id, runId: item.runId, phase: item.phase, review: item.review, openDecisions: item.decisions.filter((d) => d.answer === null).length })
-
-describe('item facts', () => {
-  const items = [
-    view('queued'),
-    view('running'),
-    view('checking'),
-    view('ready'),
-    view('ready', { review: 'accepted' }),
-    view('ready', { review: 'rework' }),
-    view('needs_decision', { decisions: [decision(null), decision(null)] }),
-    view('needs_decision', { decisions: [decision('Yes')] }),
-    view('check_failed'),
-    view('partial'),
-    view('interrupted'),
-    view('stopped', { decisions: [decision(null)] }),
-    view('taken_over', { decisions: [decision(null)] }),
-  ]
-
-  it('label an item and say whether it needs the engineer the same from its view or its counted facts', () => {
-    for (const item of items) {
-      expect(itemLabel(facts(item))).toBe(itemLabel(item))
-      expect(itemNeedsYou(facts(item))).toBe(itemNeedsYou(item))
-    }
-    expect(items.map(itemLabel)).toEqual([
-      'Queued',
-      'Working',
-      'Verifying',
-      'Ready for review',
-      'Accepted',
-      'Rework requested',
-      '2 decisions',
-      // Held with every decision answered (main moves it on in the same step): never "Waiting on you".
-      'Answered',
-      'Check failed',
-      'Partial, not verified',
-      'Interrupted',
-      // Stopped or taken over with a decision still open: main takes no answer for it, so it reads as what it is.
-      'Stopped',
-      'Taken over',
-    ])
-    expect(items.map(itemNeedsYou)).toEqual([false, false, false, true, false, false, true, false, true, true, true, false, false])
-  })
-
-  it('offer review only for a handed-back result not reviewed yet', () => {
-    expect(items.map(canReview)).toEqual([false, false, false, true, false, false, false, false, true, true, true, false, false])
-  })
-
-  it('offer take over for a live worker, or a settled one not accepted (one sent back for rework included), that has a session', () => {
-    expect(items.map(canTakeOver)).toEqual([true, true, true, true, false, true, true, true, true, true, true, false, false])
-    expect(canTakeOver(view('running', { runId: null }))).toBe(false)
-    expect(canTakeOver(view('check_failed', { review: 'rework' }))).toBe(true)
-    expect(canTakeOver(view('check_failed', { review: 'accepted' }))).toBe(false)
-  })
-
-  it('take an answer only while the item waits on it, and otherwise say why', () => {
-    const finishing = 'The worker is still finishing its turn: answer once it is waiting on you'
-    const notResumed = 'Orbit no longer resumes this worker: reply in its session instead'
-    const phases: ShiftItemPhase[] = ['queued', 'running', 'checking', 'ready', 'needs_decision', 'check_failed', 'partial', 'interrupted', 'stopped', 'taken_over']
-    expect(Object.fromEntries(phases.map((p) => [p, answerProblem(p)]))).toEqual({
-      queued: notResumed,
-      running: finishing,
-      checking: finishing,
-      ready: notResumed,
-      needs_decision: null,
-      check_failed: notResumed,
-      partial: notResumed,
-      interrupted: notResumed,
-      stopped: 'The shift was stopped, so Orbit does not resume its worker',
-      taken_over: notResumed,
-    })
-  })
 })
 
-describe('shiftLinksOf', () => {
-  const shift = (id: string, sourceRunId: string | null, items: ShiftItemView[]) => ({ id, sourceRunId, items }) as unknown as ShiftView
-
-  it('links each worker to its own item, and a source thread to its newest shift at the item that most needs the engineer', () => {
-    const newer = shift('s2', 'source', [view('running', { id: 'a', runId: 'w-a' }), view('needs_decision', { id: 'b', runId: 'w-b', decisions: [decision(null)] })])
-    const older = shift('s1', 'source', [view('ready', { id: 'c', runId: 'w-c' })])
-    const links = shiftLinksOf([newer, older])
-    expect(links.get('w-a')).toEqual({ shiftId: 's2', itemId: 'a', role: 'worker', label: 'Working', needsYou: false })
-    expect(links.get('w-b')).toEqual({ shiftId: 's2', itemId: 'b', role: 'worker', label: '1 decision', needsYou: true })
-    expect(links.get('w-c')).toEqual({ shiftId: 's1', itemId: 'c', role: 'worker', label: 'Ready for review', needsYou: true })
-    // A source never raises its own card: the worker's card does.
-    expect(links.get('source')).toEqual({ shiftId: 's2', itemId: 'b', role: 'source', label: '1 decision', needsYou: false })
-  })
-
-  it('falls back to a working item, then the first, for the source; a shift with no items links nothing', () => {
-    expect(shiftLinksOf([shift('s', 'source', [view('queued', { id: 'q' }), view('checking', { id: 'k' })])]).get('source')).toMatchObject({ itemId: 'k', label: 'Verifying' })
-    expect(shiftLinksOf([shift('s', 'source', [view('stopped', { id: 'x' }), view('taken_over', { id: 'y' })])]).get('source')).toMatchObject({ itemId: 'x', label: 'Stopped' })
-    expect(shiftLinksOf([shift('s', 'source', [])]).size).toBe(0)
-  })
-
-  it('gives the same links from full views and from the counted facts main reads', () => {
-    const shifts = [
-      shift('s2', 'source', [view('ready', { id: 'a', runId: 'w-a' }), view('needs_decision', { id: 'b', runId: 'w-b', decisions: [decision('Yes'), decision(null)] })]),
-      shift('s1', 'other-source', [view('running', { id: 'c', runId: 'w-c' })]),
+describe('runCounts and runSummary', () => {
+  it('counts done and what needs the user (waiting on them, a failed check, a failure)', () => {
+    const items = [
+      item('a', 'done'),
+      item('b', 'done'),
+      item('c', 'needs_you'),
+      item('d', 'check_failed'),
+      item('e', 'failed'),
+      item('f', 'working'),
+      item('g', 'checking'),
+      item('h', 'waiting'),
+      item('i', 'stopped'),
+      item('j', 'not_started'),
     ]
-    const counted: ShiftLinkFacts[] = shifts.map((s) => ({ id: s.id, sourceRunId: s.sourceRunId, items: s.items.map(facts) }))
-    expect(shiftLinksOf(counted)).toEqual(shiftLinksOf(shifts))
+    expect(runCounts({ items })).toEqual({ done: 2, needsYou: 3, total: 10 })
+    expect(runSummary({ items })).toBe('2 of 10 done · 3 need you')
+  })
+
+  it('says "needs" for one and leaves the part out for none', () => {
+    expect(runSummary({ items: [item('a', 'done'), item('b', 'failed')] })).toBe('1 of 2 done · 1 needs you')
+    expect(runSummary({ items: [item('a', 'done'), item('b', 'working')] })).toBe('1 of 2 done')
+    expect(runSummary({ items: [] })).toBe('0 of 0 done')
+  })
+})
+
+describe('briefOrder', () => {
+  it('puts what needs the user first, then not started or stopped, then done, then what still runs, each in its order', () => {
+    const items = [
+      item('working', 'working'),
+      item('done1', 'done'),
+      item('stopped', 'stopped'),
+      item('failed', 'failed'),
+      item('waiting', 'waiting'),
+      item('needs', 'needs_you'),
+      item('done2', 'done'),
+      item('notStarted', 'not_started'),
+      item('checkFailed', 'check_failed'),
+      item('checking', 'checking'),
+    ]
+    expect(briefOrder(items).map((i) => i.id)).toEqual(['failed', 'needs', 'checkFailed', 'stopped', 'notStarted', 'done1', 'done2', 'working', 'waiting', 'checking'])
+    // A copy: the run's own order is left as it was.
+    expect(items[0]!.id).toBe('working')
+  })
+})
+
+describe('changesWords', () => {
+  it('says files and lines, or that nothing changed', () => {
+    expect(changesWords({ files: 3, added: 40, removed: 12 })).toBe('3 files, +40 −12')
+    expect(changesWords({ files: 1, added: 0, removed: 0 })).toBe('1 file, +0 −0')
+    expect(changesWords({ files: 0, added: 0, removed: 0 })).toBe('No changes')
+  })
+})
+
+describe('parseShiftSettings', () => {
+  it('reads every field, days sorted and each once', () => {
+    const raw = JSON.stringify({ nightTime: '23:30', nightDays: [5, 1, 3, 1], model: 'gpt-6.1-terra', effort: 'high', keepAwake: false })
+    expect(parseShiftSettings(raw)).toEqual({ nightTime: '23:30', nightDays: [1, 3, 5], model: 'gpt-6.1-terra', effort: 'high', keepAwake: false })
+  })
+
+  it('takes the default for nothing stored, for what is not JSON, and for a stored value that is not an object', () => {
+    for (const raw of [null, '{not json', '"text"', '[1,2]', 'null']) expect(parseShiftSettings(raw)).toEqual(DEFAULT_SHIFT_SETTINGS)
+  })
+
+  it('takes each missing or invalid field from the default, keeping the valid ones', () => {
+    expect(parseShiftSettings(JSON.stringify({ nightTime: '25:00', nightDays: [1, 7], model: '', effort: 'x'.repeat(51), keepAwake: 'yes' }))).toEqual(DEFAULT_SHIFT_SETTINGS)
+    expect(parseShiftSettings(JSON.stringify({ nightDays: [], model: 'x'.repeat(201) }))).toEqual({ ...DEFAULT_SHIFT_SETTINGS, nightDays: [] })
+    expect(parseShiftSettings(JSON.stringify({ nightDays: [2.5] })).nightDays).toEqual(DEFAULT_SHIFT_SETTINGS.nightDays)
+  })
+
+  it('hands out a copy of the default days, never the default itself', () => {
+    parseShiftSettings(null).nightDays.push(9)
+    expect(DEFAULT_SHIFT_SETTINGS.nightDays).toEqual([0, 1, 2, 3, 4, 5, 6])
+  })
+})
+
+describe('nextNightStart', () => {
+  // Thursday 2026-12-10, 15:00 in Chicago (21:00 UTC).
+  const THU_3PM = Date.UTC(2026, 11, 10, 21)
+  const chicago = (day: number, hour: number, minute = 0) => Date.UTC(2026, 11, day, hour + 6, minute)
+
+  it("is the next night time on a day that is on, in the schedule's timezone", () => {
+    expect(nextNightStart({ nightTime: '01:00', nightDays: [0, 1, 2, 3, 4, 5, 6] }, 'America/Chicago', THU_3PM)).toBe(chicago(11, 1))
+    expect(nextNightStart({ nightTime: '22:30', nightDays: [4] }, 'America/Chicago', THU_3PM)).toBe(chicago(10, 22, 30))
+    // Weekdays only from Friday afternoon: Monday.
+    expect(nextNightStart({ nightTime: '01:00', nightDays: [1, 2, 3, 4, 5] }, 'America/Chicago', chicago(11, 15))).toBe(chicago(14, 1))
+  })
+
+  it('is strictly after `from`: at the start itself, the next one', () => {
+    expect(nextNightStart({ nightTime: '01:00', nightDays: [0, 1, 2, 3, 4, 5, 6] }, 'America/Chicago', chicago(11, 1))).toBe(chicago(12, 1))
+  })
+
+  it('is null with no day on', () => {
+    expect(nextNightStart({ nightTime: '01:00', nightDays: [] }, 'America/Chicago', THU_3PM)).toBeNull()
+  })
+})
+
+describe('nightWords', () => {
+  it('says the time and the days', () => {
+    expect(nightWords({ nightTime: '01:00', nightDays: [0, 1, 2, 3, 4, 5, 6] })).toBe('1:00 AM, every day')
+    expect(nightWords({ nightTime: '00:05', nightDays: [1, 2, 3, 4, 5] })).toBe('12:05 AM, Mon–Fri')
+    expect(nightWords({ nightTime: '13:30', nightDays: [0, 2] })).toBe('1:30 PM, Sun, Tue')
+    expect(nightWords({ nightTime: '12:00', nightDays: [1, 2, 4] })).toBe('12:00 PM, Mon, Tue, Thu')
+    expect(nightWords({ nightTime: '01:00', nightDays: [] })).toBe('Off')
+  })
+})
+
+describe('shiftModel', () => {
+  const settings = { model: 'gpt-6.1-terra', effort: 'high' }
+
+  it("is the item's own model and effort when it has one, its effort as stored", () => {
+    expect(shiftModel({ model: 'claude-opus-5-5', effort: 'max' }, settings)).toEqual({ model: 'claude-opus-5-5', effort: 'max' })
+    expect(shiftModel({ model: 'claude-opus-5-5', effort: null }, settings)).toEqual({ model: 'claude-opus-5-5', effort: null })
+  })
+
+  it('is the shift model from Settings for an item without one, and null when that is the default too', () => {
+    expect(shiftModel({ model: null, effort: null }, settings)).toEqual({ model: 'gpt-6.1-terra', effort: 'high' })
+    expect(shiftModel({ model: null, effort: null }, { model: null, effort: null })).toBeNull()
+  })
+})
+
+describe('shiftStartingChoice', () => {
+  const fallback = (): AgentChoice => ({ provider: 'codex', model: 'default-model', effort: null, fast: false })
+  const off = { model: null, effort: null }
+
+  it('starts on the item’s own model, else the shift model, else the default', () => {
+    expect(shiftStartingChoice({ model: 'claude-opus-5-5', effort: 'high' }, { model: 'claude-haiku-5-5', effort: null }, fallback)).toMatchObject({
+      provider: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'high',
+    })
+    expect(shiftStartingChoice(off, { model: 'claude-haiku-5-5', effort: 'low' }, fallback)).toMatchObject({ provider: 'claude', model: 'claude-haiku-5-5', effort: 'low' })
+    expect(shiftStartingChoice(off, off, fallback)).toEqual(fallback())
+  })
+
+  it('fails an item whose own model is no longer offered, and starts the default for a shift model no longer offered', () => {
+    expect(() => shiftStartingChoice({ model: 'gone-model', effort: null }, off, fallback)).toThrow('gone-model is no longer offered')
+    // Its own model is what it was given, so the shift model never stands in for it.
+    expect(() => shiftStartingChoice({ model: 'gone-model', effort: null }, { model: 'claude-haiku-5-5', effort: null }, fallback)).toThrow('gone-model is no longer offered')
+    expect(shiftStartingChoice(off, { model: 'gone-model', effort: null }, fallback)).toEqual(fallback())
   })
 })

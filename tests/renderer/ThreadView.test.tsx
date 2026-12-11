@@ -5,13 +5,14 @@ import type { MockInstance } from 'vitest'
 import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
-import { ThreadView } from '../../src/renderer/thread/ThreadView'
+import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
 import type { SessionRef, SessionThread, ThreadItem } from '../../src/shared/thread'
 import type { SessionCost } from '../../src/shared/cost'
 import { PROVIDER_TRAITS } from '../../src/shared/providerTraits'
 import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach } from '../../src/shared/types'
+import type { NewShiftItem, ShiftItem, ShiftLink } from '../../src/shared/shifts'
 import { attachedFiles } from './attached'
 import { pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
@@ -2218,45 +2219,99 @@ describe("ThreadView's session cost", () => {
   })
 })
 
-describe('ThreadView: Run as a shift', () => {
-  const canStart = { link: null, item: null, canStart: true, onView: vi.fn() }
-  const showWith = (t: SessionThread, shift: Parameters<typeof ThreadView>[0]['shift'] = canStart) => {
+describe('ThreadView: Add to a shift', () => {
+  const link = (role: ShiftLink['role'], label = 'Night shift: Working'): ShiftLink => ({ shiftRunId: 'run-night', role, label })
+  const noLink = (): ThreadShift => ({ link: null, onView: vi.fn(), onOpenShifts: vi.fn() })
+  const showWith = (t: SessionThread, shift: ThreadShift | null = noLink()) => {
     const f = fakeBridge(t)
+    const add = vi.fn(async ({ sourceRunId: _, ...item }: NewShiftItem): Promise<ShiftItem> => ({ ...item, id: 'item-new' }))
+    Object.assign(f.fake, { shifts: { add } })
     const view = render(<ThreadView bridge={f.bridge} sessionRef={t.ref} onBack={vi.fn()} onShow={vi.fn()} shift={shift} />)
-    return { ...f, view }
+    return { ...f, add, view, shift }
   }
-  const runAsShift = () => screen.queryByRole('button', { name: 'Run as a shift' })
+  const addButton = () => screen.queryByRole('button', { name: 'Add to a shift' })
+  const box = () => screen.getByRole('combobox', { name: 'Message' })
 
   it('is offered beside Stop while a turn runs, a tab stop like the rest, and Enter still sends', async () => {
     const { fake } = showWith(thread({ title: 'Busy one', working: true, status: { text: 'Working', tone: 'tertiary' } }))
     await screen.findByRole('heading', { name: 'Busy one' })
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
-    const button = runAsShift()!
+    const button = addButton()!
     expect(button).toBeEnabled()
     expect(button).not.toHaveAttribute('tabindex', '-1')
-    const box = screen.getByRole('combobox', { name: 'Message' })
-    fireEvent.change(box, { target: { value: 'One more thing' } })
-    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.change(box(), { target: { value: 'One more thing' } })
+    fireEvent.keyDown(box(), { key: 'Enter' })
     await waitFor(() => expect(fake.sessions.reply).toHaveBeenCalledTimes(1))
   })
 
-  it('is offered on a thread with nothing in it yet', async () => {
-    showWith(thread({ title: 'Fresh one', thread: { items: [] } }))
+  it('adds the box’s words to Night shift in the session’s folder, linked to it, empties the box and says so with a link to Shifts', async () => {
+    const { add, shift } = showWith(thread({ title: 'Fresh one' }))
     await screen.findByRole('heading', { name: 'Fresh one' })
-    expect(runAsShift()).toBeInTheDocument()
+    fireEvent.change(box(), { target: { value: '  Finish the export tests  ' } })
+    fireEvent.click(addButton()!)
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledExactlyOnceWith({
+        task: 'Finish the export tests',
+        folder: '/work/project',
+        model: null,
+        effort: null,
+        check: '',
+        sourceRunId: 'r1',
+        groupId: 'night',
+      }),
+    )
+    await waitFor(() => expect(box()).toHaveValue(''))
+    const added = await screen.findByRole('status')
+    expect(added).toHaveTextContent('Added to Night shift')
+    fireEvent.click(within(added).getByRole('button', { name: 'Open Shifts' }))
+    expect(shift!.onOpenShifts).toHaveBeenCalledTimes(1)
+  })
+
+  it('with an empty box, asks the shift to continue the work in this session', async () => {
+    const { add } = showWith(thread({ title: 'Fresh one', thread: { items: [] } }))
+    await screen.findByRole('heading', { name: 'Fresh one' })
+    fireEvent.click(addButton()!)
+    await waitFor(() => expect(add).toHaveBeenCalledWith(expect.objectContaining({ task: 'Continue the work in this session', sourceRunId: 'r1' })))
+  })
+
+  it('a refused add says why and keeps the words in the box', async () => {
+    const { add } = showWith(thread({ title: 'Fresh one' }))
+    add.mockRejectedValueOnce(new Error('Choose a folder'))
+    await screen.findByRole('heading', { name: 'Fresh one' })
+    fireEvent.change(box(), { target: { value: 'Finish the export tests' } })
+    fireEvent.click(addButton()!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose a folder')
+    expect(box()).toHaveValue('Finish the export tests')
+    expect(screen.queryByText('Added to Night shift')).toBeNull()
   })
 
   it.each([
-    ['Codex cannot run workers', thread({ title: 'No Codex' }), { ...canStart, canStart: false }],
-    ['a shift worker', thread({ title: 'No Codex', run: run({ id: 'r1', provider: 'codex', execution: 'shift' }) }), canStart],
-    ['the dot', thread({ title: 'No Codex', provider: 'dot', run: run({ id: 'r1', provider: 'dot' }) }), canStart],
-    // A shift links back to its source by the run Orbit drives: one from a session Orbit only observes would link to nothing.
-    ['a session Orbit only observes', thread({ title: 'No Codex', ref: OUTSIDE_REF, run: null }), canStart],
-    ['no shift context at all', thread({ title: 'No Codex' }), null],
-  ] as const)('is not offered when %s', async (_, t, shift) => {
+    ['a shift’s own session', thread({ title: 'No shift' }), { ...noLink(), link: link('worker') }],
+    ['the dot', thread({ title: 'No shift', provider: 'dot', run: run({ id: 'r1', provider: 'dot' }) }), noLink()],
+    // An item links back to its thread by the run Orbit drives: one from a session Orbit only observes would link to nothing.
+    ['a session Orbit only observes', thread({ title: 'No shift', ref: OUTSIDE_REF, run: null }), noLink()],
+    ['no shift context at all', thread({ title: 'No shift' }), null],
+  ] as const)('is not offered on %s', async (_, t, shift) => {
     showWith(t, shift)
-    await screen.findByRole('heading', { name: 'No Codex' })
-    expect(screen.getByRole('combobox', { name: 'Message' })).toBeInTheDocument()
-    expect(runAsShift()).toBeNull()
+    await screen.findByRole('heading', { name: 'No shift' })
+    expect(box()).toBeInTheDocument()
+    expect(addButton()).toBeNull()
+  })
+
+  it('a shift’s own session says so with its run’s state, and View shift opens the run', async () => {
+    const shift = { ...noLink(), link: link('worker') }
+    showWith(thread({ title: 'Worker' }), shift)
+    const strip = await screen.findByRole('region', { name: 'Shift' })
+    expect(strip).toHaveTextContent('Shift session·Night shift: Working')
+    fireEvent.click(within(strip).getByRole('button', { name: 'View shift' }))
+    expect(shift.onView).toHaveBeenCalledExactlyOnceWith('run-night')
+    expect(within(strip).queryByRole('button', { name: 'Take over' })).toBeNull()
+  })
+
+  it('the thread work was added from says so, and still offers Add to a shift', async () => {
+    showWith(thread({ title: 'Source' }), { ...noLink(), link: link('source', 'Night shift: Done') })
+    const strip = await screen.findByRole('region', { name: 'Shift' })
+    expect(strip).toHaveTextContent('Added to a shift·Night shift: Done')
+    expect(addButton()).toBeInTheDocument()
   })
 })

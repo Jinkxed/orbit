@@ -4,10 +4,9 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { DISABLED_FEATURES, codexLockdown } from '../../../src/main/providers/codex/lockdown'
-import { codexContained, SHIFT_PROFILE, SHIFT_TOOLS_SERVER } from '../../../src/main/providers/codex/contained'
 import { keychainReadArgs } from '../../../src/main/openrouter/keychain'
 import { openRouterRoute } from '../../../src/main/openrouter/route'
-import type { ContainedExecution, RunConfig } from '../../../src/main/providers/types'
+import type { RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills, Reject } from './fakeAppServer'
 import { msg } from '../helpers'
 
@@ -158,77 +157,6 @@ describe('codex tool-less runs', () => {
     await adapter.start(cfg(), msg('hello'))
     expect(server.sent('mcpServerStatus/list')).toHaveLength(0)
     expect((server.sent('thread/start')[0]!['params'] as Json)['sandbox']).toBe('workspace-write')
-    adapter.dispose()
-  })
-})
-
-describe('codex contained runs (a shift worker)', () => {
-  const contained: ContainedExecution = {
-    scratch: '/private/var/folders/zz/T/orbit-shift-0123456789ab',
-    denied: ['/denied'],
-    report: { command: '/usr/bin/perl', args: ['/relay.pl'], env: { ORBIT_SHIFT_CAP: 'cap' } },
-  }
-  // Orbit's session tools and the Chrome-off servers asked for too: neither may reach past the fence, nor replace its
-  // config with a thread config of their own.
-  const fenced = (over: Partial<RunConfig> = {}): RunConfig => cfg({ contained, sessionTools: true, chrome: false, ...over })
-  /** The fence's settings as the run's folder has them, the user's own server `mine` off. */
-  const fence = () => codexContained('/tmp/orbit-test-folder', contained, ['mine'])
-
-  const fencedServer = () => {
-    const server = new FakeAppServer(loadFixture('simple'))
-    server.handlers.set('mcpServerStatus/list', () => ({ data: [{ name: 'mine', pluginId: null }], nextCursor: null }))
-    server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [] } }))
-    server.handlers.set('config/read', () => ({ config: {} }))
-    return server
-  }
-
-  /** What every contained thread call carries: the fence's profile and config, no sandbox, and orbit_shift its one live server. */
-  const expectFenced = (params: Json) => {
-    expect(params).toMatchObject({ permissions: SHIFT_PROFILE, approvalPolicy: 'never' })
-    expect(params).not.toHaveProperty('sandbox')
-    expect(params['config']).toEqual(fence().config)
-    const servers = (params['config'] as { mcp_servers: Json }).mcp_servers
-    expect(servers).toEqual({ mine: { enabled: false }, [SHIFT_TOOLS_SERVER]: expect.objectContaining({ command: '/usr/bin/perl', args: ['/relay.pl'] }) })
-  }
-
-  it("thread/start carries the fence's permissions profile and config, the user's MCP servers off and orbit_shift the one server", async () => {
-    const server = fencedServer()
-    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
-    await adapter.start(fenced(), msg('Fix the export'))
-    const params = server.sent('thread/start')[0]!['params'] as Json
-    expect(params).toEqual({ cwd: '/tmp/orbit-test-folder', model: 'gpt-6.1-terra', ...fence(), serviceTier: 'default' })
-    expectFenced(params)
-    expect(server.sent('config/read')).toEqual([])
-    adapter.dispose()
-  })
-
-  it('thread/resume carries the same fence, never widened: a resume under any other profile would run unfenced', async () => {
-    const server = fencedServer()
-    const adapter = new CodexAdapter({ injectSkills: noSkills, binPath: '/fake/codex', env: {}, spawn: () => server })
-    await adapter.resume({ ...fenced({ permissionProfile: 'full' }), nativeRef: 'thr-worker' })
-    const params = server.sent('thread/resume')[0]!['params'] as Json
-    expect(params).toMatchObject({ threadId: 'thr-worker', cwd: '/tmp/orbit-test-folder' })
-    expectFenced(params)
-    expect(server.sent('config/read')).toEqual([])
-    adapter.dispose()
-  })
-
-  it('a worker taken back at launch (reattach) resumes under the same fence', async () => {
-    const server = fencedServer()
-    // Its turn went on in Orbit's app-server while Orbit was closed: the reattach takes it back, live.
-    server.handlers.set('thread/resume', (p) => ({ thread: { id: p['threadId'], turns: [{ id: 'turn-kept', status: 'inProgress', items: [], error: null }] } }))
-    const adapter = new CodexAdapter({
-      injectSkills: noSkills,
-      binPath: '/fake/codex',
-      env: {},
-      spawn: () => server,
-      storedItemIds: () => [],
-      lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }),
-    })
-    expect(await adapter.reattach({ ...fenced(), nativeRef: 'thr-worker' })).toBe('attached')
-    const params = server.sent('thread/resume')[0]!['params'] as Json
-    expect(params).toMatchObject({ threadId: 'thr-worker', excludeTurns: true })
-    expectFenced(params)
     adapter.dispose()
   })
 })

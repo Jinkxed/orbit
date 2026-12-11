@@ -53,11 +53,8 @@ import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import type { ShiftItemView, ShiftLink } from '../../shared/shifts'
-import { ShiftStrip } from '../shifts/ShiftLinks'
-import { ShiftSheet, type ShiftSource } from '../shifts/ShiftSheet'
-import { canTakeOver } from '../../shared/shifts'
-import { updateDraft } from '../composer/drafts'
+import type { ShiftLink } from '../../shared/shifts'
+import { ShiftAdded, ShiftStrip, useAddToShift } from '../shifts/ShiftLinks'
 
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
@@ -103,19 +100,17 @@ export interface ThreadViewProps {
   sideCosts?: readonly (SessionCost | undefined)[]
   /** Whether the thread opens wide (Settings' Session width) until this session's own toggle says otherwise. */
   wideDefault?: boolean
-  /** This session's shift, and whether one can start here; none: no strip, no Run as a shift. */
+  /** This session's shift; none: no strip, no Add to a shift. */
   shift?: ThreadShift | null
 }
 
 export interface ThreadShift {
-  /** The session's shift link (its board row's): a worker's own item, or the shift it was handed off to; null when none. */
+  /** The session's shift link (its board row's): an item's own session, or the thread work was added from; null when none. */
   link: ShiftLink | null
-  /** The item the link points at, as the shifts list holds it, for Take over; null until read. */
-  item: ShiftItemView | null
-  /** Codex can run workers (shiftsCanStart): Run as a shift is offered where a shift can start from this thread. */
-  canStart: boolean
-  /** Shows the shift on the Shifts tab. */
-  onView(shiftId: string): void
+  /** Shows a run's brief on the Shifts tab. */
+  onView(shiftRunId: string): void
+  /** Shows the Shifts tab (after Add to a shift). */
+  onOpenShifts(): void
 }
 
 interface ThreadCard {
@@ -321,29 +316,13 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
   // The card's pin and done check share one action, so its error is always the latest of the two.
   const cardAction = useAction()
   const setCardDone = card?.onSetDone
-  // The strip's Take over; its error shows with the bar's.
-  const takeOver = useAction()
-  const barError = newSession.error ?? cardAction.error ?? takeOver.error
-  // The handoff sheet while open, with what it starts from and the composer text it copied (null when it took none).
-  const [shiftSheet, setShiftSheet] = useState<(ShiftSource & { fromBox: string | null }) | null>(null)
-  // Run as a shift: from a thread a shift can start from (Codex runs workers), on a provider that works on this Mac and
-  // keeps more than one conversation (never the dot), never from a shift's own worker. Only from a run Orbit drives: a
-  // shift links back to its source by that run (main resolves nothing else), so one handed off from a session Orbit only
-  // observes would link to nothing, its thread with no strip and its brief with no way back.
-  const worker = data?.run?.execution === 'shift' || shift?.link?.role === 'worker'
-  const handsOff = !!data?.run && !!shift?.canStart && PROVIDER_TRAITS[data.provider].local && !PROVIDER_TRAITS[data.provider].oneConversation && !worker
-  const runAsShift = (text: string) => {
-    if (!data?.run) return
-    const typed = text.trim()
-    const asked = data.thread?.items.findLast((i) => i.kind === 'user')
-    setShiftSheet({
-      runId: data.run.id,
-      folder: data.run.folder ?? (data.folder?.startsWith('/') ? data.folder : null),
-      title: data.title,
-      outcome: typed || (asked?.kind === 'user' ? asked.text : ''),
-      fromBox: typed || null,
-    })
-  }
+  const barError = newSession.error ?? cardAction.error
+  // Add to a shift: from a run Orbit drives (an item links back to its thread by that run), on a provider that works on
+  // this Mac and keeps more than one conversation (never the dot), never from an item's own session. It says so under
+  // the box.
+  const worker = shift?.link?.role === 'worker'
+  const addsToShift = !!shift && !!data?.run && PROVIDER_TRAITS[data.provider].local && !PROVIDER_TRAITS[data.provider].oneConversation && !worker
+  const shiftAdd = useAddToShift(bridge.shifts, data?.run ?? null)
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
   // A run Orbit drives with a loop scheduled: Stop ends it, between its turns too.
@@ -413,8 +392,8 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
             // The run's own list (absolute, as main saved it). Only a run Orbit drives carries extra folders: an outside
             // session gets them once Orbit runs it.
             extraFolders: data.run?.extraFolders ?? [],
-            // Never on a shift worker: it runs in its own workspace only, so folders saved there would never reach it.
-            ...(data.run && !worker
+            // A shift's session too: it is an ordinary session in its worktree, and folders saved there reach its next turn.
+            ...(data.run
               ? {
                   editFolders: {
                     runFolder: data.run.folder,
@@ -425,7 +404,7 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
                 }
               : {}),
             ...(parent ? { onClear: () => openChild(parent) } : {}),
-            ...(handsOff ? { onRunAsShift: runAsShift } : {}),
+            ...(addsToShift ? { onAddToShift: shiftAdd.add } : {}),
           },
           // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
           // otherwise it stops the shell commands running here.
@@ -442,8 +421,6 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
           blocked: data.reply.mode === 'blocked' ? data.reply.message : null,
           note: data.reply.mode !== 'blocked' ? data.reply.message : null,
           draft,
-          // A reply to a worker Orbit still drives takes its item over (main's beforeContinue): the box says so.
-          ...(worker && shift?.item && canTakeOver(shift.item) ? { placeholder: 'Reply to take over' } : {}),
         }
 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
@@ -547,15 +524,7 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
               </>
             )}
           </div>
-          {shift?.link && (
-            <ShiftStrip
-              link={shift.link}
-              canTakeOver={shift.item !== null && canTakeOver(shift.item)}
-              busy={takeOver.busy}
-              onView={shift.onView}
-              onTakeOver={() => void takeOver.run(() => bridge.shifts.takeOver(shift.link!.itemId))}
-            />
-          )}
+          {shift?.link && <ShiftStrip link={shift.link} onView={shift.onView} />}
           {barError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {barError}
@@ -563,19 +532,6 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
           )}
         </div>
       </div>
-      {shiftSheet && (
-        <ShiftSheet
-          bridge={bridge}
-          source={shiftSheet}
-          onClose={() => setShiftSheet(null)}
-          onConfirmed={() => {
-            // The composer's text, handed off as the outcome, is the shift's now: it leaves the box (its files stay). Any
-            // text typed since, or an outcome from elsewhere, stays where it is.
-            if (draft && shiftSheet.fromBox !== null && draft.text.trim() === shiftSheet.fromBox) updateDraft(draft, { text: '' })
-            setShiftSheet(null)
-          }}
-        />
-      )}
       <div ref={scrollRef} className={styles.scroll} onScroll={onScroll}>
         <div ref={contentRef} className={styles.measure}>
           {loadError && (
@@ -730,6 +686,7 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
             <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
+            {shift && !child && <ShiftAdded added={shiftAdd.added} error={shiftAdd.error} onOpenShifts={shift.onOpenShifts} />}
           </div>
         </div>
       )}

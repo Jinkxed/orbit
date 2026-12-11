@@ -31,11 +31,6 @@ export interface NavTabsProps {
   forYouCount?: number
   /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
   agentsCount?: number
-  /**
-   * Whether the Shifts tab shows: Codex can run a shift's worker, or a shift is on record. Shown when absent. Hidden, it
-   * is left out of the tabs in either layout, as a feature that cannot run hides itself.
-   */
-  shifts?: boolean
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
   /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
@@ -50,8 +45,8 @@ export interface NavTabsProps {
 
 /**
  * The tabs, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
- * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work handed off
- * to a contained worker and handed back for review).
+ * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work queued to run
+ * later as ordinary sessions, read back in a morning brief).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
@@ -61,9 +56,6 @@ const FIXED = [
   { view: SHIFTS, name: 'Shifts', Icon: MoonStar },
 ]
 type FixedTab = (typeof FIXED)[number]
-
-/** The tabs this window shows: every fixed one, but Shifts when it is hidden. */
-const shownTabs = (shifts: boolean): FixedTab[] => (shifts ? FIXED : FIXED.filter((t) => t.view !== SHIFTS))
 
 /** Each fixed tab's count by its view key: Tasks' due follow-ups, Agents' running count; the others have none. */
 type TabCounts = Partial<Record<string, number>>
@@ -81,17 +73,15 @@ export function NavTabs({
   onSelect,
   forYouCount = 0,
   agentsCount = 0,
-  shifts = true,
   controls,
   notice,
   title,
   titleTickets,
   titleAside,
 }: NavTabsProps) {
-  // A picked shift is still the Shifts tab.
+  // A picked run's brief is still the Shifts tab.
   const current = view ? viewKey(view.kind === 'shifts' ? SHIFTS : view) : ''
   const counts: TabCounts = { [viewKey(FOR_YOU)]: forYouCount, [viewKey(AGENTS)]: agentsCount }
-  const tabs = shownTabs(shifts)
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
   const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
@@ -101,7 +91,7 @@ export function NavTabs({
   const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
     <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
-      <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
+      <TopTabs tabs={FIXED} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
       {title ? (
         <div className={styles.stripCenter}>
           <StripTitle title={title} tickets={titleTickets} />
@@ -131,7 +121,7 @@ export function NavTabs({
         className={styles.vertical}
         value={current}
         onValueChange={(v) => onSelect(viewFromKey(v))}
-        items={tabs.map((t) => ({
+        items={FIXED.map((t) => ({
           value: viewKey(t.view),
           label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} />,
           tooltip: tip(t.name),

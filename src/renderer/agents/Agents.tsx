@@ -25,8 +25,8 @@ export interface AgentsProps {
   onOpen(key: string, runId?: string): Promise<unknown>
   /** Shows a session in Orbit: a running job's, or a standing agent's that is one (StandingAgent.session). */
   onGoTo(target: Pick<RunningJob, 'ref'>): void
-  /** Shows a shift worker's shift on the Shifts tab (View shift on its row). */
-  onViewShift?(shiftId: string): void
+  /** Shows a shift item's run on the Shifts tab (View shift on its row). */
+  onViewShift?(shiftRunId: string): void
   /** A standing agent to land on (a search result picked, by its key): it flashes once the tab lists it. */
   focus?: LandOn | null
   /** The landing was handled, so a later return to the tab does not repeat it. */

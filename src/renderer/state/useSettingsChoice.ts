@@ -12,13 +12,15 @@ export const saveFailed = (err: unknown) => `Not saved: ${errorMessage(err)}`
 /**
  * A settings control's choice: `initial` until `read` (a stable function) has read the stored settings on mount,
  * unless Chad picked first, then each pick is shown at once and its keys written. `ready` turns true once that read
- * settles. A failed read keeps `initial` and says it could not read; a failed write puts back what was shown before,
+ * settles, `loaded` only once it has read them (never after a failed read). A failed read keeps `initial` and says it
+ * could not read; a failed write puts back what was shown before,
  * then what the store holds, and says it was not saved. `error` is that line, shown as is, until the next pick.
  * `saving` is true while any pick's write is in flight.
  */
 export function useSettingsChoice<T>(settings: Settings, initial: T, read: (settings: Settings) => Promise<T>) {
   const [value, setValue] = useState(initial)
   const [ready, setReady] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [writing, setWriting] = useState(0)
   // Picks so far. A pick made before the stored settings arrive wins (the read saw the store before its write), and
@@ -30,6 +32,7 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
       (stored) => {
         if (!live) return
         if (picks.current === 0) setValue(stored)
+        setLoaded(true)
         setReady(true)
       },
       (err: unknown) => {
@@ -63,5 +66,5 @@ export function useSettingsChoice<T>(settings: Settings, initial: T, read: (sett
       )
     }).finally(() => setWriting((n) => n - 1))
   }
-  return { value, ready, write, error, saving: writing > 0 }
+  return { value, ready, loaded, write, error, saving: writing > 0 }
 }

@@ -19,7 +19,8 @@ import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
 import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
 import { readImageFile, serveLocalImage, thumbnailMayTouch } from './localImages'
-import { createAgents, providerShown, readPreferredAgent } from './agents'
+import { createAgents, defaultAgentChoice, providerShown, readPreferredAgent } from './agents'
+import { parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
 import { parseCodexRateLimits } from './usage/parse'
@@ -32,8 +33,7 @@ import { weeklyResetsAt } from '../shared/usage'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
 import { SessionToolsServer } from './sessionTools/server'
-import { ShiftDispatcher } from './shifts/dispatcher'
-import { shiftReporter } from './shifts/tools'
+import { ShiftRunner } from './shifts/runner'
 import { TurnWaits } from './sessionTools/waits'
 import { writeApprovalSignal } from './approvals/signal'
 import { approvalEvents, shownInThread } from './approvals/wiring'
@@ -205,7 +205,7 @@ let liveness: ClaudeLiveness | undefined
 let closeReplies: (() => void) | undefined
 let forYouRunner: ForYouRunner | undefined
 let runSupervisor: RunSupervisor | undefined
-let shiftDispatcher: ShiftDispatcher | undefined
+let shiftRunner: ShiftRunner | undefined
 let watches: SessionWatches | undefined
 let approvals: ApprovalServer | undefined
 let sessionTools: SessionToolsServer | undefined
@@ -630,11 +630,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The guarded folders (~/Documents and the like) Orbit holds macOS's grant for: until Chad's own session or thread
   // view got into one, work Orbit does on its own (git progress, worktree badges, the composer's recent folders) leaves
   // it alone, so a launch never sets off a privacy prompt. A new grant reads what was held back at once, and starts a
-  // shift worker that waited for it.
+  // shift item that waited for it.
   const folderGrants = new FolderGrants(db, homedir(), () => {
     gitProgress?.accessGranted().catch((err: unknown) => console.warn(`[orbit] git progress pass failed: ${errorMessage(err)}`))
     broadcastRowData()
-    shiftDispatcher?.tick().catch((err: unknown) => console.error(`[orbit] shifts could not start after a folder grant: ${errorMessage(err)}`))
+    shiftRunner?.pump().catch((err: unknown) => console.error(`[orbit] shifts could not start after a folder grant: ${errorMessage(err)}`))
   })
   setBackgroundAccess(
     (path) => folderGrants.mayTouch(path),
@@ -656,7 +656,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // runs on it too, and a later pick needs no restart.
   const housekeeper = housekeeperFromSettings(db, agents.current)
   housekeepers = housekeeper
-  const housekeeperJobs = new HousekeeperJobs(db, housekeeper, throttledSessions)
+  // The Shifts page hears a burst of changes (a run's items moving at once) as one read per broadcast window, the first at
+  // once. A housekeeper judgment reaches it too: a done item whose session ends on a question shows as needing you.
+  const throttledShifts = throttle(() => broadcast({ kind: 'shifts' }), RUN_BROADCAST_MS, { leading: true })
+  const housekeeperJobs = new HousekeeperJobs(db, housekeeper, () => {
+    throttledSessions()
+    throttledShifts()
+  })
   jobs = housekeeperJobs
   // Each completed turn of Orbit's own runs is queued for the Tasks session, read from the run's record through
   // the supervisor (bounded like a restart check); reads happen only after the supervisor exists.
@@ -673,38 +679,40 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   sideSessionWaits = turnWaits
   // The composer's `/` menu (the supervisor is made next; the catalog asks it only once a menu opens).
   const commands = commandCatalog(db, { claude, codex, gemini, dot }, () => supervisor)
-  // Shifts: confirmed handoffs worked by fenced Codex workers and checked by Orbit (shifts/dispatcher.ts). A change goes
-  // to the Shifts page and to the board rows, whose cards carry each session's shift link. Its workers start, resume and
-  // take messages through the supervisor (made next), which reads each worker's fence from it. The Mac stays awake
-  // while a shift that asked for it has work under way.
+  // Shifts: queued work run as ordinary sessions, each in its own worktree, then checked by Orbit (shifts/runner.ts). A
+  // change goes to the Shifts page and to the board rows, whose cards carry each session's shift link. Items start and
+  // take their repair turn through the supervisor (made next). An item starts on its own model, else the shift model
+  // from Settings > Shifts, else the Settings default. The Mac stays awake while a run has work under way, when Settings
+  // > Shifts asks for it.
   const shiftsChanged = (): void => {
-    broadcast({ kind: 'shifts' })
+    throttledShifts()
     throttledBoardRows()
   }
-  const shifts = new ShiftDispatcher({
+  const shiftSettings = () => parseShiftSettings(getSetting(db, SHIFT_SETTINGS_KEY))
+  const shifts = new ShiftRunner({
     db,
-    runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m, o) => supervisor.continueRun(r, m, o), interrupt: (r) => supervisor.interrupt(r) },
+    runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m) => supervisor.continueRun(r, m), interrupt: (r) => supervisor.interrupt(r) },
+    settings: shiftSettings,
+    schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
+    startingChoice: (model, effort) => shiftStartingChoice({ model, effort }, shiftSettings(), () => defaultAgentChoice(db, agents.current())),
     changed: shiftsChanged,
-    codexBin: () => codexBinPath(),
     holdAwake: () => {
       const blocker = powerSaveBlocker.start('prevent-app-suspension')
       return () => powerSaveBlocker.stop(blocker)
     },
-    folderReached: (path) => void checkGuardedRoot(folderChecks, path, homedir(), (root) => folderGrants.grant(root)),
   })
-  shiftDispatcher = shifts
-  // A worker's report changes its card only when it asks a decision; a checkpoint or a submission is the Shifts page's.
-  const reported = (_itemId: string, cardChanged: boolean): void => (cardChanged ? shiftsChanged() : broadcast({ kind: 'shifts' }))
-  tools.bindShifts({ report: shiftReporter(db, reported), isWorker: shifts.isWorker })
+  shiftRunner = shifts
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
     { claude, codex, gemini, dot },
-    // Every run change: the board hears it throttled; a side session wait checks its run at once.
+    // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
+    // whose session now waits on Chad (or works again) moves.
     () => {
       throttledSessions()
       turnWaits.changed()
+      shifts.sessionsChanged()
     },
     // Tasks and the housekeeper's model jobs hear only of the runs whose turns Orbit analyzes (never the dot's).
     combineHooks(analyzedOnly(combineHooks(jobs, forYou)), {
@@ -733,8 +741,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       providersKnown,
       sessionTools: () => tools.listening,
       chrome: (provider) => (isChromeProvider(provider) ? chromeFor(getSetting(db, CHROME_KEYS[provider]), chromeInstalled()) : undefined),
-      contained: (run) => shifts.contained(run),
-      beforeContinue: shifts.beforeContinue,
     },
   )
   runSupervisor = supervisor
@@ -956,6 +962,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onSetting: (key) => {
       visibilitySetting(key)
       dotParts.onSettingChanged(key)
+      // Settings > Shifts (Night shift's time and days, keeping the Mac awake) or the schedule whose timezone places Night
+      // shift and whose workday start is its cutoff: the next start is armed again (from now, when Night shift moved),
+      // and the wake held or let go.
+      if (key === SHIFT_SETTINGS_KEY || key === SCHEDULE_KEY) {
+        void shifts.settingsChanged()
+        shiftsChanged()
+      }
       for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
     },
     remoteControl: {
@@ -980,7 +993,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
     dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },
     openrouter: openRouter,
-    shifts,
+    shifts: { runner: shifts, changed: shiftsChanged },
   })
   registerUsageIpc(usageService, hours, ready)
   registerModelsIpc(modelService)
@@ -1073,8 +1086,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     await supervisor.reconcileAfterRestart()
     runsSettled = true
     // Shifts catch up with what happened while Orbit was closed (a check cut off runs again, a turn that ended is
-    // checked), then start what is due; again on each wake and unlock. A check can take minutes, so nothing waits on it.
-    const shiftsCatchUp = (): void => void shiftDispatcher?.reconcile().catch((err: unknown) => console.error(`[orbit] shifts could not catch up: ${errorMessage(err)}`))
+    // checked, a Night shift missed while closed starts once if its cutoff has not passed), then start what is due;
+    // again on each wake and unlock. A check can take minutes, so nothing waits on it.
+    const shiftsCatchUp = (): void => void shiftRunner?.reconcile().catch((err: unknown) => console.error(`[orbit] shifts could not catch up: ${errorMessage(err)}`))
     if (!quitGuard.quitting) {
       shiftsCatchUp()
       powerMonitor.on('resume', shiftsCatchUp)
@@ -1346,10 +1360,11 @@ async function prepareQuit(): Promise<void> {
   }
   // No link, second launch or Dock click opens a window in a process quitting.
   deepLinks.close()
-  // Nothing new starts while the runs are let go: a start, send or continue now says Orbit is quitting. No shift work
-  // starts either; a worker's turn goes on under Codex's app-server, and the next launch checks it (reconcile).
+  // Nothing new starts while the runs are let go: a start, send or continue now says Orbit is quitting. No shift item
+  // starts either, and its checks end; an item's turn goes on as any session's does, and the next launch checks it
+  // (reconcile).
   runSupervisor?.closeForQuit()
-  shiftDispatcher?.close()
+  shiftRunner?.close()
   // Tasks stops its own runs (bounded) before the adapters let go of theirs: its batches end with Orbit.
   await forYouRunner?.dispose()
   // Live voice does not outlive Orbit: codex.dispose sends its stop to the app-server, which may run on, before closing

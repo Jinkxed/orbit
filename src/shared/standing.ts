@@ -4,6 +4,7 @@
  * only place that knows its store; the tab renders these records and never branches on provider.
  */
 
+import { DAY_SHORT } from './schedule'
 import type { SessionRef } from './thread'
 import type { Provider } from './types'
 
@@ -91,7 +92,6 @@ export interface StandingList {
 
 /** Day names as a schedule says them, Sunday first (cron's 0, and its 7). */
 const DAYS = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays']
-const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 /** RRULE's BYDAY codes and cron's day names, each to its day number. */
 const DAY_CODES: Record<string, number> = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 }
 const CRON_DAY_NAMES: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }

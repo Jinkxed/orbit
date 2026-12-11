@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
 import { sessionCardKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
+import { NIGHT_GROUP_ID } from '../../shared/shifts'
 import type { Provider } from '../../shared/types'
 // board.ts imports this module too; dropCoworkEra only calls into it once both have loaded.
 import { dropCard } from './board'
@@ -108,7 +109,6 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'stopping_at', decl: 'INTEGER' },
   { column: 'stop_shortfall', decl: 'TEXT' },
   { column: 'extra_folders', decl: 'TEXT' },
-  { column: 'execution', decl: 'TEXT' },
 ]
 
 const ADDED_EXTERNAL_COLUMNS: { column: string; decl: string }[] = [
@@ -248,9 +248,30 @@ function dropCoworkEra(db: DatabaseSync): void {
   })
 }
 
+/** The first Shifts' tables (TOOL-414), each before any table it references. */
+const SHIFTS_V1_TABLES = ['shift_verifications', 'shift_decisions', 'shift_reports', 'shift_attempts', 'shift_items', 'shifts']
+
+/**
+ * Takes out what the first Shifts left (TOOL-414, replaced on 2026-12-10 by TOOL-448): its tables, whose shift_items has
+ * another shape than today's, and the runs column that marked a contained worker. Pre-launch, so nothing is carried
+ * over: the sessions its workers ran stay as ordinary sessions. It runs before the schema is applied, which would
+ * otherwise keep the old shift_items and fail on its new indexes. A database without the old `shifts` table has
+ * nothing to take out, so this runs once.
+ */
+function dropShiftsV1(db: DatabaseSync): void {
+  if (!columnNames(db, 'shifts').has('brief')) return
+  transaction(db, () => {
+    for (const table of SHIFTS_V1_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`)
+    dropColumns(db, 'runs', ['execution'])
+  })
+}
+
 export function migrate(db: DatabaseSync): void {
   dropGoalEra(db)
+  dropShiftsV1(db)
   db.exec(schema)
+  // The built-in Night shift group, always there (it is never removed or renamed).
+  db.prepare("INSERT OR IGNORE INTO shift_groups (id, name, kind, created_at) VALUES (?, 'Night shift', 'night', 0)").run(NIGHT_GROUP_ID)
   addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
   // external_sessions shipped on build/outside before these columns; a database made then lacks them.
   addMissingColumns(db, 'external_sessions', ADDED_EXTERNAL_COLUMNS)

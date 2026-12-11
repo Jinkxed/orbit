@@ -50,36 +50,19 @@ export function TaskGroupCard({
   naming = false,
   onNamed,
 }: TaskGroupCardProps) {
-  const { run, busy, error } = useAction()
-  const edit = useInlineEdit(group.name, (name) => void run(() => onRename(group.id, name)), onNamed)
-  // A group a drop just made opens its name for Chad to type over.
-  useEffect(() => {
-    if (naming) edit.begin()
-  }, [naming]) // eslint-disable-line react-hooks/exhaustive-deps
-  const more = useDropdown<HTMLButtonElement>()
+  const card = useGroupCard({ name: group.name, onRename: (name) => onRename(group.id, name), naming, onNamed })
   const unsent = open.some(isUnsent)
   const { sentCount } = group
   return (
-    <li
-      {...drop?.props}
-      className={`${boardStyles.card} ${styles.groupCard}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`}
-      aria-label={group.name}
+    <GroupCardFrame
+      name={group.name}
+      drop={drop}
+      label={<GroupLabel name={group.name} edit={card.edit} busy={card.busy} />}
+      count={open.length}
+      countLabel={`${open.length} open`}
+      end={<GroupMenu name={group.name} onRename={card.edit.begin} onDissolve={() => void card.run(() => onDissolve(group))} />}
+      error={card.error}
     >
-      <div className={boardStyles.band}>
-        <GroupLabel name={group.name} edit={edit} busy={busy} />
-        <Text variant="body-xs" tone="tertiary" as="span" aria-label={`${open.length} open`}>
-          {open.length}
-        </Text>
-        <MoreMenu
-          text={group.name}
-          label={`Actions for ${group.name}`}
-          items={[
-            { label: 'Rename', onSelect: edit.begin },
-            { label: 'Dissolve', onSelect: () => void run(() => onDissolve(group)) },
-          ]}
-          dropdown={more}
-        />
-      </div>
       <ul className={`${styles.rows} ${styles.groupRows}`} aria-label={`Tasks in ${group.name}`}>
         {open.map((t) => row(t))}
       </ul>
@@ -96,12 +79,78 @@ export function TaskGroupCard({
             </Button>
           )}
           {unsent && (
-            <Button hierarchy="secondary" size="xs" className={styles.footAction} disabled={busy} onClick={() => onScreenAndSend(group)}>
+            <Button hierarchy="secondary" size="xs" className={styles.footAction} disabled={card.busy} onClick={() => onScreenAndSend(group)}>
               Screen and send
             </Button>
           )}
         </div>
       )}
+    </GroupCardFrame>
+  )
+}
+
+/**
+ * What a group card holds (the Tasks page's and the Shifts page's): one action for its rename and its buttons, so the
+ * error it shows is the latest, and its name's edit in place, which opens when a drop just made the group (`naming`)
+ * for Chad to type over, unless its name is `fixed` (Night shift).
+ */
+export function useGroupCard({
+  name,
+  onRename,
+  naming = false,
+  onNamed,
+  fixed = false,
+}: {
+  name: string
+  onRename(name: string): Promise<unknown>
+  naming?: boolean
+  onNamed?: (() => void) | undefined
+  fixed?: boolean
+}) {
+  const action = useAction()
+  const edit = useInlineEdit(name, (next) => void action.run(() => onRename(next)), onNamed)
+  useEffect(() => {
+    if (naming && !fixed) edit.begin()
+  }, [naming]) // eslint-disable-line react-hooks/exhaustive-deps
+  return { ...action, edit }
+}
+
+/**
+ * A group card's frame, on a Home card's: a drop target (`drop`, lit while a dragged row held over it would join it),
+ * its band (the group's mark and name, its count, then `end`), what it holds, and the latest error.
+ */
+export function GroupCardFrame({
+  name,
+  drop,
+  label,
+  count,
+  countLabel,
+  end,
+  error,
+  children,
+}: {
+  name: string
+  drop?: DropSpot | undefined
+  /** The band's lead: the group's mark and name (GroupLabel). */
+  label: ReactNode
+  count: number
+  /** The count's accessible name, such as "3 open". */
+  countLabel: string
+  /** The band's right end: the card's buttons and its More menu. */
+  end: ReactNode
+  error: string | null
+  children: ReactNode
+}) {
+  return (
+    <li {...drop?.props} className={`${boardStyles.card} ${styles.groupCard}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
+      <div className={boardStyles.band}>
+        {label}
+        <Text variant="body-xs" tone="tertiary" as="span" aria-label={countLabel}>
+          {count}
+        </Text>
+        {end}
+      </div>
+      {children}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
           {error}
@@ -111,3 +160,18 @@ export function TaskGroupCard({
   )
 }
 
+/** A group card's More menu: Rename (its name opens in place) and Dissolve. */
+export function GroupMenu({ name, onRename, onDissolve }: { name: string; onRename(): void; onDissolve(): void }) {
+  const more = useDropdown<HTMLButtonElement>()
+  return (
+    <MoreMenu
+      text={name}
+      label={`Actions for ${name}`}
+      items={[
+        { label: 'Rename', onSelect: onRename },
+        { label: 'Dissolve', onSelect: onDissolve },
+      ]}
+      dropdown={more}
+    />
+  )
+}

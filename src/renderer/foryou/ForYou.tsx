@@ -589,9 +589,9 @@ function Disclosure({
 
 /**
  * A titled list on the page: an icon, the name and a count over a hairline, like a board column's head. With `drop` (Open),
- * a task dragged from a group onto it leaves the group (useTaskDrag).
+ * a task dragged from a group onto it leaves the group (useTaskDrag). The Shifts page lists its sections with it too.
  */
-function Section({
+export function Section({
   label,
   icon,
   count,

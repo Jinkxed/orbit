@@ -1,6 +1,6 @@
 import { jobLabel } from '../../shared/jobs'
 import { rowTitle } from '../../shared/outside'
-import { ACTIVE_PHASES, itemLabel, type ShiftView } from '../../shared/shifts'
+import { ACTIVE_PHASES, PHASE_WORDS, type ShiftRun } from '../../shared/shifts'
 import type { StandingList } from '../../shared/standing'
 import { liveBackgroundJobs } from '../../shared/status'
 import type { SessionRef } from '../../shared/thread'
@@ -11,11 +11,11 @@ import type { BackgroundJob, OutsideRow, Provider } from '../../shared/types'
  * session it runs in.
  */
 export interface RunningJob {
-  /** `<row kind>:<row id>:<job id>`, or `shift:<item id>` for a shift's worker. */
+  /** `<row kind>:<row id>:<job id>`, or `shift:<item id>` for a shift item's session. */
   key: string
   provider: Provider
   kind: BackgroundJob['kind'] | 'shift'
-  /** The job's name as a card says it (jobLabel); a worker's is "Shift work". */
+  /** The job's name as a card says it (jobLabel); a shift item's is its run's name ("Night shift"). */
   label: string
   /** ISO time it started; null when unknown. */
   startedAt: string | null
@@ -23,18 +23,18 @@ export interface RunningJob {
   session: string
   /** The session, for Go to session. */
   ref: SessionRef
-  /** A worker's shift and what its item is doing ("Working", "Verifying"), for View shift. */
-  shift?: { shiftId: string; state: string }
+  /** A shift item's run and what the item is doing ("Working", "Checking"), for View shift. */
+  shift?: { shiftRunId: string; state: string }
 }
 
 /**
- * Shift workers at work (their item running or being checked), each on its board row, as Running now lists them. Agents
- * manages nothing: View shift and Go to session reach the shift and the worker's thread.
+ * Shift items at work (their session working, or their check running), each on its session's board row, as Running now
+ * lists them. Agents manages nothing: View shift and Go to session reach the run's brief and the session's thread.
  */
-export function shiftWorkers(rows: readonly OutsideRow[], shifts: readonly ShiftView[]): RunningJob[] {
+export function shiftWorkers(rows: readonly OutsideRow[], runs: readonly ShiftRun[]): RunningJob[] {
   const byRun = new Map(rows.flatMap((row) => (row.kind === 'run' ? [[row.id, row] as const] : [])))
-  return shifts.flatMap((shift) =>
-    shift.items.flatMap((item): RunningJob[] => {
+  return runs.flatMap((run) =>
+    run.items.flatMap((item): RunningJob[] => {
       const row = item.runId ? byRun.get(item.runId) : undefined
       if (!row || !ACTIVE_PHASES.has(item.phase)) return []
       return [
@@ -42,11 +42,12 @@ export function shiftWorkers(rows: readonly OutsideRow[], shifts: readonly Shift
           key: `shift:${item.id}`,
           provider: row.provider,
           kind: 'shift',
-          label: 'Shift work',
+          label: run.name,
+          // The item's own start is not kept: "Running", never a time since the run began, which may be long before.
           startedAt: null,
           session: rowTitle(row),
           ref: { type: 'run', id: row.id },
-          shift: { shiftId: shift.id, state: itemLabel(item) },
+          shift: { shiftRunId: run.id, state: PHASE_WORDS[item.phase] },
         },
       ]
     }),

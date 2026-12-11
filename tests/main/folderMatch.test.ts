@@ -314,7 +314,8 @@ describe('checkFolder', () => {
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'orbit-folder-check-'))
-    process.env['ORBIT_HOME'] = root
+    // The data root beside the folders, not around them: recent folders leave out everything inside it.
+    process.env['ORBIT_HOME'] = join(root, 'data')
     db = openDb(dbPath())
     for (const h of FOLDERS) {
       const name = h.names[0]!

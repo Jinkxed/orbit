@@ -223,7 +223,7 @@ const failure = (id: RequestId | null, code: number, message: string) => ({ json
 const text = (id: RequestId, body: string, isError = false) => result(id, { content: [{ type: 'text', text: body }], ...(isError ? { isError: true } : {}) })
 
 /** One MCP server's protocol side: what initialize and tools/list answer, and its tools/call. */
-export interface McpServerSpec {
+interface McpServerSpec {
   name: string
   instructions: string
   tools: readonly object[]
@@ -232,7 +232,7 @@ export interface McpServerSpec {
 }
 
 /** The `orbit` server of run `runId`: Orbit's session tools. */
-export const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerSpec => ({
+const sessionToolsSpec = (runId: string, tools: SessionToolHandlers): McpServerSpec => ({
   name: SESSION_TOOLS_SERVER,
   instructions: INSTRUCTIONS,
   tools: TOOLS,
@@ -257,7 +257,7 @@ export function answerMcp(runId: string, message: unknown, tools: SessionToolHan
 }
 
 /** The answer to one MCP message to `spec`'s server, or null for a notification. */
-export async function answerMcpWith(spec: McpServerSpec, message: unknown, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
+async function answerMcpWith(spec: McpServerSpec, message: unknown, version: string, signal?: AbortSignal, calls?: ToolCalls): Promise<object | null> {
   // A batch (MCP 2025-03-26): its answers as one array, in its order; nothing when it holds only notifications.
   if (Array.isArray(message)) {
     const answers = (await Promise.all(message.map((m) => answerMcpWith(spec, m, version, signal, calls)))).filter((a) => a !== null)

@@ -40,7 +40,7 @@ export interface ShellChild {
   stdout: Readable
   stderr: Readable
   readonly pid?: number | undefined
-  on(event: 'close', cb: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+  on(event: 'close' | 'exit', cb: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
   on(event: 'error', cb: (err: Error) => void): unknown
   kill(signal?: NodeJS.Signals): boolean
 }
@@ -347,7 +347,7 @@ export class ShellRuns {
   private async launch(key: string, live: Live, command: string, cwd: string): Promise<void> {
     try {
       const child = await this.spawnShell(command, cwd)
-      if (live.run.stopped) return signal(child, 'SIGKILL')
+      if (live.run.stopped) return signalGroup(child, 'SIGKILL')
       live.child = child
       // Whole characters only: a chunk may end inside one.
       child.stdout.setEncoding('utf8')
@@ -387,8 +387,8 @@ export class ShellRuns {
       } catch {
         /* already gone */
       }
-      signal(child, 'SIGTERM')
-      live.forceKill = setTimeout(() => signal(child, 'SIGKILL'), FORCE_KILL_MS)
+      signalGroup(child, 'SIGTERM')
+      live.forceKill = setTimeout(() => signalGroup(child, 'SIGKILL'), FORCE_KILL_MS)
       live.forceKill.unref?.()
     }
   }
@@ -432,7 +432,7 @@ export class ShellRuns {
       for (const l of lives) {
         if (!l.run.running) continue
         l.run.stopped = true
-        if (l.child) signal(l.child, 'SIGKILL')
+        if (l.child) signalGroup(l.child, 'SIGKILL')
       }
     }
   }
@@ -467,7 +467,7 @@ export function readToEnd(child: ShellChild, stop?: AbortSignal): Promise<Ran> {
         resolve({ code, output: out.text() })
       })
     function stopped() {
-      signal(child, 'SIGKILL')
+      signalGroup(child, 'SIGKILL')
       ended(null)
     }
     for (const stream of [child.stdout, child.stderr]) {
@@ -485,7 +485,7 @@ export function readToEnd(child: ShellChild, stop?: AbortSignal): Promise<Ran> {
 const snapshot = (l: Live): ShellRun => (l.run.running ? { ...l.run, stdout: l.stdout.text(), stderr: l.stderr.text() } : { ...l.run })
 
 /** Signals a command's process group, else the process itself; one already gone is fine. */
-function signal(child: ShellChild, sig: NodeJS.Signals): void {
+export function signalGroup(child: ShellChild, sig: NodeJS.Signals): void {
   try {
     if (child.pid) process.kill(-child.pid, sig)
     else child.kill(sig)

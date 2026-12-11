@@ -205,23 +205,6 @@ describe('sessionPlacement', () => {
     expect(sessionPlacement(row({ jobs: fakeJobs(1), markedDoneAt: at(0) }), NOW)).toMatchObject({ column: 'previous', done: true })
   })
 
-  it('a shift item waiting on Chad holds Needs you past a day, past 30 days and through a done mark; resolved, it ages as usual', () => {
-    const shift = (needsYou: boolean) => ({ shiftId: 'shift-1', itemId: 'item-1', role: 'worker' as const, label: 'Shift: 1 decision', needsYou })
-    const dayOld = { recordActivityAt: at(RECENT_MS + 1), lastActivityAt: at(RECENT_MS + 1) }
-    const monthOld = { recordActivityAt: at(PREVIOUS_MS + 86_400_000), lastActivityAt: at(PREVIOUS_MS + 86_400_000) }
-    // A Friday decision is still in Needs you on Monday, and long after.
-    expect(col(row({ shift: shift(true), ...dayOld }))).toBe('needs_you')
-    expect(col(row({ shift: shift(true), ...monthOld }))).toBe('needs_you')
-    // Done files the card; it does not accept the shift's result, so the card stays up, marked done.
-    expect(sessionPlacement(row({ shift: shift(true), markedDoneAt: at(0) }), NOW)).toEqual({ column: 'needs_you', unseen: false, done: true, background: 0 })
-    // Its session's own waiting reason rides along when it has one.
-    expect(sessionPlacement(row({ shift: shift(true), needsYou: true, waitingReason: 'question' }), NOW)).toMatchObject({ column: 'needs_you', reason: 'question' })
-    // Answered, reviewed or taken over: the usual aging and done mark apply again.
-    expect(col(row({ shift: shift(false), ...dayOld }))).toBe('previous')
-    expect(col(row({ shift: shift(false), ...monthOld }))).toBeNull()
-    expect(col(row({ shift: shift(false), markedDoneAt: at(0) }))).toBe('previous')
-  })
-
 })
 
 describe('sessionFamilies', () => {

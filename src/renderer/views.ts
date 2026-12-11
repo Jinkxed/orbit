@@ -11,15 +11,15 @@ export type NavLabels = 'text' | 'icons'
 export type ThreadWidth = 'standard' | 'wide'
 
 /**
- * What the content area shows: the board, Tasks, Agents, Sites, Shifts (with the shift picked there, when one is), or
- * one board session's thread.
+ * What the content area shows: the board, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
+ * is), or one board session's thread.
  */
 export type View =
   | { kind: 'board' }
   | { kind: 'for-you' }
   | { kind: 'agents' }
   | { kind: 'sites' }
-  | { kind: 'shifts'; shiftId?: string }
+  | { kind: 'shifts'; runId?: string }
   | { kind: 'session'; ref: SessionRef }
 
 export const BOARD: View = { kind: 'board' }
@@ -27,17 +27,25 @@ export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
 export const SITES: View = { kind: 'sites' }
 export const SHIFTS: View = { kind: 'shifts' }
-/** Shifts with one shift picked. */
-export const shiftView = (shiftId: string): View => ({ kind: 'shifts', shiftId })
-/** Whether a view keeps a composer on its bottom edge. Every kind must answer, so a new tab decides where the usage
- * figures go: beside its composer, or on a row of their own under it (UsageCorner). */
-export const HAS_COMPOSER: Record<View['kind'], boolean> = {
-  board: true,
-  session: true,
-  'for-you': true,
-  agents: false,
-  sites: false,
-  shifts: false,
+/** Shifts with one run's brief showing. */
+export const shiftRunView = (runId: string): View => ({ kind: 'shifts', runId })
+/**
+ * Whether a view keeps a composer on its bottom edge. Every kind must answer, so a new tab decides where the usage
+ * figures go: beside its composer, or on a row of their own under it (UsageCorner).
+ */
+export function hasComposer(view: View): boolean {
+  switch (view.kind) {
+    case 'board':
+    case 'session':
+    case 'for-you':
+      return true
+    case 'agents':
+    case 'sites':
+      return false
+    case 'shifts':
+      // The add box, docked as Home's is; a run's brief has none.
+      return !view.runId
+  }
 }
 export const sessionView = (ref: SessionRef): View => ({ kind: 'session', ref })
 
@@ -55,12 +63,12 @@ export interface ViewIntent {
 }
 
 /**
- * A view as one string: 'board', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<shift id>' or
+ * A view as one string: 'board', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
  * 'session:<outside|run>:<id>'. The 'ui.selected' setting and the tab values use it.
  */
 export function viewKey(view: View): string {
   if (view.kind === 'session') return SESSION_PREFIX + sessionKey(view.ref)
-  if (view.kind === 'shifts' && view.shiftId) return SHIFT_PREFIX + view.shiftId
+  if (view.kind === 'shifts' && view.runId) return SHIFT_PREFIX + view.runId
   return view.kind
 }
 
@@ -71,7 +79,7 @@ export function viewFromKey(key: string | null | undefined): View {
   if (key === 'agents') return AGENTS
   if (key === 'sites') return SITES
   if (key === 'shifts') return SHIFTS
-  if (key.startsWith(SHIFT_PREFIX)) return key.length > SHIFT_PREFIX.length ? shiftView(key.slice(SHIFT_PREFIX.length)) : SHIFTS
+  if (key.startsWith(SHIFT_PREFIX)) return key.length > SHIFT_PREFIX.length ? shiftRunView(key.slice(SHIFT_PREFIX.length)) : SHIFTS
   if (key.startsWith(SESSION_PREFIX)) {
     const ref = sessionFromKey(key.slice(SESSION_PREFIX.length))
     return ref ? sessionView(ref) : BOARD

@@ -6,3 +6,11 @@
   gap: var(--gap-md);
   min-width: 0;
 }
+
+/* "Added to Night shift" and its link to Shifts, under the thread's box, lined up with the box's own lines. */
+.added {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  padding: var(--padding-xs) var(--padding-md) 0;
+}

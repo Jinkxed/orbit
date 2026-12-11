@@ -31,8 +31,8 @@ export interface BoardProps {
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
-  /** Shows a card's shift on the Shifts tab; without it a card shows no shift line. */
-  onViewShift?(shiftId: string): void
+  /** Shows a card's shift run on the Shifts tab; without it a card shows no shift line. */
+  onViewShift?(shiftRunId: string): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
    * nor flashes). Without it the column cannot fold. */
   fold?: PreviousFold

@@ -83,6 +83,7 @@ describe('Settings page', () => {
       General: (p) => within(p).queryByRole('button', { name: /^Housekeeping:/ }),
       Providers: (p) => within(p).queryByRole('group', { name: 'Providers' }),
       Schedule: (p) => within(p).queryByRole('group', { name: 'Schedule' }),
+      Shifts: (p) => within(p).queryByRole('group', { name: 'Shifts' }),
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
       'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),

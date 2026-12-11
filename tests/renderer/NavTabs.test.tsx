@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { NavTabs } from '../../src/renderer/tabs/NavTabs'
-import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, shiftView } from '../../src/renderer/views'
+import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, shiftRunView } from '../../src/renderer/views'
 import type { View } from '../../src/renderer/views'
 import { openSettingsSection } from './settingsPage'
 import { pollUntil, tooltipOf } from './tooltip'
@@ -142,7 +142,6 @@ describe('NavTabs', () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const first = render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true'))
-    // Shifts joins once the agent check finds Codex.
     await waitFor(() => expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts']))
 
     // The layout toggle is on the settings page's General section; Back returns to the tab it was opened from.
@@ -275,15 +274,14 @@ describe('NavTabs', () => {
     expect(onSelect).toHaveBeenCalledWith(SITES)
   })
 
-  it.each(['top', 'left'] as const)('Shifts sits last in the %s layout, selects, stays lit on a picked shift, and hides when it cannot run', (layout) => {
+  it.each(['top', 'left'] as const)('Shifts sits last in the %s layout, always shown, selects, and stays lit on a run’s brief', (layout) => {
     const onSelect = vi.fn()
     const view = render(<NavTabs layout={layout} {...base} onSelect={onSelect} />)
+    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
     fireEvent.click(screen.getByRole('tab', { name: 'Shifts' }))
     expect(onSelect).toHaveBeenCalledWith(SHIFTS)
-    view.rerender(<NavTabs layout={layout} {...base} view={shiftView('shift-1')} onSelect={onSelect} />)
+    view.rerender(<NavTabs layout={layout} {...base} view={shiftRunView('run-1')} onSelect={onSelect} />)
     expect(screen.getByRole('tab', { name: 'Shifts' })).toHaveAttribute('aria-selected', 'true')
-    view.rerender(<NavTabs layout={layout} {...base} shifts={false} onSelect={onSelect} />)
-    expect(tabNames()).toEqual(['Home', 'Tasks', 'Agents', 'Sites'])
   })
 
   it('the strip\'s arrow keys walk Home, Tasks, Agents, Sites and Shifts and wrap at either end; Home and End go to the ends', () => {

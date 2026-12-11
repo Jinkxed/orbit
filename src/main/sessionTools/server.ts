@@ -7,17 +7,7 @@ import { isRunId } from '../keeper/protocol'
 import { sessionToolsSocketPath, unixSocketPath } from '../paths'
 import { listenUnixSocket, readFirstLine } from '../unixSocket'
 import { sessionToolsRelayPath } from './launch'
-import { NO_TOOLS_SPEC, type ShiftReporter, shiftToolsSpec } from '../shifts/tools'
-import { answerMcpWith, sessionToolsSpec, type SessionToolHandlers, type ToolCalls } from './mcp'
-
-/** How a shift worker's relay proves its attempt (the relay checks the same shape before sending it). */
-const CAPABILITY_RE = /^[A-Za-z0-9_-]{32,128}$/
-
-/** Shift workers' reporting, bound by the dispatcher: the reporter, and which runs are workers (never given session tools). */
-export interface ShiftBinding {
-  report: ShiftReporter
-  isWorker(runId: string): boolean
-}
+import { answerMcp, type SessionToolHandlers, type ToolCalls } from './mcp'
 
 /** The most one relayed message may be: a tool call carries a prompt, never more than this. */
 const MAX_MESSAGE_BYTES = 1_000_000
@@ -46,12 +36,6 @@ export class SessionToolsServer {
 
   bind(tools: SessionToolHandlers): void {
     this.tools = tools
-  }
-
-  private shifts: ShiftBinding | null = null
-
-  bindShifts(shifts: ShiftBinding): void {
-    this.shifts = shifts
   }
 
   /** Writes the relay every run's CLI starts (launch.ts) and listens on its socket; on failure, logs why and runs on without the tools. */
@@ -108,19 +92,7 @@ export class SessionToolsServer {
     }
     if (!isRecord(envelope) || envelope['orbit'] !== 1 || typeof envelope['run'] !== 'string' || !isRunId(envelope['run'])) return null
     const run = envelope['run']
-    const cap = envelope['cap']
-    // A shift worker's relay: its attempt's reporting server and nothing else. A worker reaching the ordinary server
-    // (it never gets one; this is the second fence) is answered by one with no tools.
-    const spec =
-      cap !== undefined
-        ? typeof cap === 'string' && CAPABILITY_RE.test(cap)
-          ? shiftToolsSpec(run, cap, this.shifts?.report ?? null)
-          : null
-        : this.shifts?.isWorker(run)
-          ? NO_TOOLS_SPEC
-          : sessionToolsSpec(run, this.tools)
-    if (!spec) return null
-    return answerMcpWith(spec, envelope['message'], this.opts.version, signal, this.callsOf(run))
+    return answerMcp(run, envelope['message'], this.tools, this.opts.version, signal, this.callsOf(run))
   }
 
   /** Run `run`'s calls under way (ToolCalls): the CLI's notifications/cancelled comes on a connection of its own. */

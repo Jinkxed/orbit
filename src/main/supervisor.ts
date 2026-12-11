@@ -20,7 +20,7 @@ import { FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { markRecorded } from './attachments'
 import { discardKeeper, listKeepers } from './keeper/client'
 import { assertNotStopped, HISTORY_READ_TIMEOUT_MS, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError } from './providers/types'
-import type { ContainedExecution, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
+import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
 import { serialByKey } from './serial'
@@ -91,18 +91,7 @@ export interface StartOptions {
    * and rejects the start. For rows that must exist exactly when the run does.
    */
   onCreated?: (run: Run) => void
-  /**
-   * 'shift' starts a shift worker (Run.execution): Codex only, in its own folder with no extra folders and no fork, and
-   * only under the contained route SupervisorOptions.contained gives it, checked in the creating transaction (after
-   * onCreated) so a run it cannot fence is never written.
-   */
-  execution?: 'shift'
 }
-
-/** Why a shift worker cannot run on another provider: only Codex's route has passed its containment proof. */
-export const SHIFT_CODEX_ONLY = 'Shifts run only on Codex for now: its contained route is the one proven to hold'
-/** Why a shift worker is not started or resumed: Orbit has no contained route for it now. */
-export const SHIFT_NOT_FENCED = 'Orbit runs a shift worker only inside its contained route, which it cannot give this one now'
 
 /** Whether `path` is a folder that is there now. */
 export const isFolder = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
@@ -328,18 +317,6 @@ export interface SupervisorOptions {
   sessionTools?: () => boolean
   /** A run's Chrome by its provider (RunConfig.chrome), read as each run starts or resumes. Absent: left to the provider. */
   chrome?: (provider: Provider) => boolean | undefined
-  /**
-   * A shift worker's fence (RunConfig.contained), read as it starts, resumes or is reattached: null when it has none
-   * now (its attempt is gone or stopped), and then it does not run. Absent: no shift worker runs.
-   */
-  contained?: (run: Run) => ContainedExecution | null
-  /**
-   * Awaited before anyone but Orbit drives a shift worker: before a message goes into it (continueRun), unless Orbit
-   * sends it itself (`byOrbit`: its dispatcher's answers and repairs), before the agent's own terminal opens on it
-   * (openTerminal) and before live voice holds it (holdForVoice), whose turns never pass through continueRun. Each takes
-   * the worker over first (ShiftDispatcher.beforeContinue).
-   */
-  beforeContinue?: (run: Run) => Promise<void>
 }
 
 /**
@@ -1047,8 +1024,7 @@ export class RunSupervisor {
    * (continueBlock); then held (Orbit sends nothing there, terminalHolds) and Orbit's own process steps aside. A run
    * Orbit files as a session (Claude's) reads as continued in a terminal from now (markContinuedElsewhere), so its
    * status follows the TUI's turns; the thread view reads the session's record either way. The terminal gives it back
-   * with releaseTerminal. A shift worker is taken over first (SupervisorOptions.beforeContinue): the engineer drives it
-   * from the terminal. Once `signal` aborts (Chad cancelled the start), it rejects with the signal's reason and lets
+   * with releaseTerminal. Once `signal` aborts (Chad cancelled the start), it rejects with the signal's reason and lets
    * the session go as a refusal does: at once while it reads or launches, once Orbit's process has the session back while
    * it steps aside. A Codex thread joined before the cancel stays joined, as a reply would leave it.
    */
@@ -1062,13 +1038,6 @@ export class RunSupervisor {
     if (!adapter.terminalLaunch) throw new Error(`${AGENT_TERMINAL_TITLE[run.provider]} has no terminal Orbit can open on a session`)
     if (!run.nativeRef) throw new Error(TERMINAL_NOT_STARTED)
     if (adapter.terminalShares && this.appHolds(run.nativeRef)) throw new Error(TERMINAL_CODEX_APP)
-    // The engineer drives a shift worker from its agent's terminal, whose turns never pass through continueRun: as a
-    // message of theirs would, opening it takes the worker over first, before its fence is read for the resume. Awaited
-    // whole: a takeover is not undone by a cancel.
-    await this.takeOverFirst(run, () => {
-      signal?.throwIfAborted()
-      this.assertOpen()
-    })
     // A filed session whose record never named its model runs on the provider's default, as a takeover does.
     const model = run.model === UNKNOWN_MODEL ? DEFAULT_MODEL[run.provider].model : run.model
     const cfg = { ...this.configFor(run), model, nativeRef: run.nativeRef }
@@ -1193,9 +1162,6 @@ export class RunSupervisor {
       assertFolder(opts.folder)
     }
     if (opts.forkFrom && opts.forkFrom.provider !== provider) throw new Error('A session forks only into its own provider')
-    if (opts.execution === 'shift' && (opts.forkFrom || opts.extraFolders?.length)) {
-      throw new Error('A shift worker starts fresh in its own workspace, with no fork and no extra folders')
-    }
     if (opts.extraFolders?.length && !PROVIDER_TRAITS[provider].local) throw new Error(FOLDERS_NOT_LOCAL)
     const extraFolders = opts.extraFolders?.length ? await validateExtraFolders(opts.folder ?? null, opts.extraFolders) : []
     // A quit begun while the folders were read refuses the start, as one begun before: nothing is written.
@@ -1208,9 +1174,7 @@ export class RunSupervisor {
     await this.adapters[provider].checkModel?.(model)
     this.assertOpen()
     const firstMessage = withRequestId(provider, { ...message, text: opts.firstMessage ?? instruction })
-    // A shift worker's config is built here, in the transaction that writes it, and it starts with that one: one it
-    // cannot fence (fenceFor throws) is never written, the throw rolling the run back.
-    const [run, shiftCfg] = transaction(this.db, () => {
+    const run = transaction(this.db, () => {
       const created = createRun(this.db, {
         instruction,
         untitled: attachmentsTitle(message.images),
@@ -1222,10 +1186,9 @@ export class RunSupervisor {
         folder: opts.folder ?? '',
         extraFolders,
         parentRef: opts.parentRef ?? null,
-        ...(opts.execution ? { execution: opts.execution } : {}),
       })
       opts.onCreated?.(created)
-      return [created, created.execution ? this.configFor(created) : null] as const
+      return created
     })
     // The first user message is what the agent receives: the instruction, or the prepared first message, with the
     // message's images.
@@ -1243,7 +1206,7 @@ export class RunSupervisor {
     this.notify('onRunStarted', run)
     // The adapter emits run.started while start() is pending, so native_ref is stored before start resolves; the
     // explicit write in launch covers adapters that do not.
-    const cfg = { ...(shiftCfg ?? this.configFor(run)), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
+    const cfg = { ...this.configFor(run), ...(opts.forkFrom ? { forkFrom: opts.forkFrom.nativeRef } : {}) }
     await this.launch(run, cfg, firstMessage, seq)
     return getRun(this.db, run.id)!
   }
@@ -1300,10 +1263,9 @@ export class RunSupervisor {
    * user message, so Send again after a restart sends the same images. Rejects before the message is recorded, except
    * with WriterHeldError, which comes after it is (the run's log shows it; the caller hands it to the app that holds
    * the session), and StoppedBeforeSendError for a Stop begun while the session was resumed (the log shows it, then an
-   * uncertain delivery: it never reached the session). `byOrbit`: Orbit sends it itself (a shift dispatcher's answer
-   * or repair), so it is no one taking a shift worker over (SupervisorOptions.beforeContinue is not asked).
+   * uncertain delivery: it never reached the session).
    */
-  async continueRun(runId: string, message: UserMessage, { byOrbit = false }: { byOrbit?: boolean } = {}): Promise<void> {
+  async continueRun(runId: string, message: UserMessage): Promise<void> {
     this.assertOpen()
     // Nothing goes into a run while its Stop is under way: it would reach the child Stop is about to end, or wait behind
     // a command only to be dropped once the Stop resolves.
@@ -1311,7 +1273,6 @@ export class RunSupervisor {
     // Refused before anything else happens, what waits included.
     const target = this.requireRun(runId)
     this.checkMessage(target.provider, message)
-    if (!byOrbit) await this.takeOverFirst(target, () => this.assertSendable(runId))
     // What waited for it on its unread record goes by the restart rule first, read or not: his message ends the turn
     // the record knows.
     if (this.unread.has(runId)) {
@@ -1694,11 +1655,6 @@ export class RunSupervisor {
       const run = this.requireRun(runId)
       if (open.event.resend === 'none') throw new Error(START_NEW_RUN)
       if (open.event.resend !== 'fresh') this.assertResumable(run)
-      // Chad sending a worker's message again drives it, as a reply does: taken over first, whether its session resumes
-      // or it starts fresh (which never passes through continueRun). Begun in the same step as the read above, so it
-      // takes nothing over for a delivery gone or one it would refuse, and before the send's own signal below: the
-      // takeover stops the worker, and that Stop would refuse the very send it is for.
-      await this.takeOverFirst(run, () => this.assertSendable(runId))
     }
     // A resend is on its way from here to its end, as continueRun's send: a Stop begun during the check, even one done
     // by its end, refuses it, and the run's folders cannot change until it is sent (folderChangeBusy).
@@ -1777,26 +1733,14 @@ export class RunSupervisor {
   }
 
   /**
-   * Takes a shift worker over before anyone but Orbit drives it (SupervisorOptions.beforeContinue), then `recheck`s
-   * what the caller checked before: a Stop, quit or cancel can begin while the takeover runs. Nothing for any other run.
-   */
-  private async takeOverFirst(run: Run, recheck: () => void): Promise<void> {
-    if (run.execution !== 'shift' || !this.opts.beforeContinue) return
-    await this.opts.beforeContinue(run)
-    recheck()
-  }
-
-  /**
    * Holds a run's session in Orbit's own provider process for live voice, sending nothing: resumes it (a no-op when it
    * is live there already). Rejects with WriterHeldError when another app holds it, and with ProcessAwayError when
-   * another Orbit holds its process. A shift worker is taken over first (SupervisorOptions.beforeContinue): the work the
-   * voice hands Codex runs as an ordinary turn on the run, never through continueRun.
+   * another Orbit holds its process.
    */
   async holdForVoice(runId: string, nativeRef: string): Promise<void> {
     this.assertOpen()
     // Not while the run's Stop is under way, nor across one that begins while the session resumes.
     this.outbox.assertOpen(runId)
-    await this.takeOverFirst(this.requireRun(runId), () => this.assertSendable(runId))
     const handle = this.outbox.sendSignal(runId)
     try {
       // Its session is resumed with the run's extra folders: one gone, or no longer passing, refuses voice as a send.
@@ -2197,10 +2141,7 @@ export class RunSupervisor {
     this.notify('onThreadChanged', run)
   }
 
-  /**
-   * A run's config, as it starts, resumes or is reattached. A shift worker's is its fence (fenceFor) and nothing that
-   * reaches past it: no session tools, no Chrome, no extra folders.
-   */
+  /** A run's config, as it starts, resumes or is reattached. */
   private configFor(run: Run): RunConfig {
     const base: RunConfig = {
       runId: run.id,
@@ -2211,7 +2152,6 @@ export class RunSupervisor {
       ...(run.nativeRef ? { nativeRef: run.nativeRef } : {}),
       title: runDisplayTitle(run),
     }
-    if (run.execution === 'shift') return { ...base, extraFolders: [], fast: run.fast, contained: this.fenceFor(run) }
     const chrome = this.opts.chrome?.(run.provider)
     return {
       ...base,
@@ -2222,17 +2162,6 @@ export class RunSupervisor {
       ...((this.opts.sessionTools?.() ?? true) ? { sessionTools: true as const } : {}),
       ...(chrome === undefined ? {} : { chrome }),
     }
-  }
-
-  /**
-   * A shift worker's fence (SupervisorOptions.contained), read again at every start, resume and reattach. Throws when
-   * its provider has no proven route, or when it has no fence now, so it never runs open.
-   */
-  private fenceFor(run: Run): ContainedExecution {
-    if (run.provider !== 'codex') throw new Error(SHIFT_CODEX_ONLY)
-    const contained = this.opts.contained?.(run)
-    if (!contained) throw new Error(SHIFT_NOT_FENCED)
-    return contained
   }
 
 

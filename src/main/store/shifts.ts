@@ -1,630 +1,502 @@
+/**
+ * The Shifts store (docs/superpowers/specs/2026-12-10-shifts-simplify-design.md): groups (the built-in Night shift and
+ * custom ones), the items queued in them or in none (Queued), and the runs a started group becomes. Every write the
+ * runner makes to an item of a run goes through a compare-and-set on its phase (setPhase), so a stop, a turn end and a
+ * check that race act once.
+ */
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  itemNeedsYou,
-  type ShiftBrief,
+  ACTIVE_PHASES,
+  NIGHT_GROUP_ID,
+  PHASE_WORDS,
+  SETTLED_PHASES,
+  type NewShiftItem,
+  type ShiftChanges,
+  type ShiftCheck,
   type ShiftCheckResult,
-  type ShiftCheckpoint,
-  type ShiftDecision,
+  type ShiftGroup,
+  type ShiftGroupKind,
+  type ShiftItem,
+  type ShiftItemPatch,
   type ShiftItemPhase,
-  type ShiftItemView,
   type ShiftLink,
-  type ShiftLinkFacts,
-  shiftLinksOf,
-  type ShiftPreset,
-  type ShiftState,
-  type ShiftVerification,
-  type ShiftView,
+  type ShiftRun,
+  type ShiftRunItem,
+  type ShiftsState,
 } from '../../shared/shifts'
 import { isInside, realOrResolved } from '../paths'
-import { groupBy, iso, stmt, transaction } from './db'
+import { ACTIVE_STATUSES } from '../../shared/status'
+import { groupBy, iso, sqlList, stmt, transaction } from './db'
+import { RUN_SESSION_JOIN } from './external'
+import { RUN_WAITS_ON_YOU_SQL } from './runs'
 
-interface ShiftRow {
+/** Finished runs the Shifts page lists under Past, newest first. */
+const PAST_RUNS = 30
+/** How long a finished run still links its sessions' cards. */
+const LINKED_FOR_MS = 30 * 86_400_000
+
+/** Why an item cannot be edited, moved or removed: it is in a run. */
+export const ALREADY_RUNNING = 'It is already running'
+/** Why an item or a group cannot be found (removed, or a custom group emptied or started). */
+const ITEM_GONE = 'That item is gone'
+const GROUP_GONE = 'That group is gone'
+/** Why starting a group is refused: it holds no item. */
+export const nothingToRun = (groupName: string): string => `Nothing to run in ${groupName}`
+
+interface GroupRow {
   id: string
-  title: string
-  preset: string
-  timezone: string
-  starts_at: number
-  stop_starting_at: number
-  keep_awake: number
-  source_ref: string | null
-  source_run_id: string | null
-  brief: string
-  brief_revision: number
-  created_at: number
-  cancelled_at: number | null
-  finished_at: number | null
+  name: string
+  kind: ShiftGroupKind
 }
 
 interface ItemRow {
   id: string
-  shift_id: string
-  position: number
-  outcome: string
-  source_folder: string
-  base_commit: string | null
-  workspace: string | null
-  branch: string | null
-  workspace_released_at: number | null
+  task: string
+  folder: string
   model: string | null
   effort: string | null
-  phase: string
+  check_command: string
+  source_run_id: string | null
+  group_id: string | null
+  shift_run_id: string | null
+  position: number
+  removed_at: number | null
+  phase: string | null
   phase_detail: string | null
   run_id: string | null
-  repairs: number
-  review: string | null
-  updated_at: number
-  // Joined: the worker's session key.
-  session_key: string | null
-}
-
-export interface ShiftItemRecord {
-  id: string
-  shiftId: string
-  outcome: string
-  sourceFolder: string
-  baseCommit: string | null
   workspace: string | null
   branch: string | null
-  workspaceReleased: boolean
+  base_commit: string | null
+  check_result: string | null
+  check_detail: string | null
+  changes: string | null
+  summary: string | null
+  repairs: number
+  /** SHOWN_PHASE_SQL, where a read selects it. */
+  shown_phase?: string | null
+}
+
+interface RunRow {
+  id: string
+  name: string
+  started_at: number
+  stop_starting_at: number | null
+  finished_at: number | null
+  stopped_at: number | null
+}
+
+/** An item as the runner reads it: its row, with its run's cutoff and stop when it is in one. */
+export interface ShiftItemRow {
+  id: string
+  task: string
+  folder: string
   model: string | null
   effort: string | null
-  phase: ShiftItemPhase
+  check: string
+  sourceRunId: string | null
+  shiftRunId: string | null
+  phase: ShiftItemPhase | null
   phaseDetail: string | null
   runId: string | null
+  workspace: string | null
+  branch: string | null
+  baseCommit: string | null
   repairs: number
-  review: ShiftItemView['review']
+  /** Its run's cutoff (epoch ms); null with none, or when it is in no run. */
+  stopStartingAt: number | null
+  /** Its run was stopped. */
+  stopped: boolean
+  /** Its run finished (every item settled, or it was stopped). */
+  finished: boolean
 }
 
-export interface ShiftRecord {
-  id: string
-  title: string
-  startsAt: number
-  stopStartingAt: number
-  keepAwake: boolean
-  sourceRef: string | null
-  sourceRunId: string | null
-  brief: ShiftBrief
-  briefRevision: number
-  cancelledAt: number | null
-  finishedAt: number | null
-}
+const ITEM_SELECT = 'SELECT * FROM shift_items i'
 
-export interface NewShift {
-  title: string
-  preset: ShiftPreset
-  timezone: string
-  startsAt: number
-  stopStartingAt: number
-  keepAwake: boolean
-  sourceRef: string | null
-  sourceRunId: string | null
-  brief: ShiftBrief
-  /** Each item's `baseCommit`: the source's HEAD read at confirm, which its workspace is made from. */
-  items: { outcome: string; sourceFolder: string; model: string; effort: string | null; baseCommit?: string | null }[]
-}
+/**
+ * An item's phase as shown: one done whose session waits on you in text shows as needing you, by the rule its session's
+ * card on Home uses (shared/status waitsOnYou: judged to end on a question, and no turn running or failed since). That
+ * judgment is the housekeeper's and lands seconds after the turn (or never, with housekeeping off), often after the run
+ * finished, so it is read, never stored: the runner counts the item settled either way.
+ */
+const SHOWN_PHASE_SQL = `CASE WHEN i.phase = 'done' AND EXISTS (SELECT 1 FROM runs r LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
+    WHERE r.id = i.run_id AND ${RUN_WAITS_ON_YOU_SQL} AND r.status NOT IN (${sqlList([...ACTIVE_STATUSES, 'failed'])}))
+  THEN 'needs_you' ELSE i.phase END`
 
-const toRecord = (r: ShiftRow): ShiftRecord => ({
+const toItem = (r: ItemRow): ShiftItem => ({
   id: r.id,
-  title: r.title,
-  startsAt: r.starts_at,
-  stopStartingAt: r.stop_starting_at,
-  keepAwake: r.keep_awake === 1,
-  sourceRef: r.source_ref,
-  sourceRunId: r.source_run_id,
-  brief: JSON.parse(r.brief) as ShiftBrief,
-  briefRevision: r.brief_revision,
-  cancelledAt: r.cancelled_at,
-  finishedAt: r.finished_at,
-})
-
-const toItemRecord = (r: ItemRow): ShiftItemRecord => ({
-  id: r.id,
-  shiftId: r.shift_id,
-  outcome: r.outcome,
-  sourceFolder: r.source_folder,
-  baseCommit: r.base_commit,
-  workspace: r.workspace,
-  branch: r.branch,
-  workspaceReleased: r.workspace_released_at !== null,
+  task: r.task,
+  folder: r.folder,
   model: r.model,
   effort: r.effort,
-  phase: r.phase as ShiftItemPhase,
+  check: r.check_command,
+  groupId: r.group_id,
+})
+
+/** The newest check run: an item in a run is never edited, so its command is the one that ran. */
+const toCheck = (r: ItemRow): ShiftCheck | null =>
+  r.check_result === null ? null : { command: r.check_command, result: r.check_result as ShiftCheckResult, detail: r.check_detail }
+
+const toRunItem = (r: ItemRow): ShiftRunItem => ({
+  id: r.id,
+  task: r.task,
+  folder: r.folder,
+  model: r.model,
+  effort: r.effort,
+  phase: (r.shown_phase ?? r.phase) as ShiftItemPhase,
   phaseDetail: r.phase_detail,
   runId: r.run_id,
-  repairs: r.repairs,
-  review: (r.review as ShiftItemView['review']) ?? null,
+  check: toCheck(r),
+  changes: r.changes === null ? null : (JSON.parse(r.changes) as ShiftChanges),
+  summary: r.summary,
 })
 
-/** A confirmed shift with its items, all queued, in one transaction. */
-export function createShift(db: DatabaseSync, input: NewShift, now = Date.now()): { shiftId: string; itemIds: string[] } {
-  return transaction(db, () => {
-    const shiftId = randomUUID()
-    stmt(
-      db,
-      `INSERT INTO shifts(id, title, preset, timezone, starts_at, stop_starting_at, keep_awake, source_ref, source_run_id, brief, brief_revision, created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,1,?)`,
-    ).run(shiftId, input.title, input.preset, input.timezone, input.startsAt, input.stopStartingAt, input.keepAwake ? 1 : 0, input.sourceRef, input.sourceRunId, JSON.stringify(input.brief), now)
-    const itemIds = input.items.map((item, position) => {
-      const id = randomUUID()
-      stmt(
-        db,
-        `INSERT INTO shift_items(id, shift_id, position, outcome, source_folder, base_commit, model, effort, phase, updated_at)
-         VALUES(?,?,?,?,?,?,?,?,'queued',?)`,
-      ).run(id, shiftId, position, item.outcome, item.sourceFolder, item.baseCommit ?? null, item.model, item.effort, now)
-      return id
-    })
-    return { shiftId, itemIds }
-  })
-}
-
-export function getShiftRecord(db: DatabaseSync, id: string): ShiftRecord | null {
-  const row = stmt(db, 'SELECT * FROM shifts WHERE id = ?').get(id) as unknown as ShiftRow | undefined
-  return row ? toRecord(row) : null
-}
-
-const ITEM_SELECT = `SELECT i.*, CASE WHEN r.native_ref IS NULL THEN NULL ELSE r.provider || ':' || r.native_ref END AS session_key
-  FROM shift_items i LEFT JOIN runs r ON r.id = i.run_id`
-
-export function getItem(db: DatabaseSync, id: string): ShiftItemRecord | null {
-  const row = stmt(db, `${ITEM_SELECT} WHERE i.id = ?`).get(id) as unknown as ItemRow | undefined
-  return row ? toItemRecord(row) : null
-}
-
-/** The item a worker run belongs to, or null for any other run. */
-export function itemByRun(db: DatabaseSync, runId: string): ShiftItemRecord | null {
-  const row = stmt(db, `${ITEM_SELECT} WHERE i.run_id = ?`).get(runId) as unknown as ItemRow | undefined
-  return row ? toItemRecord(row) : null
-}
-
-/** A shift's items, in position order. */
-export function itemsOfShift(db: DatabaseSync, shiftId: string): ShiftItemRecord[] {
-  return (stmt(db, `${ITEM_SELECT} WHERE i.shift_id = ? ORDER BY i.position`).all(shiftId) as unknown as ItemRow[]).map(toItemRecord)
-}
-
-/** Items of shifts not cancelled or finished, in their shift's start order then position: what the dispatcher advances. */
-export function openItems(db: DatabaseSync): (ShiftItemRecord & { shift: ShiftRecord })[] {
-  const rows = stmt(
-    db,
-    `${ITEM_SELECT} JOIN shifts s ON s.id = i.shift_id WHERE s.cancelled_at IS NULL AND s.finished_at IS NULL ORDER BY s.starts_at, i.position`,
-  ).all() as unknown as ItemRow[]
-  const shifts = new Map<string, ShiftRecord>()
-  return rows.map((r) => {
-    let shift = shifts.get(r.shift_id)
-    if (!shift) {
-      shift = getShiftRecord(db, r.shift_id)!
-      shifts.set(r.shift_id, shift)
-    }
-    return { ...toItemRecord(r), shift }
-  })
-}
-
-/** Shifts whose stop was written (cancelShift) but never finished: a quit cut the stop off part way. */
-export function unfinishedStops(db: DatabaseSync): string[] {
-  return (stmt(db, 'SELECT id FROM shifts WHERE cancelled_at IS NOT NULL AND finished_at IS NULL').all() as { id: string }[]).map((r) => r.id)
-}
-
-export function setItemWorkspace(db: DatabaseSync, itemId: string, ws: { workspace: string; branch: string; baseCommit: string }, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_items SET workspace = ?, branch = ?, base_commit = ?, updated_at = ? WHERE id = ?').run(ws.workspace, ws.branch, ws.baseCommit, now, itemId)
-}
-
-export function releaseWorkspace(db: DatabaseSync, itemId: string, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_items SET workspace_released_at = ?, updated_at = ? WHERE id = ? AND workspace_released_at IS NULL').run(now, now, itemId)
-}
-
-/**
- * Whether removing `path` would remove the workspace of an item not yet handed back (accepted, taken over or stopped):
- * the workspace itself or a folder holding it, as its worktree root does when the item works in a subfolder. Compared
- * as real paths, so a link in either names the same folder. Home's worktree cleanup checks it right before removing.
- */
-export async function workspaceReserved(db: DatabaseSync, path: string): Promise<boolean> {
-  const held = stmt(db, 'SELECT workspace FROM shift_items WHERE workspace IS NOT NULL AND workspace_released_at IS NULL').all() as { workspace: string }[]
-  if (held.length === 0) return false
-  const target = await realOrResolved(path)
-  for (const { workspace } of held) if (isInside(target, await realOrResolved(workspace))) return true
-  return false
-}
-
-/**
- * Moves an item to `to` only when it is in one of `from` now (compare-and-set): concurrent starts, stops, answers and
- * takeovers race through here, and the loser learns it lost (false) instead of acting twice.
- */
-export function moveItem(db: DatabaseSync, itemId: string, from: readonly ShiftItemPhase[], to: ShiftItemPhase, detail: string | null = null, now = Date.now()): boolean {
-  const marks = from.map(() => '?').join(',')
-  return stmt(db, `UPDATE shift_items SET phase = ?, phase_detail = ?, updated_at = ? WHERE id = ? AND phase IN (${marks})`).run(to, detail, now, itemId, ...from).changes === 1
-}
-
-export function setItemRun(db: DatabaseSync, itemId: string, runId: string, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_items SET run_id = ?, updated_at = ? WHERE id = ?').run(runId, now, itemId)
-}
-
-export function countRepair(db: DatabaseSync, itemId: string, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_items SET repairs = repairs + 1, updated_at = ? WHERE id = ?').run(now, itemId)
-}
-
-export function setReview(db: DatabaseSync, itemId: string, review: 'accepted' | 'rework', now = Date.now()): boolean {
-  return stmt(db, 'UPDATE shift_items SET review = ?, updated_at = ? WHERE id = ?').run(review, now, itemId).changes === 1
-}
-
-export interface AttemptRecord {
-  id: string
-  itemId: string
-  runId: string | null
-  briefRevision: number
-  capability: string
-  scratch: string
-  endedAt: number | null
-}
-
-interface AttemptRow {
-  id: string
-  item_id: string
-  run_id: string | null
-  brief_revision: number
-  capability: string
-  scratch: string
-  ended_at: number | null
-}
-
-const toAttempt = (r: AttemptRow): AttemptRecord => ({
+const toRun = (r: RunRow, items: ShiftRunItem[]): ShiftRun => ({
   id: r.id,
-  itemId: r.item_id,
-  runId: r.run_id,
-  briefRevision: r.brief_revision,
-  capability: r.capability,
-  scratch: r.scratch,
-  endedAt: r.ended_at,
+  name: r.name,
+  startedAt: iso(r.started_at)!,
+  stopped: r.stopped_at !== null,
+  items,
 })
 
-export function createAttempt(db: DatabaseSync, input: { itemId: string; briefRevision: number; capability: string; scratch: string }, now = Date.now()): string {
-  const id = randomUUID()
-  stmt(db, 'INSERT INTO shift_attempts(id, item_id, brief_revision, capability, scratch, created_at) VALUES(?,?,?,?,?,?)').run(id, input.itemId, input.briefRevision, input.capability, input.scratch, now)
-  return id
-}
-
-export function bindAttemptRun(db: DatabaseSync, attemptId: string, runId: string): void {
-  stmt(db, 'UPDATE shift_attempts SET run_id = ? WHERE id = ?').run(runId, attemptId)
-}
-
-export function endAttempt(db: DatabaseSync, attemptId: string, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_attempts SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(now, attemptId)
-}
-
-/** Ends an item's open attempts, bound to a run or not (one whose worker never got a run). */
-export function endItemAttempts(db: DatabaseSync, itemId: string, now = Date.now()): void {
-  stmt(db, 'UPDATE shift_attempts SET ended_at = ? WHERE item_id = ? AND ended_at IS NULL').run(now, itemId)
-}
-
-/**
- * The open attempt of run `runId` that `capability` authenticates, or null: unknown, another run's, or ended (its
- * worker was stopped or taken over).
- */
-export function attemptByCapability(db: DatabaseSync, runId: string, capability: string): AttemptRecord | null {
-  const row = stmt(db, 'SELECT * FROM shift_attempts WHERE capability = ? AND run_id = ? AND ended_at IS NULL').get(capability, runId) as unknown as AttemptRow | undefined
-  return row ? toAttempt(row) : null
-}
-
-/** The open attempt of a worker run, or null. */
-export function openAttemptOfRun(db: DatabaseSync, runId: string): AttemptRecord | null {
-  const row = stmt(db, 'SELECT * FROM shift_attempts WHERE run_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1').get(runId) as unknown as AttemptRow | undefined
-  return row ? toAttempt(row) : null
-}
-
-/** The newest attempt of a worker run, ended or not (a taken-over worker keeps its fence), or null. */
-export function latestAttemptOfRun(db: DatabaseSync, runId: string): AttemptRecord | null {
-  const row = stmt(db, 'SELECT * FROM shift_attempts WHERE run_id = ? ORDER BY created_at DESC LIMIT 1').get(runId) as unknown as AttemptRow | undefined
-  return row ? toAttempt(row) : null
-}
-
-/** Records a worker's report once per `dedupe`; false when it was already recorded. */
-export function addReport(db: DatabaseSync, input: { attemptId: string; itemId: string; kind: 'checkpoint' | 'submit'; body: object; dedupe: string }, now = Date.now()): boolean {
-  return stmt(db, 'INSERT OR IGNORE INTO shift_reports(id, attempt_id, item_id, kind, body, dedupe, created_at) VALUES(?,?,?,?,?,?,?)').run(randomUUID(), input.attemptId, input.itemId, input.kind, JSON.stringify(input.body), input.dedupe, now).changes === 1
-}
-
-/** Records a reserved decision once per `dedupe`: its id, and whether this call recorded it. */
-export function addDecision(
-  db: DatabaseSync,
-  input: { itemId: string; attemptId: string | null; briefRevision: number; question: string; recommended: string; consequence: string; dedupe: string },
-  now = Date.now(),
-): { id: string; inserted: boolean } {
-  const id = randomUUID()
-  const inserted = stmt(
-    db,
-    'INSERT OR IGNORE INTO shift_decisions(id, item_id, attempt_id, brief_revision, question, recommended, consequence, dedupe, created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-  ).run(id, input.itemId, input.attemptId, input.briefRevision, input.question, input.recommended, input.consequence, input.dedupe, now).changes === 1
-  if (inserted) return { id, inserted }
-  const existing = stmt(db, 'SELECT id FROM shift_decisions WHERE dedupe = ?').get(input.dedupe) as { id: string }
-  return { id: existing.id, inserted: false }
-}
-
-/** The decision's one answer; false when it has one already or is unknown. */
-export function answerDecision(db: DatabaseSync, decisionId: string, answer: string, now = Date.now()): boolean {
-  return stmt(db, 'UPDATE shift_decisions SET answer = ?, answered_at = ? WHERE id = ? AND answer IS NULL').run(answer, now, decisionId).changes === 1
-}
-
-export function getDecision(db: DatabaseSync, id: string): { id: string; itemId: string; question: string; answer: string | null } | null {
-  const row = stmt(db, 'SELECT id, item_id, question, answer FROM shift_decisions WHERE id = ?').get(id) as { id: string; item_id: string; question: string; answer: string | null } | undefined
-  return row ? { id: row.id, itemId: row.item_id, question: row.question, answer: row.answer } : null
-}
-
-export function openDecisionCount(db: DatabaseSync, itemId: string): number {
-  return (stmt(db, 'SELECT COUNT(*) AS n FROM shift_decisions WHERE item_id = ? AND answer IS NULL').get(itemId) as { n: number }).n
-}
-
-/**
- * The questions an item held on a decision had answered since it was held, in the order asked: what its resume carries.
- * Read while it is still held, as its phase changed last when it was held (nothing else writes a held item), and every
- * answer comes after that (answerProblem): one given in an earlier hold is older.
- */
-export function answeredSinceHold(db: DatabaseSync, itemId: string): { question: string; answer: string }[] {
-  return stmt(
-    db,
-    `SELECT d.question, d.answer FROM shift_decisions d JOIN shift_items i ON i.id = d.item_id
-     WHERE d.item_id = ? AND i.phase = 'needs_decision' AND d.answer IS NOT NULL AND d.answered_at >= i.updated_at
-     ORDER BY d.created_at, d.rowid`,
-  ).all(itemId) as { question: string; answer: string }[]
-}
-
-/** How many of an attempt's decisions have an answer. */
-export function answeredDecisionCount(db: DatabaseSync, attemptId: string): number {
-  return (stmt(db, 'SELECT COUNT(*) AS n FROM shift_decisions WHERE attempt_id = ? AND answer IS NOT NULL').get(attemptId) as { n: number }).n
-}
-
-export interface NewVerification {
-  itemId: string
-  attemptId: string | null
-  command: string
-  cwd: string
-  baseCommit: string | null
-  inputTree: string | null
-  result: ShiftCheckResult
-  exitCode: number | null
-  logPath: string | null
-  snapshotCommit: string | null
-  detail: string | null
-  startedAt: number
-  endedAt: number
-}
-
-export function addVerification(db: DatabaseSync, v: NewVerification): string {
-  const id = randomUUID()
-  stmt(
-    db,
-    `INSERT INTO shift_verifications(id, item_id, attempt_id, command, cwd, base_commit, input_tree, result, exit_code, log_path, snapshot_commit, detail, started_at, ended_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(id, v.itemId, v.attemptId, v.command, v.cwd, v.baseCommit, v.inputTree, v.result, v.exitCode, v.logPath, v.snapshotCommit, v.detail, v.startedAt, v.endedAt)
-  return id
-}
-
-/** Writes the cancellation first (before any worker is interrupted); false when it was already cancelled or finished. */
-export function cancelShift(db: DatabaseSync, shiftId: string, now = Date.now()): boolean {
-  return stmt(db, 'UPDATE shifts SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL AND finished_at IS NULL').run(now, shiftId).changes === 1
-}
-
-export function finishShift(db: DatabaseSync, shiftId: string, now = Date.now()): boolean {
-  return stmt(db, 'UPDATE shifts SET finished_at = ? WHERE id = ? AND finished_at IS NULL').run(now, shiftId).changes === 1
-}
-
-function shiftState(r: ShiftRow, now: number): ShiftState {
-  if (r.cancelled_at !== null || r.finished_at !== null) return 'past'
-  return r.starts_at > now ? 'upcoming' : 'active'
-}
-
-interface DecisionRow {
-  id: string
-  item_id: string
-  question: string
-  recommended: string
-  consequence: string
-  answer: string | null
-  answered_at: number | null
-  created_at: number
-}
-
-interface VerificationRow {
-  id: string
-  item_id: string
-  command: string
-  result: string
-  exit_code: number | null
-  input_tree: string | null
-  base_commit: string | null
-  snapshot_commit: string | null
-  log_path: string | null
-  detail: string | null
-  ended_at: number
-}
-
-/** `json_each(?)` over a JSON list of ids: one prepared statement whatever the page's size. */
+/** `json_each(?)` over a JSON list of ids: one prepared statement whatever the list's size. */
 const IDS = 'SELECT value FROM json_each(?)'
 
-/**
- * The item views of `shiftIds` by shift, each in position order. One read per table for the whole page, never one per
- * item: the items, then their decisions, latest check, checkpoints and latest submission, each grouped by item.
- */
-function itemViewsOf(db: DatabaseSync, shiftIds: readonly string[]): Map<string, ShiftItemView[]> {
-  if (shiftIds.length === 0) return new Map()
-  const rows = stmt(db, `${ITEM_SELECT} WHERE i.shift_id IN (${IDS}) ORDER BY i.position`).all(JSON.stringify(shiftIds)) as unknown as ItemRow[]
-  const itemIds = JSON.stringify(rows.map((r) => r.id))
-  const decisions = groupBy(stmt(db, `SELECT * FROM shift_decisions WHERE item_id IN (${IDS}) ORDER BY created_at, rowid`).all(itemIds) as unknown as DecisionRow[], (d) => d.item_id)
-  // Each item's newest check and newest submission: the first of its rows, newest first.
-  const latestVerification = groupBy(
-    stmt(db, `SELECT * FROM shift_verifications WHERE item_id IN (${IDS}) ORDER BY ended_at DESC, rowid DESC`).all(itemIds) as unknown as VerificationRow[],
-    (v) => v.item_id,
+/** Run rows as runs, their items read for all of them at once, each run's in position order. */
+function runsOf(db: DatabaseSync, rows: RunRow[]): ShiftRun[] {
+  if (rows.length === 0) return []
+  const items = groupBy(
+    stmt(db, `SELECT i.*, ${SHOWN_PHASE_SQL} AS shown_phase FROM shift_items i WHERE i.shift_run_id IN (${IDS}) ORDER BY i.position`).all(JSON.stringify(rows.map((r) => r.id))) as unknown as ItemRow[],
+    (i) => i.shift_run_id!,
   )
-  const reports = stmt(db, `SELECT item_id, kind, body, created_at FROM shift_reports WHERE item_id IN (${IDS}) ORDER BY created_at, rowid`).all(itemIds) as unknown as ReportRow[]
-  const checkpoints = groupBy(
-    reports.filter((r) => r.kind === 'checkpoint'),
-    (r) => r.item_id,
-  )
-  const submissions = groupBy(
-    reports.filter((r) => r.kind === 'submit'),
-    (r) => r.item_id,
-  )
-  const view = (r: ItemRow): ShiftItemView => {
-    const v = latestVerification.get(r.id)?.[0]
-    const submitted = submissions.get(r.id)?.at(-1)
-    return {
-      id: r.id,
-      outcome: r.outcome,
-      phase: r.phase as ShiftItemPhase,
-      phaseDetail: r.phase_detail,
-      runId: r.run_id,
-      sessionKey: r.session_key,
-      sourceFolder: r.source_folder,
-      workspace: r.workspace,
-      branch: r.branch,
-      baseCommit: r.base_commit,
-      decisions: (decisions.get(r.id) ?? []).map(toDecision),
-      verification: v ? toVerification(v) : null,
-      checkpoints: (checkpoints.get(r.id) ?? []).map(toCheckpoint),
-      summary: submitted ? String((JSON.parse(submitted.body) as { summary?: unknown }).summary ?? '') || null : null,
-      repairs: r.repairs,
-      review: (r.review as ShiftItemView['review']) ?? null,
-    }
-  }
-  const out = new Map<string, ShiftItemView[]>()
-  for (const [shiftId, items] of groupBy(rows, (r) => r.shift_id)) out.set(shiftId, items.map(view))
-  return out
+  return rows.map((r) => toRun(r, (items.get(r.id) ?? []).map(toRunItem)))
 }
 
-interface ReportRow {
-  item_id: string
-  kind: 'checkpoint' | 'submit'
-  body: string
-  created_at: number
-}
-
-const toDecision = (d: DecisionRow): ShiftDecision => ({
-  id: d.id,
-  itemId: d.item_id,
-  question: d.question,
-  recommended: d.recommended,
-  consequence: d.consequence,
-  answer: d.answer,
-  answeredAt: iso(d.answered_at),
-  createdAt: iso(d.created_at)!,
-})
-
-const toVerification = (v: VerificationRow): ShiftVerification => ({
-  id: v.id,
-  command: v.command,
-  result: v.result as ShiftCheckResult,
-  exitCode: v.exit_code,
-  inputTree: v.input_tree,
-  baseCommit: v.base_commit,
-  snapshotCommit: v.snapshot_commit,
-  logPath: v.log_path,
-  detail: v.detail,
-  ranAt: iso(v.ended_at)!,
-})
-
-const toCheckpoint = (c: ReportRow): ShiftCheckpoint => ({ note: String((JSON.parse(c.body) as { note?: unknown }).note ?? ''), at: iso(c.created_at)! })
-
-function toView(r: ShiftRow, items: ShiftItemView[], now: number): ShiftView {
+/** Everything the Shifts page shows, in one read. */
+export function shiftsState(db: DatabaseSync): ShiftsState {
+  const groups = stmt(db, "SELECT id, name, kind FROM shift_groups ORDER BY kind = 'night' DESC, created_at, rowid").all() as unknown as GroupRow[]
+  const waiting = stmt(db, `${ITEM_SELECT} WHERE i.removed_at IS NULL AND i.shift_run_id IS NULL ORDER BY i.position`).all() as unknown as ItemRow[]
+  const byGroup = groupBy(
+    waiting.filter((i) => i.group_id !== null),
+    (i) => i.group_id!,
+  )
+  const active = stmt(db, 'SELECT * FROM shift_runs WHERE finished_at IS NULL ORDER BY started_at DESC, rowid DESC').all() as unknown as RunRow[]
+  const past = stmt(db, 'SELECT * FROM shift_runs WHERE finished_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT ?').all(PAST_RUNS) as unknown as RunRow[]
   return {
-    id: r.id,
-    title: r.title,
-    preset: r.preset as ShiftPreset,
-    timezone: r.timezone,
-    startsAt: iso(r.starts_at)!,
-    stopStartingAt: iso(r.stop_starting_at)!,
-    keepAwake: r.keep_awake === 1,
-    sourceKey: r.source_ref,
-    sourceRunId: r.source_run_id,
-    brief: JSON.parse(r.brief) as ShiftBrief,
-    briefRevision: r.brief_revision,
-    createdAt: iso(r.created_at)!,
-    cancelledAt: iso(r.cancelled_at),
-    finishedAt: iso(r.finished_at),
-    state: shiftState(r, now),
-    items,
+    groups: groups.map((g) => ({ id: g.id, name: g.name, kind: g.kind, items: (byGroup.get(g.id) ?? []).map(toItem) })),
+    queued: waiting.filter((i) => i.group_id === null).map(toItem),
+    active: runsOf(db, active),
+    past: runsOf(db, past),
   }
 }
 
-/** Shift rows as views, their items read for all of them at once (itemViewsOf). */
-function toViews(db: DatabaseSync, rows: ShiftRow[], now: number): ShiftView[] {
-  const items = itemViewsOf(
-    db,
-    rows.map((r) => r.id),
-  )
-  return rows.map((r) => toView(r, items.get(r.id) ?? [], now))
+/** One run by its id, recent or not; null when there is none. */
+export function getRun(db: DatabaseSync, id: string): ShiftRun | null {
+  const row = stmt(db, 'SELECT * FROM shift_runs WHERE id = ?').get(id) as unknown as RunRow | undefined
+  return row ? runsOf(db, [row])[0]! : null
 }
 
-export function getShift(db: DatabaseSync, id: string, now = Date.now()): ShiftView | null {
-  const row = stmt(db, 'SELECT * FROM shifts WHERE id = ?').get(id) as unknown as ShiftRow | undefined
-  return row ? toViews(db, [row], now)[0]! : null
+const groupRow = (db: DatabaseSync, id: string): GroupRow | undefined => stmt(db, 'SELECT id, name, kind FROM shift_groups WHERE id = ?').get(id) as unknown as GroupRow | undefined
+
+/** The next free position: after every item, so a group's newest item is its last. */
+const nextPosition = (db: DatabaseSync): number => (stmt(db, 'SELECT coalesce(max(position), -1) + 1 AS n FROM shift_items').get() as { n: number }).n
+
+/** A live item not in a run, or why not. */
+function waitingItem(db: DatabaseSync, itemId: string): ItemRow {
+  const row = stmt(db, 'SELECT * FROM shift_items WHERE id = ? AND removed_at IS NULL').get(itemId) as unknown as ItemRow | undefined
+  if (!row) throw new Error(ITEM_GONE)
+  if (row.shift_run_id !== null) throw new Error(ALREADY_RUNNING)
+  return row
+}
+
+/** Removes a custom group with no live item left in it (an empty one goes away); Night shift always stays. */
+function dropIfEmpty(db: DatabaseSync, groupId: string | null): void {
+  if (groupId === null || groupId === NIGHT_GROUP_ID) return
+  const left = stmt(db, 'SELECT 1 FROM shift_items WHERE group_id = ? AND removed_at IS NULL LIMIT 1').get(groupId)
+  if (left) return
+  // A removed item keeps its row, not its group: the group's row can then go.
+  stmt(db, 'UPDATE shift_items SET group_id = NULL WHERE group_id = ?').run(groupId)
+  stmt(db, "DELETE FROM shift_groups WHERE id = ? AND kind = 'custom'").run(groupId)
+}
+
+/** A group an item can go to: Night shift, or a custom group that is there; null is Queued. */
+function assertGroup(db: DatabaseSync, groupId: string | null): void {
+  if (groupId !== null && !groupRow(db, groupId)) throw new Error(GROUP_GONE)
+}
+
+/** Adds an item, last in its group (or Queued for `groupId` null). */
+export function addItem(db: DatabaseSync, input: NewShiftItem): ShiftItem {
+  return transaction(db, () => {
+    assertGroup(db, input.groupId)
+    const id = randomUUID()
+    stmt(
+      db,
+      `INSERT INTO shift_items (id, task, folder, model, effort, check_command, source_run_id, group_id, position)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.task, input.folder, input.model, input.effort, input.check, input.sourceRunId, input.groupId, nextPosition(db))
+    return toItem(stmt(db, `${ITEM_SELECT} WHERE i.id = ?`).get(id) as unknown as ItemRow)
+  })
+}
+
+/** Edits an item still waiting in a group or Queued. */
+export function updateItem(db: DatabaseSync, itemId: string, patch: ShiftItemPatch): void {
+  transaction(db, () => {
+    const row = waitingItem(db, itemId)
+    stmt(db, 'UPDATE shift_items SET task = ?, folder = ?, model = ?, effort = ?, check_command = ? WHERE id = ?').run(
+      patch.task ?? row.task,
+      patch.folder ?? row.folder,
+      patch.model === undefined ? row.model : patch.model,
+      patch.effort === undefined ? row.effort : patch.effort,
+      patch.check ?? row.check_command,
+      itemId,
+    )
+  })
+}
+
+/** Takes an item out for good (its row stays, removed); an empty custom group it leaves goes away. */
+export function removeItem(db: DatabaseSync, itemId: string, now = Date.now()): void {
+  transaction(db, () => {
+    const row = waitingItem(db, itemId)
+    stmt(db, 'UPDATE shift_items SET removed_at = ? WHERE id = ?').run(now, itemId)
+    dropIfEmpty(db, row.group_id)
+  })
+}
+
+/** Moves an item to the end of a group, or to Queued (null); an empty custom group it leaves goes away. */
+export function moveItem(db: DatabaseSync, itemId: string, groupId: string | null): void {
+  transaction(db, () => {
+    const row = waitingItem(db, itemId)
+    if (row.group_id === groupId) return
+    assertGroup(db, groupId)
+    stmt(db, 'UPDATE shift_items SET group_id = ?, position = ? WHERE id = ?').run(groupId, nextPosition(db), itemId)
+    dropIfEmpty(db, row.group_id)
+  })
+}
+
+/** Makes a custom group of items, in the order given; the groups they leave go away once empty. */
+export function groupItems(db: DatabaseSync, name: string, itemIds: string[], now = Date.now()): ShiftGroup {
+  return transaction(db, () => {
+    if (itemIds.length === 0) throw new Error('A group needs at least one item')
+    const rows = itemIds.map((id) => waitingItem(db, id))
+    const group: ShiftGroup = { id: randomUUID(), name, kind: 'custom' }
+    stmt(db, "INSERT INTO shift_groups (id, name, kind, created_at) VALUES (?, ?, 'custom', ?)").run(group.id, name, now)
+    for (const row of rows) stmt(db, 'UPDATE shift_items SET group_id = ?, position = ? WHERE id = ?').run(group.id, nextPosition(db), row.id)
+    for (const left of new Set(rows.map((r) => r.group_id))) dropIfEmpty(db, left)
+    return group
+  })
+}
+
+/** Renames a custom group; Night shift keeps its name. */
+export function renameGroup(db: DatabaseSync, groupId: string, name: string): void {
+  const group = groupRow(db, groupId)
+  if (!group) throw new Error(GROUP_GONE)
+  if (group.kind === 'night') throw new Error('Night shift keeps its name')
+  stmt(db, 'UPDATE shift_groups SET name = ? WHERE id = ?').run(name, groupId)
 }
 
 /**
- * The Shifts list (Active, Upcoming and Past are split from `state`): the newest shifts first, at most `limit`, then
- * every older one with an item waiting on the engineer (waitingShiftRows), so a decision or a result to review never
- * falls off the list with age.
+ * Starts a group: its live items move into a new run in their order, each waiting, and no item starts after
+ * `stopStartingAt` (null for no cutoff). Night shift stays, empty; a custom group goes away. Refused, saying why, when
+ * the group has nothing in it (a double click), so nothing runs twice.
  */
-export function listShifts(db: DatabaseSync, limit = 100, now = Date.now()): ShiftView[] {
-  const rows = stmt(db, 'SELECT * FROM shifts ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit) as unknown as ShiftRow[]
-  return toViews(db, [...rows, ...waitingShiftRows(db, limit)], now)
+export function createRun(db: DatabaseSync, groupId: string, stopStartingAt: number | null, now = Date.now()): ShiftRun {
+  return transaction(db, () => {
+    const group = groupRow(db, groupId)
+    if (!group) throw new Error(GROUP_GONE)
+    const items = stmt(db, 'SELECT id FROM shift_items WHERE group_id = ? AND removed_at IS NULL AND shift_run_id IS NULL').all(groupId) as { id: string }[]
+    if (items.length === 0) throw new Error(nothingToRun(group.name))
+    const id = randomUUID()
+    stmt(db, 'INSERT INTO shift_runs (id, name, started_at, stop_starting_at) VALUES (?, ?, ?, ?)').run(id, group.name, now, stopStartingAt)
+    stmt(db, "UPDATE shift_items SET shift_run_id = ?, group_id = NULL, phase = 'waiting' WHERE group_id = ? AND removed_at IS NULL AND shift_run_id IS NULL").run(id, groupId)
+    dropIfEmpty(db, groupId)
+    return getRun(db, id)!
+  })
 }
 
-/** An item's open decisions, as a column of a query over `shift_items i`. */
-const OPEN_DECISIONS = '(SELECT count(*) FROM shift_decisions d WHERE d.item_id = i.id AND d.answer IS NULL)'
+const toItemRow = (r: ItemRow & { stop_starting_at: number | null; stopped_at: number | null; finished_at: number | null }): ShiftItemRow => ({
+  id: r.id,
+  task: r.task,
+  folder: r.folder,
+  model: r.model,
+  effort: r.effort,
+  check: r.check_command,
+  sourceRunId: r.source_run_id,
+  shiftRunId: r.shift_run_id,
+  phase: r.phase as ShiftItemPhase | null,
+  phaseDetail: r.phase_detail,
+  runId: r.run_id,
+  workspace: r.workspace,
+  branch: r.branch,
+  baseCommit: r.base_commit,
+  repairs: r.repairs,
+  stopStartingAt: r.stop_starting_at,
+  stopped: r.stopped_at !== null,
+  finished: r.finished_at !== null,
+})
+
+const RUN_ITEM_COLUMNS = 'i.*, s.stop_starting_at, s.stopped_at, s.finished_at'
+const RUN_ITEM_SELECT = `SELECT ${RUN_ITEM_COLUMNS} FROM shift_items i JOIN shift_runs s ON s.id = i.shift_run_id`
 
 /**
- * The shifts past the newest `skip`, newest first, with an item waiting on the engineer: an open decision, or a result
- * handed back and not reviewed. Only the columns that needs are read, and put through the window's own test
- * (itemNeedsYou), so the list cannot drift from what the page counts; the query only leaves out items reviewed with no
- * open decision.
+ * Every item of a run not finished yet, in its run's start order, then position: what the runner advances. Read on
+ * every session change, so it goes from the open runs (their partial index) to their items, never across every item
+ * ever made: CROSS JOIN keeps that order.
  */
-function waitingShiftRows(db: DatabaseSync, skip: number): ShiftRow[] {
-  const items = stmt(
-    db,
-    `SELECT * FROM (
-       SELECT i.shift_id, i.phase, i.review, ${OPEN_DECISIONS} AS open_decisions
-       FROM (SELECT id FROM shifts ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?) s
-       JOIN shift_items i ON i.shift_id = s.id
-     ) WHERE review IS NULL OR open_decisions > 0`,
-  ).all(skip) as unknown as { shift_id: string; phase: string; review: string | null; open_decisions: number }[]
-  const ids = new Set(
-    items
-      .filter((i) => itemNeedsYou({ phase: i.phase as ShiftItemPhase, review: i.review as ShiftItemView['review'], openDecisions: i.open_decisions }))
-      .map((i) => i.shift_id),
-  )
-  if (ids.size === 0) return []
-  return stmt(db, `SELECT * FROM shifts WHERE id IN (${IDS}) ORDER BY created_at DESC, rowid DESC`).all(JSON.stringify([...ids])) as unknown as ShiftRow[]
+export function runItems(db: DatabaseSync): ShiftItemRow[] {
+  return (
+    stmt(
+      db,
+      `SELECT ${RUN_ITEM_COLUMNS} FROM shift_runs s CROSS JOIN shift_items i ON i.shift_run_id = s.id
+       WHERE s.finished_at IS NULL ORDER BY s.started_at, s.rowid, i.position`,
+    ).all() as unknown as Parameters<typeof toItemRow>[0][]
+  ).map(toItemRow)
 }
 
-/** How long a finished shift still links its sessions' cards. */
-const LINKED_FOR_MS = 30 * 86_400_000
+/** One item of a run, by its id; null for an item in no run. */
+export function runItem(db: DatabaseSync, itemId: string): ShiftItemRow | null {
+  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.id = ?`).get(itemId) as unknown as Parameters<typeof toItemRow>[0] | undefined
+  return row ? toItemRow(row) : null
+}
+
+/** The item whose session is run `runId`; null for any other run. */
+export function itemByRun(db: DatabaseSync, runId: string): ShiftItemRow | null {
+  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = ?`).get(runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
+  return row ? toItemRow(row) : null
+}
+
+const SETTLED_SQL = sqlList([...SETTLED_PHASES])
+const ACTIVE_SQL = sqlList([...ACTIVE_PHASES])
+
+/**
+ * Moves an item to `to` only when it is in one of `from` now (compare-and-set): a stop, a turn end and a check race
+ * through here, and the loser learns it lost (false) instead of acting twice.
+ */
+export function setPhase(db: DatabaseSync, itemId: string, from: readonly ShiftItemPhase[], to: ShiftItemPhase, detail: string | null): boolean {
+  return stmt(db, `UPDATE shift_items SET phase = ?, phase_detail = ? WHERE id = ? AND phase IN (${IDS})`).run(to, detail, itemId, JSON.stringify(from)).changes === 1
+}
+
+/**
+ * Moves a working or answered item to checking, and opens its run again when it had finished (the item was answered
+ * after its run settled), so that check is stopped, counted in the slots and recovered as any other. False when the
+ * item was in neither phase.
+ */
+export function startChecking(db: DatabaseSync, itemId: string): boolean {
+  return transaction(db, () => {
+    if (!setPhase(db, itemId, ['working', 'needs_you'], 'checking', null)) return false
+    stmt(db, 'UPDATE shift_runs SET finished_at = NULL WHERE id = (SELECT shift_run_id FROM shift_items WHERE id = ?)').run(itemId)
+    return true
+  })
+}
+
+/** Records the item's session (its run), written with that run. */
+export function setSession(db: DatabaseSync, itemId: string, runId: string): void {
+  stmt(db, 'UPDATE shift_items SET run_id = ? WHERE id = ?').run(runId, itemId)
+}
+
+/** Records where the item's session works: its worktree, branch and base commit, or its folder (no branch or base). */
+export function setWorkspace(db: DatabaseSync, itemId: string, ws: { workspace: string; branch: string | null; baseCommit: string | null }): void {
+  stmt(db, 'UPDATE shift_items SET workspace = ?, branch = ?, base_commit = ? WHERE id = ?').run(ws.workspace, ws.branch, ws.baseCommit, itemId)
+}
+
+/** Records the newest run of the item's check (its command is the item's own). */
+export function recordCheck(db: DatabaseSync, itemId: string, check: Omit<ShiftCheck, 'command'>): void {
+  stmt(db, 'UPDATE shift_items SET check_result = ?, check_detail = ? WHERE id = ?').run(check.result, check.detail, itemId)
+}
+
+/** Records what the item's session left: its last message's first lines and its changes, each kept when not read. */
+export function recordOutcome(db: DatabaseSync, itemId: string, o: { summary: string | null; changes: ShiftChanges | null }): void {
+  stmt(db, 'UPDATE shift_items SET summary = coalesce(?, summary), changes = coalesce(?, changes) WHERE id = ?').run(o.summary, o.changes && JSON.stringify(o.changes), itemId)
+}
+
+/** Counts a repair turn after a failed check. */
+export function countRepair(db: DatabaseSync, itemId: string): void {
+  stmt(db, 'UPDATE shift_items SET repairs = repairs + 1 WHERE id = ?').run(itemId)
+}
+
+/** Finishes each unfinished run whose items have all settled; the ids of those it finished. */
+export function finishSettledRuns(db: DatabaseSync, now = Date.now()): string[] {
+  return (
+    stmt(
+      db,
+      `UPDATE shift_runs SET finished_at = ? WHERE finished_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM shift_items i WHERE i.shift_run_id = shift_runs.id AND coalesce(i.phase, '') NOT IN (${SETTLED_SQL}))
+       RETURNING id`,
+    ).all(now) as { id: string }[]
+  ).map((r) => r.id)
+}
+
+/**
+ * Stops a run not finished yet: what waits, works or is being checked is stopped, what already settled (one that needs
+ * the user included) stays, and the run is finished. False when it was finished already. The runner then stops the
+ * sessions and checks it held.
+ */
+export function stopRun(db: DatabaseSync, shiftRunId: string, now = Date.now()): boolean {
+  return transaction(db, () => {
+    if (stmt(db, 'UPDATE shift_runs SET stopped_at = ?, finished_at = ? WHERE id = ? AND finished_at IS NULL').run(now, now, shiftRunId).changes !== 1) return false
+    stmt(db, `UPDATE shift_items SET phase = 'stopped', phase_detail = NULL WHERE shift_run_id = ? AND phase IN ('waiting', ${ACTIVE_SQL})`).run(shiftRunId)
+    return true
+  })
+}
 
 interface LinkRow {
-  shift_id: string
-  source_run_id: string | null
-  id: string
+  shift_run_id: string | null
+  phase: string | null
   run_id: string | null
-  phase: string
-  review: string | null
-  open_decisions: number
+  source_run_id: string | null
+  name: string | null
 }
 
 /**
- * Each session's shift link by its run id: a worker's own item, and the source thread of each shift handed off from it
- * (the most relevant of its items). The board reads it on every refresh, so it is one query for only the columns a
- * link needs, put through the same projection the window's fixture uses (shiftLinksOf), so the two cannot drift.
+ * An item's link label: "<run name>: <phase words>" in a run ("Night shift: Working"), "<group name>: Waiting" in a
+ * group, "Queued" in neither.
+ */
+const linkLabel = (r: LinkRow): string =>
+  r.shift_run_id !== null ? `${r.name}: ${PHASE_WORDS[r.phase as ShiftItemPhase]}` : r.name !== null ? `${r.name}: ${PHASE_WORDS.waiting}` : 'Queued'
+
+/** An item that can link a session: not removed, with a session of its own or a thread it was added from. */
+const LINKS_A_SESSION = 'i.removed_at IS NULL AND (i.run_id IS NOT NULL OR i.source_run_id IS NOT NULL)'
+
+/**
+ * Each session's shift link by its run id: an item's own session gets a worker link, and the thread an item was added
+ * from a source link with the same label, each while the item waits (queued or in a group) or its run is recent. A
+ * session that is both keeps its worker link; of several items, the first by position wins, a working
+ * one before a waiting one. The board reads it on every refresh, so it is one query for only the columns a link needs,
+ * in two parts that each read by an index: the items in no run, and the items of the open or recent runs (never every
+ * item ever run). An item in no run links no run: its `shiftRunId` is empty.
  */
 export function shiftLinks(db: DatabaseSync, now = Date.now()): Map<string, ShiftLink> {
   const rows = stmt(
     db,
-    `SELECT s.id AS shift_id, s.source_run_id, i.id, i.run_id, i.phase, i.review, ${OPEN_DECISIONS} AS open_decisions
-     FROM (SELECT id, source_run_id, created_at, rowid AS seq FROM shifts WHERE finished_at IS NULL OR finished_at > ? ORDER BY created_at DESC, rowid DESC LIMIT 200) s
-     JOIN shift_items i ON i.shift_id = s.id
-     ORDER BY s.created_at DESC, s.seq DESC, i.position`,
+    `SELECT shift_run_id, phase, run_id, source_run_id, name FROM (
+       SELECT NULL AS shift_run_id, i.phase, i.run_id, i.source_run_id, g.name, i.position
+       FROM shift_items i LEFT JOIN shift_groups g ON g.id = i.group_id
+       WHERE i.shift_run_id IS NULL AND ${LINKS_A_SESSION}
+       UNION ALL
+       SELECT i.shift_run_id, ${SHOWN_PHASE_SQL} AS phase, i.run_id, i.source_run_id, s.name, i.position
+       FROM shift_runs s CROSS JOIN shift_items i ON i.shift_run_id = s.id
+       WHERE (s.finished_at IS NULL OR s.finished_at > ?) AND ${LINKS_A_SESSION}
+     ) ORDER BY phase IN (${ACTIVE_SQL}) DESC, position`,
   ).all(now - LINKED_FOR_MS) as unknown as LinkRow[]
-  const shifts = [...groupBy(rows, (r) => r.shift_id).values()].map(
-    (items): ShiftLinkFacts => ({
-      id: items[0]!.shift_id,
-      sourceRunId: items[0]!.source_run_id,
-      items: items.map((i) => ({ id: i.id, runId: i.run_id, phase: i.phase as ShiftItemPhase, review: i.review as ShiftItemView['review'], openDecisions: i.open_decisions })),
-    }),
-  )
-  return shiftLinksOf(shifts)
+  const links = new Map<string, ShiftLink>()
+  for (const r of rows) {
+    if (r.run_id !== null) links.set(r.run_id, { shiftRunId: r.shift_run_id ?? '', role: 'worker', label: linkLabel(r) })
+  }
+  for (const r of rows) {
+    if (r.source_run_id === null || links.has(r.source_run_id)) continue
+    links.set(r.source_run_id, { shiftRunId: r.shift_run_id ?? '', role: 'source', label: linkLabel(r) })
+  }
+  return links
+}
+
+/**
+ * Whether removing `path` would remove the worktree of an item whose session is still at work (working, or being
+ * checked): the worktree itself or a folder holding it. Compared as real paths, so a link in either names the same
+ * folder. Home's worktree cleanup checks it right before removing.
+ */
+export async function workspaceReserved(db: DatabaseSync, path: string): Promise<boolean> {
+  const held = stmt(db, `SELECT workspace FROM shift_items WHERE workspace IS NOT NULL AND branch IS NOT NULL AND phase IN (${ACTIVE_SQL})`).all() as { workspace: string }[]
+  if (held.length === 0) return false
+  const target = await realOrResolved(path)
+  for (const { workspace } of held) if (isInside(target, await realOrResolved(workspace))) return true
+  return false
 }

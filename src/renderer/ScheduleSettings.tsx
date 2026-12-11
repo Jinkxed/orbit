@@ -1,6 +1,6 @@
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { defaultSchedule, isTime, minutesOf, parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
+import { DAY_SHORT, defaultSchedule, isTime, minutesOf, parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
 import type { WeekHours, WorkSchedule } from '../shared/schedule'
 import type { OrbitBridge } from '../shared/types'
 import { SettingsError } from './HousekeepingPicker'
@@ -10,8 +10,6 @@ import { formatRatio, hoursSummary } from './usage/format'
 import { useWeekHours } from './usage/useWeekHours'
 
 type Settings = OrbitBridge['settings']
-
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 export const SYSTEM_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -33,6 +31,23 @@ const timesProblem = (start: string, end: string) => {
 
 /** This week's hours as one line: "Agents 61h · You 24h · 2.5x", the ratio "n/a" before any scheduled time passed. */
 const hoursLine = (h: WeekHours) => `${hoursSummary(h)} · ${formatRatio(h.ratio)}`
+
+/** A row of day buttons, Sun to Sat, each pressed while its day is on; a press turns it on or off (the days kept in order). */
+export function DayToggles({ label, days, onChange }: { label: string; days: readonly number[]; onChange(days: number[]): void }) {
+  const toggle = (day: number) => onChange(days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b))
+  return (
+    <div role="group" aria-label={label} className={styles.days}>
+      {DAY_SHORT.map((name, day) => {
+        const on = days.includes(day)
+        return (
+          <Button key={name} hierarchy={on ? 'primary' : 'secondary'} size="xs" aria-pressed={on} onClick={() => toggle(day)}>
+            {name}
+          </Button>
+        )
+      })}
+    </div>
+  )
+}
 
 /**
  * The Schedule section of Settings: the days and hours Chad works, in a timezone (the system's unless he picks one),
@@ -62,25 +77,13 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
     save({ ...saved, ...next })
   }
 
-  const toggleDay = (day: number) =>
-    save({ ...saved, days: saved.days.includes(day) ? saved.days.filter((d) => d !== day) : [...saved.days, day].sort((a, b) => a - b) })
-
   return (
     <div role="group" aria-label="Schedule" className={styles.group}>
       <div className={styles.row}>
         <Text variant="body-sm" tone="secondary">
           Work days
         </Text>
-        <div role="group" aria-label="Work days" className={styles.days}>
-          {DAYS.map((label, day) => {
-            const on = saved.days.includes(day)
-            return (
-              <Button key={label} hierarchy={on ? 'primary' : 'secondary'} size="xs" aria-pressed={on} onClick={() => toggleDay(day)}>
-                {label}
-              </Button>
-            )
-          })}
-        </div>
+        <DayToggles label="Work days" days={saved.days} onChange={(days) => save({ ...saved, days })} />
       </div>
       <div className={styles.row}>
         <Text variant="body-sm" tone="secondary">

@@ -61,7 +61,6 @@ import {
   FOLDERS_IN_TERMINAL,
   FOLDERS_RECONNECTING,
   FOLDERS_SENDING,
-  FOLDERS_SHIFT,
   foldersHeldThere,
   startSession,
 } from '../../src/main/sessions'
@@ -88,6 +87,8 @@ import type { SlashCommand } from '../../src/shared/commands'
 
 let root: string
 let folder: string
+/** Folders a user picks, outside Orbit's data root (`root`): recent folders leave out everything inside that. */
+let projects: string
 let db: DatabaseSync
 let claude: FakeAdapter
 let codex: FakeAdapter
@@ -138,6 +139,7 @@ beforeEach(() => {
   process.env['ORBIT_HOME'] = root
   folder = join(root, 'work')
   mkdirSync(folder)
+  projects = mkdtempSync(join(tmpdir(), 'orbit-projects-'))
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
@@ -168,6 +170,7 @@ afterEach(() => {
   db.close()
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
+  rmSync(projects, { recursive: true, force: true })
 })
 
 const valid = () => ({ provider: 'claude', model: 'claude-opus-5-5', effort: 'high', fast: false, folder, permissionProfile: 'full', text: 'Placeholder task' })
@@ -368,17 +371,6 @@ describe('extra folders', () => {
     expect(getRun(db, runId)!.extraFolders).toEqual(extras)
     expect(told).not.toHaveBeenCalled()
   }
-
-  it('refuses a change on a shift worker, saving nothing: its fence holds it to its own copy', async () => {
-    const a = extraDir('docs')
-    const run = await startSession(deps, valid())
-    claude.emit(run.id, { type: 'turn.completed' })
-    db.prepare("UPDATE runs SET execution = 'shift' WHERE id = ?").run(run.id)
-    const told = vi.fn()
-    claude.foldersChanged = told
-    await expect(setSessionExtraFolders(deps, { type: 'run', id: run.id }, [a])).rejects.toThrow(new Error(FOLDERS_SHIFT))
-    unchanged(run.id, [], told)
-  })
 
   it("refuses a change while Orbit's terminal holds the session, saving nothing", async () => {
     const a = extraDir('docs')
@@ -2437,7 +2429,7 @@ describe('replyToSession', () => {
 describe('recentFolders', () => {
   it('lists existing absolute folders newest first, each once, at most 12', () => {
     const dirs = Array.from({ length: 15 }, (_, i) => {
-      const d = join(root, `d${i}`)
+      const d = join(projects, `d${i}`)
       mkdirSync(d)
       return d
     })
@@ -2445,22 +2437,37 @@ describe('recentFolders', () => {
     dirs.forEach((d, i) => upsertExternalSession(db, { provider: 'codex', nativeRef: `ref-${i}`, folder: d, title: null, firstMessage: 'x', lastActivityAt: 1000 + i }))
     const run = createRun(db, { instruction: 'x', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: dirs[3]! })
     db.prepare('UPDATE runs SET started_at = 9000, last_event_at = 9000 WHERE id = ?').run(run.id)
-    upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(projects, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 5000 })
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'rel', folder: 'relative', title: null, firstMessage: 'x', lastActivityAt: 6000 })
     const got = recentFolders(db, 'background')
     expect(got).toHaveLength(12)
     expect(got[0]).toBe(dirs[3])
     expect(new Set(got).size).toBe(12)
     expect(got.slice(1, 4)).toEqual([dirs[14], dirs[13], dirs[12]])
-    expect(got).not.toContain(join(root, 'deleted'))
+    expect(got).not.toContain(join(projects, 'deleted'))
+  })
+
+  it("leaves out every folder inside Orbit's data root (a shift item's worktree, the Tasks folder), however recent, and keeps the folder an item was added from", async () => {
+    const { workspacesDir } = await import('../../src/main/shifts/workspace')
+    const project = join(projects, 'project')
+    const worktree = join(workspacesDir(), 'item-1', 'project')
+    mkdirSync(project)
+    mkdirSync(worktree, { recursive: true })
+    mkdirSync(forYouHome(), { recursive: true })
+    expect(worktree.startsWith(`${root}/`) && forYouHome().startsWith(`${root}/`)).toBe(true)
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'source', folder: project, title: null, firstMessage: 'x', lastActivityAt: 1000 })
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'tasks', folder: forYouHome(), title: null, firstMessage: 'x', lastActivityAt: 8000 })
+    const run = createRun(db, { instruction: 'x', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: worktree })
+    db.prepare('UPDATE runs SET started_at = 9000, last_event_at = 9000 WHERE id = ?').run(run.id)
+    expect(recentFolders(db, 'background')).toEqual([project])
   })
 
   it('lists a folder background work may not touch without checking it is there', async () => {
     const { setBackgroundAccess } = await import('../../src/main/backgroundAccess')
-    const guarded = join(root, 'guarded')
+    const guarded = join(projects, 'guarded')
     const unchecked = join(guarded, 'not-there')
     upsertExternalSession(db, { provider: 'codex', nativeRef: 'g', folder: unchecked, title: null, firstMessage: 'x', lastActivityAt: 2000 })
-    upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(root, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 1000 })
+    upsertExternalSession(db, { provider: 'codex', nativeRef: 'gone', folder: join(projects, 'deleted'), title: null, firstMessage: 'x', lastActivityAt: 1000 })
     const asked: string[] = []
     setBackgroundAccess((path) => {
       asked.push(path)
@@ -2468,7 +2475,7 @@ describe('recentFolders', () => {
     })
     // Were it checked, the missing folder would be dropped like the one outside it.
     expect(recentFolders(db, 'background')).toEqual([unchecked])
-    expect(asked).toEqual([unchecked, join(root, 'deleted')])
+    expect(asked).toEqual([unchecked, join(projects, 'deleted')])
   })
 })
 
@@ -2537,22 +2544,27 @@ describe('Scratch', () => {
 
   it('leaves scratch folders out of the recent folders, but not a folder merely called scratch', () => {
     const ours = newScratchFolder()
-    const desktops = join(root, 'claude-desktop', 'scratch-2026-11-30-0f0f0f')
+    // Claude desktop's, outside Orbit's data root: left out by its name alone.
+    const desktops = join(projects, 'claude-desktop', 'scratch-2026-11-30-0f0f0f')
     mkdirSync(desktops, { recursive: true })
-    const called = join(root, 'notes', 'scratch')
+    const called = join(projects, 'notes', 'scratch')
     mkdirSync(called, { recursive: true })
+    const work = join(projects, 'work')
+    mkdirSync(work)
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'ours', folder: ours, title: null, firstMessage: 'x', lastActivityAt: 4000 })
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'desktop', folder: desktops, title: null, firstMessage: 'x', lastActivityAt: 3000 })
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'called', folder: called, title: null, firstMessage: 'x', lastActivityAt: 2000 })
-    upsertExternalSession(db, { provider: 'claude', nativeRef: 'work', folder, title: null, firstMessage: 'x', lastActivityAt: 1000 })
-    expect(recentFolders(db, 'background')).toEqual([called, folder])
+    upsertExternalSession(db, { provider: 'claude', nativeRef: 'work', folder: work, title: null, firstMessage: 'x', lastActivityAt: 1000 })
+    expect(recentFolders(db, 'background')).toEqual([called, work])
   })
 
   it('leaves out the folder a Scratch run started in', async () => {
+    const work = join(projects, 'work')
+    mkdirSync(work)
     const run = await startSession(deps, { ...valid(), folder: SCRATCH })
-    await startSession(deps, valid())
-    expect(run.folder).not.toBe(folder)
-    expect(recentFolders(db, 'background')).toEqual([folder])
+    await startSession(deps, { ...valid(), folder: work })
+    expect(run.folder).not.toBe(work)
+    expect(recentFolders(db, 'background')).toEqual([work])
   })
 })
 

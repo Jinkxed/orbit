@@ -52,7 +52,9 @@ const FAST = '__fast__'
  * never swapped for another agent. OpenRouter's models (pickerRows' `openrouter`) end More, each with OpenRouter's mark,
  * while OpenRouter is offered (a key, and its own Show on: useOpenRouter), whatever ChatGPT's Show says, since its band
  * has its own; they run on Codex, so a Codex not installed dims them. Not offered, they are left out, but the pick itself
- * stays, dimmed with why. A session already running (its provider fixed) shows RunSettings instead.
+ * stays, dimmed with why. Where speed is not kept (`offerFast` false: Shifts' pickers, which store only a model and
+ * effort), there is no Fast row and a pick never carries fast, though the trigger still names the choice as given. A
+ * session already running (its provider fixed) shows RunSettings instead.
  */
 export function ModelPicker({
   choice,
@@ -61,6 +63,7 @@ export function ModelPicker({
   note,
   openRequest,
   offerOneConversation = false,
+  offerFast = true,
   look = PROMPT_BOX_LOOK,
 }: {
   choice: AgentChoice
@@ -76,6 +79,11 @@ export function ModelPicker({
    * found or failed (dotRow).
    */
   offerOneConversation?: boolean
+  /**
+   * Offers the Fast row, and carries the choice's speed to a pick. Off where the pick is stored without its speed (a
+   * shift's model), so Fast is never offered only to be dropped.
+   */
+  offerFast?: boolean
   /** The trigger's look; a prompt box's ghost by default (Settings passes its rows' own). */
   look?: DropdownLook
 }) {
@@ -136,17 +144,19 @@ export function ModelPicker({
     if (open) refreshClaudeVersion()
   }, [open, refreshClaudeVersion])
   const fastBlocked = fastUnavailable(choice.model, claudeVersion, choice.provider)
-  // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable).
-  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...(supportsFast(value) || fastBlocked ? [FAST] : [])]
+  // Fast shows on a model that offers it, and greyed on one this Claude Code is too old for (fastUnavailable), where
+  // speed is offered at all.
+  const rows = [...top, MORE, ...(moreOpen ? rest : []), ...(offerFast && (supportsFast(value) || fastBlocked) ? [FAST] : [])]
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
 
   // The one renderer rule for fast on a model this install cannot run it on (carried over by a pick, or picked before
-  // the version read landed): it drops. Main gates it too, for starts that never pass a picker.
+  // the version read landed): it drops. Main gates it too, for starts that never pass a picker, so a picker that does
+  // not offer speed leaves it to main rather than answer with a pick nobody made.
   useEffect(() => {
-    if (fast && fastBlocked && !disabled) onChange({ ...choice, fast: false })
-  }, [fast, fastBlocked, disabled, choice, onChange])
+    if (offerFast && fast && fastBlocked && !disabled) onChange({ ...choice, fast: false })
+  }, [offerFast, fast, fastBlocked, disabled, choice, onChange])
 
   const asked = useRef(openRequest)
   useEffect(() => {
@@ -173,7 +183,7 @@ export function ModelPicker({
       if (!fastBlocked) onChange({ ...choice, fast: !fast })
       return
     }
-    onChange(choiceForModel(row, fast, choice))
+    onChange(choiceForModel(row, offerFast && fast, choice))
     close()
   }
   /** The row that opens with ArrowRight and closes with ArrowLeft, with its setter. */

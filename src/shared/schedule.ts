@@ -45,7 +45,11 @@ function isTimeZone(v: unknown): v is string {
   }
 }
 
-function isDays(v: unknown): v is number[] {
+/** Short day names, 0 = Sunday. */
+export const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
+
+/** Days as 0 (Sunday) to 6 (Saturday). */
+export function isDays(v: unknown): v is number[] {
   return Array.isArray(v) && v.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)
 }
 
@@ -140,6 +144,23 @@ export function nextWorkdayStart(schedule: WorkSchedule, from: number): number |
     if (!schedule.days.includes(new Date(day * DAY_MS).getUTCDay())) continue
     const start = zonedInstant(day, minutesOf(schedule.start), schedule.timeZone)
     if (start > from) return start
+  }
+  return null
+}
+
+/**
+ * The latest scheduled start at or before `at`: the start time on the latest work day whose start has come, in the
+ * schedule's timezone (today's once it has). Null when the schedule has no work days. Placed by local wall-clock time
+ * like nextWorkdayStart, so it holds across DST changes. Night shift reads its slot with it (the start that is due).
+ */
+export function previousWorkdayStart(schedule: WorkSchedule, at: number): number | null {
+  if (schedule.days.length === 0) return null
+  const today = localDay(at, schedule.timeZone)
+  for (let offset = 0; offset <= 7; offset++) {
+    const day = today - offset
+    if (!schedule.days.includes(new Date(day * DAY_MS).getUTCDay())) continue
+    const start = zonedInstant(day, minutesOf(schedule.start), schedule.timeZone)
+    if (start <= at) return start
   }
   return null
 }

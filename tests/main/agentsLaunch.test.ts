@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyAutoPick, createAgents, providerShown, readPreferredAgent, readSetupState } from '../../src/main/agents'
+import { applyAutoPick, createAgents, defaultAgentChoice, providerShown, readPreferredAgent, readSetupState } from '../../src/main/agents'
 import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { getSetting, setSetting } from '../../src/main/store/settings'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY } from '../../src/shared/agents'
+import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY } from '../../src/shared/agents'
+import { startingChoice } from '../../src/shared/models'
 
 let root: string
 let db: DatabaseSync
@@ -150,6 +151,37 @@ describe('hidden providers', () => {
     hide('codex')
     expect(readPreferredAgent(db, everyAgent('installed'))).toBe('claude')
     expect(readSetupState(db, everyAgent('installed'))).toEqual({ kind: 'choose', installed: ['claude', 'gemini'], stale: 'codex' })
+  })
+
+  it('a Settings default on a hidden provider starts the preferred agent’s model instead, as Home shows it', () => {
+    // Saving a default stores its provider as the preferred agent.
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'gpt-6.2-sol', effort: 'medium', fast: false }))
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'codex', model: 'gpt-6.2-sol', effort: 'medium' })
+    hide('codex')
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'claude', model: startingChoice('claude').model })
+  })
+
+  it('an OpenRouter Settings default starts on OpenRouter, and with ChatGPT hidden gives way as Home shows it', () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'openrouter/auto-code', effort: null, fast: false }))
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'codex', model: 'openrouter/auto-code' })
+    hide('codex')
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'claude', model: startingChoice('claude').model })
+  })
+
+  it('a default saved beside a hidden agent is dropped, though the agent that stands in offers its model, as Home shows it', () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'codex')
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'claude-haiku-5-5', effort: null, fast: false }))
+    hide('codex')
+    expect(startingChoice('claude').model).not.toBe('claude-haiku-5-5')
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'claude', model: startingChoice('claude').model })
+  })
+
+  it('a default that is not the preferred agent’s starts that agent’s own model, as Home shows it', () => {
+    setSetting(db, AGENT_PREFERRED_KEY, 'claude')
+    setSetting(db, AGENT_DEFAULT_KEY, JSON.stringify({ model: 'gpt-6.2-sol', effort: 'medium', fast: false }))
+    expect(defaultAgentChoice(db, everyAgent('installed'))).toMatchObject({ provider: 'claude', model: startingChoice('claude').model })
   })
 
   it('auto-picks the one installed agent left when the other is hidden', () => {

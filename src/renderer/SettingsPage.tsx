@@ -14,6 +14,7 @@ import { OpenStartedPicker } from './OpenStartedPicker'
 import { ProvidersSettings } from './ProvidersSettings'
 import { ReleaseNotesSettings } from './ReleaseNotesSettings'
 import { ScheduleSettings } from './ScheduleSettings'
+import { ShiftSettings } from './ShiftSettings'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { VoiceSettings } from './VoiceSettings'
@@ -43,6 +44,7 @@ const SECTIONS = [
   { value: 'general', label: 'General' },
   { value: 'providers', label: 'Providers' },
   { value: 'schedule', label: 'Schedule' },
+  { value: 'shifts', label: 'Shifts' },
   { value: 'approvals', label: 'Approvals' },
   { value: 'for-you', label: 'Tasks' },
   { value: 'appearance', label: 'Appearance', fill: true },
@@ -63,7 +65,8 @@ const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s &&
  * chosen section's rows beside it, each side scrolling on its own. General holds the default agent, the tab layout and labels,
  * how wide a session's thread opens, whether new sessions open, the housekeeping backend, and the version with Check for updates; Providers each agent's
  * presence, whether it is shown, and its usage; Schedule the work days and hours behind the agents-to-you hours ratio,
- * with this week's; Approvals the Claude and Codex approval hooks; then Tasks,
+ * with this week's; Shifts when Night shift runs, the model shifts use and whether the Mac stays awake; Approvals the
+ * Claude and Codex approval hooks; then Tasks,
  * Appearance, Voice, Export (where session history lives and how to reach it without Orbit), and Experimental (the
  * ChatGPT dot); last, Supported
  * features, a reference of what Orbit does and does not do with each provider; and Release notes, every release this copy
@@ -213,6 +216,8 @@ export function SettingsPage({
         return <ProvidersSettings settings={settings} chrome={chrome} remoteControl={remoteControl} />
       case 'schedule':
         return <ScheduleSettings settings={settings} />
+      case 'shifts':
+        return <ShiftSettings settings={settings} />
       case 'approvals':
         return (
           <div className={styles.group}>

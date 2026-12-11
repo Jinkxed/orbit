@@ -1,0 +1,863 @@
+// @vitest-environment node
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
+import { dbPath } from '../../../src/main/paths'
+import { FakeAdapter } from '../../../src/main/providers/fake'
+import type { CheckResult, runCheck } from '../../../src/main/shifts/check'
+import { shiftMessage, ShiftRunner, waitingForAccess } from '../../../src/main/shifts/runner'
+import { workspaceRoot, workspacesDir } from '../../../src/main/shifts/workspace'
+import { openDb } from '../../../src/main/store/db'
+import { getRun as getSession, listChildRuns, setWaitsOnYou } from '../../../src/main/store/runs'
+import { getSetting } from '../../../src/main/store/settings'
+import { addItem, createRun as createShiftRun, getRun, groupItems, runItem, shiftsState } from '../../../src/main/store/shifts'
+import { RunSupervisor } from '../../../src/main/supervisor'
+import { sessionLink } from '../../../src/shared/orbitLinks'
+import type { WorkSchedule } from '../../../src/shared/schedule'
+import { DEFAULT_SHIFT_SETTINGS, NIGHT_GROUP_ID, type NewShiftItem, type ShiftRunItem, type ShiftSettings } from '../../../src/shared/shifts'
+import type { Run } from '../../../src/shared/types'
+import { shortOrbitHome, waitUntil } from '../../processes'
+
+// The runner on a real supervisor, real git and a real store, with a stand-in provider (FakeAdapter) and a stand-in
+// check (its real process is check.process.test.ts's): what a start, a turn end, a check, a wait on the user, a stop and
+// a reconcile do to the items of a run.
+
+let home: string
+let prior: string | undefined
+let repo: string
+let db: DatabaseSync
+let claude: FakeAdapter
+let codex: FakeAdapter
+let supervisor: RunSupervisor
+let runner: ShiftRunner
+let settings: ShiftSettings
+let schedule: WorkSchedule
+let clock: number | null
+let holds: number
+let changes: number
+let logs: string[]
+/** What each check is asked to run, in order. */
+let checkCalls: { command: string; cwd: string; logPath: string }[]
+/** What the next checks find, in order; passed once it runs out. */
+let checkResults: CheckResult[]
+/** What each check writes to its log. */
+let checkLog: string
+/** When set, each check runs until it is aborted, and counts the aborts. */
+let checkHeld: boolean
+/** When set, each check waits for it before it finds its result. */
+let checkGate: Promise<void> | null
+let checksAborted: number
+/** What the runner sent to its items' sessions after their first message, in order. */
+let continued: string[]
+/** When set, the supervisor refuses what the runner sends after a first message (a terminal holds it, a Stop is under way). */
+let continueError: Error | null
+/** When set, runs each time the runner says something moved, right as it says so. */
+let onChanged: (() => void) | null
+/** Whether the default an item without a model falls back to runs at fast speed. */
+let defaultFast: boolean
+
+/** git in `cwd`, with an identity so commits work on any machine. */
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim()
+
+const fakeCheck: typeof runCheck = async (input) => {
+  checkCalls.push({ command: input.command, cwd: input.cwd, logPath: input.logPath })
+  if (checkHeld) {
+    return new Promise((resolve) =>
+      input.signal.addEventListener('abort', () => {
+        checksAborted++
+        resolve({ result: 'failed', exitCode: null, detail: 'Stopped' })
+      }),
+    )
+  }
+  if (checkGate) await checkGate
+  await mkdir(dirname(input.logPath), { recursive: true })
+  await writeFile(input.logPath, checkLog)
+  return checkResults.shift() ?? { result: 'passed', exitCode: 0, detail: null }
+}
+
+/** A runner on the shared supervisor and store, as a launch builds it. */
+const newRunner = () =>
+  new ShiftRunner({
+    db,
+    runs: {
+      startRun: (p, m, o) => supervisor.startRun(p, m, o),
+      continueRun: (r, m) => {
+        continued.push(m.text)
+        return continueError ? Promise.reject(continueError) : supervisor.continueRun(r, m)
+      },
+      interrupt: (r) => supervisor.interrupt(r),
+    },
+    settings: () => settings,
+    schedule: () => schedule,
+    startingChoice: (model, effort) => {
+      if (model === 'retired-model') throw new Error('retired-model is no longer offered')
+      return { provider: 'claude', model: model ?? 'claude-opus-5-5', effort, fast: model === null && defaultFast }
+    },
+    changed: () => {
+      changes++
+      onChanged?.()
+    },
+    holdAwake: () => {
+      holds++
+      return () => holds--
+    },
+    runCheck: fakeCheck,
+    now: () => clock ?? Date.now(),
+    log: (m) => logs.push(m),
+  })
+
+beforeEach(() => {
+  prior = process.env['ORBIT_HOME']
+  home = shortOrbitHome()
+  process.env['ORBIT_HOME'] = home
+  repo = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-shift-repo-')))
+  git(repo, 'init', '--quiet', '-b', 'main')
+  writeFileSync(join(repo, 'value.txt'), 'old\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '--quiet', '-m', 'base')
+  db = openDb(dbPath())
+  claude = new FakeAdapter('claude')
+  codex = new FakeAdapter('codex')
+  settings = { ...DEFAULT_SHIFT_SETTINGS }
+  schedule = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', timeZone: 'America/Chicago' }
+  clock = null
+  holds = 0
+  changes = 0
+  logs = []
+  checkCalls = []
+  checkResults = []
+  checkLog = 'checking\n'
+  checkHeld = false
+  checkGate = null
+  checksAborted = 0
+  onChanged = null
+  continued = []
+  continueError = null
+  defaultFast = false
+  runner = newRunner()
+  // The hooks reach whichever runner is current, so a test can stand in a new one as a relaunch does.
+  supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => runner.sessionsChanged(), {
+    onTurnEnded: (run) => runner.turnEnded(run),
+  })
+})
+
+afterEach(() => {
+  // Here, not in the test: a test that times out has not reached its own cleanup when the next one sets up.
+  setBackgroundAccess(() => true)
+  runner.close()
+  db.close()
+  if (prior === undefined) delete process.env['ORBIT_HOME']
+  else process.env['ORBIT_HOME'] = prior
+  rmSync(home, { recursive: true, force: true })
+  rmSync(repo, { recursive: true, force: true })
+})
+
+const add = (over: Partial<NewShiftItem> = {}) =>
+  addItem(db, { task: 'Fix the export', folder: repo, model: null, effort: null, check: '', sourceRunId: null, groupId: NIGHT_GROUP_ID, ...over })
+/** The items of the one run started, in order. */
+const items = (): ShiftRunItem[] => {
+  const state = shiftsState(db)
+  return [...state.active, ...state.past][0]?.items ?? []
+}
+const itemOf = (id: string): ShiftRunItem => items().find((i) => i.id === id)!
+/** An item as the runner reads it: where its session works, its run's cutoff and end. */
+const rowOf = (id: string) => runItem(db, id)!
+const started = () => claude.callsOf('start')
+/** The item whose session `start` is. */
+const itemStarted = (start: ReturnType<typeof started>[number]) => items().find((i) => i.runId === start.cfg.runId)!
+/** A committed subfolder of the repository, for a folder macOS guards: its worktree has it too. */
+const commitGuarded = (): string => {
+  const guarded = join(repo, 'guarded')
+  mkdirSync(guarded)
+  writeFileSync(join(guarded, 'notes.txt'), 'notes\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '--quiet', '-m', 'guarded')
+  return guarded
+}
+const finish = (runId: string, text = 'Done.') => {
+  claude.emit(runId, { type: 'message', role: 'assistant', text, final: true })
+  claude.emit(runId, { type: 'turn.completed' })
+}
+/** Holds each session's start at its model check until released; `entered` says one reached it. */
+const holdStarts = (then?: () => void) => {
+  const held = { entered: false, release: () => {} }
+  const gate = new Promise<void>((resolve) => (held.release = resolve))
+  claude.checkModel = async () => {
+    held.entered = true
+    await gate
+    then?.()
+  }
+  return held
+}
+
+describe('ShiftRunner', () => {
+  it('starts each item as an ordinary session with Auto permissions in a worktree of its own, three at a time', async () => {
+    const source = await supervisor.startRun('codex', { text: 'Plan the export fix', images: [] }, { folder: repo, model: 'gpt-6.2-sol' })
+    const linked = add({ task: 'Fix the export', check: 'npm test', sourceRunId: source.id })
+    const others = [add({ task: 'Second' }), add({ task: 'Third' }), add({ task: 'Fourth' })]
+    const run = runner.start(NIGHT_GROUP_ID)
+    expect(run.items.map((i) => i.id)).toEqual([linked.id, ...others.map((o) => o.id)])
+    await waitUntil(() => expect(items().filter((i) => i.runId !== null)).toHaveLength(3))
+    expect(started()).toHaveLength(3)
+    // The fourth waits for a slot.
+    expect(rowOf(others[2]!.id)).toMatchObject({ phase: 'waiting', runId: null, workspace: null })
+    const head = git(repo, 'rev-parse', 'HEAD')
+    for (const start of started()) {
+      const item = rowOf(itemStarted(start).id)
+      expect(item.phase).toBe('working')
+      expect(item.workspace).toBe(join(workspacesDir(), item.id))
+      expect(item.branch).toBe(`orbit/shift-${item.id}`)
+      expect(item.baseCommit).toBe(head)
+      expect(start.cfg).toMatchObject({ folder: item.workspace, permissionProfile: 'auto', model: 'claude-opus-5-5' })
+      expect(git(repo, 'worktree', 'list')).toContain(item.workspace!)
+      expect(git(repo, 'branch', '--list', item.branch!)).toContain(item.branch!)
+    }
+    // The linked item is told where it works, its check and where it came from, and runs under that thread.
+    const first = started().find((s) => itemStarted(s).id === linked.id)!
+    const item = rowOf(linked.id)
+    const link = sessionLink('codex', getSession(db, source.id)!.nativeRef!)
+    expect(first.firstMessage).toBe(shiftMessage({ task: 'Fix the export', check: 'npm test' }, { workspace: item.workspace!, branch: item.branch, baseCommit: head }, link))
+    expect(first.firstMessage).toContain(`made from ${head.slice(0, 10)}`)
+    expect(first.firstMessage).toContain('this check must pass: npm test')
+    expect(first.firstMessage).toContain(link)
+    expect(getSession(db, item.runId!)!.permissionProfile).toBe('auto')
+    expect(listChildRuns(db, `codex:${getSession(db, source.id)!.nativeRef}`).map((r) => r.id)).toEqual([item.runId])
+    expect(getSession(db, item.runId!)).toMatchObject({ provider: 'claude', nativeRef: `fake-${item.runId}` })
+    // The others say nothing of a check or a thread.
+    const plain = started().find((s) => itemStarted(s).id === others[0]!.id)!
+    expect(plain.firstMessage).not.toContain('check must pass')
+    expect(plain.firstMessage).not.toContain('read_session')
+    expect(plain.firstMessage.endsWith('Task:\nSecond')).toBe(true)
+    // The user's checkout is untouched, and the Mac is held awake while they work.
+    expect(git(repo, 'status', '--porcelain')).toBe('')
+    expect(holds).toBe(1)
+    // One done frees its slot for the fourth.
+    finish(itemOf(others[0]!.id).runId!)
+    await waitUntil(() => expect(itemOf(others[0]!.id).phase).toBe('done'))
+    await waitUntil(() => expect(itemOf(others[2]!.id).phase).toBe('working'))
+    await waitUntil(() => expect(started()).toHaveLength(4))
+  })
+
+  it('starts at fast speed when the default it falls back to is fast', async () => {
+    defaultFast = true
+    const a = add()
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(1))
+    expect(started()[0]!.cfg).toMatchObject({ model: 'claude-opus-5-5', fast: true })
+    expect(getSession(db, rowOf(a.id).runId!)!.fast).toBe(true)
+  })
+
+  it('finishes an item whose check passes as done, with its worktree changes and its summary', async () => {
+    const a = add({ check: 'npm test', groupId: null })
+    const group = groupItems(db, 'Exports', [a.id])
+    const run = runner.start(group.id)
+    // A custom group has no cutoff, and goes away once started.
+    expect(rowOf(a.id).stopStartingAt).toBeNull()
+    expect(shiftsState(db).groups.map((g) => g.id)).toEqual([NIGHT_GROUP_ID])
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    const item = rowOf(a.id)
+    // The session changes one line and adds a two-line file, without committing.
+    writeFileSync(join(item.workspace!, 'value.txt'), 'new\n')
+    writeFileSync(join(item.workspace!, 'added.txt'), 'one\ntwo\n')
+    finish(item.runId!, 'Fixed the export rows.\nArchived customers stay out.')
+    await waitUntil(() => expect(itemOf(a.id).phase).toBe('done'))
+    expect(checkCalls).toEqual([{ command: 'npm test', cwd: item.workspace, logPath: expect.stringContaining(join(home, 'shifts', 'evidence', a.id)) }])
+    expect(itemOf(a.id)).toMatchObject({
+      check: { command: 'npm test', result: 'passed', detail: null },
+      changes: { files: 2, added: 3, removed: 1 },
+      summary: 'Fixed the export rows.\nArchived customers stay out.',
+    })
+    expect(rowOf(a.id).repairs).toBe(0)
+    // Its run finished with it, and nothing holds the Mac awake.
+    await waitUntil(() => expect(rowOf(a.id).finished).toBe(true))
+    expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id])
+    expect(holds).toBe(0)
+  })
+
+  it('sends one repair turn with the failed check’s tail, and a second failure is final', async () => {
+    const a = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    const runId = itemOf(a.id).runId!
+    checkLog = `${'noise\n'.repeat(2000)}FAIL export.test.ts: expected 3 rows\n`
+    checkResults = [
+      { result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts: expected 3 rows' },
+      { result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts: expected 3 rows, got 2' },
+    ]
+    finish(runId)
+    await waitUntil(() => expect(claude.callsOf('send')).toHaveLength(1))
+    const repair = claude.callsOf('send')[0]!.text
+    expect(repair.startsWith('The check failed: npm test\nIts output ended with:\n')).toBe(true)
+    expect(repair).toContain('FAIL export.test.ts: expected 3 rows')
+    // Only the tail goes: the log's start does not.
+    expect(repair.length).toBeLessThan(4_300)
+    expect(itemOf(a.id)).toMatchObject({ phase: 'working', check: { result: 'failed', detail: 'FAIL export.test.ts: expected 3 rows' } })
+    expect(rowOf(a.id).repairs).toBe(1)
+    finish(runId, 'Tried again.')
+    await waitUntil(() => expect(itemOf(a.id).phase).toBe('check_failed'))
+    expect(itemOf(a.id)).toMatchObject({ phaseDetail: 'FAIL export.test.ts: expected 3 rows, got 2', check: { result: 'failed', detail: 'FAIL export.test.ts: expected 3 rows, got 2' }, summary: 'Tried again.' })
+    expect(rowOf(a.id).repairs).toBe(1)
+    expect(checkCalls).toHaveLength(2)
+    expect(claude.callsOf('send')).toHaveLength(1)
+  })
+
+  it('marks an item whose session waits on the user as needing you, starts the next in its slot, and goes on once answered', async () => {
+    const [a, b, c, d] = [add(), add(), add(), add()]
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(3))
+    const runId = itemOf(a!.id).runId!
+    claude.emit(runId, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'rm -rf build' } })
+    await waitUntil(() => expect(itemOf(a!.id).phase).toBe('needs_you'))
+    await waitUntil(() => expect(itemOf(d!.id).phase).toBe('working'))
+    await waitUntil(() => expect(started()).toHaveLength(4))
+    expect([b, c].map((i) => itemOf(i!.id).phase)).toEqual(['working', 'working'])
+    // The user answers while the run still goes: the session works again, and its turn's end moves it on.
+    claude.emit(runId, { type: 'request.closed', providerRequestId: 'req-1' })
+    await waitUntil(() => expect(itemOf(a!.id).phase).toBe('working'))
+    finish(runId)
+    await waitUntil(() => expect(itemOf(a!.id)).toMatchObject({ phase: 'done', summary: 'Done.' }))
+  })
+
+  it('records what an item’s session did so far once it waits on the user, so its run can finish with it in the brief', async () => {
+    const a = add()
+    const run = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    const item = rowOf(a.id)
+    writeFileSync(join(item.workspace!, 'value.txt'), 'new\n')
+    claude.emit(item.runId!, { type: 'message', role: 'assistant', text: 'Fixed the rows. May I delete build?', final: true })
+    claude.emit(item.runId!, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'rm -rf build' } })
+    await waitUntil(() =>
+      expect(itemOf(a.id)).toMatchObject({ phase: 'needs_you', changes: { files: 1, added: 1, removed: 1 }, summary: 'Fixed the rows. May I delete build?' }),
+    )
+    // Nothing else works, so the run finishes while the question waits.
+    await waitUntil(() => expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id]))
+    expect(holds).toBe(0)
+    // Answered after its run finished: its next turn's end moves it on, and the brief says what came of it.
+    claude.emit(item.runId!, { type: 'request.closed', providerRequestId: 'req-1' })
+    finish(item.runId!, 'Deleted build.')
+    await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'done', summary: 'Deleted build.' }))
+  })
+
+  it('opens a finished run again while an item answered after it is checked, so a Stop reaches that check', async () => {
+    const a = add({ check: 'npm test' })
+    const run = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    const runId = itemOf(a.id).runId!
+    claude.emit(runId, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'rm -rf build' } })
+    await waitUntil(() => expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id]))
+    checkHeld = true
+    claude.emit(runId, { type: 'request.closed', providerRequestId: 'req-1' })
+    finish(runId)
+    await waitUntil(() => expect(checkCalls).toHaveLength(1))
+    expect(shiftsState(db).active.map((r) => r.id)).toEqual([run.id])
+    expect(holds).toBe(1)
+    await runner.stop(run.id)
+    expect(checksAborted).toBe(1)
+    expect(itemOf(a.id).phase).toBe('stopped')
+    expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id])
+    expect(holds).toBe(0)
+  })
+
+  it('goes on checking when the session is judged to end on a question, then shows it needing you once done', async () => {
+    const a = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    const runId = itemOf(a.id).runId!
+    let release = () => {}
+    checkGate = new Promise<void>((resolve) => (release = resolve))
+    finish(runId, 'Fixed the rows. Should I archive old ones too?')
+    await waitUntil(() => expect(checkCalls).toHaveLength(1))
+    // The housekeeper's judgment lands while the check runs: no request is open, so the check goes on.
+    expect(setWaitsOnYou(db, runId, true)).toBe(true)
+    runner.sessionsChanged()
+    expect(rowOf(a.id).phase).toBe('checking')
+    release()
+    await waitUntil(() => expect(rowOf(a.id).phase).toBe('done'))
+    expect(checksAborted).toBe(0)
+    expect(itemOf(a.id)).toMatchObject({ phase: 'needs_you', check: { result: 'passed' }, summary: 'Fixed the rows. Should I archive old ones too?' })
+  })
+
+  it('fails an item whose session’s turn failed or was stopped from its card, with why, and runs no check', async () => {
+    const [a, b] = [add({ check: 'npm test' }), add({ check: 'npm test' })]
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(2))
+    claude.emit(itemOf(a.id).runId!, { type: 'run.failed', message: 'Rate limited' })
+    await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'failed', phaseDetail: expect.stringContaining('Rate limited') }))
+    await supervisor.interrupt(itemOf(b.id).runId!)
+    await waitUntil(() => expect(itemOf(b.id)).toMatchObject({ phase: 'failed', phaseDetail: 'Its turn was stopped before it finished' }))
+    expect(checkCalls).toEqual([])
+  })
+
+  it('sends no repair turn when the check could not run, and says why', async () => {
+    const a = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    checkResults = [{ result: 'unavailable', exitCode: null, detail: 'Its shell could not start' }]
+    finish(itemOf(a.id).runId!)
+    await waitUntil(() => expect(itemOf(a.id).phase).toBe('check_failed'))
+    expect(itemOf(a.id)).toMatchObject({ phaseDetail: 'Its shell could not start', check: { result: 'unavailable', detail: 'Its shell could not start' } })
+    expect(continued).toEqual([])
+    expect(rowOf(a.id).repairs).toBe(0)
+  })
+
+  it('fails the check of an item whose repair turn Orbit refuses to send, counting no repair', async () => {
+    const a = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
+    continueError = new Error('Its terminal holds the session')
+    finish(itemOf(a.id).runId!)
+    await waitUntil(() => expect(itemOf(a.id).phase).toBe('check_failed'))
+    expect(itemOf(a.id)).toMatchObject({ phaseDetail: 'The repair could not be sent: Its terminal holds the session', check: { result: 'failed' } })
+    expect(continued).toHaveLength(1)
+    expect(rowOf(a.id).repairs).toBe(0)
+  })
+
+  it('fails an item whose repair turn its provider refused, with the provider’s reason', async () => {
+    const a = add({ check: 'npm test' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
+    claude.sendError = new Error('Claude is not signed in')
+    finish(itemOf(a.id).runId!)
+    await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'failed', phaseDetail: 'Claude is not signed in' }))
+    expect(claude.callsOf('send')).toHaveLength(1)
+    expect(checkCalls).toHaveLength(1)
+  })
+
+  it('refuses the session of an item stopped as it starts, removing its worktree', async () => {
+    const a = add()
+    const held = holdStarts()
+    const run = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(held.entered).toBe(true))
+    const where = join(workspacesDir(), a.id)
+    expect(git(repo, 'worktree', 'list')).toContain(where)
+    const stopping = runner.stop(run.id)
+    held.release()
+    await stopping
+    await runner.drain(a.id)
+    expect(itemOf(a.id)).toMatchObject({ phase: 'stopped', runId: null })
+    expect(started()).toHaveLength(0)
+    expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })
+    expect(git(repo, 'worktree', 'list')).not.toContain(where)
+    expect(git(repo, 'branch', '--list', `orbit/shift-${a.id}`)).toBe('')
+  })
+
+  it('sends no repair turn to an item stopped while its failed check’s output was read', async () => {
+    const a = add({ check: 'npm test' })
+    const run = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
+    // The Stop lands as the repair begins (its check recorded failed, the item working again), while the runner reads the
+    // check's log for the repair turn.
+    onChanged = () => {
+      if (rowOf(a.id).phase !== 'working' || itemOf(a.id).check?.result !== 'failed') return
+      onChanged = null
+      void runner.stop(run.id)
+    }
+    finish(itemOf(a.id).runId!)
+    await waitUntil(() => expect(itemOf(a.id).phase).toBe('stopped'))
+    await runner.drain(a.id)
+    // Nothing was sent, so no repair counts.
+    expect(rowOf(a.id).repairs).toBe(0)
+    expect(continued).toEqual([])
+    expect(claude.callsOf('send')).toHaveLength(0)
+    expect(itemOf(a.id).check).toMatchObject({ result: 'failed', detail: 'FAIL export.test.ts' })
+  })
+
+  it('shares its three slots between runs going at once, the older run’s items first', async () => {
+    const night = [add({ task: 'Night 1' }), add({ task: 'Night 2' })]
+    const mine = [add({ task: 'Mine 1', groupId: null }), add({ task: 'Mine 2', groupId: null })]
+    const group = groupItems(db, 'Exports', mine.map((i) => i.id))
+    // Both runs are there before either starts anything; the custom group's is the older.
+    createShiftRun(db, group.id, null, Date.now() - 1_000)
+    createShiftRun(db, NIGHT_GROUP_ID, null, Date.now())
+    await runner.pump()
+    await waitUntil(() => expect(started()).toHaveLength(3))
+    expect([...mine, ...night].map((i) => rowOf(i.id).phase)).toEqual(['working', 'working', 'working', 'waiting'])
+    // Their worktrees are made at once, so they reach the provider in any order.
+    expect(started().map((s) => s.firstMessage.split('Task:\n')[1]).sort()).toEqual(['Mine 1', 'Mine 2', 'Night 1'])
+    // One done frees the slot the other run's second item waited for.
+    finish(rowOf(mine[0]!.id).runId!)
+    await waitUntil(() => expect(rowOf(night[1]!.id).phase).toBe('working'))
+    await waitUntil(() => expect(started()).toHaveLength(4))
+  })
+
+  it('runs an item whose folder is not in a repository in the folder itself', async () => {
+    const plain = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-shift-plain-')))
+    try {
+      const a = add({ folder: plain, check: 'true' })
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      expect(rowOf(a.id)).toMatchObject({ workspace: plain, branch: null, baseCommit: null })
+      expect(started()[0]!.cfg.folder).toBe(plain)
+      expect(started()[0]!.firstMessage).not.toContain('git worktree')
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(itemOf(a.id).phase).toBe('done'))
+      expect(checkCalls[0]!.cwd).toBe(plain)
+      // No worktree, so no changes are counted.
+      expect(itemOf(a.id).changes).toBeNull()
+    } finally {
+      rmSync(plain, { recursive: true, force: true })
+    }
+  })
+
+  it('fails an item whose folder is gone, whose model cannot start, or whose session is refused, and the next still starts', async () => {
+    mkdirSync(join(repo, 'untracked'))
+    const missing = add({ folder: join(repo, 'gone') })
+    const retired = add({ model: 'retired-model' })
+    const good = add()
+    // Never committed: its worktree has no such folder, and what was made for it is removed.
+    const untracked = add({ folder: join(repo, 'untracked') })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(missing.id)).toMatchObject({ phase: 'failed', phaseDetail: `Folder not found: ${join(repo, 'gone')}` }))
+    await waitUntil(() => expect(itemOf(retired.id)).toMatchObject({ phase: 'failed', phaseDetail: 'retired-model is no longer offered' }))
+    await waitUntil(() =>
+      expect(itemOf(untracked.id)).toMatchObject({ phase: 'failed', phaseDetail: "The worktree has no untracked: it is not in the repository's last commit, so commit it first" }),
+    )
+    expect(git(repo, 'worktree', 'list')).not.toContain(untracked.id)
+    expect(git(repo, 'branch', '--list', `orbit/shift-${untracked.id}`)).toBe('')
+    await waitUntil(() => expect(itemOf(good.id).phase).toBe('working'))
+    expect(started()).toHaveLength(1)
+    // A session its provider refuses fails with the provider's reason.
+    claude.startError = new Error('Claude is not signed in')
+    const refused = add({ task: 'Refused' })
+    const run2 = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(getRun(db, run2.id)!.items[0]).toMatchObject({ id: refused.id, phase: 'failed', phaseDetail: expect.stringContaining('Claude is not signed in') }))
+  })
+
+  it('stops a run: sessions are interrupted, a running check is aborted, and waiting items are stopped', async () => {
+    const all = [add({ check: 'npm test' }), add(), add(), add(), add()]
+    const run = runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(started()).toHaveLength(3))
+    checkHeld = true
+    finish(itemOf(all[0]!.id).runId!)
+    await waitUntil(() => expect(itemOf(all[0]!.id).phase).toBe('checking'))
+    await waitUntil(() => expect(checkCalls).toHaveLength(1))
+    const working = [all[1]!, all[2]!].map((i) => itemOf(i.id).runId!)
+    await runner.stop(run.id)
+    expect(items().map((i) => i.phase)).toEqual(['stopped', 'stopped', 'stopped', 'stopped', 'stopped'])
+    expect(checksAborted).toBe(1)
+    expect(claude.callsOf('interrupt').map((c) => c.runId).sort()).toEqual([...working].sort())
+    expect(getRun(db, run.id)).toMatchObject({ stopped: true })
+    expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id])
+    // The aborted check records nothing, and the stopped sessions' turn ends move nothing.
+    expect(itemOf(all[0]!.id).check).toBeNull()
+    await waitUntil(() => expect(working.map((id) => getSession(db, id)!.status)).toEqual(['interrupted', 'interrupted']))
+    await runner.drain(all[1]!.id)
+    expect(items().map((i) => i.phase)).toEqual(['stopped', 'stopped', 'stopped', 'stopped', 'stopped'])
+    expect(started()).toHaveLength(3)
+    expect(holds).toBe(0)
+  })
+
+  describe('Night shift on its schedule', () => {
+    // Wednesday 2026-12-09 in Chicago (UTC-6): Night shift at 01:00 is 07:00 UTC; the workday starts at 09:00, 15:00 UTC.
+    const at = (hour: number) => Date.UTC(2026, 11, 9, hour + 6)
+
+    it('starts once for a slot Orbit was not running for, while its cutoff has not passed', async () => {
+      const [a, b] = [add(), add()]
+      clock = at(3)
+      await runner.reconcile()
+      const state = shiftsState(db)
+      expect(state.active).toHaveLength(1)
+      expect(state.active[0]).toMatchObject({ name: 'Night shift', startedAt: new Date(at(3)).toISOString() })
+      expect(rowOf(a.id).stopStartingAt).toBe(at(9))
+      expect(state.active[0]!.items.map((i) => i.id)).toEqual([a.id, b.id])
+      // The slot it started for is used up.
+      expect(getSetting(db, 'shifts.nightSlot')).toBe(String(at(1)))
+      expect(state.groups[0]).toMatchObject({ id: NIGHT_GROUP_ID, items: [] })
+      await waitUntil(() => expect(started()).toHaveLength(2))
+      // A second catch-up that night starts nothing, even with something new in Night shift.
+      const c = add()
+      await runner.reconcile()
+      expect(db.prepare('SELECT count(*) AS n FROM shift_runs').get()).toEqual({ n: 1 })
+      expect(shiftsState(db).groups[0]!.items.map((i) => i.id)).toEqual([c.id])
+      // Its next start is the next night's.
+      expect(runner.nextNight()).toBe(at(25))
+    })
+
+    it('uses up a slot that came while Night shift was empty: work added after it waits for the next night', async () => {
+      clock = at(1) + 60_000
+      await runner.reconcile()
+      expect(shiftsState(db).active).toEqual([])
+      // Added that morning, then a wake, an unlock or a relaunch before the cutoff: nothing starts.
+      const a = add()
+      clock = at(3)
+      await runner.reconcile()
+      // A runner of the next launch sees the same.
+      runner.close()
+      runner = newRunner()
+      await runner.reconcile()
+      expect(db.prepare('SELECT count(*) AS n FROM shift_runs').get()).toEqual({ n: 0 })
+      expect(shiftsState(db).groups[0]!.items.map((i) => i.id)).toEqual([a.id])
+      expect(started()).toHaveLength(0)
+      // The next night's slot starts it.
+      clock = at(25) + 60_000
+      await runner.reconcile()
+      expect(shiftsState(db).active[0]!.items.map((i) => i.id)).toEqual([a.id])
+    })
+
+    it('starts on its timer when its time comes', async () => {
+      const a = add()
+      clock = at(1) - 300
+      await runner.pump()
+      expect(shiftsState(db).active).toEqual([])
+      // The timer armed for 01:00 fires with the clock there.
+      clock = at(1) + 1
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      expect(shiftsState(db).active[0]).toMatchObject({ name: 'Night shift', startedAt: new Date(at(1) + 1).toISOString() })
+      expect(rowOf(a.id).stopStartingAt).toBe(at(9))
+    })
+
+    it('stops starting items on its timer at the cutoff', async () => {
+      const all = [add(), add(), add(), add()]
+      clock = at(9) - 300
+      runner.start(NIGHT_GROUP_ID)
+      await runner.pump()
+      await waitUntil(() => expect(started()).toHaveLength(3))
+      expect(itemOf(all[3]!.id).phase).toBe('waiting')
+      // Nothing else moves the runner: the timer armed for the cutoff does.
+      clock = at(9)
+      await waitUntil(() => expect(itemOf(all[3]!.id).phase).toBe('not_started'))
+      expect(started()).toHaveLength(3)
+    })
+
+    it('stops starting items 12 hours on when Settings > Schedule has no work day', async () => {
+      schedule = { ...schedule, days: [] }
+      const a = add()
+      clock = at(3)
+      runner.start(NIGHT_GROUP_ID)
+      expect(rowOf(a.id).stopStartingAt).toBe(at(15))
+    })
+
+    it('moved to a time already past today, starts nothing until that time comes again', async () => {
+      const a = add()
+      clock = at(14)
+      await runner.reconcile()
+      expect(shiftsState(db).active).toEqual([])
+      // Moved to 10:00 at 14:00: today's 10:00 is not a slot Orbit missed.
+      settings = { ...settings, nightTime: '10:00' }
+      await runner.settingsChanged()
+      await runner.reconcile()
+      expect(shiftsState(db).active).toEqual([])
+      expect(runner.nextNight()).toBe(at(34))
+      clock = at(34) + 60_000
+      await runner.reconcile()
+      expect(shiftsState(db).active[0]!.items.map((i) => i.id)).toEqual([a.id])
+    })
+
+    it('starts nothing once the cutoff passed: the items stay in Night shift for the next night', async () => {
+      const [a, b] = [add(), add()]
+      clock = at(10)
+      await runner.reconcile()
+      const state = shiftsState(db)
+      expect(state.active).toEqual([])
+      expect(state.groups[0]!.items.map((i) => i.id)).toEqual([a.id, b.id])
+      expect(started()).toHaveLength(0)
+    })
+
+    it('stops starting items at the cutoff: what still waits is not started, with why when it waited for its folder', async () => {
+      const guarded = commitGuarded()
+      const all = [add({ folder: guarded }), add(), add(), add(), add()]
+      setBackgroundAccess((path) => !path.endsWith('guarded'))
+      clock = at(3)
+      await runner.reconcile()
+      await waitUntil(() => expect(started()).toHaveLength(3))
+      expect(itemOf(all[0]!.id)).toMatchObject({ phase: 'waiting', phaseDetail: waitingForAccess([]) })
+      expect(itemOf(all[4]!.id)).toMatchObject({ phase: 'waiting', phaseDetail: null })
+      clock = at(9)
+      await runner.pump()
+      expect(itemOf(all[0]!.id)).toMatchObject({ phase: 'not_started', phaseDetail: waitingForAccess([]) })
+      expect(itemOf(all[4]!.id)).toMatchObject({ phase: 'not_started', phaseDetail: null })
+      // Sessions already working carry on, and the run finishes once they settle.
+      expect(items().slice(1, 4).map((i) => i.phase)).toEqual(['working', 'working', 'working'])
+      expect(shiftsState(db).active).toHaveLength(1)
+    })
+
+    it('waits on a folder holding one macOS guards, which its session would read', async () => {
+      const plain = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-shift-home-')))
+      try {
+        // Like home, which holds Documents: the folder itself may be read, the guarded one in it not yet.
+        setBackgroundAccess(() => true, () => false, () => [join(plain, 'Documents')])
+        const a = add({ folder: plain })
+        runner.start(NIGHT_GROUP_ID)
+        // A session in its folder would not open Documents, so Documents is named.
+        const why = `Waiting for macOS to let Orbit into ${join(plain, 'Documents')}, in its folder: open a session in it once while you are here`
+        await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'waiting', phaseDetail: why }))
+        expect(started()).toHaveLength(0)
+      } finally {
+        rmSync(plain, { recursive: true, force: true })
+      }
+    })
+
+    it('starts an item that waited for its folder once access arrives', async () => {
+      const a = add({ folder: commitGuarded() })
+      setBackgroundAccess((path) => !path.endsWith('guarded'))
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'waiting', phaseDetail: waitingForAccess([]) }))
+      expect(started()).toHaveLength(0)
+      setBackgroundAccess(() => true)
+      await runner.pump()
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      expect(itemOf(a.id)).toMatchObject({ phase: 'working', phaseDetail: null })
+      expect(rowOf(a.id).workspace).toBe(join(workspacesDir(), a.id, 'guarded'))
+      expect(started()[0]!.cfg.folder).toBe(rowOf(a.id).workspace)
+    })
+  })
+
+  describe('after a restart', () => {
+    /** Stands in a new runner over the same store, as the next launch builds one; the old one quit. */
+    const relaunch = () => {
+      runner.close()
+      runner = newRunner()
+    }
+
+    it('finishes an item left working whose session’s turn ended while Orbit was away', async () => {
+      const a = add({ check: 'npm test' })
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      runner.close()
+      // The turn ends with no runner to hear it.
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(getSession(db, itemOf(a.id).runId!)!.status).toBe('idle'))
+      expect(itemOf(a.id).phase).toBe('working')
+      relaunch()
+      await runner.reconcile()
+      await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'done', check: { result: 'passed' } }))
+      expect(checkCalls).toHaveLength(1)
+    })
+
+    it('runs a check a quit cut off again', async () => {
+      const a = add({ check: 'npm test' })
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      checkHeld = true
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(checkCalls).toHaveLength(1))
+      relaunch()
+      expect(checksAborted).toBe(1)
+      expect(itemOf(a.id)).toMatchObject({ phase: 'checking', check: null })
+      checkHeld = false
+      await runner.reconcile()
+      await waitUntil(() => expect(itemOf(a.id)).toMatchObject({ phase: 'done', check: { result: 'passed' } }))
+      expect(checkCalls).toHaveLength(2)
+    })
+
+    it('starts an item a quit cut off before its session took it again, in its worktree made afresh', async () => {
+      const a = add()
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      const first = rowOf(a.id)
+      writeFileSync(join(first.workspace!, 'value.txt'), 'half done\n')
+      // As if the quit came between its worktree and its session: neither is on the row, and the worktree is on disk.
+      db.prepare('UPDATE shift_items SET run_id = NULL, workspace = NULL, branch = NULL, base_commit = NULL WHERE id = ?').run(a.id)
+      relaunch()
+      await runner.reconcile()
+      await waitUntil(() => expect(started()).toHaveLength(2))
+      await runner.drain(a.id)
+      expect(rowOf(a.id)).toMatchObject({ phase: 'working', workspace: first.workspace, branch: first.branch })
+      expect(rowOf(a.id).runId).not.toBe(first.runId)
+      expect(readFileSync(join(first.workspace!, 'value.txt'), 'utf8')).toBe('old\n')
+    })
+
+    it('puts an item whose start a quit cut off back to wait, removing its worktree', async () => {
+      const a = add()
+      // A quitting supervisor refuses the start, as it does every start once its quit begins.
+      const held = holdStarts(() => {
+        throw new Error('Orbit is quitting')
+      })
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(held.entered).toBe(true))
+      runner.close()
+      held.release()
+      await runner.drain(a.id)
+      expect(rowOf(a.id)).toMatchObject({ phase: 'waiting', runId: null, workspace: null })
+      expect(git(repo, 'worktree', 'list')).not.toContain(a.id)
+      expect(git(repo, 'branch', '--list', `orbit/shift-${a.id}`)).toBe('')
+    })
+
+    it('removes what a crash left of a start no session took, though its item never starts again', async () => {
+      const a = add()
+      const run = runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      const first = rowOf(a.id)
+      // As if Orbit died between its worktree and its session, and is opened again past the run's cutoff.
+      db.prepare('UPDATE shift_items SET run_id = NULL, workspace = NULL, branch = NULL, base_commit = NULL WHERE id = ?').run(a.id)
+      db.prepare('UPDATE shift_runs SET stop_starting_at = ? WHERE id = ?').run(Date.now() - 1000, run.id)
+      relaunch()
+      await runner.reconcile()
+      await waitUntil(() => expect(itemOf(a.id).phase).toBe('not_started'))
+      expect(git(repo, 'worktree', 'list')).not.toContain(a.id)
+      expect(git(repo, 'branch', '--list', first.branch!)).toBe('')
+      expect(started()).toHaveLength(1)
+    })
+
+    it('leaves an item whose session is still starting to that start', async () => {
+      const a = add()
+      // What its session does in its worktree once it has one.
+      const held = holdStarts(() => writeFileSync(join(workspaceRoot(a.id), 'value.txt'), 'session work\n'))
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(held.entered).toBe(true))
+      // A wake or an unlock catches up meanwhile.
+      await runner.reconcile()
+      held.release()
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      await runner.drain(a.id)
+      expect(started()).toHaveLength(1)
+      expect(rowOf(a.id).phase).toBe('working')
+      expect(rowOf(a.id).runId).toBe(itemStarted(started()[0]!).runId)
+      expect(readFileSync(join(workspaceRoot(a.id), 'value.txt'), 'utf8')).toBe('session work\n')
+    })
+
+    it('fails an item left working whose session is gone', async () => {
+      const a = add()
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(started()).toHaveLength(1))
+      await runner.drain(a.id)
+      db.prepare("UPDATE shift_items SET run_id = 'gone-run' WHERE id = ?").run(a.id)
+      relaunch()
+      await runner.reconcile()
+      expect(itemOf(a.id)).toMatchObject({ phase: 'failed', phaseDetail: 'Its session is gone' })
+    })
+  })
+
+  describe('keeping the Mac awake', () => {
+    it('is held while an item works or is checked, and let go once none is', async () => {
+      const a = add({ check: 'npm test' })
+      const run = runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      expect(holds).toBe(1)
+      checkHeld = true
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(checkCalls).toHaveLength(1))
+      expect(holds).toBe(1)
+      await runner.stop(run.id)
+      expect(holds).toBe(0)
+    })
+
+    it('is never held with keep awake off', async () => {
+      settings = { ...settings, keepAwake: false }
+      const a = add()
+      runner.start(NIGHT_GROUP_ID)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      expect(holds).toBe(0)
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(itemOf(a.id).phase).toBe('done'))
+      expect(holds).toBe(0)
+    })
+  })
+
+  it('leaves a session no shift owns alone', async () => {
+    const other = await supervisor.startRun('claude', { text: 'Unrelated', images: [] }, { folder: repo })
+    finish(other.id)
+    await waitUntil(() => expect(getSession(db, other.id)!.status).toBe('idle'))
+    runner.turnEnded(getSession(db, other.id) as Run)
+    expect(changes).toBe(0)
+    expect(logs).toEqual([])
+  })
+})

@@ -81,11 +81,13 @@ export interface ComposerShellProps extends ShellProps {
   resend?: number
   /** Where the session can take extra folders: the `+` menu's Add folder (PlusMenu, useExtraFolders). None without it. */
   folders?: FolderMenu | undefined
+  /** False leaves the `+` menu out: a box that takes words only (the Shifts page's add box). */
+  attach?: boolean
   /**
-   * Run as a shift, beside voice and Send (or Stop): called with the box's text, which stays in the box with its files.
-   * None without it.
+   * Add to a shift, beside voice and Send (or Stop): called with the box's text. Resolving true (added), the words leave
+   * the box, unless more was typed meanwhile; its files stay. None without it.
    */
-  onRunAsShift?: ((text: string) => void) | undefined
+  onAddToShift?: ((text: string) => Promise<unknown>) | undefined
   /**
    * The box's accessible name where another composer shares the screen (Tell Tasks); its Add, Send, Stop and voice
    * buttons name it too (labelled). Absent: "Message", with the plain button names.
@@ -128,7 +130,8 @@ export function ComposerShell({
   resend = 0,
   draft,
   folders,
-  onRunAsShift,
+  attach = true,
+  onAddToShift,
   label,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
@@ -145,6 +148,10 @@ export function ComposerShell({
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
+  const addToShift = async (add: (text: string) => Promise<unknown>) => {
+    const typed = kept.text
+    if ((await add(text)) === true) setText((t) => (t === typed ? '' : t))
+  }
   // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it. Its words are the
   // shell's (git's `@`, a path's `/`), so no menu opens in it.
   const command = onShell ? shellCommand(text) : null
@@ -265,7 +272,8 @@ export function ComposerShell({
   return (
     <div className={styles.wrap}>
       {lead}
-      <div {...attachments.surfaceProps(styles.surface)}>
+      {/* A box that takes words only takes no pasted or dropped files either. */}
+      <div {...(attach ? attachments.surfaceProps(styles.surface) : { className: styles.surface })}>
         <AttachmentStrip attachments={attachments} disabled={sending} />
         <SlashMenu menu={slash} />
         <textarea
@@ -278,7 +286,7 @@ export function ComposerShell({
         />
         <div className={styles.row}>
           <HStack gap="gap-xs" align="center" className={styles.pickers}>
-            <PlusMenu attachments={attachments} folders={folders} disabled={sending} label={label} />
+            {attach && <PlusMenu attachments={attachments} folders={folders} disabled={sending} label={label} />}
             {pickers}
           </HStack>
           {/* The row's right end: the session's cost and the week's ratio, then voice and Send. It never wraps, and stays
@@ -288,9 +296,9 @@ export function ComposerShell({
               {cost}
               {ratio && <RatioChip className={styles.ratio} />}
             </span>
-            {onRunAsShift && (
-              <HoverTooltip inline focusable={false} content="Run as a shift">
-                <Button hierarchy="ghost" size="sm" iconOnly startIcon={<MoonStar />} aria-label="Run as a shift" onClick={() => onRunAsShift(text)} />
+            {onAddToShift && (
+              <HoverTooltip inline focusable={false} content="Add to a shift">
+                <Button hierarchy="ghost" size="sm" iconOnly startIcon={<MoonStar />} aria-label="Add to a shift" onClick={() => void addToShift(onAddToShift)} />
               </HoverTooltip>
             )}
             {voice.available && <VoiceControls voice={voice} label={label} />}

@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
-import { AGENTS, BOARD, FOR_YOU, sessionView, SITES, viewFromKey, viewKey } from '../../src/renderer/views'
+import { AGENTS, BOARD, FOR_YOU, hasComposer, sessionView, shiftRunView, SHIFTS, SITES, viewFromKey, viewKey } from '../../src/renderer/views'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 
 describe('views', () => {
@@ -11,6 +11,11 @@ describe('views', () => {
     expect([viewKey(BOARD), viewKey(FOR_YOU), viewKey(AGENTS), viewKey(SITES)]).toEqual(['board', 'for-you', 'agents', 'sites'])
     expect(viewFromKey(null)).toEqual(BOARD)
     expect(viewFromKey('')).toEqual(BOARD)
+  })
+
+  it('a view keeps a composer on Home, Tasks, a thread and the Shifts queue, but not on a run’s brief, Agents or Sites', () => {
+    expect([BOARD, FOR_YOU, sessionView({ type: 'run', id: 'r1' }), SHIFTS].map(hasComposer)).toEqual([true, true, true, true])
+    expect([shiftRunView('run-1'), AGENTS, SITES].map(hasComposer)).toEqual([false, false, false])
   })
 
   it('a stored key that names no view is the board', () => {

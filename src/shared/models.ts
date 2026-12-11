@@ -393,6 +393,15 @@ export function choiceForModel(modelId: string, fast = false, from?: Pick<AgentC
   return { provider: model.provider, model: model.id, effort, fast: fast && model.fast === true }
 }
 
+/**
+ * A stored model (its key, as settings keep it) and effort as a choice to start on; undefined when Orbit no longer lists
+ * the model or has retired it, so a stored choice never starts, or shows as picked, on a model that cannot start.
+ */
+export function storedChoice(model: string, effort: string | null): AgentChoice | undefined {
+  const found = findModel(model)
+  return found && !found.retired ? choiceForModel(found.id, false, { effort }, found.provider) : undefined
+}
+
 /** Whether the model offers fast mode; false for a model outside the catalog. */
 export const supportsFast = (id: string, provider?: Provider): boolean => findModel(id, provider)?.fast === true
 

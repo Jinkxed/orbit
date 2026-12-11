@@ -1,12 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import {
+  AGENT_DEFAULT_KEY,
   AGENT_PREFERRED_KEY,
+  type AgentDefault,
+  effectiveHidden,
   type AgentDetection,
   type AgentPresence,
   type DetectedAgents,
   HIDDEN_KEY,
   ONBOARDED_KEY,
   ONBOARDING_PENDING_KEY,
+  parseAgentDefault,
   parseHidden,
   preferredAgent,
   type SetupState,
@@ -14,7 +18,10 @@ import {
   wasOnboarded,
   withHidden,
 } from '../shared/agents'
-import { type CliProvider, isCliProvider, type Provider } from '../shared/types'
+import { findModel, type ModelInfo, startingChoice } from '../shared/models'
+import { onUnlessOff } from '../shared/onOff'
+import { OPENROUTER_SHOWN_KEY } from '../shared/openrouter'
+import { type AgentChoice, type CliProvider, isCliProvider, type Provider } from '../shared/types'
 import { codexBinPath } from './providers/codex/binary'
 import { childPath, findOnPath, isExecutable } from './providers/common'
 import { getSetting, setSetting } from './store/settings'
@@ -154,3 +161,29 @@ export const readSetupState = (db: DatabaseSync, detected: DetectedAgents | null
 /** The agent defaults follow (preferredAgent), from the stored preferred agent and `detected`, hidden ones read as missing. */
 export const readPreferredAgent = (db: DatabaseSync, detected: DetectedAgents | null): CliProvider =>
   preferredAgent(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))
+
+/**
+ * The Settings default (AGENT_DEFAULT_KEY) with the model it names (with Gemini preferred, its Gemini model first), or
+ * null when none is saved, Orbit knows no such model, or the model is on OpenRouter while OpenRouter is hidden (no key:
+ * a start on it would fail, OPENROUTER_NO_KEY).
+ */
+export function savedAgentDefault(db: DatabaseSync): { saved: AgentDefault; model: ModelInfo } | null {
+  const saved = parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))
+  if (!saved) return null
+  const model = getSetting(db, AGENT_PREFERRED_KEY) === 'gemini' ? (findModel(saved.model, 'gemini') ?? findModel(saved.model)) : findModel(saved.model)
+  if (!model || (model.route && !onUnlessOff(getSetting(db, OPENROUTER_SHOWN_KEY)))) return null
+  return { saved, model }
+}
+
+/**
+ * What a session Orbit starts with no model named starts on, as Home and the shift add box show the default
+ * (useStartingChoice, so what starts is what was shown): the preferred agent's starting model (startingChoice), the
+ * Settings default when it is that agent's. A preferred agent that fell back (the stored one hidden or not installed)
+ * drops the default saved beside the stored one, as useAgents does.
+ */
+export function defaultAgentChoice(db: DatabaseSync, detected: DetectedAgents | null): AgentChoice {
+  const preferred = readPreferredAgent(db, detected)
+  const stored = getSetting(db, AGENT_PREFERRED_KEY)
+  const found = stored && preferred !== stored ? null : savedAgentDefault(db)
+  return startingChoice(preferred, found?.saved ?? null)
+}

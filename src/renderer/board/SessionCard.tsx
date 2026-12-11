@@ -118,7 +118,7 @@ export interface SessionCardProps {
   /** Opens its thread inside Orbit. */
   onView(row: OutsideRow): void
   /** Shows its shift (row.shift) on the Shifts tab; without it the card shows no shift line. */
-  onViewShift?(shiftId: string): void
+  onViewShift?(shiftRunId: string): void
   /** Opens it in the app it lives in (when it has one). */
   onOpen(id: string): Promise<unknown>
   /** Marks it done, or not done. */

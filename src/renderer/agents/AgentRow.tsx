@@ -219,10 +219,10 @@ function Cell({ children }: { children: ReactNode }) {
 /**
  * One background job running now, on the same columns: the brand mark and the job's name with its session (over the
  * schedule's and switch's columns, which a job has none of), then "Running 12m", and the arrow that goes to the session
- * in Orbit. The session's title goes there too. A shift's worker reads "Shift work in X", what its item is doing in
- * place of the time, and View shift.
+ * in Orbit. The session's title goes there too. A shift item's session reads "Night shift in X", what the item is doing
+ * in place of the time, and View shift.
  */
-export function RunningRow({ job, now, onGoTo, onViewShift }: { job: RunningJob; now: number; onGoTo(job: RunningJob): void; onViewShift?(shiftId: string): void }) {
+export function RunningRow({ job, now, onGoTo, onViewShift }: { job: RunningJob; now: number; onGoTo(job: RunningJob): void; onViewShift?(shiftRunId: string): void }) {
   const shift = job.shift
   return (
     <li className={styles.row} aria-label={`${job.label} in ${job.session}`}>
@@ -258,7 +258,7 @@ export function RunningRow({ job, now, onGoTo, onViewShift }: { job: RunningJob;
         </span>
         {shift && onViewShift ? (
           <span className={styles.cell}>
-            <Button hierarchy="ghost" size="xs" onClick={() => onViewShift(shift.shiftId)}>
+            <Button hierarchy="ghost" size="xs" onClick={() => onViewShift(shift.shiftRunId)}>
               View shift
             </Button>
           </span>

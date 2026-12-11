@@ -1,45 +1,17 @@
-import { shiftCounts, type ShiftView } from '../../shared/shifts'
+import { nightWords, runSummary, type ShiftRun, type ShiftSettings } from '../../shared/shifts'
 import { formatWhen } from '../../shared/status'
-import { plural } from '../../shared/text'
-import { nextWords } from '../agents/words'
 
-/** A shift's time in local time: one still to come as Agents says a next run ("tomorrow 8:00 AM"), one past as a card's. */
-export const shiftTime = (iso: string, now: number): string => (Date.parse(iso) > now ? nextWords(iso, now) : formatWhen(iso, now))
+/** The day a run started, in local time: "Dec 10". */
+export const runDay = (run: Pick<ShiftRun, 'startedAt'>): string => new Date(run.startedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 
-/**
- * When a shift runs, in one line: an upcoming one when it starts and when it stops starting work, an active one when it
- * started and that cutoff, a past one when it started and when it finished (or was stopped).
- */
-export function shiftTimeLine(shift: Pick<ShiftView, 'state' | 'startsAt' | 'stopStartingAt' | 'finishedAt' | 'cancelledAt'>, now: number): string {
-  const cutoff = `Stop starting work at ${shiftTime(shift.stopStartingAt, now)}`
-  if (shift.state === 'upcoming') return `Starts ${shiftTime(shift.startsAt, now)} · ${cutoff}`
-  if (shift.state === 'active') return `Started ${shiftTime(shift.startsAt, now)} · ${cutoff}`
-  const end = shift.cancelledAt ? `Stopped ${shiftTime(shift.cancelledAt, now)}` : shift.finishedAt ? `Finished ${shiftTime(shift.finishedAt, now)}` : cutoff
-  return `Started ${shiftTime(shift.startsAt, now)} · ${end}`
-}
+/** A running run's line: "Night shift · started 1:00 AM · 2 of 5 done" (an older start says its day too). */
+export const runningLine = (run: ShiftRun, now: number): string => `${run.name} · started ${formatWhen(run.startedAt, now)} · ${runSummary(run)}`
 
-/** How many items wait on Chad, in words: "1 needs you", "3 need you". */
-export const needsYouWords = (count: number): string => plural(count, 'needs you', 'need you')
+/** A past run's line: "Dec 10 · Night shift · 4 of 5 done · 1 needs you", with "Stopped" when the user stopped it. */
+export const pastLine = (run: ShiftRun): string => [runDay(run), run.name, runSummary(run), run.stopped && 'Stopped'].filter(Boolean).join(' · ')
 
-/**
- * A shift's counts in words (shiftCounts), the ones above zero: "3 items · 2 need you · 1 ready". The item count shows
- * only beside others: a shift of one item says nothing by it.
- */
-export function countsLine(shift: Pick<ShiftView, 'items'>): string {
-  const { needsYou, ready, active, total } = shiftCounts(shift)
-  return [
-    total > 1 && plural(total, 'item', 'items'),
-    needsYou > 0 && needsYouWords(needsYou),
-    ready > 0 && `${ready} ready`,
-    active > 0 && `${active} working`,
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
+/** A brief's header: "Night shift · Dec 10 · 4 of 5 done · 1 needs you". */
+export const briefTitle = (run: ShiftRun): string => `${run.name} · ${runDay(run)} · ${runSummary(run)}`
 
-/** A shift list row's short line: when (its cutoff while it can still start work, else when it ended or starts). */
-export function listWhen(shift: Pick<ShiftView, 'state' | 'startsAt' | 'stopStartingAt' | 'finishedAt' | 'cancelledAt'>, now: number): string {
-  if (shift.state === 'upcoming') return `Starts ${shiftTime(shift.startsAt, now)}`
-  if (shift.state === 'active') return `Until ${shiftTime(shift.stopStartingAt, now)}`
-  return shiftTime(shift.cancelledAt ?? shift.finishedAt ?? shift.stopStartingAt, now)
-}
+/** The page header's line: "Night shift · 1:00 AM, every day", or "Night shift is off" with no day on. */
+export const nightLine = (s: Pick<ShiftSettings, 'nightTime' | 'nightDays'>): string => (s.nightDays.length === 0 ? 'Night shift is off' : `Night shift · ${nightWords(s)}`)

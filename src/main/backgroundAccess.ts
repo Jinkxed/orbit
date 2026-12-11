@@ -32,14 +32,18 @@ export function mayTouchEverything(): boolean {
   return allAllowed()
 }
 
+/** The guarded roots under `path` background work may not touch yet: a folder above one (home) holds it. */
+export function heldBackUnder(path: string): string[] {
+  const above = `${path.replace(/\/+$/, '').toLowerCase()}/`
+  return heldBack().filter((root) => root.toLowerCase().startsWith(above))
+}
+
 /**
  * Whether background work may touch `path` and everything under it: a folder above a guarded root not granted yet (home,
  * a repository rooted at ~) holds that root, and a walk of it (git status) would go in.
  */
 export function mayTouchTree(path: string): boolean {
-  if (!mayTouchInBackground(path)) return false
-  const above = `${path.replace(/\/+$/, '').toLowerCase()}/`
-  return !heldBack().some((root) => root.toLowerCase().startsWith(above))
+  return mayTouchInBackground(path) && heldBackUnder(path).length === 0
 }
 
 /**

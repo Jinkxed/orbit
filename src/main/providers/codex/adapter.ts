@@ -7,7 +7,7 @@ import { CODEX_COMMANDS, type ReportedCommand, type SlashCall } from '../../../s
 import { collectStderr, EventHub, STDERR_TAIL, withStderr } from '../common'
 import type { ChildLike } from '../common'
 import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
-import type { ContainedExecution, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
+import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutOpenTurn } from './rollout'
@@ -41,7 +41,6 @@ import type { WsLines } from './wsLines'
 import { joinInFlight, serialByKey } from '../../serial'
 import { unlessAborted, waitAtMost, withDeadline } from '../../timeout'
 import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { codexContained } from './contained'
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
@@ -375,12 +374,11 @@ interface Session {
    */
   keyUnchecked?: boolean
   /**
-   * The run's working folder, whose skills Orbit's turns load (skills/extraRoots/set) unless the run is tool-less or
-   * contained (skillsFolder).
+   * The run's working folder, whose skills Orbit's turns load (skills/extraRoots/set) unless the run is tool-less
+   * (skillsFolder).
    */
   folder: string
   tools?: 'none'
-  contained?: ContainedExecution
   /** The thread's goal is active (thread/goal/updated): Stop pauses it, or Codex starts its next turn toward it. */
   goalActive: boolean
   /**
@@ -971,7 +969,7 @@ export class CodexAdapter implements ProviderAdapter {
    * Whose skills a turn the terminal starts on `thread` loads (terminalGate): the folder the call names (the first of
    * its `environments`, the turn's own, else its `cwd`), else the one Codex works in for the thread now (its selected
    * environment's, else its cwd: a turn's folder stays for the turns after it), read from Codex. Of a thread Orbit runs,
-   * or the run's own, a tool-less or contained run's load none (skillsFolder). A read Codex refuses refuses the turn.
+   * or the run's own, a tool-less run's load none (skillsFolder). A read Codex refuses refuses the turn.
    */
   private async threadFolder(thread: string, p: Record<string, unknown>, cfg: RunConfig & { nativeRef: string }, ended: AbortSignal): Promise<string | null> {
     const env = Array.isArray(p['environments']) && isRecord(p['environments'][0]) ? p['environments'][0]['cwd'] : undefined
@@ -985,7 +983,7 @@ export class CodexAdapter implements ProviderAdapter {
       folder = read.environments?.[0]?.cwd ?? read.cwd
     }
     const run = [...this.sessions.values()].find((s) => s.threadId === thread) ?? (thread === cfg.nativeRef ? cfg : null)
-    return run ? skillsFolder({ folder, tools: run.tools, contained: run.contained }) : folder
+    return run ? skillsFolder({ folder, tools: run.tools }) : folder
   }
 
   /**
@@ -1113,15 +1111,14 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /**
-   * A tool-less run (cfg.tools 'none') starts or resumes under the housekeeping lockdown, and a shift worker
-   * (cfg.contained) under its fence (codexContained), each with the user's MCP servers off (listed through the timed
-   * path, cached until config.toml changes); any other run gets its permission profile.
+   * A tool-less run (cfg.tools 'none') starts or resumes under the housekeeping lockdown, with the user's MCP servers
+   * off (listed through the timed path, cached until config.toml changes); any other run gets its permission profile.
    */
   private async permissions(cfg: RunConfig): Promise<Pick<ThreadStartParams, 'sandbox' | 'permissions' | 'approvalPolicy' | 'approvalsReviewer' | 'config'>> {
-    if (cfg.tools !== 'none' && !cfg.contained) return codexPermissions(cfg.permissionProfile, this.env)
+    if (cfg.tools !== 'none') return codexPermissions(cfg.permissionProfile, this.env)
     const rpc = await this.connect()
     const userServers = await this.userServers((m, p) => this.request(rpc, m, p), codexConfigPath(this.env))
-    return cfg.contained ? codexContained(cfg.folder, cfg.contained, userServers) : codexLockdown(userServers)
+    return codexLockdown(userServers)
   }
 
   /**
@@ -1630,8 +1627,6 @@ export class CodexAdapter implements ProviderAdapter {
    *   start rather than give a thread Chrome it was set not to have.
    */
   private async threadServers(cfg: RunConfig): Promise<Pick<ThreadStartParams, 'config'>> {
-    // A shift worker's one server is in its fence's config (codexContained); a config here would replace that whole.
-    if (cfg.contained) return {}
     const tools = sessionToolsFor(cfg, 'codex')
     const servers: Record<string, JsonValue> = {}
     if (tools) servers[SESSION_TOOLS_SERVER] = { ...tools, tool_timeout_sec: CALL_LIMIT_S.codex }
@@ -2091,7 +2086,6 @@ export class CodexAdapter implements ProviderAdapter {
       threadId,
       folder: cfg.folder,
       ...(cfg.tools ? { tools: cfg.tools } : {}),
-      ...(cfg.contained ? { contained: cfg.contained } : {}),
       goalActive: false,
       ownTurn: null,
       title: cfg.title ?? UNTITLED,

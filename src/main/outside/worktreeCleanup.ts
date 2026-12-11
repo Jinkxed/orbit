@@ -3,8 +3,7 @@ import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
 import { git, squashMerged } from '../git/cli'
-import { isInside, realOrSelf } from '../paths'
-import { filledSubmodules, headSubmodules, workspaceGitEnv, workspacesDir } from '../shifts/workspace'
+import { isInside } from '../paths'
 import { listProcesses } from './liveness'
 
 /** How long a remote branch delete may take before it counts as failed. */
@@ -106,11 +105,6 @@ async function deleteMergedRemote(common: string, branch: string, upstream: Upst
  * running inside it is kept untouched and reported. Refuses (throws) anything but a linked worktree's root, so a main
  * checkout is never removed. A remote delete that fails after the local removal throws, saying what was removed.
  * `running` counts the processes inside; the default reads every process's working directory (a system-wide lsof).
- * A shift's workspace (under Orbit's data root) is a folder a worker wrote, handed back or not: its status and its
- * removal (a plain remove runs a status of its own inside) run no hook, fsmonitor or filter program (workspaceGitEnv),
- * and no git inside its submodules (a submodule's own config can name a program git runs, as the user), so the check
- * skips submodules and counts each one holding anything as uncommitted, which leaves its removal to the forced remove,
- * which reads nothing inside it.
  */
 export async function cleanUpWorktree(
   { name, path }: Worktree,
@@ -119,9 +113,6 @@ export async function cleanUpWorktree(
 ): Promise<WorktreeCleanup> {
   if (!existsSync(path)) return { status: 'none' }
   const real = realpathSync(path) // git and lsof report resolved paths
-  const workerWritable = isInside(realOrSelf(workspacesDir()), real)
-  /** For the git that reads the worktree's files: in a shift's workspace, none of the programs its config names. */
-  const readsFiles = workerWritable ? { env: await workspaceGitEnv(real) } : {}
   const [gitDir, common, top] = (
     await git(real, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir', '--show-toplevel'])
   ).split('\n')
@@ -133,14 +124,10 @@ export async function cleanUpWorktree(
   /** The reason of a lock this cleanup took off (git keeps it as the file `locked`), to put back if the remove fails. */
   let lockReason: string | null = null
   if (!force) {
-    const [status, unsaved, filled] = await Promise.all([
-      workerWritable ? git(real, ['status', '--porcelain', '--ignore-submodules=all'], readsFiles) : git(real, ['status', '--porcelain']),
-      unsavedCommits(real, common, branch, upstream),
-      workerWritable ? headSubmodules(real).then((submodules) => filledSubmodules(real, submodules)) : [],
-    ])
+    const [status, unsaved] = await Promise.all([git(real, ['status', '--porcelain']), unsavedCommits(real, common, branch, upstream)])
     // After the git checks, not beside them: their own git processes run inside the worktree and would count.
     const inside = await running(real)
-    const uncommitted = (status ? status.split('\n').length : 0) + filled.length
+    const uncommitted = status ? status.split('\n').length : 0
     if (uncommitted || unsaved || inside) return { status: 'kept', name, branch, uncommitted, unsaved, running: inside }
     // Claude Code locks the worktrees it makes for agents and background sessions (a `claude -p` run leaves the lock),
     // and a plain remove refuses a locked one. Unlocked only now that nothing would be lost and nothing runs inside; a
@@ -154,7 +141,7 @@ export async function cleanUpWorktree(
 
   // Run from the repo's own git dir: never from inside the folder being removed.
   try {
-    await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real], readsFiles)
+    await git(common, ['worktree', 'remove', ...(force ? ['--force', '--force'] : []), real])
   } catch (err) {
     // A refused remove (one holding submodules, say) leaves the worktree as it was, lock and all.
     if (lockReason !== null) {

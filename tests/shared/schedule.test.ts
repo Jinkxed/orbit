@@ -5,6 +5,7 @@ import {
   formatHours,
   nextWorkdayStart,
   parseSchedule,
+  previousWorkdayStart,
   scheduledMs,
   weekHours,
   weekStart,
@@ -207,6 +208,37 @@ describe('nextWorkdayStart', () => {
 
   it('a start the clock skips (02:30 on the spring change) comes at the change, 03:00 PDT', () => {
     expect(nextWorkdayStart({ ...la, days: [0], start: '02:30' }, at('2026-03-07T20:00:00Z'))).toBe(at('2026-03-08T10:00:00Z'))
+  })
+})
+
+describe('previousWorkdayStart', () => {
+  // Every day at 01:00 in Chicago (CST, UTC-6 in December): 01:00 on Thursday 2026-12-10 is 07:00Z.
+  const night: WorkSchedule = { days: [0, 1, 2, 3, 4, 5, 6], start: '01:00', end: '23:59', timeZone: 'America/Chicago' }
+
+  it("is today's start once it has come, the start itself included", () => {
+    expect(previousWorkdayStart(night, at('2026-12-10T09:00:00Z'))).toBe(at('2026-12-10T07:00:00Z'))
+    expect(previousWorkdayStart(night, at('2026-12-10T07:00:00Z'))).toBe(at('2026-12-10T07:00:00Z'))
+  })
+
+  it("is the day before's start before today's has come", () => {
+    // 00:30 local on Thursday.
+    expect(previousWorkdayStart(night, at('2026-12-10T06:30:00Z'))).toBe(at('2026-12-09T07:00:00Z'))
+  })
+
+  it('skips days that are not work days, back as far as a week', () => {
+    // Monday to Friday 09:00 in Los Angeles; from Sunday it is Friday's.
+    expect(previousWorkdayStart(la, at('2026-12-13T20:00:00Z'))).toBe(at('2026-12-11T17:00:00Z'))
+    // The only work day is today, before its start: last week's.
+    expect(previousWorkdayStart({ ...la, days: [4] }, at('2026-12-10T16:00:00Z'))).toBe(at('2026-12-03T17:00:00Z'))
+  })
+
+  it('is null with no work days', () => {
+    expect(previousWorkdayStart({ ...night, days: [] }, at('2026-12-10T09:00:00Z'))).toBeNull()
+  })
+
+  it('places the start by local time across the DST changes', () => {
+    // Monday 2026-03-09 08:00 PDT (15:00Z) looks back to Friday 2026-03-06 09:00 PST (17:00Z).
+    expect(previousWorkdayStart(la, at('2026-03-09T15:00:00Z'))).toBe(at('2026-03-06T17:00:00Z'))
   })
 })
 

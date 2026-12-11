@@ -9,7 +9,7 @@ import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
 import type { DotStatus } from './dot'
 import type { ModelRoute, OpenRouterStatus } from './openrouter'
-import type { ShiftDraft, ShiftLink, ShiftReadiness, ShiftView } from './shifts'
+import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftLink, ShiftRun, ShiftsState } from './shifts'
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
@@ -104,7 +104,7 @@ export type ChangeEvent =
   | { kind: 'dot' }
   /** OpenRouter's key was saved or removed, or its spend read again; openrouter.status() reads it. */
   | { kind: 'openrouter' }
-  /** A shift or one of its items changed (confirmed, dispatched, checked, a decision, a stop); shifts.list() reads them. */
+  /** A shift group, item or run changed (added, moved, started, an item's state, a stop); shifts.state() reads them. */
   | { kind: 'shifts' }
   /** A notification was added, or they were marked read; notifications.list() reads them. */
   | { kind: 'notifications' }
@@ -458,7 +458,7 @@ export interface OutsideRow {
   step?: SessionStep
   /** What its work would cost at API list prices, from its record's token usage; absent until read or when none. */
   cost?: SessionCost
-  /** Its shift: the worker's own item, or on the thread a shift was handed off from, that shift; absent when none. */
+  /** Its shift: on an item's own session, that item; on the thread an item was added from, that item; absent when none. */
   shift?: ShiftLink
 }
 
@@ -637,24 +637,28 @@ export interface OrbitBridge {
     /** Removes the saved key; OPENROUTER_API_KEY from the shell, when set, is used again. */
     removeKey(): Promise<OpenRouterStatus>
   }
-  /** Shifts: handoffs to a contained worker, checked by Orbit and handed back for review (the `shifts` change event). */
+  /** Shifts: work queued in groups and run later as ordinary sessions (the `shifts` change event). */
   shifts: {
-    /** The newest shifts first, then every older one with an item waiting on Chad. */
-    list(): Promise<ShiftView[]>
-    /** One shift by its id, listed or not; null when there is none. */
-    get(shiftId: string): Promise<ShiftView | null>
-    /** Whether a folder can hold a shift's isolated workspace, and what uncommitted work it would leave out. */
-    readiness(folder: string): Promise<ShiftReadiness>
-    /** Confirms a handoff: the shift is saved and its work starts when due. Rejects with why when the draft is not valid. */
-    confirm(draft: ShiftDraft): Promise<ShiftView>
-    /** Stop shift: pending work is cancelled and active work stopped; finished work stays for review. */
-    stop(shiftId: string): Promise<void>
-    /** Answers a reserved decision; the worker resumes with it while the shift's window is open. */
-    answer(decisionId: string, answer: string): Promise<void>
-    /** Takes the item's worker over: Orbit stops dispatching it and the engineer drives its session. */
-    takeOver(itemId: string): Promise<boolean>
-    /** Records the engineer's review of a handed-back item. */
-    review(itemId: string, review: 'accepted' | 'rework'): Promise<void>
+    /** The groups with their items, the Queued items, the running and past runs, and when Night shift next starts. */
+    state(): Promise<ShiftsState>
+    /** One run by its id, recent or not; null when there is none. */
+    run(shiftRunId: string): Promise<ShiftRun | null>
+    /** Adds an item (to Night shift, a custom group, or Queued). Rejects with why when it is not valid. */
+    add(item: NewShiftItem): Promise<ShiftItem>
+    /** Edits an item still waiting in a group or Queued. Rejects with why when the edit is not valid. */
+    update(itemId: string, patch: ShiftItemPatch): Promise<void>
+    /** Takes an item out for good, from a group or Queued. */
+    remove(itemId: string): Promise<void>
+    /** Moves an item to a group, or to Queued (null); an empty custom group it leaves goes away. */
+    move(itemId: string, groupId: string | null): Promise<void>
+    /** Makes a custom group of items (an item dropped on another): they leave the groups they were in. */
+    group(name: string, itemIds: string[]): Promise<ShiftGroup>
+    /** Renames a custom group. */
+    rename(groupId: string, name: string): Promise<void>
+    /** Starts a group now: its items become a run. Rejects with why (an empty group, one already running). */
+    start(groupId: string): Promise<ShiftRun>
+    /** Stops a run: working sessions are stopped, what has not started is not started. */
+    stop(shiftRunId: string): Promise<void>
   }
   /** Where session history lives on this Mac (Settings > Export). */
   storage: {
@@ -1022,11 +1026,6 @@ export interface Run {
   /** Started in fast mode (only ever true on a model that offers it). */
   fast: boolean
   permissionProfile: PermissionProfile
-  /**
-   * 'shift' for a shift worker: Orbit's dispatcher started it under a contained execution route (RunConfig.contained),
-   * which every start, resume and reattach applies. Absent for every other run.
-   */
-  execution?: 'shift'
   folder: string
   /** Folders it works in beside its main one (absolute, validated in main); empty when none. */
   extraFolders: string[]
