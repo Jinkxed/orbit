@@ -21,13 +21,14 @@
 }
 
 /* A popup's anchor: the menu positions against it, and its trigger (a select) keeps its own width instead of the
-   design system's full width. */
+   design system's full width. An icon-only button keeps its own: as wide as it is tall (an auto width would show the
+   label padding its fixed width hides). */
 .menuRoot {
   position: relative;
   display: inline-flex;
   flex: none;
 }
 
-.menuRoot.menuRoot > :first-child {
+.menuRoot.menuRoot > :first-child:not([data-icon-only]) {
   width: auto;
 }
