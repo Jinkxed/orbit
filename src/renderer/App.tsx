@@ -21,7 +21,7 @@ import { ForYou } from './foryou/ForYou'
 import { Agents } from './agents/Agents'
 import { liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
-import { useShiftsState } from './shifts/useShifts'
+import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchBar } from './search/Search'
@@ -41,8 +41,8 @@ import { useToday } from './state/useToday'
 import { NavTabs } from './tabs/NavTabs'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
-import { FOLDER_KEY, readPermission, SessionComposer } from './composer/SessionComposer'
-import type { ComposerMode } from './composer/SessionComposer'
+import { readHomeFolder, readPermission, SessionComposer } from './composer/SessionComposer'
+import type { ComposerMode, ShiftTarget } from './composer/SessionComposer'
 import { newDraft, updateDraft, useDrafts } from './composer/drafts'
 import { useStartingChoice } from './composer/send'
 import type { Draft } from './composer/drafts'
@@ -197,6 +197,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const searchRef = useRef<HTMLInputElement>(null)
   // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
   const today = useToday()
+  // Add to a shift from a box that starts work: Open Shifts under the box after it.
+  const shiftTarget: ShiftTarget = { shifts: bridge.shifts, onOpenShifts: () => void orbit.select(SHIFTS) }
   // What Home's and Tasks' prompt boxes send with: each starts a new session.
   const startMode: ComposerMode = {
     kind: 'start',
@@ -205,6 +207,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     chooseFolder: bridge.sessions.chooseFolder,
     checkFolder: bridge.sessions.checkFolder,
     settings: bridge.settings,
+    shift: shiftTarget,
   }
   const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
   // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
@@ -286,7 +289,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // A send starts sessions with the permission Home's prompt box last used, read when the dialog opens.
   const readSendPermission = useCallback(() => readPermission(bridge.settings), [bridge.settings])
   // Its default folder falls back to the one Home's prompt box remembers.
-  const readSendFolder = useCallback(() => bridge.settings.get(FOLDER_KEY), [bridge.settings])
+  const readSendFolder = useCallback(() => readHomeFolder(bridge.settings), [bridge.settings])
   // The title of each run Orbit lists, for the Tasks page's Sent tags and a task's source session.
   const runTitles = useMemo(
     () => new Map(orbit.sessionRows.flatMap((r) => (r.kind === 'run' ? [[r.id, rowTitle(r)] as const] : []))),
@@ -532,6 +535,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         readFolder={readSendFolder}
                         folders={bridge.sessions.folders}
                         chooseFolder={bridge.sessions.chooseFolder}
+                        shift={{ ...shiftTarget, folder: () => defaultShiftFolder(bridge) }}
                         runTitle={runTitle}
                         onOpenRun={(runId) => void orbit.viewSession({ type: 'run', id: runId })}
                         onStartTask={startTask}

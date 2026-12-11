@@ -28,7 +28,7 @@ import type {
 import boardStyles from '../board/Board.module.css'
 import { ColumnHead } from '../board/status'
 import { useFolderList } from '../composer/FolderSet'
-import { SessionComposer } from '../composer/SessionComposer'
+import { SessionComposer, type TellShift } from '../composer/SessionComposer'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useLandOn } from '../state/useFocusFlash'
@@ -101,6 +101,8 @@ export interface ForYouProps {
   /** Recent working folders and the native folder dialog, as Home's prompt box has them. */
   folders(): Promise<string[]>
   chooseFolder(): Promise<string | null>
+  /** Tell Tasks' Add to a shift (its mode's `shift`); not offered without it. */
+  shift?: TellShift
   /** The title of a run a task was sent to, while Orbit lists it; null otherwise. */
   runTitle(runId: string): string | null
   /** Opens a run's thread. */
@@ -166,6 +168,7 @@ export function ForYou({
   readFolder,
   folders,
   chooseFolder,
+  shift,
   runTitle,
   onOpenRun,
   onStartTask,
@@ -483,6 +486,7 @@ export function ForYou({
             onSetExtraFolders: tellFolders.save,
             folders,
             chooseFolder,
+            shift,
           }}
           placeholder="Tell Tasks..."
           voice={voice}

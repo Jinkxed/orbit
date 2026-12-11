@@ -11,7 +11,9 @@ import { isPermissionProfile } from '../../shared/types'
 import type { AgentChoice, OrbitBridge, PermissionProfile } from '../../shared/types'
 import { folderName } from '../board/folders'
 import { errorMessage } from '../../shared/errors'
+import { isHiddenProvider } from '../../shared/agents'
 import { sameFolders } from '../../shared/extraFolders'
+import { NO_SHIFT_FOLDER, shiftable, shiftModelOf } from '../shifts/ShiftLinks'
 import { useAction } from '../state/useAction'
 import { useAgents } from '../state/useAgents'
 import { dotUnavailable } from '../../shared/dot'
@@ -19,7 +21,7 @@ import { useDot } from '../state/useDot'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import type { VoiceStart } from '../views'
 import { useEndSessionVoice } from '../voice/VoiceProvider'
-import { ComposerShell, HELD, type ShellProps } from './ComposerShell'
+import { ComposerShell, HELD, type ShellProps, type ShellShift } from './ComposerShell'
 import { updateDraft, useDraftHolder, useDraftValue } from './drafts'
 import { FolderPicker } from './FolderPicker'
 import { NO_FOLDERS, useExtraFolders, useRecentFolders } from './FolderSet'
@@ -105,6 +107,21 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
     if (started !== HELD) updateDraft(kept, { extraFolders: null })
     return started
   }
+  // Add to a shift: the box's words to Night shift, in its folder (Scratch is none), on the model picked here (none
+  // picked: the shift model, as on the Shifts page), linked to the thread a child session's box is in. Not on a provider
+  // that runs nowhere on this Mac (the dot). Files and extra folders stay in the box: a shift item takes neither.
+  const shift = mode.shift
+  // Offered once the box has read its folders, as its folder picker shows: before that its folder is not yet known.
+  const shellShift: ShellShift | undefined =
+    shift && picks.ready && shiftable(picks.choice.provider)
+      ? {
+          ...shift,
+          item: (text) => {
+            if (!picks.folder || picks.folder === SCRATCH) throw new Error(NO_SHIFT_FOLDER)
+            return { task: text, folder: picks.folder, ...shiftModelOf(picks.picked ? picks.choice : null), sourceRunId: shift.sourceRunId ?? null }
+          },
+        }
+      : undefined
   return (
     <ComposerShell
       {...shell}
@@ -153,6 +170,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       }}
       onSend={(text, images, command) => start(newSession(text, images, command))}
       onVoiceStart={(text, images) => start(newSession(text, images), { said: text })}
+      shift={shellShift}
       resend={folderCheck.resend}
       folders={traits.local ? folders.menu : undefined}
       pickers={
@@ -251,7 +269,8 @@ function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof u
   }
 }
 
-const readFolder = (settings: Settings) => settings.get(FOLDER_KEY)
+/** Home's remembered folder (null for none), which work added to a shift and Tasks' sends start in too. */
+export const readHomeFolder = (settings: Settings): Promise<string | null> => settings.get(FOLDER_KEY)
 const noFolder = async () => null
 /** The remembered composer permission, else Auto. The Tasks page's sends start sessions with it too. */
 export const readPermission = async (settings: Settings): Promise<PermissionProfile> => {
@@ -266,7 +285,7 @@ export const readPermission = async (settings: Settings): Promise<PermissionProf
  */
 function useStartPicks(mode: StartComposerMode) {
   const child = mode.child?.defaults ?? null
-  const { preferred, saved } = useAgents()
+  const { preferred, saved, hidden } = useAgents()
   // Follows the preferred agent and the default stored in Settings (detection can settle it after mount, and Settings can
   // change it under a covered board) until a model is picked here; a pick then stays, unless its provider is hidden (then
   // the preferred agent's).
@@ -282,11 +301,13 @@ function useStartPicks(mode: StartComposerMode) {
   const { list: read, set: setRead } = useRecentFolders(mode.folders)
   const recentLoaded = read !== null
   const recent = read === null ? NO_FOLDERS : child?.folder && !read.includes(child.folder) ? [child.folder, ...read] : read
-  const folder = useSettingsChoice<string | null>(mode.settings, null, child ? noFolder : readFolder)
+  const folder = useSettingsChoice<string | null>(mode.settings, null, child ? noFolder : readHomeFolder)
   const permission = useSettingsChoice<PermissionProfile>(mode.settings, 'auto', readPermission)
 
   return {
     choice,
+    /** A model (or effort) was picked here and shows: the shown choice is Chad's, not the default's (or, hidden, the preferred agent's). */
+    picked: picked !== null && !isHiddenProvider(hidden, picked.provider),
     setPicked,
     // The remembered folder only while it still exists (the recent list holds only folders that do, and every pick), or
     // Scratch, which always does; with neither (a fresh install), Scratch, so the first session needs no folder.

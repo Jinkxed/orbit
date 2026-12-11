@@ -454,14 +454,18 @@ describe('ShiftRunner', () => {
     await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
     checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
     // The Stop lands as the repair begins (its check recorded failed, the item working again), while the runner reads the
-    // check's log for the repair turn.
+    // check's log for the repair turn. The test waits for the whole Stop: it goes on to read the item's changes and write
+    // them, which must not outlive the test's database.
+    let stopping: Promise<void> | null = null
     onChanged = () => {
       if (rowOf(a.id).phase !== 'working' || itemOf(a.id).check?.result !== 'failed') return
       onChanged = null
-      void runner.stop(run.id)
+      stopping = runner.stop(run.id)
     }
     finish(itemOf(a.id).runId!)
-    await waitUntil(() => expect(itemOf(a.id).phase).toBe('stopped'))
+    await waitUntil(() => expect(stopping).not.toBeNull())
+    await stopping
+    expect(itemOf(a.id).phase).toBe('stopped')
     await runner.drain(a.id)
     // Nothing was sent, so no repair counts.
     expect(rowOf(a.id).repairs).toBe(0)

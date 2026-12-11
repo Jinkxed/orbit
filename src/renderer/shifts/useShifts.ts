@@ -3,6 +3,7 @@ import { storedChoice } from '../../shared/models'
 import { parseShiftSettings, SHIFT_SETTINGS_KEY, shiftModel, type ShiftItem, type ShiftRun, type ShiftSettings, type ShiftsState } from '../../shared/shifts'
 import type { AgentChoice, ChangeEvent, OrbitBridge } from '../../shared/types'
 import { useStartingChoice } from '../composer/send'
+import { readHomeFolder } from '../composer/StartComposer'
 import { useBridgeRead } from '../state/useBridgeRead'
 import { keep } from '../state/useOrbit'
 
@@ -55,4 +56,17 @@ export function useShiftChoice(item: Pick<ShiftItem, 'model' | 'effort'>, settin
   const starting = useStartingChoice()
   const { model, effort } = shiftModel(item, settings) ?? NO_MODEL
   return useMemo(() => storedOf({ model, effort }) ?? starting, [model, effort, starting])
+}
+
+/**
+ * The folder work added to a shift runs in unless another is picked: Home's remembered one while it is among the
+ * recent folders (`recent`, newest first), else the newest recent one; null with none.
+ */
+export const shiftFolderOf = (home: string | null, recent: readonly string[]): string | null =>
+  home !== null && recent.includes(home) ? home : (recent[0] ?? null)
+
+/** shiftFolderOf, read now: where Tell Tasks' Add to a shift puts work, its box having no folder of its own. */
+export async function defaultShiftFolder(bridge: Pick<OrbitBridge, 'sessions' | 'settings'>): Promise<string | null> {
+  const [home, recent] = await Promise.all([readHomeFolder(bridge.settings), bridge.sessions.folders()])
+  return shiftFolderOf(home, recent)
 }

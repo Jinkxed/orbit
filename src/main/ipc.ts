@@ -93,6 +93,7 @@ import {
   SHIFT_CHECK_CHARS,
   SHIFT_GROUP_NAME_CHARS,
   SHIFT_TASK_CHARS,
+  SHIFT_TASK_TOO_LONG,
   type ShiftGroup,
   type ShiftItem,
   type ShiftItemPatch,
@@ -169,9 +170,10 @@ export const SHIFT_WORKTREE_IN_USE = "This worktree holds a shift's work in prog
 
 /** A shift item's task from the renderer: trimmed, not empty, at most SHIFT_TASK_CHARS. */
 function shiftTask(v: unknown): string {
-  if (typeof v !== 'string' || v.length > SHIFT_TASK_CHARS) throw new Error('Invalid task')
+  if (typeof v !== 'string') throw new Error('Invalid task')
   const task = v.trim()
   if (!task) throw new Error('Say what to do')
+  if (task.length > SHIFT_TASK_CHARS) throw new Error(SHIFT_TASK_TOO_LONG)
   return task
 }
 

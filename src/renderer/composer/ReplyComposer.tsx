@@ -4,12 +4,13 @@ import { findModel, modelLabel } from '../../shared/models'
 import { ORBIT_COMMANDS } from '../../shared/commands'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { folderName } from '../board/folders'
+import { CONTINUE_TASK, shiftable } from '../shifts/ShiftLinks'
 import { useAction } from '../state/useAction'
 import { dotDisplayName } from '../../shared/dot'
 import { useDot } from '../state/useDot'
 import { useModels } from '../state/useModels'
 import { CostChip } from '../usage/CostChip'
-import { ComposerShell, type ShellProps } from './ComposerShell'
+import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell'
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { RunSettings } from './RunSettings'
 import { PROVIDER_LABEL } from './send'
@@ -27,6 +28,12 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
   const action = useAction()
   const folders = useReplyFolders(mode, action)
   const { onClear } = mode
+  // Add to a shift: the box's words (or, empty, CONTINUE_TASK) on the shift model, in the run's folder, linked to it.
+  const shift = mode.shift && shiftable(mode.provider) ? mode.shift : undefined
+  const shellShift: ShellShift | undefined = shift && {
+    ...shift,
+    item: (text) => ({ task: text.trim() || CONTINUE_TASK, folder: shift.folder, model: null, effort: null, sourceRunId: shift.sourceRunId }),
+  }
   return (
     <ComposerShell
       {...shell}
@@ -44,7 +51,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
       answer={mode.answer ?? null}
       prompts={mode.prompts}
       folders={folders.menu}
-      onAddToShift={mode.onAddToShift}
+      shift={shellShift}
       pickers={
         <>
           <ReplyFacts mode={mode} />

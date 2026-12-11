@@ -9,6 +9,7 @@ import { EMPTY_COMMAND, shellCommand } from '../../shared/shell'
 import type { SessionRef } from '../../shared/thread'
 import type { useAction } from '../state/useAction'
 import { SettingsError } from '../HousekeepingPicker'
+import { ShiftAdded, useAddToShift, type ShiftAdd } from '../shifts/ShiftLinks'
 import { RatioChip } from '../usage/RatioChip'
 import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
@@ -20,7 +21,7 @@ import { PlusMenu } from './PlusMenu'
 import { updateDraft, useDraft, useDraftHolder, useDraftValue } from './drafts'
 import { composing } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
-import type { SessionComposerProps } from './SessionComposer'
+import type { SessionComposerProps, ShiftTarget } from './SessionComposer'
 import styles from './SessionComposer.module.css'
 import { SlashMenu } from './SlashMenu'
 import { useAttachments } from './useAttachments'
@@ -36,6 +37,9 @@ type Submitted = 'sent' | 'held' | 'failed'
 
 /** What every mode's composer passes through to the shared box: the composer's props but its mode. */
 export type ShellProps = Omit<SessionComposerProps, 'mode'>
+
+/** A box's Add to a shift: where it adds, and the item it makes of the box's text (a throw is the refusal, shown). */
+export type ShellShift = Pick<ShiftTarget, 'shifts' | 'onOpenShifts'> & { item(text: string): ShiftAdd | Promise<ShiftAdd> }
 
 /** Spoken words after what is already there: one space between, nothing before them when it is empty. */
 const joinWords = (before: string, words: string): string => (before.trim() ? `${before.trimEnd()} ${words}` : words)
@@ -84,10 +88,11 @@ export interface ComposerShellProps extends ShellProps {
   /** False leaves the `+` menu out: a box that takes words only (the Shifts page's add box). */
   attach?: boolean
   /**
-   * Add to a shift, beside voice and Send (or Stop): called with the box's text. Resolving true (added), the words leave
-   * the box, unless more was typed meanwhile; its files stay. None without it.
+   * Add to a shift, beside voice and Send (or Stop): the item made of the box's text goes to Night shift, and "Added to
+   * Night shift" with Open Shifts (or why it was refused) shows under the box. Once added, the words leave the box,
+   * unless more was typed meanwhile; its files stay. None without it.
    */
-  onAddToShift?: ((text: string) => Promise<unknown>) | undefined
+  shift?: ShellShift | undefined
   /**
    * The box's accessible name where another composer shares the screen (Tell Tasks); its Add, Send, Stop and voice
    * buttons name it too (labelled). Absent: "Message", with the plain button names.
@@ -131,26 +136,28 @@ export function ComposerShell({
   draft,
   folders,
   attach = true,
-  onAddToShift,
+  shift,
   label,
 }: ComposerShellProps) {
   const kept = useDraftHolder(draft)
   const [text, setText] = useDraft(kept)
   const attachments = useAttachments(kept)
   const { run, busy, error } = action
+  const shiftAdd = useAddToShift()
   // A send from this box's draft is going out, perhaps from an earlier mount (Home left and come back while it went):
   // this box waits on it too, so the same message cannot go twice.
   const draftSending = useDraftValue(kept, 'sending')
   const sending = busy || draftSending
   const empty = text.trim().length === 0 && attachments.files.length === 0
-  const canSend = attachments.canSend(text) && !sending && !blocked && modeReady
+  // One way out at a time: a send and an Add to a shift never take the same words together.
+  const canSend = attachments.canSend(text) && !sending && !shiftAdd.busy && !blocked && modeReady
   const showStop = (stopping || working) && !!onStop && empty
   // A spoken start is going out: the box's mic is closed, and the new thread's voice picks up once it opens.
   const [voiceStarting, setVoiceStarting] = useState(false)
   const addToBox = (words: string) => setText((t) => joinWords(t, words))
-  const addToShift = async (add: (text: string) => Promise<unknown>) => {
+  const addToShift = async (to: ShellShift) => {
     const typed = kept.text
-    if ((await add(text)) === true) setText((t) => (t === typed ? '' : t))
+    if (await shiftAdd.add(to.shifts, () => to.item(text))) setText((t) => (t === typed ? '' : t))
   }
   // `!cmd` while replying: Claude Code's shell mode, which runs the command rather than sending it. Its words are the
   // shell's (git's `@`, a path's `/`), so no menu opens in it.
@@ -226,6 +233,11 @@ export function ComposerShell({
   }
   const voice = useVoiceFor({ bridge: voiceBridge ?? null, session, answer, onFinal: onSpoken })
 
+  // The line under the box after an add stays until new words are typed.
+  useEffect(() => {
+    if (text) shiftAdd.clear()
+  }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const typingShell = command !== null
   useEffect(() => {
     if (typingShell) warmShell?.()
@@ -296,9 +308,17 @@ export function ComposerShell({
               {cost}
               {ratio && <RatioChip className={styles.ratio} />}
             </span>
-            {onAddToShift && (
+            {shift && (
               <HoverTooltip inline focusable={false} content="Add to a shift">
-                <Button hierarchy="ghost" size="sm" iconOnly startIcon={<MoonStar />} aria-label="Add to a shift" onClick={() => void addToShift(onAddToShift)} />
+                <Button
+                  hierarchy="ghost"
+                  size="sm"
+                  iconOnly
+                  startIcon={<MoonStar />}
+                  aria-label={labelled('Add to a shift', label)}
+                  disabled={sending || shiftAdd.busy}
+                  onClick={() => void addToShift(shift)}
+                />
               </HoverTooltip>
             )}
             {voice.available && <VoiceControls voice={voice} label={label} />}
@@ -350,6 +370,7 @@ export function ComposerShell({
           {error}
         </Text>
       )}
+      {shift && <ShiftAdded line={shiftAdd.line} onOpenShifts={shift.onOpenShifts} />}
       <AttachmentProblem attachments={attachments} className={styles.line} />
       {settingsError && <SettingsError error={settingsError} className={styles.line} />}
       {blocked ? (

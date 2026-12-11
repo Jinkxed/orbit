@@ -52,9 +52,8 @@ import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
-import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { ShiftLink } from '../../shared/shifts'
-import { ShiftAdded, ShiftStrip, useAddToShift } from '../shifts/ShiftLinks'
+import { ShiftStrip } from '../shifts/ShiftLinks'
 
 
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
@@ -317,12 +316,9 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
   const cardAction = useAction()
   const setCardDone = card?.onSetDone
   const barError = newSession.error ?? cardAction.error
-  // Add to a shift: from a run Orbit drives (an item links back to its thread by that run), on a provider that works on
-  // this Mac and keeps more than one conversation (never the dot), never from an item's own session. It says so under
-  // the box.
-  const worker = shift?.link?.role === 'worker'
-  const addsToShift = !!shift && !!data?.run && PROVIDER_TRAITS[data.provider].local && !PROVIDER_TRAITS[data.provider].oneConversation && !worker
-  const shiftAdd = useAddToShift(bridge.shifts, data?.run ?? null)
+  // Add to a shift, never from an item's own session: the reply box's only from a run Orbit drives (an item links back
+  // to its thread by that run), a new child session's linked to it when there is one.
+  const shiftTarget = shift && shift.link?.role !== 'worker' ? { shifts: bridge.shifts, onOpenShifts: shift.onOpenShifts } : null
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
   // A run Orbit drives with a loop scheduled: Stop ends it, between its turns too.
@@ -368,6 +364,7 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
             chooseFolder: bridge.sessions.chooseFolder,
             checkFolder: bridge.sessions.checkFolder,
             settings: bridge.settings,
+            ...(shiftTarget ? { shift: { ...shiftTarget, sourceRunId: data.run?.id } } : {}),
           },
           placeholder: 'Start a new child session in this card',
         }
@@ -404,7 +401,7 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
                 }
               : {}),
             ...(parent ? { onClear: () => openChild(parent) } : {}),
-            ...(addsToShift ? { onAddToShift: shiftAdd.add } : {}),
+            ...(shiftTarget && data.run ? { shift: { ...shiftTarget, folder: data.run.folder, sourceRunId: data.run.id } } : {}),
           },
           // Stop interrupts the agent's turn while one runs, or ends a loop it scheduled (which fires between turns too);
           // otherwise it stops the shell commands running here.
@@ -686,7 +683,6 @@ export function ThreadView({ bridge, sessionRef, onBack, backTo = 'Home', onShow
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} />}
             <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
-            {shift && !child && <ShiftAdded added={shiftAdd.added} error={shiftAdd.error} onOpenShifts={shift.onOpenShifts} />}
           </div>
         </div>
       )}

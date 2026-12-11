@@ -32,6 +32,8 @@ import {
   NIGHT_GROUP_ID,
   PHASE_WORDS,
   SETTLED_PHASES,
+  SHIFT_TASK_CHARS,
+  SHIFT_TASK_TOO_LONG,
   type NewShiftItem,
   type ShiftGroup,
   type ShiftGroupKind,
@@ -1460,6 +1462,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       // As main's input checks, with its words.
       const checked = <T extends ShiftItemPatch>(patch: T): T => {
         if (patch.task !== undefined && !patch.task.trim()) throw new Error('Say what to do')
+        if (patch.task !== undefined && patch.task.trim().length > SHIFT_TASK_CHARS) throw new Error(SHIFT_TASK_TOO_LONG)
         if (patch.folder !== undefined && !patch.folder.startsWith('/')) throw new Error('Choose a folder')
         if (patch.check !== undefined && /[\r\n]/.test(patch.check)) throw new Error('The check is one command line')
         return { ...patch, ...(patch.task !== undefined ? { task: patch.task.trim() } : {}), ...(patch.check !== undefined ? { check: patch.check.trim() } : {}) }

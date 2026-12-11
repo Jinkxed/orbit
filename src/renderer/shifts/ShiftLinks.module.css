@@ -7,10 +7,10 @@
   min-width: 0;
 }
 
-/* "Added to Night shift" and its link to Shifts, under the thread's box, lined up with the box's own lines. */
+/* "Added to Night shift" and its link to Shifts, among the lines under a prompt box and lined up with them. */
 .added {
   display: flex;
   align-items: center;
   gap: var(--gap-sm);
-  padding: var(--padding-xs) var(--padding-md) 0;
+  padding: 0 var(--padding-md);
 }

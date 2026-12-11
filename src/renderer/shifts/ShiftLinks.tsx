@@ -1,8 +1,13 @@
 import { Button, Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { NIGHT_GROUP_ID, type ShiftLink } from '../../shared/shifts'
-import type { OrbitBridge, Run } from '../../shared/types'
+import { errorMessage } from '../../shared/errors'
+import { modelKey } from '../../shared/models'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
+import { NIGHT_GROUP_ID, type NewShiftItem, type ShiftLink } from '../../shared/shifts'
+import type { AgentChoice, OrbitBridge, Provider } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
+import { folderName } from '../board/folders'
+import shared from '../shared.module.css'
 import { useAction } from '../state/useAction'
 import styles from './ShiftLinks.module.css'
 
@@ -47,44 +52,69 @@ export function ShiftStrip({ link, onView }: { link: ShiftLink; onView(shiftRunI
 /** What Add to a shift asks for when the thread's box is empty. */
 export const CONTINUE_TASK = 'Continue the work in this session'
 
+/** What a box's Add to a shift puts in Night shift: an item with no check (its editor on Shifts can give it one). */
+export type ShiftAdd = Omit<NewShiftItem, 'check' | 'groupId'>
+
+/** Why an add from a box with no folder (Scratch, or none chosen) is refused. */
+export const NO_SHIFT_FOLDER = 'Choose a folder to run it in'
+
+/** A box's picked model and effort as an item's: none picked (null) leaves both to the shift model. */
+export const shiftModelOf = (picked: AgentChoice | null): Pick<ShiftAdd, 'model' | 'effort'> =>
+  picked ? { model: modelKey(picked.model, picked.provider), effort: picked.effort } : { model: null, effort: null }
+
+/** Whether a provider's sessions take shift work: it works on this Mac and keeps more than one conversation (never the dot). */
+export const shiftable = (provider: Provider): boolean => PROVIDER_TRAITS[provider].local && !PROVIDER_TRAITS[provider].oneConversation
+
+/** What the line under a box says after Add to a shift: the folder the item went to, or why it was refused. */
+export type ShiftAddLine = { added: string } | { error: string }
+
 /**
- * A thread's Add to a shift: `add` puts the box's words (or, empty, CONTINUE_TASK) in Night shift, in the session's
- * folder and linked to its run, resolving whether they went (the box then lets them go). `added` once some went, until
- * the next try; `error` when one was refused.
+ * A prompt box's Add to a shift: `add` puts the item `make` gives in Night shift through `shifts`, one at a time
+ * (`busy` while one goes), resolving whether it went (the box then lets its words go); main trims the words and refuses
+ * none. `line` says how the last one went until the next try, or until `clear`.
  */
-export function useAddToShift(shifts: Pick<OrbitBridge['shifts'], 'add'>, run: Pick<Run, 'id' | 'folder'> | null) {
+export function useAddToShift() {
   const action = useAction()
-  const [added, setAdded] = useState(false)
-  const add = async (text: string): Promise<boolean> => {
-    if (!run) return false
-    setAdded(false)
+  const [line, setLine] = useState<ShiftAddLine | null>(null)
+  const add = async (shifts: Pick<OrbitBridge['shifts'], 'add'>, make: () => ShiftAdd | Promise<ShiftAdd>): Promise<boolean> => {
+    setLine(null)
     return action.run(async () => {
-      await shifts.add({ task: text.trim() || CONTINUE_TASK, folder: run.folder, model: null, effort: null, check: '', sourceRunId: run.id, groupId: NIGHT_GROUP_ID })
-      setAdded(true)
+      try {
+        const item = await make()
+        await shifts.add({ ...item, check: '', groupId: NIGHT_GROUP_ID })
+        setLine({ added: item.folder })
+      } catch (err) {
+        setLine({ error: errorMessage(err) })
+        throw err
+      }
     })
   }
-  return { add, added, error: action.error }
+  return { add, busy: action.busy, line, clear: () => setLine(null) }
 }
 
-/** Under the thread's box after Add to a shift: "Added to Night shift" with Open Shifts, or why it was refused. */
-export function ShiftAdded({ added, error, onOpenShifts }: { added: boolean; error: string | null; onOpenShifts(): void }) {
-  if (!added && !error) return null
-  return (
-    <div className={styles.added} role={error ? 'alert' : 'status'}>
-      {error ? (
+/**
+ * Under a box after Add to a shift: "Added to Night shift in <folder>" with Open Shifts, or why it was refused. The
+ * folder is named because Tell Tasks' box shows none of its own.
+ */
+export function ShiftAdded({ line, onOpenShifts }: { line: ShiftAddLine | null; onOpenShifts(): void }) {
+  if (line === null) return null
+  if ('error' in line) {
+    return (
+      <div className={styles.added} role="alert">
         <Text variant="body-sm" tone="system-destructive" as="span">
-          {error}
+          {line.error}
         </Text>
-      ) : (
-        <>
-          <Text variant="body-xs" tone="tertiary" as="span">
-            Added to Night shift
-          </Text>
-          <Button hierarchy="ghost" size="xs" onClick={onOpenShifts}>
-            Open Shifts
-          </Button>
-        </>
-      )}
+      </div>
+    )
+  }
+  return (
+    <div className={styles.added} role="status">
+      <Text variant="body-xs" tone="tertiary" as="span" className={shared.verbatim}>
+        Added to Night shift in {folderName(line.added)}
+      </Text>
+      <Button hierarchy="ghost" size="xs" onClick={onOpenShifts}>
+        Open Shifts
+      </Button>
     </div>
   )
 }

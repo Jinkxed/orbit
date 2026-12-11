@@ -137,6 +137,8 @@ export interface ShiftLink {
 
 /** The longest task Orbit takes. */
 export const SHIFT_TASK_CHARS = 8000
+/** Why a longer one is refused (a prompt box's Add to a shift sends whatever it holds). */
+export const SHIFT_TASK_TOO_LONG = `A shift item takes at most ${SHIFT_TASK_CHARS.toLocaleString('en-US')} characters`
 /** The longest check command line Orbit takes. */
 export const SHIFT_CHECK_CHARS = 2000
 /** The longest group name Orbit takes. */

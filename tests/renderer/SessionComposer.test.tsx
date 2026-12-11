@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
-import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
+import type { ComposerMode, ShiftTarget } from '../../src/renderer/composer/SessionComposer'
+import { NO_TELL_FOLDER } from '../../src/renderer/composer/TellComposer'
+import { NO_SHIFT_FOLDER } from '../../src/renderer/shifts/ShiftLinks'
+import type { NewShiftItem, ShiftItem } from '../../src/shared/shifts'
 import { newDraft } from '../../src/renderer/composer/drafts'
 import { FolderChips, FolderSet, GoneFolders, useExtraFolders } from '../../src/renderer/composer/FolderSet'
 import type { ExtraFolderOptions } from '../../src/renderer/composer/FolderSet'
@@ -1638,5 +1641,237 @@ describe('FolderSet', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Choose folder…' }))
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(['/Users/me/site', '/Users/me/notes', '/Users/me/picked']))
     expect(recent).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("SessionComposer's Add to a shift", () => {
+  type TellMode = Extract<ComposerMode, { kind: 'tell' }>
+  const target = (over: Partial<ShiftTarget> = {}) => {
+    const add = vi.fn(async (item: NewShiftItem): Promise<ShiftItem> => ({ ...item, id: 'item-new' }) as unknown as ShiftItem)
+    return { add, target: { shifts: { add }, onOpenShifts: vi.fn(), ...over } satisfies ShiftTarget }
+  }
+  const addButton = (name = 'Add to a shift') => screen.queryByRole('button', { name })
+  /** A new-session box with its folder read, so it has one to give. */
+  async function startBox(mode: Extract<ComposerMode, { kind: 'start' }>) {
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: /^Folder: / })
+  }
+
+  it('Home’s box adds its words to Night shift in its folder, on the shift model, then empties and names the folder, with Open Shifts', async () => {
+    const { add, target: shift } = target()
+    await startBox(startMode({ shift }))
+    type('Tidy the export tests')
+    fireEvent.click(addButton()!)
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledExactlyOnceWith({
+        task: 'Tidy the export tests',
+        folder: '/Users/me/work/vale',
+        model: null,
+        effort: null,
+        check: '',
+        sourceRunId: null,
+        groupId: 'night',
+      }),
+    )
+    await waitFor(() => expect(box()).toHaveValue(''))
+    const added = await screen.findByRole('status')
+    expect(added).toHaveTextContent('Added to Night shift in vale')
+    fireEvent.click(within(added).getByRole('button', { name: 'Open Shifts' }))
+    expect(shift.onOpenShifts).toHaveBeenCalledTimes(1)
+  })
+
+  it('a model picked in the box goes with the work, as on the Shifts page', async () => {
+    const { add, target: shift } = target()
+    await startBox(startMode({ shift }))
+    fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Effort: / }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Low' }))
+    type('Tidy the export tests')
+    fireEvent.click(addButton()!)
+    await waitFor(() => expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: 'gpt-6.2-astra', effort: 'low' })))
+  })
+
+  it('Scratch, with no folder worked in yet, is refused, saying why, and keeps the words', async () => {
+    const { add, target: shift } = target()
+    await startBox(startMode({ shift, folders: vi.fn(async () => []) }))
+    type('Tidy the export tests')
+    fireEvent.click(addButton()!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(NO_SHIFT_FOLDER)
+    expect(add).not.toHaveBeenCalled()
+    expect(box()).toHaveValue('Tidy the export tests')
+    expect(screen.queryByText(/Added to Night shift/)).toBeNull()
+  })
+
+  // Main trims the words and refuses none ("Say what to do"): the box passes them as typed and shows its refusal.
+  it.each([
+    ['empty words', '   ', 'Say what to do'],
+    ['a session it was added from that is gone', 'Tidy the export tests', 'The session it was added from is gone'],
+  ])('a refusal from main (%s) says why and keeps the words', async (_, words, why) => {
+    const { add, target: shift } = target()
+    add.mockRejectedValueOnce(new Error(why))
+    await startBox(startMode({ shift }))
+    type(words)
+    fireEvent.click(addButton()!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(why)
+    expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ task: words }))
+    expect(box()).toHaveValue(words)
+    expect(screen.queryByText(/Added to Night shift/)).toBeNull()
+  })
+
+  it('is not offered without a shift to add to', async () => {
+    await startBox(startMode())
+    expect(box()).toBeInTheDocument()
+    expect(addButton()).toBeNull()
+  })
+
+  it('is offered once the box has read its folders, never refusing a folder it has not read yet', async () => {
+    const { target: shift } = target()
+    let read!: (folders: string[]) => void
+    render(<SessionComposer mode={startMode({ shift, folders: vi.fn(() => new Promise<string[]>((resolve) => (read = resolve))) })} />)
+    type('Tidy the export tests')
+    expect(addButton()).toBeNull()
+    await act(async () => read(['/Users/me/work/vale']))
+    expect(await screen.findByRole('button', { name: 'Add to a shift' })).toBeEnabled()
+  })
+
+  it('takes one way out at a time: Add waits while a send goes, and Send while an add goes', async () => {
+    const { add, target: shift } = target()
+    let started!: () => void
+    const onStart = vi.fn(() => new Promise<void>((resolve) => (started = resolve)))
+    await startBox(startMode({ shift, onStart }))
+    type('Tidy the export tests')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1))
+    expect(addButton()).toBeDisabled()
+    await act(async () => started())
+    await waitFor(() => expect(addButton()).toBeEnabled())
+    expect(add).not.toHaveBeenCalled()
+
+    let added!: () => void
+    add.mockImplementationOnce((item) => new Promise((resolve) => (added = () => resolve({ ...item, id: 'item-new' } as unknown as ShiftItem))))
+    type('Audit the billing retries')
+    fireEvent.click(addButton()!)
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(addButton()).toBeDisabled()
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await act(async () => added())
+    await waitFor(() => expect(box()).toHaveValue(''))
+    expect(onStart).toHaveBeenCalledTimes(1)
+  })
+
+  it('its line under the box goes once new words are typed', async () => {
+    const { target: shift } = target()
+    await startBox(startMode({ shift }))
+    type('Tidy the export tests')
+    fireEvent.click(addButton()!)
+    expect(await screen.findByRole('status')).toHaveTextContent('Added to Night shift in vale')
+    type('Next')
+    expect(screen.queryByText(/Added to Night shift/)).toBeNull()
+  })
+
+  it('is not offered on the dot, which runs nowhere on this Mac, and comes back on switching away', async () => {
+    const bridge = createFixtureBridge({ settings: { 'agent.preferred': 'claude' }, agents: everyAgent('installed'), dot: DOT_PREVIEWS.ready })
+    const { target: shift } = target()
+    render(
+      <AgentsProvider bridge={bridge}>
+        <DotProvider bridge={bridge}>
+          <SessionComposer mode={startMode({ shift, settings: bridge.settings })} />
+        </DotProvider>
+      </AgentsProvider>,
+    )
+    await screen.findByRole('button', { name: /^Folder: / })
+    expect(addButton()).toBeInTheDocument()
+    const pick = async (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: /^Model: / }))
+      fireEvent.click(await screen.findByRole('option', { name }))
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName(`Model: ${name}`))
+    }
+    await pick(dotDisplayName(DOT_PREVIEWS.ready!))
+    expect(addButton()).toBeNull()
+    await pick('Opus 5.5')
+    expect(addButton()).toBeInTheDocument()
+  })
+
+  it('a new child session’s box adds the work in its folder, linked to the thread it is in', async () => {
+    const { add, target: shift } = target({ sourceRunId: 'top' })
+    const defaults: ChildDefaults = {
+      parent: { type: 'run', id: 'top' },
+      provider: 'codex',
+      model: 'gpt-6.2-astra',
+      fast: false,
+      effort: null,
+      folder: '/Users/me/work/parent-app',
+      extraFolders: [],
+      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
+      live: false,
+    }
+    render(<SessionComposer mode={startMode({ child: { defaults, onCancel: vi.fn() }, shift })} />)
+    await screen.findByRole('button', { name: 'Folder: parent-app' })
+    type('Follow up on the review')
+    fireEvent.click(addButton()!)
+    // The top session's model shows, but none was picked here: the work runs on the shift model.
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ task: 'Follow up on the review', folder: '/Users/me/work/parent-app', model: null, effort: null, sourceRunId: 'top' }),
+      ),
+    )
+    expect(await screen.findByRole('status')).toHaveTextContent('Added to Night shift in parent-app')
+  })
+
+  describe('in Tell Tasks', () => {
+    const tellBox = () => screen.getByRole('combobox', { name: 'Tell Tasks' })
+    const tell = (shift: TellMode['shift']): TellMode => ({
+      kind: 'tell',
+      onTell: vi.fn(async () => ({ reply: null })),
+      extraFolders: [],
+      onSetExtraFolders: vi.fn(async () => {}),
+      folders: vi.fn(async () => ['/Users/me/work/vale']),
+      chooseFolder: vi.fn(async () => null),
+      ...(shift ? { shift } : {}),
+    })
+
+    it('adds the words on the shift model in the folder read when pressed, names it, and never tells Tasks', async () => {
+      const { add, target: base } = target()
+      const folder = vi.fn(async () => '/Users/me/work/billing')
+      const mode = tell({ ...base, folder })
+      render(<SessionComposer mode={mode} />)
+      // Named for its box: the new-session box beside it has its own.
+      const button = addButton('Add to a shift (Tell Tasks)')!
+      expect(folder).not.toHaveBeenCalled()
+      fireEvent.change(tellBox(), { target: { value: 'Rename the webhook handlers' } })
+      fireEvent.click(button)
+      await waitFor(() =>
+        expect(add).toHaveBeenCalledExactlyOnceWith({
+          task: 'Rename the webhook handlers',
+          folder: '/Users/me/work/billing',
+          model: null,
+          effort: null,
+          check: '',
+          sourceRunId: null,
+          groupId: 'night',
+        }),
+      )
+      expect(await screen.findByText('Added to Night shift in billing')).toBeInTheDocument()
+      await waitFor(() => expect(tellBox()).toHaveValue(''))
+      expect(mode.onTell).not.toHaveBeenCalled()
+    })
+
+    it('with no folder worked in yet, refuses, saying where to add it, and keeps the words', async () => {
+      const { add, target: base } = target()
+      render(<SessionComposer mode={tell({ ...base, folder: async () => null })} />)
+      fireEvent.change(tellBox(), { target: { value: 'Rename the webhook handlers' } })
+      fireEvent.click(addButton('Add to a shift (Tell Tasks)')!)
+      expect(await screen.findByRole('alert')).toHaveTextContent(NO_TELL_FOLDER)
+      expect(add).not.toHaveBeenCalled()
+      expect(tellBox()).toHaveValue('Rename the webhook handlers')
+    })
+
+    it('is not offered without a shift to add to', () => {
+      render(<SessionComposer mode={tell(undefined)} />)
+      expect(tellBox()).toBeInTheDocument()
+      expect(addButton('Add to a shift (Tell Tasks)')).toBeNull()
+    })
   })
 })

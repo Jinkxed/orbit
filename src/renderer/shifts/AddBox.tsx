@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { modelKey } from '../../shared/models'
 import { NIGHT_GROUP_ID, type ShiftSettings, type ShiftsState } from '../../shared/shifts'
 import type { AgentChoice, OrbitBridge } from '../../shared/types'
 import { ComposerShell } from '../composer/ComposerShell'
@@ -7,16 +6,15 @@ import { FolderPicker } from '../composer/FolderPicker'
 import { NO_FOLDERS, useRecentFolders } from '../composer/FolderSet'
 import { ModelPicker } from '../composer/ModelPicker'
 import { EffortPicker, RunMenu } from '../composer/RunSettings'
-import { FOLDER_KEY } from '../composer/StartComposer'
+import { readHomeFolder } from '../composer/StartComposer'
 import shared from '../shared.module.css'
 import { useAction } from '../state/useAction'
 import { useSettingsChoice } from '../state/useSettingsChoice'
-import { NO_MODEL, useShiftChoice } from './useShifts'
+import { NO_SHIFT_FOLDER, shiftModelOf } from './ShiftLinks'
+import { NO_MODEL, shiftFolderOf, useShiftChoice } from './useShifts'
 
 /** Where the add box's work goes when it is Queued (in no group); every other value is a group's id. */
 const QUEUED = ''
-/** Home's remembered folder, which the add box starts in but never changes. */
-const readHomeFolder = (settings: OrbitBridge['settings']) => settings.get(FOLDER_KEY)
 
 /**
  * The Shifts page's add box: the prompt box's own shell, which takes words only (no files, `/` commands or extra
@@ -34,7 +32,7 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
   const list = recent.list ?? NO_FOLDERS
   const home = useSettingsChoice(bridge.settings, null, readHomeFolder).value
   const [pickedFolder, setPickedFolder] = useState<string | null>(null)
-  const folder = pickedFolder ?? (home !== null && list.includes(home) ? home : (list[0] ?? null))
+  const folder = pickedFolder ?? shiftFolderOf(home, list)
   const pickFolder = (next: string) => {
     setPickedFolder(next)
     recent.set((known) => (known?.includes(next) ? known : [next, ...(known ?? [])]))
@@ -48,8 +46,7 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
     bridge.shifts.add({
       task,
       folder: folder!,
-      model: picked ? modelKey(picked.model, picked.provider) : null,
-      effort: picked ? picked.effort : null,
+      ...shiftModelOf(picked),
       check: '',
       sourceRunId: null,
       groupId: value === QUEUED ? null : value,
@@ -62,7 +59,7 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
         placeholder="Describe something to have done"
         attach={false}
         canSend={folder !== null}
-        blocked={recent.list !== null && folder === null ? 'Choose a folder to run it in' : null}
+        blocked={recent.list !== null && folder === null ? NO_SHIFT_FOLDER : null}
         // No `/` commands (the words are a task, not a message), but `@` still names a file in the folder.
         commands={{ target: null, files: folder ? { provider: choice.provider, folder } : null, orbit: [] }}
         onSend={add}

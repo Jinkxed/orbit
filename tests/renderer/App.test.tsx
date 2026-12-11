@@ -474,3 +474,32 @@ describe('App', () => {
     expect(screen.getByText('The Orbit bridge did not load. Restart the app.')).toBeInTheDocument()
   })
 })
+
+describe('App: Add to a shift from every box', () => {
+  it('Home’s box adds its words to Night shift, and Open Shifts shows them waiting there', async () => {
+    await renderHome()
+    const main = () => within(screen.getByRole('main'))
+    fireEvent.change(homeBox(), { target: { value: 'Audit the billing retries' } })
+    fireEvent.click(main().getByRole('button', { name: 'Add to a shift' }))
+    const added = await main().findByText(/^Added to Night shift in /)
+    await waitFor(() => expect(homeBox()).toHaveValue(''))
+    fireEvent.click(within(added.parentElement!).getByRole('button', { name: 'Open Shifts' }))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Shifts' })).toHaveAttribute('aria-selected', 'true'))
+    expect(await main().findByText('Audit the billing retries')).toBeInTheDocument()
+  })
+
+  it('on Tasks, both its new-session box and Tell Tasks offer it, each named for its box, and Tell Tasks’ words go to Night shift', async () => {
+    await renderHome()
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    const main = () => within(screen.getByRole('main'))
+    expect(main().getByRole('button', { name: 'Add to a shift' })).toBeInTheDocument()
+    const tell = main().getByRole('combobox', { name: 'Tell Tasks' })
+    fireEvent.change(tell, { target: { value: 'Draft the March changelog' } })
+    fireEvent.click(main().getByRole('button', { name: 'Add to a shift (Tell Tasks)' }))
+    expect(await main().findByText(/^Added to Night shift in \S+/)).toBeInTheDocument()
+    await waitFor(() => expect(tell).toHaveValue(''))
+    fireEvent.click(screen.getByRole('tab', { name: 'Shifts' }))
+    expect(await main().findByText('Draft the March changelog')).toBeInTheDocument()
+  })
+})

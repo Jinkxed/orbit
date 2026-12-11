@@ -2872,6 +2872,13 @@ describe('shifts channels', () => {
     expect(read.groups[0]!.items[0]).not.toHaveProperty('extra')
   })
 
+  it('measures a task once trimmed: the longest one, with a prompt box\'s spaces around it, is taken', async () => {
+    registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts: fakeShifts() })
+    const longest = 'x'.repeat(8000)
+    await call('orbit:shifts:add', { ...item, task: `  ${longest}\n` })
+    expect((await state()).groups[0]!.items.map((i) => i.task)).toEqual([longest])
+  })
+
   it('refuses an item that is not valid, saying why, and saves nothing', async () => {
     const shifts = fakeShifts()
     registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, shifts })
@@ -2881,7 +2888,8 @@ describe('shifts channels', () => {
       [{ ...item, task: '   ' }, 'Say what to do'],
       [{ ...item, check: 'pnpm test\nrm -rf /' }, 'The check is one command line'],
       [{ ...item, check: 'pnpm test\r' }, 'The check is one command line'],
-      [{ ...item, task: 'x'.repeat(8001) }, 'Invalid task'],
+      [{ ...item, task: 'x'.repeat(8001) }, 'A shift item takes at most 8,000 characters'],
+      [{ ...item, task: 42 }, 'Invalid task'],
       [{ ...item, check: 'x'.repeat(2001) }, 'Invalid check'],
       [{ ...item, model: '' }, 'Invalid model'],
       [{ ...item, effort: 'x'.repeat(201) }, 'Invalid effort'],

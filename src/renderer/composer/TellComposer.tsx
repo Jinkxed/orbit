@@ -2,7 +2,7 @@ import { Text } from '@orbit/design-system'
 import { useState } from 'react'
 import type { Attachment } from '../../shared/attachments'
 import { useAction } from '../state/useAction'
-import { ComposerShell, type ShellProps } from './ComposerShell'
+import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell'
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { TASKS_STORE } from './promptHistory'
 import type { ComposerMode } from './SessionComposer'
@@ -12,6 +12,9 @@ type TellComposerMode = Extract<ComposerMode, { kind: 'tell' }>
 
 /** No `/` or `@` menu: the Tasks session opens no files and runs no commands, so neither would mean anything to it. */
 const NO_COMMANDS = { target: null, orbit: [] }
+
+/** Why Add to a shift is refused when no folder has been worked in yet: the Shifts page's box can choose one. */
+export const NO_TELL_FOLDER = 'No folder to run it in yet: add it on the Shifts page, where you can choose one'
 
 /**
  * Tasks' composer, which talks to the Tasks session. That session has no tools, so the box offers only what it can use:
@@ -45,6 +48,17 @@ export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellCompos
       setReading(false)
     }
   }
+  // Add to a shift: the words to Night shift on the shift model, in the folder the Shifts page's box starts in, read
+  // when pressed (this box has no folder of its own; the item's editor on Shifts can change it).
+  const shift = mode.shift
+  const shellShift: ShellShift | undefined = shift && {
+    ...shift,
+    item: async (text) => {
+      const folder = await shift.folder()
+      if (!folder) throw new Error(NO_TELL_FOLDER)
+      return { task: text, folder, model: null, effort: null, sourceRunId: null }
+    },
+  }
   return (
     <ComposerShell
       {...shell}
@@ -68,6 +82,7 @@ export function TellComposer({ mode, ...shell }: ShellProps & { mode: TellCompos
       }
       label="Tell Tasks"
       folders={folders.menu}
+      shift={shellShift}
       pickers={folders.chips}
     />
   )

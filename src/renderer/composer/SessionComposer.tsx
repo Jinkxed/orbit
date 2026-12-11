@@ -10,7 +10,21 @@ import type { RunAgent } from './RunSettings'
 import { StartComposer } from './StartComposer'
 import { TellComposer } from './TellComposer'
 
-export { FOLDER_KEY, readPermission } from './StartComposer'
+export { readHomeFolder, readPermission } from './StartComposer'
+
+/**
+ * Add to a shift in a prompt box (Home's, Tasks', a thread's, Tell Tasks'): the box's words go to Night shift through
+ * `shifts`, and "Added to Night shift" with Open Shifts shows under the box.
+ */
+export interface ShiftTarget {
+  shifts: Pick<OrbitBridge['shifts'], 'add'>
+  onOpenShifts(): void
+  /** The run Orbit drives whose thread the box is in (a new child session's), which the work links back to. */
+  sourceRunId?: string
+}
+
+/** Tell Tasks' Add to a shift: its folder is the one `folder` resolves to when pressed, its box having none of its own. */
+export type TellShift = ShiftTarget & { folder(): Promise<string | null> }
 
 /**
  * Starting a session (the board): model, folder and permission pickers. Replying (a thread view): the session's model
@@ -41,6 +55,11 @@ export type ComposerMode =
        * remembered as the board's.
        */
       child?: { defaults: ChildDefaults; onCancel(): void }
+      /**
+       * Add to a shift beside Send: the box's words, in its folder, on the model picked in it (none picked: the shift
+       * model). Not offered without it, nor on a provider that runs nowhere on this Mac (the dot).
+       */
+      shift?: ShiftTarget
     }
   | {
       kind: 'reply'
@@ -91,10 +110,10 @@ export type ComposerMode =
       /** `/clear` is offered, and runs this (a fresh session in the same card). Not offered without it. */
       onClear?(): void
       /**
-       * Add to a shift is offered beside Send (and Stop), and runs this with the box's unsent text; resolving true (added),
-       * the words leave the box. Not offered without it.
+       * Add to a shift beside Send (and Stop): the box's words (or, empty, "Continue the work in this session") on the
+       * shift model, in the run's folder (absolute), linked to its run. Not offered without it, nor on the dot.
        */
-      onAddToShift?(text: string): Promise<unknown>
+      shift?: ShiftTarget & { folder: string; sourceRunId: string }
     }
   | {
       kind: 'tell'
@@ -113,6 +132,11 @@ export type ComposerMode =
       folders(): Promise<string[]>
       /** The native folder dialog behind Add folder's Choose folder…; null when cancelled. */
       chooseFolder(): Promise<string | null>
+      /**
+       * Add to a shift beside Send: the box's words, on the shift model, in the folder `folder` resolves to when it is
+       * pressed (the Shifts page's own default; this box has no folder of its own). Not offered without it.
+       */
+      shift?: TellShift
     }
 
 export interface SessionComposerProps {

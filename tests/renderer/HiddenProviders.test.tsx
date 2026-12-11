@@ -7,6 +7,7 @@ import { DefaultModelPicker } from '../../src/renderer/DefaultModelPicker'
 import { useAgents } from '../../src/renderer/state/useAgents'
 import { everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import type { CommandListing, CommandTarget } from '../../src/shared/commands'
+import type { NewShiftItem, ShiftItem } from '../../src/shared/shifts'
 import type { Provider } from '../../src/shared/types'
 import { renderWithAgents } from './renderWithAgents'
 
@@ -88,6 +89,26 @@ describe('hidden providers', () => {
     await waitFor(() => expect(offered().some((o) => o.includes('/only-claude'))).toBe(true))
     expect(offered().some((o) => o.includes('/only-codex'))).toBe(false)
     expect(list).toHaveBeenLastCalledWith({ provider: 'claude', folder: '/Users/me/work' })
+  })
+
+  it('a picked model whose provider goes hidden is no pick: Add to a shift leaves the work on the shift model', async () => {
+    const add = vi.fn(async (item: NewShiftItem) => ({ ...item, id: 'item-new' }) as unknown as ShiftItem)
+    let settings!: Parameters<Parameters<typeof renderWithAgents>[1]>[0]
+    renderWithAgents(ALL, (s) => {
+      settings = s
+      return (
+        <SessionComposer
+          mode={{ kind: 'start', onStart: async () => {}, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: s, shift: { shifts: { add }, onOpenShifts: () => {} } }}
+        />
+      )
+    })
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ }))
+    await act(() => settings.set(HIDDEN_KEY, '["codex"]'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).not.toHaveAccessibleName(/GPT/))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Message' }), { target: { value: 'Tidy the export tests' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to a shift' }))
+    await waitFor(() => expect(add).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ task: 'Tidy the export tests', model: null, effort: null })))
   })
 
   it("a hidden preferred agent's commands are never asked for: a new session starts on a shown provider", async () => {
