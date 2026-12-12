@@ -3,6 +3,7 @@ import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen } f
 import { errorMessage } from '../../shared/errors'
 import { type NoticeTone, noticeTone, type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
 import { sessionLink } from '../../shared/orbitLinks'
+import { UNTITLED_SESSION } from '../../shared/runs'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import { oneLine, plural } from '../../shared/text'
 import { sessionKey } from '../../shared/thread'
@@ -71,7 +72,7 @@ export function needsYouItems(rows: OutsideRow[], layout: BoardLayout, now: numb
     return [
       {
         card: card.key,
-        title: cardTitle(card).trim() || 'Untitled session',
+        title: cardTitle(card).trim() || UNTITLED_SESSION,
         ...(card.reason ? { reason: card.reason } : {}),
         opens: sessionKey({ type: opens.kind, id: opens.id }),
         link: key?.kind === 'session' ? sessionLink(key.provider, key.nativeRef) : null,

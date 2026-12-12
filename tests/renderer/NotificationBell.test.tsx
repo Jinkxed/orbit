@@ -19,12 +19,12 @@ const note = (version: string, read: boolean, notes: string[] = ['Behind-the-sce
 })
 
 /** A session's notification, sent `min` minutes ago. */
-const sent = (n: number, title: string, body: string, min: number, read = true, needsYou = false): OrbitNotification => ({
+const sent = (n: number, title: string, body: string, min: number, read = true, needsYou = false, session = 'Orbit: todo due dates'): OrbitNotification => ({
   id: `session:${n}`,
   kind: 'session',
   title,
   body,
-  session: 'Orbit: todo due dates',
+  session,
   link: `orbit://session/claude/fixture-${n}`,
   at: new Date(Date.now() - min * 60_000).toISOString(),
   read,
@@ -132,26 +132,43 @@ describe('NotificationBell', () => {
     expect(within(panel()!).queryByText('No notifications')).toBeNull()
   })
 
-  it("shows a session's notification: its title, how long ago, what it said and the session", async () => {
+  it("shows a session's notification led by the session and how long ago, then its title and what it said", async () => {
     await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)])
     fireEvent.click(bell())
-    const item = within(panel()!).getByRole('button', { name: /^Due date editor fixed/ })
-    expect([...item.children].map((c) => c.textContent)).toEqual(['Due date editor fixed5m ago', 'Ready for review.', 'Orbit: todo due dates'])
+    const item = within(panel()!).getByRole('button', { name: /Due date editor fixed/ })
+    expect([...item.children].map((c) => c.textContent)).toEqual(['Orbit: todo due dates5m ago', 'Due date editor fixed · Ready for review.'])
   })
 
-  it('a session notification that said only its title shows no body', async () => {
+  it('a session notification that said only its title shows just the title under the session', async () => {
     // Minutes, not hours: an hours-old notice reads "Yesterday" in the hours after midnight.
     await renderBell([sent(1, 'Pricing table ready', '', 3)])
     fireEvent.click(bell())
-    const item = within(panel()!).getByRole('button', { name: /^Pricing table ready/ })
-    expect([...item.children].map((c) => c.textContent)).toEqual(['Pricing table ready3m ago', 'Orbit: todo due dates'])
+    const item = within(panel()!).getByRole('button', { name: /Pricing table ready/ })
+    expect([...item.children].map((c) => c.textContent)).toEqual(['Orbit: todo due dates3m ago', 'Pricing table ready'])
+  })
+
+  it('a session entering Needs you shows the session, then Needs you and why as labels, not its title as a line', async () => {
+    await renderBell([sent(2, 'Needs you', 'Approval', 1, true, true), sent(1, 'Needs you', '', 2, true, true)])
+    fireEvent.click(bell())
+    const [why, unknown] = within(panel()!).getAllByRole('button', { name: /^Orbit: todo due dates/ })
+    expect(why!.firstElementChild!.textContent).toBe('Orbit: todo due dates1m ago')
+    expect([...why!.children[1]!.children].map((c) => c.textContent)).toEqual(['Needs you', 'Approval'])
+    // No reason known: the Needs you label alone.
+    expect([...unknown!.children[1]!.children].map((c) => c.textContent)).toEqual(['Needs you'])
+  })
+
+  it('a session that had no title yet leads its notification as Untitled session', async () => {
+    await renderBell([sent(1, 'Build passed', '', 2, true, false, ' ')])
+    fireEvent.click(bell())
+    const item = within(panel()!).getByRole('button', { name: /Build passed/ })
+    expect([...item.children].map((c) => c.textContent)).toEqual(['Untitled session2m ago', 'Build passed'])
   })
 
   it("a session's notification from before yesterday shows its day, and its year when not this one's", async () => {
     const day = 24 * 60
     await renderBell([sent(1, 'Last week', '', 7 * day), sent(2, 'Long ago', '', 400 * day)])
     fireEvent.click(bell())
-    const when = (title: string) => within(panel()!).getByRole('button', { name: new RegExp(`^${title}`) }).firstElementChild!.lastElementChild!.textContent
+    const when = (title: string) => within(panel()!).getByRole('button', { name: new RegExp(title) }).firstElementChild!.lastElementChild!.textContent
     const sentDay = (minutes: number) => new Date(Date.now() - minutes * 60_000)
     const label = (d: Date, withYear: boolean) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) })
     const lastWeek = sentDay(7 * day)
@@ -165,7 +182,9 @@ describe('NotificationBell', () => {
     const titles = ['Suite passed', "What's new in Orbit 0.1.2", 'Pricing table ready', "What's new in Orbit 0.1.1"]
     // The notifications' own items (the outer list's), not a release's notes.
     const items = [...within(panel()!).getAllByRole('list')[0]!.children]
-    expect(items.map((li) => titles.find((t) => li.textContent!.startsWith(t)))).toEqual(titles)
+    expect(items.map((li) => titles.find((t) => li.textContent!.includes(t)))).toEqual(titles)
+    // A session's leads with the session it is from.
+    expect(items.map((li) => li.textContent!.startsWith('Orbit: todo due dates'))).toEqual([true, false, true, false])
     // A session's is a button that opens it; a release's is not.
     expect(items.map((li) => li.querySelector('button') !== null)).toEqual([true, false, true, false])
   })
@@ -186,7 +205,7 @@ describe('NotificationBell', () => {
     const bridge = await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)], () => {}, onSessionOpened)
     const openLink = vi.spyOn(bridge, 'openLink').mockResolvedValue(undefined)
     fireEvent.click(bell())
-    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    fireEvent.click(within(panel()!).getByRole('button', { name: /Due date editor fixed/ }))
     expect(openLink).toHaveBeenCalledExactlyOnceWith('orbit://session/claude/fixture-1', null)
     await waitFor(() => expect(panel()).toBeNull())
     expect(bell()).toHaveFocus()
@@ -198,7 +217,7 @@ describe('NotificationBell', () => {
     const bridge = await renderBell([sent(1, 'Due date editor fixed', 'Ready for review.', 5)])
     const openLink = vi.spyOn(bridge, 'openLink')
     fireEvent.click(bell())
-    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    fireEvent.click(within(panel()!).getByRole('button', { name: /Due date editor fixed/ }))
     expect(await within(panel()!).findByRole('alert')).toHaveTextContent('Could not open the session: A browser preview has no sessions to open')
     expect(openLink).toHaveBeenCalledTimes(1)
     expect(panel()).not.toBeNull()
@@ -398,7 +417,7 @@ describe('NotificationBell in the navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
     await screen.findByRole('heading', { name: 'Settings' })
     fireEvent.click(bell())
-    fireEvent.click(within(panel()!).getByRole('button', { name: /^Due date editor fixed/ }))
+    fireEvent.click(within(panel()!).getByRole('button', { name: /Due date editor fixed/ }))
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull())
     expect(panel()).toBeNull()
   })

@@ -1,7 +1,8 @@
-import { Button, DropdownMenu, DropdownMenuFooter, DropdownMenuList, Text, useDropdown } from '@orbit/design-system'
+import { Button, DropdownMenu, DropdownMenuFooter, DropdownMenuList, HStack, Tag, Text, useDropdown } from '@orbit/design-system'
 import { Bell } from 'lucide-react'
 import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
+import { UNTITLED_SESSION } from '../shared/runs'
 import { formatAgo } from '../shared/status'
 import { noticeTone, type OrbitNotification, type ReleaseNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
@@ -27,12 +28,12 @@ function sentLabel(at: string, now: number): string {
 /**
  * The bell in the navigation, between the update arrow and the gear: always there, with a dot in the theme's accent
  * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first, each
- * tinted by its tone (noticeTone) so what waits on Chad stands apart from news:
- * a downloaded update, which a click restarts into (`onInstallUpdate`); a release's title, date and notes; a session's
- * title, how long ago it was sent, what it said and the session it is from. A session's notification is a button that
- * opens that session, closing the list once it has opened (a failure stays in the list, saying why). While it is open, anything unread in it is marked read (also what arrives after it
- * opened) while the window is in front. All release notes, at the foot, opens Settings at Release notes. Not a modal: Escape closes it, and only
- * while it is open does it take the key.
+ * tinted by its tone (noticeTone) so what waits on Chad stands apart from news: a downloaded update, which a click
+ * restarts into (`onInstallUpdate`); a release's title, date and notes; a session's notification (SessionRow), led by
+ * the session it is from. A session's notification is a button that opens that session, closing the list once it has
+ * opened (a failure stays in the list, saying why). While it is open, anything unread in it is marked read (also what
+ * arrives after it opened) while the window is in front. All release notes, at the foot, opens Settings at Release
+ * notes. Not a modal: Escape closes it, and only while it is open does it take the key.
  */
 export const NotificationBell = memo(function NotificationBell({
   bridge,
@@ -128,7 +129,7 @@ export const NotificationBell = memo(function NotificationBell({
 function Head({ title, when }: { title: string; when: string }) {
   return (
     <span className={styles.head}>
-      <Text variant="body-emphasis-sm" as="span">
+      <Text variant="body-emphasis-sm" as="span" className={styles.title}>
         {title}
       </Text>
       <Text variant="body-xs" tone="tertiary" as="span" className={styles.date}>
@@ -182,9 +183,10 @@ function ReleaseRow({ n }: { n: ReleaseNotification }) {
 }
 
 /**
- * A session's notification: its title, how long ago it was sent, what it said and the session it is from, as a button
- * that opens the session, then `onOpened` (the list closes); a failure stays under it, saying why. Its clock ticks only
- * while the list shows it.
+ * A session's notification, led by the session it is from (what Chad looks for; UNTITLED_SESSION when it had no title
+ * yet) and how long ago it was sent. Under them, one entering Needs you shows its title (Needs you) and why, when known,
+ * as labels; one the session sent shows its title and what it said. The whole row is a button that opens the session,
+ * then `onOpened` (the list closes); a failure stays under it, saying why. Its clock ticks only while the list shows it.
  */
 function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: Pick<OrbitBridge, 'openLink'>; onOpened(): void }) {
   const opening = useAction()
@@ -197,15 +199,17 @@ function SessionRow({ n, bridge, onOpened }: { n: SessionNotification; bridge: P
         data-tone={noticeTone(n)}
         onClick={() => void opening.run(() => bridge.openLink(n.link, null)).then((opened) => opened && onOpened())}
       >
-        <Head title={n.title} when={sentLabel(n.at, now)} />
-        {n.body && (
+        <Head title={n.session.trim() || UNTITLED_SESSION} when={sentLabel(n.at, now)} />
+        {n.needsYou ? (
+          <HStack as="span" gap="gap-sm" wrap>
+            <Tag color="warning">{n.title}</Tag>
+            {n.body && <Tag color="outline">{n.body}</Tag>}
+          </HStack>
+        ) : (
           <Text variant="body-sm" tone="secondary" as="span">
-            {n.body}
+            {n.body ? `${n.title} · ${n.body}` : n.title}
           </Text>
         )}
-        <Text variant="body-xs" tone="tertiary" as="span">
-          {n.session}
-        </Text>
       </button>
       {opening.error && (
         <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.empty}>

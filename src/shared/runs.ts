@@ -6,6 +6,9 @@ import type { NormalizedEvent, Provider, Run } from './types'
 export const isFinalAnswer = (e: NormalizedEvent): e is Extract<NormalizedEvent, { type: 'message' }> =>
   e.type === 'message' && e.role === 'assistant' && e.final
 
+/** What a session with no title yet is called wherever Orbit names it. */
+export const UNTITLED_SESSION = 'Untitled session'
+
 /**
  * A run's title as shown: its session's own name when it has one, else the generated title, else `fallback` (by
  * default the instruction's title; a board card passes the line it shows for the instruction).

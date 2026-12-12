@@ -14,21 +14,32 @@ import { alive, waitUntil } from '../../processes'
 
 let dir: string
 let logPath: string
+/** Quits every check a test started, as Orbit's quit does (killed at once), so none outlives a test that failed early. */
+let ending: AbortController
+/** Every check a test started (runCheck never rejects). */
+let runs: Promise<unknown>[]
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-shift-check-'))
   logPath = join(dir, 'logs', 'check.log')
+  ending = new AbortController()
+  runs = []
 })
 
-afterEach(() => {
+afterEach(async () => {
+  ending.abort()
+  await Promise.all(runs)
   rmSync(dir, { recursive: true, force: true })
 })
 
 /** A plain /bin/sh in its own group, as spawnLoginShell runs the login shell: real processes, no profile to load. */
 const sh: SpawnShell = (command, cwd) => spawn('/bin/sh', ['-c', SHELL_SCRIPT, 'sh', command], { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
 
-const check = (command: string, signal = new AbortController().signal, spawnShell = sh, quit?: AbortSignal) =>
-  runCheck({ command, cwd: dir, logPath, signal, spawnShell, ...(quit ? { quit } : {}) })
+const check = (command: string, signal = new AbortController().signal, spawnShell = sh, quit?: AbortSignal, graceMs?: number) => {
+  const run = runCheck({ command, cwd: dir, logPath, signal, spawnShell, quit: quit ? AbortSignal.any([quit, ending.signal]) : ending.signal, ...(graceMs !== undefined ? { graceMs } : {}) })
+  runs.push(run)
+  return run
+}
 
 /** Whether any process of the group `pgid` is left. */
 const groupAlive = (pgid: number): boolean => {
@@ -91,8 +102,11 @@ describe('runCheck', () => {
   it('Stop ends a check that never exits, and everything it started (Review Focus 5)', async () => {
     const stop = new AbortController()
     const pidFile = join(dir, 'pid')
-    // The shell records its pid (its process group's id), then waits on a child that would run for good.
-    const running = check(`echo $$ > ${pidFile}; sleep 1000; exit 0`, stop.signal)
+    // The shell records its pid (its process group's id), then loops for good. A loop, not one long child: macOS's /bin/sh
+    // (bash 3.2) now and then outlives the group's SIGTERM while its child dies of it, and a shell that then ran on would
+    // exit 0 (probed 2026-12-12: 8 of 150 with `sleep 1000; exit 0`); looping, it is still there for Stop's SIGKILL.
+    // A child left in the background, apart from the check's output, proves Stop ends the whole group, not the shell alone.
+    const running = check(`sleep 1000 >/dev/null 2>&1 & echo $$ > ${pidFile}; while :; do sleep 0.1; done`, stop.signal)
     const pgid = await pidIn(pidFile, running)
     expect(alive(pgid)).toBe(true)
     stop.abort()
@@ -105,9 +119,10 @@ describe('runCheck', () => {
     const stop = new AbortController()
     const pidFile = join(dir, 'pid')
     const cleaned = join(dir, 'cleaned')
-    // The sleep starts before the pid is written, so the Stop never lands while the shell forks it (a child forked after
-    // the signal misses it, and the shell defers its trap until that child ends); `wait` lets the trap run at once.
-    const running = check(`trap 'echo cleaned > ${cleaned}; exit 0' TERM; sleep 1000 & echo $$ > ${pidFile}; wait`, stop.signal)
+    // A loop of short children, not `wait` on one: macOS's /bin/sh (bash 3.2) now and then skips a trap that lands in
+    // `wait`, whose child the group's SIGTERM ends, and exits 0 untrapped (probed 2026-12-12: 17 of 150). In the loop the
+    // trap runs once the current short child ends (300 of 300).
+    const running = check(`trap 'echo cleaned > ${cleaned}; exit 0' TERM; echo $$ > ${pidFile}; while :; do sleep 0.1; done`, stop.signal)
     const pgid = await pidIn(pidFile, running)
     stop.abort()
     // It exited 0 from its trap, but a stopped check is still stopped.
@@ -193,7 +208,7 @@ describe('runCheck', () => {
     const quit = new AbortController()
     const pidFile = join(dir, 'pid')
     // A grace no test outlasts: only the quit can end it.
-    const running = runCheck({ command: `trap '' TERM; echo $$ > ${pidFile}; sleep 1000`, cwd: dir, logPath, signal: stop.signal, quit: quit.signal, spawnShell: sh, graceMs: 3_600_000 })
+    const running = check(`trap '' TERM; echo $$ > ${pidFile}; sleep 1000`, stop.signal, sh, quit.signal, 3_600_000)
     const pgid = await pidIn(pidFile, running)
     stop.abort()
     quit.abort()

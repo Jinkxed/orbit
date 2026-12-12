@@ -23,8 +23,8 @@
 }
 
 /*
- * One notification: its title and date (a session's: how long ago) on a line, under them a release's notes
- * (ReleaseNoteLines) or what a session said and the session's title. A hairline between notifications.
+ * One notification: its title and date on a line (a session's: the session and how long ago), under them a release's
+ * notes (ReleaseNoteLines), a Needs you notice's labels or what a session said. A hairline between notifications.
  */
 .item {
   display: flex;
@@ -91,6 +91,12 @@
 
 .date {
   flex: none;
+}
+
+/* The title wraps anywhere, so a long unbroken one (a path in a session's title) never pushes the date out of the row. */
+.title {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .empty {

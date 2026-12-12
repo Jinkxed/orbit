@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { PROVIDER_NAME } from '../../shared/providerNames'
+import { UNTITLED_SESSION } from '../../shared/runs'
 import { cap, safeLine } from '../../shared/untrusted'
 import type { OutsideRow } from '../../shared/types'
 import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
@@ -70,7 +71,7 @@ type Item = { reason: Reason; title: string; provider: OutsideRow['provider'] } 
  * (OutsideRow.instructionTitle): that is no title, so it goes as untitled. A real title stands even when it reads as
  * the first message does.
  */
-const rowTitle = (row: OutsideRow): string => (!row.instructionTitle && row.title?.trim()) || 'Untitled session'
+const rowTitle = (row: OutsideRow): string => (!row.instructionTitle && row.title?.trim()) || UNTITLED_SESSION
 
 /**
  * A title as data in a post: one line (safeLine: no control characters, whitespace collapsed), no format characters,
@@ -79,7 +80,7 @@ const rowTitle = (row: OutsideRow): string => (!row.instructionTitle && row.titl
 export function quotedTitle(title: string): string {
   const flat = safeLine(title.replace(/\p{Cf}+/gu, '').replace(/[`*_~#>[\]()<>|\\"\u201c\u201d]/g, ''), Infinity)
   const cut = Array.from(flat).length > DOT_TITLE_MAX ? cap(flat, DOT_TITLE_MAX - 1) : flat
-  return `"${cut || 'Untitled session'}"`
+  return `"${cut || UNTITLED_SESSION}"`
 }
 
 const line = (item: Item): string =>
