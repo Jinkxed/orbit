@@ -2,13 +2,12 @@
  * The shifts runner (docs/superpowers/specs/2026-12-10-shifts-simplify-design.md, "How an item runs"): it turns a
  * started group into ordinary sessions, up to SHIFT_SLOTS at once, each in a git worktree of its folder (or the folder
  * itself outside a repository), follows their turns, runs each item's check when a turn ends, sends one repair turn
- * after a failed check, and starts Night shift on its schedule. Its state is the store's rows, read again on every
- * step: nothing is kept in memory beyond its timer, the checks it runs and the starts under way, so a restart resumes
- * from the rows (reconcile).
+ * after a failed check, starts Night shift on its schedule, and tidies items long finished (tidy.ts). Its state is the
+ * store's rows, read again on every step: nothing is kept in memory beyond its timer, the checks it runs and the starts
+ * under way, so a restart resumes from the rows (reconcile).
  */
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
@@ -31,7 +30,7 @@ import { isActive, type PendingKind } from '../../shared/status'
 import type { AgentChoice, Run } from '../../shared/types'
 import { heldBackUnder, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { gitDataMayBeTouched } from '../git/progress'
-import { coalesced, serialByKey } from '../serial'
+import { coalesced, joinInFlight, serialByKey } from '../serial'
 import { groupBy } from '../store/db'
 import { finalAnswers, getRun as getSession, openPendingKinds, runStates } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
@@ -55,7 +54,8 @@ import {
 } from '../store/shifts'
 import { isFolder, type RunSupervisor } from '../supervisor'
 import { type CheckResult, runCheck } from './check'
-import { allocateWorkspace, evidenceDir, removeLeftover, removeWorkspace, sourceHead, workspaceChanges, workspaceRoot } from './workspace'
+import { type ShiftTidyDeps, tidyShifts } from './tidy'
+import { allocateWorkspace, checkLogPath, removeLeftover, removeWorkspace, sourceHead, workspaceChanges, workspaceRoot } from './workspace'
 
 /** The longest a timer is armed for (setTimeout's limit); a later due time is armed again when it fires. */
 const MAX_TIMER_MS = 2 ** 31 - 1
@@ -96,6 +96,8 @@ export interface ShiftWhere {
   workspace: string
   branch: string | null
   baseCommit: string | null
+  /** Its worktree's repository's common git dir (where its branch lives); null without a worktree. */
+  commonDir: string | null
 }
 
 export interface ShiftRunnerDeps {
@@ -115,6 +117,15 @@ export interface ShiftRunnerDeps {
   /** Holds the Mac awake; the call it returns lets go. */
   holdAwake?(): () => void
   runCheck?: typeof runCheck
+  /** Lists every process, for the sweep (tidy.ts); listProcesses by default. */
+  listProcesses?: ShiftTidyDeps['listProcesses']
+  /**
+   * Settles once the sessions run outside Orbit were read since launch (the session watcher's first scan after which
+   * every provider has listed, or failed on two scans in a row): every sweep waits on it, so one used in a worktree
+   * while Orbit was closed counts.
+   * Settled from the start when omitted.
+   */
+  activityRead?: Promise<unknown>
   now?(): number
   log?(m: string): void
 }
@@ -123,7 +134,7 @@ export interface ShiftRunnerDeps {
  * An item's first message: the shift preamble, then its task. Where it works, its check and the thread it came from
  * are said only when it has them.
  */
-export function shiftMessage(item: { task: string; check: string }, where: ShiftWhere, source: string | null): string {
+export function shiftMessage(item: { task: string; check: string }, where: Omit<ShiftWhere, 'commonDir'>, source: string | null): string {
   const lines = [
     'You are working on a shift: the user handed this off and is away, so nobody will answer questions until they are back.',
     "Do the whole task. If something needs the user's decision, choose the safest reasonable option and say what you chose.",
@@ -167,6 +178,10 @@ export class ShiftRunner {
   private readonly starting = new Set<string>()
   /** One pump at a time: a call while one runs makes it go round again (pump). */
   private readonly pumps = coalesced(() => this.pumpOnce().catch((err: unknown) => this.log(`[orbit] shifts: ${errorMessage(err)}`)), { stopped: () => this.closed })
+  /** The failure last logged for each item the sweep could not tidy (tidyShifts): one repeating is logged once. */
+  private readonly tidyFailures = new Map<string, string>()
+  /** The sweep of old items (tidy): a call while one runs joins it. */
+  private readonly sweep = joinInFlight(() => this.sweepOnce().catch((err: unknown) => this.log(`[orbit] shifts tidy: ${errorMessage(err)}`)))
   private timer: ReturnType<typeof setTimeout> | null = null
   private awake: (() => void) | null = null
   private closed = false
@@ -314,7 +329,32 @@ export class ShiftRunner {
     if (this.nightDue(now)) moved = true
     if (moved) this.deps.changed()
     this.sessionsChanged()
+    void this.tidy()
     await this.pump()
+  }
+
+  /**
+   * Tidies items whose run finished long ago (tidy.ts), in the background: on launch, wake and unlock (reconcile) and
+   * whenever a run finishes. A call while a sweep runs joins it (a wake and an unlock come together): what fell due
+   * meanwhile waits for the next. Never rejects.
+   */
+  tidy(): Promise<void> {
+    return this.closed ? Promise.resolve() : this.sweep()
+  }
+
+  private async sweepOnce(): Promise<void> {
+    await this.deps.activityRead
+    await tidyShifts({
+      db: this.db,
+      now: this.now(),
+      log: this.log,
+      perItem: (itemId, fn) => this.perItem(itemId, fn),
+      stopped: () => this.closed,
+      // Its sessions' cards lose the worktree they showed.
+      removed: () => this.deps.changed(),
+      listProcesses: this.deps.listProcesses,
+      failures: this.tidyFailures,
+    })
   }
 
   /** Arms the one timer: the next Night shift start, or the soonest cutoff with items still waiting, whichever is first. */
@@ -405,7 +445,10 @@ export class ShiftRunner {
         this.queue(item.id, () => this.launch(item.id))
       }
     }
-    if (finishSettledRuns(this.db, this.now()).length > 0) moved = true
+    if (finishSettledRuns(this.db, this.now()).length > 0) {
+      moved = true
+      void this.tidy()
+    }
     const left = runItems(this.db)
     this.syncAwake(left)
     this.armSchedule(left)
@@ -428,11 +471,11 @@ export class ShiftRunner {
       const choice = this.deps.startingChoice(item.model, item.effort)
       if (!isFolder(item.folder)) throw new Error(`Folder not found: ${item.folder}`)
       const head = await sourceHead(item.folder)
-      let where: ShiftWhere = { workspace: item.folder, branch: null, baseCommit: null }
+      let where: ShiftWhere = { workspace: item.folder, branch: null, baseCommit: null, commonDir: null }
       if (head) {
         const ws = await allocateWorkspace(item.folder, head, item.id, head.head)
         made = { sourceRoot: head.root, root: ws.root, branch: ws.branch }
-        where = { workspace: ws.folder, branch: ws.branch, baseCommit: head.head }
+        where = { workspace: ws.folder, branch: ws.branch, baseCommit: head.head, commonDir: ws.common }
       }
       const working = () => runItem(this.db, itemId)?.phase === 'working'
       if (!working()) return
@@ -515,7 +558,7 @@ export class ShiftRunner {
     if (!item.check) return this.settleAs(itemId, ['checking'], 'done', null)
     const controller = new AbortController()
     this.checks.set(itemId, controller)
-    const logPath = join(evidenceDir(), `${itemId}-${this.now()}.log`)
+    const logPath = checkLogPath(itemId, this.now())
     let found: CheckResult
     try {
       found = await (this.deps.runCheck ?? runCheck)({ command: item.check, cwd: item.workspace ?? item.folder, logPath, signal: controller.signal, quit: this.quitting.signal })

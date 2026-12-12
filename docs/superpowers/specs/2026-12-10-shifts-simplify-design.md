@@ -155,6 +155,44 @@ with Orbit's read_session tool.
    cut off by a quit runs again; a Night shift whose start passed while Orbit was not running starts once if its cutoff
    has not.
 
+### Tidying old items (TOOL-472, Chad 2026-12-12)
+
+Each item leaves a worktree under the data root, an `orbit/shift-<id>` branch in its repository and its check logs.
+Done on a session's card already removes a worktree with nothing left in it; the sweep covers the items nobody marks
+Done, and the logs. It runs on launch, wake and unlock, and whenever a run finishes (`src/main/shifts/tidy.ts`). The
+launch sweep waits for Orbit's first read of the sessions run outside it, so one in a terminal is seen first: every
+provider listed once, or failing on two scans in a row (one not installed or signed out never lists, and its sessions
+stay as an earlier launch last read them).
+
+- An item is due once its run finished 7 days ago, its session is not running, it does not wait on the user (as the
+  brief shows it), and no session has worked in its worktree for those 7 days (as its folder or one of its extra
+  folders). Another item still to run there (a follow-up, one queued), a process working in the worktree (a terminal,
+  a dev server), or a repository macOS has not let Orbit into in the background, leaves it for a later sweep. Each of
+  these is asked again right before each step that stages or removes, in the repository's turn for a removal (Orbit's
+  changes to one repository's worktrees run one at a time, as git half-writes a worktree's entry while it adds one):
+  the processes are listed then and the store read after them.
+- Nothing in it would be lost (the checks Done uses: no uncommitted file, untracked ones listed whatever the
+  repository sets, no commit on its branch that no other branch or remote holds): the worktree, branch and check logs
+  go.
+- Otherwise Orbit commits what was left uncommitted onto the item's own branch (as Orbit, no hooks, unsigned), removes
+  the worktree as git removes a clean one and keeps the branch; a later sweep deletes the branch once its work is held
+  elsewhere or has landed on the main branch, merged, rebased or squashed (the same check as the Board's "merged",
+  which a difference in whitespace alone does not pass, nor the same edit in another function, and which reads both
+  sides the same way whatever diff settings the repository has). A worktree stays, logged, when git will not remove it plainly
+  (a submodule, a lock), when another branch or none is checked out there (read again right before each removal, the
+  staging and the commit), and when it has files git is told not to check for changes (assume-unchanged, skip-worktree). The
+  landing check reads the main branch's history a commit at a time as git prints it, so a busy repository's history
+  is never held whole.
+- The item keeps its repository's common git dir (`shift_items.common_dir`), so its branch is found once its worktree
+  and the folder it came from are both gone; only that repository and the object stores it borrows, and those they
+  borrow in turn, are then read (and so gated). A worktree entry git still keeps for a folder deleted by hand is removed before the branch only when it
+  is the item's own; a branch checked out in a worktree of the user's stays. A branch is deleted only at the commit
+  its checks passed (one committed to since stays as it is), read in English whatever language git speaks, and so is
+  the branch Done removes with its worktree, whose checks
+  now run in the repository's turn too.
+- Nothing asks and nothing is shown: `shift_items.tidied_at` marks an item once nothing of it is left, and until then
+  each sweep looks at it again.
+
 ### What is removed
 
 The contained route and everything only it needed: `src/main/providers/codex/contained.ts`, `src/main/shifts/sweep.ts`,

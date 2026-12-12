@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -158,6 +159,135 @@ describe('probeGit', { timeout: 120_000 }, () => {
     const [first] = (await git(repo, 'rev-list', '--reverse', 'main..feat')).split('\n')
     await git(repo, 'cherry-pick', first!)
     expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'committed', ahead: 2 })
+  })
+
+  it('reads a branch replayed on main with one commit changed only in whitespace as committed', async () => {
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    writeFileSync(join(wt, 'one.py'), 'a = 1\n')
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'one')
+    writeFileSync(join(wt, 'two.py'), 'if a:\n    b = 2\n')
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'two')
+    // main moves on first, so the replayed commits get new shas. The first lands as it is; the second with its body no
+    // longer indented, which Python reads as other code.
+    await commitIn(repo, 'main-moved')
+    await git(repo, 'cherry-pick', (await git(repo, 'rev-list', '--reverse', 'main..feat')).split('\n')[0]!)
+    writeFileSync(join(repo, 'two.py'), 'if a:\nb = 2\n')
+    await git(repo, 'add', '.')
+    await git(repo, 'commit', '-q', '-m', 'two, reindented')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'committed', ahead: 2 })
+  })
+
+  it('reads a branch whose whole change is on main but for one indent, as a squash, as committed', async () => {
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    writeFileSync(join(wt, 'total.py'), 'for x in xs:\n    t += x\n    return t\n')
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'total')
+    writeFileSync(join(wt, 'total.py'), 'for x in xs:\n    t += x\nreturn t\n')
+    await git(wt, 'commit', '-q', '-am', 'return after the loop')
+    // The first commit squashed onto main: the branch's whole change differs from it only by that indent.
+    writeFileSync(join(repo, 'total.py'), 'for x in xs:\n    t += x\n    return t\n')
+    await git(repo, 'add', '.')
+    await git(repo, 'commit', '-q', '-m', 'squash feat')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'committed', ahead: 2 })
+  })
+
+  it('reads a squash merge as merged though main changed its file since beside a binary that prints past 16 MiB', async () => {
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    writeFileSync(join(wt, 'notes.txt'), 'one\n')
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'notes')
+    await git(repo, 'merge', '-q', '--squash', 'feat')
+    await git(repo, 'commit', '-q', '-m', 'squash feat')
+    // Newest: the same file again, beside 14 MiB that does not compress, which a patch prints as about 18 MiB.
+    writeFileSync(join(repo, 'notes.txt'), 'one\ntwo\n')
+    writeFileSync(join(repo, 'big.bin'), randomBytes(14 * 1024 * 1024))
+    await git(repo, 'add', '.')
+    await git(repo, 'commit', '-q', '-m', 'big')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'merged', ahead: 1 })
+  })
+
+  /**
+   * A branch `feat` whose newest commit alone adds a file named with a leading space, `first` a commit before it (git
+   * lists that file first, newest commit first); returns its commits, oldest first.
+   */
+  const leadingSpace = async (first: [string, string]): Promise<string[]> => {
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    writeFileSync(join(wt, first[0]), first[1])
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'first')
+    writeFileSync(join(wt, ' notes.txt'), 'one\n')
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'notes')
+    return (await git(repo, 'rev-list', '--reverse', 'main..feat')).split('\n')
+  }
+
+  it('reads a branch squash-merged as merged when a file of it is named with a leading space', async () => {
+    // Its whole change is that one file, so the squash's own file list is that name alone.
+    await leadingSpace([' notes.txt', 'zero\n'])
+    await git(repo, 'merge', '-q', '--squash', 'feat')
+    await git(repo, 'commit', '-q', '-m', 'squash feat')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'merged', ahead: 2 })
+  })
+
+  it('reads a branch rebased and merged as merged when a file of it is named with a leading space', async () => {
+    const shas = await leadingSpace(['b.txt', 'b\n'])
+    await commitIn(repo, 'main-moved')
+    for (const sha of shas) await git(repo, 'cherry-pick', sha)
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'merged', ahead: 2 })
+  })
+
+  it.each([
+    ['diff.context', '6', ['a.txt', 'z.txt']],
+    ['diff.interHunkContext', '10', ['a.txt', 'z.txt']],
+    ['diff.orderFile', 'ORDER', ['a.txt', 'z.txt']],
+    ['log.follow', 'true', ['a.txt']],
+  ])('reads a squash merge as merged whatever %s the repository sets for reading diffs (%s)', async (key, value, files) => {
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+    for (const file of ['a.txt', 'z.txt']) writeFileSync(join(repo, file), `${lines.join('\n')}\n`)
+    await git(repo, 'add', '.')
+    await git(repo, 'commit', '-q', '-m', 'files')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    // Two edits twelve lines apart (two hunks, one with more context between them), in each file the case names, made a
+    // commit each: only the squash check reads the two as the one squash commit on main.
+    for (const edited of [[8], [8, 20]]) {
+      for (const file of files) writeFileSync(join(wt, file), `${lines.map((line, i) => (edited.includes(i) ? `${line} changed` : line)).join('\n')}\n`)
+      await git(wt, 'commit', '-q', '-am', `edits ${edited.join(' ')}`)
+    }
+    await git(repo, 'merge', '-q', '--squash', 'feat')
+    await git(repo, 'commit', '-q', '-m', 'squash feat')
+    const order = join(root, 'order.txt')
+    writeFileSync(order, 'z.txt\n')
+    await git(repo, 'config', key, value === 'ORDER' ? order : value)
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'merged', ahead: 2 })
+  })
+
+  it('reads a branch as committed when main made the same edit, amid the same lines, in another function of the file', async () => {
+    const fn = (name: string, count: number) => `function ${name}() {\n  const a = 0\n  const b = 0\n  const c = 0\n  let count = ${count}\n  const d = 0\n  const e = 0\n  const f = 0\n  return count\n}\n`
+    writeFileSync(join(repo, 'count.js'), `${fn('first', 1)}\n${fn('second', 1)}`)
+    await git(repo, 'add', '.')
+    await git(repo, 'commit', '-q', '-m', 'count')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    writeFileSync(join(wt, 'count.js'), `${fn('first', 2)}\n${fn('second', 1)}`)
+    await git(wt, 'commit', '-q', '-am', 'first counts 2')
+    // main makes the same edit, amid the same three lines either side, in the other function: git cherry reads it as
+    // the branch's change, but the branch's own is not on main.
+    writeFileSync(join(repo, 'count.js'), `${fn('first', 1)}\n${fn('second', 2)}`)
+    await git(repo, 'commit', '-q', '-am', 'second counts 2')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'committed', ahead: 1 })
+  })
+
+  it('reads a squash merge as merged when its files are too many to name in one git command', async () => {
+    await git(repo, 'worktree', 'add', '-q', '-b', 'feat', wt)
+    // 4,500 files of 244-byte paths: over a megabyte of paths, past what one command's arguments may hold on macOS.
+    mkdirSync(join(wt, 'gen'))
+    for (let i = 0; i < 4_500; i++) writeFileSync(join(wt, 'gen', `${String(i).padStart(4, '0')}${'x'.repeat(232)}.txt`), `${i}\n`)
+    await git(wt, 'add', '.')
+    await git(wt, 'commit', '-q', '-m', 'generated')
+    await git(repo, 'merge', '-q', '--squash', 'feat')
+    await git(repo, 'commit', '-q', '-m', 'squash feat')
+    expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'merged', ahead: 1 })
   })
 
   /** The repository's loose objects. */
@@ -349,7 +479,8 @@ describe('probeGit', { timeout: 120_000 }, () => {
     vi.mocked(cli.squashMerged).mockClear()
     const named = () => [
       ...vi.mocked(cli.git).mock.calls.filter(([, args]) => args.some((a) => a.includes(mirror))),
-      ...vi.mocked(cli.squashMerged).mock.calls.filter((args) => args.includes(mirror)),
+      // The base ref, or the commit and merge base its options name.
+      ...vi.mocked(cli.squashMerged).mock.calls.filter((args) => args.some((a) => a === mirror || (typeof a === 'object' && Object.values(a).includes(mirror)))),
     ]
     expect(await probeGit(wt)).toMatchObject({ branch: 'feat', state: 'committed', ahead: 1, base: 'main' })
     expect(cli.squashMerged).toHaveBeenCalled()

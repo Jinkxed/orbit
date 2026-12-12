@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { isMissing } from '../fsErrors'
+import { isInside } from '../paths'
 
 /** Where a folder's repository keeps its data, read from the nearest `.git` at or above the folder. */
 export interface GitPointer {
@@ -35,6 +36,11 @@ export function gitPointerOf(folder: string): PointerRead {
   const read = readGitPointer(folder)
   if (!read.refused) pointers.set(folder, read.pointer)
   return read
+}
+
+/** Forgets what gitPointerOf remembered for `tree` and the folders in it: a worktree just removed is read afresh. */
+export function forgetGitPointersIn(tree: string): void {
+  for (const folder of pointers.keys()) if (isInside(tree, folder)) pointers.delete(folder)
 }
 
 /**
@@ -81,11 +87,10 @@ function found(dir: string, file: string | null): PointerRead {
 }
 
 /**
- * The object stores `commonDir`'s repository borrows from (`objects/info/alternates`, as `git clone --shared` writes),
- * each resolved; none when it has no such file. git reads them on every status.
+ * The object stores the object store `objects` (a common dir's `objects`) borrows from (`info/alternates`, as `git clone
+ * --shared` writes), each resolved; none when it has no such file. git reads them on every status.
  */
-export async function alternatesOf(commonDir: string): Promise<string[]> {
-  const objects = join(commonDir, 'objects')
+export async function alternatesOf(objects: string): Promise<string[]> {
   try {
     const text = await readFile(join(objects, 'info', 'alternates'), 'utf8')
     return text

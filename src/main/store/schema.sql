@@ -784,13 +784,19 @@ CREATE TABLE IF NOT EXISTS shift_items (
   workspace TEXT,
   branch TEXT,
   base_commit TEXT,
+  -- Its worktree's repository's common git dir, where its branch lives (shifts/tidy.ts finds it there once the worktree
+  -- and the folder it came from are gone).
+  common_dir TEXT,
   -- The newest run of its check: ShiftCheckResult, and why or the tail of a failure.
   check_result TEXT,
   check_detail TEXT,
   -- What its session changed (JSON ShiftChanges), the first lines of its last message, and its repair turns.
   changes TEXT,
   summary TEXT,
-  repairs INTEGER NOT NULL DEFAULT 0
+  repairs INTEGER NOT NULL DEFAULT 0,
+  -- When the sweep left nothing of it, its run long finished (shifts/tidy.ts): its worktree, branch and check logs
+  -- gone. Null until then, a branch holding work held nowhere else included.
+  tidied_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS shift_items_group ON shift_items(group_id);
 CREATE INDEX IF NOT EXISTS shift_items_shift_run ON shift_items(shift_run_id);

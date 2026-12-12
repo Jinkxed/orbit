@@ -23,10 +23,13 @@ import {
   runItems,
   setPhase,
   setSession,
+  setTidied,
   setWorkspace,
   shiftLinks,
   shiftsState,
   stopRun,
+  tidyCandidate,
+  tidyCandidates,
   updateItem,
   workspaceReserved,
 } from '../../../src/main/store/shifts'
@@ -103,6 +106,55 @@ describe('migrate', () => {
     db.close()
     db = openDb(join(dir, 'orbit.db'))
     expect(tasks(state().groups[0]!.items)).toEqual(['Fix the export rows'])
+  })
+
+  it('adds the tidied_at column to a shift_items made before the sweep, keeping its items', () => {
+    addItem(db, item())
+    db.close()
+    const raw = new DatabaseSync(join(dir, 'orbit.db'))
+    raw.exec('ALTER TABLE shift_items DROP COLUMN tidied_at')
+    raw.close()
+    db = openDb(join(dir, 'orbit.db'))
+    expect(columns('shift_items')).toContain('tidied_at')
+    expect(tasks(state().groups[0]!.items)).toEqual(['Fix the export rows'])
+  })
+})
+
+describe('tidyCandidates', () => {
+  /** An item of a run of its own, settled as `phase` and finished at `finishedAt` (epoch ms). */
+  const finished = (task: string, finishedAt: number, phase: 'done' | 'needs_you' | 'failed' = 'done') => {
+    const { id } = addItem(db, item({ task }))
+    createRun(db, NIGHT_GROUP_ID, null, finishedAt - 1000)
+    setPhase(db, id, ['waiting'], phase, null)
+    finishSettledRuns(db, finishedAt)
+    return id
+  }
+
+  it('lists the items of runs finished by the cutoff not yet tidied, oldest run first, leaving those waiting on the user or whose session runs', () => {
+    const older = finished('older', 1_000)
+    // Its worktree's repository, recorded as its start made the worktree.
+    setWorkspace(db, older, { workspace: '/work/older', branch: 'orbit/shift-older', baseCommit: 'abc', commonDir: '/repo/.git' })
+    const failed = finished('failed', 2_000, 'failed')
+    const done = finished('done', 4_000)
+    setTidied(db, done, 7_000)
+    finished('asks', 5_000, 'needs_you')
+    const running = finished('running', 6_000)
+    const session = sessionRun()
+    setSession(db, running, session)
+    setRunStatus(db, session, 'running')
+    finished('recent', 9_000)
+    // A run still going is never one.
+    addItem(db, item({ task: 'open' }))
+    createRun(db, NIGHT_GROUP_ID, null, 1)
+    expect(tidyCandidates(db, 8_000)).toEqual([
+      { id: older, task: 'older', folder: '/repo', branch: 'orbit/shift-older', commonDir: '/repo/.git' },
+      { id: failed, task: 'failed', folder: '/repo', branch: null, commonDir: null },
+    ])
+    // Its session ended: it is one again. One tidied never is.
+    setRunStatus(db, session, 'completed')
+    expect(tidyCandidates(db, 8_000).map((i) => i.task)).toEqual(['older', 'failed', 'running'])
+    expect(tidyCandidate(db, 8_000, running)?.task).toBe('running')
+    expect(tidyCandidate(db, 8_000, done)).toBeNull()
   })
 })
 
@@ -275,7 +327,7 @@ describe('phases and runs', () => {
     const run = createRun(db, NIGHT_GROUP_ID, 4_000)
     const session = sessionRun('fake-1')
     setSession(db, a.id, session)
-    setWorkspace(db, a.id, { workspace: '/work/a', branch: 'orbit/shift-a', baseCommit: 'abc' })
+    setWorkspace(db, a.id, { workspace: '/work/a', branch: 'orbit/shift-a', baseCommit: 'abc', commonDir: '/repo/.git' })
     recordCheck(db, a.id, { result: 'failed', detail: 'boom' })
     recordOutcome(db, a.id, { summary: 'Fixed it.', changes: { files: 2, added: 10, removed: 3 } })
     // An outcome read later that has nothing new keeps what was recorded.
@@ -405,7 +457,7 @@ describe('workspaceReserved', () => {
     const a = addItem(db, item())
     createRun(db, NIGHT_GROUP_ID, null)
     const ws = join(dir, 'work', a.id)
-    setWorkspace(db, a.id, { workspace: join(ws, 'pkg'), branch: 'orbit/shift-x', baseCommit: 'abc' })
+    setWorkspace(db, a.id, { workspace: join(ws, 'pkg'), branch: 'orbit/shift-x', baseCommit: 'abc', commonDir: null })
     expect(await workspaceReserved(db, ws)).toBe(false)
     setPhase(db, a.id, ['waiting'], 'working', null)
     expect(await workspaceReserved(db, ws)).toBe(true)

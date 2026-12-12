@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { dbPath } from '../../../src/main/paths'
@@ -13,7 +14,7 @@ import type { CheckResult, runCheck } from '../../../src/main/shifts/check'
 import { shiftMessage, ShiftRunner, waitingForAccess } from '../../../src/main/shifts/runner'
 import { workspaceRoot, workspacesDir } from '../../../src/main/shifts/workspace'
 import { openDb } from '../../../src/main/store/db'
-import { getRun as getSession, listChildRuns, setWaitsOnYou } from '../../../src/main/store/runs'
+import { createRun as createSessionRun, getRun as getSession, listChildRuns, setWaitsOnYou } from '../../../src/main/store/runs'
 import { getSetting } from '../../../src/main/store/settings'
 import { addItem, createRun as createShiftRun, getRun, groupItems, runItem, shiftsState } from '../../../src/main/store/shifts'
 import { RunSupervisor } from '../../../src/main/supervisor'
@@ -22,6 +23,7 @@ import type { WorkSchedule } from '../../../src/shared/schedule'
 import { DEFAULT_SHIFT_SETTINGS, NIGHT_GROUP_ID, type NewShiftItem, type ShiftRunItem, type ShiftSettings } from '../../../src/shared/shifts'
 import type { Run } from '../../../src/shared/types'
 import { shortOrbitHome, waitUntil } from '../../processes'
+import { finishedShiftItem } from './fixtures'
 
 // The runner on a real supervisor, real git and a real store, with a stand-in provider (FakeAdapter) and a stand-in
 // check (its real process is check.process.test.ts's): what a start, a turn end, a check, a wait on the user, a stop and
@@ -58,11 +60,16 @@ let continued: string[]
 let continueError: Error | null
 /** When set, runs each time the runner says something moved, right as it says so. */
 let onChanged: (() => void) | null
+/** What the runner's sweep waits on (the outside sessions' first read); none by default. */
+let activityRead: Promise<unknown> | undefined
+/** How many times the sweep listed the processes running: it lists them for each worktree right before removing it. */
+let listings: number
 /** Whether the default an item without a model falls back to runs at fast speed. */
 let defaultFast: boolean
 
 /** git in `cwd`, with an identity so commits work on any machine. */
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8' }).trim()
+const execFileAsync = promisify(execFile)
 
 const fakeCheck: typeof runCheck = async (input) => {
   checkCalls.push({ command: input.command, cwd: input.cwd, logPath: input.logPath })
@@ -107,6 +114,11 @@ const newRunner = () =>
       return () => holds--
     },
     runCheck: fakeCheck,
+    listProcesses: async () => {
+      listings++
+      return { table: new Map(), cwds: new Map(), ours: new Set() }
+    },
+    activityRead,
     now: () => clock ?? Date.now(),
     log: (m) => logs.push(m),
   })
@@ -136,6 +148,8 @@ beforeEach(() => {
   checkGate = null
   checksAborted = 0
   onChanged = null
+  activityRead = undefined
+  listings = 0
   continued = []
   continueError = null
   defaultFast = false
@@ -853,6 +867,64 @@ describe('ShiftRunner', () => {
       finish(itemOf(a.id).runId!)
       await waitUntil(() => expect(itemOf(a.id).phase).toBe('done'))
       expect(holds).toBe(0)
+    })
+  })
+
+  describe('tidy', () => {
+    /** An item of a run that finished eight days ago, in a worktree of its own with nothing in it: its worktree's root. */
+    const oldItem = async (): Promise<string> =>
+      (await finishedShiftItem(db, repo, { finishedAt: Date.now() - 8 * 86_400_000, task: 'Old work' })).ws!.root
+
+    it('tidies items whose run finished long ago when a run finishes, and when it reconciles', async () => {
+      const first = await oldItem()
+      const a = add({ groupId: null })
+      runner.start(groupItems(db, 'Exports', [a.id]).id)
+      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      expect(existsSync(first)).toBe(true)
+      finish(itemOf(a.id).runId!)
+      await waitUntil(() => expect(existsSync(first)).toBe(false))
+      // That sweep ends before the next item is made, so the next sweep is a new one that reads it.
+      await runner.tidy()
+      // The run that just finished keeps its own worktree.
+      expect(existsSync(workspaceRoot(a.id))).toBe(true)
+      const second = await oldItem()
+      const before = changes
+      await runner.reconcile()
+      // Both old items' branches go after their worktrees; the run that just finished keeps its branch.
+      await waitUntil(() => expect(git(repo, 'branch', '--format=%(refname:short)').split('\n')).toEqual(['main', `orbit/shift-${a.id}`]))
+      expect(existsSync(second)).toBe(false)
+      // Its sessions' cards hear their worktree went.
+      await runner.tidy()
+      expect(changes).toBeGreaterThan(before)
+      expect(logs).toEqual([])
+    })
+
+    it('sweeps only once the sessions run outside Orbit were read: one found used in a worktree keeps it', async () => {
+      const root = await oldItem()
+      let read = (): void => {}
+      activityRead = new Promise<void>((resolve) => {
+        read = resolve
+      })
+      runner.close()
+      runner = newRunner()
+      const sweep = runner.tidy()
+      // One git start more, one after another, than an unheld sweep makes before it lists the processes in the worktree
+      // (which branch is checked out there, then which files git is told not to check).
+      for (let i = 0; i < 3; i++) await execFileAsync('git', ['--version'])
+      expect(listings).toBe(0)
+      // The first read finds a session the user went on with there yesterday, while Orbit was closed.
+      createSessionRun(db, { instruction: 'x', provider: 'codex', model: 'gpt-6.2-sol', effort: null, permissionProfile: 'auto', folder: root })
+      read()
+      await sweep
+      expect(existsSync(root)).toBe(true)
+      expect(logs).toEqual([])
+    })
+
+    it('tidies nothing once closed', async () => {
+      const root = await oldItem()
+      runner.close()
+      await runner.tidy()
+      expect(existsSync(root)).toBe(true)
     })
   })
 

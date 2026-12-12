@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { type ChildProcess, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { inWorktreeTurn } from '../../../src/main/git/worktreeTurn'
 import { cleanUpWorktree } from '../../../src/main/outside/worktreeCleanup'
+import type { WorktreeCleanup } from '../../../src/shared/types'
+import { waitUntil } from '../../processes'
 import { commitIn, git } from '../git/repo'
 
 /**
@@ -88,6 +91,7 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     copyFixture(join(fixtures, 'plain'), root)
   })
   afterEach(() => {
+    vi.unstubAllEnvs()
     for (const child of children.splice(0)) child.kill()
     rmSync(root, { recursive: true, force: true })
   })
@@ -124,6 +128,27 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     expect(await branches()).toEqual(['main'])
   })
 
+  it('keeps a worktree whose untracked files the repository hides from status, or whose edits git is told not to check', async () => {
+    // A repository whose status lists no untracked files: they count all the same.
+    await git(repo, 'config', 'status.showUntrackedFiles', 'no')
+    writeFileSync(join(wt, 'draft.txt'), 'unsaved')
+    expect(await git(wt, 'status', '--porcelain')).toBe('')
+    expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 1, unsaved: 0, running: 0 })
+    expect(readFileSync(join(wt, 'draft.txt'), 'utf8')).toBe('unsaved')
+    rmSync(join(wt, 'draft.txt'))
+    // An edit to a file marked assume-unchanged, then to one marked skip-worktree: status shows neither, both count.
+    writeFileSync(join(wt, 'README'), 'edited')
+    await git(wt, 'update-index', '--assume-unchanged', 'README')
+    expect(await git(wt, 'status', '--porcelain')).toBe('')
+    expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 1, unsaved: 0, running: 0 })
+    await git(wt, 'update-index', '--no-assume-unchanged', 'README')
+    await git(wt, 'update-index', '--skip-worktree', 'README')
+    expect(await git(wt, 'status', '--porcelain')).toBe('')
+    expect(await clean(wt, false)).toEqual({ status: 'kept', name: 'wt', branch: 'feat', uncommitted: 1, unsaved: 0, running: 0 })
+    expect(readFileSync(join(wt, 'README'), 'utf8')).toBe('edited')
+    expect(await branches()).toEqual(['feat', 'main'])
+  })
+
   it('keeps a worktree whose branch has a commit held nowhere else, and removes it and the branch when forced', async () => {
     await commitIn(wt, 'work.txt')
     expect(await clean(wt, false)).toEqual({
@@ -150,6 +175,39 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
     expect(await clean(wt, false)).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
     expect(existsSync(wt)).toBe(false)
     expect(await branches()).toEqual(['main'])
+  })
+
+  it('deletes the branch only at the commit its checks passed: one committed to after them stays', async () => {
+    // Committed to once the checks ran, before the removal: the worktree stays clean, so git removes it.
+    const late = async () => {
+      await git(wt, 'commit', '-q', '--allow-empty', '-m', 'late')
+      return 0
+    }
+    expect(await cleanUpWorktree({ name: 'wt', path: wt }, false, late)).toEqual({ status: 'removed', name: 'wt', branch: null })
+    expect(existsSync(wt)).toBe(false)
+    expect(await branches()).toEqual(['feat', 'main'])
+    expect(await git(repo, 'log', '-1', '--format=%s', 'feat')).toBe('late')
+  })
+
+  it("waits for Orbit's change to the repository's worktrees under way before it checks, unlocks or removes", async () => {
+    await git(repo, 'worktree', 'lock', '--reason', 'claude agent', wt)
+    const half = join(repo, '.git', 'worktrees', 'half-made')
+    let checked = false
+    let cleaning!: Promise<WorktreeCleanup>
+    await inWorktreeTurn(join(repo, '.git'), async () => {
+      // Its entry as git leaves it between writing the gitdir and the commondir: a worktree listing dies on it.
+      mkdirSync(half, { recursive: true })
+      writeFileSync(join(half, 'gitdir'), `${join(root, 'half-made', '.git')}\n`)
+      writeFileSync(join(half, 'commondir'), '')
+      cleaning = cleanUpWorktree({ name: 'wt', path: wt }, false, async () => ((checked = true), 0))
+      // As many git starts, one after another, as a cleanup that took no turn needs to reach its last check.
+      for (let i = 0; i < 4; i++) await git(repo, '--version')
+      expect(checked).toBe(false)
+      await expect(git(repo, 'worktree', 'unlock', wt)).rejects.toThrow(/failed to read .*half-made\/commondir/)
+      rmSync(half, { recursive: true })
+    })
+    expect(await cleaning).toEqual({ status: 'removed', name: 'wt', branch: 'feat' })
+    expect(existsSync(wt)).toBe(false)
   })
 
   it('locks a worktree again, with its reason, when git refuses the remove after the unlock', async () => {
@@ -343,5 +401,26 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
 
   it('reports none for a worktree that is already gone', async () => {
     expect(await clean(join(root, 'gone'), false)).toEqual({ status: 'none' })
+  })
+
+  it("reports none for a worktree removed while it waited for the repository's turn, its branch untouched", async () => {
+    // A git that leaves a mark once the cleanup's first read of the worktree has run, so it goes right after that read.
+    const bin = join(root, 'bin')
+    const read = join(root, 'read')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'git'), ['#!/bin/sh', 'PATH="$ORBIT_TEST_REAL_PATH"', 'git "$@"', 'code=$?', `[ "$1" = rev-parse ] && : > '${read}'`, 'exit $code', ''].join('\n'))
+    chmodSync(join(bin, 'git'), 0o755)
+    vi.stubEnv('ORBIT_TEST_REAL_PATH', process.env.PATH ?? '')
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`)
+    let cleaning!: Promise<WorktreeCleanup>
+    await inWorktreeTurn(join(repo, '.git'), async () => {
+      cleaning = cleanUpWorktree({ name: 'wt', path: wt }, false, async () => 0)
+      await waitUntil(() => expect(existsSync(read)).toBe(true), cleaning)
+      vi.unstubAllEnvs()
+      await git(repo, 'worktree', 'remove', wt)
+    })
+    expect(await cleaning).toEqual({ status: 'none' })
+    expect(existsSync(wt)).toBe(false)
+    expect(await git(repo, 'branch', '--list', 'feat')).toBe('feat')
   })
 })

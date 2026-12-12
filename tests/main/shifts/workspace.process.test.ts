@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { inWorktreeTurn } from '../../../src/main/git/worktreeTurn'
 import { allocateWorkspace, lineCount, sourceHead, type Workspace, workspaceChanges, workspacesDir } from '../../../src/main/shifts/workspace'
-import { useTempOrbitHome } from '../../processes'
+import { useTempOrbitHome, waitUntil } from '../../processes'
 import { git, tempRepo } from '../git/repo'
 
 // sourceHead and allocateWorkspace on a real repository: where an item's folder lands in the worktree made for it, and
@@ -185,6 +186,34 @@ describe('allocateWorkspace', () => {
     expect(await git(repo, 'worktree', 'list', '--porcelain')).not.toContain(itemId)
     expect(await git(repo, 'branch', '--list', `orbit/shift-${itemId}`)).toBe('')
     expect(existsSync(join(workspacesDir(), itemId))).toBe(false)
+  })
+
+  it("waits for Orbit's change to the repository's worktrees under way, whose half-made entry a git started now dies on", async () => {
+    const { root, repo, base } = await packageRepo()
+    symlinkSync(repo, join(root, 'linked'))
+    const prior = process.env['ORBIT_HOME']
+    // A data root of its own, with no folder for worktrees yet: making it is the start's last step before its turn.
+    process.env['ORBIT_HOME'] = join(root, 'home')
+    try {
+      const half = join(repo, '.git', 'worktrees', 'half-made')
+      let making!: Promise<Workspace>
+      // The change under way holds the repository's turn, named by another spelling of its path.
+      await inWorktreeTurn(join(root, 'linked', '.git'), async () => {
+        // Its entry as git leaves it between writing the gitdir and the commondir.
+        mkdirSync(half, { recursive: true })
+        writeFileSync(join(half, 'gitdir'), `${join(root, 'half-made', '.git')}\n`)
+        writeFileSync(join(half, 'commondir'), '')
+        making = allocateWorkspace(join(repo, 'pkg'), { root: repo }, randomUUID(), base)
+        await waitUntil(() => expect(existsSync(workspacesDir())).toBe(true), making)
+        await expect(git(repo, 'worktree', 'list')).rejects.toThrow(/failed to read .*half-made\/commondir/)
+        rmSync(half, { recursive: true })
+      })
+      const ws = await making
+      expect(readFileSync(join(ws.folder, 'value.txt'), 'utf8')).toBe('v\n')
+    } finally {
+      if (prior === undefined) delete process.env['ORBIT_HOME']
+      else process.env['ORBIT_HOME'] = prior
+    }
   })
 })
 

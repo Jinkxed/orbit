@@ -1,8 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
+import { readFolderList } from '../../shared/extraFolders'
 import type { Provider } from '../../shared/types'
 import { stmt } from './db'
-import { ACTIVE_SESSIONS_SQL } from './gitProgress'
+import { ACTIVE_SESSIONS_SQL, RUN_ACTIVE_SINCE } from './gitProgress'
 
 /**
  * A Claude session whose working folder is followed: its ref, the folder it started in, the working folder stored for
@@ -24,6 +25,24 @@ export function followedSessions(db: DatabaseSync, since: number): FollowedSessi
      LEFT JOIN session_work_folders w ON w.provider = 'claude' AND w.native_ref = a.native_ref
      WHERE a.provider = 'claude' AND a.native_ref IS NOT NULL GROUP BY a.native_ref`,
   ).all(since) as unknown as FollowedSession[]
+}
+
+/**
+ * Every folder a session active since `since` (epoch ms, ACTIVE_SESSIONS_SQL) started in or works in now (its stored
+ * working folder), and the extra folders an Orbit session was given: a session resumes in the folder it started in,
+ * wherever it went since, and its next turn needs each extra folder there.
+ */
+export function activeSessionFolders(db: DatabaseSync, since: number): string[] {
+  const rows = stmt(
+    db,
+    `SELECT a.folder AS folder, w.folder AS work FROM (${ACTIVE_SESSIONS_SQL}) a
+     LEFT JOIN session_work_folders w ON w.provider = a.provider AND w.native_ref = a.native_ref`,
+  ).all(since) as unknown as { folder: string; work: string | null }[]
+  const extra = stmt(
+    db,
+    `SELECT extra_folders FROM runs WHERE extra_folders IS NOT NULL AND ${RUN_ACTIVE_SINCE}`,
+  ).all(since) as { extra_folders: string }[]
+  return [...new Set([...rows.flatMap((r) => (r.work ? [r.folder, r.work] : [r.folder])), ...extra.flatMap((r) => readFolderList(r.extra_folders) ?? [])])]
 }
 
 /**

@@ -1069,6 +1069,58 @@ describe('SessionWatcher tickets', () => {
     expect(order).toEqual(['scanned'])
   })
 
+  /** A watcher whose Claude and Codex listings fail while `fails` says so, and what each scan told onScanned. */
+  function failingWatcher(fails: { claude: boolean; codex: boolean }) {
+    const readAll: boolean[] = []
+    const failing = (provider: 'claude' | 'codex') => async () => {
+      if (fails[provider]) throw new Error(`${provider}: EACCES: permission denied`)
+      return []
+    }
+    const deps = watcherDeps({ listClaude: failing('claude'), listCodex: failing('codex'), housekeeper: () => null, onChange: () => {}, onScanned: (_states, all) => readAll.push(all), now: () => NOW, log: () => {} })
+    return { w: new SessionWatcher(db, deps), readAll }
+  }
+
+  it('tells onScanned every provider was read only once each has listed: not after a scan whose Claude listing failed, then after the next', async () => {
+    const fails = { claude: true, codex: false }
+    const { w, readAll } = failingWatcher(fails)
+    await w.scan()
+    fails.claude = false
+    await w.scan()
+    expect(readAll).toEqual([false, true])
+  })
+
+  it('reads nothing of a provider a scan did not cover: a Codex-only scan after a failed Claude listing leaves Claude unread', async () => {
+    const fails = { claude: true, codex: false }
+    const { w, readAll } = failingWatcher(fails)
+    await w.scan()
+    fails.claude = false
+    await w.scan(new Set(['codex']))
+    expect(readAll).toEqual([false, false])
+    await w.scan()
+    expect(readAll).toEqual([false, false, true])
+  })
+
+  it('counts a provider whose listing failed on two scans in a row as read (one not installed or signed out never lists)', async () => {
+    const fails = { claude: false, codex: true }
+    const { w, readAll } = failingWatcher(fails)
+    await w.scan()
+    await w.scan()
+    await w.scan()
+    expect(readAll).toEqual([false, true, true])
+  })
+
+  it("keeps a provider's failures in a row across scans of other providers: Claude failing, a Codex-only scan, then Claude failing again is two", async () => {
+    const fails = { claude: true, codex: true }
+    const { w, readAll } = failingWatcher(fails)
+    await w.scan()
+    // A scan of Codex alone neither lists Claude nor ends its run of failures (Codex fails a second time in a row).
+    await w.scan(new Set(['codex']))
+    expect(readAll).toEqual([false, false])
+    fails.codex = false
+    await w.scan()
+    expect(readAll).toEqual([false, false, true])
+  })
+
   it("hands onScanned each scanned source's app state, and its archived check the state that same scan read", async () => {
     const s = claude()
     const state = new Map<string, AppState>([

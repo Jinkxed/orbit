@@ -289,6 +289,11 @@ export function migrate(db: DatabaseSync): void {
   addMissingColumns(db, 'task_groups', [{ column: 'extra_folders', decl: 'TEXT' }])
   // todo_events shipped before close reasons.
   addMissingColumns(db, 'todo_events', [{ column: 'why', decl: 'TEXT' }])
+  // shift_items shipped before the sweep of old items.
+  addMissingColumns(db, 'shift_items', [
+    { column: 'common_dir', decl: 'TEXT' },
+    { column: 'tidied_at', decl: 'INTEGER' },
+  ])
   // for_you_session shipped on build/for-you before retired_at, and before archived_at.
   addMissingColumns(db, 'for_you_session', [
     { column: 'retired_at', decl: 'INTEGER' },

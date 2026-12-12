@@ -687,6 +687,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // take their repair turn through the supervisor (made next). An item starts on its own model, else the shift model
   // from Settings > Shifts, else the Settings default. The Mac stays awake while a run has work under way, when Settings
   // > Shifts asks for it.
+  // The sweep of old items waits on a first read of the sessions run outside Orbit: the session watcher's first scan after
+  // which every provider has listed, or failed on two scans in a row (one not installed or signed out never lists, and
+  // its sessions stay as an earlier launch last read them).
+  let outsideScanned = (): void => {}
+  const outsideRead = new Promise<void>((resolve) => {
+    outsideScanned = resolve
+  })
   const shiftsChanged = (): void => {
     throttledShifts()
     throttledBoardRows()
@@ -694,6 +701,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const shiftSettings = () => parseShiftSettings(getSetting(db, SHIFT_SETTINGS_KEY))
   const shifts = new ShiftRunner({
     db,
+    activityRead: outsideRead,
     runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m) => supervisor.continueRun(r, m), interrupt: (r) => supervisor.interrupt(r) },
     settings: shiftSettings,
     schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
@@ -1165,7 +1173,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         // Fire and forget: the scan never waits on git or the Agents tab. Claude desktop's scheduled tasks and runs may
         // have moved: read again from this scan's Claude app state, so a run waits on Chad there as on the Board; and
         // the Codex app's automations, which its watch may have missed.
-        onScanned: (appStates) => {
+        onScanned: (appStates, readAll) => {
+          if (readAll) outsideScanned()
           const claude = appStates.get('claude')
           if (claude) claudeAppState = claude
           invalidateAfterScan(hub, claude !== undefined)
@@ -1217,6 +1226,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         onIdle: () => quitGuard.turnEnded(),
       })
       forYouRunner.start()
+    } else {
+      // No sessions run outside Orbit are read (a test launch): the sweep of old shift items waits on nothing.
+      outsideScanned()
     }
     void removeStaleScratchFolders().then((n) => n > 0 && console.log(`[orbit] removed ${n} stale housekeeping folders`))
     void removeEmptyScratchProjects().then((n) => n > 0 && console.log(`[orbit] removed ${n} empty Claude project folders left by housekeeping`))

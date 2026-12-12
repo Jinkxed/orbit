@@ -394,8 +394,8 @@ export function setSession(db: DatabaseSync, itemId: string, runId: string): voi
 }
 
 /** Records where the item's session works: its worktree, branch and base commit, or its folder (no branch or base). */
-export function setWorkspace(db: DatabaseSync, itemId: string, ws: { workspace: string; branch: string | null; baseCommit: string | null }): void {
-  stmt(db, 'UPDATE shift_items SET workspace = ?, branch = ?, base_commit = ? WHERE id = ?').run(ws.workspace, ws.branch, ws.baseCommit, itemId)
+export function setWorkspace(db: DatabaseSync, itemId: string, ws: { workspace: string; branch: string | null; baseCommit: string | null; commonDir: string | null }): void {
+  stmt(db, 'UPDATE shift_items SET workspace = ?, branch = ?, base_commit = ?, common_dir = ? WHERE id = ?').run(ws.workspace, ws.branch, ws.baseCommit, ws.commonDir, itemId)
 }
 
 /** Records the newest run of the item's check (its command is the item's own). */
@@ -486,6 +486,55 @@ export function shiftLinks(db: DatabaseSync, now = Date.now()): Map<string, Shif
     links.set(r.source_run_id, { shiftRunId: r.shift_run_id ?? '', role: 'source', label: linkLabel(r) })
   }
   return links
+}
+
+/** An item the sweep may tidy (tidyCandidates). */
+export interface TidyItem {
+  id: string
+  task: string
+  folder: string
+  /** Its worktree's branch; null when it worked in its folder itself (or never started). */
+  branch: string | null
+  /** Its worktree's repository's common git dir; null without a worktree, or for one made before it was recorded. */
+  commonDir: string | null
+}
+
+const TIDY_SELECT = `SELECT i.id, i.task, i.folder, i.branch, i.common_dir AS commonDir
+  FROM shift_runs s CROSS JOIN shift_items i ON i.shift_run_id = s.id LEFT JOIN runs r ON r.id = i.run_id
+  WHERE s.finished_at IS NOT NULL AND s.finished_at <= ? AND i.tidied_at IS NULL
+    AND (r.id IS NULL OR r.status NOT IN (${sqlList(ACTIVE_STATUSES)}))
+    AND ${SHOWN_PHASE_SQL} IS NOT 'needs_you'`
+
+/**
+ * The items left to tidy whose run finished at or before `before` (epoch ms): their session is not running and they do
+ * not wait on the user, as the brief shows it (SHOWN_PHASE_SQL), oldest run first. Read from the runs (one per started
+ * group), so it never walks the items still queued.
+ */
+export function tidyCandidates(db: DatabaseSync, before: number): TidyItem[] {
+  return stmt(db, `${TIDY_SELECT} ORDER BY s.finished_at, i.position`).all(before) as unknown as TidyItem[]
+}
+
+/** One item of tidyCandidates, read again right before it is tidied; null when it is no longer one. */
+export function tidyCandidate(db: DatabaseSync, before: number, itemId: string): TidyItem | null {
+  return (stmt(db, `${TIDY_SELECT} AND i.id = ?`).get(before, itemId) as unknown as TidyItem | undefined) ?? null
+}
+
+/**
+ * The folders of the items besides `itemId`, not removed, the sweep is not done with and that are not due (tidyCandidates with
+ * `before`): queued, at work, waiting on the user, or finished lately. One added from a shift session's thread starts in
+ * that item's worktree.
+ */
+export function pendingItemFolders(db: DatabaseSync, before: number, itemId: string): string[] {
+  const rows = stmt(db, `SELECT folder FROM shift_items WHERE tidied_at IS NULL AND removed_at IS NULL AND id != ? AND id NOT IN (SELECT id FROM (${TIDY_SELECT}))`).all(
+    itemId,
+    before,
+  ) as { folder: string }[]
+  return rows.map((r) => r.folder)
+}
+
+/** Records that the sweep left nothing of an item, at `at` (epoch ms). */
+export function setTidied(db: DatabaseSync, itemId: string, at: number): void {
+  stmt(db, 'UPDATE shift_items SET tidied_at = ? WHERE id = ?').run(at, itemId)
 }
 
 /**

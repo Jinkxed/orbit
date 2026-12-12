@@ -588,6 +588,58 @@ describe('repository data kept in a guarded folder', () => {
     expect(await gitDataMayBeTouched(clone, undefined)).toBe(true)
   })
 
+  it('holds back a gone folder whose stored common dir borrows objects from a repository there: its merge check reads them', async () => {
+    const clone = join(home, 'code/shared')
+    mkdirSync(join(clone, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(clone, '.git/objects/info/alternates'), `${common}/objects\n`)
+    setBackgroundAccess(may)
+    // A removed worktree of that clone: no .git of its own is left to follow.
+    const gone = join(home, 'code/removed-worktree')
+    expect(await gitDataMayBeTouched(gone, join(clone, '.git'))).toBe(false)
+    expect(await gitDataMayBeTouched(gone, join(home, 'code/plain/.git'))).toBe(true)
+    granted = true
+    expect(await gitDataMayBeTouched(gone, join(clone, '.git'))).toBe(true)
+  })
+
+  it('the poller holds back a gone folder whose stored common dir borrows objects from a repository there, its merge check unread', async () => {
+    const clone = join(home, 'code/shared')
+    mkdirSync(join(clone, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(clone, '.git/objects/info/alternates'), `${common}/objects\n`)
+    const gone = join(home, 'code/removed-worktree')
+    const rows = { [gone]: { ...reading({ commonDir: join(clone, '.git') }), gone: false } }
+    const { poller, deps, advance } = setup({ folders: [gone], missing: [gone], rows, mayTouch: may })
+    await poller.refreshNow()
+    expect(deps.landed).not.toHaveBeenCalled()
+    expect(deps.markGone).not.toHaveBeenCalled()
+    granted = true
+    advance(1)
+    poller.accessGranted()
+    await poller.refreshNow()
+    expect(deps.landed).toHaveBeenCalledWith(join(clone, '.git'), SHA, 'main')
+    expect(deps.markGone).toHaveBeenCalledWith(gone, true)
+  })
+
+  it('holds back a clone whose borrowed objects borrow in turn from a repository there: git follows them too', async () => {
+    const mid = join(home, 'code/mid/.git/objects')
+    mkdirSync(join(mid, 'info'), { recursive: true })
+    writeFileSync(join(mid, 'info/alternates'), `${common}/objects\n`)
+    const clone = join(home, 'code/chained')
+    mkdirSync(join(clone, '.git/objects/info'), { recursive: true })
+    writeFileSync(join(clone, '.git/objects/info/alternates'), `${mid}\n`)
+    // Two stores outside that borrow from each other are each read once.
+    const loop = join(home, 'code/loop/.git/objects')
+    const plain = join(home, 'code/plain/.git/objects')
+    for (const [store, other] of [[loop, plain], [plain, loop]] as const) {
+      mkdirSync(join(store, 'info'), { recursive: true })
+      writeFileSync(join(store, 'info/alternates'), `${other}\n`)
+    }
+    setBackgroundAccess(may)
+    expect(await gitDataMayBeTouched(clone, undefined)).toBe(false)
+    expect(await gitDataMayBeTouched(join(home, 'code/loop'), undefined)).toBe(true)
+    granted = true
+    expect(await gitDataMayBeTouched(clone, undefined)).toBe(true)
+  })
+
   it('the poller reads no folder whose git data sits there until it may, then reads it right after a grant', async () => {
     const { poller, deps, advance } = setup({ folders: [worktree, join(home, 'code/plain')], mayTouch: may })
     await poller.refreshNow()

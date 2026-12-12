@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { mayTouchEverything, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { isMissing } from '../fsErrors'
@@ -193,14 +193,15 @@ export class GitProgressPoller {
 
   /**
    * A folder no longer on disk, or mid-removal: a stored row not yet gone is marked gone, once; nothing else is done.
-   * One whose merge check would read a common git dir background work may not touch is held back, not gone yet.
+   * One whose merge check would read a common git dir background work may not touch, or an object store it borrows
+   * (commonDirMayBeTouched), is held back, not gone yet.
    */
   private async gone(folder: string, stored: StoredGit | null): Promise<boolean> {
     if (!stored || stored.gone) return false
     let merged = false
     if (stored.state !== 'merged' && stored.headSha && stored.base) {
-      if (!mayTouchInBackground(stored.commonDir)) return this.holdBack(folder)
       try {
+        if (!(await commonDirMayBeTouched(stored.commonDir))) return this.holdBack(folder)
         merged = await (this.deps.landed ?? landedAfterRemoval)(stored.commonDir, stored.headSha, stored.base)
       } catch (err) {
         this.log(`[orbit] checking whether the removed worktree ${folder} was merged failed: ${errorMessage(err)}`)
@@ -217,17 +218,36 @@ export class GitProgressPoller {
  *   only the folder, its parents and that `.git` are read, none of them guarded when the folder is not);
  * - the working tree under the checkout's root, which status walks: a repository rooted above a guarded root not granted
  *   yet (dotfiles kept at ~) would walk into it (mayTouchTree);
- * - the object stores the repository borrows (alternatesOf: a `git clone --shared` of a repository in ~/Documents).
+ * - the object stores each common dir borrows (commonDirMayBeTouched), the stored one's too when the folder's `.git` is
+ *   gone (a removed worktree's merge check reads them).
  * Nothing is read when every guarded folder is granted. A `.git` that cannot be read leaves it to git, which fails on it.
  */
 export async function gitDataMayBeTouched(folder: string, storedCommonDir: string | undefined): Promise<boolean> {
   if (mayTouchEverything()) return true
   if (storedCommonDir && !mayTouchInBackground(storedCommonDir)) return false
   const read = await readGitPointerAsync(folder)
-  if (read.refused || !read.pointer) return true
-  const { root, gitDir, commonDir } = read.pointer
-  if (!mayTouchTree(root) || !mayTouchInBackground(gitDir) || !mayTouchInBackground(commonDir)) return false
-  return (await alternatesOf(commonDir)).every(mayTouchInBackground)
+  const pointer = read.refused ? null : read.pointer
+  if (pointer && (!mayTouchTree(pointer.root) || !mayTouchInBackground(pointer.gitDir))) return false
+  for (const common of new Set([pointer?.commonDir, storedCommonDir])) if (common && !(await commonDirMayBeTouched(common))) return false
+  return true
+}
+
+/**
+ * Whether background work may touch the common git dir `commonDir` and the object stores it borrows (alternatesOf: a
+ * `git clone --shared` of a repository in ~/Documents), which git reads on every command there. git follows a borrowed
+ * store's own alternates too, so each one's are read, once it may be touched itself.
+ */
+export async function commonDirMayBeTouched(commonDir: string): Promise<boolean> {
+  if (mayTouchEverything()) return true
+  if (!mayTouchInBackground(commonDir)) return false
+  const seen = new Set<string>()
+  for (let stores = [join(commonDir, 'objects')]; stores.length > 0; ) {
+    const borrowed = (await Promise.all(stores.map(alternatesOf))).flat().filter((store) => !seen.has(store))
+    if (!borrowed.every(mayTouchInBackground)) return false
+    for (const store of borrowed) seen.add(store)
+    stores = [...new Set(borrowed)]
+  }
+  return true
 }
 
 /** Whether `outer` is a folder strictly above `inner`. */

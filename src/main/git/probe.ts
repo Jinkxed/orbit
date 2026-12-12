@@ -1,7 +1,6 @@
-import { dirname } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import type { GitState } from '../../shared/git'
-import { configEnv, filterDrivers, filtersOff, git, mergeBase, squashMerged } from './cli'
+import { ceilingAbove, changeText, configEnv, filterDrivers, filtersOff, git, type GitOptions, landedExactly, mergeBase, PATCH, squashMerged, WHOLE_OUTPUT } from './cli'
 
 /** What one read of a folder's repository found, as the git_progress table keeps it. */
 export interface GitReading {
@@ -58,7 +57,7 @@ function refsOf(out: string): Map<string, { sha: string; symref: string }> {
  * master; null when none. Its refs are the local branch and origin's copy, those that exist, one per commit. A default
  * branch other than main or master has its local ref read here, the one case BASE_PATTERNS cannot name up front.
  */
-async function baseOf(cwd: string, out: string): Promise<{ name: string; refs: BaseRef[] } | null> {
+async function baseOf(cwd: string, out: string, options: GitOptions = {}): Promise<{ name: string; refs: BaseRef[] } | null> {
   const refs = refsOf(out)
   const head = refs.get(ORIGIN_HEAD)
   const target = head?.symref
@@ -73,7 +72,7 @@ async function baseOf(cwd: string, out: string): Promise<{ name: string; refs: B
         : null
   if (!name) return null
   if (name !== 'main' && name !== 'master') {
-    for (const [ref, at] of refsOf(await git(cwd, ['for-each-ref', REF_FORMAT, `refs/heads/${name}`]))) refs.set(ref, at)
+    for (const [ref, at] of refsOf(await git(cwd, ['for-each-ref', REF_FORMAT, `refs/heads/${name}`], options))) refs.set(ref, at)
   }
   return { name, refs: baseRefs(refs, name) }
 }
@@ -110,16 +109,16 @@ function statusOf(out: string): { headSha: string | null; branch: string | null;
  * branch cut from it with nothing of its own lies there). Walking the ref's first parents down to the commit's history,
  * the commit is on the line exactly when one of them has it as first parent.
  */
-async function mergedThrough(cwd: string, commit: string, ref: BaseRef): Promise<boolean> {
+async function mergedThrough(cwd: string, commit: string, ref: BaseRef, options: GitOptions): Promise<boolean> {
   if (ref.sha === commit) return false
-  const walk = await git(cwd, ['rev-list', '--first-parent', '--parents', ref.sha, `^${commit}`])
+  const walk = await git(cwd, ['rev-list', '--first-parent', '--parents', ref.sha, `^${commit}`], options)
   return !walk.split('\n').some((line) => line.split(' ')[1] === commit)
 }
 
 /** The refs whose history holds `commit`: with one ref and nothing ahead, that one without asking git. */
-async function holding(cwd: string, commit: string, refs: BaseRef[]): Promise<BaseRef[]> {
+async function holding(cwd: string, commit: string, refs: BaseRef[], options: GitOptions): Promise<BaseRef[]> {
   if (refs.length === 1) return refs
-  const names = new Set((await git(cwd, ['for-each-ref', '--contains', commit, '--format=%(refname)', ...refs.map((r) => r.ref)])).split('\n'))
+  const names = new Set((await git(cwd, ['for-each-ref', '--contains', commit, '--format=%(refname)', ...refs.map((r) => r.ref)], options)).split('\n'))
   return refs.filter((r) => names.has(r.ref))
 }
 
@@ -128,10 +127,17 @@ async function holding(cwd: string, commit: string, refs: BaseRef[]): Promise<Ba
  * a time with new shas (a rebase and merge, or cherry-picks). cherry passes over merge commits, so a range holding one
  * (a merge whose own edits, an integration fix, may be on no ref) is never read as landed this way.
  */
-async function rebaseMerged(cwd: string, refSha: string, commit: string): Promise<boolean> {
-  if (Number(await git(cwd, ['rev-list', '--count', '--merges', commit, `^${refSha}`])) > 0) return false
-  const lines = (await git(cwd, ['cherry', refSha, commit])).split('\n').filter(Boolean)
-  return lines.length > 0 && lines.every((line) => line.startsWith('-'))
+async function rebaseMerged(cwd: string, refSha: string, commit: string, options: GitOptions): Promise<boolean> {
+  if (Number(await git(cwd, ['rev-list', '--count', '--merges', commit, `^${refSha}`], options)) > 0) return false
+  const lines = (await git(cwd, ['cherry', refSha, commit], options)).split('\n').filter(Boolean)
+  if (lines.length === 0 || !lines.every((line) => line.startsWith('-'))) return false
+  // Confirmed byte for byte (landedExactly). A commit changing nothing has nothing to land.
+  const [changes, names] = await Promise.all([
+    git(cwd, ['log', ...PATCH, '--no-merges', '--no-show-signature', '--format=%x00', `${refSha}..${commit}`], { ...options, ...WHOLE_OUTPUT }),
+    git(cwd, ['log', '--format=', '--name-only', '-z', '--no-renames', '--no-merges', `${refSha}..${commit}`], { ...options, ...WHOLE_OUTPUT }),
+  ])
+  const each = changes.split('\0').slice(1).map(changeText).filter(Boolean)
+  return landedExactly(cwd, refSha, commit, each, [...new Set(names.split('\0').filter(Boolean))], options)
 }
 
 /**
@@ -140,14 +146,14 @@ async function rebaseMerged(cwd: string, refSha: string, commit: string): Promis
  * merged); with commits ahead, its commits are on a ref one by one (a rebase) or its whole change is there as a squash.
  * The rebase check runs first: it needs no commit object made.
  */
-async function mergedOn(cwd: string, commonDir: string, commit: string, refs: RelatedRef[], ahead: number): Promise<boolean> {
+async function mergedOn(cwd: string, commonDir: string, commit: string, refs: RelatedRef[], ahead: number, options: GitOptions = {}): Promise<boolean> {
   if (ahead === 0) {
-    const held = await holding(cwd, commit, refs)
-    for (const ref of held) if (!(await mergedThrough(cwd, commit, ref))) return false
+    const held = await holding(cwd, commit, refs, options)
+    for (const ref of held) if (!(await mergedThrough(cwd, commit, ref, options))) return false
     return held.length > 0
   }
   for (const ref of refs) {
-    if ((await rebaseMerged(cwd, ref.sha, commit)) || (await squashMerged(cwd, commonDir, ref.sha, commit, ref.mergeBase))) return true
+    if ((await rebaseMerged(cwd, ref.sha, commit, options)) || (await squashMerged(cwd, commonDir, ref.sha, { ...options, commit, base: ref.mergeBase }))) return true
   }
   return false
 }
@@ -172,19 +178,19 @@ const STANDINGS_KEPT = 256
 const standings = new Map<string, Standing>()
 
 /** `commit`'s standing against `refs` (at least one) in the repository at `commonDir`, counted once per key. */
-async function standingOf(cwd: string, commonDir: string, commit: string, refs: BaseRef[]): Promise<Standing> {
+async function standingOf(cwd: string, commonDir: string, commit: string, refs: BaseRef[], options: GitOptions = {}): Promise<Standing> {
   const key = [commonDir, commit, ...refs.map((r) => r.sha)].join(' ')
   let standing = standings.get(key)
   if (standing) standings.delete(key)
   else {
     // A ref sharing no history with the commit (a squashed public mirror of the repository) holds none of its work:
     // it is left out of every walk, which would otherwise cover both histories whole.
-    const bases = await Promise.all(refs.map((r) => mergeBase(cwd, r.sha, commit)))
+    const bases = await Promise.all(refs.map((r) => mergeBase(cwd, r.sha, commit, options)))
     const related = refs.flatMap((r, i) => {
       const base = bases[i]
       return base ? [{ ...r, mergeBase: base }] : []
     })
-    standing = { refs: related, ahead: Number(await git(cwd, ['rev-list', '--count', commit, '--not', ...related.map((r) => r.sha)])) }
+    standing = { refs: related, ahead: Number(await git(cwd, ['rev-list', '--count', commit, '--not', ...related.map((r) => r.sha)], options)) }
   }
   standings.set(key, standing)
   if (standings.size > STANDINGS_KEPT) standings.delete(standings.keys().next().value!)
@@ -219,7 +225,7 @@ export async function probeGit(folder: string): Promise<GitReading | null> {
  * ref, run in the common dir and find nothing.
  */
 export async function probeGitAt(folder: string, commonDir: string, toplevel: string): Promise<GitReading> {
-  const ceiling = { GIT_CEILING_DIRECTORIES: [dirname(toplevel), process.env['GIT_CEILING_DIRECTORIES']].filter(Boolean).join(':') }
+  const ceiling = ceilingAbove(toplevel)
   const [status, refs] = await Promise.all([
     // No command the repository's config names runs: no fsmonitor (status would run it on every read, and it starts a
     // monitor daemon), and no clean or process filter (status runs one on a file it cannot tell is unchanged by its
@@ -252,12 +258,27 @@ export async function probeGitAt(folder: string, commonDir: string, toplevel: st
 }
 
 /**
+ * Whether `commit`'s work is on the repository's base branch (the local branch or origin's copy) through a merge, a
+ * rebase or a squash, as a folder's reading calls it merged: for a branch kept after its worktree was removed. False
+ * when Orbit can tell no base. Its standing is kept as any reading's, so a commit nothing moved is checked again with
+ * one git start. `options` apply to every git start it makes.
+ */
+export async function commitLanded(commonDir: string, commit: string, options: GitOptions = {}): Promise<boolean> {
+  const base = await baseOf(commonDir, await git(commonDir, ['for-each-ref', REF_FORMAT, ...BASE_PATTERNS], options), options)
+  return base !== null && landedOn(commonDir, commit, base.refs, options)
+}
+
+/** Whether `commit` landed on any of `refs`, read in the common dir, its standing kept (standingOf). */
+async function landedOn(commonDir: string, commit: string, refs: BaseRef[], options: GitOptions = {}): Promise<boolean> {
+  if (refs.length === 0) return false
+  const standing = await standingOf(commonDir, commonDir, commit, refs, options)
+  return (standing.merged ??= await mergedOn(commonDir, commonDir, commit, standing.refs, standing.ahead, options))
+}
+
+/**
  * Whether a removed worktree's last commit landed on `base` (the local branch or origin's copy) through a merge or as
  * a squash, checked once in the repository's common git dir, which still holds the commit's objects.
  */
 export async function landedAfterRemoval(commonDir: string, headSha: string, base: string): Promise<boolean> {
-  const refs = baseRefs(refsOf(await git(commonDir, ['for-each-ref', REF_FORMAT, `refs/heads/${base}`, `${ORIGIN}${base}`])), base)
-  if (refs.length === 0) return false
-  const standing = await standingOf(commonDir, commonDir, headSha, refs)
-  return (standing.merged ??= await mergedOn(commonDir, commonDir, headSha, standing.refs, standing.ahead))
+  return landedOn(commonDir, headSha, baseRefs(refsOf(await git(commonDir, ['for-each-ref', REF_FORMAT, `refs/heads/${base}`, `${ORIGIN}${base}`])), base))
 }

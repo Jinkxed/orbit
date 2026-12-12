@@ -45,6 +45,7 @@ import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, 
 import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
+import { forgetGitPointersIn } from './git/pointer'
 import { readWorkFolder } from './git/workFolders'
 import { type FolderChecks, macOSBlocks } from './folderGrant'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
@@ -816,7 +817,10 @@ export function registerIpc(
       const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)
       if (!reached && cleanup.status !== 'none') grantFolder(folder)
       // Sessions that worked in it work where they started again: their badge and shell commands go back there together.
-      if (cleanup.status === 'removed') dropWorkFoldersIn(db, tree.path)
+      if (cleanup.status === 'removed') {
+        dropWorkFoldersIn(db, tree.path)
+        forgetGitPointersIn(tree.path)
+      }
       return cleanup
     } finally {
       broadcast(changed)

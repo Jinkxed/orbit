@@ -1972,7 +1972,7 @@ describe('board channels', () => {
     createRun(db, 'night', null)
     // The item works in a subfolder of the worktree: the worktree holds it.
     setPhase(db, item.id, ['waiting'], 'working', null)
-    setWorkspace(db, item.id, { workspace: join(wt, 'src'), branch: 'feat', baseCommit: 'b'.repeat(40) })
+    setWorkspace(db, item.id, { workspace: join(wt, 'src'), branch: 'feat', baseCommit: 'b'.repeat(40), commonDir: null })
 
     await withBoard(async (call, sent) => {
       await expect(call('orbit:board:cleanUpWorktree', 'outside', id, false)).rejects.toThrow(SHIFT_WORKTREE_IN_USE)

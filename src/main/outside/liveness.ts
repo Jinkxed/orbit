@@ -4,7 +4,9 @@ import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { errorMessage } from '../../shared/errors'
 import { isMissing } from '../fsErrors'
+import { isInside } from '../paths'
 
 /** How often the known holders' pids are checked for an exit, while there are any. */
 export const LIVENESS_CHECK_MS = 2_000
@@ -138,6 +140,17 @@ export async function listProcesses(): Promise<ProcessListing> {
   const ours = new Set<number>()
   for (let p = process.pid; p > 1 && !ours.has(p); p = table.get(p)?.ppid ?? 0) ours.add(p)
   return { table, cwds, ours }
+}
+
+/**
+ * How many processes outside Orbit's own ancestry have their working folder in `path` (a real path, as lsof reports
+ * them) or below it, counted from `listing` (a new one by default).
+ */
+export async function processesIn(path: string, listing: Promise<ProcessListing> = listProcesses()): Promise<number> {
+  const { cwds, ours } = await listing.catch((err: unknown) => {
+    throw new Error(`Could not list processes to check that nothing runs in the worktree: ${errorMessage(err)}`)
+  })
+  return [...cwds].filter(([pid, cwd]) => !ours.has(pid) && isInside(path, cwd)).length
 }
 
 /** One spelling of a start time: ps pads a one-digit day with a space, the record may not. */

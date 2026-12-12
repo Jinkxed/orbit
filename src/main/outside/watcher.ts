@@ -97,9 +97,10 @@ export interface WatcherDeps {
   onArtifactsChange?: () => void
   /**
    * A scan pass finished (every minute, on focus, and when a watched session folder changed), with the app state it read
-   * for each provider it scanned (one whose read failed, or that has none, is absent). Must not block.
+   * for each provider it scanned (one whose read failed, or that has none, is absent), and whether every provider's
+   * sessions have been read this launch (readAll). Must not block.
    */
-  onScanned?: (appStates: ReadonlyMap<Provider, Map<string, AppState>>) => void
+  onScanned?: (appStates: ReadonlyMap<Provider, Map<string, AppState>>, readAll: boolean) => void
   /**
    * The names Orbit shows for these sessions changed because their app named them ('changed'), or the app now shows
    * the rename Orbit pushed ('landed'). Called at most once per scan, with every such session, before onChange.
@@ -202,6 +203,9 @@ export class SessionWatcher {
   private lastError = new Map<Provider, string>()
   private lastRunError = new Map<string, string>()
   private lastTitlesError = new Map<Provider, string>()
+  /** The providers listed this launch, and how many scans in a row each other one's listing has failed (readAll). */
+  private listedOnce = new Set<Provider>()
+  private failedInARow = new Map<Provider, number>()
   /**
    * Sessions Orbit drives not yet read this launch: each is read once whatever its listing says, so turns written
    * while Orbit was closed are seen. Filled at the first scan.
@@ -352,6 +356,15 @@ export class SessionWatcher {
     return this.judging ?? Promise.resolve()
   }
 
+  /**
+   * Whether every provider's sessions have been read this launch: each listed once, or failing on two scans in a row. A
+   * provider not installed or signed out never lists, and its sessions stay as an earlier launch last read them; one
+   * failure alone, or a scan of other providers, reads nothing of it.
+   */
+  private readAll(): boolean {
+    return [...this.allProviders].every((p) => this.listedOnce.has(p) || (this.failedInARow.get(p) ?? 0) >= 2)
+  }
+
   /** Lists and observes only `providers`; the watched-folder path scans just the provider whose records changed. */
   private async runScan(providers: ReadonlySet<Provider>): Promise<number> {
     if (this.disposed) return 0
@@ -383,10 +396,13 @@ export class SessionWatcher {
       if ('error' in listing) {
         // Logged once per distinct failure, so a missing CLI does not log every minute; the cursor stays.
         this.logOnce(this.lastError, provider, `[orbit] listing outside ${provider} sessions failed: ${errorMessage(listing.error)}`)
+        this.failedInARow.set(provider, (this.failedInARow.get(provider) ?? 0) + 1)
         continue
       }
       const { sessions } = listing
       this.lastError.delete(provider)
+      this.failedInARow.delete(provider)
+      this.listedOnce.add(provider)
       listed.add(provider)
       if (this.disposed) return created
       // Loaded once per listing: excluding Orbit's sessions is then pure computation.
@@ -440,7 +456,7 @@ export class SessionWatcher {
     if (!this.disposed && (tickets || costs)) this.deps.onRowDataChange?.({ tickets, costs })
     if (!this.disposed && routines) this.deps.onRoutinesChange?.()
     if (!this.disposed && artifacts) this.deps.onArtifactsChange?.()
-    if (!this.disposed) this.deps.onScanned?.(appStates)
+    if (!this.disposed) this.deps.onScanned?.(appStates, this.readAll())
     return created
   }
 

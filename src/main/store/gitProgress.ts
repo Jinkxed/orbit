@@ -110,6 +110,9 @@ export interface GitProbeFolder {
   activity: number
 }
 
+/** A run active since ?1: an event since, or, with none yet, started since. */
+export const RUN_ACTIVE_SINCE = '(last_event_at >= ?1 OR (last_event_at IS NULL AND coalesce(started_at, 0) >= ?1))'
+
 /**
  * The sessions whose folders Orbit reads: each outside session (not dismissed) and run with a folder, active since ?1
  * (epoch ms), as rows of provider, native_ref (null for a run with none yet), folder and activity (its latest, epoch
@@ -120,7 +123,7 @@ export const ACTIVE_SESSIONS_SQL = `
   WHERE state != 'dismissed' AND folder IS NOT NULL AND (last_activity_at >= ?1 OR coalesce(record_activity_at, 0) >= ?1)
   UNION ALL
   SELECT provider, native_ref, folder, coalesce(last_event_at, started_at, 0) FROM runs
-  WHERE folder IS NOT NULL AND (last_event_at >= ?1 OR (last_event_at IS NULL AND coalesce(started_at, 0) >= ?1))`
+  WHERE folder IS NOT NULL AND ${RUN_ACTIVE_SINCE}`
 
 /**
  * The folders to read: each distinct folder a session active since `since` (epoch ms, ACTIVE_SESSIONS_SQL) works in

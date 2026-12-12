@@ -38,7 +38,9 @@ and no Orbit server, and each session stays where its own tool saves it.
 Shifts run work while you're away. Queue tasks from any prompt box or the Shifts tab into tonight's Night shift (its time is
 set in Settings) or a group you start by hand; each runs as an ordinary session on the model you pick, in a git worktree
 of its project on a local branch of its own, with an optional check such as your tests. A morning brief lists what needs
-you, what failed its check and what got done. Shifts start while Orbit is running, also with its window closed.
+you, what failed its check and what got done. Shifts start while Orbit is running, also with its window closed. A week
+after a shift ends, Orbit removes each task's worktree and check logs; work nobody took is committed onto its branch
+first, and that branch stays until its work is merged.
 
 As an experiment, your ChatGPT dot can join the board as one ongoing session. It works through ChatGPT's unpublished
 interface on your Codex sign-in, so it may stop working.
