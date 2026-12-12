@@ -86,10 +86,10 @@ export function boardCardKey(layout: BoardLayout, cardKey: string): string {
 }
 
 /**
- * Which rows stay on the board past PREVIOUS_MS of quiet (sessionFamilies' keep): a session Chad pinned, or one in a
- * group he pinned.
+ * Which rows are pinned (sessionFamilies' pinned: on the board past PREVIOUS_MS of quiet, never in Previous work): a
+ * session Chad pinned, or one in a group he pinned.
  */
-export function keptOnBoard(layout: BoardLayout): (row: OutsideRow) => boolean {
+export function pinnedOnBoard(layout: BoardLayout): (row: OutsideRow) => boolean {
   const pinned = new Set(layout.pinned)
   return (row) => pinned.has(row.cardKey) || pinned.has(boardCardKey(layout, row.cardKey))
 }
@@ -233,10 +233,10 @@ export const cardTitle = (card: BoardCard): string => (card.kind === 'session' ?
 
 /**
  * The board's session families from its rows, as the board computes them at `now`: one row per card, side sessions
- * folded in, and Chad's pinned cards kept past the board's age limit. The window's board and the menu bar both start here.
+ * folded in, and Chad's pinned cards kept out of Previous work and past the board's age limit. The window's board and the menu bar both start here.
  */
 export const boardFamilies = (rows: OutsideRow[], layout: BoardLayout, now: number): SessionFamily[] =>
-  sessionFamilies(oneRowPerCard(rows), now, keptOnBoard(layout))
+  sessionFamilies(oneRowPerCard(rows), now, pinnedOnBoard(layout))
 
 /**
  * The session a click on this card opens: the one that needs Chad when there is one (a side session, or a group's

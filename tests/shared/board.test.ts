@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, boardCardKey, byBandThenNewest, checkGroupLabel, EMPTY_LAYOUT, fitGroupLabel, GROUP_LABEL_MAX, groupCardKey, keptOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byBandThenNewest, checkGroupLabel, EMPTY_LAYOUT, fitGroupLabel, GROUP_LABEL_MAX, groupCardKey, pinnedOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
@@ -15,7 +15,7 @@ const layout = (over: Partial<BoardLayout> = {}): BoardLayout => ({ ...EMPTY_LAY
 const grouped = (ids: string[], over: Partial<BoardLayout> = {}) =>
   layout({ groups: [{ id: 'g', label: 'Ops' }], groupOf: Object.fromEntries(ids.map((id) => [`claude:${id}`, 'g'])), ...over })
 /** The board's cards as App builds them: one row per card, folded into families, arranged. */
-const arrange = (rows: OutsideRow[], l: BoardLayout) => arrangeBoard(sessionFamilies(oneRowPerCard(rows), NOW, keptOnBoard(l)), l)
+const arrange = (rows: OutsideRow[], l: BoardLayout) => arrangeBoard(sessionFamilies(oneRowPerCard(rows), NOW, pinnedOnBoard(l)), l)
 const groupCard = (cards: BoardCard[]) => {
   const card = cards.find((c) => c.kind === 'group')
   if (card?.kind !== 'group') throw new Error('no group card')
@@ -45,7 +45,7 @@ describe("the dot's card", () => {
     expect(groupCard(cards).members.map((m) => m.row.cardKey)).toEqual(['claude:a', 'claude:b'])
     // Its pin is its own card's, not the group's: the thread, the board and the top strip agree.
     expect(boardCardKey(l, 'dot:room')).toBe('dot:room')
-    expect(keptOnBoard(layout({ ...l, pinned: ['group:g'] }))(dot())).toBe(false)
+    expect(pinnedOnBoard(layout({ ...l, pinned: ['group:g'] }))(dot())).toBe(false)
   })
 
   it('stays first when steadyOrder holds a column shown before it arrived', () => {
@@ -81,19 +81,38 @@ describe('parseCardKey', () => {
   })
 })
 
-describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
+describe('sessionPlacement and sessionFamilies place a pinned row', () => {
   const ancient = { lastActivityAt: at(PREVIOUS_MS + 1), recordActivityAt: at(PREVIOUS_MS + 1), seenAt: null }
 
-  it('a kept row quiet past 30 days sits in Previous work, not done and not unseen; unkept it leaves the board', () => {
+  it('a pinned row never sits in Previous work: quiet past 30 days, past a day, or marked done, it is in Recent', () => {
+    // Past 30 days: unpinned it leaves the board; pinned it is in Recent, unseen as it was.
     expect(sessionPlacement(row('a', ancient), NOW)).toBeNull()
-    expect(sessionPlacement(row('a', ancient), NOW, true)).toEqual({ column: 'previous', unseen: false, done: false, background: 0 })
-    // Marked done, it still reads done.
-    expect(sessionPlacement(row('a', { ...ancient, markedDoneAt: at(PREVIOUS_MS) }), NOW, true)).toMatchObject({ column: 'previous', done: true })
-    // Keep changes nothing for a row still inside 30 days.
+    expect(sessionPlacement(row('a', ancient), NOW, true)).toEqual({ column: 'recent', unseen: true, done: false, background: 0 })
+    // Quiet past a day: Previous work unpinned, Recent pinned.
+    const stale = { lastActivityAt: at(2 * RECENT_MS), recordActivityAt: at(2 * RECENT_MS) }
+    expect(sessionPlacement(row('a', stale), NOW)).toMatchObject({ column: 'previous', done: false })
+    expect(sessionPlacement(row('a', stale), NOW, true)).toMatchObject({ column: 'recent', done: false })
+    // Marked done: Previous work unpinned; pinned it stays in Recent, still reading done, at any age.
+    const done = { markedDoneAt: at(0) }
+    expect(sessionPlacement(row('a', done), NOW)).toEqual({ column: 'previous', unseen: false, done: true, background: 0 })
+    expect(sessionPlacement(row('a', done), NOW, true)).toEqual({ column: 'recent', unseen: false, done: true, background: 0 })
+    expect(sessionPlacement(row('a', { ...ancient, markedDoneAt: at(PREVIOUS_MS) }), NOW, true)).toMatchObject({ column: 'recent', done: true })
+    // Pinned changes nothing for a row working or waiting on Chad.
+    for (const over of [{ needsYou: true }, { lastTurn: 'in_progress' as const, processRunning: true }]) {
+      expect(sessionPlacement(row('a', over), NOW, true)).toEqual(sessionPlacement(row('a', over), NOW))
+    }
     expect(sessionPlacement(row('a'), NOW, true)).toEqual(sessionPlacement(row('a'), NOW))
   })
 
-  it('sessionFamilies keeps only the rows keep holds', () => {
+  it('a card in a pinned group, or pinned itself, sits in Recent on the board, and in Previous work once unpinned', () => {
+    const stale = { lastActivityAt: at(2 * RECENT_MS), recordActivityAt: at(2 * RECENT_MS) }
+    const rows = [row('m1', stale), row('m2', { ...stale, markedDoneAt: at(0) }), row('solo', { markedDoneAt: at(0) })]
+    const columns = (l: BoardLayout) => Object.fromEntries(arrange(rows, l).map((c) => [c.key, c.column]))
+    expect(columns(grouped(['m1', 'm2'], { pinned: [groupCardKey('g'), 'claude:solo'] }))).toEqual({ 'group:g': 'recent', 'claude:solo': 'recent' })
+    expect(columns(grouped(['m1', 'm2']))).toEqual({ 'group:g': 'previous', 'claude:solo': 'previous' })
+  })
+
+  it('sessionFamilies keeps past 30 days only the rows pinned holds', () => {
     const rows = [row('old', ancient), row('older', ancient), row('new')]
     expect(sessionFamilies(rows, NOW).map((f) => f.row.id)).toEqual(['new'])
     expect(sessionFamilies(rows, NOW, (r) => r.id === 'old').map((f) => f.row.id).sort()).toEqual(['new', 'old'])
@@ -106,11 +125,11 @@ describe('sessionPlacement and sessionFamilies keep a pinned row', () => {
     expect(boardCardKey(l, 'claude:solo')).toBe('claude:solo')
   })
 
-  it('keptOnBoard holds a pinned session and every session in a pinned group', () => {
-    const keep = keptOnBoard(grouped(['m1', 'm2'], { pinned: ['claude:solo', groupCardKey('g')] }))
-    expect(['solo', 'm1', 'm2', 'other'].map((id) => keep(row(id)))).toEqual([true, true, true, false])
+  it('pinnedOnBoard holds a pinned session and every session in a pinned group', () => {
+    const pinned = pinnedOnBoard(grouped(['m1', 'm2'], { pinned: ['claude:solo', groupCardKey('g')] }))
+    expect(['solo', 'm1', 'm2', 'other'].map((id) => pinned(row(id)))).toEqual([true, true, true, false])
     // A group that no longer exists keeps nothing.
-    expect(keptOnBoard(layout({ groupOf: { 'claude:m1': 'gone' }, pinned: [groupCardKey('gone')] }))(row('m1'))).toBe(false)
+    expect(pinnedOnBoard(layout({ groupOf: { 'claude:m1': 'gone' }, pinned: [groupCardKey('gone')] }))(row('m1'))).toBe(false)
   })
 })
 

@@ -552,7 +552,7 @@ export function setClaudeRunning(db: DatabaseSync, nativeRefs: readonly string[]
   return nativeRefs.reduce((n, ref) => n + Number(update.run(value, ref, value).changes), 0)
 }
 
-/** Chad is done with a tracked session (it moves to Previous work), or not after all; false when it is not tracked. */
+/** Chad is done with a tracked session (it moves to Previous work unless pinned), or not after all; false when it is not tracked. */
 export function setMarkedDone(db: DatabaseSync, id: string, done: boolean, at = Date.now()): boolean {
   return Number(stmt(db, "UPDATE external_sessions SET marked_done_at = ? WHERE id = ? AND state = 'new'").run(done ? at : null, id).changes) === 1
 }

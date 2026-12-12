@@ -353,6 +353,12 @@ describe('sessionFamilies', () => {
     // The parent marked done, a side session not: the card stays in Recent, the parent's own done kept.
     const [family] = sessionFamilies([row('p', done), row('c', { parentId: 'p', seenAt: null })], NOW)
     expect(family).toMatchObject({ ownPlacement: { done: true }, placement: { column: 'recent', done: false, unseen: true } })
+    // The same with the parent pinned (its own done sits in Recent): the side session still holds the card, not done.
+    const [pinned] = sessionFamilies([row('p', done), row('c', { parentId: 'p', seenAt: null })], NOW, (r) => r.id === 'p')
+    expect(pinned).toMatchObject({ ownPlacement: { column: 'recent', done: true }, placement: { column: 'recent', done: false, unseen: true } })
+    // Pinned with every session done: in Recent, done.
+    const [pinnedAll] = sessionFamilies([row('p', done), row('c', { parentId: 'p', markedDoneAt: at(0) })], NOW, (r) => r.id === 'p')
+    expect(pinnedAll).toMatchObject({ placement: { column: 'recent', done: true } })
     // However long before the mark the side sessions last worked: not done, still in Recent, they hold the card.
     const before = { lastActivityAt: at(400_000), recordActivityAt: at(400_000) }
     const [held] = sessionFamilies([row('p', done), row('c', { parentId: 'p', ...before, seenAt: at(0) }), row('g', { parentId: 'c', ...before, seenAt: at(0) })], NOW)

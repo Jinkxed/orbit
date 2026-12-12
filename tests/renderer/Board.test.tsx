@@ -6,7 +6,7 @@ import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
-import { EMPTY_LAYOUT, keptOnBoard } from '../../src/shared/board'
+import { EMPTY_LAYOUT, pinnedOnBoard } from '../../src/shared/board'
 import { sessionFamilies } from '../../src/shared/outside'
 import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
 import { dt, memorySettings, outsideRow } from './helpers'
@@ -22,7 +22,7 @@ function clockAt(now: number) {
 
 /** The board as the shell feeds it: its rows folded into families, kept by the layout's pins. */
 function BoardOf({ outside = [], ...props }: BoardOfProps) {
-  return <Board {...props} families={sessionFamilies(outside, props.now ?? Date.now(), keptOnBoard(props.layout ?? EMPTY_LAYOUT))} />
+  return <Board {...props} families={sessionFamilies(outside, props.now ?? Date.now(), pinnedOnBoard(props.layout ?? EMPTY_LAYOUT))} />
 }
 
 describe('Board', () => {
@@ -1049,6 +1049,32 @@ describe('Board card tools: pin and group', () => {
     expect(cards).toEqual(['Pinned ask', 'Newest ask', 'Middle ask'])
     expect(screen.getByRole('button', { name: 'Unpin Pinned ask' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Pin Newest ask' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('a pinned card stays in Recent, idle for days or marked done, until it is unpinned', () => {
+    const rows = [
+      session('stale', 'Stale ask', { lastActivityAt: at(3 * 24 * 60), recordActivityAt: at(3 * 24 * 60) }),
+      session('done', 'Done ask', { recordActivityAt: at(5), markedDoneAt: at(1) }),
+    ]
+    const titles = (name: string) =>
+      screen.queryByRole('region', { name }) ? within(col(name)).queryAllByRole('listitem').map((li) => li.getAttribute('aria-label')) : []
+    const { rerender } = render(<BoardOf now={NOW} outside={rows} layout={{ ...EMPTY_LAYOUT, pinned: ['claude:stale', 'claude:done'] }} />)
+    expect(titles('Recent · Idle').sort()).toEqual(['Done ask', 'Stale ask'])
+    expect(titles('Previous work')).toEqual([])
+    // Still marked done, and not highlighted as fresh though it was active minutes ago.
+    const done = screen.getByRole('listitem', { name: 'Done ask' })
+    const check = () => within(screen.getByRole('listitem', { name: 'Done ask' })).getByRole('button', { name: 'Mark Done ask done' })
+    expect(check()).toHaveAttribute('aria-pressed', 'true')
+    expect(done.className).not.toMatch(/fresh/)
+    // Unmarking it leaves it where it is, so the tooltip says so.
+    fireEvent.mouseEnter(check().parentElement!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Mark not done')
+    fireEvent.mouseLeave(check().parentElement!)
+    rerender(<BoardOf now={NOW} outside={rows} layout={EMPTY_LAYOUT} />)
+    expect(titles('Previous work').sort()).toEqual(['Done ask', 'Stale ask'])
+    expect(titles('Recent · Idle')).toEqual([])
+    fireEvent.mouseEnter(check().parentElement!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Move back to recent work')
   })
 
   it('the pin calls pin with the card key: a session, a run, and a pinned group to unpin', async () => {

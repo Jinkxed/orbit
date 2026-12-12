@@ -120,6 +120,7 @@ export function GroupCard({
           <MemberRow
             key={member.row.id}
             member={member}
+            pinned={pinned}
             now={now}
             busy={busy}
             drag={memberDrag?.(member.row)}
@@ -166,6 +167,7 @@ export function GroupLabel({ name, edit, busy }: { name: string; edit: ReturnTyp
  */
 function MemberRow({
   member,
+  pinned,
   now,
   busy,
   drag,
@@ -175,6 +177,8 @@ function MemberRow({
   onLeave,
 }: {
   member: SessionFamily
+  /** Its group is pinned: a done member stays in Recent. */
+  pinned: boolean
   now: number
   busy: boolean
   drag?: HTMLAttributes<HTMLElement>
@@ -213,7 +217,7 @@ function MemberRow({
       }
       actions={
         <>
-          <DoneCheck title={line} done={ownPlacement.done} disabled={busy} onToggle={() => onSetDone(row, !ownPlacement.done)} />
+          <DoneCheck title={line} done={ownPlacement.done} pinned={pinned} disabled={busy} onToggle={() => onSetDone(row, !ownPlacement.done)} />
           <HoverTooltip content="Remove from group" focusable={false}>
             <Button
               hierarchy="ghost"

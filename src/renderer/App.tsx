@@ -14,7 +14,7 @@ import type { BoardFocus } from './board/Board'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref } from 'react'
-import { boardCardKey, boardFamilies, groupCardKey, keptOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
+import { boardCardKey, boardFamilies, groupCardKey, pinnedOnBoard, oneRowPerCard, sessionCardKey } from '../shared/board'
 import { familyMembers, familyOf, rowTitle, sideSessionsUnder } from '../shared/outside'
 import { sectionTodos } from '../shared/todos'
 import { ForYou } from './foryou/ForYou'
@@ -640,7 +640,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                                     pinTitle: pinGroup?.label,
                                     // Pinned as the board keeps it: by its card's key, or by its own from before it was
                                     // grouped. Unpinning clears both, so the thread can always undo what it shows.
-                                    pinned: keptOnBoard(orbit.boardLayout)(family.row),
+                                    pinned: pinnedOnBoard(orbit.boardLayout)(family.row),
                                     onPin: async (pinned) => {
                                       await orbit.board.pin(pinKey, pinned)
                                       if (!pinned && family.row.cardKey !== pinKey && orbit.boardLayout.pinned.includes(family.row.cardKey)) {

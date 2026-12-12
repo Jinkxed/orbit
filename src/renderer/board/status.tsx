@@ -78,9 +78,9 @@ export function ReasonTag({ reason }: Pick<Placement, 'reason'>) {
 export const ACCENT_ICON = styles.accent
 
 /**
- * A done toggle: by default a card's check that moves it to Previous work, lit green while it is done; clicking again
- * moves it back. The tooltip says what a click will do; the button names itself for keyboard and screen-reader users.
- * Tasks' row check passes its own icon, words and look.
+ * A done toggle: by default a card's check that moves it to Previous work (a pinned card stays in Recent), lit green
+ * while it is done; clicking again moves it back. The tooltip says what a click will do; the button names itself for
+ * keyboard and screen-reader users. Tasks' row check passes its own icon, words and look.
  */
 export function DoneCheck({
   title,
@@ -89,7 +89,8 @@ export function DoneCheck({
   onToggle,
   icon = <Check />,
   accent = false,
-  tooltip = done ? (accent ? 'Reopen' : 'Move back to recent work') : 'Mark done',
+  pinned = false,
+  tooltip = done ? (accent ? 'Reopen' : pinned ? 'Mark not done' : 'Move back to recent work') : 'Mark done',
   label = title ? `Mark ${title} done` : 'Mark done',
   className,
 }: {
@@ -103,6 +104,8 @@ export function DoneCheck({
   label?: string
   /** A page's own done action: in the theme's accent until done (not the card's grey), its tooltip Reopen once done. */
   accent?: boolean
+  /** Its card is pinned, so done leaves it in Recent: the tooltip says Mark not done, not Move back to recent work. */
+  pinned?: boolean
   className?: string
 }) {
   return (

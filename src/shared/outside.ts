@@ -163,8 +163,10 @@ const needsYouPlacement = (
 ): Placement => (reason ? { ...base, reason } : base)
 
 /**
- * Where a tracked session sits, from its record. Off the board after PREVIOUS_MS of quiet,
- * unless kept (Chad pinned it, or the group it is in): then Previous work. Previous work once Chad marks it done, until it is active again. Needs you while its record says it waits on him, and Working while its
+ * Where a tracked session sits, from its record. Off the board after PREVIOUS_MS of quiet, unless pinned (Chad pinned it,
+ * or the group it is in). Previous work once Chad marks it done, until it is active again. A pinned session never sits in
+ * Previous work (Chad, 2026-12-12): idle, aged or marked done, it stays in Recent Work until it is unpinned, its done mark
+ * still showing. Needs you while its record says it waits on him, and Working while its
  * last turn is live (turnLive: its process runs, or for Codex its record was written lately), each for up to RECENT_MS
  * of quiet; then
  * Recent Work within RECENT_MS and Previous Work after. A session whose turn ended with background jobs still running
@@ -173,18 +175,16 @@ const needsYouPlacement = (
  * quiet it waits in Needs you while its record says so, and idle sits in Recent Work, never Previous Work or off the
  * board; a done mark does not move it.
  */
-export function sessionPlacement(row: OutsideRow, now: number, keep = false): Placement | null {
+export function sessionPlacement(row: OutsideRow, now: number, pinned = false): Placement | null {
   const at = Date.parse(activityAt(row))
   const quiet = now - at
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   if (!assistant) {
-    if (quiet >= PREVIOUS_MS && !keep) return null
-    // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work.
+    if (quiet >= PREVIOUS_MS && !pinned) return null
+    // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work, unless pinned.
     if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
-      return { column: 'previous', unseen: false, done: true, background: 0 }
+      return { column: pinned ? 'recent' : 'previous', unseen: false, done: true, background: 0 }
     }
-    // Kept past PREVIOUS_MS: it stays in Previous work, its output long since stale.
-    if (quiet >= PREVIOUS_MS) return { column: 'previous', unseen: false, done: false, background: 0 }
   }
   const live = quiet < RECENT_MS
   // What the dot waits on Chad for does not age away; a turn of its gone quiet still leaves Working.
@@ -199,7 +199,7 @@ export function sessionPlacement(row: OutsideRow, now: number, keep = false): Pl
     return { column: 'working', unseen: false, done: false, background: jobs.length, ...(names.length ? { jobs: names } : {}) }
   }
   const unseen = row.seenAt === null || Date.parse(row.seenAt) < at
-  return { column: live || assistant ? 'recent' : 'previous', unseen, done: false, background: 0 }
+  return { column: live || assistant || pinned ? 'recent' : 'previous', unseen, done: false, background: 0 }
 }
 
 /** A tracked session on the board with its side sessions folded in: where its card sits, and when it was last active. */
@@ -250,16 +250,17 @@ export function liftWorking(working: Placement[]): Pick<Placement, 'background' 
 }
 
 /**
- * Every tracked session on the board (sessionPlacement not null, a row `keep` holds staying past PREVIOUS_MS), with its side sessions folded under it: a session
+ * Every tracked session on the board (sessionPlacement not null, a row `pinned` holds staying past PREVIOUS_MS and out of
+ * Previous work), with its side sessions folded under it: a session
  * whose parent chain reaches a session on the board is a child of the topmost one, not a card of its own. A child whose
  * parent is not on the board (or not tracked, or in a parent cycle) is its own card. A card sits in Needs you when it or
  * a child waits on Chad (waitingMember picks which one it names, opens and takes its reason from), else Working when it or any child works (in background, with their jobs summed, only when every working one is), else Recent · Idle when a child is still there (not marked done, not aged out) though the session itself sits in Previous work, else where its own placement
  * puts it.
  */
-export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: OutsideRow) => boolean): SessionFamily[] {
+export function sessionFamilies(rows: OutsideRow[], now: number, pinned?: (row: OutsideRow) => boolean): SessionFamily[] {
   const placed = new Map<string, { row: OutsideRow; placement: Placement }>()
   for (const row of rows) {
-    const placement = sessionPlacement(row, now, keep?.(row) ?? false)
+    const placement = sessionPlacement(row, now, pinned?.(row) ?? false)
     if (placement) placed.set(row.id, { row, placement })
   }
   // The topmost placed ancestor of a row, or null when it has none (or its chain loops).
@@ -289,8 +290,9 @@ export function sessionFamilies(rows: OutsideRow[], now: number, keep?: (row: Ou
     const waiting = waitingMember([{ row, placement }, ...children])
     const working = [placement, ...children.map((c) => c.placement)].filter((p) => p.column === 'working')
     // Each session's done is its own (Chad, 2026-12-08): while any side session is still in Recent (not marked done, not
-    // aged out), the card stays in Recent, however its top session sits (marked done, or quiet longer).
-    const recent = placement.column === 'previous' ? children.filter((c) => c.placement.column === 'recent') : []
+    // aged out), the card stays in Recent and not done, however its top session sits (marked done, pinned or not, or quiet
+    // longer).
+    const recent = placement.column === 'previous' || placement.done ? children.filter((c) => c.placement.column === 'recent') : []
     const family: Placement = waiting
       ? needsYouPlacement(waiting.placement.reason, lifted('needs_you'))
       : working.length

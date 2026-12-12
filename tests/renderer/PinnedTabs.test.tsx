@@ -7,7 +7,7 @@ import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orb
 import { FLASH_MS } from '../../src/renderer/state/useFocusFlash'
 import { PinnedRow } from '../../src/renderer/tabs/PinnedRow'
 import { pinnedTabs } from '../../src/renderer/tabs/pinnedTabs'
-import { keptOnBoard, sessionCardKey } from '../../src/shared/board'
+import { pinnedOnBoard, sessionCardKey } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { outsideRow } from './helpers'
@@ -439,7 +439,7 @@ describe('The pinned row in the app', () => {
     expect(movePin).not.toHaveBeenCalled()
   })
 
-  it('a pinned session quiet past 30 days stays on the board in Previous work and keeps its tab', async () => {
+  it('a pinned session quiet past 30 days stays on the board in Recent, never Previous work, and keeps its tab', async () => {
     const ancient = { lastActivityAt: at(PREVIOUS_MS / 60_000 + 60), recordActivityAt: at(PREVIOUS_MS / 60_000 + 60) }
     const bridge = createFixtureBridge({
       outside: [session('old', 'Kept ask', ancient), session('gone', 'Dropped ask', ancient)],
@@ -448,8 +448,9 @@ describe('The pinned row in the app', () => {
     })
     render(<App bridge={bridge} />)
     expect(await findPinTab('Kept ask')).toBeInTheDocument()
-    const previous = await screen.findByRole('region', { name: 'Previous work' })
-    expect(within(previous).getByRole('listitem', { name: 'Kept ask' })).toBeInTheDocument()
+    const recent = await screen.findByRole('region', { name: 'Recent · Idle' })
+    expect(within(recent).getByRole('listitem', { name: 'Kept ask' })).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Previous work' })).queryByRole('listitem', { name: 'Kept ask' })).not.toBeInTheDocument()
     // The same quiet session, unpinned, has left the board.
     expect(screen.queryByRole('listitem', { name: 'Dropped ask' })).not.toBeInTheDocument()
   })
@@ -821,7 +822,7 @@ describe('PinnedRow', () => {
 
 describe('pinnedTabs', () => {
   const layout = (pinned: string[]): BoardLayout => ({ groups, groupOf, pinned })
-  const tabs = (rows: OutsideRow[], l: BoardLayout) => pinnedTabs(sessionFamilies(rows, NOW, keptOnBoard(l)), l)
+  const tabs = (rows: OutsideRow[], l: BoardLayout) => pinnedTabs(sessionFamilies(rows, NOW, pinnedOnBoard(l)), l)
 
   it('takes a group\'s lifted status and waiting member from the board\'s own arrangement', () => {
     const [asks, quiet] = tabs(outside, layout(['group:asks', 'group:quiet']))
@@ -861,7 +862,7 @@ describe('Board focus', () => {
     Element.prototype.scrollIntoView = scroll
     try {
       const onFocused = vi.fn()
-      const families = sessionFamilies(quiet, NOW, keptOnBoard(board))
+      const families = sessionFamilies(quiet, NOW, pinnedOnBoard(board))
       const view = render(<Board families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       const card = screen.getByRole('listitem', { name: 'Quiet work' })
       expect(card).toHaveAttribute('data-flash')
@@ -884,6 +885,8 @@ describe('Board focus', () => {
   })
 
   describe('a focused card the board hides is shown first', () => {
+    // Unpinned: a pinned card never sits in Previous work.
+    const unpinned: BoardLayout = { ...board, pinned: [] }
     const original = Element.prototype.scrollIntoView
     let scroll: ReturnType<typeof vi.fn>
     beforeEach(() => {
@@ -898,13 +901,13 @@ describe('Board focus', () => {
     it('in a folded Previous work: the column unfolds, then the card flashes', () => {
       // Two days quiet: the group sits in Previous work.
       const old = quiet.map((r) => ({ ...r, lastActivityAt: at(2 * 24 * 60), recordActivityAt: at(2 * 24 * 60) }))
-      const families = sessionFamilies(old, NOW, keptOnBoard(board))
+      const families = sessionFamilies(old, NOW, pinnedOnBoard(unpinned))
       const onChange = vi.fn()
       const onFocused = vi.fn()
       function Folded() {
         const [collapsed, setCollapsed] = useState(true)
         const fold = { collapsed, error: null, onChange: (c: boolean) => (onChange(c), setCollapsed(c)) }
-        return <Board families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
+        return <Board families={families} layout={unpinned} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
       }
       render(<Folded />)
       expect(onChange).toHaveBeenCalledWith(false)
@@ -916,7 +919,7 @@ describe('Board focus', () => {
 
     it('in a folded Previous work that cannot unfold: the focus is let go, so a later unfold does not flash the card', () => {
       const old = quiet.map((r) => ({ ...r, lastActivityAt: at(2 * 24 * 60), recordActivityAt: at(2 * 24 * 60) }))
-      const families = sessionFamilies(old, NOW, keptOnBoard(board))
+      const families = sessionFamilies(old, NOW, pinnedOnBoard(unpinned))
       const onFocused = vi.fn()
       let unfold = () => {}
       function Stuck() {
@@ -926,7 +929,7 @@ describe('Board focus', () => {
         unfold = () => setCollapsed(false)
         // The settings write fails: the column stays folded and the fold shows its error.
         const fold = { collapsed, error, onChange: () => setError('Could not save') }
-        return <Board families={families} layout={board} now={NOW} fold={fold} focus={focus} onFocused={() => (onFocused(), setFocus(null))} />
+        return <Board families={families} layout={unpinned} now={NOW} fold={fold} focus={focus} onFocused={() => (onFocused(), setFocus(null))} />
       }
       render(<Stuck />)
       expect(onFocused).toHaveBeenCalledTimes(1)
@@ -938,9 +941,9 @@ describe('Board focus', () => {
 
     it('outside the host filter: the filter goes back to every host, then the card flashes', () => {
       localStorage.setItem('orbit.board.host', 'codex')
-      const families = sessionFamilies(quiet, NOW, keptOnBoard(board))
+      const families = sessionFamilies(quiet, NOW, pinnedOnBoard(unpinned))
       const onFocused = vi.fn()
-      render(<Board families={families} layout={board} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
+      render(<Board families={families} layout={unpinned} now={NOW} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />)
       expect(screen.getByRole('button', { name: 'OpenAI only' })).toHaveAttribute('aria-pressed', 'false')
       const card = screen.getByRole('listitem', { name: 'Quiet work' })
       expect(card).toHaveAttribute('data-flash')
@@ -952,13 +955,13 @@ describe('Board focus', () => {
       localStorage.setItem('orbit.board.host', 'codex')
       // Only the codex member is two days quiet: filtered to codex the group sits in Previous work, unfiltered in Recent.
       const mixed = [{ ...quiet[0]!, provider: 'codex' as const, lastActivityAt: at(2 * 24 * 60), recordActivityAt: at(2 * 24 * 60) }, quiet[1]!]
-      const families = sessionFamilies(mixed, NOW, keptOnBoard(board))
+      const families = sessionFamilies(mixed, NOW, pinnedOnBoard(unpinned))
       const onChange = vi.fn()
       const onFocused = vi.fn()
       function Folded() {
         const [collapsed, setCollapsed] = useState(true)
         const fold = { collapsed, error: null, onChange: (c: boolean) => (onChange(c), setCollapsed(c)) }
-        return <Board families={families} layout={board} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
+        return <Board families={families} layout={unpinned} now={NOW} fold={fold} focus={{ cardKey: 'group:quiet' }} onFocused={onFocused} />
       }
       render(<Folded />)
       expect(onChange).toHaveBeenCalledWith(false)

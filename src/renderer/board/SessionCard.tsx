@@ -112,8 +112,10 @@ export interface SessionCardProps {
   jobs?: string[]
   /** It finished after Chad last looked at it. */
   unseen: boolean
-  /** Chad marked it done (it sits in Previous work until it is active again). */
+  /** Chad marked its session done (it sits in Previous work until it is active again, or in Recent while pinned). */
   done: boolean
+  /** The card as a whole is done (its placement's done: no side session lifts it); `done` when absent. */
+  cardDone?: boolean
   now: number
   /** Opens its thread inside Orbit. */
   onView(row: OutsideRow): void
@@ -163,6 +165,7 @@ export function SessionCard({
   jobs,
   unseen,
   done,
+  cardDone = done,
   now,
   onView,
   onViewShift,
@@ -185,9 +188,9 @@ export function SessionCard({
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
   const at = activeAt ?? activityAt(row)
-  // A card Chad is done with (in Previous work) is never highlighted as fresh, however recent; one a side session still
-  // holds in Recent is, though its top session is done.
-  const fresh = column !== 'previous' && now - Date.parse(at) < FRESH_MS
+  // A card Chad is done with is never highlighted as fresh, however recent (as GroupCard); one a side session still holds
+  // in Recent is, though its top session is done.
+  const fresh = column !== 'previous' && !cardDone && now - Date.parse(at) < FRESH_MS
   // While its turn runs live, the card times it (its own, else a working side session's) in place of its age.
   const live = liveTurn({ column, background }, [{ row, placement: ownPlacement }, ...sideSessions])
   const when = live ? null : formatAgo(at, now)
@@ -288,7 +291,7 @@ export function SessionCard({
             <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
           )}
           {onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />}
-          {!assistant && <DoneCheck title={line} done={done} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
+          {!assistant && <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
         </div>
       </div>
       {sideSessions.length > 0 && (

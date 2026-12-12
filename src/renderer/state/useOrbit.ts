@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
 } from '../../shared/types'
-import { EMPTY_LAYOUT, keptOnBoard, oneRowPerCard } from '../../shared/board'
+import { EMPTY_LAYOUT, pinnedOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
@@ -58,7 +58,7 @@ export function keep<T>(old: T | undefined, next: T): T {
  * other open, and neither would clean up.
  */
 export function worktreeShared(row: OutsideRow, rows: OutsideRow[], layout: BoardLayout, doneAt: ReadonlyMap<string, string>, now: number): boolean {
-  const kept = keptOnBoard(layout)
+  const pinned = pinnedOnBoard(layout)
   const path = row.worktree?.path
   // A card whose folder was not read to tell (worktreeUnchecked) works in this worktree when its folder is inside it.
   const inTree = (card: OutsideRow) =>
@@ -69,7 +69,7 @@ export function worktreeShared(row: OutsideRow, rows: OutsideRow[], layout: Boar
     if (card.cardKey === row.cardKey || !inTree(card)) return false
     const marked = doneAt.get(card.cardKey)
     const other = marked && !(card.markedDoneAt && Date.parse(card.markedDoneAt) >= Date.parse(marked)) ? { ...card, markedDoneAt: marked } : card
-    const placement = sessionPlacement(other, now, kept(other))
+    const placement = sessionPlacement(other, now, pinned(other))
     return placement !== null && !placement.done
   })
 }
@@ -504,7 +504,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
      * Marks a board session done, or not done; resolves or rejects to its card. Done also cleans up the worktree the
      * session ran in, once no other card still open on the board works in it (the last one marked done cleans up):
      * removed when nothing would be lost, else kept for the confirm. By the time cleanup settles the done card has
-     * moved to Previous work as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
+     * moved to Previous work (Recent while pinned) as a new card, so a cleanup failure shows as the app's error. `recorded` runs once the
      * mark itself is saved, before any cleanup (the thread view leaves for the board then, not seconds later). A row whose
      * folder the lists could not read (worktreeUnchecked), or a Claude session (its transcript names where it works now,
      * which the lists may not know yet), has its worktree read by main first (board.worktreeOf).

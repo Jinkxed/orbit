@@ -25,7 +25,7 @@ export interface BoardProps {
   families?: SessionFamily[]
   /** Opens an outside session in the app it lives in. */
   onOpenOutside?(id: string): Promise<unknown>
-  /** Marks a session done (to Previous work), or not done. */
+  /** Marks a session done (to Previous work, or Recent while pinned), or not done. */
   onSetRowDone?(row: OutsideRow, done: boolean): Promise<unknown>
   /** Renames a session; without it a session card offers no Rename. */
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
@@ -253,6 +253,7 @@ export function Board({
                       reason={c.reason}
                       unseen={c.unseen}
                       done={ownPlacement.done}
+                      cardDone={c.done}
                       activeAt={new Date(c.at).toISOString()}
                       ownPlacement={ownPlacement}
                       background={c.background}

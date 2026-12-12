@@ -996,7 +996,7 @@ export function listBoardRuns(db: DatabaseSync): BoardRun[] {
 }
 
 
-/** Chad is done with a run (it moves to Previous work), or not after all; false when there is no such run. */
+/** Chad is done with a run (it moves to Previous work unless pinned), or not after all; false when there is no such run. */
 export function setRunDone(db: DatabaseSync, runId: string, done: boolean, at = Date.now()): boolean {
   return Number(stmt(db, 'UPDATE runs SET done_at = ? WHERE id = ?').run(done ? at : null, runId).changes) === 1
 }
