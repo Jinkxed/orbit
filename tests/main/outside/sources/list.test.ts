@@ -88,7 +88,6 @@ describe('listClaudeSessions', () => {
         excluded: null,
         // The transcript's first timestamp.
         startedAt: Date.parse('2026-11-25T12:00:00.000Z'),
-        archived: false,
         scheduled: false,
         parentRef: null,
       },
@@ -121,38 +120,38 @@ describe('listClaudeSessions', () => {
   })
 
   it('reads a desktop metadata file again only when its mtime changes', async () => {
-    desktopMeta(SESSIONS.titled, { cwd: FOLDER, title: 'Placeholder first title', isArchived: false })
+    desktopMeta(SESSIONS.titled, { cwd: FOLDER, title: 'Placeholder first title' })
     const file = join(desktop, '11111111-aaaa-4bbb-8ccc-000000000001', '22222222-aaaa-4bbb-8ccc-000000000002', `local_${SESSIONS.titled.slice(0, 8)}.json`)
     utimesSync(file, BEFORE, BEFORE)
     expect((await readDesktopMetadata(env)).get(SESSIONS.titled)).toMatchObject({
       title: 'Placeholder first title',
-      archived: false,
       // The desktop's own id, which its claude://code links take.
       desktopSessionId: `local_${SESSIONS.titled}`,
     })
 
-    // Same mtime: the cached read stands. A new mtime: the file is read again (now archived).
-    desktopMeta(SESSIONS.titled, { cwd: FOLDER, title: 'Placeholder second title', isArchived: true })
+    // Same mtime: the cached read stands. A new mtime: the file is read again (now retitled).
+    desktopMeta(SESSIONS.titled, { cwd: FOLDER, title: 'Placeholder second title' })
     utimesSync(file, BEFORE, BEFORE)
-    expect((await readDesktopMetadata(env)).get(SESSIONS.titled)).toMatchObject({ title: 'Placeholder first title', archived: false })
+    expect((await readDesktopMetadata(env)).get(SESSIONS.titled)).toMatchObject({ title: 'Placeholder first title' })
     utimesSync(file, AFTER, AFTER)
-    expect((await readDesktopMetadata(env)).get(SESSIONS.titled)).toMatchObject({ title: 'Placeholder second title', archived: true })
+    expect((await readDesktopMetadata(env)).get(SESSIONS.titled)).toMatchObject({ title: 'Placeholder second title' })
 
     // A removed file drops out.
     rmSync(file)
     expect((await readDesktopMetadata(env)).has(SESSIONS.titled)).toBe(false)
   })
 
-  it('carries the exclusion its entry point gives, and the archived and scheduled flags the watcher excludes on', async () => {
+  it('carries the exclusion its entry point gives and the scheduled flag the watcher excludes on', async () => {
     transcript(SESSIONS.recent, [owner(SESSIONS.recent), prompt('Placeholder desktop ask', { entrypoint: 'claude-desktop' })])
     transcript(SESSIONS.titled, [owner(SESSIONS.titled), prompt('Placeholder automation ask', { entrypoint: 'sdk-py' })])
+    // Archived in the app too: the app archives every session 48 hours after its last turn, so that excludes nothing.
     desktopMeta(SESSIONS.recent, { cwd: FOLDER, title: 'Placeholder title', isArchived: true, scheduledTaskId: 'placeholder-task' })
     desktopMeta(SESSIONS.titled, { cwd: FOLDER, title: 'Placeholder title', isArchived: false })
 
     const byRef = new Map((await listClaudeSessions(CURSOR, { env })).map((s) => [s.nativeRef, s]))
 
-    expect(byRef.get(SESSIONS.recent)).toMatchObject({ excluded: null, startedIn: 'claude', archived: true, scheduled: true })
-    expect(byRef.get(SESSIONS.titled)).toMatchObject({ excluded: 'sdk entry point', archived: false, scheduled: false })
+    expect(byRef.get(SESSIONS.recent)).toMatchObject({ excluded: null, startedIn: 'claude', scheduled: true })
+    expect(byRef.get(SESSIONS.titled)).toMatchObject({ excluded: 'sdk entry point', scheduled: false })
   })
 
   it('skips and logs a transcript it cannot read, listing the rest', async () => {

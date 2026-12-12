@@ -144,21 +144,22 @@ describe('claudeSource', () => {
     expect(source.open({ nativeRef: '../../etc?x=1', desktopSessionId: null, ofRun: true })).toEqual({ url: null, resume: null })
   })
 
-  it("archived is the asked refs the desktop app has archived, or as a scheduled task's run that does not wait on Chad", async () => {
-    const [archived, scheduled, open, unknown, waiting] = [
+  it("archived is the asked refs that are a scheduled task's run not waiting on Chad, never the desktop app's own archive", async () => {
+    const [appArchived, scheduled, open, unknown, waiting] = [
       '1a000000-0000-4000-8000-000000000001',
       '1a000000-0000-4000-8000-000000000002',
       '1a000000-0000-4000-8000-000000000003',
       '1a000000-0000-4000-8000-000000000004',
       '1a000000-0000-4000-8000-000000000005',
     ]
-    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: archived, isArchived: true })
+    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: appArchived, isArchived: true })
     desktopFile('local_b', { sessionId: 'local_b', cliSessionId: scheduled, scheduledTaskId: 'task-1' })
-    desktopFile('local_c', { sessionId: 'local_c', cliSessionId: open, isArchived: false, scheduledTaskId: '' })
+    desktopFile('local_c', { sessionId: 'local_c', cliSessionId: open, scheduledTaskId: '' })
     desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }) })
     const source = make()
-    expect(await source.archived!([archived, scheduled, open, unknown, waiting])).toEqual(new Set([archived, scheduled]))
-    // Only refs asked about: an archived session not asked about is not returned.
+    // The app archives every session 48 hours after its last turn, so its archive keeps a session on the Board.
+    expect(await source.archived!([appArchived, scheduled, open, unknown, waiting])).toEqual(new Set([scheduled]))
+    // Only refs asked about: a quiet run not asked about is not returned.
     expect(await source.archived!([open, unknown])).toEqual(new Set())
     // Once the waiting run stops waiting (Chad replied in the app), it is a quiet run again: archived.
     desktopFile('local_w', { sessionId: 'local_w', cliSessionId: waiting, ...scheduledRun('task-1', { waiting: true }), latestUserFrameAt: 3000 })
@@ -167,15 +168,14 @@ describe('claudeSource', () => {
   })
 
   it("archived judges from the scan's app state when it is given one, reading nothing again", async () => {
-    const [archived, quiet] = ['1a000000-0000-4000-8000-000000000011', '1a000000-0000-4000-8000-000000000012']
-    // On disk neither is archived; the scan's app state (read moments before) says one is and the other is a quiet run.
-    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: archived, isArchived: false })
+    const quiet = '1a000000-0000-4000-8000-000000000011'
+    // On disk it is no scheduled run; the scan's app state (read moments before) says it is a quiet one.
+    desktopFile('local_a', { sessionId: 'local_a', cliSessionId: quiet })
     const source = make()
     const state = await source.appState!()
-    state.set(archived, { ...state.get(archived)!, archived: true })
-    state.set(quiet, { ...state.get(archived)!, archived: false, scheduledTaskId: 'task-1', scheduled: true, awaitingPerson: false })
-    expect(await source.archived!([archived, quiet], state)).toEqual(new Set([archived, quiet]))
-    expect(await source.archived!([archived, quiet])).toEqual(new Set())
+    state.set(quiet, { ...state.get(quiet)!, scheduledTaskId: 'task-1', scheduled: true, awaitingPerson: false })
+    expect(await source.archived!([quiet], state)).toEqual(new Set([quiet]))
+    expect(await source.archived!([quiet])).toEqual(new Set())
   })
 
   it("reads a scheduled run's task id, start and whether its turn is open", async () => {
@@ -253,8 +253,8 @@ describe('claudeSource', () => {
     expect(source.cursorCap(5000)).toBe(4000)
   })
 
-  it('keeps listing version 4, so an install keeps the cursor it has', () => {
-    expect(make().listingVersion).toBe(4)
+  it('is on listing version 5, so an install lists its first-scan window once more and gets back the sessions the app archived', () => {
+    expect(make().listingVersion).toBe(5)
   })
 
   it('reads a session thread from its transcript, and names the transcript as its record', async () => {
@@ -311,7 +311,6 @@ describe('claudeSource approval signals', () => {
       lastFocusedAt: null,
       awaitingPerson: true,
       cwd: null,
-      archived: false,
       scheduledTaskId: null,
       scheduled: false,
       startedAt: null,

@@ -240,7 +240,6 @@ describe("claudeDesktopStanding with the scan's app state", () => {
     lastFocusedAt: null,
     awaitingPerson: false,
     cwd: null,
-    archived: false,
     scheduledTaskId: taskId,
     scheduled: true,
     startedAt,

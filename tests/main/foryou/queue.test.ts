@@ -99,7 +99,6 @@ const appState = (over: Partial<AppState> = {}): AppState => ({
   awaitingPerson: false,
   parentRef: null,
   cwd: null,
-  archived: false,
   scheduledTaskId: null,
   scheduled: false,
   startedAt: null,

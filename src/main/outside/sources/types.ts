@@ -20,8 +20,6 @@ export interface OutsideSession {
    * created, a non-interactive source), or null. The watcher excludes on it; it is not stored.
    */
   excluded?: string | null
-  /** The provider's app has the session archived. The watcher excludes on it. */
-  archived?: boolean
   /**
    * A scheduled task's run that does not wait on Chad (approval waits included); false for one that waits, which the
    * Board shows in Needs you. The watcher excludes on it.
@@ -41,7 +39,6 @@ export interface AppState {
   /** The app quit while the session waited on Chad (an approval or a question); it still does until he opens it. */
   awaitingPerson: boolean
   cwd: string | null
-  archived: boolean
   /** The desktop app's id of the scheduled task this session is a run of; null when it is not one. */
   scheduledTaskId: string | null
   /** It is a scheduled task's run (scheduledTaskId is set). */
@@ -97,7 +94,7 @@ export type SessionLinks = Pick<SessionSource, 'provider' | 'open'>
 /** One provider's way of finding the sessions Chad starts outside Orbit, and of reading and opening them. */
 export interface SessionSource {
   provider: Provider
-  /** Sessions active at or after `since`, with the provider's own exclusion facts (excluded, archived, scheduled). */
+  /** Sessions active at or after `since`, with the provider's own exclusion facts (excluded, scheduled). */
   list(since: number, ctx: ScanContext): Promise<OutsideSession[]>
   /**
    * Bumped when the listing finds sessions an older one missed: each version keeps its own cursor, so the first scan
@@ -116,9 +113,11 @@ export interface SessionSource {
    */
   appTitles?: { file(): string; read(from: number): Promise<AppTitles> }
   /**
-   * Of these native refs (newest first), which are archived now; the source caps how many it asks about. `appState` is
-   * what its appState() read this scan (absent: it has none, or the read failed), for a source that judges from it.
-   * Optional.
+   * Of these native refs (newest first), the ones Chad is done with now, as the source judges it (Codex: archived in
+   * its app; Claude: a quiet scheduled run). Never an archive the app makes on its own (the Claude app archives every
+   * session 48 hours after its last turn), or idle sessions leave the Board. The source caps how many it asks about.
+   * `appState` is what its appState() read this scan (absent: it has none, or the read failed), for a source that judges
+   * from it. Optional.
    */
   archived?(refs: string[], appState?: Map<string, AppState>): Promise<Set<string>>
   /** App-side per-session state (focus time, waiting on Chad, open link id, latest turn summary), read once per scan. Optional. */

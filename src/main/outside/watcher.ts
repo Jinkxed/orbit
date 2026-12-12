@@ -139,14 +139,13 @@ const excludedFolder = (folder: string, roots: string[]): string | null => (inTe
 /**
  * Why a listed session is not one Chad started by hand outside Orbit, or null when it is: a session of an Orbit run
  * (its native ref is among `orbitRefs`, orbitNativeRefs), one its source excluded (automation, or a thread Orbit
- * created), a temp folder, a session he archived in its app, or a scheduled task's.
+ * created), a temp folder, or a scheduled task's.
  */
 export function exclusionReason(s: OutsideSession, orbitRefs: ReadonlySet<string>, roots: string[] = tempRoots()): string | null {
   if (orbitRefs.has(s.nativeRef)) return 'orbit run'
   if (s.excluded) return s.excluded
   const folderReason = s.folder ? excludedFolder(s.folder, roots) : null
   if (folderReason) return folderReason
-  if (s.archived) return 'archived'
   if (s.scheduled) return 'scheduled task'
   return null
 }

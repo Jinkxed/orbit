@@ -37,7 +37,6 @@ const desktopMetaOf = (over: Partial<DesktopFields> = {}): DesktopFields => ({
   awaitingPerson: false,
   parentRef: null,
   cwd: null,
-  archived: false,
   scheduledTaskId: null,
   scheduled: false,
   startedAt: null,
@@ -69,7 +68,6 @@ const claude = (over: Partial<OutsideSession> = {}): OutsideSession => ({
   lastActivityAt: NOW - 60_000,
   startedIn: 'claude',
   excluded: null,
-  archived: false,
   scheduled: false,
   ...over,
 })
@@ -158,7 +156,6 @@ describe('SessionWatcher exclusions', () => {
     const { w, changes } = watcher({
       listClaude: async () => [
         orbitClaude,
-        claude({ archived: true }),
         claude({ scheduled: true }),
         claude({ excluded: 'sdk entry point' }),
         claude({ excluded: 'sdk entry point' }),
@@ -650,27 +647,27 @@ describe('SessionWatcher scanning', () => {
 })
 
 describe('SessionWatcher upkeep', () => {
-  it('removes a new row whose session is later archived or excluded; filed and dismissed rows are kept', async () => {
-    const archivedLater = claude()
+  it('removes a new row whose session later becomes a quiet scheduled run or excluded; filed and dismissed rows are kept', async () => {
+    const quietRunLater = claude()
     const automatedLater = claude()
     const stillNew = claude()
     const filed = claude()
     const dismissed = claude()
     const ids = Object.fromEntries(
-      Object.entries({ archivedLater, automatedLater, stillNew, filed, dismissed }).map(([k, s]) => [k, upsertExternalSession(db, s).id]),
+      Object.entries({ quietRunLater, automatedLater, stillNew, filed, dismissed }).map(([k, s]) => [k, upsertExternalSession(db, s).id]),
     )
     db.prepare("UPDATE external_sessions SET state = 'filed' WHERE id = ?").run(ids['filed']!)
     db.prepare("UPDATE external_sessions SET state = 'dismissed' WHERE id = ?").run(ids['dismissed']!)
     const { w, changes } = watcher({
-      // The desktop app now has three of them archived; one transcript is relisted with an SDK entry point.
+      // The desktop app now has three of them as quiet scheduled runs; one transcript is relisted with an SDK entry point.
       desktopMeta: async () =>
-        new Map([archivedLater, filed, dismissed].map((s) => [s.nativeRef, desktopMetaOf({ archived: true })])),
+        new Map([quietRunLater, filed, dismissed].map((s) => [s.nativeRef, desktopMetaOf({ scheduledTaskId: 'task-1', scheduled: true })])),
       listClaude: async () => [{ ...automatedLater, excluded: 'sdk entry point' }],
     })
 
     expect(await w.scan()).toBe(0)
 
-    expect(getExternalSession(db, ids['archivedLater']!)).toBeNull()
+    expect(getExternalSession(db, ids['quietRunLater']!)).toBeNull()
     expect(getExternalSession(db, ids['automatedLater']!)).toBeNull()
     expect(getExternalSession(db, ids['stillNew']!)?.state).toBe('new')
     expect(getExternalSession(db, ids['filed']!)?.state).toBe('filed')
@@ -1077,7 +1074,7 @@ describe('SessionWatcher tickets', () => {
     const state = new Map<string, AppState>([
       [
         s.nativeRef,
-        { title: 'Placeholder', desktopSessionId: 'local_x', lastFocusedAt: null, awaitingPerson: true, cwd: null, archived: false, scheduledTaskId: 'task-1', scheduled: true, startedAt: null, turnOpen: false, summary: null, wrapUp: null, parentRef: null },
+        { title: 'Placeholder', desktopSessionId: 'local_x', lastFocusedAt: null, awaitingPerson: true, cwd: null, scheduledTaskId: 'task-1', scheduled: true, startedAt: null, turnOpen: false, summary: null, wrapUp: null, parentRef: null },
       ],
     ])
     const archived = vi.fn(async (_refs: string[], _appState?: Map<string, AppState>) => new Set<string>())

@@ -160,7 +160,6 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
     sessionId?: unknown
     title?: unknown
     cwd?: unknown
-    isArchived?: unknown
     scheduledTaskId?: unknown
     createdAt?: unknown
     lastFocusedAt?: unknown
@@ -190,7 +189,6 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
       lastFocusedAt: typeof meta.lastFocusedAt === 'number' ? meta.lastFocusedAt : null,
       awaitingPerson: (meta.interruptedAwaitingPerson === true && typeof meta.interruptedByQuitAt === 'number') || endedWaitingOnChad(meta, summary, wrapUp),
       cwd: nonEmpty(meta.cwd),
-      archived: meta.isArchived === true,
       scheduledTaskId,
       scheduled: scheduledTaskId !== null,
       startedAt: [meta.createdAt, meta.latestUserFrameAt, meta.lastTurnEdgeAt].find(isTime) ?? null,
@@ -292,7 +290,6 @@ export async function listClaudeSessions(
       startedAt: head.startedAt,
       startedIn: startedIn('claude', head.entrypoint),
       excluded: head.entrypoint?.startsWith('sdk-') ? 'sdk entry point' : null,
-      archived: known?.archived ?? false,
       scheduled: isQuietRun(known),
       parentRef: known?.parentRef ?? null,
     })
@@ -383,7 +380,6 @@ const TERMINAL_STATE: AppState = {
   lastFocusedAt: null,
   awaitingPerson: false,
   cwd: null,
-  archived: false,
   scheduledTaskId: null,
   scheduled: false,
   startedAt: null,
@@ -408,8 +404,9 @@ function withApprovalWaits(state: Map<string, AppState>, waits: Map<string, bool
 
 /**
  * The Claude source: Claude Code sessions from the CLI transcripts, with the desktop app's per-session state. A
- * session the desktop app has archived counts as archived, and so does a scheduled task's run that does not wait on
- * Chad (approval waits included), so a run that waited leaves the Board once it stops.
+ * scheduled task's run that does not wait on Chad (approval waits included) counts as archived, so a run that waited
+ * leaves the Board once it stops. The desktop app's own archive does not: it archives every session 48 hours after its
+ * last turn, so it says nothing about whether Chad is done with it.
  */
 export function claudeSource(deps: {
   env?: NodeJS.ProcessEnv
@@ -431,9 +428,10 @@ export function claudeSource(deps: {
   return {
     provider: 'claude',
     // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before). 3 and 4 also listed
-    // sessions from a source Orbit no longer reads; the version stays at 4 so installs keep the cursor they have (going
-    // back would resume an older cursor, and a new version would only list the first-scan window again).
-    listingVersion: 4,
+    // sessions from a source Orbit no longer reads; it was held at 4 when that source went, so installs kept their
+    // cursor. 5: the app's archive no longer excludes, so the first-scan window is listed again to bring back the
+    // sessions it had dropped.
+    listingVersion: 5,
     list: (since, ctx) => listClaudeSessions(since, { env, desktop: ctx.appState, log: deps.log }),
     // A transcript is stamped by mtime and listed with a 1s margin, so a cursor stays this far behind the listing start.
     cursorCap: (listStart) => listStart - 1000,
@@ -448,7 +446,7 @@ export function claudeSource(deps: {
     // The scan's app state when it read one (it is read first), else the same read here.
     archived: async (refs, appState) => {
       const meta = appState ?? (await desktopWaits())
-      return new Set(refs.filter((ref) => meta.get(ref)?.archived || isQuietRun(meta.get(ref))))
+      return new Set(refs.filter((ref) => isQuietRun(meta.get(ref))))
     },
     readHistory: deps.readHistory,
     refreshJobs: async (ref, jobs) => {
