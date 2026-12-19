@@ -130,6 +130,25 @@
   flex-wrap: wrap;
 }
 
+.pluginRow {
+  composes: row;
+}
+
+/* Stack actions consistently when a full set of plugin controls needs its own line. */
+@container (max-width: 660px) {
+  .pluginRow .label {
+    flex-basis: 100%;
+  }
+}
+
+/* Keep the release form and its review aligned with the installed plugin rows. */
+.pluginStack {
+  composes: row;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--gap-lg);
+}
+
 .label {
   flex: 1 1 200px;
   display: grid;

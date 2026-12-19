@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 
-export const SETTINGS_SECTIONS = ['General', 'Mobile', 'Appearance', 'Voice', 'Providers', 'Approvals', 'Delegation', 'Tasks', 'Shifts & schedule', 'Experimental', 'Export', 'Release notes'] as const
+export const SETTINGS_SECTIONS = ['General', 'Mobile', 'Appearance', 'Voice', 'Providers', 'Approvals', 'Delegation', 'Tasks', 'Shifts & schedule', 'Plugins', 'Experimental', 'Export', 'Release notes'] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
 
 /** A section's tab, found within the section nav: the navigation strip has a Tasks tab too. */

@@ -1032,6 +1032,25 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
 
   const threadUpdates = new ThreadUpdates()
   const bridge: FixtureBridge = {
+    pluginSurface: {
+      openReference: async () => {},
+      open: async () => ({ returnAvailable: false }),
+      layout: async () => {},
+      close: async () => {},
+      returnToConversation: async () => null,
+    },
+    plugins: {
+      reviewInstalled: async () => { throw new Error('Unavailable') },
+      revokeTrust: async () => [],
+      retryTrust: async () => [],
+      list: async () => [],
+      inspectRelease: async () => { throw new Error('Plugin releases are unavailable in the browser preview') },
+      cancel: async () => {},
+      confirm: async () => [],
+      setEnabled: async () => [],
+      rollback: async () => [],
+      remove: async () => [],
+    },
     fixture: true,
     inApplications: true,
     // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.

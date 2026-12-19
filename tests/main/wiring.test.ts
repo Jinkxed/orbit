@@ -26,17 +26,21 @@ const { FakeAdapter } = await import('../../src/main/providers/fake')
 const { WriterHeldError } = await import('../../src/main/providers/types')
 const { commandCatalog, endsWithOrbitCount } = await import('../../src/main/wiring')
 const { typed } = await import('./helpers')
+const { rendererFixture } = await import('./trustedRendererFixture')
 
 let root: string
 let db: DatabaseSync
+let renderer: ReturnType<typeof rendererFixture>
 
 beforeEach(() => {
   handlers.clear()
+  renderer = rendererFixture()
   root = mkdtempSync(join(tmpdir(), 'orbit-wiring-'))
   process.env['ORBIT_HOME'] = root
   db = openDb(dbPath())
 })
 afterEach(() => {
+  renderer.destroy()
   db.close()
   delete process.env['ORBIT_HOME']
   rmSync(root, { recursive: true, force: true })
@@ -52,7 +56,7 @@ function compose() {
   const supervisor = new RunSupervisor(db, adapters, () => {})
   const commands = commandCatalog(db, adapters, () => supervisor)
   registerIpc(db, supervisor, { housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) }, commands })
-  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({ sender: {} }, ...args))
+  const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
   return { claude, codex, supervisor, call }
 }
 

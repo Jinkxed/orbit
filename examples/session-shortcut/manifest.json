@@ -1,0 +1,11 @@
+{
+  "id": "session-shortcut",
+  "name": "Session shortcut",
+  "version": "1.0.0",
+  "orbitApi": "^1.0.0",
+  "view": "view.js",
+  "contributes": {
+    "tabs": [{ "id": "shortcut", "label": "Shortcut" }],
+    "home.sessionActions": [{ "id": "open", "label": "Open shortcut" }]
+  }
+}

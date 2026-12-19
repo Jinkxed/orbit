@@ -3,7 +3,7 @@ import { lstat, mkdir, readlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, shell, Tray } from 'electron'
+import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, shell, Tray } from 'electron'
 import { mobileMenu } from './mobile/menu'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
@@ -125,7 +125,7 @@ import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
-import { dotRunOf, drivenActiveCount, drivenNow, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
+import { dotRunOf, drivenActiveCount, drivenNow, getRun, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog, restartDialog } from './quitGuard'
 import { getSetting, setSetting } from './store/settings'
 import { boardLayout } from './store/board'
@@ -135,7 +135,19 @@ import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, needsYou
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
 import { throttle, throttleChanges } from './throttle'
+import { acceptancePaths, pluginAcceptanceTransport } from './plugins/acceptanceMode'
+import { GitHubPlugins } from './plugins/github'
+import { PluginInstaller } from './plugins/install'
+import { registerPluginIpc } from './plugins/ipc'
+import { PLUGIN_SCHEME } from './plugins/protocol'
+import { invalidatePluginViews } from './plugins/runtime'
+import { PluginStore } from './store/plugins'
+import { smokePluginView } from './plugins/smoke'
+import { pluginKey } from '../shared/plugins/install'
+import { registerPluginSurfaces } from './plugins/surface'
+import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
+import { registerTrustedRenderer, sendToTrustedRenderer, trustedHandle } from './trustedIpc'
 import { registerVoiceIpc, sendVoice } from './voice/ipc'
 import { CodexLiveVoice } from './voice/live'
 import { appSpeechBinary, DeviceSpeech } from './voice/speech'
@@ -145,6 +157,12 @@ import { appSpeechBinary, DeviceSpeech } from './voice/speech'
 setKeeperLaunch(orbitKeeperLaunch({ execPath: process.execPath, packaged: app.isPackaged, appPath: app.getAppPath() }))
 
 const SMOKE = process.env['ORBIT_SMOKE'] === '1'
+const acceptanceRoot = process.env['ORBIT_PLUGIN_ACCEPTANCE_ROOT']
+const pluginAcceptance = acceptanceRoot ? acceptancePaths(acceptanceRoot) : null
+if (pluginAcceptance) {
+  process.env['ORBIT_HOME'] = pluginAcceptance.data
+  app.setPath('userData', pluginAcceptance.electron)
+}
 /** A 1x1 PNG the smoke check loads through orbit-file:. */
 const SMOKE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 /** Only a launch on the real data root manages the providers' approval hooks; read before smoke sets its temp ORBIT_HOME. */
@@ -157,7 +175,10 @@ const RUN_BROADCAST_MS = 75
  */
 const COST_BROADCAST_MS = 5_000
 // Smoke runs against a temp ORBIT_HOME so it never touches real data.
-if (SMOKE) process.env['ORBIT_HOME'] = mkdtempSync(join(tmpdir(), 'orbit-smoke-'))
+if (SMOKE) {
+  process.env['ORBIT_HOME'] = mkdtempSync(join(tmpdir(), 'orbit-smoke-'))
+  app.setPath('userData', mkdtempSync(join(tmpdir(), 'orbit-smoke-electron-')))
+}
 // One Orbit on the real data root, dev or packaged (see instanceLock): a second launch hands its link (or just the
 // focus) to the first and quits before it opens anything; a dev launch asks again for a moment first, while
 // electron-vite's hot restart stops the old one. Smoke and ORBIT_HOME launches take no lock.
@@ -178,6 +199,7 @@ const envAdopted = MANAGES_USER_HOOKS ? ownLock.then((mine) => (mine ? adoptTerm
 // registered before ready as standard, secure origins (so the page's CSP can allow them by name); their handlers are
 // set once the app is ready.
 protocol.registerSchemesAsPrivileged([
+  { scheme: PLUGIN_SCHEME, privileges: { standard: true, secure: true } },
   { scheme: ATTACHMENT_SCHEME, privileges: { standard: true, secure: true } },
   { scheme: LOCAL_IMAGE_SCHEME, privileges: { standard: true, secure: true } },
 ])
@@ -365,6 +387,7 @@ function createWindow(): void {
   }
   keepPlace(db, win)
 
+  registerTrustedRenderer(win.webContents, appUrl)
   guardNavigation(win.webContents, appUrl)
   onAppReload(win.webContents, appUrl, pageGone)
   wireContextMenu(win, {
@@ -439,11 +462,20 @@ function createWindow(): void {
           console.error(err)
         }
         console.log(`ORBIT_SMOKE terminal=${terminalOk ? 'ok' : 'fail'}`)
+        const pluginFixture = process.env['ORBIT_SMOKE_PLUGIN_ENTRY']
+        let pluginOk = true
+        if (pluginFixture) {
+          pluginOk = await smokePluginView(win, pluginFixture).catch((error: unknown) => {
+            console.error(`[orbit] plugin smoke: ${errorMessage(error)}`)
+            return false
+          })
+          console.log(`ORBIT_SMOKE plugin=${pluginOk ? 'ok' : 'fail'}`)
+        }
         // app.exit skips the quit path, so the Codex adapter closes here: it waits for a connection still being made
         // (the launch's scans start Orbit's app-server lazily) and stops the server, detached and otherwise left
         // running on the smoke's temp home, starting no watcher.
         await codex?.closeForSmoke().catch((err: unknown) => console.error(`[orbit] smoke could not stop codex: ${errorMessage(err)}`))
-        app.exit(kind === 'object' && dbOk && ipcOk && uiOk && imageOk && terminalOk ? 0 : 1)
+        app.exit(kind === 'object' && dbOk && ipcOk && uiOk && imageOk && terminalOk && pluginOk ? 0 : 1)
       })
     })
   }
@@ -460,6 +492,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   db = openDb(dbPath())
   // No hook or relay survives its owner. An orphaned wait can still bound its original turn.
   db.exec("UPDATE agent_waits SET source='ended:' || source WHERE ended_at IS NULL AND source IN ('approval','side')")
+  const transport = pluginAcceptance && process.env['ORBIT_PLUGIN_ACCEPTANCE_FIXTURES'] === '1'
+    ? pluginAcceptanceTransport(pluginAcceptance.root)
+    : undefined
+  let invalidateReferences: ((key: string) => void) | undefined
+  const plugins = new PluginInstaller(new PluginStore(db, join(orbitHome(), 'plugins')), new GitHubPlugins(transport), (source) => {
+    invalidatePluginViews(source)
+    invalidateReferences?.(pluginKey(source))
+    broadcast({ kind: 'plugins', source: pluginKey(source) })
+  })
+  registerPluginIpc(plugins)
+
   // A first run starts on the Mac's light or dark; native scrollbars, menus and controls follow the color theme's.
   startThemes(db)
   // Theme files added, edited or removed show up live.
@@ -848,6 +891,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // and the menu bar.
   const readBoardRows = (): OutsideRow[] =>
     boardRows(db, sources, { approvalFor: (provider, ref) => approvals?.forSession(provider, ref)[0], dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
+  invalidateReferences = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
+    { db, rows: readBoardRows, binary: codexBinary })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
   // Its updates watch the board's rows (readBoardRows) and hear every broadcast change; its Agents entry is read again
   // when its run or its state changes.
@@ -1302,7 +1347,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     })
     // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
     // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
-    if (process.platform === 'darwin' && app.isPackaged && !SMOKE) {
+    if (process.platform === 'darwin' && app.isPackaged && !SMOKE && !pluginAcceptance) {
       updaterLoad = import('electron-updater')
         .then(({ default: { autoUpdater } }) => {
           if (quitGuard.quitting) return undefined
@@ -1553,7 +1598,7 @@ app.on('second-instance', (_event, argv, _cwd, data) => {
   if (url) deepLinks.open(url)
   else deepLinks.show()
 })
-ipcMain.handle(NAVIGATE_PENDING_CHANNEL, () => deepLinks.take())
+trustedHandle(NAVIGATE_PENDING_CHANNEL, () => deepLinks.take())
 
 /** Links held since launch open now; run by launchInOrder right after openOrbit, once IPC and the window exist. */
 function linksReady(): undefined {
@@ -1568,14 +1613,23 @@ function linksReady(): undefined {
         : app.setAsDefaultProtocolClient(ORBIT_SCHEME)
     if (!registered) console.warn(`[orbit] could not register as the ${ORBIT_SCHEME}:// handler; links to sessions will not open Orbit`)
   }
+  const linkWindow = (win: BrowserWindow) => ({
+    isMinimized: () => win.isMinimized(),
+    restore: () => win.restore(),
+    focus: () => win.focus(),
+    webContents: { send: (channel: string) => sendToTrustedRenderer(win.webContents, channel) },
+  })
   deepLinks.ready({
     resolve: (link) => resolveLink(db, link),
-    window: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null,
+    window: () => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      return win ? linkWindow(win) : null
+    },
     createWindow: () => {
       createWindow()
       const win = BrowserWindow.getAllWindows()[0]
       if (!win) throw new Error('no window opened')
-      return win
+      return linkWindow(win)
     },
     log: (message) => console.warn(message),
   })

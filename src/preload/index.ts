@@ -6,6 +6,30 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  pluginSurface: {
+    onProjects(cb) {
+      const listener = (_e: unknown, notice: import('../shared/plugins/projects').ProjectNotice) => cb(notice)
+      ipcRenderer.on('orbit:projects', listener)
+      return () => { ipcRenderer.removeListener('orbit:projects', listener) }
+    },
+    open: (id, plugin, theme, session) => ipcRenderer.invoke('orbit:pluginSurface:open', id, plugin, theme, session),
+    openReference: (reference) => ipcRenderer.invoke('orbit:pluginSurface:openReference', reference),
+    layout: (id, bounds) => ipcRenderer.invoke('orbit:pluginSurface:layout', id, bounds),
+    close: (id) => ipcRenderer.invoke('orbit:pluginSurface:close', id),
+    returnToConversation: (id) => ipcRenderer.invoke('orbit:pluginSurface:return', id),
+  },
+  plugins: {
+    list: () => ipcRenderer.invoke('orbit:plugins:list'),
+    inspectRelease: (url, id, useCli) => ipcRenderer.invoke('orbit:plugins:inspect', url, id, useCli),
+    cancel: () => ipcRenderer.invoke('orbit:plugins:cancel'),
+    reviewInstalled: (id) => ipcRenderer.invoke('orbit:plugins:reviewInstalled', id),
+    confirm: (token, mode) => ipcRenderer.invoke('orbit:plugins:confirm', token, mode),
+    revokeTrust: (id) => ipcRenderer.invoke('orbit:plugins:revokeTrust', id),
+    retryTrust: (id) => ipcRenderer.invoke('orbit:plugins:retryTrust', id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('orbit:plugins:enabled', id, enabled),
+    rollback: (id) => ipcRenderer.invoke('orbit:plugins:rollback', id),
+    remove: (id, retain) => ipcRenderer.invoke('orbit:plugins:remove', id, retain),
+  },
   inApplications: process.argv.includes('--orbit-in-applications'),
   screenshots: {
     hasClipboardImage: () => ipcRenderer.invoke('orbit:screenshots:hasClipboardImage'),

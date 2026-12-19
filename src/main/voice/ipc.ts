@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { sendToTrustedRenderers, trustedHandle, trustedOn } from '../trustedIpc'
 import type { VoiceEvent } from '../../shared/voice'
 import { parseSessionRef } from '../sessions'
 import { QUITTING } from '../supervisor'
@@ -9,7 +9,7 @@ const VOICE_CHANNEL = 'orbit:voice'
 
 /** Sends a voice event to every window. */
 export function sendVoice(event: VoiceEvent): void {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(VOICE_CHANNEL, event)
+  sendToTrustedRenderers(VOICE_CHANNEL, event)
 }
 
 /** Registers the orbit:voice:* handlers; every invoke waits for `ready` like the rest of IPC. */
@@ -20,10 +20,7 @@ export function registerVoiceIpc(
   quitting = () => false,
 ): void {
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
-    ipcMain.handle(channel, async (_e, ...args) => {
-      await ready
-      return fn(...args)
-    })
+    trustedHandle(channel, (_event, ...args: unknown[]) => fn(...args), ready)
   handle('orbit:voice:availability', (ref) => live.availability(parseSessionRef(ref)))
   handle('orbit:voice:liveVoices', () => live.voices())
   handle('orbit:voice:startLive', (ref, sdp) => {
@@ -37,11 +34,11 @@ export function registerVoiceIpc(
     return speech.start()
   })
   handle('orbit:voice:sttFinish', (id) => speech.finish(utteranceId(id)))
-  ipcMain.on('orbit:voice:sttAudio', (_e, id: unknown, pcm: unknown) => {
+  trustedOn('orbit:voice:sttAudio', (_e, id: unknown, pcm: unknown) => {
     if (typeof id !== 'string' || !(pcm instanceof Uint8Array)) return
     speech.audio(id, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength))
   })
-  ipcMain.on('orbit:voice:sttCancel', (_e, id: unknown) => {
+  trustedOn('orbit:voice:sttCancel', (_e, id: unknown) => {
     if (typeof id === 'string') speech.cancel(id)
   })
 }

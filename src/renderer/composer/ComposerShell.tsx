@@ -55,6 +55,8 @@ export interface ComposerShellProps extends ShellProps {
   commands: { target: CommandTarget | null; files?: CommandTarget | null; filesVersion?: string; fileExtras?: readonly string[]; orbit: OrbitCommand[] }
   /** A line above the box, such as what a child session starts under. */
   lead?: ReactNode
+  /** When a send needs explicit confirmation, require the named button instead of Enter in the box. */
+  confirmSend?: string
   /** A reply's session cost, at the row's right end. */
   cost?: ReactNode
   /**
@@ -113,6 +115,7 @@ export function ComposerShell({
   pickers,
   commands,
   lead = null,
+  confirmSend,
   cost = null,
   onSend,
   onShell,
@@ -211,7 +214,7 @@ export function ComposerShell({
   // dictated into the box. When they cannot go now (blocked, not ready, another send out) or the send fails, they wait
   // in the box instead of being lost.
   const onSpoken = async (words: string) => {
-    const ready = !sending && !blocked && modeReady
+    const ready = !sending && !blocked && modeReady && !confirmSend
     if (ready && session) {
       if ((await submit(words, onSend, false)) !== 'sent') addToBox(words)
       return
@@ -284,6 +287,7 @@ export function ComposerShell({
           canSend={canSend}
           typingShell={typingShell}
           resend={resend}
+          confirmSend={confirmSend}
           deliver={deliver}
           clearShift={shiftAdd.line ? shiftAdd.clear : undefined}
         />
@@ -333,6 +337,8 @@ export function ComposerShell({
                   onClick={onStop}
                 />
               </HoverTooltip>
+            ) : confirmSend ? (
+              <Button hierarchy="primary" size="sm" disabled={!canSend} onClick={() => input.current?.send()}>{confirmSend}</Button>
             ) : (
               <Button
                 hierarchy="primary"
@@ -377,7 +383,7 @@ interface InputActions {
 }
 
 function ComposerInput({
-  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, resend, deliver, clearShift,
+  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, resend, confirmSend, deliver, clearShift,
 }: {
   actions: RefObject<InputActions>
   draft: Draft
@@ -389,6 +395,7 @@ function ComposerInput({
   canSend: boolean
   typingShell: boolean
   resend: number
+  confirmSend?: string
   deliver(text: string, picked: string | undefined, watched: boolean): void
   clearShift?: () => void
 }) {
@@ -460,7 +467,7 @@ function ComposerInput({
     }
     if (e.key !== 'Enter' || e.shiftKey) return
     e.preventDefault()
-    if (e.repeat) return
+    if (e.repeat || confirmSend) return
     if (useHint) {
       const accepted = takeHint()
       if (accepted) sendText(accepted)

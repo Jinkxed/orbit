@@ -21,6 +21,7 @@ export type View =
   | { kind: 'sites' }
   | { kind: 'shifts'; runId?: string }
   | { kind: 'session'; ref: SessionRef }
+  | { kind: 'plugin'; plugin: string }
 
 export const BOARD: View = { kind: 'board' }
 export const FOR_YOU: View = { kind: 'for-you' }
@@ -41,6 +42,7 @@ export function hasComposer(view: View): boolean {
       return true
     case 'agents':
     case 'sites':
+    case 'plugin':
       return false
     case 'shifts':
       // The add box, docked as Home's is; a run's brief has none.
@@ -49,6 +51,7 @@ export function hasComposer(view: View): boolean {
 }
 export const sessionView = (ref: SessionRef): View => ({ kind: 'session', ref })
 
+const PLUGIN_PREFIX = 'plugin:'
 const SESSION_PREFIX = 'session:'
 const SHIFT_PREFIX = 'shifts:'
 
@@ -67,6 +70,7 @@ export interface ViewIntent {
  * 'session:<outside|run>:<id>'. The 'ui.selected' setting and the tab values use it.
  */
 export function viewKey(view: View): string {
+  if (view.kind === 'plugin') return PLUGIN_PREFIX + view.plugin
   if (view.kind === 'session') return SESSION_PREFIX + sessionKey(view.ref)
   if (view.kind === 'shifts' && view.runId) return SHIFT_PREFIX + view.runId
   return view.kind
@@ -79,6 +83,10 @@ export function viewFromKey(key: string | null | undefined): View {
   if (key === 'agents') return AGENTS
   if (key === 'sites') return SITES
   if (key === 'shifts') return SHIFTS
+  if (key.startsWith(PLUGIN_PREFIX)) {
+    const plugin = key.slice(PLUGIN_PREFIX.length)
+    return /^\d+:\d+:[a-z][a-z0-9-]*$/.test(plugin) ? { kind: 'plugin', plugin } : BOARD
+  }
   if (key.startsWith(SHIFT_PREFIX)) return key.length > SHIFT_PREFIX.length ? shiftRunView(key.slice(SHIFT_PREFIX.length)) : SHIFTS
   if (key.startsWith(SESSION_PREFIX)) {
     const ref = sessionFromKey(key.slice(SESSION_PREFIX.length))

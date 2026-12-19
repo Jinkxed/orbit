@@ -15,6 +15,9 @@ vi.mock('electron', () => ({
 
 const { registerVoiceIpc } = await import('../../../src/main/voice/ipc')
 
+const { rendererFixture } = await import('../trustedRendererFixture')
+let renderer: ReturnType<typeof rendererFixture>
+
 function setup(ready: Promise<unknown> = Promise.resolve()) {
   const live = {
     availability: vi.fn(async () => ({ engine: 'live' as const, reason: null })),
@@ -32,10 +35,12 @@ function setup(ready: Promise<unknown> = Promise.resolve()) {
   return { live, speech }
 }
 
-const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!({}, ...args))
-const send = (channel: string, ...args: unknown[]) => listeners.get(channel)!({}, ...args)
+const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
+const send = (channel: string, ...args: unknown[]) => listeners.get(channel)!(renderer.event, ...args)
 
 beforeEach(() => {
+  renderer?.destroy()
+  renderer = rendererFixture()
   handlers.clear()
   listeners.clear()
 })
