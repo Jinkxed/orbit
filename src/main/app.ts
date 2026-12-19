@@ -143,6 +143,7 @@ import { PLUGIN_SCHEME } from './plugins/protocol'
 import { invalidatePluginViews } from './plugins/runtime'
 import { PluginStore } from './store/plugins'
 import { smokePluginView } from './plugins/smoke'
+import { pluginKey } from '../shared/plugins/install'
 import { registerPluginSurfaces } from './plugins/surface'
 import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
@@ -494,12 +495,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const transport = pluginAcceptance && process.env['ORBIT_PLUGIN_ACCEPTANCE_FIXTURES'] === '1'
     ? pluginAcceptanceTransport(pluginAcceptance.root)
     : undefined
+  let invalidateReferences: ((key: string) => void) | undefined
   const plugins = new PluginInstaller(new PluginStore(db, join(orbitHome(), 'plugins')), new GitHubPlugins(transport), (source) => {
     invalidatePluginViews(source)
-    broadcast({ kind: 'plugins' })
+    invalidateReferences?.(pluginKey(source))
+    broadcast({ kind: 'plugins', source: pluginKey(source) })
   })
   registerPluginIpc(plugins)
-  registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)))
+
   // A first run starts on the Mac's light or dark; native scrollbars, menus and controls follow the color theme's.
   startThemes(db)
   // Theme files added, edited or removed show up live.
@@ -888,6 +891,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // and the menu bar.
   const readBoardRows = (): OutsideRow[] =>
     boardRows(db, sources, { approvalFor: (provider, ref) => approvals?.forSession(provider, ref)[0], dot: dotParts.board(), dotTaskIds: dotParts.taskIds() })
+  invalidateReferences = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
+    { db, rows: readBoardRows, binary: codexBinary })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
   // Its updates watch the board's rows (readBoardRows) and hear every broadcast change; its Agents entry is read again
   // when its run or its state changes.

@@ -1,3 +1,4 @@
+import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { ManagedRuns, projectFolder } from './managedRuns'
 import { PortableAgents, readAgentJson } from './portableAgents'
@@ -1081,7 +1082,14 @@ export function registerIpc(
   early('orbit:sessions:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
     ...rowOptions(), only: 'runs', runIds: ids === undefined ? undefined : parseIds(ids, 'run ids'),
   }), outsideChanged)
-  handle('orbit:sessions:start', (_e, input: unknown) => oneDiscoveryPerAction(() => startSession(sessions, input, typed)))
+  handle('orbit:sessions:start', (event, input: unknown) => oneDiscoveryPerAction(async () => {
+    if (!isRecord(input) || !Object.hasOwn(input, 'pluginDraftId')) return startSession(sessions, input, typed)
+    if (input.parent || input.agentInterview || input.command || input.provider === 'dot' ||
+        typeof input.text !== 'string' || !input.text.trim()) throw new Error('Enter instructions for a new local session.')
+    const draft = await redeemDraft(event.sender, input.pluginDraftId)
+    const guard = Object.assign(draft.check, { requiresFreshInputs: true })
+    return startSession(sessions, input, undefined, draft.record, undefined, guard, draft.context)
+  }))
   // Only a load the renderer says Chad opened himself may start a guarded folder's check (threadAccess).
   handle('orbit:sessions:thread', (event, raw: unknown, opts: unknown, base: unknown) => {
     const ref = parseSessionRef(raw)

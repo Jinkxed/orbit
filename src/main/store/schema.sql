@@ -926,3 +926,30 @@ CREATE TABLE IF NOT EXISTS plugin_installations (
   plugin_id TEXT PRIMARY KEY,
   state TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS plugin_records (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_launches (
+  plugin_id TEXT NOT NULL REFERENCES plugin_installations(plugin_id) ON DELETE CASCADE,
+  source TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  workspace TEXT NOT NULL, account TEXT NOT NULL, item TEXT, project TEXT, started_at INTEGER NOT NULL,
+  PRIMARY KEY (source, run_id)
+);
+CREATE TABLE IF NOT EXISTS plugin_erased (source TEXT PRIMARY KEY);
+
+-- Kept on request across uninstall. Restore only after fresh consent to the same GitHub source.
+CREATE TABLE IF NOT EXISTS plugin_retained_records (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL, workspace TEXT NOT NULL, account TEXT NOT NULL,
+  revision INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (source, workspace, account)
+);
+CREATE TABLE IF NOT EXISTS plugin_retained_launches (
+  plugin_id TEXT NOT NULL, source TEXT NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  workspace TEXT NOT NULL, account TEXT NOT NULL, item TEXT, project TEXT, started_at INTEGER NOT NULL,
+  PRIMARY KEY (source, run_id)
+);

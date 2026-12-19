@@ -778,7 +778,7 @@ describe('outside session channels', () => {
     const store = new Notifications(db, '0.1.0', () => ({ releases: null, error: null }))
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
-    const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(renderer.event, ...args)
     const run = boardRun(db)
     setNativeRef(db, run.id, 'abc')
     const outside = upsertExternalSession(db, { provider: 'codex', nativeRef: 'abc', folder: null, title: null, firstMessage: 'Test', lastActivityAt: 1 })
@@ -1688,6 +1688,7 @@ describe('session channels', () => {
 
   it('starts a session, lists it and reads its thread; refuses bad input', async () => {
     const { call, claude } = setup()
+    await expect(call('orbit:sessions:start', { ...VALID(root), pluginDraftId: 'forged' })).rejects.toThrow(/Reopen the plugin/)
     await expect(call('orbit:sessions:start', { ...VALID(root), model: 'nope' })).rejects.toThrow(/Unknown claude model/)
     await expect(call('orbit:sessions:start', { ...VALID(root), folder: join(root, 'missing') })).rejects.toThrow(/Folder not found/)
     await expect(call('orbit:sessions:start', { ...VALID(root), permissionProfile: 'any' })).rejects.toThrow(/Invalid permission profile/)
@@ -1707,20 +1708,24 @@ describe('session channels', () => {
     const { call } = setup()
     const run = (await call('orbit:sessions:start', VALID(root))) as { id: string }
     const ref = { type: 'run', id: run.id }
-    const sender = {}
-    const read = (base: number | null, window = sender) =>
-      handlers.get('orbit:sessions:thread')!({ sender: window }, ref, undefined, base) as Promise<ThreadUpdate>
+    const read = (base: number | null, window = renderer) =>
+      handlers.get('orbit:sessions:thread')!(window.event, ref, undefined, base) as Promise<ThreadUpdate>
     const first = await read(null)
     expect(first.data).toMatchObject({ thread: { items: [] } })
     expect(await call('orbit:sessions:thread', ref)).toMatchObject({ thread: { items: [] } })
-    expect(await read(first.revision, {})).not.toHaveProperty('base')
+    const second = rendererFixture()
+    try {
+      expect(await read(first.revision, second)).not.toHaveProperty('base')
+    } finally {
+      second.destroy()
+    }
     const next = await read(first.revision)
     expect(next).toMatchObject({ base: first.revision, changes: { prefix: 0, suffix: 0, items: [] } })
     expect(next.data).not.toHaveProperty('thread')
-    await handlers.get('orbit:sessions:unwatch')!({ sender }, ref)
+    await handlers.get('orbit:sessions:unwatch')!(renderer.event, ref)
     const reopened = await read(next.revision)
     expect(reopened).not.toHaveProperty('base')
-    forgetThreadUpdates(sender as Electron.WebContents)
+    forgetThreadUpdates(renderer.sender as unknown as Electron.WebContents)
     expect(await read(reopened.revision)).not.toHaveProperty('base')
   })
 
@@ -2973,21 +2978,21 @@ describe('remote control channels', () => {
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
 
   it('accepts only Orbit’s top frame and known actions for Mobile', async () => {
-    const url = 'file:///renderer/index.html'
+    const { event } = renderer
+    const mainFrame = event.senderFrame
+    const { url } = mainFrame
     const act = vi.fn(async () => {})
     const controller = () => ({ status: () => ({ state: 'off' as const, revision: 3 }), act })
     registerIpc(db, sup(), NO_JOBS, { agents: AGENTS, mobile: { url, controller } })
-    const mainFrame = { url }
-    const event = { senderFrame: mainFrame, sender: { mainFrame } }
     const status = handlers.get('orbit:mobile:status')!
     const action = handlers.get('orbit:mobile:act')!
     expect(await status(event)).toEqual({ state: 'off', revision: 3 })
-    await expect(action({ ...event, senderFrame: { url } }, 'pair', 3)).rejects.toThrow('Open Mobile')
+    expect(() => action({ ...event, senderFrame: { url } }, 'pair', 3)).toThrow('Untrusted Orbit renderer')
     await expect(action(event, 'approve', 3)).rejects.toThrow('Invalid mobile action')
     await expect(action(event, 'revoke', '3')).rejects.toThrow('Invalid mobile action')
     await action(event, 'pair', 3)
     mainFrame.url = 'https://example.com/'
-    await expect(status(event)).rejects.toThrow('Open Mobile')
+    expect(() => status(event)).toThrow('Untrusted Orbit renderer')
     expect(act.mock.calls).toEqual([['pair', 3]])
   })
 

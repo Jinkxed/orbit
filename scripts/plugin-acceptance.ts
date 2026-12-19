@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chromium, type Browser, type Page } from 'playwright'
+import { recordTickets } from '../src/main/store/tickets'
 import { acceptancePaths, ACCEPTANCE_ROOT_PREFIX, FIXTURE_RELEASE_URLS } from '../src/main/plugins/acceptanceMode'
 import { digestOf, GitHubPlugins, MAX_ARCHIVE_BYTES, type GitHubRelease } from '../src/main/plugins/github'
 
@@ -85,8 +86,9 @@ function seed() {
     })) setting.run(key, value)
     const insert = db.prepare("INSERT INTO runs (id,instruction,title,provider,native_ref,status,started_at,ended_at,last_event_at,has_output) VALUES(?,?,?,'claude',?,'completed',?,?,?,1)")
     for (const [index, id] of ids.entries()) insert.run(id, names[index]!, names[index]!, id, Date.now() - 1000, Date.now(), Date.now())
-    db.prepare("INSERT INTO linear_tickets (id,title,status) VALUES ('FIX-595','Synthetic existing ticket','Todo')").run()
-    db.prepare("INSERT INTO session_tickets VALUES ('FIX-595','claude',?,?)").run(ids[0]!, Date.now())
+    const at = Date.now()
+    const ticket = { id:'FIX-595', title:'Synthetic existing ticket', status:'Todo', statusType:null, description:null, url:null, updatedAt:null }
+    recordTickets(db, 'claude', ids[0]!, { created:[{ ticket, at, createdAt:at }], seen:[] }, at)
   } finally {
     db.close()
   }

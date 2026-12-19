@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow, WebFrameMain } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PLUGIN_ENTRY, PLUGIN_READY } from '../../../src/shared/plugins/bridge'
+import { deferred } from '../../deferred'
 import { pluginProtocol } from '../../../src/main/plugins/protocol'
 
 type TestEvent = { sender: unknown; senderFrame: unknown }
@@ -64,7 +65,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-const { openPluginView } = await import('../../../src/main/plugins/runtime')
+const { invalidatePluginViews, openPluginView } = await import('../../../src/main/plugins/runtime')
 const source = { repositoryId: 'repo', ownerId: 'publisher', pluginId: 'shortcut' }
 const input = { source, name: 'Shortcut', code: new TextEncoder().encode('/* synthetic view */') }
 
@@ -171,4 +172,39 @@ describe('plugin view activation', () => {
     expect(last.view.webContents.close).toHaveBeenCalledTimes(1)
     expect(partitions.every((partition) => partition.protocol.unhandle.mock.calls.length === 1)).toBe(true)
   })
+})
+
+it('closes matching project guests in every window and drops a pending guest reply', async () => {
+  const response = deferred()
+  const channels = Array.from({ length: 2 }, () => ({
+    checkApproval: vi.fn(),
+    check: vi.fn(),
+    call: vi.fn(() => response.promise),
+    dispose: vi.fn(),
+  }))
+  const guests = channels.map(channel =>
+    openPluginView(ownerFixture() as unknown as BrowserWindow, { ...input, projects: true }, channel))
+  const unrelated = openPluginView(ownerFixture() as unknown as BrowserWindow, {
+    ...input, source: { ...source, pluginId: 'other' },
+  })
+  const calls = []
+  for (const guest of guests) {
+    await guest.loaded
+    const view = guest.view as unknown as View
+    const event = { sender: view.webContents, senderFrame: view.frame }
+    view.handlers.get(PLUGIN_READY)!(event)
+    calls.push({ invoke: view.handlers.get('orbit-plugin:projects')!, event })
+  }
+  const { invoke, event } = calls[0]!
+  const reply = expect(invoke(event, 'read', {})).rejects.toThrow('denied')
+  invalidatePluginViews(source)
+  response.resolve()
+  await reply
+  for (const [index, guest] of guests.entries()) {
+    expect(guest.alive()).toBe(false)
+    expect(channels[index]!.dispose).toHaveBeenCalledOnce()
+    await expect(calls[index]!.invoke(calls[index]!.event, 'read', {})).rejects.toThrow('denied')
+  }
+  expect(unrelated.alive()).toBe(true)
+  unrelated.dispose()
 })

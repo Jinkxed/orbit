@@ -1,16 +1,21 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { InstalledPlugin, PluginReleaseInfo } from '../../shared/plugins/install'
+import type { InstalledPlugin, PluginReleaseInfo, PluginTrustStatus } from '../../shared/plugins/install'
 import { samePluginSource } from '../../shared/plugins/install'
-import { type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
+import { pluginApprovalRevision, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
 import { readPluginArchive } from './archive'
 
 export function releaseInfo({ source, repository, publisher, url, manifest }: VerifiedBundle): PluginReleaseInfo {
   return { source, repository, publisher, url, manifest }
 }
 
-export function listInstallations(store: PluginStore): InstalledPlugin[] {
-  return store.list().map(({ active, enabled, previous }) => ({
-    ...releaseInfo(active), enabled, rollbackVersion: previous?.manifest.version ?? null,
+export function listInstallations(store: PluginStore, trust: (row: PluginInstallation) => PluginTrustStatus): InstalledPlugin[] {
+  return store.list().map(row => ({
+    ...releaseInfo(row.active), enabled: row.enabled, rollbackVersion: row.previous?.manifest.version ?? null,
+    hasSavedConnectorData: store.hasSavedConnectorData(row.active.source),
+    ...(row.active.manifest.grants && {
+      trust: trust(row),
+      approvalRevision: pluginApprovalRevision(store.db, row.active),
+    }),
   }))
 }
 
@@ -19,7 +24,7 @@ export async function verifyStored(store: PluginStore, bundle: VerifiedBundle) {
   if (!isDeepStrictEqual(manifest, bundle.manifest) || manifest.id !== bundle.source.pluginId) {
     throw new Error('Stored plugin manifest changed')
   }
-  return { source: bundle.source, name: manifest.name, code }
+  return { source: bundle.source, name: manifest.name, code, ...(manifest.grants && { projects: true, connector: manifest.connector }) }
 }
 
 export async function recoverInstallations(store: PluginStore): Promise<void> {
@@ -30,9 +35,9 @@ export async function recoverInstallations(store: PluginStore): Promise<void> {
     if (active) {
       if (row.previous !== previous) store.save({ ...row, previous })
     } else if (previous) {
-      store.save({ ...row, active: previous, previous: null, working: true })
+      store.save(rollbackRelease(row, previous))
     } else {
-      store.remove(row.active.source.pluginId)
+      store.remove(row.active.source.pluginId, true)
     }
   }
   store.collect()
@@ -40,5 +45,20 @@ export async function recoverInstallations(store: PluginStore): Promise<void> {
 
 export function withRelease(prior: PluginInstallation | undefined, active: VerifiedBundle): PluginInstallation {
   const enabled = prior?.enabled ?? true
-  return { active, previous: prior?.working ? prior.active : prior?.previous ?? null, enabled, working: enabled }
+  return {
+    ...releaseApproval(prior, active),
+    active, previous: prior?.working ? prior.active : prior?.previous ?? null, enabled, working: enabled,
+  }
+}
+
+export function rollbackRelease(row: PluginInstallation, active: VerifiedBundle): PluginInstallation {
+  return { ...row, ...releaseApproval(row, active), active, previous: null, working: true }
+}
+
+function releaseApproval(prior: PluginInstallation | undefined, active: VerifiedBundle): Pick<PluginInstallation, 'approval'> {
+  if (prior && prior.approval?.kind !== 'revoked' && (!isDeepStrictEqual(prior.active.manifest.grants, active.manifest.grants) ||
+      !isDeepStrictEqual(prior.active.manifest.connector, active.manifest.connector))) {
+    return { approval: { kind: 'required', reason: 'grants-changed' } }
+  }
+  return prior?.approval ? { approval: prior.approval } : {}
 }

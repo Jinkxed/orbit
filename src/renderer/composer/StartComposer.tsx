@@ -128,9 +128,10 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   return (
     <ComposerShell
       {...shell}
+      confirmSend={mode.pluginDraft ? 'Send with context' : undefined}
       draft={kept}
       action={action}
-      blocked={blocked ?? interviewBlock ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? (mode.pluginDraft && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
@@ -165,7 +166,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
         </>
       }
       commands={{
-        target: traits.local && picks.folder && !forkAcross && !mode.interview ? { provider: picks.choice.provider, folder: picks.folder } : null,
+        target: traits.local && picks.folder && !forkAcross && !mode.interview && !mode.pluginDraft ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         fileExtras: traits.local ? extras : NO_FOLDERS,

@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, type WebContents } from 'electron'
+import { BrowserWindow, shell, type WebContents } from 'electron'
 import { isRecord, isUuid } from '../../shared/guards'
 import { parsePluginEntry } from '../../shared/plugins/bridge'
-import { pluginKey } from '../../shared/plugins/install'
+import { isPluginApprovalRevision, pluginKey } from '../../shared/plugins/install'
 import type { SessionRef } from '../../shared/thread'
+import { referenceAdapter } from './references'
+import type { ConnectorProfile } from '../../shared/plugins/connector'
+import { homePublications } from './homeReferences'
+import { openExternalUrl } from '../navigation'
 import { parseSessionRef } from '../sessions'
-import { captureTrustedRenderer, trustedHandle } from '../trustedIpc'
+import { captureTrustedRenderer, sendToTrustedRenderer, trustedHandle } from '../trustedIpc'
 import type { PluginInstaller } from './install'
+import { projectActivation, type ProjectHost, type ProjectNavigation } from './projects'
+import { requireApproval } from './repositoryTrust'
 import { openPluginView } from './runtime'
 
 export const RETURN_LIFETIME_MS = 5 * 60_000
@@ -49,7 +55,27 @@ type Activation = {
   back?: ReturnType<typeof conversationReturn>
 }
 
-export function registerPluginSurfaces(installer: PluginInstaller, exists: SessionExists): void {
+export function registerPluginSurfaces(installer: PluginInstaller, exists: SessionExists, host?: ProjectHost) {
+  const navigation: ProjectNavigation = new Map()
+  const references = new Map<string, ReturnType<typeof homePublications>>()
+  const observed = new WeakSet<WebContents>()
+  function publisher(profile: ConnectorProfile, source: string, sender: WebContents, current: () => boolean) {
+    if (!host) throw new Error('denied')
+    if (!observed.has(sender)) {
+      observed.add(sender)
+      sender.once('destroyed', () => {
+        for (const publications of references.values()) publications.drop(sender)
+      })
+    }
+    let publications = references.get(source)
+    if (!publications) {
+      publications = homePublications(host.references ?? referenceAdapter(host, profile, () => { requireApproval(host.db, source) }), (session, cardKey) => exists(session) &&
+        host.rows().some(row => !row.dotTask && row.cardKey === cardKey && row.kind === session.type && row.id === session.id),
+      (owner, access) => sendToTrustedRenderer(owner, 'orbit:projects', { kind: 'revoked', ...access }))
+      references.set(source, publications)
+    }
+    return publications.activate(sender, current)
+  }
   const active = new WeakMap<WebContents, Activation>()
   const close = (sender: WebContents, activation: Activation) => {
     if (active.get(sender) !== activation) return
@@ -60,6 +86,19 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     const activation = active.get(sender)
     return activation && activation.requestId === requestId && activation.current() ? activation : undefined
   }
+
+  trustedHandle('orbit:pluginSurface:openReference', async (event, input: unknown) => {
+    if (!host || !isRecord(input)) throw new Error('denied')
+    const { source, approvalRevision, cardKey, token } = input
+    if (typeof source !== 'string' || !isPluginApprovalRevision(approvalRevision) ||
+        typeof cardKey !== 'string' || !isUuid(token)) throw new Error('denied')
+    const publications = references.get(source)
+    if (!publications) throw new Error('denied')
+    const current = captureTrustedRenderer(event)
+    await publications.open(event.sender, approvalRevision, cardKey, token, () => {
+      if (!current() || requireApproval(host.db, source) !== approvalRevision) throw new Error('denied')
+    }, url => openExternalUrl(url, address => shell.openExternal(address)))
+  })
 
   trustedHandle('orbit:pluginSurface:open', async (event, requestId: unknown, plugin: unknown, theme: unknown, target: unknown) => {
     const sender = event.sender
@@ -79,7 +118,12 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
       if (find(sender, requestId) !== activation || pluginKey(bundle.source) !== plugin) {
         throw new Error('The plugin selection changed')
       }
-      const guest = openPluginView(window, bundle)
+      if (bundle.projects && (!host || !bundle.connector)) throw new Error('denied')
+      const channel = bundle.projects && host && bundle.connector ? projectActivation(host, plugin, session, notice => {
+        if (find(sender, requestId) !== activation) return
+        sendToTrustedRenderer(sender, 'orbit:projects', notice)
+      }, navigation, publisher(bundle.connector, plugin, sender, activation.current), bundle.connector, sender, activation.current) : undefined
+      const guest = openPluginView(window, bundle, channel)
       activation.view = guest
       if (session) activation.back = conversationReturn(session, exists)
       const delivered = guest.deliver(bundle.source, activation.back
@@ -88,6 +132,8 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
       if (!delivered) throw new Error('The plugin view could not receive its entry')
       await guest.loaded
       if (find(sender, requestId) !== activation || !guest.alive()) throw new Error('The plugin view was closed')
+      // Connector failure ends access, while the loaded guest still needs to display its error.
+      channel?.checkApproval()
       return { returnAvailable: !!activation.back }
     } catch (error) {
       close(sender, activation)
@@ -114,4 +160,10 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     close(event.sender, activation)
     return session
   })
+
+  return (source: string) => {
+    navigation.delete(source)
+    references.get(source)?.revoke()
+    references.delete(source)
+  }
 }

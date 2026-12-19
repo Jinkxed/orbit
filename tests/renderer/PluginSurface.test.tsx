@@ -7,6 +7,7 @@ const key = '31:73:session-shortcut'
 
 function bridge(returnAvailable: boolean) {
   const api: PluginSurfaceBridge = {
+    openReference: vi.fn(),
     open: vi.fn(async () => ({ returnAvailable })),
     layout: vi.fn(async () => {}),
     close: vi.fn(async () => {}),

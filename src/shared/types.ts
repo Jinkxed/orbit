@@ -100,7 +100,7 @@ export type ChangeEvent =
   | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
-  | { kind: 'plugins' }
+  | { kind: 'plugins'; source?: string }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
   | { kind: 'board' }
   /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */

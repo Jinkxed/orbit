@@ -388,6 +388,7 @@ export const isScratchName = (name: string): boolean => /^scratch-\d{4}-\d{2}-\d
 
 /** A new session from the board's composer. */
 export interface NewSession extends AgentChoice {
+  pluginDraftId?: string
   /** Open a conversation to design a local agent, without performing the described work. */
   agentInterview?: true
   /** Absent follows the configured strategy. */

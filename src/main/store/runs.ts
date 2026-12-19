@@ -1,3 +1,4 @@
+import { rekeyRecords } from '../plugins/records'
 import { randomUUID } from 'node:crypto'
 import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
@@ -563,8 +564,11 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
     if (!run) return false
     if (run.native_ref !== nativeRef) stmt(db, 'UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, runId)
     trackOrbitSession(db, runId)
-    // The same ref gives the same key, which rekeyCard leaves alone.
-    return rekeyCard(db, sessionCardKey(run.provider, run.native_ref, runId), sessionCardKey(run.provider, nativeRef))
+    if (run.native_ref === nativeRef) return false
+    const from = sessionCardKey(run.provider, run.native_ref, runId)
+    const to = sessionCardKey(run.provider, nativeRef)
+    rekeyRecords(db, from, to)
+    return rekeyCard(db, from, to)
   })
 }
 

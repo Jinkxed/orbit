@@ -33,6 +33,7 @@ export type TellShift = ShiftTarget & { folder(): Promise<string | null> }
 export type ComposerMode =
   | {
       kind: 'start'
+      pluginDraft?: boolean
       /**
        * Resolves once started; a rejection keeps the text and shows the error. `voice` when it was started by voice: its
        * thread opens whatever Settings say, and its voice carries on there.

@@ -5,6 +5,7 @@ import type { PluginApi, PluginViewEntry } from '../shared/plugins/manifest'
 // The main/preload TypeScript project uses Node's platform libraries.
 interface PluginScriptElement { src: string }
 declare const window: {
+  addEventListener(type: 'click' | 'keydown', callback: (event: { isTrusted: boolean }) => void, capture: boolean): void
   addEventListener(type: 'DOMContentLoaded', callback: () => void, options: { once: boolean }): void
 }
 declare const document: {
@@ -42,6 +43,25 @@ if (process.isMainFrame) {
         }
       },
     },
+  }
+  if (process.argv.includes('--orbit-projects-guest')) {
+    let gesture = 0
+    for (const type of ['click','keydown'] as const) window.addEventListener(type, event => {
+      if (event.isTrusted) gesture = Date.now() + 15000
+    }, true)
+    api.extensions = {
+      setLabels: labels => ipcRenderer.invoke('orbit-plugin:projects', 'labels', { format: 'session', labels }),
+    }
+    api.projects = {
+      async call(method: string, input?: unknown) {
+        if (typeof method !== 'string') throw new Error('denied')
+        if (['beginContext','external','open','close'].includes(method)) {
+          if (gesture < Date.now()) throw new Error('denied')
+          gesture = 0
+        }
+        return ipcRenderer.invoke('orbit-plugin:projects', method, input)
+      },
+    }
   }
   contextBridge.exposeInMainWorld('orbitPlugin', api)
   // After commit, once the page has registered its receiver. A destroyed or unregistered frame gets no entries.

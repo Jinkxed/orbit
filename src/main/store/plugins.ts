@@ -5,13 +5,20 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import type { PluginReleaseInfo } from '../../shared/plugins/install'
+import { pluginKey, type PluginReleaseInfo } from '../../shared/plugins/install'
+import type { PluginSource } from '../../shared/plugins/manifest'
 import { digestOf, MAX_ARCHIVE_BYTES } from '../plugins/github'
 
 export type VerifiedBundle = PluginReleaseInfo & { tag: string; digest: string }
+export type PluginApproval =
+  | { kind: 'local'; seal: string }
+  | { kind: 'signed' }
+  | { kind: 'revoked' }
+  | { kind: 'required'; reason: 'grants-changed' }
 export type PluginInstallation = {
   active: VerifiedBundle
   previous: VerifiedBundle | null
+  approval?: PluginApproval
   enabled: boolean
   /** Disabled updates stay dormant until enabled and retain the last working rollback. */
   working: boolean
@@ -20,8 +27,22 @@ export type PluginInstallation = {
 const DIGEST = /^[a-f0-9]{64}$/
 const OWNED_FILE = /^(?:[a-f0-9]{64}\.zip|stage-[a-f0-9-]{36})$/
 
+// A disable and re-enable of the same archive still invalidates its outstanding reviews.
+const changes = new WeakMap<DatabaseSync, Map<string, number>>()
+export const installationRevision = (db: DatabaseSync, id: string) => changes.get(db)?.get(id) ?? 0
+
+export function pluginApprovalRevision(db: DatabaseSync, bundle: VerifiedBundle): string {
+  return bundle.digest + ':' + installationRevision(db, bundle.source.pluginId)
+}
+
+function invalidate(db: DatabaseSync, id: string) {
+  const revisions = changes.get(db) ?? new Map<string, number>()
+  revisions.set(id, installationRevision(db, id) + 1)
+  changes.set(db, revisions)
+}
+
 export class PluginStore {
-  constructor(private readonly db: DatabaseSync, private readonly directory: string) {}
+  constructor(readonly db: DatabaseSync, private readonly directory: string) {}
 
   private directoryExists(create = false): boolean {
     if (create) mkdirSync(this.directory, { recursive: true, mode: 0o700 })
@@ -87,14 +108,51 @@ export class PluginStore {
     return rows.map(({ state }) => JSON.parse(state) as PluginInstallation)
   }
 
-  save(installation: PluginInstallation): void {
-    this.db.prepare('INSERT OR REPLACE INTO plugin_installations(plugin_id, state) VALUES (?, ?)').run(
-      installation.active.source.pluginId, JSON.stringify(installation),
-    )
+  hasSavedConnectorData(source: PluginSource): boolean {
+    const key = pluginKey(source)
+    return !!this.db.prepare(`
+      SELECT 1 FROM plugin_records WHERE source=?
+      UNION ALL
+      SELECT 1 FROM plugin_launches WHERE source=?
+      LIMIT 1
+    `).get(key, key)
   }
 
-  remove(id: string): void {
-    this.db.prepare('DELETE FROM plugin_installations WHERE plugin_id = ?').run(id)
+  private transaction(write: () => void) {
+    this.db.exec('SAVEPOINT plugin_change')
+    try {
+      write()
+      this.db.exec('RELEASE plugin_change')
+    } catch (error) {
+      this.db.exec('ROLLBACK TO plugin_change; RELEASE plugin_change')
+      throw error
+    }
+  }
+
+  save(installation: PluginInstallation): void {
+    const { source, manifest } = installation.active
+    this.transaction(() => {
+      this.db.prepare('INSERT INTO plugin_installations(plugin_id, state) VALUES (?, ?) ON CONFLICT(plugin_id) DO UPDATE SET state=excluded.state').run(
+        source.pluginId, JSON.stringify(installation),
+      )
+      if (!manifest.grants) return
+      for (const table of ['records', 'launches']) {
+        this.db.prepare(`INSERT INTO plugin_${table} SELECT * FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
+        this.db.prepare(`DELETE FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
+      }
+    })
+    invalidate(this.db, source.pluginId)
+  }
+
+  remove(id: string, retain = false): void {
+    this.transaction(() => {
+      for (const table of ['records', 'launches']) {
+        const target = retain ? `INSERT INTO plugin_retained_${table} SELECT *` : 'INSERT OR IGNORE INTO plugin_erased SELECT DISTINCT source'
+        this.db.prepare(`${target} FROM plugin_${table} WHERE plugin_id=?`).run(id)
+      }
+      this.db.prepare('DELETE FROM plugin_installations WHERE plugin_id = ?').run(id)
+    })
+    invalidate(this.db, id)
   }
 
   collect(): void {

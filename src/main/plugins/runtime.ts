@@ -10,6 +10,7 @@ import { PLUGIN_SCHEME, pluginProtocol } from './protocol'
 export interface VerifiedPluginView {
   source: PluginSource
   name: string
+  projects?: boolean
   code: Uint8Array
 }
 
@@ -24,7 +25,8 @@ export function invalidatePluginViews(source: PluginSource): void {
 }
 
 /** One activation. Frame identity, permissions and pending entries expire with this object. */
-export function openPluginView(owner: BrowserWindow, { source, name, code }: VerifiedPluginView) {
+export function openPluginView(owner: BrowserWindow, { source, name, code, projects }: VerifiedPluginView,
+  channel?: { checkApproval(): void; check(): void; call(method: string, input: unknown): Promise<unknown>; dispose(): void }) {
   if (!code.byteLength || code.byteLength > MAX_VIEW_BYTES) throw new Error('Invalid plugin view size')
 
   const activation = randomUUID()
@@ -40,6 +42,7 @@ export function openPluginView(owner: BrowserWindow, { source, name, code }: Ver
   const view = new WebContentsView({
     webPreferences: {
       session: partition,
+      additionalArguments: projects && channel ? ['--orbit-projects-guest'] : [],
       preload: join(__dirname, '../preload/plugin.js'),
       sandbox: true,
       contextIsolation: true,
@@ -71,6 +74,7 @@ export function openPluginView(owner: BrowserWindow, { source, name, code }: Ver
   function dispose() {
     if (disposed) return
     disposed = true
+    channel?.dispose()
     openViews.delete(dispose)
     if (activeViews.get(owner) === dispose) activeViews.delete(owner)
     pending = null
@@ -81,6 +85,7 @@ export function openPluginView(owner: BrowserWindow, { source, name, code }: Ver
     if (!owner.isDestroyed()) owner.contentView.removeChildView(view)
     if (!contents.isDestroyed()) {
       contents.ipc.removeHandler(PLUGIN_READY)
+      if (channel) contents.ipc.removeHandler('orbit-plugin:projects')
       contents.close({ waitForBeforeUnload: false })
     }
     partition.protocol.unhandle(PLUGIN_SCHEME)
@@ -121,11 +126,20 @@ export function openPluginView(owner: BrowserWindow, { source, name, code }: Ver
     if (event.sender !== contents || !currentFrame(event.senderFrame) || frame !== null || args.length) {
       throw new Error('Invalid plugin view registration')
     }
+    channel?.checkApproval()
     frame = event.senderFrame
     if (pending) {
       frame.send(PLUGIN_ENTRY, pending)
       pending = null
     }
+  })
+
+  if (projects && channel) contents.ipc.handle('orbit-plugin:projects', async (event, method: unknown, input: unknown) => {
+    if (event.sender !== contents || event.senderFrame !== frame || !currentFrame(frame) || typeof method !== 'string') throw new Error('denied')
+    const answer = await channel.call(method, input)
+    channel.check()
+    if (event.senderFrame !== frame || !currentFrame(frame)) throw new Error('denied')
+    return answer
   })
 
   activeViews.get(owner)?.()
@@ -140,6 +154,7 @@ export function openPluginView(owner: BrowserWindow, { source, name, code }: Ver
 
   function deliver(target: PluginSource, payload: PluginViewEntry): boolean {
     if (disposed || retiring || !samePluginSource(target, identity)) return false
+    channel?.checkApproval()
     const entry = parsePluginEntry(payload)
     if (!entry) return false
     if (frame === null) {

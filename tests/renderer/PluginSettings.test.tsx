@@ -1,9 +1,11 @@
+import { connector as profile } from '../main/plugins/sampleConnector'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import sample from '../../examples/session-shortcut/manifest.json'
 import type { InstalledPlugin, PluginPreview } from '../../src/shared/plugins/install'
 import type { PluginSettingsBridge } from '../../src/shared/plugins/install'
 import { PluginSettings } from '../../src/renderer/plugins/PluginSettings'
+import { PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
 
 const initial = {
   source: { repositoryId: '31', ownerId: '73', pluginId: sample.id },
@@ -17,14 +19,17 @@ const version2 = {
   manifest: { ...initial.manifest, version: '1.1.0' },
   url: initial.url.replace('v1.0.0', 'v1.1.0'),
 }
-const installed: InstalledPlugin = { ...initial, enabled: true, rollbackVersion: null }
+const installed: InstalledPlugin = { ...initial, enabled: true, rollbackVersion: null, hasSavedConnectorData: false }
 
 function setup(list: InstalledPlugin[] = []) {
   const plugins: PluginSettingsBridge = {
     list: vi.fn(async () => list),
     inspect: vi.fn(async () => ({ ...initial, token: 'review-one', action: 'install' as const })),
+    reviewInstalled: vi.fn(async () => ({ ...initial, token: 'installed-review', action: 'review' as const })),
     cancel: vi.fn(async () => {}),
     confirm: vi.fn(async () => [installed]),
+    revokeTrust: vi.fn(async () => [installed]),
+    retryTrust: vi.fn(async () => [installed]),
     setEnabled: vi.fn(async (_id, enabled) => [{ ...installed, enabled }]),
     rollback: vi.fn(async () => [installed]),
     remove: vi.fn(async () => []),
@@ -67,7 +72,7 @@ describe('Settings → Plugins', () => {
   it('binds an update review to the installed ID and exposes rollback, disable, enable and remove', async () => {
     const { plugins } = setup([installed])
     vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
-    vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...version2, enabled: true, rollbackVersion: '1.0.0' }])
+    vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...installed, ...version2, rollbackVersion: '1.0.0' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Update' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'GitHub release URL for Session shortcut' }), { target: { value: version2.url } })
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
@@ -84,5 +89,80 @@ describe('Settings → Plugins', () => {
     await screen.findByText('No plugins installed.')
     expect(plugins.rollback).toHaveBeenCalledExactlyOnceWith(sample.id)
     expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(sample.id)
+  })
+
+  it.each([
+    { choice: 'Remove and keep data', retain: true },
+    { choice: 'Remove and erase data', retain: false },
+  ])('offers $choice after an update drops connector grants', async ({ choice, retain }) => {
+    const connector: InstalledPlugin = {
+      ...installed, manifest: { ...installed.manifest, connector: profile, grants: PROJECT_GRANTS },
+      trust: { status: 'local', changes: [] }, hasSavedConnectorData: true,
+    }
+    const { plugins } = setup([connector])
+    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
+    vi.mocked(plugins.confirm).mockResolvedValueOnce([{
+      ...installed, ...version2, rollbackVersion: '1.0.0', hasSavedConnectorData: true,
+    }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Update' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'GitHub release URL for Session shortcut' }), { target: { value: version2.url } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm update' }))
+    await screen.findByText(/1\.1\.0 · Enabled/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    const dialog = screen.getByRole('group', { name: 'Remove plugin' })
+    expect(plugins.remove).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: choice }))
+    await screen.findByText('No plugins installed.')
+    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(sample.id, retain)
+  })
+})
+
+describe('connector repository approval', () => {
+  const connector = {
+    ...initial,
+    manifest: { ...initial.manifest, name: 'Sample for Orbit', connector: profile, grants: PROJECT_GRANTS },
+    trust: { status: 'required' as const, changes: [] },
+  }
+
+  it('shows the approved scope and offers local trust and a separate signed choice on install', async () => {
+    const { plugins } = setup()
+    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...connector, action: 'install', token: 'connector-install' })
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: connector.url } })
+    fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
+    const review = await screen.findByRole('region', { name: 'Release review' })
+    expect(within(review).getByText('Trust Sample for Orbit on this Mac?')).toBeVisible()
+    expect(within(review).getByText(/Read sample through Codex\. Read session cards/)).toBeVisible()
+    expect(within(review).getByRole('button', { name: 'Install with signed approval' })).toBeEnabled()
+    const approve = within(review).getByRole('button', { name: 'Trust and install' })
+    expect(approve).toBeEnabled()
+    fireEvent.click(approve)
+    await waitFor(() => expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('connector-install', 'local'))
+  })
+
+  it('reviews and reapproves an installed plugin, then can revoke it', async () => {
+    const entry = { ...installed, ...connector,
+      trust: { status: 'required' as const, changes: ['Orbit connector policy changed.'] } }
+    const { plugins } = setup([entry])
+    vi.mocked(plugins.reviewInstalled).mockResolvedValueOnce({ ...entry, action: 'review', token: 'installed-review' })
+    vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...entry, trust: { status: 'signed', changes: [] } }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Trust on this Mac' }))
+    const review = await screen.findByRole('region', { name: 'Release review' })
+    expect(within(review).getByText('Orbit connector policy changed.')).toBeVisible()
+    fireEvent.click(within(review).getByRole('button', { name: 'Use signed approval' }))
+    const revoke = await screen.findByRole('button', { name: 'Revoke trust' })
+    expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('installed-review', 'signed')
+    fireEvent.click(revoke)
+    await waitFor(() => expect(plugins.revokeTrust).toHaveBeenCalledExactlyOnceWith(entry.source.pluginId))
+  })
+
+  it('retries the saved approval after unlocking Keychain', async () => {
+    const entry = { ...installed, ...connector,
+      trust: { status: 'required' as const, changes: ['Unlock Keychain and try again.'] } }
+    const { plugins } = setup([entry])
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(plugins.retryTrust).toHaveBeenCalledExactlyOnceWith(entry.source.pluginId))
+    expect(plugins.confirm).not.toHaveBeenCalled()
   })
 })
