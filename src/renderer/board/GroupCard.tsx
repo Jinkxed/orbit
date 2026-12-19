@@ -1,4 +1,5 @@
 import { CardSignals } from '../state/signals'
+import type { ReactNode } from 'react'
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { CircleMinus, Layers, Ungroup } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -35,6 +36,7 @@ export interface GroupCardProps {
   /** Opens a member's thread inside Orbit. */
   onView(row: OutsideRow): void
   onApprove?: ApproveAction
+  sessionExtensions?(row: OutsideRow): ReactNode
   /** Opens a member in the app it lives in. */
   onOpen(id: string): Promise<unknown>
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
@@ -62,6 +64,7 @@ export function GroupCard({
   board,
   onView,
   onApprove,
+  sessionExtensions,
   onOpen,
   onSetDone,
   dropProps,
@@ -129,6 +132,7 @@ export function GroupCard({
             busy={busy}
             drag={memberDrag?.(member.row)}
             onView={onView}
+            sessionExtensions={sessionExtensions}
             onOpen={(id) => void run(() => onOpen(id))}
             onSetDone={(row, done) => void run(() => onSetDone(row, done))}
             onLeave={(key) => void run(() => board.leave(key))}
@@ -176,6 +180,7 @@ function MemberRow({
   busy,
   drag,
   onView,
+  sessionExtensions,
   onOpen,
   onSetDone,
   onLeave,
@@ -187,6 +192,7 @@ function MemberRow({
   busy: boolean
   drag?: HTMLAttributes<HTMLElement>
   onView(row: OutsideRow): void
+  sessionExtensions?(row: OutsideRow): ReactNode
   onOpen(id: string): void
   onSetDone(row: OutsideRow, done: boolean): void
   onLeave(cardKey: string): void
@@ -213,11 +219,14 @@ function MemberRow({
         )
       }
       below={
-        open && children.length > 0 && (
-          <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
-            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} />
-          </ul>
-        )
+        <>
+          {sessionExtensions?.(row)}
+          {open && children.length > 0 && (
+            <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
+              <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} sessionExtensions={sessionExtensions} />
+            </ul>
+          )}
+        </>
       }
       actions={
         <>

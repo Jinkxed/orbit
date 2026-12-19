@@ -1,3 +1,4 @@
+import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { ManagedRuns, projectFolder } from './managedRuns'
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
@@ -6,7 +7,7 @@ import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { clipboardImage, lastScreenshot } from './screenshots'
@@ -132,7 +133,7 @@ export function onBroadcast(cb: (event: ChangeEvent) => void): () => void {
 }
 
 export function broadcast(event: ChangeEvent): void {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(CHANGE_CHANNEL, event)
+  sendToTrustedRenderers(CHANGE_CHANNEL, event)
   for (const cb of [...broadcastListeners]) {
     try {
       cb(event)
@@ -469,10 +470,7 @@ export function registerIpc(
   // Registered with no launch to wait for (a test that is not about one), nothing waits.
   const ready = launch ?? Promise.resolve()
   const handle = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown) =>
-    ipcMain.handle(channel, async (e, ...args) => {
-      await ready
-      return fn(e, ...(args as never[]))
-    })
+    trustedHandle(channel, fn, ready)
   /** The event each early channel names (one per kind), told to every window when `ready` settles. */
   const rereads = new Map<ChangeEvent['kind'], ChangeEvent>()
   /**
@@ -485,7 +483,7 @@ export function registerIpc(
    */
   const early = (channel: string, fn: (e: IpcMainInvokeEvent, ...args: never[]) => unknown, reread?: ChangeEvent) => {
     if (reread) rereads.set(reread.kind, reread)
-    ipcMain.handle(channel, (e, ...args) => fn(e, ...(args as never[])))
+    trustedHandle(channel, fn)
   }
   // Told however the launch ends: one that fails may have settled some runs before it threw, and the windows show
   // those too.
@@ -592,7 +590,7 @@ export function registerIpc(
     claudeAuth.forget()
     return agents.detect(true)
   }
-  ipcMain.handle('orbit:agents:detect', async (_e, fresh: unknown) => {
+  trustedHandle('orbit:agents:detect', async (_e, fresh: unknown) => {
     await env
     if (fresh !== true) return agents.detect(false)
     const detection = await detectFresh()
@@ -1478,7 +1476,7 @@ export const visibilityOnSetting =
  * on a CLI; main reads them again itself, Check again included).
  */
 export function registerModelsIpc(models: Pick<ModelService, 'snapshot'>): void {
-  ipcMain.handle('orbit:models:get', () => models.snapshot())
+  trustedHandle('orbit:models:get', () => models.snapshot())
 }
 
 /**
@@ -1487,13 +1485,10 @@ export function registerModelsIpc(models: Pick<ModelService, 'snapshot'>): void 
  * registerIpc's calls do).
  */
 export function registerUsageIpc(usage: Pick<UsageService, 'snapshot'>, hours: Pick<Hours, 'get'>, ready: Promise<unknown> = Promise.resolve()): void {
-  ipcMain.handle('orbit:usage:get', () => usage.snapshot())
+  trustedHandle('orbit:usage:get', () => usage.snapshot())
   // The scan reads session records, so like every registerIpc call it waits for the launch's start: the shell's
   // environment (PATH, CODEX_HOME, Claude's folders) is in before any record is looked for.
-  ipcMain.handle('orbit:hours:get', async () => {
-    await ready
-    return hours.get()
-  })
+  trustedHandle('orbit:hours:get', () => hours.get(), ready)
 }
 
 /**
@@ -1508,10 +1503,10 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
     if (!u) throw new Error('Updates are off in this copy of Orbit')
     return u
   }
-  ipcMain.handle('orbit:update:version', () => version)
-  ipcMain.handle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
-  ipcMain.handle('orbit:update:check', async () => (await loaded()).checkNow())
-  ipcMain.handle('orbit:update:install', async () => (await loaded()).install())
+  trustedHandle('orbit:update:version', () => version)
+  trustedHandle('orbit:update:state', async () => (await updater())?.state() ?? NO_UPDATE)
+  trustedHandle('orbit:update:check', async () => (await loaded()).checkNow())
+  trustedHandle('orbit:update:install', async () => (await loaded()).install())
 }
 
 /**
@@ -1519,12 +1514,12 @@ export function registerUpdateIpc(version: string, updater: () => Promise<Pick<U
  * them read is saved, and a change reaches the renderer as a 'notifications' event (the store's onChange).
  */
 export function registerNotificationsIpc(notifications: Pick<Notifications, 'list' | 'markAllRead'>, releaseNotes: () => ReleaseNotes): void {
-  ipcMain.handle('orbit:notifications:list', () => notifications.list())
+  trustedHandle('orbit:notifications:list', () => notifications.list())
   // Anything but a whole number marks no session's notification read, and anything but a version no update.
-  ipcMain.handle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
+  trustedHandle('orbit:notifications:markAllRead', (_e, shown: unknown) => {
     const sessions = isRecord(shown) && Number.isSafeInteger(shown['sessions']) ? (shown['sessions'] as number) : null
     const update = isRecord(shown) && typeof shown['update'] === 'string' ? shown['update'] : null
     notifications.markAllRead({ sessions, update })
   })
-  ipcMain.handle('orbit:releaseNotes:list', () => releaseNotes())
+  trustedHandle('orbit:releaseNotes:list', () => releaseNotes())
 }

@@ -6,6 +6,21 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  pluginSurface: {
+    open: (id, plugin, theme, session) => ipcRenderer.invoke('orbit:pluginSurface:open', id, plugin, theme, session),
+    layout: (id, bounds) => ipcRenderer.invoke('orbit:pluginSurface:layout', id, bounds),
+    close: (id) => ipcRenderer.invoke('orbit:pluginSurface:close', id),
+    returnToConversation: (id) => ipcRenderer.invoke('orbit:pluginSurface:return', id),
+  },
+  plugins: {
+    list: () => ipcRenderer.invoke('orbit:plugins:list'),
+    inspect: (url, id, useCli) => ipcRenderer.invoke('orbit:plugins:inspect', url, id, useCli),
+    cancel: () => ipcRenderer.invoke('orbit:plugins:cancel'),
+    confirm: (token) => ipcRenderer.invoke('orbit:plugins:confirm', token),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('orbit:plugins:enabled', id, enabled),
+    rollback: (id) => ipcRenderer.invoke('orbit:plugins:rollback', id),
+    remove: (id) => ipcRenderer.invoke('orbit:plugins:remove', id),
+  },
   inApplications: process.argv.includes('--orbit-in-applications'),
   screenshots: {
     hasClipboardImage: () => ipcRenderer.invoke('orbit:screenshots:hasClipboardImage'),

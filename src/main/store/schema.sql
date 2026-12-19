@@ -920,3 +920,9 @@ CREATE TABLE IF NOT EXISTS mobile_receipts (
   hash TEXT NOT NULL,
   status TEXT NOT NULL
 );
+
+-- Host-owned plugin state. The active and rollback references switch together.
+CREATE TABLE IF NOT EXISTS plugin_installations (
+  plugin_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL
+);

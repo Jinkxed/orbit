@@ -147,6 +147,7 @@ describe('Settings page', () => {
       Mobile: (p) => within(p).queryByRole('button', { name: 'Pair iPhone' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),
       Export: (p) => within(p).queryByRole('group', { name: 'Export' }),
+      Plugins: (p) => within(p).queryByRole('textbox', { name: 'GitHub release URL' }),
       Experimental: (p) => within(p).queryByRole('group', { name: 'Experimental' }),
       'Release notes': (p) => within(p).queryByText('Release notes come with released builds of Orbit.'),
     }

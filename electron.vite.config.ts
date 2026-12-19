@@ -20,9 +20,14 @@ export default defineConfig({
   },
   preload: {
     plugins: [externalizeDepsPlugin()],
-    // Sandboxed preloads cannot be ESM, so emit CJS as out/preload/index.js.
+    // Sandboxed preloads need separate CommonJS bundles with no local require().
     build: {
+      isolatedEntries: true,
       rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          plugin: resolve(__dirname, 'src/preload/plugin.ts'),
+        },
         output: { format: 'cjs', entryFileNames: '[name].js' },
       },
     },

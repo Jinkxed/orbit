@@ -1,6 +1,10 @@
 import { Button, Tag, Text } from '@orbit/design-system'
 import { createPortal } from 'react-dom'
 import { Settings as SettingsIcon } from 'lucide-react'
+import { pluginKey, type InstalledPlugin } from '../shared/plugins/install'
+import type { SessionRef } from '../shared/thread'
+import { PluginSurface } from './plugins/PluginSurface'
+import { SessionExtensions } from './plugins/SessionExtensions'
 import { isProvider, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { useHostFilter } from './board/HostFilter'
@@ -337,6 +341,41 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
   const signals = useSignals(bridge, viewedRow, orbit.currentVisit)
+  const [plugins, setPlugins] = useState<InstalledPlugin[] | null>(null)
+  const [shortcut, setShortcut] = useState<{ plugin: string; version: string; session: SessionRef } | null>(null)
+  useEffect(() => {
+    let active = true
+    let revision = 0
+    const read = () => {
+      const current = ++revision
+      void bridge.plugins.list().then((list) => {
+        if (active && current === revision) setPlugins(list.filter((plugin) => plugin.enabled))
+      }).catch(() => {
+        if (active && current === revision) setPlugins([])
+      })
+    }
+    const unsubscribe = bridge.onChange((event) => { if (event.kind === 'plugins') read() })
+    read()
+    return () => { active = false; unsubscribe() }
+  }, [bridge])
+  const selectedPlugin = view.kind === 'plugin' ? plugins?.find((plugin) => pluginKey(plugin.source) === view.plugin) : undefined
+  const returnHome = useCallback(() => {
+    void orbit.select(BOARD).then(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[aria-label="Navigation"] [role="tab"][aria-selected="true"]')?.focus()
+    }))
+  }, [orbit.select])
+  useEffect(() => {
+    if (view.kind === 'plugin' && plugins && !selectedPlugin && !covered) returnHome()
+  }, [view.kind, plugins, selectedPlugin, covered, returnHome])
+  useEffect(() => {
+    if (view.kind !== 'plugin' || covered) setShortcut(null)
+  }, [view.kind, covered])
+  const openShortcut = (plugin: InstalledPlugin, row: OutsideRow) => {
+    const key = pluginKey(plugin.source)
+    setShortcut({ plugin: key, version: plugin.manifest.version, session: { type: row.kind, id: row.id } })
+    void orbit.select({ kind: 'plugin', plugin: key })
+  }
+
   // Back and Escape hand focus back to the gear, which the page's controls held.
   const gearRef = useRef<HTMLButtonElement>(null)
   const closeSettings = useCallback(() => {
@@ -502,6 +541,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               // A session's thread is the board's child: the Home tab stays lit while it shows. No tab is lit under
               // Settings.
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
+              plugins={plugins?.map((plugin) => ({ key: pluginKey(plugin.source), label: plugin.manifest.contributes.tabs[0].label }))}
               forYouCount={forYouCount}
               agentsCount={agentsCount}
               layout={layout}
@@ -511,6 +551,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               onRailLabels={orbit.setRailLabels}
               onSelect={(next) => {
                 setSettingsSection(null)
+                setShortcut(null)
                 void orbit.select(next)
               }}
               controls={controls}
@@ -570,6 +611,21 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       <Text variant="body-sm" tone="tertiary" className={styles.checking}>
                         {waitingFor}
                       </Text>
+                    )
+                  ) : view.kind === 'plugin' ? (
+                    selectedPlugin && !covered && (
+                      <PluginSurface
+                        key={view.plugin + ':' + selectedPlugin.manifest.version}
+                        api={bridge.pluginSurface}
+                        plugin={view.plugin}
+                        label={selectedPlugin.manifest.name}
+                        session={shortcut?.plugin === view.plugin && shortcut.version === selectedPlugin.manifest.version ? shortcut.session : undefined}
+                        onReturn={(ref) => {
+                          setShortcut(null)
+                          if (ref) void orbit.viewSession(ref)
+                          else returnHome()
+                        }}
+                      />
                     )
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
@@ -784,6 +840,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onApprove={(approval) => approval.source === 'outside'
                           ? bridge.approvals.answer(approval.id, 'allow')
                           : bridge.pending.answer(approval.id, { kind: 'approval', decision: 'accept' })}
+                        sessionExtensions={plugins?.length ? (row) =>
+                          <SessionExtensions plugins={plugins} row={row} onOpen={openShortcut} /> : undefined}
                         onViewShift={viewShift}
                         fold={previousFold}
                         order={boardOrder}
@@ -814,6 +872,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     storage={bridge.storage}
                     updates={bridge}
                     releaseNotes={bridge.releaseNotes}
+                    plugins={bridge}
                     onInstallUpdate={orbit.installUpdate}
                     section={settingsSection}
                     onSection={setSettingsSection}

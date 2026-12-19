@@ -1,5 +1,5 @@
 import { Text } from '@orbit/design-system'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -32,6 +32,7 @@ export interface BoardProps {
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
   onViewSession?(row: OutsideRow): void
   onApprove?: ApproveAction
+  sessionExtensions?(row: OutsideRow): ReactNode
   /** Shows a card's shift run on the Shifts tab; without it a card shows no shift line. */
   onViewShift?(shiftRunId: string): void
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
@@ -123,6 +124,7 @@ export function Board({
   onRenameRow,
   onViewSession = noop,
   onApprove,
+  sessionExtensions,
   onViewShift,
   fold,
   order,
@@ -247,6 +249,7 @@ export function Board({
                         board={board}
                         onView={onViewSession}
                         onApprove={onApprove}
+                        sessionExtensions={sessionExtensions}
                         onOpen={onOpenOutside}
                         onSetDone={onSetRowDone}
                         dropProps={target.props}
@@ -279,6 +282,7 @@ export function Board({
                       onApprove={onApprove && handlers.onApprove}
                       onViewShift={onViewShift && handlers.onViewShift}
                       onRename={onRenameRow && handlers.onRename}
+                      sessionExtensions={sessionExtensions}
                       pinned={c.pinned}
                       // A session card on the board is in no group: grouped sessions sit on their group's card.
                       dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}

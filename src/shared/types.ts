@@ -1,4 +1,6 @@
 import type { Subagent, SubagentPage } from './subagents'
+import type { PluginSurfaceBridge } from './plugins/surface'
+import type { PluginSettingsBridge } from './plugins/install'
 import type { ListHits } from './search'
 import type { ShellRun, Activities, Preview } from './shell'
 import type { TerminalInfo, TerminalKind, TerminalMenuAction } from './terminal'
@@ -98,6 +100,7 @@ export type ChangeEvent =
   | { kind: 'terminals'; key: string; terminals: TerminalInfo[] }
   /** A theme file was added, edited or removed. */
   | { kind: 'themes' }
+  | { kind: 'plugins' }
   /** Chad's board arrangement changed: a group made, joined, left, renamed or dissolved, or a card pinned. */
   | { kind: 'board' }
   /** The packaged app's update changed: a download started or finished, or the downloaded update was dropped (failed). */
@@ -537,6 +540,8 @@ export interface OrbitBridge {
     /** The last screenshot saved to the Desktop, or null if the Desktop chooser was canceled. */
     last(): Promise<ArrayBuffer | null>
   }
+  plugins: PluginSettingsBridge
+  pluginSurface: PluginSurfaceBridge
   commands: {
     list(target: CommandTarget, refreshPlugins?: boolean): Promise<CommandListing>
   }

@@ -1,5 +1,6 @@
+import { captureTrustedRenderer, sendToTrustedRenderers, trustedHandle, trustedOn } from '../trustedIpc'
 import { randomUUID } from 'node:crypto'
-import { BrowserWindow, clipboard, ipcMain, Menu, type WebContents } from 'electron'
+import { BrowserWindow, clipboard, Menu, type WebContents } from 'electron'
 import { isUuid } from '../../shared/guards'
 import {
   checkTerminalSize,
@@ -18,7 +19,7 @@ import type { SessionTerminals } from './sessionTerminals'
 
 /** Sends a terminal's output to every window, apart from the change events (it comes far more often). */
 export function sendTerminalData(id: string, data: string): void {
-  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(TERMINAL_DATA_CHANNEL, id, data)
+  sendToTrustedRenderers(TERMINAL_DATA_CHANNEL, id, data)
 }
 
 /**
@@ -27,10 +28,7 @@ export function sendTerminalData(id: string, data: string): void {
  */
 export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTerminals, terminals: TerminalManager, quitting = () => false): void {
   const handle = (channel: string, fn: (...args: unknown[]) => unknown) =>
-    ipcMain.handle(channel, async (_e, ...args: unknown[]) => {
-      await ready
-      return fn(...args)
-    })
+    trustedHandle(channel, (_event, ...args: unknown[]) => fn(...args), ready)
   const terminalId = (id: unknown): string => {
     if (!isUuid(id)) throw new Error('Invalid terminal')
     return id
@@ -44,12 +42,12 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
   handle('orbit:terminals:cancel', (ref) => sessions.cancel(parseSessionRef(ref)))
   handle('orbit:terminals:replay', (id) => terminals.replay(terminalId(id)))
   handle('orbit:terminals:close', (id) => terminals.close(terminalId(id)))
-  ipcMain.on('orbit:terminals:input', (_e, id: unknown, data: unknown) => {
+  trustedOn('orbit:terminals:input', (_e, id: unknown, data: unknown) => {
     if (!quitting() && isUuid(id) && typeof data === 'string' && data.length <= TERMINAL_INPUT_MAX) terminals.input(id, data)
   })
   // Each window's pauses, so one that goes away (closed, reloaded, crashed) before catching up lets its ptys read again.
   const pausedBy = new Map<WebContents, Set<string>>()
-  ipcMain.on('orbit:terminals:flow', (e, id: unknown, paused: unknown) => {
+  trustedOn('orbit:terminals:flow', (e, id: unknown, paused: unknown) => {
     if (!isUuid(id) || typeof paused !== 'boolean') return
     let mine = pausedBy.get(e.sender)
     if (paused && !mine) {
@@ -74,7 +72,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
     else mine?.delete(id)
     terminals.flow(id, paused)
   })
-  ipcMain.on('orbit:terminals:resize', (_e, id: unknown, cols: unknown, rows: unknown) => {
+  trustedOn('orbit:terminals:resize', (_e, id: unknown, cols: unknown, rows: unknown) => {
     if (!isUuid(id)) return
     try {
       terminals.resize(id, checkTerminalSize(cols, rows))
@@ -83,7 +81,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
     }
   })
   const copyTokens = new WeakMap<WebContents, { token: string; isCurrent: () => boolean }>()
-  ipcMain.on('orbit:terminals:copyText', (e, token: unknown, text: unknown) => {
+  trustedOn('orbit:terminals:copyText', (e, token: unknown, text: unknown) => {
     const pending = copyTokens.get(e.sender)
     if (!pending || typeof token !== 'string' || pending.token !== token) return
     copyTokens.delete(e.sender)
@@ -92,13 +90,16 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
       void clipboard.writeText(text).catch(() => {})
     }
   })
-  ipcMain.on('orbit:terminals:menu', (e, id: unknown, hasSelection: unknown, anchor: unknown) => {
+  trustedOn('orbit:terminals:menu', (e, id: unknown, hasSelection: unknown, anchor: unknown) => {
     const initial = isUuid(id) ? terminals.get(id) : null
     if (!initial || typeof hasSelection !== 'boolean') return
     const sender = e.sender
-    const isCurrent = claimMenuSlot(sender)
+    const menuIsCurrent = claimMenuSlot(sender)
+    const frame = e.senderFrame
+    const rendererIsCurrent = captureTrustedRenderer(e)
+    const isCurrent = () => menuIsCurrent() && rendererIsCurrent()
     const send = (action: TerminalMenuAction) => {
-      if (isCurrent() && !sender.isDestroyed()) sender.send(TERMINAL_ACTION_CHANNEL, initial.id, action)
+      if (isCurrent() && !sender.isDestroyed()) frame?.send(TERMINAL_ACTION_CHANNEL, initial.id, action)
     }
     void (async () => {
       const clipboardHasText = initial.running ? await clipboard.has('text/plain').catch(() => false) : false
@@ -114,7 +115,7 @@ export function registerTerminalIpc(ready: Promise<unknown>, sessions: SessionTe
           if (!terminals.get(initial.id) || !isCurrent() || sender.isDestroyed()) return
           const token = randomUUID()
           copyTokens.set(sender, { token, isCurrent })
-          sender.send(TERMINAL_ACTION_CHANNEL, initial.id, { kind: 'copy', token })
+          frame?.send(TERMINAL_ACTION_CHANNEL, initial.id, { kind: 'copy', token })
         },
         onPaste: () => {
           if (!terminals.get(initial.id)?.running) return
