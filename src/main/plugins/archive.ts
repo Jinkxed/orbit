@@ -1,6 +1,6 @@
 import { promisify } from 'node:util'
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl'
-import { ORBIT_PLUGIN_API_VERSION, parseManifest } from '../../shared/plugins/manifest'
+import { ORBIT_PLUGIN_API_VERSION, parseManifest, parsePluginTag } from '../../shared/plugins/manifest'
 import { MAX_ARCHIVE_BYTES } from './github'
 
 export const MAX_ARCHIVE_ENTRIES = 64
@@ -72,7 +72,10 @@ export async function readPluginArchive(bytes: Buffer, expectedTag: string) {
   const manifestBytes = files.get('manifest.json')
   if (!manifestBytes?.length || manifestBytes.length > MAX_MANIFEST_BYTES) throw new Error('Plugin archive needs a bounded root manifest.json')
   const manifest = parseManifest(JSON.parse(UTF8.decode(manifestBytes)), ORBIT_PLUGIN_API_VERSION)
-  if (expectedTag.replace(/^v/, '') !== manifest.version) throw new Error('The plugin manifest version must match the GitHub tag')
+  const tag = parsePluginTag(expectedTag)
+  if (!tag || tag.version !== manifest.version || (tag.id !== undefined && tag.id !== manifest.id)) {
+    throw new Error('The plugin manifest ID and version must match the GitHub tag')
+  }
   const code = files.get(manifest.view)
   if (!code?.length || code.length > MAX_VIEW_BYTES) throw new Error('Plugin archive is missing its bounded view entry')
   UTF8.decode(code)

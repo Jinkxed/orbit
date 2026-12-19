@@ -55,7 +55,7 @@ function prepare(owner: WebContents, current: () => boolean, host: ProjectHost, 
   function record(run: { id: string }) {
     check()
     host.db.prepare('INSERT INTO plugin_launches(plugin_id,source,run_id,workspace,account,item,project,started_at) VALUES(?,?,?,?,?,?,?,?)')
-      .run(source.split(':')[2]!, source, run.id, account.workspaceId, account.userId, primary as string | null, directProjectId as string | null, Date.now())
+      .run(source, source, run.id, account.workspaceId, account.userId, primary as string | null, directProjectId as string | null, Date.now())
   }
   return { id, target, title, context, verify, record, check }
 }

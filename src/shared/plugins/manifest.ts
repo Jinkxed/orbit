@@ -11,6 +11,16 @@ const VIEW = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.js$/
 const STABLE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
 const DISPLAY_CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/
 
+// A monorepo publishes one archive per tag. Split at the last separator because IDs can contain "-v".
+export function parsePluginTag(tag: string) {
+  const separator = tag.lastIndexOf('-v')
+  const id = separator < 0 ? undefined : tag.slice(0, separator)
+  const version = separator < 0 ? tag.replace(/^v/, '') : tag.slice(separator + 2)
+  if (id !== undefined && (id.length > 64 || !ID.test(id))) return null
+  if (version.length > 80 || !STABLE_VERSION.test(version) || !valid(version)) return null
+  return { id, version }
+}
+
 export type PluginSource = { repositoryId: string; ownerId: string; pluginId: string }
 export type PluginTheme = Readonly<Record<string, string>>
 export type PluginViewEntry =

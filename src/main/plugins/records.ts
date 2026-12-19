@@ -47,7 +47,7 @@ export function projectRecords(db: DatabaseSync, source: string, scope: Scope) {
     if (Buffer.byteLength(payload) > 4_194_304) throw new Error('Record limit exceeded')
     db.prepare(`INSERT INTO plugin_records(plugin_id,source,workspace,account,revision,payload) VALUES(?,?,?,?,?,?)
       ON CONFLICT(source,workspace,account) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
-      .run(source.split(':')[2]!, ...key, prior.revision + 1, payload)
+      .run(source, ...key, prior.revision + 1, payload)
     return prior.revision + 1
   }
   return { current, save, blocked }

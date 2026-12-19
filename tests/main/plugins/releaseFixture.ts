@@ -39,8 +39,7 @@ export function releaseFixture() {
     private: false, releaseId: 99, repositoryId: 31, ownerId: 73, redirect: '',
     draft: false, prerelease: false, failure: 0, reportedSize: null as number | null,
   }
-  function put(version: string, bytes = zipFiles(sampleFiles(version))) {
-    const tag = `v${version}`
+  function put(version: string, bytes = zipFiles(sampleFiles(version)), tag = 'v' + version) {
     const asset = { id: releases.get(tag)?.id ?? (100 + releases.size), bytes, digest: digestOf(bytes) }
     releases.set(tag, asset)
     return asset

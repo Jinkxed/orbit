@@ -21,7 +21,7 @@ let fixture: ReturnType<typeof releaseFixture>
 let db: ReturnType<typeof openDb> | undefined
 let store: PluginStore
 let installer: PluginInstaller
-const ID = 'session-shortcut'
+const ID = '31:73:session-shortcut'
 const current = () => true
 const owner = {}
 const url = (version: string) => TAG_URL + 'v' + version
@@ -123,6 +123,8 @@ describe('verified plugin installation', () => {
     fixture.state.private = true
     installer = new PluginInstaller(store, new GitHubPlugins(() => { throw new Error('Unexpected anonymous request') }, cli), changed)
     const inspect = (version: string) => installer.inspect(owner, url(version), undefined, current, true)
+    const tag = 'session-shortcut-v1.1.0'
+    fixture.put('1.1.0', undefined, tag)
     const confirm = (token: string) => installer.confirm(owner, token, current)
     const first = await inspect('1.0.0')
     expect(first.account).toBe('reviewer')
@@ -140,7 +142,8 @@ describe('verified plugin installation', () => {
     await expect(confirm(denied.token)).rejects.toThrow('No repository access')
     expect((await installer.view(ID)).code.toString()).toContain('1.0.0')
     fixture.state.failure = 0
-    await confirm((await inspect('1.1.0')).token)
+    const scoped = await installer.inspect(owner, TAG_URL + tag, ID, current, true)
+    await confirm(scoped.token)
     cli.mockClear().mockRejectedValue(new Error('offline'))
     await installer.rollback(ID, current)
     expect((await installer.view(ID)).code.toString()).toContain('1.0.0')
@@ -288,11 +291,76 @@ describe('connector repository trust in Settings', () => {
     await expect(installer.inspect(owner, url('1.1.0'), ID)).rejects.toThrow('publisher conflicts')
   })
 
-  it('rejects a different plugin ID even when the GitHub repository matches', async () => {
+  it('keeps approval and data when upgrading a profile keyed by manifest ID alone', async () => {
     await local()
-    connectorRelease('1.1.0', { id: 'different-id' })
-    await expect(installer.inspect(owner, url('1.1.0'), ID)).rejects.toThrow('plugin being updated')
-    await expect(installer.inspect(owner, url('1.1.0'))).rejects.toThrow('different ID')
+    const account = { workspaceId: 'workspace', userId: 'me' }
+    db!.prepare('UPDATE plugin_installations SET plugin_id=? WHERE plugin_id=?').run('session-shortcut', ID)
+    db!.prepare('INSERT INTO plugin_records VALUES(?,?,?,?,?,?)')
+      .run('session-shortcut', ID, 'workspace', 'me', 7, JSON.stringify({ book: { entries: {} } }))
+    restart()
+    expect((await installer.list())[0]?.trust?.status).toBe('local')
+    expect(trust.requireApproval(db!, ID)).toBeTruthy()
+    expect(projectRecords(db!, ID, account).current().revision).toBe(7)
+    await installer.remove(ID, current, true)
+    db!.prepare('UPDATE plugin_retained_records SET plugin_id=? WHERE source=?').run('session-shortcut', ID)
+    restart()
+    await local()
+    expect(projectRecords(db!, ID, account).current().revision).toBe(7)
+    await installer.remove(ID, current, false)
+    expect(projectRecords(db!, ID, account).current().revision).toBe(0)
+  })
+
+  it('isolates sibling plugins across consent, updates, recovery, rollback and removal', async () => {
+    const other = '31:73:other'
+    const publish = (id: string, version: string) => {
+      const tag = id + '-v' + version
+      fixture.put(version, zipFiles(sampleFiles(version, { id, connector, grants: PROJECT_GRANTS })), tag)
+      return TAG_URL + tag
+    }
+    const first = await installer.inspect(owner, publish('session-shortcut', '1.0.0'))
+    await installer.confirm(owner, first.token, current, 'local')
+    const original = row()
+    const sibling = publish('other', '1.0.0')
+    await expect(installer.inspect(owner, sibling, ID)).rejects.toThrow('plugin being updated')
+    const review = await installer.inspect(owner, sibling)
+    expect(review).toMatchObject({ action: 'install', trust: { status: 'required' } })
+    await installer.confirm(owner, review.token, current, 'local')
+    expect(store.list()).toHaveLength(2)
+    expect(trust.requireApproval(db!, ID)).not.toBe(trust.requireApproval(db!, other))
+    const account = { workspaceId: 'workspace', userId: 'me' }
+    for (const source of [ID, other]) {
+      projectRecords(db!, source, account).save({ revision: 0, book: { entries: {} } }, new Set(), new Map())
+    }
+    const next = await installer.inspect(owner, publish('session-shortcut', '1.1.0'), ID)
+    await installer.confirm(owner, next.token, current)
+    await installer.revokeTrust(other, current)
+    await installer.setEnabled(other, false, current)
+    restart()
+    expect((await installer.list()).find(p => pluginKey(p.source) === ID)).toMatchObject({
+      enabled: true, rollbackVersion: '1.0.0', manifest: { version: '1.1.0' }, trust: { status: 'local' },
+    })
+    await installer.rollback(ID, current)
+    await expect(installer.view(other)).rejects.toThrow('disabled')
+    await installer.setEnabled(other, true, current)
+    expect(() => trust.requireApproval(db!, other)).toThrow('denied')
+    await installer.remove(other, current, false)
+    expect(projectRecords(db!, other, account).current().revision).toBe(0)
+    expect(projectRecords(db!, ID, account).current().revision).toBe(1)
+    expect(store.list()).toEqual([original])
+    expect((await installer.view(ID)).code.toString()).toContain('1.0.0')
+    expect(readdirSync(directory())).toHaveLength(1)
+  })
+
+  it('distinguishes the same manifest ID from another repository without accepting it as an update', async () => {
+    await local()
+    fixture.state.repositoryId = 42
+    await expect(installer.inspect(owner, url('1.0.0'), ID)).rejects.toThrow('publisher conflicts')
+    const preview = await installer.inspect(owner, url('1.0.0'))
+    expect(preview).toMatchObject({ action: 'install', trust: { status: 'required' } })
+    await installer.confirm(owner, preview.token, current, 'local')
+    await installer.remove('42:73:session-shortcut', current)
+    expect((await installer.view(ID)).source.repositoryId).toBe('31')
+    expect(trust.requireApproval(db!, ID)).toBeTruthy()
   })
 
   it('keeps exactly one seal through updates and recovery, and preserves revoke on rollback', async () => {

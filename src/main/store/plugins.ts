@@ -32,7 +32,7 @@ const changes = new WeakMap<DatabaseSync, Map<string, number>>()
 export const installationRevision = (db: DatabaseSync, id: string) => changes.get(db)?.get(id) ?? 0
 
 export function pluginApprovalRevision(db: DatabaseSync, bundle: VerifiedBundle): string {
-  return bundle.digest + ':' + installationRevision(db, bundle.source.pluginId)
+  return bundle.digest + ':' + installationRevision(db, pluginKey(bundle.source))
 }
 
 function invalidate(db: DatabaseSync, id: string) {
@@ -42,7 +42,22 @@ function invalidate(db: DatabaseSync, id: string) {
 }
 
 export class PluginStore {
-  constructor(readonly db: DatabaseSync, private readonly directory: string) {}
+  constructor(readonly db: DatabaseSync, private readonly directory: string) {
+    // Preserve installations from development builds that used the manifest ID alone as the primary key.
+    const prior = db.prepare("SELECT plugin_id, state FROM plugin_installations WHERE instr(plugin_id, ':') = 0").all()
+    if (!prior.length) return
+    this.transaction(() => {
+      for (const row of prior) {
+        const installation = JSON.parse(String(row.state)) as PluginInstallation
+        const key = pluginKey(installation.active.source)
+        db.prepare('INSERT INTO plugin_installations(plugin_id,state) VALUES(?,?)').run(key, row.state!)
+        for (const table of ['plugin_records', 'plugin_launches']) {
+          db.prepare('UPDATE ' + table + ' SET plugin_id=? WHERE plugin_id=?').run(key, row.plugin_id!)
+        }
+        db.prepare('DELETE FROM plugin_installations WHERE plugin_id=?').run(row.plugin_id!)
+      }
+    })
+  }
 
   private directoryExists(create = false): boolean {
     if (create) mkdirSync(this.directory, { recursive: true, mode: 0o700 })
@@ -133,15 +148,17 @@ export class PluginStore {
     const { source, manifest } = installation.active
     this.transaction(() => {
       this.db.prepare('INSERT INTO plugin_installations(plugin_id, state) VALUES (?, ?) ON CONFLICT(plugin_id) DO UPDATE SET state=excluded.state').run(
-        source.pluginId, JSON.stringify(installation),
+        pluginKey(source), JSON.stringify(installation),
       )
       if (!manifest.grants) return
       for (const table of ['records', 'launches']) {
+        this.db.prepare('UPDATE plugin_retained_' + table + ' SET plugin_id=source WHERE source=? AND plugin_id<>source')
+          .run(pluginKey(source))
         this.db.prepare(`INSERT INTO plugin_${table} SELECT * FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
         this.db.prepare(`DELETE FROM plugin_retained_${table} WHERE source=?`).run(pluginKey(source))
       }
     })
-    invalidate(this.db, source.pluginId)
+    invalidate(this.db, pluginKey(source))
   }
 
   remove(id: string, retain = false): void {

@@ -21,7 +21,7 @@ it('separates accounts, refuses stale writes and rekeys old decisions while disa
   const source = '123:456:plugin'
   const ref = publicRef(source, 'run:1')
   const next = publicRef(source, 'codex:1')
-  db.exec("INSERT INTO plugin_installations VALUES('plugin','{}')")
+  db.exec("INSERT INTO plugin_installations VALUES('123:456:plugin','{}')")
   const records = projectRecords(db, source, { workspaceId:'w',userId:'me' })
   const entry = { primary:null,directProjectId:null,related:[],source:'manual',order:10,revision:1 }
   const input = { revision:0,book:{entries:{[ref]:entry}},anchor:{ref} }
@@ -33,7 +33,7 @@ it('separates accounts, refuses stale writes and rekeys old decisions while disa
   expect(() => other.save(input,new Set([ref]), new Map())).toThrow()
   rekeyRecords(db, 'run:1', 'codex:1')
   expect(records.current()).toMatchObject({revision:2,book:{entries:{[next]:entry}},anchor:{ref:next}})
-  new PluginStore(db,'unused').remove('plugin')
+  new PluginStore(db,'unused').remove(source)
   expect(records.current().revision).toBe(0)
   expect(db.prepare('SELECT source FROM plugin_erased').get()?.source).toBe(source)
   db.close()
@@ -54,15 +54,15 @@ it('restores retained records only for the approved source and rekeys while unin
   install('456')
   const records = projectRecords(db,source,{workspaceId:'w', userId:'u'})
   records.save({revision:0,book:{entries:{}},anchor:{ref}},new Set(),new Map())
-  store.remove('plugin', true)
+  store.remove(source, true)
   expect(records.current().revision).toBe(0)
   rekeyRecords(db,'run:1','codex:1')
   install('789')
   expect(records.current().revision).toBe(0)
-  store.remove('plugin')
+  store.remove('123:789:plugin')
   install('456')
   expect(records.current()).toMatchObject({revision:2,anchor:{ref:updated}})
-  store.remove('plugin')
+  store.remove(source)
   install('456')
   expect(records.current().revision).toBe(0)
   db.close()
@@ -71,7 +71,7 @@ it('restores retained records only for the approved source and rekeys while unin
 it('requires the saved launch to match the host receipt, including order and destination', () => {
   const db = openDb(':memory:')
   try {
-    db.exec("INSERT INTO plugin_installations VALUES('plugin','{}')")
+    db.exec("INSERT INTO plugin_installations VALUES('123:456:plugin','{}')")
     const records = projectRecords(db,'123:456:plugin',{workspaceId:'w',userId:'me'})
     const origin = {primary:'00000111-1234-4000-8000-000000000001',directProjectId:null,order:12}
     const origins = new Map([['root', origin]])

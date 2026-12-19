@@ -81,11 +81,10 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
     if (typeof seal !== 'string' || !seal) return
     const bytes = Buffer.from(seal, 'base64')
     if (bytes.toString('base64') !== seal) return
-    const { pluginId } = row.active.source
     const source = pluginKey(row.active.source)
     const matches = () => {
       try {
-        const current = readInstallation(db, pluginId)
+        const current = readInstallation(db, source)
         return current?.approval?.kind === 'local' && current.approval.seal === seal &&
           pluginKey(current.active.source) === source
       } catch { return false }
@@ -150,7 +149,7 @@ export function createRepositoryTrust({ profileIdentity, policyPayload, verifySi
 
   function requireApproval(db: DatabaseSync, source: string): string {
     try {
-      const row = readInstallation(db, source.split(':')[2])
+      const row = readInstallation(db, source)
       if (row?.enabled === true && row.active.digest && pluginKey(row.active.source) === source && supported(row.active)) {
         const { status } = approvalStatus(db, row)
         if (status === 'local' || status === 'signed') {

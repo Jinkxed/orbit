@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { InstalledPlugin, PluginReleaseInfo, PluginTrustStatus } from '../../shared/plugins/install'
-import { samePluginSource } from '../../shared/plugins/install'
+import { pluginKey, samePluginSource } from '../../shared/plugins/install'
 import { pluginApprovalRevision, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
 import { readPluginArchive } from './archive'
 
@@ -37,7 +37,7 @@ export async function recoverInstallations(store: PluginStore): Promise<void> {
     } else if (previous) {
       store.save(rollbackRelease(row, previous))
     } else {
-      store.remove(row.active.source.pluginId, true)
+      store.remove(pluginKey(row.active.source), true)
     }
   }
   store.collect()

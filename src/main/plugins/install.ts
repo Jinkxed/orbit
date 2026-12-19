@@ -2,7 +2,7 @@ import type { PluginSource } from '../../shared/plugins/manifest'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { gt } from 'semver'
-import { type InstalledPlugin, type PluginPreview, type PluginTrustMode, type PluginTrustStatus, samePluginSource } from '../../shared/plugins/install'
+import { type InstalledPlugin, type PluginPreview, type PluginTrustMode, type PluginTrustStatus, pluginKey, samePluginSource } from '../../shared/plugins/install'
 import { installationRevision, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
 import { readPluginArchive } from './archive'
 import { GitHubPlugins, type GitHubRelease } from './github'
@@ -62,7 +62,7 @@ export class PluginInstaller {
   }
 
   private get(id: string): PluginInstallation | undefined {
-    return this.store.list().find(({ active }) => active.source.pluginId === id)
+    return this.store.list().find(({ active }) => pluginKey(active.source) === id)
   }
 
   private require(id: string): PluginInstallation {
@@ -110,8 +110,10 @@ export class PluginInstaller {
 
   private action(bundle: VerifiedBundle, prior: PluginInstallation | undefined): PluginPreview['action'] {
     if (!prior) {
-      if (this.store.list().some(({ active }) => active.source.repositoryId === bundle.source.repositoryId)) {
-        throw new Error('The repository already has a plugin installed under a different ID')
+      // A repository transfer cannot bypass publisher checks by presenting an existing plugin as new.
+      if (this.store.list().some(({ active }) => active.source.repositoryId === bundle.source.repositoryId &&
+          active.source.pluginId === bundle.source.pluginId)) {
+        throw new Error('Plugin ID or publisher conflicts with an existing installation')
       }
       return 'install'
     }
@@ -140,8 +142,12 @@ export class PluginInstaller {
         publisher: release.publisher, repository: release.repository, url: release.url,
         manifest, tag: release.tag, digest: release.digest,
       }
-      if (updateId !== undefined && updateId !== manifest.id) throw new Error('Choose a release for the plugin being updated')
-      const prior = this.snapshot(manifest.id, updateId === undefined ? this.get(manifest.id) : this.require(updateId))
+      const key = pluginKey(bundle.source)
+      if (updateId !== undefined && updateId !== key) {
+        if (!updateId.endsWith(':' + manifest.id)) throw new Error('Choose a release for the plugin being updated')
+        throw new Error('Plugin ID or publisher conflicts with an existing installation')
+      }
+      const prior = this.snapshot(key, updateId === undefined ? this.get(key) : this.require(key))
       return this.issueReview(review, bundle, prior, this.action(bundle, prior.row), { gitHub: release, archive })
     } catch (error) {
       if (this.reviews.get(context) === review) this.cancel(context)
@@ -179,7 +185,7 @@ export class PluginInstaller {
     return this.exclusive(async () => {
       const { bundle, download, prior } = preview
       const { action } = preview.display
-      const id = bundle.source.pluginId
+      const id = pluginKey(bundle.source)
       const verifyReview = () => {
         signal.throwIfAborted()
         if (!current() || !review.current() || preview.expires <= Date.now()) throw new Error('The plugin review expired')

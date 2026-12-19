@@ -1,7 +1,7 @@
 import { Button, HStack, Input, Text, VStack } from '@orbit/design-system'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
-import { keychainUnavailable, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
+import { keychainUnavailable, pluginKey, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
 import type { OrbitBridge } from '../../shared/types'
 import { SettingsError } from '../HousekeepingPicker'
 import styles from '../Settings.module.css'
@@ -83,17 +83,17 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
     })
   }
 
-  const reviewRelease = (useCli = false) => inspect(() => api.inspectRelease(url.trim(), target?.source.pluginId, useCli))
+  const reviewRelease = (useCli = false) => inspect(() => api.inspectRelease(url.trim(), target ? pluginKey(target.source) : undefined, useCli))
   const choosingTrust = !!review?.manifest.grants && (review.action === 'install' || review.action === 'review')
 
   return (
     <div className={styles.group}>
       {installed?.map((plugin) => (
-        <section key={plugin.source.pluginId} aria-label={plugin.manifest.name} className={styles.pluginRow}>
+        <section key={pluginKey(plugin.source)} aria-label={plugin.manifest.name} className={styles.pluginRow}>
           <div className={styles.label}>
             <Text as="h2" variant="body-emphasis-sm">{plugin.manifest.name}</Text>
             <Text as="p" variant="body-sm" tone="secondary">
-              {plugin.repository} · {plugin.manifest.version} · {plugin.enabled ? 'Enabled' : 'Disabled'}
+              {plugin.repository} · {plugin.manifest.id} · {plugin.manifest.version} · {plugin.enabled ? 'Enabled' : 'Disabled'}
             </Text>
             {plugin.trust && (
               <Text as="p" variant="body-sm" tone="secondary">
@@ -107,18 +107,18 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
           <HStack gap="gap-md" wrap>
             {(plugin.trust?.status === 'local' || plugin.trust?.status === 'signed') && (
               <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                change(() => api.revokeTrust(plugin.source.pluginId))
+                change(() => api.revokeTrust(pluginKey(plugin.source)))
               }>Revoke trust</Button>
             )}
             {(plugin.trust?.status === 'required' || plugin.trust?.status === 'revoked') &&
-              review?.source.pluginId !== plugin.source.pluginId && (
+              (!review || pluginKey(review.source) !== pluginKey(plugin.source)) && (
               <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                inspect(() => api.reviewInstalled(plugin.source.pluginId))
+                inspect(() => api.reviewInstalled(pluginKey(plugin.source)))
               }>Trust on this Mac</Button>
             )}
             {plugin.trust?.changes.includes(keychainUnavailable) && (
               <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                change(() => api.retryTrust(plugin.source.pluginId))
+                change(() => api.retryTrust(pluginKey(plugin.source)))
               }>Try again</Button>
             )}
             <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() => {
@@ -128,25 +128,25 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
               urlInput.current?.focus()
             }}>Update</Button>
             <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-              change(() => api.setEnabled(plugin.source.pluginId, !plugin.enabled))
+              change(() => api.setEnabled(pluginKey(plugin.source), !plugin.enabled))
             }>{plugin.enabled ? 'Disable' : 'Enable'}</Button>
             {plugin.rollbackVersion && (
               <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
-                change(() => api.rollback(plugin.source.pluginId))
+                change(() => api.rollback(pluginKey(plugin.source)))
               }>Roll back to {plugin.rollbackVersion}</Button>
             )}
             <Button size="xs" hierarchy="secondary" disabled={!!busy || !!review} onClick={() =>
               plugin.manifest.grants || plugin.hasSavedConnectorData
-                ? setRemoving(plugin) : change(() => api.remove(plugin.source.pluginId))
+                ? setRemoving(plugin) : change(() => api.remove(pluginKey(plugin.source)))
             }>Remove</Button>
           </HStack>
-          {removing?.source.pluginId === plugin.source.pluginId && (
+          {removing && pluginKey(removing.source) === pluginKey(plugin.source) && (
             <VStack role="group" aria-label="Remove plugin" gap="gap-lg">
               <Text as="p" variant="body-sm">Keep links and preferences for a future install from this publisher and repository? Erasing affects all accounts. Conversations stay in Orbit.</Text>
               <HStack gap="gap-md" wrap>
                 <Button size="xs" disabled={!!busy} onClick={() => setRemoving(null)}>Cancel</Button>
-                <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(plugin.source.pluginId, true))}>Remove and keep data</Button>
-                <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(plugin.source.pluginId, false))}>Remove and erase data</Button>
+                <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(pluginKey(plugin.source), true))}>Remove and keep data</Button>
+                <Button size="xs" disabled={!!busy} onClick={() => change(() => api.remove(pluginKey(plugin.source), false))}>Remove and erase data</Button>
               </HStack>
             </VStack>
           )}
@@ -179,6 +179,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
           </Text>
           {review.account && <Text as="p" variant="body-sm">GitHub CLI account @{review.account} on github.com</Text>}
           <Text as="p" variant="body-sm">Publisher {review.publisher} · {review.repository}{choosingTrust ? ` · v${review.manifest.version}` : ''}</Text>
+          <Text as="p" variant="body-sm" tone="secondary">Plugin ID {review.manifest.id}</Text>
           <Text as="p" variant="body-sm" tone="secondary">{review.url}</Text>
           <Text as="p" variant="body-sm">Tab {review.manifest.contributes.tabs[0].label} · Home action {review.manifest.contributes['home.sessionActions'][0].label}</Text>
           <Text as="p" variant="body-sm" tone="secondary">
@@ -194,7 +195,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
           )}
           {choosingTrust && (
             <Text as="p" variant="body-sm" tone="secondary">
-              Future updates you install from this source keep this access while permissions and Orbit’s connector policy stay the same.
+              Future updates to this plugin from this repository keep this access while permissions and Orbit’s connector policy stay the same.
             </Text>
           )}
           {review.trust?.changes.map(message => <Text key={message} as="p" variant="body-sm">{message}</Text>)}

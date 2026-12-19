@@ -16,7 +16,23 @@ describe('GitHub plugin releases', () => {
     expect(fixture.calls).toEqual([API_URL, `${API_URL}/releases/tags/v1.0.0`, API_URL, `${API_URL}/releases/assets/100`])
   })
 
+  it('fetches the exact plugin-specific tag for a shared repository', async () => {
+    const fixture = releaseFixture()
+    const tag = 'session-shortcut-v1.0.0'
+    fixture.put('1.0.0', undefined, tag)
+    const release = await new GitHubPlugins(fixture.request).inspect(TAG_URL + tag, signal())
+    expect(release.tag).toBe(tag)
+    expect(fixture.calls).toContain(API_URL + '/releases/tags/' + tag)
+  })
+
   it.each([
+    TAG_URL + 'plugin--v1.0.0',
+    TAG_URL + 'Plugin-v1.0.0',
+    TAG_URL + 'plugin-1.0.0',
+    TAG_URL + 'plugin-v01.0.0',
+    TAG_URL + 'plugin-v1.0.0-beta',
+    TAG_URL + 'plugin-v1.0.0?x=y',
+    TAG_URL + 'a'.repeat(65) + '-v1.0.0',
     'https://github.com/fixture-owner/session-shortcut',
     'https://github.com/fixture-owner/session-shortcut/releases/latest',
     TAG_URL + 'v1.0.0-beta',

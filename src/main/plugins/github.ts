@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto'
 import { isRecord } from '../../shared/guards'
+import { parsePluginTag } from '../../shared/plugins/manifest'
 import { githubCli } from './githubCli'
 
 export const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024
 const MAX_METADATA_BYTES = 1024 * 1024
 const SEGMENT = /^[a-zA-Z0-9_.-]{1,100}$/
-const TAG = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const ASSET_HOSTS = new Set(['release-assets.githubusercontent.com', 'objects.githubusercontent.com'])
 
 export type GitHubTransport = typeof fetch
@@ -28,7 +28,7 @@ function locator(value: unknown) {
   const parts = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/tag\/([^/]+)\/?$/i.exec(value.trim())
   const [, owner, repo, tag] = parts ?? []
   if (!owner || !repo || !tag || ![owner, repo].every((part) => SEGMENT.test(part) && part !== '.' && part !== '..') ||
-      tag.length > 80 || !TAG.test(tag)) throw new Error('Enter an exact GitHub release tag URL with a stable version')
+      !parsePluginTag(tag)) throw new Error('Enter an exact GitHub release tag URL with a stable version')
   const url = `https://github.com/${owner}/${repo}/releases/tag/${tag}`
   const api = `/repos/${owner}/${repo}`
   return { url, api, owner, repo, tag }

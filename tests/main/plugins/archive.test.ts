@@ -12,6 +12,16 @@ describe('plugin ZIP validation', () => {
     expect(result.code.toString()).toContain('Session shortcut 1.1.0')
   })
 
+  it('binds a scoped tag to both the manifest ID and the complete stable version', async () => {
+    const archive = zipFiles(sampleFiles('1.0.0', { id: 'tools-v2' }))
+    for (const tag of ['tools-v2-v1.0.0', 'v1.0.0', '1.0.0']) {
+      await expect(readPluginArchive(archive, tag)).resolves.toMatchObject({ manifest: { id: 'tools-v2' } })
+    }
+    for (const tag of ['other-v1.0.0', 'tools-v2-v1.0.1', 'tools-v2-1.0.0', 'tools-v2-v1.0.0-beta']) {
+      await expect(readPluginArchive(archive, tag)).rejects.toThrow('GitHub tag')
+    }
+  })
+
   it('rejects mismatched tags, incompatible API, missing views and duplicate normalized names', async () => {
     await expect(readPluginArchive(zipFiles(sampleFiles()), 'v2.0.0')).rejects.toThrow('match the GitHub tag')
     await expect(readPluginArchive(zipFiles(sampleFiles('1.0.0', { orbitApi: '^2.0.0' })), 'v1.0.0')).rejects.toThrow('Unsupported')

@@ -83,7 +83,7 @@ describe('locally sealed repository approval', () => {
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
 
     await trust.restoreApproval(db, approved)
-    expect(trust.requireApproval(db, source)).toBe(bundle.digest + ':' + installationRevision(db, bundle.source.pluginId))
+    expect(trust.requireApproval(db, source)).toBe(bundle.digest + ':' + installationRevision(db, source))
     const restarted = createTrust()
     expect(() => restarted.requireApproval(db, source)).toThrow(/^denied$/)
     await restarted.restoreApproval(db, approved)
@@ -145,7 +145,8 @@ describe('locally sealed repository approval', () => {
     store.save(disabled)
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
     expect(trust.approvalStatus(db, disabled).status).toBe('local')
-    store.save({ ...approved, active: { ...bundle, source: { ...bundle.source, ownerId: '999' } } })
+    const tampered = { ...approved, active: { ...bundle, source: { ...bundle.source, ownerId: '999' } } }
+    db.prepare('UPDATE plugin_installations SET state=? WHERE plugin_id=?').run(JSON.stringify(tampered), source)
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
     expect(() => trust.requireApproval(db, '123:999:connector')).toThrow(/^denied$/)
 

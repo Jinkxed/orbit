@@ -36,7 +36,7 @@ export type PluginPreview = PluginReleaseInfo & {
 
 export interface PluginSettingsBridge {
   list(): Promise<InstalledPlugin[]>
-  inspectRelease(url: string, pluginId?: string, useCli?: boolean): Promise<PluginPreview>
+  inspectRelease(url: string, installationKey?: string, useCli?: boolean): Promise<PluginPreview>
   reviewInstalled(id: string): Promise<PluginPreview>
   cancel(): Promise<void>
   confirm(token: string, mode?: PluginTrustMode): Promise<InstalledPlugin[]>
@@ -49,6 +49,12 @@ export interface PluginSettingsBridge {
 
 export function samePluginSource(left: PluginSource, right: PluginSource): boolean {
   return left.repositoryId === right.repositoryId && left.ownerId === right.ownerId && left.pluginId === right.pluginId
+}
+
+export function isPluginKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 98 &&
+    /^[1-9][0-9]{0,15}:[1-9][0-9]{0,15}:[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value) &&
+    value.split(':')[2]!.length <= 64
 }
 
 export function pluginKey(source: PluginSource): string {

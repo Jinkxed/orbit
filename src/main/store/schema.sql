@@ -921,7 +921,8 @@ CREATE TABLE IF NOT EXISTS mobile_receipts (
   status TEXT NOT NULL
 );
 
--- Host-owned plugin state. The active and rollback references switch together.
+-- plugin_id holds the complete repository, owner and manifest key for each installation.
+-- The active and rollback references switch together.
 CREATE TABLE IF NOT EXISTS plugin_installations (
   plugin_id TEXT PRIMARY KEY,
   state TEXT NOT NULL

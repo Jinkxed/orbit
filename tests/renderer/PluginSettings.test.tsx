@@ -2,7 +2,7 @@ import { connector as profile } from '../main/plugins/sampleConnector'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import sample from '../../examples/session-shortcut/manifest.json'
-import type { InstalledPlugin, PluginPreview } from '../../src/shared/plugins/install'
+import { pluginKey, type InstalledPlugin, type PluginPreview } from '../../src/shared/plugins/install'
 import type { PluginSettingsBridge } from '../../src/shared/plugins/install'
 import { PluginSettings } from '../../src/renderer/plugins/PluginSettings'
 import { PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
@@ -78,17 +78,17 @@ describe('Settings → Plugins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm update' }))
     const rollback = await screen.findByRole('button', { name: 'Roll back to 1.0.0' })
-    expect(plugins.inspectRelease).toHaveBeenCalledExactlyOnceWith(version2.url, sample.id, false)
+    expect(plugins.inspectRelease).toHaveBeenCalledExactlyOnceWith(version2.url, pluginKey(initial.source), false)
     expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('update-token')
     fireEvent.click(rollback)
     await screen.findByText(/1\.0\.0 · Enabled/)
     fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Enable' }))
-    await waitFor(() => expect(plugins.setEnabled).toHaveBeenLastCalledWith(sample.id, true))
+    await waitFor(() => expect(plugins.setEnabled).toHaveBeenLastCalledWith(pluginKey(initial.source), true))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     await screen.findByText('No plugins installed.')
-    expect(plugins.rollback).toHaveBeenCalledExactlyOnceWith(sample.id)
-    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(sample.id)
+    expect(plugins.rollback).toHaveBeenCalledExactlyOnceWith(pluginKey(initial.source))
+    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(pluginKey(initial.source))
   })
 
   it.each([
@@ -115,7 +115,7 @@ describe('Settings → Plugins', () => {
     expect(plugins.remove).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: choice }))
     await screen.findByText('No plugins installed.')
-    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(sample.id, retain)
+    expect(plugins.remove).toHaveBeenCalledExactlyOnceWith(pluginKey(initial.source), retain)
   })
 })
 
@@ -154,7 +154,7 @@ describe('connector repository approval', () => {
     const revoke = await screen.findByRole('button', { name: 'Revoke trust' })
     expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('installed-review', 'signed')
     fireEvent.click(revoke)
-    await waitFor(() => expect(plugins.revokeTrust).toHaveBeenCalledExactlyOnceWith(entry.source.pluginId))
+    await waitFor(() => expect(plugins.revokeTrust).toHaveBeenCalledExactlyOnceWith(pluginKey(entry.source)))
   })
 
   it('retries the saved approval after unlocking Keychain', async () => {
@@ -162,7 +162,7 @@ describe('connector repository approval', () => {
       trust: { status: 'required' as const, changes: ['Unlock Keychain and try again.'] } }
     const { plugins } = setup([entry])
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(plugins.retryTrust).toHaveBeenCalledExactlyOnceWith(entry.source.pluginId))
+    await waitFor(() => expect(plugins.retryTrust).toHaveBeenCalledExactlyOnceWith(pluginKey(entry.source)))
     expect(plugins.confirm).not.toHaveBeenCalled()
   })
 })

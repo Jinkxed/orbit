@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chromium, type Browser, type Page } from 'playwright'
+import { parsePluginTag } from '../src/shared/plugins/manifest'
 import { recordTickets } from '../src/main/store/tickets'
 import { acceptancePaths, ACCEPTANCE_ROOT_PREFIX, FIXTURE_RELEASE_URLS } from '../src/main/plugins/acceptanceMode'
 import { digestOf, GitHubPlugins, MAX_ARCHIVE_BYTES, type GitHubRelease } from '../src/main/plugins/github'
@@ -211,7 +212,7 @@ async function review(page: Page, url: string, field = 'GitHub release URL') {
     const review = page.getByRole('region', { name: 'Release review' })
     await review.getByText('GitHub CLI account @' + expected.account!.login + ' on github.com').waitFor({ timeout: 30_000 })
     await review.getByText('Publisher ' + expected.publisher + ' · ' + expected.repository).waitFor()
-    await review.getByText('Session shortcut ' + expected.tag.slice(1)).waitFor()
+    await review.getByText('Session shortcut ' + parsePluginTag(expected.tag)!.version).waitFor()
   }
 }
 async function guest(pattern: RegExp): Promise<Page> {
@@ -318,7 +319,7 @@ async function run() {
     await stop()
     const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
-      const row = db.prepare("SELECT state FROM plugin_installations WHERE plugin_id='session-shortcut'").get() as { state: string }
+      const row = db.prepare("SELECT state FROM plugin_installations WHERE json_extract(state, '$.active.manifest.id')='session-shortcut'").get() as { state: string }
       const digest = JSON.parse(row.state).active.digest as string
       assert.match(digest, /^[a-f0-9]{64}$/)
       writeFileSync(join(paths.data, 'plugins', `${digest}.zip`), 'synthetic interrupted activation')

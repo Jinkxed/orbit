@@ -1696,7 +1696,7 @@ describe('session channels', () => {
     const item = { uuid: randomUUID(), id: 'AB-1', title: 'Reference text' }
     const approval = vi.spyOn(pluginTrust, 'requireApproval').mockReturnValue('approved')
     try {
-      db.exec("INSERT INTO plugin_installations VALUES ('sample', '{}')")
+      db.exec("INSERT INTO plugin_installations VALUES ('1:2:sample', '{}')")
       const host = {
         db, rows: () => [], binary: async () => null,
         connector: () => ({ connect: async () => account, read: async () => item, verify: async () => {} }),

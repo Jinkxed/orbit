@@ -4,11 +4,13 @@ A plugin ships a local JavaScript view. Orbit supplies a tab, one action on Home
 
 ## Build a view
 
-Start with [Session Shortcut](../examples/session-shortcut/README.md). Its two example releases exercise updates using the same API. The plugin's own `version` matches its GitHub release tag. The independent `orbitApi` range must accept `1.0.0`.
+Start with [Session Shortcut](../examples/session-shortcut/README.md). Its two example releases exercise updates using the same API. The plugin's own `version` matches the version in its GitHub release tag. The independent `orbitApi` range must accept `1.0.0`.
 
-Publish a stable GitHub release with one `orbit-plugin.zip` asset. Put `manifest.json` at the root and the JavaScript bundle at the manifest's `view` path. Bundle styles and dependencies locally. The archive limit is 4 MiB, the manifest limit is 16 KiB, and the script limit is 2 MiB.
+Publish a stable GitHub release with one `orbit-plugin.zip` asset. Put `manifest.json` at the root of the ZIP and the JavaScript bundle at the manifest's `view` path. Bundle styles and dependencies locally. The archive limit is 4 MiB, the manifest limit is 16 KiB, and the script limit is 2 MiB.
 
-In **Settings → Plugins**, paste the exact release URL, for example `https://github.com/example/shortcut/releases/tag/v1.0.0`. Review the publisher, repository, contributions and any permissions before installing. Private releases can use the signed-in GitHub CLI. Orbit verifies the release identity and digest again at confirmation. Updates use a newer tag from the same source and keep one previous working version for rollback.
+Plugin source files can live anywhere in the repository. To publish several plugins from one repository, use a separate release for each plugin and version. Name each tag `<manifest-id>-v<version>`, for example `session-shortcut-v1.0.0` and `notes-v1.0.0`. Each release carries its own `orbit-plugin.zip`. Orbit checks both the ID and version against the manifest. Plain tags such as `v1.0.0` and `1.0.0` also work.
+
+In **Settings → Plugins**, paste the exact release URL, for example `https://github.com/example/shortcut/releases/tag/v1.0.0`. Review the publisher, repository, contributions and any permissions before installing. Private releases can use the signed-in GitHub CLI. Orbit verifies the release identity and digest again at confirmation. Orbit tracks each plugin by GitHub repository, owner and manifest ID. Each has its own approval, saved data and rollback version. To update one, supply a release with the same identity and a newer version.
 
 ## View boundary
 

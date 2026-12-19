@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { BrowserWindow, shell, type WebContents } from 'electron'
 import { isRecord, isUuid } from '../../shared/guards'
 import { parsePluginEntry } from '../../shared/plugins/bridge'
-import { isPluginApprovalRevision, pluginKey } from '../../shared/plugins/install'
+import { isPluginApprovalRevision, isPluginKey, pluginKey } from '../../shared/plugins/install'
 import type { SessionRef } from '../../shared/thread'
 import { referenceAdapter } from './references'
 import type { ConnectorProfile } from '../../shared/plugins/connector'
@@ -103,8 +103,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
   trustedHandle('orbit:pluginSurface:open', async (event, requestId: unknown, plugin: unknown, theme: unknown, target: unknown) => {
     const sender = event.sender
     const window = BrowserWindow.fromWebContents(sender)
-    if (!window || !isUuid(requestId) || typeof plugin !== 'string' || plugin.length > 110 ||
-        !/^[0-9]+:[0-9]+:[a-z][a-z0-9-]*$/.test(plugin)) throw new Error('Invalid plugin view')
+    if (!window || !isUuid(requestId) || !isPluginKey(plugin)) throw new Error('Invalid plugin view')
     const entry = parsePluginEntry({ kind: 'tab', theme })
     if (!entry) throw new Error('Invalid plugin theme')
     const session = target === undefined ? null : parseSessionRef(target)
@@ -114,7 +113,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     const activation: Activation = { requestId, window, current: captureTrustedRenderer(event) }
     active.set(sender, activation)
     try {
-      const bundle = await installer.view(plugin.split(':')[2]!)
+      const bundle = await installer.view(plugin)
       if (find(sender, requestId) !== activation || pluginKey(bundle.source) !== plugin) {
         throw new Error('The plugin selection changed')
       }
