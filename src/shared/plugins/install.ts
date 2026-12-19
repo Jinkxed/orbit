@@ -36,7 +36,7 @@ export type PluginPreview = PluginReleaseInfo & {
 
 export interface PluginSettingsBridge {
   list(): Promise<InstalledPlugin[]>
-  inspect(url: string, pluginId?: string, useCli?: boolean): Promise<PluginPreview>
+  inspectRelease(url: string, pluginId?: string, useCli?: boolean): Promise<PluginPreview>
   reviewInstalled(id: string): Promise<PluginPreview>
   cancel(): Promise<void>
   confirm(token: string, mode?: PluginTrustMode): Promise<InstalledPlugin[]>

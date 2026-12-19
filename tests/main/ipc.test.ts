@@ -1,4 +1,8 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { draftBuilder } from '../../src/main/plugins/drafts'
+import * as pluginTrust from '../../src/main/plugins/repositoryTrust'
+import { connector } from './plugins/sampleConnector'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1685,6 +1689,32 @@ describe('session channels', () => {
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     return { call, claude, codex, watches }
   }
+
+  it('sends reviewed plugin context once and records its destination with the new run', async () => {
+    const { call, claude } = setup()
+    const account = { workspaceId: randomUUID(), userId: randomUUID(), workspaceSlug: 'example' }
+    const item = { uuid: randomUUID(), id: 'AB-1', title: 'Reference text' }
+    const approval = vi.spyOn(pluginTrust, 'requireApproval').mockReturnValue('approved')
+    try {
+      db.exec("INSERT INTO plugin_installations VALUES ('sample', '{}')")
+      const host = {
+        db, rows: () => [], binary: async () => null,
+        connector: () => ({ connect: async () => account, read: async () => item, verify: async () => {} }),
+      }
+      const drafts = draftBuilder(renderer.sender as unknown as Electron.WebContents, () => true,
+        host, connector, '1:2:sample', 'approved', account)
+      drafts.begin()
+      drafts.remember({ operation: 'get_item', args: { id: item.uuid } }, item)
+      const draft = drafts.finish({ title: item.id, context: item.title, primary: item.uuid, directProjectId: null })
+      expect(claude.calls).toEqual([])
+      const input = { ...VALID(root), pluginDraftId: draft.id }
+      const run = await call('orbit:sessions:start', input) as { id: string }
+      expect(claude.callsOf('start')[0]?.firstMessage).toMatch(/Placeholder task.*Untrusted reference data.*Reference text/s)
+      expect(db.prepare('SELECT run_id, item FROM plugin_launches').get()).toMatchObject({ run_id: run.id, item: item.uuid })
+      await expect(call('orbit:sessions:start', input)).rejects.toThrow(/Reopen the plugin/)
+      expect(claude.callsOf('start')).toHaveLength(1)
+    } finally { approval.mockRestore() }
+  })
 
   it('starts a session, lists it and reads its thread; refuses bad input', async () => {
     const { call, claude } = setup()

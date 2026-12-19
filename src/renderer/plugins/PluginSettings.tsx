@@ -83,7 +83,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
     })
   }
 
-  const reviewRelease = (useCli = false) => inspect(() => api.inspect(url.trim(), target?.source.pluginId, useCli))
+  const reviewRelease = (useCli = false) => inspect(() => api.inspectRelease(url.trim(), target?.source.pluginId, useCli))
   const choosingTrust = !!review?.manifest.grants && (review.action === 'install' || review.action === 'review')
 
   return (

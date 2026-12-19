@@ -24,7 +24,7 @@ const installed: InstalledPlugin = { ...initial, enabled: true, rollbackVersion:
 function setup(list: InstalledPlugin[] = []) {
   const plugins: PluginSettingsBridge = {
     list: vi.fn(async () => list),
-    inspect: vi.fn(async () => ({ ...initial, token: 'review-one', action: 'install' as const })),
+    inspectRelease: vi.fn(async () => ({ ...initial, token: 'review-one', action: 'install' as const })),
     reviewInstalled: vi.fn(async () => ({ ...initial, token: 'installed-review', action: 'review' as const })),
     cancel: vi.fn(async () => {}),
     confirm: vi.fn(async () => [installed]),
@@ -42,10 +42,10 @@ describe('Settings → Plugins', () => {
   it('opens without fetching releases and requires consent showing publisher, version and access', async () => {
     const { plugins } = setup()
     await screen.findByText('No plugins installed.')
-    expect(plugins.inspect).not.toHaveBeenCalled()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
     const field = screen.getByRole('textbox', { name: 'GitHub release URL' })
     fireEvent.change(field, { target: { value: initial.url } })
-    expect(plugins.inspect).not.toHaveBeenCalled()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     const review = await screen.findByRole('region', { name: 'Release review' })
     expect(within(review).getByText('Session shortcut 1.0.0')).toBeVisible()
@@ -59,11 +59,11 @@ describe('Settings → Plugins', () => {
 
   it('uses GitHub CLI only on request and shows the account before confirmation', async () => {
     const { plugins } = setup()
-    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...initial, account: 'reviewer', action: 'install', token: 'private' })
+    vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...initial, account: 'reviewer', action: 'install', token: 'private' })
     fireEvent.change(screen.getByRole('textbox'), { target: { value: initial.url } })
     fireEvent.click(screen.getByRole('button', { name: 'Review with GitHub CLI' }))
     const review = await screen.findByRole('region', { name: 'Release review' })
-    expect(plugins.inspect).toHaveBeenCalledExactlyOnceWith(initial.url, undefined, true)
+    expect(plugins.inspectRelease).toHaveBeenCalledExactlyOnceWith(initial.url, undefined, true)
     expect(within(review).getByText(/@reviewer on github.com/)).toBeVisible()
     expect(within(review).getByText(/Publisher fixture-owner/)).toBeVisible()
     expect(plugins.confirm).not.toHaveBeenCalled()
@@ -71,14 +71,14 @@ describe('Settings → Plugins', () => {
 
   it('binds an update review to the installed ID and exposes rollback, disable, enable and remove', async () => {
     const { plugins } = setup([installed])
-    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
+    vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
     vi.mocked(plugins.confirm).mockResolvedValueOnce([{ ...installed, ...version2, rollbackVersion: '1.0.0' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Update' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'GitHub release URL for Session shortcut' }), { target: { value: version2.url } })
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm update' }))
     const rollback = await screen.findByRole('button', { name: 'Roll back to 1.0.0' })
-    expect(plugins.inspect).toHaveBeenCalledExactlyOnceWith(version2.url, sample.id, false)
+    expect(plugins.inspectRelease).toHaveBeenCalledExactlyOnceWith(version2.url, sample.id, false)
     expect(plugins.confirm).toHaveBeenCalledExactlyOnceWith('update-token')
     fireEvent.click(rollback)
     await screen.findByText(/1\.0\.0 · Enabled/)
@@ -100,7 +100,7 @@ describe('Settings → Plugins', () => {
       trust: { status: 'local', changes: [] }, hasSavedConnectorData: true,
     }
     const { plugins } = setup([connector])
-    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
+    vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...version2, token: 'update-token', action: 'update' })
     vi.mocked(plugins.confirm).mockResolvedValueOnce([{
       ...installed, ...version2, rollbackVersion: '1.0.0', hasSavedConnectorData: true,
     }])
@@ -128,7 +128,7 @@ describe('connector repository approval', () => {
 
   it('shows the approved scope and offers local trust and a separate signed choice on install', async () => {
     const { plugins } = setup()
-    vi.mocked(plugins.inspect).mockResolvedValueOnce({ ...connector, action: 'install', token: 'connector-install' })
+    vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...connector, action: 'install', token: 'connector-install' })
     fireEvent.change(screen.getByRole('textbox'), { target: { value: connector.url } })
     fireEvent.click(screen.getByRole('button', { name: 'Review release' }))
     const review = await screen.findByRole('region', { name: 'Release review' })
