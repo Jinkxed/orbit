@@ -50,11 +50,17 @@ Use **Approve?** on a card in **Needs you** to approve a pending request. Open t
 
 In Codex sessions and shifts, **Auto** uses Codex's workspace sandbox and automatic review. If Codex still needs your decision, Orbit shows an approval card. Open the thread to see the action details Codex supplies and allow or deny the connector action once. When Codex performs its own automatic review, the thread shows a notice with the outcome and any reason Codex provides. Tool-free housekeeping uses read-only permissions.
 
-Orbit gives agents standing approval to track the current task when you ask or the project workflow requires it. That covers finding, creating, updating, commenting on and closing tickets in your project’s tracker, including Linear, Jira, Notion ticket databases, GitHub Issues and GitLab Issues. You can limit a request to read-only work. Codex receives this scope with each Auto request and still makes the final review decision. Other pages, pull requests, repository changes and access settings keep their usual rules.
-
 The bell lists session alerts, available updates and release notes newest first. The menu bar icon opens waiting sessions and recent alerts while the Orbit window is closed. Orbit posts desktop notifications when a session needs you or an update is ready, subject to your macOS notification settings. Opening a session or marking it done clears its existing alerts.
 
 In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
+
+## Set ticket permissions and report Linear cost
+
+In **Settings › Tracker permissions**, set global defaults and choose a project folder to name its tracker destination and override individual actions. Use the shield beside a session’s title to require approval or deny an action for that session and its side sessions. Routine writes default to Ask. Cost sharing, side-session cost, conversation sharing and deletion default to Deny. Claude, Codex and Gemini receive Orbit’s tracker policy when using Orbit’s session tools. Provider-managed connectors apply their own approvals, and Orbit stops its native writes when it receives an identifiable provider refusal.
+
+For native Linear creation and completion, connect a team-scoped personal API key with read, issue creation and update, and comment permissions. Orbit encrypts the key using the macOS Keychain. In the project’s settings, choose Linear, name the destination, enter the team UUID, load statuses and select the completed status. [Linear API key permissions](https://linear.app/docs/api-and-webhooks#api-keys)
+
+Orbit can add one API list-price estimate when the same session completes an issue it created using Orbit’s native Linear tools. Set both **Comment on tickets** and **Share estimated API cost** to Allow before creation and keep the grant through completion. **Include side sessions in the estimate** is a separate choice. Orbit marks partial estimates and leaves usage it cannot price out of the total. Orbit reports write failures in the session without retrying an uncertain completion or comment.
 
 ## Manage an agent in another project
 

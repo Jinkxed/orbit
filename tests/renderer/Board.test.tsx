@@ -812,7 +812,7 @@ describe('Board tracks outside sessions', () => {
     fireEvent.mouseEnter(check.parentElement!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Mark done')
     fireEvent.click(check)
-    await waitFor(() => expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'r' }), true))
+    await waitFor(() => expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'r' }), true, expect.any(Function)))
     cleanup()
     render(
       <BoardOf
@@ -829,7 +829,7 @@ describe('Board tracks outside sessions', () => {
     fireEvent.mouseEnter(pressed.parentElement!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Move back to recent work')
     fireEvent.click(pressed)
-    await waitFor(() => expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm' }), false))
+    await waitFor(() => expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'm' }), false, expect.any(Function)))
   })
 
   it('each side session has its own check: marking one marks only it, and each shows its own done', async () => {
@@ -854,10 +854,10 @@ describe('Board tracks outside sessions', () => {
     expect(['Parent ask', 'First side', 'Second side', 'Grandchild'].map(pressed)).toEqual(['false', 'true', 'false', 'false'])
     fireEvent.click(list.getByRole('button', { name: 'Mark Grandchild done' }))
     await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(1))
-    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'g' }), true)
+    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'g' }), true, expect.any(Function))
     fireEvent.click(list.getByRole('button', { name: 'Mark First side done' }))
     await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(2))
-    expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c1' }), false)
+    expect(onSetRowDone).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c1' }), false, expect.any(Function))
     // No button nests in another.
     for (const b of within(card).getAllByRole('button')) expect(b.querySelector('button')).toBeNull()
   })
@@ -1503,7 +1503,7 @@ describe('Board card tools: pin and group', () => {
     expect(sideCheck).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(sideCheck)
     await waitFor(() => expect(onSetRowDone).toHaveBeenCalledTimes(1))
-    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'k' }), false)
+    expect(onSetRowDone).toHaveBeenCalledWith(expect.objectContaining({ id: 'k' }), false, expect.any(Function))
   })
 
   it('a failed drop says why over the columns', async () => {

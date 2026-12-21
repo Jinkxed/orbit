@@ -29,7 +29,7 @@ const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }
 const before = digestOf(readFileSync(binary))
 const dbPath = join(paths.data, 'orbit.db')
 const names = ['Synthetic conversation A', 'Synthetic conversation B']
-const ids = ['59500000-0000-4000-8000-000000000001', '59500000-0000-4000-8000-000000000002']
+const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
 const versions = ['1.0.0', '1.1.0']
 const fixture = mode === '--fixtures'
 const privateRun = mode === '--private'
@@ -352,11 +352,6 @@ async function run() {
       checks['rollback and launch without GitHub CLI'] = 'pass'
     }
     await button(page, 'Remove').click()
-    if (privateRun) {
-      // Removing the selected plugin returns to Home and closes Settings.
-      await button(page, 'Open ' + names[0]).waitFor()
-      await settings(page)
-    }
     await page.getByText('No plugins installed.').waitFor()
     assert.deepEqual(readdirSync(join(paths.data, 'plugins')), [])
     await button(page, 'Back').click()

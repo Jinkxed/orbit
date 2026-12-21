@@ -28,6 +28,15 @@ export function visit(history: History, key: string): History {
   return { entries: next, at: next.length - 1 }
 }
 
+/** Substitute a fallback for the current visit and keep the visits on both sides. */
+export function replaceVisit(history: History, key: string): History {
+  const { entries, at } = history
+  if (entries[at].key === key) return history
+  const next = entries.slice()
+  next[at] = { key }
+  return { entries: next, at }
+}
+
 export function destination(history: History, delta: 1 | -1, available: (view: View) => boolean) {
   for (let i = history.at + delta; history.entries[i]; i += delta) {
     const view = viewFromKey(history.entries[i].key)

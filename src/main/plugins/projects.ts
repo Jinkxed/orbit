@@ -33,6 +33,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
   const connector = (host.connector ?? createConnector)(host.binary, signal, profile, check)
   let readSequence = 0
   let publicationSequence = 0
+  let contextSequence = 0
   let connecting = false
   let revision = 0
   let latest = ''
@@ -97,7 +98,10 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
     const activation = state
     const { records, drafts, evidence, identity, sessionRef } = activation
     const scope = { workspaceId:identity.workspaceId, userId:identity.userId }
-    if (method === 'beginContext') return drafts.begin(connector.contextReader())
+    if (method === 'beginContext') {
+      contextSequence++
+      return drafts.begin(connector.contextReader())
+    }
     if (method === 'read' || method === 'contextRead') {
       const sequence = ++readSequence
       const answer = await (method === 'contextRead' ? drafts.read(input) : connector.read(input))
@@ -114,6 +118,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
     }
     // Label refreshes race each other, but must never cancel a save. Saves have their own record revision.
     const publication = method === 'labels' ? ++publicationSequence : undefined
+    const context = contextSequence
     const offered = state.cards
     await connector.verify()
     check()
@@ -163,6 +168,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
         return notify({ source,approvalRevision,kind:'open',session:selected.session,retained:family.members.map(m => targets.get(m.ref)!.cardKey) })
       }
       case 'compose':
+        if (context !== contextSequence) throw new Error('missing')
         return notify({source,approvalRevision,kind:'compose',...drafts.finish(input)})
       case 'external': {
         const url = input.url

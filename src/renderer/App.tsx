@@ -404,6 +404,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const unsubscribe = bridge.onChange(event => {
       if (event.kind !== 'plugins') return
       if (event.source) {
+        setShortcut(old => old?.plugin === event.source ? null : old)
         clearReferences(event.source)
         setProposal(old => old?.source === event.source ? null : old)
       }
@@ -415,17 +416,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const findPlugin = (key: string) => plugins?.find(plugin => pluginKey(plugin.source) === key)
   const selectedPlugin = view.kind === 'plugin' ? findPlugin(view.plugin) : undefined
   const pluginAvailable = (key: string) => !!findPlugin(key)
-  const returnHome = useCallback(() => {
-    void orbit.select(BOARD).then(() => requestAnimationFrame(() => {
+  const returnHome = useCallback((source: 'visit' | 'replace' = 'visit') => {
+    void orbit.select(BOARD, null, source).then(() => requestAnimationFrame(() => {
       document.querySelector<HTMLElement>('[aria-label="Navigation"] [role="tab"][aria-selected="true"]')?.focus()
     }))
   }, [orbit.select])
   useEffect(() => {
-    if (view.kind === 'plugin' && plugins && !selectedPlugin && !covered) returnHome()
+    if (view.kind === 'plugin' && plugins && !selectedPlugin && !covered) returnHome('replace')
   }, [view.kind, plugins, selectedPlugin, covered, returnHome])
   useEffect(() => {
-    if (view.kind !== 'plugin' || covered) setShortcut(null)
-  }, [view.kind, covered])
+    if (view.kind !== 'plugin') setShortcut(null)
+  }, [view.kind])
   useEffect(() => bridge.pluginSurface?.onProjects?.(notice => {
     if (notice.kind === 'revoked') {
       clearReferences(notice.source)
@@ -793,7 +794,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         ...startMode, shift: undefined, pluginDraft: true,
                         onStart: async input => {
                           await startSession({ ...input, pluginDraftId: proposal.id })
-                          setProposal(null)
+                          setProposal(current => current?.id === proposal.id ? null : current)
                         },
                       }}>
                         <section className={styles.measure} aria-label="Review plugin context">
@@ -970,6 +971,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   <SettingsPage
                     navigation={orbit}
                     settings={bridge.settings}
+                    tracker={bridge.tracker}
+                    chooseTrackerFolder={bridge.sessions.chooseFolder}
                     approvalHook={bridge.approvalHook}
                     chrome={bridge.chrome}
                     phone={bridge}

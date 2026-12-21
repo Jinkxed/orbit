@@ -14,7 +14,7 @@ import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
 import { settingsSectionOf } from '../../shared/navigate'
-import { initialHistory, visit, destination, moveVisits } from './history'
+import { initialHistory, visit, destination, moveVisits, replaceVisit } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, ViewIntent, VoiceStart } from '../views'
 import { visibleReads } from './visibleReads'
@@ -489,14 +489,17 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
    * board must not look dead meanwhile.
    */
   const select = useCallback(
-    async (next: View, withIntent: ViewIntent | null = null, source: 'visit' | SessionRef | number = 'visit') => {
+    async (next: View, withIntent: ViewIntent | null = null, source: 'visit' | 'replace' | SessionRef | number = 'visit') => {
       const key = viewKey(next)
       if (typeof source === 'object') {
         const from = viewKey(sessionView(source))
         setHistory((old) => moveVisits(old, from, key))
         if (selected.current !== from) return
       } else {
-        setHistory((old) => typeof source === 'number' ? { ...old, at: source } : visit(old, key))
+        setHistory((old) => {
+          if (typeof source === 'number') return { ...old, at: source }
+          return source === 'replace' ? replaceVisit(old, key) : visit(old, key)
+        })
       }
       selected.current = key
       setOpenedVisit({ key })
@@ -718,7 +721,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
      * folder the lists could not read (worktreeUnchecked), or a Claude session (its transcript names where it works now,
      * which the lists may not know yet), has its worktree read by main first (board.worktreeOf).
      */
-    setRowDone: async (target: { row: OutsideRow; done: boolean } | { rows: OutsideRow[] }, recorded?: () => void) => {
+    setRowDone: async (target: { row: OutsideRow; done: boolean } | { rows: OutsideRow[] }, recorded?: (rows: readonly OutsideRow[]) => void) => {
       // A conservative lower bound on the saved mark. Work that resumes while IPC returns must hold its tree.
       const at = new Date().toISOString()
       // A done mark is not run through act, so it ends the last one's reasons itself.
@@ -728,7 +731,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         const { row, done } = target
         await (row.kind === 'run' ? bridge.sessions.setDone(row.id, done) : bridge.outside.setDone(row.id, done))
       }
-      recorded?.()
+      const rows = 'rows' in target ? target.rows : [target.row]
+      recorded?.(rows)
       if ('row' in target && !target.done) {
         const { row } = target
         // Reopened: it holds its worktree again, and a confirm still waiting on it no longer applies.
@@ -737,7 +741,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         return
       }
       // Every mark must be visible to the shared-worktree check before the first cleanup.
-      const rows = 'rows' in target ? target.rows : [target.row]
       for (const member of rows) doneAt.current.set(member.cardKey, at)
       const seen = new Set<string>()
       for (const member of rows) await cleanWorktree(member, seen)

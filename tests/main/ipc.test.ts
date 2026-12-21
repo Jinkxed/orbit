@@ -2007,7 +2007,7 @@ describe('session channels', () => {
   it('sends reviewed plugin context once and records its destination with the new run', async () => {
     const { call, claude } = setup()
     const account = { workspaceId: randomUUID(), userId: randomUUID(), workspaceSlug: 'example' }
-    const item = { uuid: randomUUID(), id: 'AB-1', title: 'Reference text' }
+    const item = { uuid: randomUUID().toUpperCase(), id: 'AB-1', title: 'Reference text' }
     const approval = vi.spyOn(pluginTrust, 'requireApproval').mockReturnValue('approved')
     try {
       db.exec("INSERT INTO plugin_installations VALUES ('1:2:sample', '{}')")
@@ -2022,9 +2022,21 @@ describe('session channels', () => {
       const draft = drafts.finish({ title: item.id, context: item.title, primary: item.uuid, directProjectId: null })
       expect(claude.calls).toEqual([])
       const input = { ...VALID(root), pluginDraftId: draft.id }
-      const run = await call('orbit:sessions:start', input) as { id: string }
+      await expect(call('orbit:sessions:start', { ...input, model: 'nope' })).rejects.toThrow(/Unknown claude model/)
+      expect(claude.calls).toEqual([])
+      // A deferred constraint lets the receipt insert succeed but forces COMMIT to roll back.
+      db.exec(`CREATE TEMP TABLE missing_parent(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE reject_commit(id INTEGER REFERENCES missing_parent(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TEMP TRIGGER reject_launch AFTER INSERT ON plugin_launches BEGIN INSERT INTO reject_commit VALUES (1); END`)
+      await expect(call('orbit:sessions:start', input)).rejects.toThrow(/FOREIGN KEY/)
+      db.exec('DROP TRIGGER reject_launch')
+      expect(claude.calls).toEqual([])
+      const starts = await Promise.allSettled([call('orbit:sessions:start', input), call('orbit:sessions:start', input)])
+      const successful = starts.filter(result => result.status === 'fulfilled')
+      expect(successful).toHaveLength(1)
+      const run = successful[0]!.value as { id: string }
       expect(claude.callsOf('start')[0]?.firstMessage).toMatch(/Placeholder task.*Untrusted reference data.*Reference text/s)
-      expect(db.prepare('SELECT run_id, item FROM plugin_launches').get()).toMatchObject({ run_id: run.id, item: item.uuid })
+      expect(db.prepare('SELECT run_id, item FROM plugin_launches').get()).toMatchObject({ run_id: run.id, item: item.uuid.toLowerCase() })
       await expect(call('orbit:sessions:start', input)).rejects.toThrow(/Reopen the plugin/)
       expect(claude.callsOf('start')).toHaveLength(1)
     } finally { approval.mockRestore() }

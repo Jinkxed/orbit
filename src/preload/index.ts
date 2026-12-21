@@ -56,6 +56,14 @@ const orbit: OrbitBridge = {
     resolveDelivery: (runId, action, deliverySeq) => ipcRenderer.invoke('orbit:runs:resolveDelivery', runId, action, deliverySeq),
     markSeen: (runId) => ipcRenderer.invoke('orbit:runs:markSeen', runId),
   },
+  tracker: {
+    policy: (scope) => ipcRenderer.invoke('orbit:tracker:policy', scope),
+    savePolicy: (scope, policy) => ipcRenderer.invoke('orbit:tracker:savePolicy', scope, policy),
+    connection: () => ipcRenderer.invoke('orbit:tracker:connection'),
+    connect: (key) => ipcRenderer.invoke('orbit:tracker:connect', key),
+    disconnect: () => ipcRenderer.invoke('orbit:tracker:disconnect'),
+    completedStates: (team) => ipcRenderer.invoke('orbit:tracker:completedStates', team),
+  },
   settings: {
     get: (key) => ipcRenderer.invoke('orbit:settings:get', key),
     set: (key, value) => ipcRenderer.invoke('orbit:settings:set', key, value),

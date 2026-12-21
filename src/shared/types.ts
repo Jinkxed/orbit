@@ -541,6 +541,7 @@ export interface SearchResults extends ListHits {
 
 /** The typed surface preload exposes as window.orbit. */
 export interface OrbitBridge {
+  tracker?: import('./trackerPermissions').TrackerBridge
   portable?: import('./portableAgents').PortableBridge
   /** A packaged copy running from Applications, not from the disk image. */
   readonly inApplications: boolean

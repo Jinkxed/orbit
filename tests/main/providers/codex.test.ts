@@ -9,7 +9,7 @@ import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory 
 import { msg } from '../helpers'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, finalAnswerSince } from '../../../src/main/store/runs'
-import { TICKET_WORKFLOW } from '../../../src/main/sessionTools/mcp'
+import { DEFAULT_TRACKER_GUIDANCE } from '../../../src/main/tickets/policy'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
@@ -21,7 +21,7 @@ useTempOrbitHome()
 
 type Json = Record<string, unknown>
 
-const ticketText = `<orbit_context>\nOrbit ticket workflow\n\n${TICKET_WORKFLOW}\n</orbit_context>`
+const ticketText = `<orbit_context>\nOrbit ticket workflow\n\n${DEFAULT_TRACKER_GUIDANCE}\n</orbit_context>`
 const ticketContext = {
   type: 'text', text: ticketText,
   text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(ticketText) }, placeholder: 'Orbit ticket workflow' }],
@@ -419,6 +419,40 @@ describe('CodexAdapter', () => {
     await waitFor(() => events.filter(({ e }) => e.type === 'notice').length === 2)
     expect(events.filter(({ e }) => e.type === 'notice').at(-1)?.e).toEqual({
       type: 'notice', message: 'Codex automatic review was canceled while reviewing the tool update_ticket in demo_tickets. Stopped by user.',
+    })
+  })
+
+  it('refreshes tracker guidance on each turn and reports a structured tracker refusal', async () => {
+    let guidance = 'Ask to complete a ticket.'
+    const trackerRefused = vi.fn()
+    const { adapter, server, waitFor, types } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, {
+      trackerGuidance: () => guidance, trackerRefused,
+    })
+    await adapter.start(cfg(), msg('Complete the demo ticket'))
+    const read = (method: string) => (server().sent(method)[0]?.params as { input: { text?: string }[] }).input.at(-1)?.text
+    expect(read('turn/start')).toContain(guidance)
+    await waitFor(() => types().includes('turn.started'))
+    server().handlers.set('turn/steer', (params) => ({ turnId: params.expectedTurnId }))
+    guidance = 'Deny ticket completion.'
+    await adapter.send('run-1', msg('Check first'))
+    expect(read('turn/steer')).toContain(guidance)
+    server().emitLine({ method: 'item/autoApprovalReview/completed', params: {
+      threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), reviewId: 'tracker-review',
+      review: { status: 'denied' }, action: { type: 'mcpToolCall', server: 'linear', toolName: 'create_comment' },
+    } })
+    await waitFor(() => trackerRefused.mock.calls.length === 1)
+    expect(trackerRefused).toHaveBeenCalledWith(fixtureThreadId('simple'))
+  })
+
+  it('keeps tracker destinations out of tool-less prompts', async () => {
+    const trackerGuidance = vi.fn(() => 'Example private tracker')
+    const { adapter, server } = setup('simple', {}, (s) => {
+      s.handlers.set('mcpServerStatus/list', () => ({ data: [] }))
+    }, { trackerGuidance })
+    await adapter.start(cfg({ tools: 'none' }), msg('Summarize the supplied text'))
+    expect(trackerGuidance).not.toHaveBeenCalled()
+    expect(server().sent('turn/start')[0]?.params).toMatchObject({
+      input: [{ type: 'text', text: 'Summarize the supplied text', text_elements: [] }],
     })
   })
 

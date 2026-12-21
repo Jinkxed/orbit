@@ -73,12 +73,12 @@ it('requires the saved launch to match the host receipt, including order and des
   try {
     db.exec("INSERT INTO plugin_installations VALUES('123:456:plugin','{}')")
     const records = projectRecords(db,'123:456:plugin',{workspaceId:'w',userId:'me'})
-    const origin = {primary:'00000111-1234-4000-8000-000000000001',directProjectId:null,order:12}
+    const origin = {primary:'11111111-1111-4111-8111-111111111111',directProjectId:null,order:12}
     const origins = new Map([['root', origin]])
     const entry = {...origin,source:'launch',revision:0,related:[]}
     const save = (root: unknown) => records.save({revision:0, book:{entries:{root}}},new Set(['root']),origins)
     expect(() => save({...entry,order:13})).toThrow('conflict')
-    expect(() => save({...entry,primary:'00000111-1234-4000-8000-000000000002'})).toThrow('conflict')
+    expect(() => save({...entry,primary:'22222222-2222-4222-8222-222222222222'})).toThrow('conflict')
     expect(() => save({...entry,related:[entry.primary]})).toThrow('conflict')
     expect(save(entry)).toBe(1)
   } finally { db.close() }

@@ -514,7 +514,7 @@ describe('connector repository trust in Settings', () => {
     }
     const source = pluginKey(row().active.source)
     const link = {
-      primary: '00000111-1234-4000-8000-000000000001', directProjectId: null,
+      primary: '11111111-1111-4111-8111-111111111111', directProjectId: null,
       related: [], source: 'manual', order: 10, revision: 1,
     }
     const accounts = ['first', 'second'].map(userId => {

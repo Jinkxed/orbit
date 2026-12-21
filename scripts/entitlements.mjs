@@ -14,7 +14,7 @@
  *         JIT (Chromium's helper-renderer and helper-gpu entitlements), the keeper Orbit's main entry. Electron starts
  *         the Plugin helper only for a utility process with allowLoadingUnsignedLibraries, which Orbit never sets; it
  *         gets allow-jit for the V8 it would run, not that option's extra permissions.
- *   none  Everything else: the Swift speech and pairing helpers, the Go gateway, node-pty's spawn-helper, Electron's
+ *   none  Everything else: the Swift speech, Dock and pairing helpers, the Go gateway, node-pty's spawn-helper, Electron's
  *         crash handler and app shim loader, Squirrel's ShipIt, and libraries (which carry no entitlements of their own).
  * No executable gets com.apple.security.cs.allow-unsigned-executable-memory: V8 and SwiftShader write code only to
  * MAP_JIT memory, which allow-jit covers.

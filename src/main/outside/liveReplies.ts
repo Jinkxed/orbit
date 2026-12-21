@@ -1,3 +1,4 @@
+import { codexTrackerGuidance } from '../tickets/policy'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
 import { sharedCodex } from '../providers/codex/sharedTerminal'
@@ -122,7 +123,7 @@ export function liveReplies(deps: LiveRepliesDeps): {
     },
     liveness,
     replies: {
-      codexTerminal: sharedCodex(),
+      codexTerminal: sharedCodex(undefined, (id) => codexTrackerGuidance(deps.db, id)),
       codexResume: async (id) => (await deps.codex.sharedResumeCommand?.(id)) ?? null,
       deliveries: new LiveDeliveries(deps.broadcast),
       live: {

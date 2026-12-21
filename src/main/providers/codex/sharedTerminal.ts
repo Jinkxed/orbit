@@ -7,7 +7,7 @@ import { isMissing } from '../../fsErrors'
 import { allPages } from './pages'
 import type { ThreadQueueListResponse } from './protocol/v2/ThreadQueueListResponse'
 import { JsonRpcError, type JsonRpcClient } from '../jsonrpc'
-import { ticketContext, userInput, uuidV7 } from './adapter'
+import { ticketContext, ticketPolicyContext, userInput, uuidV7 } from './adapter'
 import { codexHome } from './lockdown'
 import { checkConnection, loadedThreadIds, timedRequest, trustedCodexSocket } from './server'
 import type { ThreadReadResponse } from './protocol/v2/ThreadReadResponse'
@@ -33,7 +33,7 @@ export interface SharedCodex {
  * its configuration. Inspect and send on the same connection. Codex consumes its own queue when idle.
  * A steer requires the current turn id, and we never retry it as a new turn.
  */
-export function sharedCodex(home = () => codexHome()): SharedCodex {
+export function sharedCodex(home = () => codexHome(), trackerGuidance?: (threadId: string) => string): SharedCodex {
   // A failed probe does not release a thread. Only a confirmed unload or removal of the daemon's
   // endpoint returns it to the usual quiet-period check.
   const verified = new Map<string, string>()
@@ -83,7 +83,7 @@ export function sharedCodex(home = () => codexHome()): SharedCodex {
     state: (id) => withThread(id, async (_, state) => state).catch(() => 'readonly' as const),
     socket: (id) => withThread(id, async (_, state, path) => state === 'readonly' ? null : path).catch(() => null),
     send: async (id, message) => (await withThread(id, async (rpc, state) => {
-      const key = await sendInput(rpc, id, state, message)
+      const key = await sendInput(rpc, id, state, message, trackerGuidance)
       if (key) {
         const queue = pending.get(id) ?? new Map<string, WaitingMessage>()
         queue.set(key, { id: key, text: message.text, at: new Date().toISOString(), files: fileNames(message.images) })
@@ -105,11 +105,11 @@ async function terminalState(rpc: JsonRpcClient, threadId: string): Promise<Term
   return thread.status.activeFlags.length ? 'waiting' : 'active'
 }
 
-async function sendInput(rpc: JsonRpcClient, threadId: string, state: TerminalState, message: UserMessage): Promise<string | null> {
+async function sendInput(rpc: JsonRpcClient, threadId: string, state: TerminalState, message: UserMessage, trackerGuidance?: (threadId: string) => string): Promise<string | null> {
   if (state === 'waiting') throw new Error(CODEX_WAITING)
   if (state === 'readonly') throw new Error(CODEX_MOVED)
   if (message.command) throw new Error('Run slash commands in the shared Codex terminal.')
-  const params = { threadId, clientUserMessageId: uuidV7(), input: [...userInput(message), ticketContext] }
+  const params = { threadId, clientUserMessageId: uuidV7(), input: [...userInput(message), trackerGuidance ? ticketPolicyContext(trackerGuidance(threadId)) : ticketContext] }
   let expectedTurnId: string | undefined
   if (state === 'active') {
     const { data } = await timedRequest<ThreadTurnsListResponse>(rpc, 'thread/turns/list', {

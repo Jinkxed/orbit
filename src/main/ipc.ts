@@ -1,3 +1,5 @@
+import { parseTrackerPolicy, parseTrackerScope, runTrackerGuidance, saveTrackerPolicy, trackerPolicy } from './tickets/policy'
+import { createTrackerWriter } from './tickets/writer'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { slackScreen } from './managedSlack'
@@ -10,7 +12,7 @@ import { writeFileAtomic } from './fsAtomic'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import { BrowserWindow, clipboard, dialog, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, safeStorage, shell } from 'electron'
 import type { IpcMainInvokeEvent, OpenDialogOptions } from 'electron'
 import type { DatabaseSync } from 'node:sqlite'
 import { clipboardImage, lastScreenshot } from './screenshots'
@@ -342,6 +344,8 @@ export interface IpcOptions {
    * they block in, told of run changes by the supervisor's owner.
    */
   sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits; updates?: OrbitUpdateTools }
+  /** Tickets confirmed by the native writer refresh just their owning sessions. */
+  onTrackerTickets?(refs: import('./store/scans').SessionRef[]): void
   /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
   showNotice?: ShowNotice
   pushRename?: PushRename
@@ -443,6 +447,7 @@ export function registerIpc(
     approvals = null,
     sessionTools,
     showNotice,
+    onTrackerTickets,
     pushRename = async () => ({ orbitOnly: false }),
     shells,
     terminals,
@@ -590,6 +595,37 @@ export function registerIpc(
   handle('orbit:runs:markSeen', (_e, runId: string) => {
     if (markOutputSeen(db, runId)) broadcast({ kind: 'sessions', runIds: [runId] })
   })
+
+  const tracker = createTrackerWriter({
+    db, readUsage: outside.readUsage, changed: onTrackerTickets,
+    seal: (key) => {
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('Unlock the macOS Keychain to connect Linear.')
+      return safeStorage.encryptString(key)
+    },
+    unseal: (key) => {
+      try { return safeStorage.decryptString(Buffer.from(key)) }
+      catch { throw new Error('Orbit could not read the Linear key from the macOS Keychain.') }
+    },
+    confirm: async ({ action, workspace, account, team, ticket, description, includesEstimate }, signal) => {
+      const verb = action === 'create' ? 'Create' : 'Complete'
+      const { response } = await dialog.showMessageBox({
+        type: 'question', message: `${verb} a Linear ticket?`,
+        detail: `${workspace} / ${team} as ${account}\n\n${ticket}` +
+          (description ? '\n\n' + description : '') + (includesEstimate ? '\n\nOrbit will also post the estimated API list-price cost if permission remains active.' : ''),
+        buttons: [verb, 'Cancel'], defaultId: 1, cancelId: 1, signal,
+      })
+      return response === 0
+    },
+  })
+  handle('orbit:tracker:policy', (_e, scope: unknown) => trackerPolicy(db, parseTrackerScope(scope)))
+  handle('orbit:tracker:savePolicy', (_e, rawScope: unknown, raw: unknown) => {
+    const scope = parseTrackerScope(rawScope)
+    return saveTrackerPolicy(db, scope, parseTrackerPolicy(scope, raw))
+  })
+  handle('orbit:tracker:connection', () => tracker.status())
+  handle('orbit:tracker:connect', (_e, key: unknown) => tracker.connect(key))
+  handle('orbit:tracker:disconnect', () => tracker.disconnect())
+  handle('orbit:tracker:completedStates', (_e, team: unknown) => tracker.completedStates(team))
 
   // Settings and theme files answer at once, not after the launch check: the renderer reads its theme before first
   // paint, and neither depends on runs. Only keys Orbit knows (settingKeys.ts): the window reads any of them, and writes
@@ -1099,6 +1135,8 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
+      trackerPolicy: (runId) => runTrackerGuidance(db, runId),
+      trackerWrite: (runId, action, args, signal) => ready.then(() => tracker.write(runId, action, args, signal)),
       draft: (runId, args, kind) =>
         ready.then(() => {
           if (!getRun(db, runId)) throw new Error('Unknown session.')

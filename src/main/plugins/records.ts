@@ -55,18 +55,24 @@ export function projectRecords(db: DatabaseSync, source: string, scope: Scope) {
 
 // Called in the same transaction as the native merge, even while a plugin is disabled.
 export function rekeyRecords(db: DatabaseSync, from: string, to: string) {
-  for (const table of ['plugin_records', 'plugin_retained_records']) for (const row of db.prepare(`SELECT rowid,source,payload FROM ${table}`).all()) {
-    const previous = publicRef(String(row.source), from)
-    const next = publicRef(String(row.source), to)
-    if (previous === next) continue
-    const data: Records = JSON.parse(String(row.payload))
-    const { entries } = data.book
-    const old = entries[previous]
-    const existing = entries[next]
-    if (!old && !(isRecord(data.anchor) && data.anchor.ref === previous)) continue
-    if (old && (!existing || (old.source === 'manual' && existing.source !== 'manual'))) entries[next] = old
-    delete entries[previous]
-    if (isRecord(data.anchor) && data.anchor.ref === previous) data.anchor.ref = next
-    db.prepare(`UPDATE ${table} SET revision=revision+1,payload=? WHERE rowid=?`).run(JSON.stringify(data), row.rowid!)
+  if (from === to) return
+  for (const table of ['plugin_records', 'plugin_retained_records']) {
+    // Only bring a saved book into JS if it could contain the old card reference.
+    const candidates = db.prepare(`SELECT rowid,payload FROM ${table} WHERE source=? AND instr(payload, ?)>0`)
+    for (const { source } of db.prepare(`SELECT DISTINCT source FROM ${table}`).all()) {
+      const previous = publicRef(String(source), from)
+      const next = publicRef(String(source), to)
+      for (const row of candidates.all(String(source), previous)) {
+        const data: Records = JSON.parse(String(row.payload))
+        const { entries } = data.book
+        const old = entries[previous]
+        const existing = entries[next]
+        if (!old && !(isRecord(data.anchor) && data.anchor.ref === previous)) continue
+        if (old && (!existing || (old.source === 'manual' && existing.source !== 'manual'))) entries[next] = old
+        delete entries[previous]
+        if (isRecord(data.anchor) && data.anchor.ref === previous) data.anchor.ref = next
+        db.prepare(`UPDATE ${table} SET revision=revision+1,payload=? WHERE rowid=?`).run(JSON.stringify(data), row.rowid!)
+      }
+    }
   }
 }

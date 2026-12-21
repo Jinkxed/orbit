@@ -279,6 +279,7 @@ const CardView = memo(function CardView({
       draggable={dragProps?.draggable && !edit.editing}
       className={className}
       aria-label={line}
+      data-card-key={row.cardKey}
       style={{ '--card-status': COLUMN_LOOK[column].color } as CSSProperties}
     >
       <div className={styles.band}>

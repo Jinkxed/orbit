@@ -1,7 +1,7 @@
 import { Button, DropdownSelect, Text, VerticalTabs } from '@orbit/design-system'
 import {
   ArrowLeft, Blocks, CalendarClock, ChevronRight, FlaskConical, FolderOpen, GitFork,
-  ListChecks, Palette, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, Speech,
+  ListChecks, Palette, ScrollText, ShieldCheck, TicketCheck, SlidersHorizontal, Smartphone, Speech,
 } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
@@ -23,6 +23,7 @@ import { ShiftSettings } from './ShiftSettings'
 import { SuggestedRepliesSetting } from './SuggestedRepliesSetting'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
+import { TrackerSettings } from './TrackerSettings'
 import { VoiceSettings } from './VoiceSettings'
 import { PluginSettings } from './plugins/PluginSettings'
 import { NavigationSettings, type NavigationPreferences } from './NavigationSettings'
@@ -56,6 +57,10 @@ const SECTIONS = [
   {
     value: 'approvals', label: 'Approvals', icon: ShieldCheck,
     description: 'Install a hook to bring tool requests from sessions outside Orbit into Needs you. You still decide which actions to allow.',
+  },
+  {
+    value: 'tracker', label: 'Tracker permissions', icon: TicketCheck, onlyShown: true,
+    description: 'Choose what Orbit sessions can write to issue trackers and whether Linear receives estimated API cost.',
   },
   {
     value: 'delegation', label: 'Delegation', icon: GitFork,
@@ -99,6 +104,8 @@ const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s &&
 export function SettingsPage({
   navigation,
   settings,
+  tracker,
+  chooseTrackerFolder,
   approvalHook,
   chrome,
   phone,
@@ -114,6 +121,8 @@ export function SettingsPage({
 }: {
   navigation: NavigationPreferences
   settings: OrbitBridge['settings']
+  tracker?: OrbitBridge['tracker']
+  chooseTrackerFolder?(): Promise<string | null>
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
   phone: Pick<OrbitBridge, 'mobile' | 'remoteControl' | 'onChange'>
@@ -198,6 +207,8 @@ export function SettingsPage({
             <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
           </>
         )
+      case 'tracker':
+        return tracker && chooseTrackerFolder ? <TrackerSettings bridge={tracker} chooseFolder={chooseTrackerFolder} /> : null
       case 'delegation':
         return <DelegationPanel settings={settings} />
       case 'shifts':

@@ -10,12 +10,13 @@ import type { useOrbit } from '../state/useOrbit'
 import { sideCount } from './SessionCard'
 
 type Save = ReturnType<typeof useOrbit>['setRowDone']
-type Prompt = { cardKey: string; onMarked?: () => void }
+export type OnMarked = (rows: readonly OutsideRow[]) => void
+type Prompt = { cardKey: string; onMarked?: OnMarked }
 
 /** A card's top check can finish the whole family, even if the parent was already marked done on its own. */
 export function useFamilyDone(families: SessionFamily[], save: Save) {
   const [prompt, setPrompt] = useState<Prompt | null>(null)
-  const setDone = async (row: OutsideRow, done: boolean, onMarked?: () => void) => {
+  const setDone = async (row: OutsideRow, done: boolean, onMarked?: OnMarked) => {
     const top = families.find((f) => f.row.id === row.id)
     if (top?.children.some((c) => !c.placement.done)) setPrompt({ cardKey: row.cardKey, onMarked })
     else await save({ row, done }, done ? onMarked : undefined)
@@ -30,15 +31,15 @@ export function useFamilyDone(families: SessionFamily[], save: Save) {
   return { setDone, confirm }
 }
 
-function FamilyDoneConfirm({ family, save, close, onMarked }: { family: SessionFamily; save: Save; close(): void; onMarked?: () => void }) {
+function FamilyDoneConfirm({ family, save, close, onMarked }: { family: SessionFamily; save: Save; close(): void; onMarked?: OnMarked }) {
   const { busy, error, run } = useAction()
   const opener = useRef(document.activeElement)
   const { row, ownPlacement } = family
   const open = family.children.filter((c) => !c.placement.done)
   const working = ownPlacement.column === 'working' || open.some((c) => c.placement.column === 'working')
-  const marked = () => {
+  const marked: OnMarked = (rows) => {
     close()
-    onMarked?.()
+    onMarked?.(rows)
   }
   const markAll = () => {
     const rows = open.map((c) => c.row)

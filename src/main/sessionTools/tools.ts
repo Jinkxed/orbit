@@ -12,7 +12,6 @@ import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
-import { DOT_PARENT_REF } from '../../shared/dot'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { isActive, openKinds, runWorking } from '../../shared/status'
 import { PARENT_NOT_STARTED } from '../../shared/thread'
@@ -31,7 +30,7 @@ import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, star
 import { stmt } from '../store/db'
 import { savedAgentDefault } from '../agents'
 import { noteShiftWorker } from '../store/shifts'
-import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds } from '../store/runs'
+import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds, parentOf } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
@@ -106,29 +105,6 @@ function parseWait(args: Record<string, unknown>): boolean {
   return wait
 }
 
-/**
- * The parent of the session `key` (`provider:nativeRef`) as a key: its newest run's, else that of the outside session
- * Orbit lists on it (a bare native ref of the same provider, as the board reads it); null when neither names one.
- */
-function parentOf(db: DatabaseSync, key: string): string | null {
-  const card = parseCardKey(key)
-  if (card?.kind !== 'session') return null
-  const { provider, nativeRef } = card
-  const run = stmt(db, 'SELECT parent_ref FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(provider, nativeRef) as
-    | { parent_ref: string | null }
-    | undefined
-  if (run?.parent_ref) return sessionParent(run.parent_ref)
-  const outside = stmt(db, 'SELECT parent_ref FROM external_sessions WHERE provider = ? AND native_ref = ?').get(provider, nativeRef) as { parent_ref: string | null } | undefined
-  const parent = sessionParent(outside?.parent_ref ?? null)
-  return parent && sessionRefKey(provider, parent)
-}
-
-/**
- * A recorded parent ref as a session's parent: null for none, and for a dot's local task (DOT_PARENT_REF), which is its
- * own top, since the dot is not a session it is a side session of.
- */
-const sessionParent = (ref: string | null): string | null => (ref && ref !== DOT_PARENT_REF ? ref : null)
-
 /** The key of the top session of the card `run` is on: parent links walked up, through runs and outside sessions alike. */
 export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>): string {
   let top = sessionRefKey(run.provider, run.nativeRef ?? '')
@@ -155,7 +131,7 @@ export function liveUnder(db: DatabaseSync, top: string): Run[] {
  * every run started under one (`runs`, a session resumed in several runs once each), and the outside side sessions
  * Orbit lists (`outside`). Each session is walked once (by its key), so a parent cycle ends.
  */
-function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: SessionRef[]; keys: ReadonlySet<string> } {
+function sessionsUnder(db: DatabaseSync, top: string, limit = Infinity) {
   const runs: Run[] = []
   const outside: SessionRef[] = []
   const visited = new Set([top])
@@ -166,15 +142,20 @@ function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: S
     stack.push(key)
     return true
   }
+  const readLimit = () => Number.isFinite(limit) ? limit - runs.length - outside.length + 1 : -1
   while (stack.length) {
     const key = stack.pop()!
-    for (const child of listChildRuns(db, key)) {
+    for (const child of listChildRuns(db, key, readLimit())) {
+      if (runs.length + outside.length === limit) return { runs, outside, keys: visited, truncated: true }
       runs.push(child)
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
-    for (const child of outsideChildren(db, key)) if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
+    for (const child of outsideChildren(db, key, readLimit())) {
+      if (runs.length + outside.length === limit) return { runs, outside, keys: visited, truncated: true }
+      if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
+    }
   }
-  return { runs, outside, keys: visited }
+  return { runs, outside, keys: visited, truncated: false }
 }
 
 /** The folders of the session `key`: its newest run's folder and extra folders, else the outside session's folder. */
@@ -226,10 +207,10 @@ function readScope(db: DatabaseSync, home: string, run: Run): ReadScope {
 const holdsPlace = (child: Run, now: number): boolean => (isActive(child.status) ? runTurnLive(child, now) : runWorking(child, now))
 
 /** The outside sessions Orbit lists that were started under the session `key`. */
-function outsideChildren(db: DatabaseSync, key: string): SessionRef[] {
+function outsideChildren(db: DatabaseSync, key: string, limit = -1): SessionRef[] {
   const card = parseCardKey(key)
   if (card?.kind !== 'session') return []
-  const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ?').all(card.provider, card.nativeRef) as { native_ref: string }[]
+  const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ? ORDER BY rowid LIMIT ?').all(card.provider, card.nativeRef, limit) as { native_ref: string }[]
   return rows.map((r) => ({ provider: card.provider, nativeRef: r.native_ref }))
 }
 
@@ -783,39 +764,46 @@ type Side = SessionRef | (Omit<SessionRef, 'nativeRef'> & { nativeRef: string | 
  */
 export async function sessionCostText(db: DatabaseSync, runId: string, readUsage: ReadUsage): Promise<string> {
   const run = callingRun(db, runId, COST_REFUSALS)
-  const own = sessionRefKey(run.provider, run.nativeRef)
-  const { runs, outside } = sessionsUnder(db, own)
-  // Each side session once: a run of its own session by its key, one with no session yet by its run.
-  const sides = new Map<string, Side>()
-  for (const r of runs) {
-    const key = r.nativeRef ? sessionRefKey(r.provider, r.nativeRef) : r.id
-    if (key !== own && !sides.has(key)) sides.set(key, { provider: r.provider, nativeRef: r.nativeRef, run: r })
-  }
-  for (const ref of outside) {
-    const key = sessionRefKey(ref.provider, ref.nativeRef)
-    if (!sides.has(key)) sides.set(key, ref)
-  }
-  const refs = [run, ...sides.values()].flatMap(({ provider, nativeRef }) => (nativeRef ? [{ provider, nativeRef }] : []))
-  const failed = await readUsage(refs).then(
-    () => false,
-    () => true,
-  )
-  const priced = (provider: Provider, nativeRef: string | null) => (nativeRef ? costOfSession(db, provider, nativeRef) : NONE_PRICED)
-  const sideCosts = [...sides.values()]
-    .map((s) => ('run' in s ? runCost(priced(s.provider, s.nativeRef), s.run) : rowCost(priced(s.provider, s.nativeRef), s.provider, s.nativeRef)))
-    .filter((c) => c !== undefined)
-  const ownCost = rowCost(priced(run.provider, run.nativeRef), run.provider, run.nativeRef)!
-  const cost = failed ? { ...ownCost, partial: true } : ownCost
+  const snapshot = await sessionCostSnapshot(db, run, readUsage)
+  const { cost, sideCosts, failed } = snapshot
   const partial = [cost, ...sideCosts].some((c) => c.partial)
   const lines = costLines(cost, sideCosts)
   if (!lines.length) lines.push(`${formatUsd(0)} at API prices${partial ? ' so far' : ''}`)
   if (sideCosts.length) lines.push(`This session and its ${sideCosts.length} side session${sideCosts.length === 1 ? '' : 's'}.`)
-  // The text goes into a shared ticket: why the read fell short stays in Orbit's log (the scan logged each failure), as
-  // it names local paths and session ids.
   if (failed) lines.push('Some of its records could not be read, so this is a figure so far.')
   // A figure with no dollars in it ("Cost not known for ...") carries no "so far" of its own: said apart.
   else if (partial && !lines[0]!.includes(' so far')) lines.push('Some of its records are still being read, so this may change.')
   return lines.join('\n')
+}
+
+/** A scoped estimate's inputs. Filter side sessions again after reading, since sharing can be revoked during a read. */
+export async function sessionCostSnapshot(
+  db: DatabaseSync, run: Run & { nativeRef: string }, readUsage: ReadUsage,
+  options?: { limit: number; include?: (ref: SessionRef) => boolean },
+) {
+  const own = sessionRefKey(run.provider, run.nativeRef)
+  const family = !options || options.include ? sessionsUnder(db, own, options?.limit) : null
+  const sides = new Map<string, Side>()
+  for (const child of family?.runs ?? []) {
+    const key = child.nativeRef ? sessionRefKey(child.provider, child.nativeRef) : child.id
+    if (key !== own && !sides.has(key)) sides.set(key, { provider: child.provider, nativeRef: child.nativeRef, run: child })
+  }
+  for (const ref of family?.outside ?? []) {
+    const key = sessionRefKey(ref.provider, ref.nativeRef)
+    if (!sides.has(key)) sides.set(key, ref)
+  }
+  const eligible = (side: Side) => !options || (!!side.nativeRef && options.include?.({ provider: side.provider, nativeRef: side.nativeRef }))
+  const approved = [...sides.values()].filter(eligible)
+  const refs = [run, ...approved].flatMap(({ provider, nativeRef }) => nativeRef ? [{ provider, nativeRef }] : [])
+  const failed = await readUsage(refs).then(() => false, () => true)
+  const priced = (provider: Provider, nativeRef: string | null) => nativeRef ? costOfSession(db, provider, nativeRef) : NONE_PRICED
+  const included = approved.filter(eligible)
+  const sideCosts = included
+    .map((s) => 'run' in s ? runCost(priced(s.provider, s.nativeRef), s.run) : rowCost(priced(s.provider, s.nativeRef), s.provider, s.nativeRef))
+    .filter((c) => c !== undefined)
+  const ownCost = rowCost(priced(run.provider, run.nativeRef), run.provider, run.nativeRef)!
+  const partial = failed || !!family?.truncated || included.length !== sides.size
+  return { cost: partial ? { ...ownCost, partial: true } : ownCost, sideCosts, failed }
 }
 
 const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()

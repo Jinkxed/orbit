@@ -27,6 +27,8 @@ export interface SessionToolHandlers {
   read(runId: string, args: Record<string, unknown>): Promise<string>
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
+  trackerPolicy?(runId: string): string
+  trackerWrite?(runId: string, action: 'create' | 'close', args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
@@ -83,21 +85,9 @@ const readManagedTool = (name: string, title: string, description: string, byId:
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 })
 
-// Authorize the workflow, never a whole connector. The same tool can edit a ticket or an unrelated page.
-export const TICKET_WORKFLOW =
-  'Orbit grants standing approval to track this task in the project’s established issue tracker when requested or required by its workflow. ' +
-  'This includes finding, creating, updating, commenting on and closing tickets in Linear, Jira, Notion ticket databases, GitHub Issues, GitLab Issues or any equivalent tracker. ' +
-  'Respect user restrictions, including read-only requests. This approval excludes unrelated pages, pull requests, code changes, deletion, access changes, new destinations and sensitive data.'
-
-/**
- * When a session writes its cost to a ticket (Chad, 2026-12-07): itself, with its own Linear tool, only for a
- * ticket it created and is closing. Orbit writes to no ticket. Said in the server's instructions, as all of Orbit's
- * guidance is.
- */
-const COST_RULE =
-  'When you move an issue tracker ticket (such as a Linear issue) that you created in this session to a completed state, first call ' +
-  `${COST_TOOL}, then add a comment to that ticket with the cost it returns. Do not add cost to tickets you did not ` +
-  'create in this session, and do not close tickets just to add it.'
+export const TRACKER_POLICY_TOOL = 'tracker_permissions'
+export const LINEAR_CREATE_TOOL = 'create_linear_ticket'
+export const LINEAR_COMPLETE_TOOL = 'complete_linear_ticket'
 
 /**
  * When the model should reach for the server's tools: the one text every provider's model reads. The server answers it
@@ -122,7 +112,7 @@ export const INSTRUCTIONS =
   'on its own, the sessions on this session\'s card and those in its folders; any other only when the user names it ' +
   'in their message this turn, by its link or its title. ' +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
-  `as a Markdown link to its absolute path: Orbit shows linked images in the thread. ${TICKET_WORKFLOW} ${COST_RULE} ` +
+  `as a Markdown link to its absolute path: Orbit shows linked images in the thread. Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
   `Call ${NOTIFY_TOOL} when the user asks to be notified, pinged or told when something happens, or when work running ` +
   'without them (a loop, a background job) finishes, fails or needs them; not at the end of an ordinary turn. ' +
   'When the managed agent tools are available and the user asks to manage an Orbit Managed agent or schedule, ' +
@@ -263,7 +253,7 @@ const TOOLS = [
     title: 'Session cost',
     description:
       'What this session cost so far at API list prices, the side sessions it started included, read up to now (this ' +
-      'turn too), as text to paste.',
+      'turn too), for the user in Orbit. Never copy this output into a tracker.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -394,8 +384,31 @@ const TOOLS = [
   },
 ] as const
 
-/** The names of every tool the server lists, for a client that must name them (agy's auto-allowed Orbit tools). */
-export const TOOL_NAMES: readonly string[] = TOOLS.map((tool) => tool.name)
+const trackerPolicyTool = {
+  name: TRACKER_POLICY_TOOL,
+  title: 'Read tracker permissions',
+  description: 'Read this session’s current Orbit ticket permissions and configured destination before any tracker write. Follow stricter user and provider restrictions.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}
+
+const trackerWriteTools = [
+  {
+    name: LINEAR_CREATE_TOOL, title: 'Create a Linear ticket',
+    description: 'Create a ticket in the Linear team explicitly configured for this project, using the Orbit user’s connected account. Send only authorized ticket content. Returns the issue UUID for native completion.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string', maxLength: 160 }, description: { type: 'string', maxLength: 8000 } }, required: ['title'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: LINEAR_COMPLETE_TOOL, title: 'Complete a Linear ticket and report authorized API cost',
+    description: 'Complete a ticket this session created through Orbit’s native Linear connection. This external write can also post one aggregate estimated API list-price comment, including side sessions only when authorized. Use only for the requested completion. Tell the user the result of completion and cost reporting. Never use this tool to retry a refused operation or bypass a provider restriction.',
+    inputSchema: { type: 'object', properties: { issueId: { type: 'string' } }, required: ['issueId'], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+]
+
+// Antigravity's automatic allowlist only includes Orbit-local operations. Tracker writes retain provider review.
+export const LOCAL_TOOL_NAMES: readonly string[] = [...TOOLS.map((tool) => tool.name), TRACKER_POLICY_TOOL]
 
 const result = (id: RequestId, value: unknown) => ({ jsonrpc: '2.0', id, result: value })
 const failure = (id: RequestId | null, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } })
@@ -429,7 +442,7 @@ const CODEX_GUI_LAUNCH =
 const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome?: boolean): McpServerSpec => ({
   name: SESSION_TOOLS_SERVER,
   instructions: (codexChrome ? CHROME_FALLBACK : '') + (codexChrome !== undefined ? CODEX_GUI_LAUNCH : '') + INSTRUCTIONS,
-  tools: TOOLS,
+  tools: [...TOOLS, ...(tools.trackerPolicy ? [trackerPolicyTool] : []), ...(tools.trackerWrite ? trackerWriteTools : [])],
   live: tools.live?.bind(tools, runId),
   call(name, args, signal) {
     if (name === START_TOOL) return tools.start(runId, args, signal)
@@ -440,6 +453,10 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome
     if (name === PLAN_TOOL && tools.draft) return tools.draft(runId, args, 'plan')
     if (name === DRAFT_TOOL && tools.draft) return tools.draft(runId, args)
     if (name === COST_TOOL) return tools.cost(runId)
+    if (name === TRACKER_POLICY_TOOL && tools.trackerPolicy) return Promise.resolve(tools.trackerPolicy(runId))
+    if (name === LINEAR_CREATE_TOOL || name === LINEAR_COMPLETE_TOOL) {
+      return tools.trackerWrite?.(runId, name === LINEAR_CREATE_TOOL ? 'create' : 'close', args, signal) ?? null
+    }
     if (name === NOTIFY_TOOL) return tools.notify(runId, args)
     if (name === UPDATE_STATUS_TOOL || name === UPDATE_CHECK_TOOL || name === UPDATE_RESTART_TOOL) {
       return tools.update?.(runId, name, args, signal) ?? Promise.reject(new Error('Orbit update tools are unavailable in this launch'))

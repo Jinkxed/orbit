@@ -1,3 +1,4 @@
+import { isTrackerWriteTool } from '../../tickets/policy'
 import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -14,7 +15,7 @@ import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
 import { assertNotStopped, RequestChangedError, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
-import { INSTRUCTIONS, TOOL_NAMES } from '../../sessionTools/mcp'
+import { INSTRUCTIONS, LOCAL_TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
 import { sameFolders } from '../../../shared/extraFolders'
 import { TERMINAL_STILL_ENDING } from '../../../shared/terminal'
@@ -25,6 +26,7 @@ import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkd
 import { readGeminiHistory } from './transcript'
 
 export interface GeminiAdapterOptions {
+  trackerRefused?(sessionId: string): void
   /** Defaults to ORBIT_GEMINI_BIN, then the first `agy` on Orbit's PATH. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -85,8 +87,8 @@ interface PermissionToolCall {
 /** The orbit server's instructions as agy takes an addition to a session's system prompt (sessionParams). */
 const ORBIT_INSTRUCTIONS_META = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
 
-/** agy's names for the Orbit server's tools, every one it lists: `mcp_<server>_<tool>` (seen live). */
-const ORBIT_TOOLS = new Set(TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
+/** agy's names for the Orbit server's tools, the ones eligible for Orbit’s Auto allowlist: `mcp_<server>_<tool>` (seen live). */
+const ORBIT_TOOLS = new Set(LOCAL_TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
 
 /** Whether a permission request's tool call is one of Orbit's own session tools. */
 const isOrbitTool = (name: unknown): boolean => typeof name === 'string' && ORBIT_TOOLS.has(name)
@@ -596,6 +598,9 @@ export class GeminiAdapter implements ProviderAdapter {
     this.requests.delete(key)
     this.answered.add(key)
     req.conn.permissionDeliveries.delete(req.rpcId)
+    const sessionId = this.sessions.get(runId)?.sessionId
+    const params = req.request.params as { toolCall?: PermissionToolCall }
+    if (sessionId && answer.decision === 'decline' && isTrackerWriteTool(params.toolCall?.name)) this.opts.trackerRefused?.(sessionId)
     settle(req.conn.rpc, req.rpcId, option ? selected(option) : CANCELLED)
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }

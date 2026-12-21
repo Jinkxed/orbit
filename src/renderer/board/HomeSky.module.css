@@ -4,23 +4,21 @@
   z-index: -1;
   overflow: clip;
   pointer-events: none;
-  container-type: inline-size;
+  container-type: size;
   color: var(--fg-primary);
+  --center-x: 49.5%;
+  --center-y: 57%;
+  --warm: light-dark(#be601d, #ffd496);
   background:
     radial-gradient(ellipse at 62% 56%, color-mix(in srgb, var(--fg-accent-blue) 5%, transparent), transparent 65%),
     radial-gradient(ellipse at 20% 70%, color-mix(in srgb, var(--fg-accent-lilac) 5%, transparent), transparent 55%);
 }
 
-.sky::before {
-  content: '';
+.stars {
   position: absolute;
-  inset: -16%;
-  transform: rotate(8deg);
+  width: 100%;
+  height: 100%;
   opacity: 0.23;
-  background:
-    radial-gradient(circle, currentColor 0.7px, transparent 1.4px) 0 0 / 173px 213px,
-    radial-gradient(circle, currentColor 0.5px, transparent 1px) 37px 11px / 103px 127px,
-    radial-gradient(circle, currentColor 1px, transparent 1.7px) 11px 59px / 239px 263px;
 }
 
 /* Fade the edges without masking the moving layers as a group. */
@@ -31,11 +29,51 @@
   background: linear-gradient(var(--bg-base), transparent 22%, transparent 78%, var(--bg-base) 96%);
 }
 
-/* Tilt the orbital plane, then undo its foreshortening on the planets themselves. */
+.sun,
 .system {
   position: absolute;
-  left: 52%;
-  top: 50%;
+  left: var(--center-x);
+  top: var(--center-y);
+}
+
+.sun {
+  width: clamp(18px, 1.6cqw, 28px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  color: var(--warm);
+  background: radial-gradient(circle, var(--fg-primary) 32%, currentColor 63%, transparent 72%);
+  opacity: 0.22;
+}
+
+.sun::before,
+.sun::after {
+  content: '';
+  position: absolute;
+  inset: -510%;
+  border-radius: 50%;
+}
+
+.sun::before {
+  background:
+    radial-gradient(circle, transparent 7%, currentColor 8%, transparent 9%),
+    radial-gradient(circle, currentColor 6%, transparent 19%),
+    radial-gradient(circle, currentColor, transparent 65%);
+  opacity: 0.49;
+}
+
+.sun::after {
+  inset: -330%;
+  background:
+    radial-gradient(ellipse 48% 1.3%, currentColor, transparent),
+    radial-gradient(ellipse 1.3% 48%, currentColor, transparent),
+    repeating-conic-gradient(from 3deg, color-mix(in srgb, currentColor 60%, transparent) 0deg, transparent 3deg 9deg);
+  mask-image: radial-gradient(circle, black 8%, transparent 37%);
+  opacity: 0.86;
+}
+
+/* Tilt one common plane, then undo its foreshortening on each planet. */
+.system {
   transform: rotate(-12deg) scaleY(0.5);
 }
 
@@ -45,54 +83,98 @@
   aspect-ratio: 1;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 8%, transparent);
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, currentColor 8%, transparent);
 }
 
 .inner {
-  --radius: 15cqw;
+  --radius: min(15cqw, 29cqh);
   --size: 2.3cqw;
-  --planet: var(--status-needs-you);
+  --planet: var(--warm);
   --period: 140s;
-  --phase: -17s;
+  --phase: -20s;
 }
 
 .middle {
-  --radius: 36cqw;
-  --size: 5.4cqw;
-  --planet: var(--fg-accent-lilac);
+  --radius: min(36cqw, 70cqh);
+  --size: 6.3cqw;
+  --planet: light-dark(#7041c6, #b29af9);
   --period: 240s;
-  --phase: -120s;
+  --phase: -124s;
 }
 
 .outer {
-  --radius: 46cqw;
-  --size: 3.8cqw;
-  --planet: var(--fg-accent-blue);
+  --radius: min(46cqw, 90cqh);
+  --size: 4.1cqw;
+  --planet: light-dark(#196cb0, #64baff);
   --period: 360s;
-  --phase: -218s;
+  --phase: -217s;
 }
 
-.system span {
+.world {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: clamp(16px, var(--size), 90px);
+  width: clamp(16px, var(--size), 100px);
   aspect-ratio: 1;
-  border-radius: 50%;
-  --tint: color-mix(in srgb, var(--planet) 19%, var(--bg-base));
-  --glint: color-mix(in srgb, currentColor 19%, var(--bg-base));
-  background: radial-gradient(circle at 28% 23%, var(--glint), var(--tint) 45%, var(--bg-base) 96%);
   animation: orbit var(--period) linear var(--phase) infinite;
 }
 
-.middle span::after {
+.globe {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: clip;
+  background: var(--bg-base);
+}
+
+/* Keep the surface opaque to stars and orbit lines, but mix in only 19% of the artwork. */
+.globe::before,
+.globe::after {
   content: '';
   position: absolute;
-  inset: 36% -36%;
-  border: 0.3cqw solid color-mix(in srgb, var(--planet) 24%, transparent);
+  inset: 0;
   border-radius: 50%;
-  transform: rotate(-10deg);
-  mask-image: radial-gradient(ellipse 30% 180% at 50% 0, transparent 22%, black 26%);
+}
+
+.globe::before {
+  background: var(--planet);
+  opacity: 0.19;
+}
+
+.middle .globe::before {
+  transform: rotate(-12deg);
+  background: radial-gradient(ellipse 80% 45% at 50% 0%,
+    var(--fg-primary), var(--planet) 62%, var(--fg-primary) 66%, var(--planet) 68% 87%,
+    var(--fg-primary) 89% 95%, var(--planet) 96% 113%, var(--fg-primary) 115%,
+    var(--planet) 118% 142%, var(--fg-primary) 146%, var(--planet) 149% 178%,
+    var(--fg-primary) 180% 185%, var(--planet) 188%);
+}
+
+.outer .globe::before {
+  transform: rotate(28deg);
+  background:
+    radial-gradient(ellipse 65% 19% at 22% 65%, transparent 65%, var(--fg-primary) 78%, transparent 86%),
+    radial-gradient(ellipse 84% 28% at 75% 15%, var(--planet) 50%, var(--fg-primary) 60%, transparent 91%),
+    linear-gradient(var(--planet), var(--fg-primary) 57%, var(--planet) 62%);
+}
+
+/* Rotate the light independently of the surface to keep the sunlit limb facing inward. */
+.globe::after {
+  background: radial-gradient(circle at 2% 50%, color-mix(in srgb, var(--fg-primary) 15%, transparent),
+    transparent 31%, color-mix(in srgb, var(--bg-base) 78%, transparent) 69%, var(--bg-base));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--planet) 10%, transparent);
+  animation: sunlight var(--period) linear var(--phase) infinite;
+}
+
+.rings {
+  position: absolute;
+  /* Rasterize fine rings at twice their displayed size before the tilt. */
+  inset: 0 -150%;
+  width: 400%;
+  height: 100%;
+  transform: rotate(-12deg) scale(0.5);
+  color: color-mix(in srgb, var(--planet) 67%, var(--fg-primary));
+  opacity: 0.24;
 }
 
 @keyframes orbit {
@@ -100,12 +182,88 @@
   to { transform: translate(-50%, -50%) rotate(1turn) translateX(var(--radius)) rotate(-1turn) scaleY(2); }
 }
 
-.sky[data-paused='true'] span {
+/* Angles on the projected ellipse, atan2(0.5 sin θ, cos θ). */
+@keyframes sunlight {
+  0% { transform: rotate(0deg); }
+  12.5% { transform: rotate(26.565deg); }
+  25% { transform: rotate(90deg); }
+  37.5% { transform: rotate(153.435deg); }
+  50% { transform: rotate(180deg); }
+  62.5% { transform: rotate(206.565deg); }
+  75% { transform: rotate(270deg); }
+  87.5% { transform: rotate(333.435deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.meteor,
+.comet {
+  position: absolute;
+  width: 11cqw;
+  height: 2px;
+  border-radius: 50%;
+  transform-origin: left center;
+  background: linear-gradient(to right, currentColor, transparent);
+  opacity: 0;
+}
+
+.meteor::before,
+.comet::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 4px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px 1px currentColor;
+}
+
+.meteor {
+  top: 24%;
+  left: 1%;
+  rotate: 216deg;
+  animation: shoot 23s linear -20s infinite;
+}
+
+.comet {
+  top: 35%;
+  left: 103%;
+  rotate: -14deg;
+  width: 18cqw;
+  color: color-mix(in srgb, var(--fg-primary), var(--fg-accent-blue));
+  animation: drift 57s linear -47s infinite;
+}
+
+.comet::after {
+  content: '';
+  position: absolute;
+  inset: -8px 0;
+  background: linear-gradient(to right, currentColor, transparent);
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+  opacity: 0.35;
+}
+
+@keyframes shoot {
+  0% { transform: translateX(0); opacity: 0; }
+  1% { opacity: 0.22; }
+  5%, 100% { transform: translateX(-36cqw); opacity: 0; }
+}
+
+@keyframes drift {
+  0% { transform: translateX(0); opacity: 0; }
+  3%, 18% { opacity: 0.18; }
+  22%, 100% { transform: translateX(-127cqw); opacity: 0; }
+}
+
+.sky[data-paused='true'] *,
+.sky[data-paused='true'] *::after {
   animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .system span {
+  .sky *,
+  .sky *::after {
     animation-play-state: paused;
   }
 }

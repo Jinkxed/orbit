@@ -29,7 +29,7 @@ extraResources:
     to: Assets.car
   - from: resources/bin
     to: bin
-    filter: [orbit-pairing, orbit-mobile, Tailcat-LICENSE]
+    filter: [orbit-dock, orbit-pairing, orbit-mobile, Tailcat-LICENSE]
   - from: resources/bin/orbit-speech
     to: bin/orbit-speech
 protocols:

@@ -35,6 +35,7 @@ export function compileProfile(config: ConnectorProfile) {
       ...(account.workspaceSlug && { url: config.origin + '/' + account.workspaceSlug }) }
     const op = config.operations.find(o => o.name === operation)!
     const variant = op.variants[index]!
+    const names: string[] = []
     function row(value: unknown) {
       if (!isRecord(value)) throw new Error('Invalid connector row')
       const out = project(value, variant.fields) as Record<string, unknown>
@@ -50,18 +51,23 @@ export function compileProfile(config: ConnectorProfile) {
         }
       }
       const name = variant.remember && trimmedText(out[variant.remember])
-      if (name && name.length <= 256) {
+      if (name && name.length <= 256) names.push(name)
+      return out
+    }
+    // Publish selectors only after every row and the continuation have passed validation.
+    function commit(result: Record<string, unknown>) {
+      for (const name of names) {
         if (observed.size >= 1024) observed.delete(observed.values().next().value!)
         observed.add(name)
       }
-      return out
+      return result
     }
-    if (!op.rows) return row(data)
+    if (!op.rows) return commit(row(data))
     const items = data[op.rows]
     const cursor = data.hasNextPage === true ? trimmedText(data.cursor) : null
     if (!Array.isArray(items) || items.length > (typeof args.limit === 'number' ? args.limit : 250) ||
         typeof data.hasNextPage !== 'boolean' || (data.hasNextPage && !cursor)) throw new Error('Invalid connector page')
-    return { [op.rows]: items.map(row), hasNextPage: data.hasNextPage, ...next(cursor || null) }
+    return commit({ [op.rows]: items.map(row), hasNextPage: data.hasNextPage, ...next(cursor || null) })
   }
   return {
     tools: config.operations.map(op => config.name + '.' + op.name),

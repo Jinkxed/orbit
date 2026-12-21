@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
-import { sessionCardKey } from '../../shared/board'
+import { parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
+import { DOT_PARENT_REF } from '../../shared/dot'
 import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../shared/extraFolders'
 import { isObserved, startedIn } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
@@ -904,9 +905,32 @@ export function runStates(db: DatabaseSync, runIds: string[]): Map<string, Pick<
   return out
 }
 
+/**
+ * The parent of the session `key` (`provider:nativeRef`) as a key: its newest run's, else that of the outside session
+ * Orbit lists on it (a bare native ref of the same provider, as the board reads it); null when neither names one.
+ */
+export function parentOf(db: DatabaseSync, key: string): string | null {
+  const card = parseCardKey(key)
+  if (card?.kind !== 'session') return null
+  const { provider, nativeRef } = card
+  const run = stmt(db, 'SELECT parent_ref FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(provider, nativeRef) as
+    | { parent_ref: string | null }
+    | undefined
+  if (run?.parent_ref) return sessionParent(run.parent_ref)
+  const outside = stmt(db, 'SELECT parent_ref FROM external_sessions WHERE provider = ? AND native_ref = ?').get(provider, nativeRef) as { parent_ref: string | null } | undefined
+  const parent = sessionParent(outside?.parent_ref ?? null)
+  return parent && sessionRefKey(provider, parent)
+}
+
+/**
+ * A recorded parent ref as a session's parent: null for none, and for a dot's local task (DOT_PARENT_REF), which is its
+ * own top, since the dot is not a session it is a side session of.
+ */
+const sessionParent = (ref: string | null): string | null => (ref && ref !== DOT_PARENT_REF ? ref : null)
+
 /** The runs started under the session `parentRef` (`provider:nativeRef`, sessionRefKey), oldest first. */
-export function listChildRuns(db: DatabaseSync, parentRef: string): Run[] {
-  return (stmt(db, `${RUN_SELECT} WHERE r.parent_ref = ? ORDER BY r.started_at, r.rowid`).all(parentRef) as unknown as RunRow[]).map(toRun)
+export function listChildRuns(db: DatabaseSync, parentRef: string, limit = -1): Run[] {
+  return (stmt(db, `${RUN_SELECT} WHERE r.parent_ref = ? ORDER BY r.started_at, r.rowid LIMIT ?`).all(parentRef, limit) as unknown as RunRow[]).map(toRun)
 }
 
 

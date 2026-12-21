@@ -20,6 +20,7 @@ const PACKAGED: [string, keyof typeof ENTITLEMENTS][] = [
   ['Contents/Frameworks/Orbit Helper (Plugin).app/Contents/MacOS/Orbit Helper (Plugin)', 'jit'],
   ['Contents/Frameworks/Orbit Keeper Helper.app/Contents/MacOS/Orbit Keeper Helper', 'jit'],
   ['Contents/Resources/bin/orbit-speech', 'none'],
+  ['Contents/Resources/bin/orbit-dock', 'none'],
   ['Contents/Resources/bin/orbit-pairing', 'none'],
   ['Contents/Resources/bin/orbit-mobile', 'none'],
   ['Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper', 'none'],

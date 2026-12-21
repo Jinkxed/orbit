@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { gt } from 'semver'
 import { type InstalledPlugin, type PluginPreview, type PluginTrustMode, type PluginTrustStatus, pluginKey, samePluginSource } from '../../shared/plugins/install'
+import { serialByKey } from '../serial'
 import { installationRevision, type PluginInstallation, type PluginStore, type VerifiedBundle } from '../store/plugins'
 import { readPluginArchive } from './archive'
 import { GitHubPlugins, type GitHubRelease } from './github'
@@ -26,7 +27,7 @@ const REQUEST_TIME_MS = 25_000
 
 export class PluginInstaller {
   private reviews = new WeakMap<object, Review>()
-  private queue = Promise.resolve<unknown>(undefined)
+  private readonly queue = serialByKey<void>()
   private recovered?: Promise<void>
 
   constructor(
@@ -43,12 +44,10 @@ export class PluginInstaller {
   }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(async () => {
+    return this.queue(undefined, async () => {
       await this.ready()
       return work()
     })
-    this.queue = next.catch(() => {})
-    return next
   }
 
   async list(): Promise<InstalledPlugin[]> {

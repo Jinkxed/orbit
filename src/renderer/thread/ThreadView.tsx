@@ -1,3 +1,5 @@
+import { TrackerSessionSettings } from '../TrackerSettings'
+import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
@@ -1038,6 +1040,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
   )
   const host = modelRoute(data.run?.model, data.provider) ?? data.provider
   const sync = syncLine(data, orbitOnly)
+  const trackerSession = bridge.tracker && data.sessionLink ? parseOrbitUrl(data.sessionLink) : null
   const folders = data.folder ? folderSummary(data.folder, data.extraFolders) : null
   return (
     <header className={styles.header}>
@@ -1065,6 +1068,9 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
               data.title
             )}
           </Text>
+        )}
+        {bridge.tracker && trackerSession && isCliProvider(trackerSession.provider) && (
+          <TrackerSessionSettings bridge={bridge.tracker} provider={trackerSession.provider} nativeRef={trackerSession.ref} />
         )}
         {data.opensIn && (
           <HoverTooltip content={`Open in ${PROVIDER_LABEL[data.opensIn]}`} focusable={false}>

@@ -1,0 +1,20 @@
+.path {
+  overflow-wrap: anywhere;
+}
+
+.fields {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
+.dialog {
+  width: min(540px, calc(100vw - 2 * var(--padding-2xl)));
+}
+
+.dialogBody {
+  position: relative;
+  max-height: calc(100dvh - 4 * var(--padding-2xl));
+  overflow: auto;
+}

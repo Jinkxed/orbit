@@ -456,3 +456,95 @@
 .hostOff.hostOff {
   opacity: 0.4;
 }
+
+.card:has(> .victoryLap) {
+  position: relative;
+}
+
+.victoryLap {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  animation: victoryLapFade 850ms linear both;
+}
+
+.victoryLap.departed {
+  position: fixed;
+  border-radius: var(--border-radius-sm);
+  background: var(--bg-base);
+  color: var(--status-recent);
+  box-shadow: inset 0 0 0 1px #50eab255, inset 0 0 16px #50eab21a;
+  display: grid;
+  align-items: center;
+}
+
+.departed::before {
+  content: '✓  ' attr(data-title);
+  padding-inline: var(--padding-md);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.victoryLap > i {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max(1px, calc(4px - var(--particle) * 0.24px));
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #6af6bc;
+  box-shadow: 0 0 5px #19cb9c;
+  opacity: calc(1 - var(--particle) * 0.063);
+  offset-path: inset(0 round var(--border-radius-sm));
+  offset-rotate: auto;
+  animation: victoryLapTravel 720ms linear calc(var(--particle) * 9ms) both;
+}
+
+.victoryLap > i:first-child {
+  width: 6px;
+  background: #c6ffea;
+  box-shadow: 0 0 4px 2px #50eab2, 0 0 12px 3px #19cb9c;
+}
+
+.victoryLap > i:first-child::before {
+  content: '';
+  position: absolute;
+  right: 50%;
+  top: 25%;
+  width: 22px;
+  height: 50%;
+  background: linear-gradient(to left, #98ffdf, transparent);
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+}
+
+.victoryLap > i:nth-child(3n + 2) {
+  background: #f5ffff;
+  box-shadow: 0 0 5px #6f9ee8;
+  transform: translate(1px, 2px);
+}
+
+.victoryLap > i:nth-child(3n + 3) {
+  background: #a8d6ff;
+  box-shadow: 0 0 4px #6f9ee8;
+  transform: translate(-2px, -1px);
+}
+
+@keyframes victoryLapTravel {
+  from { offset-distance: 0%; visibility: hidden; }
+  0.01% { visibility: visible; }
+  to { offset-distance: 100%; }
+}
+
+@keyframes victoryLapFade {
+  0% { opacity: 0; }
+  5%, 81% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .victoryLap {
+    display: none;
+  }
+}

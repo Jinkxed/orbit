@@ -1,7 +1,6 @@
 /**
- * Linear tickets a session created, as Orbit reads them from the session's own tool calls and results (Orbit holds no
- * Linear connection of its own). Their state comes from any later Linear call a session makes and from the periodic
- * read-only housekeeping lookup.
+ * Linear tickets a session created. Orbit records confirmed native writes and reads tickets from session tool results.
+ * Later state can also come from the periodic read-only housekeeping lookup.
  */
 
 /** Linear's workflow state types. */

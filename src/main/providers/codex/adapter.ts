@@ -1,6 +1,6 @@
+import { DEFAULT_TRACKER_GUIDANCE, isTrackerWriteTool } from '../../tickets/policy'
 import type { OutgoingMessage } from '../types'
 import { resumeCommand, shellWord } from '../../../shared/runs'
-import { TICKET_WORKFLOW } from '../../sessionTools/mcp'
 import { withoutDelegation } from '../../../shared/orbitContext'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -122,6 +122,8 @@ import type { ThreadGoalSetParams } from './protocol/v2/ThreadGoalSetParams'
 import type { ThreadGoalSetResponse } from './protocol/v2/ThreadGoalSetResponse'
 
 export interface CodexAdapterOptions {
+  trackerGuidance?(threadId: string, runId?: string): string
+  trackerRefused?(threadId: string): void
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -571,11 +573,11 @@ interface Connection {
 // Codex reviews connector calls before Orbit sees a request. Its reviewer sees the turn, but may
 // treat MCP and project instructions alone as untrusted. Keep Orbit's policy separate from typed text.
 const TICKET_LABEL = 'Orbit ticket workflow'
-const ticketText = `<orbit_context>\n${TICKET_LABEL}\n\n${TICKET_WORKFLOW}\n</orbit_context>`
-export const ticketContext = {
-  type: 'text', text: ticketText,
-  text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(ticketText) }, placeholder: TICKET_LABEL }],
-} satisfies UserInput
+export function ticketPolicyContext(guidance: string): UserInput {
+  const text = `<orbit_context>\n${TICKET_LABEL}\n\n${guidance}\n</orbit_context>`
+  return { type: 'text', text, text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(text) }, placeholder: TICKET_LABEL }] }
+}
+export const ticketContext = ticketPolicyContext(DEFAULT_TRACKER_GUIDANCE)
 
 /**
  * A user message as app-server input: each attached image as a local file the app-server reads itself, then one text
@@ -2163,6 +2165,10 @@ export class CodexAdapter implements ProviderAdapter {
     else this.heartbeat(s)
   }
 
+  private trackerContext(threadId: string, runId?: string): UserInput {
+    return this.opts.trackerGuidance ? ticketPolicyContext(this.opts.trackerGuidance(threadId, runId)) : ticketContext
+  }
+
   /**
    * Queues a user message on a thread another process holds (the Codex app): thread/queue/add on Orbit's own
    * app-server, which needs no writer lock. The holder runs it as an ordinary user turn at its next idle point. Resolves
@@ -2170,7 +2176,7 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async queueMessage(threadId: string, message: UserMessage): Promise<string> {
     // The holder owns review settings. Supply Orbit's workflow with the reply without changing them.
-    const params: ThreadQueueAddParams = { threadId, input: [...userInput(message), ticketContext], clientUserMessageId: uuidV7() }
+    const params: ThreadQueueAddParams = { threadId, input: [...userInput(message), this.trackerContext(threadId)], clientUserMessageId: uuidV7() }
     try {
       const res = await this.call<ThreadQueueAddResponse>('thread/queue/add', params)
       return res.queuedSubmission?.clientUserMessageId ?? params.clientUserMessageId
@@ -2555,7 +2561,8 @@ export class CodexAdapter implements ProviderAdapter {
   ): Promise<T> {
     session.sentIds.set(clientUserMessageId, promptText(params.input))
     try {
-      const input = session.reviewer === 'auto_review' ? [...params.input, ticketContext] : params.input
+      const input = session.tools !== 'none' && (this.opts.trackerGuidance || session.reviewer === 'auto_review')
+        ? [...params.input, this.trackerContext(session.threadId, session.runId)] : params.input
       return await this.call<T>(method, { ...params, input, clientUserMessageId }, beforeWrite)
     } catch (err) {
       if (!(err instanceof CallTimeoutError)) session.sentIds.delete(clientUserMessageId)
@@ -2939,7 +2946,9 @@ export class CodexAdapter implements ProviderAdapter {
       }
       case 'item/autoApprovalReview/completed': {
         if (this.conn !== conn) return
-        const { threadId, turnId, review } = n.params
+        const { threadId, turnId, review, action } = n.params
+        if (this.threadToRun.has(threadId) && review?.status === 'denied' && action?.type === 'mcpToolCall' &&
+            isTrackerWriteTool(action.toolName, action.server)) this.opts.trackerRefused?.(threadId)
         // An aborted review can arrive after Stop has marked its turn interrupted.
         const s = this.route(threadId, review?.status === 'aborted' ? null : turnId)
         if (!s) return

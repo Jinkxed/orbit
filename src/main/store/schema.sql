@@ -926,6 +926,40 @@ CREATE TABLE IF NOT EXISTS mobile_receipts (
   status TEXT NOT NULL
 );
 
+-- Ticket policy is writer-owned. Session rows can only narrow global and project grants.
+CREATE TABLE IF NOT EXISTS tracker_policies (
+  scope TEXT PRIMARY KEY,
+  body TEXT NOT NULL,
+  revision TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tracker_linear_connection (
+  slot INTEGER PRIMARY KEY CHECK (slot = 1),
+  id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  account TEXT NOT NULL,
+  encrypted_key BLOB NOT NULL
+);
+
+-- A remote response to Orbit's own creation is the sole source of ownership.
+CREATE TABLE IF NOT EXISTS tracker_linear_issues (
+  issue_id TEXT PRIMARY KEY,
+  session_key TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  cost_revision TEXT,
+  completion_claimed INTEGER NOT NULL DEFAULT 0,
+  report_status TEXT
+);
+
+-- A provider refusal cannot be reset by changing Orbit settings or reconnecting a tracker.
+CREATE TABLE IF NOT EXISTS tracker_provider_refusals (
+  session_key TEXT PRIMARY KEY
+);
+
 -- plugin_id holds the complete repository, owner and manifest key for each installation.
 -- The active and rollback references switch together.
 CREATE TABLE IF NOT EXISTS plugin_installations (

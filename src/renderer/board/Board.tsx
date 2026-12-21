@@ -16,6 +16,9 @@ import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './
 import { SessionCard, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
+import type { OnMarked } from './useFamilyDone'
+import { cardSelector, partitionCards } from './boardCards'
+import { useVictoryLap } from './useVictoryLap'
 
 export interface BoardProps {
   /**
@@ -26,7 +29,7 @@ export interface BoardProps {
   /** Opens an outside session in the app it lives in. */
   onOpenOutside?(id: string): Promise<unknown>
   /** Marks a session done (to Previous work, or Recent while pinned), or not done. */
-  onSetRowDone?(row: OutsideRow, done: boolean): Promise<unknown>
+  onSetRowDone?(row: OutsideRow, done: boolean, onMarked?: OnMarked): Promise<unknown>
   /** Renames a session; without it a session card offers no Rename. */
   onRenameRow?(row: OutsideRow, title: string): Promise<unknown>
   /** Opens a session's thread inside Orbit (an outside session or a run Orbit drives). */
@@ -82,7 +85,6 @@ const ignore = async () => {}
 const noop = () => {}
 const NO_FAMILIES: SessionFamily[] = []
 const NO_BOARD: BoardActions = { group: ignore, join: ignore, leave: ignore, rename: ignore, ungroup: ignore, pin: ignore }
-const cardSelector = (focus: BoardFocus) => `[data-card-key="${CSS.escape(focus.cardKey)}"]`
 
 const FOLD_KEY = 'ui.board.previousCollapsed'
 const readFold = async (settings: OrbitBridge['settings']) => (await settings.get(FOLD_KEY)) === '1'
@@ -151,23 +153,6 @@ export function Board({
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
   const drag = useCardDrag({ group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
-  // Session rows survive incremental refreshes. Their callbacks can change even then
-  // (marking done, for example, consults the current families). Share one set of dispatchers.
-  const actions = {
-    onView: onViewSession, onOpen: onOpenOutside, onSetDone: onSetRowDone, onPin: board.pin,
-    onRename: onRenameRow, onApprove, onViewShift,
-  }
-  const latest = useRef(actions)
-  useLayoutEffect(() => { latest.current = actions })
-  const handlers = useMemo(() => ({
-    onView: (row) => latest.current.onView(row),
-    onOpen: (id) => latest.current.onOpen(id),
-    onSetDone: (row, done) => latest.current.onSetDone(row, done),
-    onPin: (key, pinned) => latest.current.onPin(key, pinned),
-    onRename: (row, title) => latest.current.onRename!(row, title),
-    onApprove: (approval) => latest.current.onApprove!(approval),
-    onViewShift: (id) => latest.current.onViewShift!(id),
-  }) satisfies Partial<SessionCardProps>, [])
   // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
   const dot = useDot().status
   const dotPolling = dot?.state === 'ready' && dot.live === false
@@ -185,18 +170,39 @@ export function Board({
       ),
     [families, layout, host, shown],
   )
+  const index = useMemo(() => partitionCards(cards), [cards])
+  const prepareLap = useVictoryLap(pageRef, families, index, layout)
+  // Session rows survive incremental refreshes. Their callbacks can change even then
+  // (marking done, for example, consults the current families). Share one set of dispatchers.
+  const actions = {
+    onView: onViewSession, onOpen: onOpenOutside,
+    onSetDone: (row: OutsideRow, done: boolean) => onSetRowDone(row, done, prepareLap(row, done)),
+    onPin: board.pin,
+    onRename: onRenameRow, onApprove, onViewShift,
+  }
+  const latest = useRef(actions)
+  useLayoutEffect(() => { latest.current = actions })
+  const handlers = useMemo(() => ({
+    onView: (row) => latest.current.onView(row),
+    onOpen: (id) => latest.current.onOpen(id),
+    onSetDone: (row, done) => latest.current.onSetDone(row, done),
+    onPin: (key, pinned) => latest.current.onPin(key, pinned),
+    onRename: (row, title) => latest.current.onRename!(row, title),
+    onApprove: (approval) => latest.current.onApprove!(approval),
+    onViewShift: (id) => latest.current.onViewShift!(id),
+  }) satisfies Partial<SessionCardProps>, [])
   useEffect(() => void shown.set(host, cards), [shown, host, cards])
   // A focused card hidden by the host filter or a folded Previous work is shown first. A card the filter shows sits where
   // the filtered board puts it (a group by its matching members only), so its column unfolds and the filter stays; a
   // card the filter hides brings back every host, and then sits where the whole board puts it. The flash waits until its
   // card is on the page; a card no longer on the board at all is let go quietly.
-  const focusShown = focus !== null && cards.some((c) => c.key === focus.cardKey && !(c.column === 'previous' && previousFolded))
+  const focused = focus && index.byKey.get(focus.cardKey)
+  const focusShown = !!focused && !(focused.column === 'previous' && previousFolded)
   useEffect(() => {
     if (!focus || focusShown) return
-    const shown = cards.find((c) => c.key === focus.cardKey)
-    const card = shown ?? (host === null ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
+    const card = focused ?? (host === null ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
     if (!card) return onFocused()
-    if (!shown) setHost(null)
+    if (!focused) setHost(null)
     if (card.column === 'previous' && previousFolded) fold?.onChange(false)
   }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
   // An unfold that could not be saved leaves the card folded away: the focus is let go, so no later unfold flashes it.
@@ -214,7 +220,7 @@ export function Board({
       )}
       <div className={styles.board} style={{ gridTemplateColumns: BOARD_COLUMNS.map((c) => (c.column === 'previous' && previousFolded ? 'auto' : 'minmax(200px, 1fr)')).join(' ') }}>
         {BOARD_COLUMNS.map((col, i) => {
-          const inColumn = cards.filter((c) => c.column === col.column)
+          const inColumn = index.columns[col.column]
           if (col.column === 'previous' && previousFolded)
             return (
               <FoldedColumn key={col.column} column={col.column} label={col.label} count={inColumn.length} autoFocus={refocus} onExpand={() => setFolded(false)} />
@@ -251,7 +257,7 @@ export function Board({
                         onApprove={onApprove}
                         sessionExtensions={sessionExtensions}
                         onOpen={onOpenOutside}
-                        onSetDone={onSetRowDone}
+                        onSetDone={handlers.onSetDone}
                         dropProps={target.props}
                         dropActive={target.active}
                         memberDrag={(row) => drag.source(row, c.group.id)}

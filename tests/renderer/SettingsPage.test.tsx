@@ -142,6 +142,7 @@ describe('Settings page', () => {
       Delegation: (p) => within(p).queryByRole('table', { name: 'Delegation roles' }),
       'Shifts & schedule': (p) => within(p).queryByRole('group', { name: 'Shifts' }),
       Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
+      'Tracker permissions': (p) => within(p).queryByRole('button', { name: 'Choose project folder…' }),
       'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Mobile: (p) => within(p).queryByRole('button', { name: 'Pair iPhone' }),

@@ -1,3 +1,4 @@
+import { isTrackerWriteTool } from '../../tickets/policy'
 import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -64,6 +65,7 @@ import {
 } from './stream'
 
 export interface ClaudeAdapterOptions {
+  trackerRefused?(runId: string): void
   /** Defaults to ORBIT_CLAUDE_BIN, then the first `claude` on Orbit's PATH. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -1285,6 +1287,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (generation !== undefined && this.currentRequest(runId, providerRequestId)?.generation !== generation) throw new RequestGoneError('Approval changed')
     if (!(await this.respond(proc, occurrence?.line, response))) throw new RequestGoneError('Approval changed before it reached Claude')
     if (proc.requests.get(providerRequestId) !== req) return
+    if (answer.kind === 'approval' && answer.decision === 'decline' && isTrackerWriteTool(req.tool_name)) this.opts.trackerRefused?.(runId)
     proc.requests.delete(providerRequestId)
     proc.answered.add(providerRequestId)
     this.emit(runId, { type: 'request.closed', providerRequestId })
