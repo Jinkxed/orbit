@@ -143,7 +143,7 @@ describe('ClaudeLiveness', () => {
     await liveness.refresh()
     record(11, REF(1))
     await liveness.refresh()
-    expect(onChange.mock.calls).toEqual([[[REF(1)], [], false], [[], [], true], [[], [], true]])
+    expect(onChange.mock.calls).toEqual([[[REF(1)], [], []], [[], [], [REF(1)]], [[], [], [REF(1)]]])
   })
 
   it('holds a session while its record names a running pid that started when the record says', async () => {

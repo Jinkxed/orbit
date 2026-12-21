@@ -41,11 +41,13 @@ import {
   KEEPER_PROTOCOL,
   isKeeperGen,
   isRunId,
+  envelopeLines,
   keeperDir,
   keeperSocket,
-  sendEnvelope,
+  keeperWriter,
   type ClientMessage,
   type KeeperExit,
+  type KeeperHello,
   type KeeperMeta,
   type KeptLine,
 } from './protocol'
@@ -91,8 +93,8 @@ const TRACKED_IN = ['"user"', 'control_response']
 /** How long a new keeper waits for the Orbit that spawned it before acting as detached. */
 export const FIRST_CLIENT_MS = 30_000
 /**
- * How long a keeper whose child exited waits, once it sent the exit, for its client to close the connection (its last
- * acks arrive before that) before exiting anyway.
+ * How long a keeper whose child exited waits without socket progress for its client to close the connection
+ * (its last acks arrive before that) before exiting anyway.
  */
 const EXIT_FLUSH_MS = 2000
 /** Acked lines buffer.jsonl may hold before an ack rewrites it with only the unacked ones. */
@@ -120,7 +122,7 @@ class ClaudeKeeper {
   private readonly sock: string
   private server: Server | null = null
   private child: ChildProcessWithoutNullStreams | null = null
-  private client: Socket | null = null
+  private client: { socket: Socket; send: ReturnType<typeof keeperWriter> } | null = null
   /** The last line number given out, and the highest a client acked. */
   private n = 0
   private acked = 0
@@ -239,14 +241,14 @@ class ClaudeKeeper {
     } else if (type === 'control_request' && isRecord(m?.['request']) && m['request']['subtype'] === 'can_use_tool') {
       if (typeof m['request_id'] === 'string') this.open.set(m['request_id'], entry)
     } else if (type === 'control_cancel_request' && typeof m?.['request_id'] === 'string') this.open.delete(m['request_id'])
-    if (this.client) return sendEnvelope(this.client, { t: 'out', ...entry })
+    if (this.client) return this.client.send({ t: 'out', ...entry })
     this.notifyOpen()
     if (type === 'result') void this.endIfIdle()
   }
 
   private onStderr(text: string): void {
     this.guard('writing stderr.log', () => appendFileSync(this.file(KEEPER_FILES.stderr), text, { mode: 0o600 }))
-    if (this.client) sendEnvelope(this.client, { t: 'err', text })
+    if (this.client) this.client.send({ t: 'err', text })
   }
 
   private accept(socket: Socket): void {
@@ -255,15 +257,13 @@ class ClaudeKeeper {
     // One client at a time. The single-instance lock covers only the real data root; Orbits on a shared ORBIT_HOME take
     // none, so a second one must not take a live client's keeper.
     if (this.client) {
-      sendEnvelope(socket, { t: 'refused', reason: `another client is attached to run ${this.cfg.runId}` })
-      socket.end()
+      socket.end(envelopeLines([{ t: 'refused', reason: `another client is attached to run ${this.cfg.runId}` }]))
       return
     }
-    this.client = socket
     if (this.firstClientTimer) clearTimeout(this.firstClientTimer)
     this.firstClientTimer = null
     this.clearJobsTimer()
-    sendEnvelope(socket, {
+    const hello: KeeperHello = {
       t: 'hello',
       protocol: KEEPER_PROTOCOL,
       childPid: this.child?.pid ?? null,
@@ -273,24 +273,32 @@ class ClaudeKeeper {
       open: this.exited ? [] : [...this.open.keys()],
       keptThrough: this.n,
       guardedAnswers: true,
-    })
-    // Requests still open whose lines were acked come again first (their numbers are all below the unacked ones).
-    const reopened = [...this.open.values()].filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)
-    for (const l of [...reopened, ...this.unacked]) sendEnvelope(socket, { t: 'out', ...l })
+    }
+    const sources = this.child ? [socket, this.child.stdout, this.child.stderr] : [socket]
+    const send = keeperWriter(socket, hello, this.replay(this.n), sources)
+    this.client = { socket, send }
     if (this.exited) {
-      sendEnvelope(socket, { t: 'exit', code: this.exited.code, signal: this.exited.signal })
-      socket.end()
+      send({ t: 'exit', code: this.exited.code, signal: this.exited.signal })
       return
     }
     socket.on('data', lineSplitter((line) => this.onClientLine(line)))
     socket.on('close', () => {
-      if (this.client !== socket) return
+      if (this.client?.socket !== socket) return
       this.client = null
       // What the next reader of buffer.jsonl needs is only the unacked lines. Once the child exited, the client that
       // took the exit removes the folder.
       if (!this.exited && this.inBuffer > this.unacked.length) this.guard('compacting buffer.jsonl', () => this.compactBuffer())
       if (!this.exited) this.detached()
     })
+  }
+
+  private *replay(through: number): Generator<KeptLine> {
+    // Acked requests still open come first. Read the rest by sequence, since acks trim the front.
+    yield* [...this.open.values()].filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)
+    for (let n = this.acked + 1; n <= through; n++) {
+      const line = this.unacked[n - this.acked - 1]
+      if (line) yield line
+    }
   }
 
   private onClientLine(line: string): void {
@@ -301,17 +309,21 @@ class ClaudeKeeper {
 
   private onClientMessage(msg: ClientMessage): void {
     switch (msg.t) {
-      case 'in':
-        return this.toChild(msg.line)
+      case 'in': {
+        const m = parseJsonObject<unknown>(msg.line)
+        const refused = rawInputRefusal(msg.line, m, (id) => this.open.has(id))
+        if (refused) return this.deps.log(`dropped a client input line (${msg.line.length} bytes): ${refused}`)
+        return this.toChild(msg.line, m)
+      }
       case 'answer': {
         // A cancellation and replacement can reach the keeper while Orbit is
         // answering an earlier occurrence with the very same provider id.
-        const m = parseJsonObject<Record<string, unknown>>(msg.line)
-        const id = m?.type === 'control_response' && isRecord(m.response) && m.response.request_id
+        const m = parseJsonObject<unknown>(msg.line)
+        const id = answerOf(m)?.id
         const stdin = this.child?.stdin
-        const sent = typeof id === 'string' && this.open.get(id)?.n === msg.n && !!stdin && !stdin.destroyed && !stdin.writableEnded
-        if (sent) this.toChild(msg.line)
-        if (this.client) sendEnvelope(this.client, { t: 'answered', n: msg.n, sent })
+        const sent = !!id && this.open.get(id)?.n === msg.n && !!stdin && !stdin.destroyed && !stdin.writableEnded
+        if (sent) this.toChild(msg.line, m)
+        if (this.client) this.client.send({ t: 'answered', n: msg.n, sent })
         return
       }
       case 'end':
@@ -325,14 +337,15 @@ class ClaudeKeeper {
     }
   }
 
-  private toChild(line: string): void {
+  /** Writes `line` to the child and notes what it does to the keeper's state; `m` is the line parsed, when it was. */
+  private toChild(line: string, m: unknown = TRACKED_IN.some((s) => line.includes(s)) ? parseJsonObject<unknown>(line) : null): void {
     const stdin = this.child?.stdin
     if (!stdin || stdin.destroyed || stdin.writableEnded) return
     stdin.write(`${line}\n`)
-    const m = TRACKED_IN.some((s) => line.includes(s)) ? parseJsonObject<Record<string, unknown>>(line) : null
-    if (m?.['type'] === 'user') this.busy = true
-    else if (m?.['type'] === 'control_response' && isRecord(m['response']) && typeof m['response']['request_id'] === 'string') {
-      this.open.delete(m['response']['request_id'])
+    if (isRecord(m) && m['type'] === 'user') this.busy = true
+    else {
+      const answered = answerOf(m)
+      if (answered) this.open.delete(answered.id)
     }
   }
 
@@ -440,7 +453,6 @@ class ClaudeKeeper {
       this.closeBuffer()
       return this.deps.exit(0)
     }
-    sendEnvelope(client, { t: 'exit', code, signal })
     let done = false
     // The client's acks keep reaching buffer.jsonl until it closes the connection: 'close' comes once both sides ended,
     // after every byte it sent was read. A client that never closes is not waited on past EXIT_FLUSH_MS.
@@ -448,16 +460,48 @@ class ClaudeKeeper {
       if (done) return
       done = true
       clearTimeout(timer)
+      client.socket.off('drain', progress)
+      client.socket.off('finish', progress)
       this.closeBuffer()
       this.deps.exit(0)
     }
+    // A stalled replay may never reach finish. Allow a slow reader to keep draining it.
     const timer = setTimeout(exit, EXIT_FLUSH_MS)
-    client.once('close', exit)
-    client.end()
+    const progress = () => timer.refresh()
+    client.socket.on('drain', progress)
+    client.socket.once('finish', progress)
+    client.socket.once('close', exit)
+    client.send({ t: 'exit', code, signal })
   }
 }
 
 const SIGNALS = new Set(Object.keys(constants.signals))
+
+/** The control request a line (parsed) answers: its id and the answer's subtype, or null when it answers none. */
+function answerOf(m: unknown): { id: string; subtype: unknown } | null {
+  if (!isRecord(m) || m['type'] !== 'control_response' || !isRecord(m['response'])) return null
+  const id = m['response']['request_id']
+  return typeof id === 'string' ? { id, subtype: m['response']['subtype'] } : null
+}
+
+/**
+ * Why a client's raw input line ('in') is not passed to the child, or null when it is. Orbit writes the child's stdin
+ * one JSON object per line: a user message, a control request of its own (initialize, interrupt, a model or permission
+ * mode change, an MCP call), or an error answer to a control request it does not handle, which is never a permission
+ * request. An answer to a permission request (can_use_tool) goes only through 'answer', which passes it on only while
+ * that request is the one still open; so 'in' drops every control_response except an error answer to a request that
+ * is not an open permission request (`permissionOpen`). A line holding a line break (the child would read it as two
+ * lines, one of them able to be such an answer) or that is not one JSON object is dropped too: Orbit never sends one.
+ * `m` is `line` parsed.
+ */
+export function rawInputRefusal(line: string, m: unknown, permissionOpen: (requestId: string) => boolean): string | null {
+  if (/[\r\n]/.test(line)) return 'it holds a line break'
+  if (!isRecord(m)) return 'it is not one JSON object'
+  if (m['type'] !== 'control_response') return null
+  const answered = answerOf(m)
+  if (answered?.subtype !== 'error') return 'it answers a request, which only an answer may'
+  return permissionOpen(answered.id) ? 'it answers a permission request, which only an answer may' : null
+}
 
 /** A client line as an envelope the keeper can act on, or null: every field checked, so a bad one is ignored, not thrown. */
 export function parseClientMessage(line: string): ClientMessage | null {

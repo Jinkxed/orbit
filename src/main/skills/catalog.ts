@@ -13,6 +13,7 @@ import { parseJsonObject } from '../jsonl'
 import { warnOnce } from './common'
 import { discover, foreignSkills, sourceOf, workspaceWorkflows, type Skill } from './discover'
 import { predictClones, refreshInjection } from './inject'
+import type { SettingKey } from '../../shared/settingKeys'
 
 /** What a command target names: its provider and working folder, its run when it has one, and whether another app holds it live. */
 export interface ResolvedTarget {
@@ -40,7 +41,7 @@ interface Builtins {
  * Where a provider's built-ins are saved. The 3 is the rule that keeps only commands known to apply in every folder
  * (EVERY_FOLDER_SCOPES, R7): commands saved under an earlier key may hold a repo's or a plugin's, so those keys are not read.
  */
-const builtinsKey = (provider: Provider): string => `commands.builtins.3.${provider}`
+const builtinsKey = (provider: Provider): SettingKey => `commands.builtins.3.${provider}`
 
 /** Text that could call a command at all: its first word a slash and a name, which never holds another slash (a path does). Anything else is never looked up. */
 const SLASH_FIRST = new RegExp(`^\\s*/${SLASH_NAME}(?:\\s|$)`)

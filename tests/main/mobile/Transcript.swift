@@ -8,6 +8,55 @@ extension ResultPage {
 }
 
 #if os(iOS)
+private struct SwipeExclusions: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+struct SessionSwipe: ViewModifier {
+    let back: () -> Void
+    @State private var exclusions: [CGRect] = []
+    // GestureState can reset before onEnded, so keep the initial hit test in State.
+    @GestureState private var dragging = false
+    @State private var origin: SessionDrag?
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(SwipeExclusions.self) { exclusions = $0 }
+            .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($dragging) { drag, dragging, _ in
+                    // Live messages can move a code block or table before the finger lifts.
+                    if !dragging {
+                        origin = SessionDrag(start: drag.startLocation, excluding: exclusions)
+                        dragging = true
+                    }
+                }
+                .onEnded { drag in
+                    if origin?.returnsToBoard(drag.translation) == true { back() }
+                })
+    }
+}
+#endif
+
+extension View {
+    // Leave horizontal drags to the editor and scrollable Markdown.
+    func reservesHorizontalDrag() -> some View {
+        #if os(iOS)
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: SwipeExclusions.self, value: [proxy.frame(in: .global)])
+            }
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS)
 struct PhoneTranscript<Row: Equatable, Content: View>: View {
     @Environment(\.orbitTheme) private var theme
     private typealias Layout = TranscriptLayout<WriteTarget>
@@ -158,6 +207,7 @@ private struct MarkdownBlockView: View {
                         .font(.system(.callout, design: .monospaced))
                         .fixedSize()
                 }
+                .reservesHorizontalDrag()
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,6 +240,7 @@ private struct MarkdownBlockView: View {
                     }
                 }
             }
+            .reservesHorizontalDrag()
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Table")

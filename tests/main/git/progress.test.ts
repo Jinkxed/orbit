@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -73,10 +73,9 @@ function setup(
       return true
     }),
     forget: vi.fn((f: string) => rows.delete(f)),
-    prune: vi.fn((listed: string[]) => {
-      let gone = false
-      for (const [f, row] of rows) if (!row.gone && !listed.includes(f)) gone = rows.delete(f) || gone
-      return gone
+    prune: vi.fn((listed: string[], removed: Set<string>) => {
+      for (const [f, row] of rows) if (!row.gone && !listed.includes(f) && rows.delete(f)) removed.add(f)
+      return removed.size > 0
     }),
     probe: vi.fn(opts.probe ?? (async (_f: string) => reading())),
     landed: vi.fn(async (_c: string, _s: string, _b: string) => true),
@@ -106,7 +105,8 @@ describe('GitProgressPoller', () => {
       rows: { '/stale': { ...reading(), gone: false }, '/removed': { ...reading(), gone: true } },
     })
     await poller.refreshNow()
-    expect(deps.prune).toHaveBeenCalledWith(['/a'])
+    expect(deps.prune).toHaveBeenCalledWith(['/a'], expect.any(Set))
+    expect(onChange).toHaveBeenCalledWith(new Set(['/a', '/stale']))
     expect([...rows.keys()].sort()).toEqual(['/a', '/removed'])
     expect(onChange).toHaveBeenCalledTimes(1)
     // Nothing left to prune and nothing changed: no second onChange.
@@ -126,7 +126,7 @@ describe('GitProgressPoller', () => {
     expect(deps.exists.mock.calls.map(([f]) => f)).toEqual(['/work/app'])
     expect(deps.probe.mock.calls.map(([f]) => f)).toEqual(['/work/app'])
     // Still listed: its row is not pruned.
-    expect(deps.prune).toHaveBeenCalledWith(['/home/Documents/app', '/work/app'])
+    expect(deps.prune).toHaveBeenCalledWith(['/home/Documents/app', '/work/app'], expect.any(Set))
     expect(rows.has('/home/Documents/app')).toBe(true)
     // Allowed a moment later with no grant told: it waits out its gap like any folder.
     granted = true
@@ -699,9 +699,9 @@ describe('GitProgressPoller with real git', { timeout: 120_000 }, () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  const poller = (now: () => number) =>
+  const poller = (now: () => number, folders = [wt]) =>
     new GitProgressPoller(vi.fn(), {
-      folders: () => [{ folder: wt, activity: now() }],
+      folders: () => folders.map((folder) => ({ folder, activity: now() })),
       stored: (f) => storedGit(db, f),
       write: (f, r) => writeGitProgress(db, f, r),
       markGone: (f, merged) => markGitGone(db, f, merged),
@@ -709,6 +709,23 @@ describe('GitProgressPoller with real git', { timeout: 120_000 }, () => {
       prune: (listed) => pruneGitProgress(db, listed),
       now,
     })
+
+  it('starts one set of git reads per worktree across concurrent folders and batches', async () => {
+    const folders = Array.from({ length: 6 }, (_, i) => join(repo, 'folder-' + i))
+    for (const folder of folders) mkdirSync(folder)
+    const trace = join(root, 'git-trace')
+    vi.stubEnv('GIT_TRACE', trace)
+    try {
+      await poller(Date.now, folders).refreshNow()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    for (const folder of folders) expect(storedGit(db, folder)?.branch).toBe('main')
+    const commands = readFileSync(trace, 'utf8').split('\n').filter((line) => line.includes('built-in: git '))
+    const counts = ['rev-parse', 'config', 'status', 'for-each-ref'].map((command) =>
+      commands.filter((line) => line.includes('built-in: git ' + command + ' ')).length)
+    expect(counts).toEqual([1, 1, 1, 1])
+  })
 
   it('marks a worktree removed after a --no-ff merge gone and merged', async () => {
     let clock = 1_000_000

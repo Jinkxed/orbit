@@ -41,6 +41,8 @@ export const restartDialog = (version: string): MessageBoxOptions => ({
 export interface QuitGuardDeps {
   /** How many background tasks that end with Orbit run right now. */
   activeTurns(): number
+  /** Refresh terminal activity before counting. An unanswered probe cannot establish idleness. */
+  probe?(): Promise<boolean> | undefined
   /** Asks Chad what to do; resolves with his choice. */
   ask(activeTurns: number): Promise<QuitChoice>
   hide(): void
@@ -80,6 +82,7 @@ export class QuitGuard {
   private allowed = false
   private asking = false
   private idleQuit = false
+  private checkingIdle = false
   private idleRestart: IdleRestart | null = null
   private idleRestartTimer: NodeJS.Timeout | null = null
   private phase: QuitPhase = 'open'
@@ -107,23 +110,25 @@ export class QuitGuard {
     if (this.phase !== 'open') return this.phase === 'lettingGo'
     this.dropIdleRestart()
     if (this.asking) return true
-    const n = this.allowed ? 0 : this.deps.activeTurns()
-    if (n === 0) {
-      this.prepare()
-      return true
-    }
+    this.idleQuit = false
+    if (this.allowed) this.prepare()
+    else void this.checkQuit()
+    return true
+  }
+
+  private async checkQuit(): Promise<void> {
     this.asking = true
     const asked = this.generation
-    void this.deps
-      .ask(n)
-      .catch((): QuitChoice => 'hide')
-      .then((choice) => {
-        this.asking = false
-        // Stood down while open: the answer was about the abandoned quit, so it neither quits nor arms a quit (a hide
-        // still hides).
-        if (asked === this.generation || choice === 'hide') this.choose(choice)
-      })
-    return true
+    const probe = this.deps.probe?.()
+    const read = !probe || await probe
+    this.asking = false
+    if (asked !== this.generation || this.quitting) return
+    const n = Math.max(read ? 0 : 1, this.deps.activeTurns())
+    if (!n) return this.prepare()
+    this.asking = true
+    const choice = await this.deps.ask(n).catch((): QuitChoice => 'hide')
+    this.asking = false
+    if (asked === this.generation || choice === 'hide') this.choose(choice)
   }
 
   /** The system is shutting down or restarting: never hold it. The quit is prepared now, without waiting for it. */
@@ -135,7 +140,19 @@ export class QuitGuard {
 
   /** A background task ended: a pending quit-when-idle quits once none is left. */
   turnEnded(): void {
-    if (this.idleQuit && this.deps.activeTurns() === 0) this.quitNow()
+    if (this.idleQuit && !this.checkingIdle) void this.checkIdleQuit(false)
+  }
+
+  private async checkIdleQuit(hide: boolean): Promise<void> {
+    this.checkingIdle = true
+    const probe = this.deps.probe?.()
+    const read = !probe || await probe
+    this.checkingIdle = false
+    if (!this.idleQuit || this.quitting) return
+    if (read && this.deps.activeTurns() === 0) return this.quitNow()
+    if (hide) this.deps.hide()
+    // A timeout need not be followed by an activity change.
+    if (!read) setTimeout(() => this.turnEnded(), IDLE_RESTART_RECHECK_MS).unref()
   }
 
   /**
@@ -170,8 +187,8 @@ export class QuitGuard {
     if (choice === 'quit') return this.quitNow()
     if (choice === 'idle') {
       // The last task may have ended while the dialog was open.
-      if (this.deps.activeTurns() === 0) return this.quitNow()
       this.idleQuit = true
+      return void this.checkIdleQuit(true)
     } else {
       this.deps.quitDropped()
     }

@@ -14,6 +14,7 @@ import { createRun } from '../../src/main/store/runs'
 import { BACKGROUND_STALE_AFTER_MS, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import { setSetting } from '../../src/main/store/settings'
 import type { Provider, Run, RunStatus } from '../../src/shared/types'
+import { writeStaleSetting } from './helpers'
 
 let root: string
 let db: DatabaseSync
@@ -79,6 +80,19 @@ const turn = (
 
 /** What a record read gives the scan: its turns, and whether another process still runs its last turn. */
 type Record = { turns: ProviderHistoryTurn[]; openElsewhere?: boolean; background?: BackgroundSpan[]; readAgain?: true }
+
+it('reads Codex hours back to the latest closed turn and refreshes the open turn', async () => {
+  outside('codex', 'sample', at(1, 10))
+  const closed = { ...turn(at(1, 8), at(1, 9)), turnId: 'closed' }
+  const open = { ...turn(at(1, 9), null), turnId: 'open' }
+  const readHistory = vi.fn().mockResolvedValueOnce({ turns: [closed, open] })
+    .mockResolvedValueOnce({ turns: [closed, { ...turn(at(1, 9), at(1, 11)), turnId: 'open' }] })
+  await scanOutsideTurns({ db, readHistory, now: at(1, 10) })
+  touchOutside('sample', at(1, 11))
+  await scanOutsideTurns({ db, readHistory, now: at(1, 11) })
+  expect(readHistory).toHaveBeenLastCalledWith('codex', 'sample', at(1, 11) - HOURS_HORIZON_MS, 'closed')
+  expect(executionMs(db, at(1, 7), at(1, 12), at(1, 12))).toBe(3 * HOUR)
+})
 
 const ledger = () => db.prepare('SELECT provider, native_ref, started_at, ended_at FROM agent_turns ORDER BY native_ref, started_at').all()
 
@@ -618,7 +632,7 @@ describe('createHours', () => {
 
   it('counts weekends, overnights and parallel sessions independently of Monday, shifts and old overrides', async () => {
     setSetting(db, 'schedule', JSON.stringify({ days: [], timeZone: 'Asia/Tokyo' }))
-    setSetting(db, 'hours.capacity.' + MONDAY, JSON.stringify({ eligible: 32, leave: 32 }))
+    writeStaleSetting(db, 'hours.capacity.' + MONDAY, JSON.stringify({ eligible: 32, leave: 32 }))
     events(newRun(), ['turn.started', at(-1, 23)], ['turn.completed', at(0, 8)])
     events(newRun(), ['turn.started', at(0, 2)], ['turn.completed', at(0, 6)])
     expect(await hours({ now: () => at(0, 12) }).get()).toEqual({ agentMs: 13 * HOUR, previousAgentMs: 0 })

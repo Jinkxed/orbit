@@ -56,11 +56,36 @@
   }
 }
 
+/* The stack opens every side session. Each live count opens just its matching rows. */
+.counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-left: auto;
+  gap: var(--gap-md);
+}
+
+.counts .toggle {
+  min-height: 24px;
+  margin-block: calc(-1 * var(--padding-xs));
+  border-radius: var(--border-radius-2xs);
+}
+
+/* The stack has a chevron. Mark an active status filter on its number without filling the button. */
+.activeFilter {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .icons {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--gap-xs);
+}
+
+.side.list {
+  padding-top: var(--padding-xs);
 }
 
 .list {

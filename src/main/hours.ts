@@ -40,7 +40,7 @@ export type TurnsRecord = Pick<ProviderHistory, 'turns' | 'openElsewhere' | 'bac
  * Reads a provider's record of an outside session, with what it knows of its work since `since` (epoch ms, the scan's
  * horizon); null when no record is found for it.
  */
-export type ReadTurns = (provider: Provider, nativeRef: string, since: number) => Promise<TurnsRecord | null>
+export type ReadTurns = (provider: Provider, nativeRef: string, since: number, through?: string) => Promise<TurnsRecord | null>
 
 /** An unfinished turn can only use its own last observation. A later session write may belong to a child. */
 function ledgerTurns(record: TurnsRecord, activity: number): OutsideTurn[] {
@@ -95,7 +95,16 @@ export async function scanOutsideTurns(deps: {
   await inBatches(sessionsToScan(db, horizon), () => false, async (session) => {
     let incomplete = true
     try {
-      const record = await readHistory(session.provider, session.nativeRef, horizon)
+      // Revisit the latest closed turn and any open successor. A partial read or an
+      // expanded window still needs the full record to establish coverage.
+      const through = session.provider === 'codex' && stmt(db, `SELECT t.turn_key FROM agent_turns t
+        JOIN agent_turn_reads r USING(provider, native_ref)
+        WHERE t.provider='codex' AND t.native_ref=? AND r.partial=0 AND r.read_since<=?
+          AND t.ended_at IS NOT NULL AND t.turn_key!=''
+        ORDER BY t.started_at DESC, t.rowid DESC LIMIT 1`).get(session.nativeRef, horizon)?.['turn_key']
+      const record = typeof through === 'string'
+        ? await readHistory(session.provider, session.nativeRef, horizon, through)
+        : await readHistory(session.provider, session.nativeRef, horizon)
       if (record) {
         const turns = ledgerTurns(record, session.activity)
         incomplete = !!record.readAgain

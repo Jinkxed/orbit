@@ -10,7 +10,7 @@ import { dbPath } from '../../src/main/paths'
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
 import { createRun } from '../../src/main/store/runs'
-import { NAVIGATE_CHANNEL, RELEASE_NOTES_PLACE } from '../../src/shared/navigate'
+import { NAVIGATE_CHANNEL, settingsPlace } from '../../src/shared/navigate'
 import type { Provider } from '../../src/shared/types'
 
 const CLAUDE_REF = '00000003-0000-4000-8000-000000000001'
@@ -188,16 +188,16 @@ describe('DeepLinks', () => {
     const w = fakeWindow(true)
     const links = new DeepLinks()
     // Before ready (the database is not open): nothing opens and nothing waits.
-    links.showPlace(RELEASE_NOTES_PLACE)
+    links.showPlace(settingsPlace('releases'))
     expect(links.take()).toBeNull()
     links.ready(linkDeps({ window: () => w.win }).deps)
-    links.showPlace(RELEASE_NOTES_PLACE)
+    links.showPlace(settingsPlace('releases'))
     expect(w.calls).toEqual(['restore', 'focus'])
     expect(w.sent).toEqual([[NAVIGATE_CHANNEL]])
-    expect(links.take()).toBe(RELEASE_NOTES_PLACE)
+    expect(links.take()).toBe(settingsPlace('releases'))
     expect(links.take()).toBeNull()
     // A session by its key, as the menu bar's Needs you items open theirs; a newer place replaces one not yet taken.
-    links.showPlace(RELEASE_NOTES_PLACE)
+    links.showPlace(settingsPlace('releases'))
     links.showPlace('run:r1')
     expect(links.take()).toBe('run:r1')
     // With no window open (closed, Orbit still running): one opens, and its page takes the place once loaded.
@@ -205,9 +205,9 @@ describe('DeepLinks', () => {
     const createWindow = vi.fn(() => fresh.win)
     const none = new DeepLinks()
     none.ready(linkDeps({ createWindow }).deps)
-    none.showPlace(RELEASE_NOTES_PLACE)
+    none.showPlace(settingsPlace('releases'))
     expect(createWindow).toHaveBeenCalledTimes(1)
-    expect(none.take()).toBe(RELEASE_NOTES_PLACE)
+    expect(none.take()).toBe(settingsPlace('releases'))
     // Once closed (quitting), it opens nothing.
     none.close()
     none.showPlace('outside:o1')

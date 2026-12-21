@@ -10,11 +10,15 @@ export interface Ran {
 /**
  * Runs a command to its end without blocking, with spawnSync's result. A test file of synchronous subprocesses never
  * yields its worker, and under load one such file runs past Vitest's 60 s RPC deadline ("Timeout calling
- * onTaskUpdate") though every case passes.
+ * onTaskUpdate") though every case passes. `input` is written to its stdin, which is then closed (closed at once without).
  */
-export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Ran> {
+export function run(command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string } = {}): Promise<Ran> {
+  const { input, ...spawnOptions } = options
   return new Promise((done, fail) => {
-    const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, args, { ...spawnOptions, stdio: 'pipe' })
+    // A command that ends without reading its input closes the pipe under it: that is not this run's failure.
+    child.stdin.on('error', () => {})
+    child.stdin.end(input)
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d))

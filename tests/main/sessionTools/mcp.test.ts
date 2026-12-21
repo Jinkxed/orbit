@@ -35,9 +35,11 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toMatch(
       /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
     )
-    // The loop: start with wait, then continue the same session with send_to_session; read any session by link.
+    // The loop: start with wait, then continue the same session with send_to_session; read a session in scope, or one the user names.
     expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
-    expect(known.result['instructions']).toMatch(/read_session reads any session on this Mac, its latest answer or its transcript, by its orbit:\/\/ link or by words from its title\./)
+    expect(known.result['instructions']).toContain("read_session reads a session's latest answer or its transcript, by its orbit:// link or by words from its title: " +
+      "on its own, the sessions on this session's card and those in its folders; any other only when the user names it in their message this turn, by its link or its title.")
+    expect(known.result['instructions']).not.toContain('any session on this Mac')
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
   })
@@ -49,9 +51,11 @@ describe('the orbit MCP server', () => {
     expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'draft_pr_reviewer', 'draft_agent',
       'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL])
     const [start, send, wait, read, list, cost, notify] = res.result.tools
+    for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
+      expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })
     const managed = res.result.tools.find((t) => t.name === 'request_managed_agent_action')
     expect(managed?.inputSchema['properties']).toMatchObject({
-      effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
+      destinationFolder: { type: 'string' }, effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
       action: { enum: expect.arrayContaining(['revise', 'rename', 'archive', 'detach']) },
       name: { type: 'string' }, instructions: { type: 'string' },
     })
@@ -64,6 +68,9 @@ describe('the orbit MCP server', () => {
     expect(read!.inputSchema['required']).toBeUndefined()
     expect(Object.keys(read!.inputSchema['properties'] as object)).toEqual(['session', 'query', 'part', 'before'])
     expect(read!.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false })
+    // It tells the agent its real reach: its card and folders, and only what the user names beyond them.
+    expect(read!.description).toContain('On its own it reads the sessions on this session\'s card')
+    expect(read!.description).toContain('Any other it reads only when the user names it in their message this turn, by its orbit:// link or its title')
     expect(notify!.inputSchema['required']).toEqual(['title'])
     expect(Object.keys(notify!.inputSchema['properties'] as object)).toEqual(['title', 'body'])
     expect(notify!.annotations['readOnlyHint']).toBe(false)

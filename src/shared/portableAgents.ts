@@ -29,7 +29,7 @@ export type DraftList = {
   problems: string[]
   model: string | null
   /** An enabled local schedule, or null for a paused binding. Unconfigured drafts have no entry. */
-  localSchedules?: Record<string, ManagedTiming & { time: string } | null>
+  localSchedules?: Record<string, ManagedTiming | null>
 }
 export interface PortableBridge {
   managed?: ManagedBridge

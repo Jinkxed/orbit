@@ -1,11 +1,10 @@
 import { Button, Stack, Text } from '@orbit/design-system'
 import { useState } from 'react'
 import { allowShown, type OutsideApproval, type OutsideApprovalAnswer, type OutsideApprovalResult } from '../../shared/outsideApproval'
-import { StatusLabel } from '../board/status'
+import { ApprovalControls, ApprovalHeading } from './ApprovalControls'
 import { PROVIDER_LABEL } from '../composer/send'
 import pending from './PendingCard.module.css'
 import { useAnswerOnce } from '../state/useAnswerOnce'
-import styles from './OutsideApprovalCard.module.css'
 
 export interface OutsideApprovalCardProps {
   approval: OutsideApproval
@@ -41,6 +40,7 @@ export function OutsideApprovalCard({ approval, onAnswer, loadFull }: OutsideApp
   const expanded = full !== null
   const mayAllow = allowShown(approval, expanded)
   const send = (a: OutsideApprovalAnswer) => answer.send(() => onAnswer(a, expanded))
+  const grant = approval.always ? { scope: approval.always, send: () => send('always') } : undefined
   const showFull = () => {
     setFullError(null)
     loadFull().then(
@@ -51,18 +51,13 @@ export function OutsideApprovalCard({ approval, onAnswer, loadFull }: OutsideApp
 
   return (
     <Stack gap="gap-md" role="group" aria-label="Needs you" className={pending.box}>
-      <Stack direction="row" gap="gap-sm" align="center">
-        <StatusLabel status="needs_you" />
-        <Text variant="body-emphasis-md" className={pending.verbatim}>
-          {approval.tool}
-        </Text>
-      </Stack>
+      <ApprovalHeading title={approval.tool} />
       <Stack gap="gap-xs">
         {(expanded ? [full] : approval.details).map((d, i) => (
           // Focusable so a long input scrolls from the keyboard; unlabeled, so a screen reader reads the input itself.
           <pre
             key={i}
-            className={`${pending.verbatim} ${pending.command} ${styles.detail}`}
+            className={`${pending.verbatim} ${pending.command} ${pending.detail}`}
             tabIndex={0}
             data-testid={expanded ? 'full-input' : undefined}
           >
@@ -96,26 +91,16 @@ export function OutsideApprovalCard({ approval, onAnswer, loadFull }: OutsideApp
             {approval.reason}
           </Text>
         )}
-        {approval.always && (
-          // Keep the exact scope of the grant visible separately from the action.
-          <Text variant="body-sm" tone="secondary" className={pending.verbatim} data-testid="always-scope">
-            Always allow: {approval.always}
-          </Text>
-        )}
       </Stack>
-      <Stack direction="row" gap="gap-sm" wrap>
-        <Button hierarchy="primary" size="sm" disabled={answer.locked || !mayAllow} onClick={() => send('allow')}>
-          Allow once
-        </Button>
-        {approval.always && (
-          <Button hierarchy="secondary" size="sm" disabled={answer.locked || !mayAllow} onClick={() => send('always')}>
-            Always allow
-          </Button>
-        )}
-        <Button hierarchy="secondary" size="sm" disabled={answer.locked} onClick={() => send('deny')}>
-          Deny
-        </Button>
-      </Stack>
+      <ApprovalControls
+        locked={answer.locked}
+        acceptDisabled={!mayAllow}
+        grantsDisabled={!mayAllow}
+        accept={() => send('allow')}
+        decline={() => send('deny')}
+        session={approval.sessionOnly ? grant : undefined}
+        always={approval.sessionOnly ? undefined : grant}
+      />
       {answer.status && (
         <Text variant="body-sm" tone={answer.isError ? 'system-destructive' : 'secondary'} role="status">
           {answer.status}

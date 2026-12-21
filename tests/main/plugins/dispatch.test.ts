@@ -39,7 +39,8 @@ describe('private Orbit IPC', () => {
     const invoke = invokes.get('fixture:read')!
     const send = sends.get('fixture:write')!
     for (const denied of [guest.event, foreignPage.event, subframe, { ...trusted.event, senderFrame: null }]) {
-      expect(() => invoke(denied)).toThrow('Untrusted Orbit renderer')
+      if (denied === guest.event) expect(() => invoke(denied)).toThrow('Untrusted Orbit renderer')
+      else expect(invoke(denied)).toBeUndefined()
       send(denied, 'synthetic input')
     }
     expect(invoke(trusted.event)).toBe('synthetic reply')

@@ -6,6 +6,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Text whose every character stays on screen: its lines kept, a long one wrapped anywhere rather than running off the
+   side. Install and sign-in output, and a code block that offers Run. */
+.wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* An in-text link: underlined, the text's own color. */
 .link {
   color: inherit;

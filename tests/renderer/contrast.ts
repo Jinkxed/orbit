@@ -56,6 +56,12 @@ export function relativeOklch(color: string): { from: string; cap: number; hue: 
 }
 
 export function parse(color: string): Rgba {
+  // The footer changes only OKLab lightness. The equivalent OKLCH adjustment preserves chroma and hue.
+  const shade = /^oklab\(from (.+?) max\(([\d.]+), l - ([\d.]+)\) a b \/ 1\)$/.exec(color)
+  if (shade) {
+    const [L, C, H] = oklch(parse(shade[1]!))
+    return fromOklch(Math.max(Number(shade[2]), L - Number(shade[3])), C, H, 1)
+  }
   // A relative oklch(): its source with the chroma capped and the hue set.
   const relative = relativeOklch(color)
   if (relative) {

@@ -1,4 +1,5 @@
 import type { Provider } from './types'
+import type { WindowSettingKey } from './settingKeys'
 
 /**
  * The providers whose sessions Orbit can open to their maker's phone app: Claude (Remote Control, to the
@@ -13,7 +14,7 @@ export type RemoteControlProvider = (typeof REMOTE_CONTROL_PROVIDERS)[number]
  * (offUnlessOn): while it is on, the provider keeps the session's conversation on its servers so the phone can show it,
  * so Chad opts in, never the default.
  */
-export const REMOTE_CONTROL_KEYS: Record<RemoteControlProvider, string> = {
+export const REMOTE_CONTROL_KEYS: Record<RemoteControlProvider, WindowSettingKey> = {
   claude: 'claude.remoteControl',
   codex: 'codex.remoteControl',
 }

@@ -57,6 +57,18 @@ const BOTH = ['claude', 'codex'] as const
 /** The candidates' clock: every activity in these tests is far within BACKGROUND_STALE_AFTER_MS of it unless set. */
 const NOW = 10_000
 
+it('attributes a state seen in another record and a refresh to the original ticket owner', () => {
+  const initial = ticket()
+  const at = Date.parse(initial.updatedAt!)
+  recordTickets(db, 'claude', 'owner', { created: [initial], seen: [] }, at)
+  const updated: { provider: Provider; nativeRef: string }[] = []
+  const seen = ticket({ status: 'Open', updatedAt: new Date(at + 1).toISOString() })
+  storeTickets(db, 'codex', 'reader', { created: [], seen: found([seen], at + 1) }, at + 1, updated)
+  expect(updated.splice(0)).toEqual([{ provider: 'claude', nativeRef: 'owner' }])
+  applyTicketStates(db, [initial.id], [{ id: seen.id, status: 'Done', statusType: 'completed' }], at + 2, updated)
+  expect(updated).toEqual([{ provider: 'claude', nativeRef: 'owner' }])
+})
+
 describe('ticket store', () => {
   it('created links once, first session wins', () => {
     expect(recordTickets(db, 'claude', PARENT, { created: [ticket()], seen: [] }, 1_000)).toBe(true)

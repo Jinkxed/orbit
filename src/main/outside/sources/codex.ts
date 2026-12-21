@@ -295,7 +295,7 @@ export async function listArchivedCodexIds(codex: CodexCaller, ids: string[]): P
  */
 export function codexSource(deps: {
   codex: CodexCaller
-  readHistory: (nativeRef: string) => Promise<ProviderHistory | null>
+  readHistory: (nativeRef: string, through?: string | number) => Promise<ProviderHistory | null>
   env?: NodeJS.ProcessEnv
   /** The clock a look that found no rollout is timed by (DOT_ROLLOUT_MISS_MS), for tests. */
   now?: () => number
@@ -316,8 +316,8 @@ export function codexSource(deps: {
     // Only the index is watched: the rest of $CODEX_HOME (logs, databases) is written all the time.
     appTitles: { file: () => codexIndexPath(env), read: (from) => readCodexIndex(codexIndexPath(env), from) },
     archived: (refs) => listArchivedCodexIds(deps.codex, refs),
-    readHistory: async (ref) => {
-      const history = await deps.readHistory(ref)
+    readHistory: async (ref, through) => {
+      const history = await deps.readHistory(ref, through)
       if (!history) return null
       // The app-server is asked only about a thread whose turn is open (one waiting on a long child writes nothing
       // meanwhile; the history read already checked the parent's own rollout for it: openElsewhere) or that was active

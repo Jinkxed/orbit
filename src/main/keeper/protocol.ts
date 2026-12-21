@@ -5,7 +5,8 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import type { Writable } from 'node:stream'
+import type { Socket } from 'node:net'
+import type { Readable } from 'node:stream'
 import { parseJsonObject } from '../jsonl'
 import { orbitHome, unixSocketPath } from '../paths'
 
@@ -164,10 +165,47 @@ export function keeperSocket(runId: string, gen: string): string {
 /** Envelopes as the lines one write sends. */
 export const envelopeLines = (msgs: readonly (KeeperMessage | ClientMessage)[]): string => msgs.map((m) => `${JSON.stringify(m)}\n`).join('')
 
-/** Writes envelopes as lines, in one write. Does nothing once the stream is closed. */
-export function sendEnvelope(out: Writable, ...msgs: (KeeperMessage | ClientMessage)[]): void {
-  if (out.destroyed || out.writableEnded || msgs.length === 0) return
-  out.write(envelopeLines(msgs))
+/** Write only until the socket fills. Pausing the sources leaves at most the rest of their current
+ * chunks to queue behind the replay. On disconnect the child must keep running detached. */
+export function keeperWriter(socket: Socket, hello: KeeperHello, replay: Iterator<KeptLine>, sources: Readable[]) {
+  let queued = 0
+  let blocked = false
+  const pending: KeeperMessage[] = []
+  const resume = () => {
+    blocked = false
+    for (const source of sources) source.resume()
+  }
+  const write = (msg: KeeperMessage) => {
+    if (socket.destroyed || socket.writableEnded) return false
+    if (msg.t === 'exit') {
+      socket.end(envelopeLines([msg]))
+      return true
+    }
+    if (socket.write(envelopeLines([msg]))) return true
+    blocked = true
+    for (const source of sources) source.pause()
+    socket.once('drain', pump)
+    return false
+  }
+  function pump() {
+    for (let next = replay.next(); !next.done; next = replay.next()) {
+      if (!write({ t: 'out', ...next.value })) return
+    }
+    while (queued < pending.length) {
+      if (!write(pending[queued++]!)) return
+    }
+    queued = pending.length = 0
+    if (blocked) resume()
+  }
+  socket.once('close', () => {
+    socket.off('drain', pump)
+    if (blocked) resume()
+  })
+  if (write(hello)) pump()
+  return (msg: KeeperMessage) => {
+    if (blocked) pending.push(msg)
+    else write(msg)
+  }
 }
 
 /** A buffer.jsonl line: one kept stdout line. */

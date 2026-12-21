@@ -1,8 +1,9 @@
 import { Button, Input, InputControlItem, RadioGroup, Stack, Text } from '@orbit/design-system'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { describePending } from '../../shared/pendingPrompt'
 import type { QuestionView } from '../../shared/pendingPrompt'
 import type { AnswerResult, PendingRequest, RequestAnswer } from '../../shared/types'
+import { ApprovalControls, ApprovalHeading } from './ApprovalControls'
 import { StatusLabel } from '../board/status'
 import { imagesInText } from '../../shared/localImages'
 import { LocalImageRow } from './LocalImages'
@@ -23,7 +24,7 @@ export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
   // Answering locks the card; a failed send unlocks it again.
   const answer = useAnswerOnce((result: AnswerResult) => ({ settled: result.ok ? 'Sent' : result.reason === 'expired' ? 'Expired' : 'Already answered' }))
   const locked = answer.locked || pending.state !== 'open'
-  const view = describePending(pending)
+  const view = useMemo(() => describePending(pending), [pending])
 
   const send = (a: RequestAnswer) => {
     if (!locked) answer.send(() => onAnswer(a))
@@ -31,10 +32,7 @@ export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
 
   return (
     <Stack gap="gap-md" role="group" aria-label="Needs you" className={styles.box}>
-      <Stack direction="row" gap="gap-sm" align="center">
-        <StatusLabel status="needs_you" />
-        {view.kind === 'approval' && <Text variant="body-emphasis-md">{view.title}</Text>}
-      </Stack>
+      {view.kind === 'approval' ? <ApprovalHeading title={view.title} /> : <StatusLabel status="needs_you" />}
       {view.kind === 'approval' ? (
         <ApprovalBody view={view} locked={locked} send={send} />
       ) : (
@@ -58,58 +56,38 @@ function ApprovalBody({
   locked: boolean
   send: (a: RequestAnswer) => void
 }) {
+  const { always } = view
   return (
     <>
-      <Stack gap="gap-xs">
-        {view.details.map((d, i) => (
-          <Stack key={i} gap="gap-xs">
-            {d.label && (
-              <Text variant="body-md" className={styles.verbatim}>
-                {d.label}
-              </Text>
-            )}
-            {d.code !== undefined && <pre className={`${styles.verbatim} ${styles.command}`}>{d.code}</pre>}
-          </Stack>
-        ))}
-        {view.cwd && (
-          <Text variant="body-sm" tone="secondary" className={styles.verbatim}>
-            {view.cwd}
-          </Text>
-        )}
-        {view.reason && (
-          <Text variant="body-sm" tone="secondary" className={styles.verbatim}>
-            {view.reason}
-          </Text>
-        )}
-        {view.sessionScope && (
-          // Keep the exact scope of the grant visible separately from the action.
-          <Text variant="body-sm" tone="secondary" className={styles.verbatim} data-testid="session-scope">
-            For this session: {view.sessionScope}
-          </Text>
-        )}
-      </Stack>
-      {/* Its own words on accept and decline (Allow and Deny, or the dot's Approve and Decline); accept is off, with
-          why under the buttons, when it cannot answer from here. */}
-      <Stack gap="gap-xs">
-        <Stack direction="row" gap="gap-sm" wrap>
-          <Button hierarchy="primary" size="sm" disabled={locked || !!view.acceptBlocked} onClick={() => send({ kind: 'approval', decision: 'accept' })}>
-            {view.decisions.accept}
-          </Button>
-          <Button hierarchy="secondary" size="sm" disabled={locked || view.declineDisabled} onClick={() => send({ kind: 'approval', decision: 'decline' })}>
-            {view.decisions.decline}
-          </Button>
-          {view.sessionScope && (
-            <Button hierarchy="tertiary" size="sm" disabled={locked} onClick={() => send({ kind: 'approval', decision: 'acceptForSession' })}>
-              Allow for session
-            </Button>
-          )}
-        </Stack>
-        {view.acceptBlocked && (
-          <Text variant="body-sm" tone="secondary">
-            {view.acceptBlocked}
-          </Text>
-        )}
-      </Stack>
+      {view.reason && <Text variant="body-md" className={styles.verbatim}>{view.reason}</Text>}
+      {view.details.length > 0 && (
+        <div className={styles.details}>
+          {view.details.map((d, i) => (
+            <div key={i} className={styles.row}>
+              {d.label && <Text variant="body-sm" tone="secondary" className={styles.verbatim}>{d.label}</Text>}
+              {d.code !== undefined && (
+                <div>
+                  {/* Focusable so a long value scrolls from the keyboard; unlabeled, so a screen reader reads the value itself. */}
+                  <pre className={`${styles.verbatim} ${styles.value} ${styles.detail}`} tabIndex={0}>{d.code}</pre>
+                  {d.note && <Text variant="body-sm" tone="secondary" role="note">{d.note}</Text>}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {view.cwd && <Text variant="body-sm" tone="secondary" className={styles.verbatim}>{view.cwd}</Text>}
+      <ApprovalControls
+        locked={locked}
+        decisions={view.decisions}
+        acceptDisabled={!!view.acceptBlocked}
+        declineDisabled={!!view.declineDisabled}
+        accept={() => send({ kind: 'approval', decision: 'accept' })}
+        decline={() => send({ kind: 'approval', decision: 'decline' })}
+        session={view.sessionScope ? { scope: view.sessionScope, send: () => send({ kind: 'approval', decision: 'acceptForSession' }) } : undefined}
+        always={always && { scope: always.scope, send: () => send({ kind: 'approval', decision: 'acceptAlways', generation: always.generation }) }}
+      />
+      {view.acceptBlocked && <Text variant="body-sm" tone="secondary">{view.acceptBlocked}</Text>}
     </>
   )
 }

@@ -1,3 +1,4 @@
+import { SearchButton } from '../search/SearchButton'
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowUpRight, RefreshCw } from 'lucide-react'
 import { useContext, useRef, useState } from 'react'
@@ -182,6 +183,7 @@ export function Sites({
         <Text variant="heading-h3" as="h1">
           Sites
         </Text>
+        <SearchButton scope="sites" />
         <HoverTooltip content="Refresh" focusable={false}>
           <Button
             hierarchy="ghost"

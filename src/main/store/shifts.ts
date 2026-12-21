@@ -29,7 +29,7 @@ import {
 } from '../../shared/shifts'
 import { isInside, realOrResolved } from '../paths'
 import { ACTIVE_STATUSES } from '../../shared/status'
-import { groupBy, iso, sqlList, stmt, transaction } from './db'
+import { afterCommit, groupBy, iso, sqlList, stmt, transaction } from './db'
 import { RUN_SESSION_JOIN } from './external'
 import { RUN_WAITS_ON_YOU_SQL } from './runs'
 
@@ -361,8 +361,8 @@ const RUN_ITEM_COLUMNS = 'i.*, s.stop_starting_at, s.stopped_at, s.finished_at'
 const RUN_ITEM_SELECT = `SELECT ${RUN_ITEM_COLUMNS} FROM shift_items i JOIN shift_runs s ON s.id = i.shift_run_id`
 
 /**
- * Every item of a run not finished yet, in its run's start order, then position: what the runner advances. Read on
- * every session change, so it goes from the open runs (their partial index) to their items, never across every item
+ * Every item of a run not finished yet, in its run's start order, then position: what the runner advances. Reconciliation
+ * goes from the open runs (their partial index) to their items, never across every item
  * ever made: CROSS JOIN keeps that order.
  */
 export function runItems(db: DatabaseSync): ShiftItemRow[] {
@@ -398,6 +398,31 @@ export function shiftWorkerIds(db: DatabaseSync, leadId: string): string[] {
   return stmt(db, 'SELECT run_id FROM delegation_workers WHERE lead_id = ?').all(leadId).map((r) => String(r.run_id))
 }
 
+// Membership only, including past shifts that can still receive an answer. Phases always come from the store.
+const leads = new WeakMap<DatabaseSync, Map<string, string>>()
+
+export function shiftLeads(db: DatabaseSync): ReadonlyMap<string, string> {
+  let index = leads.get(db)
+  if (!index) {
+    const rows = stmt(db, `SELECT i.run_id AS lead, w.run_id AS worker FROM shift_items i
+      LEFT JOIN delegation_workers w ON w.lead_id = i.run_id WHERE i.run_id IS NOT NULL`).all()
+    index = new Map()
+    for (const { lead, worker } of rows) {
+      index.set(String(lead), String(lead))
+      if (worker) index.set(String(worker), String(lead))
+    }
+    leads.set(db, index)
+  }
+  return index
+}
+
+export function noteShiftWorker(db: DatabaseSync, lead: string, worker: string): void {
+  afterCommit(db, () => {
+    const index = leads.get(db)
+    if (index?.has(lead)) index.set(worker, lead)
+  })
+}
+
 /** The item whose lead or delegated worker is `runId`; null for any other run. */
 export function itemByRun(db: DatabaseSync, runId: string): ShiftItemRow | null {
   const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = coalesce((SELECT lead_id FROM delegation_workers WHERE run_id = ?), ?)`).get(runId, runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
@@ -431,6 +456,7 @@ export function startChecking(db: DatabaseSync, itemId: string): boolean {
 /** Records the item's session (its run), written with that run. */
 export function setSession(db: DatabaseSync, itemId: string, runId: string): void {
   stmt(db, 'UPDATE shift_items SET run_id = ? WHERE id = ?').run(runId, itemId)
+  afterCommit(db, () => leads.get(db)?.set(runId, runId))
 }
 
 /** Records where the item's session works: its worktree, branch and base commit, or its folder (no branch or base). */
@@ -505,7 +531,8 @@ const LINKS_A_SESSION = 'i.removed_at IS NULL AND (i.run_id IS NOT NULL OR i.sou
  * in two parts that each read by an index: the items in no run, and the items of the open or recent runs (never every
  * item ever run). An item in no run links no run: its `shiftRunId` is empty.
  */
-export function shiftLinks(db: DatabaseSync, now = Date.now()): Map<string, ShiftLink> {
+export function shiftLinks(db: DatabaseSync, now = Date.now(), ids?: string[]): Map<string, ShiftLink> {
+  const filter = ids ? 'WHERE run_id IN (SELECT value FROM json_each(?2)) OR source_run_id IN (SELECT value FROM json_each(?2))' : ''
   const rows = stmt(
     db,
     `SELECT shift_run_id, phase, run_id, source_run_id, name, finished_at FROM (
@@ -516,8 +543,8 @@ export function shiftLinks(db: DatabaseSync, now = Date.now()): Map<string, Shif
        SELECT i.shift_run_id, ${SHOWN_PHASE_SQL} AS phase, i.run_id, i.source_run_id, s.name, i.position, s.finished_at
        FROM shift_runs s CROSS JOIN shift_items i ON i.shift_run_id = s.id
        WHERE (s.finished_at IS NULL OR s.finished_at > ?) AND ${LINKS_A_SESSION}
-     ) ORDER BY phase IN (${ACTIVE_SQL}) DESC, position`,
-  ).all(now - LINKED_FOR_MS) as unknown as LinkRow[]
+     ) ${filter} ORDER BY phase IN (${ACTIVE_SQL}) DESC, position`,
+  ).all(now - LINKED_FOR_MS, ...(ids ? [JSON.stringify(ids)] : [])) as unknown as LinkRow[]
   const link = (r: LinkRow, role: ShiftLink['role']): ShiftLink => ({
     shiftRunId: r.shift_run_id ?? '', role, label: linkLabel(r),
     ...(r.finished_at === null ? {} : { expiresAt: r.finished_at + LINKED_FOR_MS }),

@@ -1,8 +1,10 @@
+import { isRecord } from './guards'
+import { parseCron } from './standing'
 import { isDays, isTime } from './schedule'
 import type { AgentPlan, Revision } from './portableAgents'
 import type { CliProvider } from './types'
 
-export const MANAGED_CADENCES = ['daily', 'weekdays', 'custom'] as const
+export const MANAGED_CADENCES = ['daily', 'weekdays', 'custom', 'cron'] as const
 export type ManagedCadence = (typeof MANAGED_CADENCES)[number]
 export const isManagedCadence = (value: unknown): value is ManagedCadence =>
   MANAGED_CADENCES.some((cadence) => cadence === value)
@@ -13,9 +15,31 @@ export interface ManagedTiming {
   cadence?: ManagedCadence
   /** Custom weekdays, 0 = Sunday through 6 = Saturday. */
   days?: number[]
+  /** Five local cron fields, mutually exclusive with time and days. */
+  cron?: string
 }
 
-export function managedTiming({ time, cadence = 'daily', days }: Record<string, unknown>): ManagedTiming {
+export const hasManagedSchedule = (timing: ManagedTiming) => !!(timing.time || timing.cron)
+
+export function managedCronError(value: string): string | null {
+  const parsed = value.length <= 256 && parseCron(value)
+  if (!parsed) return 'Enter five cron fields, for example */15 * * * *.'
+  // A restricted weekday can also match by itself. Otherwise check against a leap year.
+  if (!parsed.dayOrWeekday && ![...parsed.months].some(month =>
+    Math.min(...parsed.days) <= new Date(2000, month, 0).getDate()))
+    return 'This date never occurs. Check the day and month.'
+  return null
+}
+
+export function managedTiming({ time, cadence = 'daily', days, cron }: Record<string, unknown>): ManagedTiming {
+  if (cadence === 'cron') {
+    if (time != null || days !== undefined || typeof cron !== 'string')
+      throw new Error('Supply a cron expression without a separate time or days.')
+    const error = managedCronError(cron)
+    if (error) throw new Error(error)
+    return { time: null, cadence, cron: cron.trim().replace(/\s+/g, ' ') }
+  }
+  if (cron !== undefined) throw new Error('Choose Cron to set a cron expression.')
   if (time !== null && !isTime(time)) throw new Error('Enter a valid local schedule time or leave it blank.')
   if (!isManagedCadence(cadence)) throw new Error('Choose a schedule repeat option.')
   if (cadence === 'custom') {
@@ -27,7 +51,26 @@ export function managedTiming({ time, cadence = 'daily', days }: Record<string, 
   return { time, cadence }
 }
 
+export interface SlackCheck {
+  channelId: string
+  match: string
+}
+
+export function validSlackCheck(value: unknown): value is SlackCheck {
+  return isRecord(value) && typeof value.channelId === 'string' && /^C[A-Z0-9]{8,15}$/.test(value.channelId) &&
+    typeof value.match === 'string' && !!value.match.trim() && value.match.length <= 500
+}
+
+export function managedSchedule(raw: Record<string, unknown>, value = raw.slackCheck): ManagedTiming & { slackCheck?: SlackCheck } {
+  const timing = managedTiming(raw)
+  if (value == null) return timing
+  if (!hasManagedSchedule(timing)) throw new Error('Set a schedule before adding a Slack check.')
+  if (!validSlackCheck(value)) throw new Error('Choose a Slack channel ID and a short matching rule.')
+  return { ...timing, slackCheck: { channelId: value.channelId, match: value.match.trim() } }
+}
+
 export interface ManagedConfig extends ManagedTiming {
+  slackCheck?: SlackCheck
   folder: string
   provider: CliProvider
   model: string
@@ -54,7 +97,7 @@ export function managedModelError(model: ManagedModel | undefined, effort: Manag
   return null
 }
 
-export type ManagedOutcome = 'starting' | 'handed_off' | 'completed' | 'failed' | 'interrupted'
+export type ManagedOutcome = 'quiet' | 'filtered' | 'starting' | 'handed_off' | 'completed' | 'failed' | 'interrupted'
 export interface ManagedAttempt {
   id: string
   at: number
@@ -86,7 +129,7 @@ export interface ManagedState {
   canRun: boolean
   status: string | null
   lastAt: number | null
-  lastAttempt: 'preparing' | 'sent' | 'failed' | 'interrupted' | null
+  lastAttempt: 'quiet' | 'filtered' | 'preparing' | 'sent' | 'failed' | 'interrupted' | null
   error: string | null
   history: ManagedAttempt[]
 }
@@ -99,6 +142,7 @@ export type ManagedRequest = {
   action: ManagedAction
   draft: ManagedDraft
   config: ManagedConfig | null
+  moveFrom?: string
   proposed?: ManagedDraft
   enable?: boolean
   replace?: { draft: ManagedDraft; config: ManagedConfig }
@@ -107,7 +151,7 @@ export type ManagedRequest = {
 export type ManagedConversation = { drafts: ManagedDraft[]; request: ManagedRequest | null }
 
 export interface ManagedBridge {
-  conversation(runId: string): Promise<ManagedConversation>
+  conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
   answer(runId: string, requestId: string, accept: boolean): Promise<void>
   state(draft: Revision, conversationRunId?: string): Promise<ManagedState>
   chooseFolder(): Promise<string | null>

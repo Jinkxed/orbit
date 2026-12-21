@@ -47,7 +47,8 @@ let sup: RunSupervisor
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-test-'))
-  process.env['ORBIT_HOME'] = root
+  // The data root sits beside the projects, as in a real install: a folder inside it is Orbit's own.
+  process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')

@@ -480,6 +480,8 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
     reply: { mode: 'continue', message: null },
     held: [],
     shells: [],
+    statusKind: null,
+    sessionLink: null,
     shellsKey: 'run:r1',
     queued: [],
     tasks: null,
@@ -499,7 +501,7 @@ function threadBridge(data: SessionThread) {
     attachments: { url: vi.fn(imageUrl) },
     pending: { answer: vi.fn() },
     approvals: { answer: vi.fn(), full: vi.fn() },
-    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}) },
+    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), proposals: vi.fn(async () => []), answerProposal: vi.fn(async () => false) },
     outside: { open: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
     onChange: (_cb: (e: ChangeEvent) => void) => () => {},
@@ -561,8 +563,9 @@ describe('sent images in a thread', () => {
   it('a PDF that arrives on a re-read of the same message shows', async () => {
     const items: SessionThread['thread'] = { items: [{ kind: 'user', id: 'u1', text: 'See attached', at: null }] }
     const { fake, bridge } = threadBridge(threadData({ thread: items }))
-    let change: (e: ChangeEvent) => void = () => {}
-    ;(fake as { onChange: unknown }).onChange = (cb: (e: ChangeEvent) => void) => ((change = cb), () => {})
+    const listeners = new Set<(e: ChangeEvent) => void>()
+    const change = (e: ChangeEvent) => listeners.forEach((cb) => cb(e))
+    ;(fake as { onChange: unknown }).onChange = (cb: (e: ChangeEvent) => void) => (listeners.add(cb), () => void listeners.delete(cb))
     render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={() => {}} />)
     await screen.findByText('See attached')
     expect(screen.queryByRole('list', { name: 'Sent files' })).not.toBeInTheDocument()

@@ -87,9 +87,11 @@ export function forgetGitProgress(db: DatabaseSync, folder: string): boolean {
  * Drops the rows of folders no longer read (their sessions fell out of the active window or were dismissed), so no
  * card keeps showing a state nothing refreshes. A gone folder's row stays: its state is final. True when any went.
  */
-export function pruneGitProgress(db: DatabaseSync, listed: string[]): boolean {
+export function pruneGitProgress(db: DatabaseSync, listed: string[], removed?: Set<string>): boolean {
   const sql = 'DELETE FROM git_progress WHERE gone = 0 AND folder NOT IN (SELECT value FROM json_each(?))'
-  return Number(stmt(db, sql).run(JSON.stringify(listed)).changes) > 0
+  const rows = stmt(db, `${sql} RETURNING folder`).all(JSON.stringify(listed))
+  for (const row of rows) removed?.add(String(row.folder))
+  return rows.length > 0
 }
 
 /** Every stored folder's progress, keyed by absolute folder, for the board lists (one read per list). */

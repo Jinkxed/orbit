@@ -1,25 +1,27 @@
-import { Button, HoverTooltip, Input, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, ChevronRight, Pencil } from 'lucide-react'
-import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode } from 'react'
+import { Button, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
+import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers, Pencil } from 'lucide-react'
+import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref } from 'react'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import { formatAgo } from '../../shared/status'
+import { formatAgo, NEEDS_YOU_LABEL, sameAge } from '../../shared/status'
 import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
+import { MoreMenu, type MenuItem } from '../MenuList'
+import { sameData } from '../state/shareRows'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import { CardSignals } from '../state/signals'
 import sideStyles from './sideSessions.module.css'
-import { HOST, HostBadge, WorktreeBadge } from './brands'
+import { HOST, HostBadge, HostMark, WorktreeBadge } from './brands'
 import { folderSummary } from './folders'
 import { COLUMN_LOOK, placementLook } from './look'
-import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
+import { CardIcon, DoneCheck, PinButton, ReasonTag, StatusIcon, type ApproveAction } from './status'
 import { CardChecks } from './ChecksChip'
 import { GitChip } from './GitChip'
 import { TicketChip } from './TicketChip'
@@ -103,7 +105,7 @@ export interface SessionCardProps {
   /** When the card's work was last active (ISO): its own activity or a side session's, whichever is newer. */
   activeAt?: string
   column: BoardColumn
-  /** In Needs you: why it waits (its own reason, or the waiting side session's), shown as a chip on its foot. */
+  /** In Needs you: why it waits (its own reason, or the waiting side session's), shown beside the session that waits. */
   reason?: NeedsYouReason
   /** Where the session itself sits, its side sessions aside; the card's own placement when absent. */
   ownPlacement?: Pick<Placement, 'column' | 'background'>
@@ -146,15 +148,9 @@ export interface SessionCardProps {
 }
 
 /**
- * A session Orbit tracks (started in a terminal, Claude desktop or the Codex app, or a run Orbit drives), in its live
- * column. Its column shows as an icon and color, new output as a filled dot, its recency as
- * a band on its title while fresh, and in Needs you why it waits as a chip on its foot; where it is hosted is the
- * Anthropic or OpenAI mark at the title bar's right, whose tooltip also gives what the card's work would cost at API
- * prices (costLines) once its record's usage is read. The card body opens its thread in Orbit, or the side session's
- * when one waits on Chad; the out-arrow beside it opens it in its own app. The actions are icons (Pin, Rename, Mark
- * done) that name themselves on hover and to screen readers. Every control is its own button: none nests. Rename turns
- * the title into a field (Enter or leaving it saves, Escape cancels). The card drags
- * onto another session card to group the two, or onto a group card to join it.
+ * A session's title opens its thread or the side session waiting for a reply. Pin and Done act on the parent,
+ * as do Open in app and Rename in its menu. The host before the folder gives the family's cost on hover.
+ * The counts at the right unfold all side sessions, just those working, or those with new results.
  */
 export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSessions, ...props }: SessionCardProps) {
   // A drag can start or end on another card. Forward events to the latest committed
@@ -194,6 +190,26 @@ type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'o
   liveStep?: SessionStep
 }
 
+// Board placement rebuilds the job names and side rows. Compare their content and the ages a
+// side list would display, keeping React's identity check for every other prop, including actions.
+function sameCard(a: CardViewProps, b: CardViewProps): boolean {
+  const keys = Object.keys(a) as (keyof CardViewProps)[]
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key)) return false
+    if (key !== 'jobs' && key !== 'family' && !Object.is(a[key], b[key])) return false
+  }
+  if (!sameData(a.jobs, b.jobs)) return false
+  const before = a.family, after = b.family
+  if (!before || !after) return before === after
+  return before.rows.length === after.rows.length && before.rows.every(({ row, placement }, i) => {
+    const next = after.rows[i]!
+    if (row !== next.row || !sameData(placement, next.placement)) return false
+    if (before.now === after.now || liveTurn(placement, [next])) return true
+    return sameAge(activityAt(row), before.now, after.now)
+  })
+}
+
 const CardView = memo(function CardView({
   row,
   family,
@@ -223,9 +239,7 @@ const CardView = memo(function CardView({
 }: CardViewProps) {
   const sideSessions = family?.rows ?? []
   const { run, busy, error } = useAction()
-  // The dot's card is Chad's own assistant: its title always on a band of the theme's lilac, "New" beside its host
-  // mark while its answers wait unread, and
-  // always first in its column (arrangeBoard), so it carries no Pin and no Mark done.
+  // The dot always leads its column and cannot be pinned or marked done.
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   const line = rowTitle(row)
   const folders = row.folder ? folderSummary(row.folder, row.extraFolders) : null
@@ -235,7 +249,25 @@ const CardView = memo(function CardView({
   const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : '', assistant ? styles.assistant : '']
     .filter(Boolean)
     .join(' ')
-  const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
+  const titleButton = useRef<HTMLButtonElement>(null)
+  const allButton = useRef<HTMLButtonElement>(null)
+  const sideFocus = useRef<HTMLElement | null>(null)
+  // A live update can remove a focused count or filtered row while its parent stays on screen.
+  useLayoutEffect(() => {
+    if (sideFocus.current && !sideFocus.current.isConnected) {
+      sideFocus.current = null
+      if (document.activeElement === document.body) (allButton.current ?? titleButton.current)?.focus({ preventScroll: true })
+    }
+  })
+  const trackFocus = {
+    onFocus: (event: React.FocusEvent) => { sideFocus.current = event.target as HTMLElement },
+    onBlur: () => { sideFocus.current = null },
+  }
+  const [filter, setFilter] = useState<SideFilter | null>(null)
+  const sides = family && sideGroups(family.rows, !!waitingOn)
+  // A live update can remove the last match. Close the list with its toggle, even if new matches arrive later.
+  const visible = filter && sides?.[filter]
+  if (filter && !visible?.length) setFilter(null)
   // The card's cost is its own and its side sessions' together.
   const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
   const host = row.route ?? row.provider
@@ -256,6 +288,7 @@ const CardView = memo(function CardView({
         {!edit.editing ? (
           <button
             type="button"
+            ref={titleButton}
             className={`${styles.open} ${styles.bandOpen}`}
             aria-label={`Open ${rowTitle(opens)}`}
             onClick={() => onView(opens)}
@@ -274,69 +307,67 @@ const CardView = memo(function CardView({
             {...edit.inputProps}
           />
         )}
-        <span className={styles.host}>
-          {/* Right-aligned beside the host mark. Seen, not heard: the status icon already says "New output". */}
-          {assistant && unseen && (
-            <Tag color="lilac" aria-hidden className={styles.newTag}>
-              New
-            </Tag>
+        {assistant && unseen && <Tag color="lilac" aria-hidden className={styles.newTag}>New</Tag>}
+        <div className={styles.iconActions}>
+          {!assistant && (
+            <>
+              <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
+              <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
+            </>
           )}
-          {row.worktree && <WorktreeBadge worktree={row.worktree} />}
-          <HoverTooltip
-            content={[`Hosted by ${HOST[host]}`, ...costs].map((text) => (
-              <div key={text}>{text}</div>
-            ))}
-            focusable={false}
-            data-host={host}
-          >
-            <HostBadge provider={host} />
-            {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
-          </HoverTooltip>
-        </span>
-        {app && (
-          <HoverTooltip content={`Open in ${app}`} focusable={false} className={styles.outWrap}>
-            <Button
-              hierarchy="ghost"
-              size="xs"
-              iconOnly
-              startIcon={<ArrowUpRight />}
-              aria-label={`Open ${line} in ${app}`}
+          {(row.opensIn || onRename) && (
+            <SessionMenu
+              title={line}
+              app={row.opensIn}
               disabled={busy}
-              onClick={() => void run(() => onOpen(row.id))}
+              onOpen={() => void run(() => onOpen(row.id))}
+              onRename={onRename && edit.begin}
             />
-          </HoverTooltip>
-        )}
+          )}
+        </div>
       </div>
       {sessionExtensions?.(row)}
       <CardSignals rows={[row, ...sideSessions.map((c) => c.row)]} onView={onView} />
-      {waitingOn && <WaitingLine row={waitingOn} onOpen={onView} />}
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
       <div className={styles.foot}>
-        <ReasonTag reason={reason} row={opens} onApprove={onApprove} />
-        {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
-        <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
-          <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
-          {dotted([
-            folders && <span title={folders.title}>{folders.label}</span>,
-            row.git && <GitChip git={row.git} density="card" />,
-            row.checks?.length ? <CardChecks checks={row.checks} /> : null,
-            status,
-            liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
-          ])}
-        </Text>
-        <div className={styles.iconActions}>
-          {/* The dot's card is never done and always leads: it keeps only Rename. */}
-          {!assistant && (
-            <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
-          )}
-          {onRename && <RenameButton title={line} disabled={busy} onRename={edit.begin} />}
-          {!assistant && <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />}
+        {!waitingOn && <ReasonTag reason={reason} row={row} onApprove={onApprove} />}
+        <div className={styles.details}>
+          <span className={styles.host}>
+            {row.worktree && <WorktreeBadge worktree={row.worktree} />}
+            <HoverTooltip
+              content={[`Hosted by ${HOST[host]}`, ...costs].map((text) => (
+                <div key={text}>{text}</div>
+              ))}
+              focusable={false}
+              data-host={host}
+            >
+              <HostBadge provider={host} />
+              {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
+            </HoverTooltip>
+          </span>
+          {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
+          <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
+            <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
+            {dotted([
+              folders && <span title={folders.title}>{folders.label}</span>,
+              row.git && <GitChip git={row.git} density="card" />,
+              row.checks?.length ? <CardChecks checks={row.checks} /> : null,
+              status,
+              liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
+            ])}
+          </Text>
         </div>
+        {sides && (
+          <div {...trackFocus} className={sideStyles.counts}>
+            <SideCounts sides={sides} filter={filter} onChange={setFilter} allButton={allButton} />
+          </div>
+        )}
       </div>
-      {family && (
-        <FoldedRows count={sideCount(sideSessions.length)} label="Side sessions" rows={sideSessions}>
+      {waitingOn && <ReviewRow row={waitingOn} reason={reason} onOpen={onView} onApprove={onApprove} />}
+      {family && visible && (
+        <ul {...trackFocus} aria-label="Side sessions" className={`${sideStyles.side} ${sideStyles.list}`}>
           <SideRows
-            rows={sideSessions}
+            rows={visible}
             now={family.now}
             busy={busy}
             onView={onView}
@@ -344,7 +375,7 @@ const CardView = memo(function CardView({
             onOpen={(id) => void run(() => onOpen(id))}
             onSetDone={(side, sideDone) => void run(() => onSetDone(side, sideDone))}
           />
-        </FoldedRows>
+        </ul>
       )}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
@@ -353,7 +384,7 @@ const CardView = memo(function CardView({
       )}
     </li>
   )
-})
+}, sameCard)
 
 /**
  * "Waiting on you in X" under a card's title: X is the session that needs Chad, a link that opens its thread. Its
@@ -371,30 +402,27 @@ export function WaitingLine({ row, onOpen }: { row: OutsideRow; onOpen(row: Outs
 }
 
 /**
- * Rows under a card behind a quiet disclosure line: their count and each one's status icon. A list folded by default
- * keeps the icons on its line; one open by default shows them only while folded.
+ * A group's members start open. Their status icons stay on the count line while folded.
  */
 export function FoldedRows({
   count,
   label,
   rows,
-  defaultOpen = false,
   children,
 }: {
-  /** The line's text, such as "2 side sessions". */
+  /** The line's text, such as "2 sessions". */
   count: string
   /** The open list's name. */
   label: string
   rows: { row: OutsideRow; placement: Placement }[]
-  defaultOpen?: boolean
   /** The rows (SessionRow). */
   children: ReactNode
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(true)
   return (
     <div className={sideStyles.side}>
       <FoldToggle open={open} onToggle={() => setOpen(!open)} text={count}>
-        {(!open || !defaultOpen) && (
+        {!open && (
           <span aria-hidden className={sideStyles.icons}>
             {rows.map(({ row, placement }) => (
               <CardIcon key={row.id} column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
@@ -439,8 +467,7 @@ export function FoldToggle({
 }
 
 /**
- * A card's sessions as compact rows (SessionRow): its side sessions on the card, or the card's other sessions (its top
- * one too) in the title's list. Given onSetDone, each has its own done check: marking one done marks only it.
+ * A card's side sessions as compact rows (SessionRow). Given onSetDone, each has its own done check.
  */
 export function SideRows({
   rows,
@@ -558,11 +585,127 @@ export function SessionRow({
   )
 }
 
-/** A pencil that turns the card's title into a field. */
-function RenameButton({ title, disabled, onRename }: { title: string; disabled: boolean; onRename(): void }) {
+/** Only the priority request gets its own line. Reviewing it and approving it are separate actions. */
+function ReviewRow({ row, reason, onOpen, onApprove }: {
+  row: OutsideRow
+  reason?: NeedsYouReason
+  onOpen(row: OutsideRow): void
+  onApprove?: ApproveAction
+}) {
+  const title = rowTitle(row)
+  const reasonId = useId()
   return (
-    <HoverTooltip content="Rename" focusable={false}>
-      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Pencil />} aria-label={`Rename ${title}`} disabled={disabled} onClick={onRename} />
-    </HoverTooltip>
+    <div className={styles.review}>
+      <button
+        type="button"
+        className={styles.open}
+        aria-label={`Review ${title}`}
+        aria-describedby={reason && reasonId}
+        onClick={() => onOpen(row)}
+      >
+        <CornerDownRight size={13} aria-hidden />
+        <Text variant="body-xs" as="span" className={styles.titleLine} title={title}>
+          <b>{title}</b>
+        </Text>
+        {reason && (
+          <Text variant="body-xs" as="span" tone="tertiary" className={styles.reviewReason}>
+            · <span id={reasonId}>{NEEDS_YOU_LABEL[reason]}</span>
+          </Text>
+        )}
+        <Text variant="body-xs" as="span" tone="inherit" className={styles.reviewLink}>
+          Review <ArrowRight size={13} aria-hidden />
+        </Text>
+      </button>
+      <ReasonTag reason={reason} row={row} onApprove={onApprove} approvalOnly />
+    </div>
+  )
+}
+
+/** The provider app is available only when the session has a link to it. */
+function SessionMenu({ title, app, disabled, onOpen, onRename }: {
+  title: string
+  app: OutsideRow['opensIn']
+  disabled: boolean
+  onOpen(): void
+  onRename?: () => void
+}) {
+  const dropdown = useDropdown()
+  // A native link can arrive while Rename is highlighted. Never switch the action under Enter.
+  const actions = `${app}:${!!onRename}`
+  const previous = useRef(actions)
+  useLayoutEffect(() => {
+    if (previous.current !== actions && dropdown.open) dropdown.close()
+    previous.current = actions
+  }, [actions, dropdown.open, dropdown.close])
+  const items: MenuItem[] = []
+  if (app) {
+    const label = `Open in ${PROVIDER_LABEL[app]}`
+    items.push({
+      label, disabled, onSelect: onOpen,
+      content: <span className={styles.menuItem}><HostMark provider={app} />{label}<ArrowUpRight size={13} aria-hidden /></span>,
+    })
+  }
+  if (onRename) {
+    items.push({
+      label: 'Rename', disabled, onSelect: onRename,
+      content: <span className={styles.menuItem}><Pencil size={13} aria-hidden />Rename</span>,
+    })
+  }
+  // MoreMenu keys its list by label. A generated title arriving must not reset the keyboard selection.
+  return <MoreMenu text={title} label="Session actions" items={items} dropdown={dropdown} />
+}
+
+type SideFilter = 'all' | 'needs_you' | 'working' | 'recent'
+type SideGroups = Record<SideFilter, SessionFamily['children']>
+
+/** Keep board order in each list. A lone waiting child already has a shortcut unless the parent takes priority. */
+function sideGroups(all: SessionFamily['children'], reviewing: boolean): SideGroups {
+  const groups: SideGroups = { all, needs_you: [], working: [], recent: [] }
+  for (const side of all) {
+    const { column, unseen } = side.placement
+    if (column === 'working' || column === 'needs_you' || (column === 'recent' && unseen)) groups[column].push(side)
+  }
+  if (reviewing && groups.needs_you.length === 1) groups.needs_you = []
+  return groups
+}
+
+function SideCounts({ sides, filter, onChange, allButton }: {
+  allButton: Ref<HTMLButtonElement>
+  sides: SideGroups
+  filter: SideFilter | null
+  onChange(filter: SideFilter | null): void
+}) {
+  const count = (key: SideFilter, icon: ReactNode, suffix = '') => {
+    const n = sides[key].length
+    if (!n) return null
+    const label = sideCount(n) + suffix
+    const open = key === filter
+    return (
+      <HoverTooltip content={label} focusable={false}>
+        <button
+          type="button"
+          ref={key === 'all' ? allButton : undefined}
+          className={sideStyles.toggle}
+          style={key !== 'all' ? { color: COLUMN_LOOK[key].color } : undefined}
+          aria-label={label}
+          aria-expanded={open}
+          onClick={() => onChange(open ? null : key)}
+        >
+          {icon}
+          <Text variant="body-xs" tone="inherit" as="span" className={open && key !== 'all' ? sideStyles.activeFilter : undefined}>
+            {n}
+          </Text>
+          {key === 'all' && <ChevronRight size={11} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />}
+        </button>
+      </HoverTooltip>
+    )
+  }
+  return (
+    <>
+      {count('all', <Layers size={13} aria-hidden />)}
+      {count('needs_you', <StatusIcon status="needs_you" />, ' awaiting you')}
+      {count('working', <StatusIcon status="working" />, ' working')}
+      {count('recent', <StatusIcon status="ready_to_review" />, ' with new output')}
+    </>
   )
 }

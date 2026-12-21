@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { registerTrustedRenderer } from '../../src/main/trustedIpc'
+import { ORBIT_PAGE } from './orbitEvent'
 
-export const APP_URL = 'file:///orbit-test/index.html'
+export const APP_URL = ORBIT_PAGE
 
 export function rendererFixture({ trusted = true, url = APP_URL, zoom = 1 } = {}) {
   let destroyed = false
@@ -17,7 +18,7 @@ export function rendererFixture({ trusted = true, url = APP_URL, zoom = 1 } = {}
     isDestroyed: () => destroyed,
     getZoomFactor: () => zoom,
   })
-  if (trusted) registerTrustedRenderer(sender as unknown as WebContents, APP_URL)
+  if (trusted) registerTrustedRenderer(sender as unknown as WebContents)
   const commit = () => sender.emit('did-navigate')
   commit()
   const navigate = () => sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })

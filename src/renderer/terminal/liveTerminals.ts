@@ -9,6 +9,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import { inputPieces, withoutReplies } from '../../shared/terminal'
+import { httpUrl } from '../../shared/urls'
 import type { OrbitBridge } from '../../shared/types'
 import { onThemeChange } from '../theme/core'
 import { terminalTheme } from './terminalTheme'
@@ -175,6 +176,11 @@ function attachMenu(bridge: OrbitBridge, id: string, live: Live, container: HTML
   }
 }
 
+/** Opens a terminal hyperlink through `openUrl` when it is http or https; any other scheme (file:, a custom one) does nothing. */
+export function openTerminalLink(uri: string, openUrl: (url: string) => void): void {
+  if (httpUrl(uri)) openUrl(uri)
+}
+
 /** Shows terminal `id` of session `key` in `container`, made the first time (and filled from main's replay) or moved there. */
 export function showTerminal(bridge: OrbitBridge, id: string, key: string, container: HTMLElement, openUrl: (url: string) => void): void {
   wire(bridge)
@@ -194,6 +200,8 @@ export function showTerminal(bridge: OrbitBridge, id: string, key: string, conta
       macOptionIsMeta: true,
       // OSC 52 clipboard reads stay off: a program in the terminal cannot read Chad's clipboard.
       allowProposedApi: false,
+      // A hyperlink a program prints (OSC 8) opens like the links the addon finds: http and https only, in the browser.
+      linkHandler: { activate: (_e, uri) => openTerminalLink(uri, openUrl) },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)

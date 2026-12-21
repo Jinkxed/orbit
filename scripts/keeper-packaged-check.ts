@@ -5,7 +5,8 @@
  * ORBIT_HOME in LSEnvironment), so LaunchServices never takes it for Chad's Orbit; it is unregistered and removed at
  * the end.
  *   1. The packaged app (dist) and its keeper bundle pass `codesign --verify --deep --strict`, the keeper bundle signed
- *      under its own id with Orbit's entitlements, background only, with no URL scheme.
+ *      under its own id, background only, with no URL scheme, and every executable signed with exactly its entitlements
+ *      (scripts/entitlements.mjs: none with unsigned executable memory).
  *   2. The runAsNode fuse holds for the keeper bundle: ELECTRON_RUN_AS_NODE=1 runs no JS as Node (it runs Orbit's main
  *      entry, whose keeper refuses this parent), while the same command on the unfused dev Electron does. Orbit's own
  *      executable in keeper mode refuses too: packaged keepers run only from the keeper bundle. Orbit's asar integrity
@@ -41,6 +42,8 @@ import { sleep } from '../src/main/timeout.ts'
 import { killAll, shortOrbitHome } from '../tests/processes.ts'
 // @ts-expect-error: a plain .mjs packaging hook, without types.
 import { keeperBundleId } from './after-pack.mjs'
+// @ts-expect-error: a plain .mjs packaging script, without types.
+import { entitlementProblems } from './entitlements.mjs'
 
 const REPO = resolve(import.meta.dirname, '..')
 const DIST_APP = join(REPO, 'dist/mac-arm64/Orbit.app')
@@ -157,10 +160,12 @@ function signatures(copy: Copy): void {
   const dist = verify(DIST_APP)
   check('(f) the packaged app passes codesign --verify --deep --strict', dist.ok, dist.out)
   const nested = resolve(keeperHelperExecutable(join(DIST_APP, 'Contents/MacOS/Orbit')), '../../..')
-  const sig = run('codesign', ['-dv', '--entitlements', '-', nested]).out
+  const sig = run('codesign', ['-dv', nested]).out
   const id = /Identifier=(\S+)/.exec(sig)?.[1]
   const expected = keeperBundleId(plist(join(DIST_APP, 'Contents/Info.plist'), 'Print :CFBundleIdentifier').toString().trim())
-  check(`the keeper bundle is signed as ${expected} with Orbit's entitlements`, id === expected && sig.includes('com.apple.security.cs.allow-jit'), `Identifier=${id}`)
+  check(`the keeper bundle is signed as ${expected}`, id === expected, `Identifier=${id}`)
+  const entitlements = entitlementProblems(DIST_APP)
+  check('every executable is signed with its own entitlements, none with unsigned executable memory', entitlements.length === 0, entitlements.join('\n'))
   const plistOut = run('plutil', ['-p', join(nested, 'Contents/Info.plist')]).out
   check('the keeper bundle is background only and claims no URL scheme', /"LSBackgroundOnly" => true/.test(plistOut) && !plistOut.includes('CFBundleURLTypes'))
   const copySig = verify(copy.app)

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import forwarder from '../../../resources/hooks/orbit-approval-forwarder.pl?raw'
 import type { ApprovalHookState, HookProvider } from '../../shared/approvalHook'
 import { claudeConfigDir } from '../providers/claude/configDir'
 import { entriesOf, hasTag, readHooksFile, setTagged, writeHooksFile } from './jsonHooks'
@@ -22,16 +23,32 @@ export function claudeSettingsPath(env: NodeJS.ProcessEnv = process.env): string
   return join(claudeConfigDir(env), 'settings.json')
 }
 
-const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
+export const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
 
 /**
- * The forwarder's hook command: macOS's own perl runs the script with the socket, the provider, and either how long
- * to wait for Orbit's answer (a PermissionRequest) or where to leave a marker when Orbit cannot be reached (a
- * Notification). Paths are shell-quoted, and the command is tagged as Orbit's so Orbit finds only its own entries.
+ * The one-line program a hook command gives perl: it runs the forwarder, the argument after it, and exits 0 should the
+ * forwarder not compile or die, as the forwarder itself never exits otherwise (a CLI may read another exit as a deny).
  */
-export function forwarderCommand(scriptPath: string, socketPath: string, provider: HookProvider, mode: { approve: number } | { notify: string }): string {
+export const FORWARDER_RUNNER = 'eval decode_base64 shift; warn $@ if $@; exit 0'
+
+/**
+ * perl's arguments before the forwarder's own: the runner and the forwarder as this build bundles it, base64, so the
+ * command holds it in one plain shell word. Every shell a CLI runs the command in hands both to perl unchanged: sh
+ * (Claude) and the user's own (Codex runs `$SHELL -lc`), csh and tcsh included, which take neither a newline nor a `!`
+ * inside quotes.
+ */
+const FORWARDER_ARGS = `-MMIME::Base64 -e ${shellQuote(FORWARDER_RUNNER)} ${shellQuote(Buffer.from(forwarder).toString('base64'))}`
+
+/**
+ * The forwarder's hook command: macOS's own perl runs the forwarder, carried in the command itself (FORWARDER_ARGS),
+ * with the socket, the provider, and either how long to wait for Orbit's answer (a PermissionRequest) or where to leave
+ * a marker when Orbit cannot be reached (a Notification). Nothing it runs is a file anyone could rewrite: the script
+ * changes only with the command, which Codex's trust covers. The paths are shell-quoted, and the command is tagged as
+ * Orbit's so Orbit finds only its own entries, an older one that ran a script file included.
+ */
+export function forwarderCommand(socketPath: string, provider: HookProvider, mode: { approve: number } | { notify: string }): string {
   const tail = 'approve' in mode ? `approve ${mode.approve}` : `notify ${shellQuote(mode.notify)}`
-  return `/usr/bin/perl ${shellQuote(scriptPath)} ${shellQuote(socketPath)} ${provider} ${tail} ${ORBIT_HOOK_TAG}`
+  return `/usr/bin/perl ${FORWARDER_ARGS} ${shellQuote(socketPath)} ${provider} ${tail} ${ORBIT_HOOK_TAG}`
 }
 
 interface Opts {

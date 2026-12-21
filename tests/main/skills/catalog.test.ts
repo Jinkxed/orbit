@@ -20,6 +20,7 @@ import { openDb } from '../../../src/main/store/db'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { CODEX_COMMANDS, type CommandListing, type CommandTarget, type SlashCommand } from '../../../src/shared/commands'
 import { SCRATCH } from '../../../src/shared/thread'
+import { writeStaleSetting } from '../helpers'
 
 // Every refresh of an injection folder (the only path to walking and cloning a skill tree) goes through this spy.
 vi.mock('../../../src/main/skills/inject', async (original) => {
@@ -303,13 +304,13 @@ describe('CommandCatalog', () => {
   })
 
   it('drops built-ins cached under the earlier rule, which may hold a plugin command (R7)', async () => {
-    setSetting(db, 'commands.builtins.claude', JSON.stringify({ version: 2, commands: [{ name: 'tool:run', description: 'A plugin command' }], terminal: [] }))
+    writeStaleSetting(db, 'commands.builtins.claude', JSON.stringify({ version: 2, commands: [{ name: 'tool:run', description: 'A plugin command' }], terminal: [] }))
     resolved = { provider: 'claude', folder, runId: null, heldElsewhere: false }
     expect(rows(await catalog.list({ provider: 'claude', folder }))).toEqual([['probe-alpha', 'codex']])
   })
 
   it('drops built-ins cached before the rule, which may hold a repo command (S6)', async () => {
-    setSetting(db, 'commands.builtins.claude', JSON.stringify({ commands: [{ name: 'deploy', description: 'Deploy' }], terminal: ['config'] }))
+    writeStaleSetting(db, 'commands.builtins.claude', JSON.stringify({ commands: [{ name: 'deploy', description: 'Deploy' }], terminal: ['config'] }))
     resolved = { provider: 'claude', folder, runId: null, heldElsewhere: false }
     expect(rows(await catalog.list({ provider: 'claude', folder }))).toEqual([['probe-alpha', 'codex']])
   })

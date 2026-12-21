@@ -1,21 +1,25 @@
 import {
-  DropdownMenu,
   DropdownMenuFooter,
   DropdownMenuList,
   MenuOption,
-  Search as SearchField,
+  PaletteInput,
   Text,
+  useRefs,
 } from '@orbit/design-system'
-import { Circle, CircleCheck } from 'lucide-react'
-import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Globe, ListTodo, MessageSquare } from 'lucide-react'
+import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { dueLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
-import { SECTION_SHOWN } from '../../shared/search'
-import type { AgentHit, SiteHit, TaskHit } from '../../shared/search'
+import { SECTION_SHOWN, searchLists, type SearchLists } from '../../shared/search'
+import type { AgentHit, ListHits, SiteHit, TaskHit } from '../../shared/search'
 import { formatAgo } from '../../shared/status'
-import type { Provider, SearchResults, SessionHit } from '../../shared/types'
+import type { OutsideRow, Provider, SearchResults, SessionHit } from '../../shared/types'
 import { HostBadge, type HostKey } from '../board/brands'
+import { activityAt, sessionHit } from '../../shared/outside'
+import { searchTerms } from '../../shared/text'
+import { StatusIcon } from '../board/status'
+import type { PanelRow } from '../thread/ConversationPanel'
 import { folderName } from '../board/folders'
 import styles from './Search.module.css'
 
@@ -30,9 +34,12 @@ export interface SearchTarget {
   provider?: Provider
 }
 
-export interface SearchBarProps {
+export interface SearchBarProps extends Partial<SearchLists> {
   /** Every tracked session (on the board or gone quiet off it), task, site and agent, searched in main. */
-  search(query: string): Promise<SearchResults>
+  search(query: string, folder?: string): Promise<SearchResults>
+  boardRows?: readonly OutsideRow[]
+  initialScope?: SearchScope
+  onDismiss?(picked: boolean): void
   /** Today, YYYY-MM-DD, for a task's due date. */
   today: string
   /** A session result was picked. */
@@ -42,13 +49,36 @@ export interface SearchBarProps {
 }
 
 /** The sections, in screen order. */
-type SectionId = 'sessions' | 'tasks' | 'sites' | 'agents'
+const labels = { sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
+type SectionId = keyof typeof labels
+const sectionIcons = { sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
 
-/**
- * One result in screen order: a session, task, site or agent, or a section's Show more row (`hidden` results under it).
- */
+function SectionHeading({ section, onScope }: { section: Section; onScope(id: SectionId): void }) {
+  const Icon = sectionIcons[section.id]
+  return (
+    <button type="button" className={styles.groupHead} aria-label={`Search ${labels[section.id]}`} onClick={() => onScope(section.id)}>
+      <Icon size={15} aria-hidden className={styles.category} />
+      {section.label}
+      <ChevronRight size={14} aria-hidden />
+    </button>
+  )
+}
+
+interface FamilyScope {
+  parent: string
+  rows: readonly PanelRow[]
+  open(id: string | null): void
+}
+export type SearchScope = SectionId | { folder: string } | FamilyScope
+
+export function scopeLabel(scope: SearchScope): string {
+  if (typeof scope === 'string') return labels[scope]
+  return 'folder' in scope ? folderName(scope.folder) : 'Session & children'
+}
+
 type Item =
-  | { kind: 'session'; session: SessionHit }
+  | { kind: 'conversation'; row: PanelRow | null; title: string }
+  | { kind: 'session'; session: SessionHit; recentKey?: string }
   | { kind: 'task'; task: TaskHit; target: SearchTarget }
   | { kind: 'site'; site: SiteHit; target: SearchTarget }
   | { kind: 'agent'; agent: AgentHit; target: SearchTarget }
@@ -69,22 +99,23 @@ interface Section {
  */
 interface Answer extends SearchResults {
   query: string
+  folder?: string
   asked: number
 }
 
 const NO_RESULTS: SearchResults = { sessions: [], tasks: [], sites: [], agents: [] }
 
 /** Each section's results as items, in screen order; a section with none is left out. */
-function sectionsOf(results: SearchResults, expanded: ReadonlySet<SectionId>): Section[] {
+function sectionsOf(results: ListHits, sessions: Item[], expanded: ReadonlySet<SectionId>): Section[] {
   const kinds: { id: SectionId; label: string; all: Item[] }[] = [
-    { id: 'sessions', label: 'Sessions', all: results.sessions.map((session) => ({ kind: 'session', session })) },
-    { id: 'tasks', label: 'Tasks', all: results.tasks.map((task) => ({ kind: 'task', task, target: { view: 'for-you', key: task.id } })) },
+    { id: 'sessions', label: labels.sessions, all: sessions },
+    { id: 'tasks', label: labels.tasks, all: results.tasks.map((task) => ({ kind: 'task', task, target: { view: 'for-you', key: task.id } })) },
     {
       id: 'sites',
-      label: 'Sites',
+      label: labels.sites,
       all: results.sites.map((site) => ({ kind: 'site', site, target: { view: 'sites', key: site.key, provider: site.provider } })),
     },
-    { id: 'agents', label: 'Agents', all: results.agents.map((agent) => ({ kind: 'agent', agent, target: { view: 'agents', key: agent.key } })) },
+    { id: 'agents', label: labels.agents, all: results.agents.map((agent) => ({ kind: 'agent', agent, target: { view: 'agents', key: agent.key } })) },
   ]
   return kinds
     .filter((k) => k.all.length > 0)
@@ -119,6 +150,11 @@ const TASK_STATE: Record<Exclude<TaskHit['state'], 'open'>, string> = { done: 'D
 /** A result row's face: what it is called, a second line when it has one, and what sits at its end. */
 function face(item: Item, now: number, today: string): { label: ReactNode; description?: ReactNode; count: ReactNode } {
   switch (item.kind) {
+    case 'conversation':
+      return {
+        label: named(item.row ? <StatusIcon status={item.row.look} /> : <MessageSquare size={14} aria-hidden />, item.title),
+        count: item.row ? item.row.mark?.label ?? 'Subagent' : 'Parent session',
+      }
     case 'session': {
       const { session } = item
       return {
@@ -160,8 +196,10 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
 
 function itemKey(item: Item): string {
   switch (item.kind) {
+    case 'conversation':
+      return item.row ? `child:${item.row.id}` : 'parent'
     case 'session':
-      return `session:${item.session.kind}:${item.session.id}`
+      return item.recentKey ? `card:${item.recentKey}` : `session:${item.session.kind}:${item.session.id}`
     case 'task':
       return `task:${item.task.id}`
     case 'site':
@@ -173,17 +211,49 @@ function itemKey(item: Item): string {
   }
 }
 
+/** Search every row, including finished conversations tucked inside a folded group. */
+function conversations(family: FamilyScope, text: string): Section[] {
+  const words = searchTerms(text.toLowerCase())
+  const all: Item[] = [null, ...family.rows].flatMap((row) => {
+    const title = row?.title ?? family.parent
+    return words.every((w) => title.toLowerCase().includes(w)) ? [{ kind: 'conversation' as const, row, title }] : []
+  })
+  return all.length ? [{ id: 'sessions', label: labels.sessions, all, shown: all }] : []
+}
+
 /**
- * Search across every session, task, site and agent, open or closed, done or not: a field at the end of the tab row
- * with results dropping down under it in sections (Sessions, Tasks, Sites, Agents, each showing its first
- * SECTION_SHOWN until its Show more row is chosen). Arrow keys move through the results;
- * Enter or a click opens one. Escape clears the field, then hands focus back to where it was. All text renders as text. The ref is the input,
- * which Command K focuses.
+ * Hold places before cutting the recent list. A tool call can otherwise replace even the first row
+ * with a session from outside the cutoff. Keep the board's card identity across a continuation,
+ * and the run id while a new run is still getting its native card key.
  */
+function useRecentSessions(rows: readonly OutsideRow[] | undefined) {
+  type Place = { row: OutsideRow; key: string }
+  const shown = useRef<Place[]>([])
+  const recent = useMemo(() => {
+    if (!rows) return []
+    const remaining = new Map(rows.map((row) => [row.cardKey, row]))
+    const held: Place[] = []
+    for (const { row: old, key } of shown.current) {
+      const row = remaining.get(old.cardKey) ?? (old.kind === 'run' && rows.find((r) => r.kind === 'run' && r.id === old.id))
+      if (row && remaining.delete(row.cardKey)) held.push({ row, key })
+    }
+    if (held.length === SECTION_SHOWN) return held
+    const newest = [...remaining.values()].sort((a, b) => activityAt(b).localeCompare(activityAt(a)))
+    return held.concat(newest.slice(0, SECTION_SHOWN - held.length).map((row) => ({ row, key: row.cardKey })))
+  }, [rows])
+  useLayoutEffect(() => { shown.current = recent }, [recent])
+  return recent
+}
+
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, today, onOpenSession, onLand },
+  { search, today, onOpenSession, onLand, boardRows, todos, sites, standing, initialScope, onDismiss },
   ref,
 ) {
+  // undefined follows the opener's live scope, null explicitly widens to all of Orbit.
+  const [override, setOverride] = useState<SectionId | null>()
+  const scope = override === undefined ? initialScope : override
+  const family = scope && typeof scope === 'object' && 'parent' in scope ? scope : null
+  const folder = scope && typeof scope === 'object' && 'folder' in scope ? scope.folder : undefined
   const [query, setQuery] = useState('')
   const [focused, setFocused] = useState(false)
   const [answer, setAnswer] = useState<Answer | null>(null)
@@ -196,13 +266,17 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const [expanded, setExpanded] = useState<ReadonlySet<SectionId>>(new Set())
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
-  useImperativeHandle(ref, () => inputRef.current!, [])
-  // What had focus before the field (a composer, say), for Escape to hand it back.
-  const returnTo = useRef<HTMLElement | null>(null)
+  const changeScope = (next: SectionId | null) => {
+    setOverride(next)
+    setExpanded(new Set())
+    setActiveKey(null)
+    inputRef.current?.focus()
+  }
+  const clear = () => changeScope(null)
 
   useEffect(() => {
     const text = query.trim()
-    if (!text) {
+    if (family || (!text && !folder)) {
       setAnswer(null)
       return
     }
@@ -210,31 +284,48 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     let current = true
     const timer = setTimeout(() => {
       const settle = (results: SearchResults) => {
-        if (current) setAnswer({ query: text, asked, ...results })
+        if (current) setAnswer({ query: text, asked, folder, ...results })
       }
-      search(text).then(settle, (err: unknown) => settle({ ...NO_RESULTS, error: errorMessage(err) }))
+      const request = folder ? search(text, folder) : search(text)
+      request.then(settle, (err: unknown) => settle({ ...NO_RESULTS, error: errorMessage(err) }))
     }, DEBOUNCE_MS)
     return () => {
       current = false
       clearTimeout(timer)
     }
-  }, [query, search, asked])
+  }, [query, search, asked, folder, family])
 
   const text = query.trim()
   // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
   // left and come back to) stays drawn while the new one is on its way, so the list does not jump, but its results are
   // not choices: Enter only opens what matches now, never a session filed or dismissed since.
-  const answered = answer?.query === text && answer.asked === asked ? answer : null
-  const live = answered !== null
-  const results = answer ?? NO_RESULTS
-  const sections = useMemo(() => sectionsOf(results, expanded), [results, expanded])
+  const answerHere = answer?.folder === folder ? answer : null
+  const answered = answerHere?.query === text && answerHere.asked === asked ? answerHere : null
+  const recent = !text && !folder && !family
+  const recentSessions = useRecentSessions(recent && (!scope || scope === 'sessions') ? boardRows : undefined)
+  const live = recent || !!family || !!answered
+  const sections = useMemo(() => {
+    if (family) return conversations(family, text)
+    if (recent) {
+      const sessions = recentSessions.map(({ row, key }): Item => ({ kind: 'session', session: sessionHit(row), recentKey: key }))
+      const lists = searchLists(null, { today, todos: todos ?? [], sites: sites ?? null, standing: standing ?? null })
+      const groups = sectionsOf(lists, sessions, expanded)
+      if (scope) return groups.filter((s) => s.id === scope)
+      return groups.map((group) => ({
+        ...group,
+        label: group.id === 'agents' ? group.label : `Recent ${group.label.toLowerCase()}`,
+        shown: group.shown.slice(0, group.id === 'sessions' ? 3 : 2),
+      }))
+    }
+    const results = answerHere ?? NO_RESULTS
+    const groups = sectionsOf(results, results.sessions.map((session) => ({ kind: 'session', session })), expanded)
+    return typeof scope === 'string' ? groups.filter((s) => s.id === scope) : groups
+  }, [family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope])
   // The order on screen: each section's shown rows, so the keys follow this, not the index.
   const items = useMemo<Item[]>(() => (live ? sections.flatMap((s) => s.shown) : []), [sections, live])
   const optionId = (i: number) => `${listId}-${i}`
   const drawn = sections.length > 0
-  // The list shows only while the field has focus and text, and has something to show: results, or the answer for
-  // the text (a failure, or No matches) once it has come.
-  const open = focused && text !== '' && (drawn || live)
+  const open = focused && (drawn || !!answered || !!family)
   const choosing = open && items.length > 0
   // The first result until one is picked out, or when the one picked out has left the list.
   const at = Math.max(0, items.findIndex((item) => itemKey(item) === activeKey))
@@ -257,22 +348,18 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     }
     setQuery('')
     inputRef.current?.blur()
-    if (item.kind === 'session') onOpenSession(item.session)
+    onDismiss?.(true)
+    if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
+    else if (item.kind === 'session') onOpenSession(item.session)
     else onLand(item.target)
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // A key that belongs to an input method's composition (its Enter commits, its Escape cancels) is not for search.
     if (e.nativeEvent.isComposing) return
-    if (e.key === 'Escape') {
+    if (scope && e.key === 'Backspace' && !query) {
       e.preventDefault()
-      if (query) {
-        setQuery('')
-        return
-      }
-      // Back where it was; when that cannot take focus (gone, or hidden under Settings), the field just lets go.
-      returnTo.current?.focus()
-      if (document.activeElement === e.currentTarget) e.currentTarget.blur()
+      clear()
       return
     }
     if (!choosing) return
@@ -310,47 +397,53 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   }
 
   return (
-    <div className={styles.bar}>
-      <SearchField
-        ref={inputRef}
-        size="xs"
+    <div className={styles.bar}
+      onKeyDown={(e) => {
+        if (!e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault()
+          clear()
+          inputRef.current?.select()
+        }
+      }}>
+      <PaletteInput
+        ref={useRefs(inputRef, ref)}
+        scope={scope ? { label: scopeLabel(scope), title: folder ?? family?.parent, clear } : undefined}
+        onDismiss={() => onDismiss?.(false)}
         role="combobox"
         aria-label="Search"
         aria-keyshortcuts="Meta+K"
         aria-expanded={open && drawn}
-        aria-controls={listId}
+        aria-controls={open && drawn ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={activeId ?? undefined}
-        placeholder="Search  ⌘K"
-        title="Search sessions, tasks, sites and agents (Command K)"
+        placeholder={scope ? 'Search…' : 'Search Orbit…'}
+        title={scope ? `Search ${scopeLabel(scope)}` : 'Search sessions, tasks, sites and agents (Command K)'}
         autoComplete="off"
         spellCheck={false}
         value={query}
-        className={styles.field}
         onChange={(e) => {
           setQuery(e.target.value)
           // New text starts again from the first result, every section folded.
           setActiveKey(null)
           setExpanded(new Set())
         }}
-        onFocus={(e) => {
-          returnTo.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+        onFocus={() => {
           setFocused(true)
           setAsked((n) => n + 1)
         }}
-        onBlur={() => setFocused(false)}
+        onBlur={(e) => {
+          if (!e.currentTarget.closest('[role="dialog"]')?.contains(e.relatedTarget)) setFocused(false)
+        }}
         onKeyDown={onKeyDown}
       />
       {open && (
         // Keeps focus in the input on any press in the menu (a result, a heading, the scrollbar), so it stays open and
         // the keyboard still drives it after a click.
-        <DropdownMenu className={styles.menu} onMouseDown={(e) => e.preventDefault()}>
+        <div className={styles.menu} onMouseDown={(e) => e.preventDefault()}>
           <DropdownMenuList id={listId} role="listbox" aria-label="Results" hidden={!drawn}>
             {sections.map((section) => (
               <div key={section.id} role="group" aria-label={section.label} className={styles.group}>
-                <Text variant="body-emphasis-sm" as="div" className={styles.groupHead} aria-hidden>
-                  {section.label}
-                </Text>
+                {!scope && <SectionHeading section={section} onScope={changeScope} />}
                 {section.shown.map((item) => option(item))}
               </div>
             ))}
@@ -363,13 +456,20 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
             </DropdownMenuFooter>
           ) : (
             items.length === 0 &&
-            answered && (
+            (answered || family) && (
               <Text variant="body-sm" tone="secondary" className={styles.status}>
                 No matches
               </Text>
             )
           )}
-        </DropdownMenu>
+        </div>
+      )}
+      {scope && text && (
+        <DropdownMenuFooter>
+          <button type="button" className={styles.widen} onMouseDown={(e) => e.preventDefault()} onClick={clear}>
+            <ArrowUpRight size={14} aria-hidden /> Search all of Orbit
+          </button>
+        </DropdownMenuFooter>
       )}
     </div>
   )

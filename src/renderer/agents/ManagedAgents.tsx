@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { latestRead } from '../state/useBridgeRead'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, HStack, Input, Text, Textarea, VStack } from '@orbit/design-system'
 import { Archive, ChevronRight, FileUp, Plus, GitPullRequest, FileText, ArrowUpRight, Orbit } from 'lucide-react'
@@ -27,7 +28,7 @@ import agentsStyles from './Agents.module.css'
 import { ColumnHead } from '../board/status'
 import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
-import { managedDaysLabel } from './ManagedScheduleFields'
+import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
 import { ManagedRunControls } from './ManagedRunControls'
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true }
@@ -35,6 +36,7 @@ type Panel = 'edit' | 'history' | 'export' | 'hosts'
 
 const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>[string] | undefined) =>
   schedule === undefined ? 'Local draft' : schedule === null ? 'Schedule paused'
+    : schedule.cron ? cronLabel(schedule.cron)
     : (schedule.cadence === 'custom' || schedule.cadence === 'weekdays' ? managedDaysLabel(schedule) : 'Daily') + ' at ' + schedule.time
 
 export function ManagedAgents({
@@ -42,42 +44,46 @@ export function ManagedAgents({
   onChange,
   onNew,
   openRun,
+  refreshRef,
 }: {
   api: PortableBridge
   onChange: OrbitBridge['onChange']
   onNew: (() => void) | undefined
   openRun?: (id: string) => void
+  refreshRef?: Ref<() => Promise<void>>
 }) {
   const [list, setList] = useState<DraftList>({ drafts: [], problems: [], model: null })
   const [editing, setEditing] = useState<Editing | null>(null)
   const { busy, error, run } = useAction()
+  const refreshList = useRef<() => Promise<void>>()
+  const refreshRun = useRef<() => Promise<void>>(null)
+  useImperativeHandle(refreshRef, () => async () => {
+    await Promise.all([refreshList.current?.(), refreshRun.current?.()])
+  }, [])
   useEffect(() => {
-    let generation = 0
-    const refresh = () => {
-      const n = ++generation
-      void api.list().then(
-        (result) => {
-          if (n === generation) setList(result)
-        },
-        (e) => {
-          if (n === generation) setList((prev) => ({ ...prev, problems: [errorMessage(e)] }))
-        },
-      )
-    }
+    const { reread, refresh, dispose } = latestRead(() => api.list(), setList, (err) => {
+      setList((prev) => ({ ...prev, problems: ["Couldn't read Orbit Managed agents: " + errorMessage(err)] }))
+    })
     const off = onChange((event) => {
       if (event.kind === 'portable' && event.archivedId) {
         setEditing((edit) => edit?.current?.id === event.archivedId ? null : edit)
         setList((prev) => ({ ...prev, drafts: prev.drafts.filter((d) => d.id !== event.archivedId) }))
       }
-      if (event.kind === 'portable' || event.kind === 'settings') refresh()
+      if (event.kind === 'portable' || event.kind === 'settings') void reread()
     })
-    refresh()
+    refreshList.current = refresh
+    void reread()
     return () => {
-      generation++
+      dispose()
+      refreshList.current = undefined
       off()
     }
   }, [api, onChange])
   const model = list.model
+  // The draft and its schedule may both contain unsaved edits. Keep the editor pinned to its base
+  // revision and make a change in another window visible without silently replacing either form.
+  const current = editing?.current
+  const latest = current && list.drafts.find((draft) => draft.id === current.id)
   return (
     <section aria-label={MANAGED_AGENTS_LABEL} className={agentsStyles.section}>
       <ColumnHead
@@ -119,8 +125,13 @@ export function ManagedAgents({
           {error}
         </Text>
       )}
+      {current && latest && latest.revision !== current.revision && (
+        <Text variant="body-sm" role="alert" tone="system-destructive">
+          Revision {latest.revision} is available. Close and reopen this agent to load it. Your edits are still here.
+        </Text>
+      )}
       {editing ? (
-        <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} close={() => setEditing(null)} />
+        <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun} close={() => setEditing(null)} />
       ) : (
         list.drafts.map((d) => (
           <button
@@ -155,6 +166,7 @@ function DraftEditor({
   editing,
   onChange,
   openRun,
+  refreshRun,
   close,
 }: {
   api: PortableBridge
@@ -162,6 +174,7 @@ function DraftEditor({
   editing: Editing
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
+  refreshRun: Ref<() => Promise<void>>
   close: () => void
 }) {
   const [d, set] = useState(editing.definition)
@@ -171,12 +184,14 @@ function DraftEditor({
   const results = preview?.model === model ? preview.results : []
   const [archiving, setArchiving] = useState(false)
   const [discard, setDiscard] = useState(false)
+  const [scheduleDirty, setScheduleDirty] = useState(false)
   const { busy, error, run } = useAction()
   const current = editing.current
   const imported = editing.imported || current?.imported
   const previous = current && { id: current.id, revision: current.revision }
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !current || JSON.stringify(d) !== JSON.stringify(editing.definition)
+  const unsaved = changed || scheduleDirty
   function update(next: PortableDefinition) {
     set(next)
     setPreview(null)
@@ -292,8 +307,8 @@ function DraftEditor({
               >
                 Save draft
               </Button>
-              <Button hierarchy="ghost" onClick={() => (changed && !discard ? setDiscard(true) : close())}>
-                {discard ? 'Discard changes' : changed ? 'Cancel' : 'Close'}
+              <Button hierarchy="ghost" onClick={() => (unsaved && !discard ? setDiscard(true) : close())}>
+                {discard ? 'Discard changes' : unsaved ? 'Cancel' : 'Close'}
               </Button>
               {d.schemaVersion === 1 && (
                 <Button
@@ -350,7 +365,7 @@ function DraftEditor({
             </div>
           </div>
           {current && current.definition.schemaVersion === 2 && !imported && api.managed && (
-            <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} changed={changed} onChange={onChange} openRun={openRun} />
+            <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
           )}
         </>
       ) : (

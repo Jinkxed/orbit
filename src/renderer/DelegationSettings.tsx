@@ -1,7 +1,8 @@
 import { DropdownSelect, InputControlItem, RadioGroup, Table, Text } from '@orbit/design-system'
 import { foundMissing } from '../shared/agents'
 import {
-  DELEGATION_KEY, DELEGATION_ROLES, STRATEGIES, delegationRoles, parseDelegation, type DelegationSettings, type DelegationStrategy,
+  DELEGATION_KEY, DELEGATION_ROLES, LIMIT_MAX, LIMIT_MIN, STRATEGIES, delegationRoles, parseDelegation, type DelegationLimits, type DelegationSettings,
+  type DelegationStrategy,
 } from '../shared/delegation'
 import { catalog, modelKey, modelShown } from '../shared/models'
 import { ON_OFF_OPTIONS } from '../shared/onOff'
@@ -43,6 +44,16 @@ export function useDelegationModels(crossProvider: boolean) {
 }
 
 const read = async (settings: OrbitBridge['settings']) => parseDelegation(await settings.get(DELEGATION_KEY))
+
+/** Each worker limit and its row's label. */
+const LIMITS: { key: keyof DelegationLimits; label: string }[] = [
+  { key: 'total', label: 'Workers per request' },
+  { key: 'concurrent', label: 'Workers at once' },
+  { key: 'followUps', label: 'Follow-ups per worker' },
+]
+
+const counts = (min: number, max: number) =>
+  Array.from({ length: max - min + 1 }, (_, i) => ({ value: String(min + i), label: String(min + i) }))
 
 export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'] }) {
   const { value, loaded, write, error } = useSettingsChoice(settings, parseDelegation(null), read)
@@ -92,6 +103,20 @@ export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'
           {value.crossProvider ? CROSS_NOTICE : 'Tasks stay with the selected provider. OpenRouter is unavailable because its routes can change.'}
         </Text>
         {error && <SettingsError error={error} />}
+      </div>
+      <div className={styles.group}>
+        {LIMITS.map(({ key, label }) => (
+          <div key={key} className={styles.row}>
+            <Text variant="body-emphasis-sm">{label}</Text>
+            <DropdownSelect
+              name={label} options={counts(LIMIT_MIN[key], LIMIT_MAX[key])} hierarchy="secondary"
+              value={String(value.limits[key])} onValueChange={(v) => save({ limits: { ...value.limits, [key]: Number(v) } })}
+            />
+          </div>
+        ))}
+        <Text variant="body-sm" tone="secondary">
+          A lead sends follow-ups to redirect or correct a worker instead of starting a new one.
+        </Text>
       </div>
       <div className={styles.themeLevel}>
         <Text variant="body-title-md" as="h3">Model roles</Text>

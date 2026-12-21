@@ -4,12 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { hasManagedReview } from '../../src/main/managedRequests'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { PortableAgents } from '../../src/main/portableAgents'
 import type { ProviderAdapter } from '../../src/main/providers/types'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { startSession } from '../../src/main/sessions'
-import { createRun, getRun, listEventsForRun, openDeliveryMessage, setNativeRef, setRunEffort, setRunExtraFolders } from '../../src/main/store/runs'
+import { createRun, getRun, listEventsForRun, openDeliveryMessage, setNativeRef, setRunEffort, setRunExtraFolders, setRunStopping } from '../../src/main/store/runs'
 import { macOSBlocks } from '../../src/main/folderGrant'
 import { ManagedAgentConversation } from '../../src/main/sessionTools/managedAgents'
 import { openDb, transaction } from '../../src/main/store/db'
@@ -53,6 +54,7 @@ function openEngine() {
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-managed-')))
+  vi.stubEnv('ORBIT_HOME', join(root, 'orbit-data'))
   const folder = join(root, 'work')
   mkdirSync(folder)
   agents = new PortableAgents(() => root)
@@ -64,6 +66,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   managed.dispose()
   db.close()
   rmSync(root, { recursive: true, force: true })
@@ -736,6 +739,38 @@ it.each(['directory replacement', 'symlink retarget'])('rejects native approval 
   expect(managed.state(draft).binding?.folder).toBe(realpathSync(folder))
 })
 
+it('keeps a review available if an in-flight interrupt is refused', async () => {
+  const { caller, propose, view, answer } = proposals()
+  const draft = approve()
+  const result = propose(draft, 'enable')
+  const review = view()!
+  setRunStopping(db, caller, true)
+  await expect(answer()).rejects.toThrow(/Wait for Stop/)
+  expect(view()).toEqual(review)
+  expect(managed.state(draft).binding?.enabled).toBe(false)
+  setRunStopping(db, caller, false)
+  await answer()
+  await expect(result).resolves.toContain('applied')
+  expect(managed.state(draft).binding?.enabled).toBe(true)
+})
+
+it.each(['stop', 'idle stop', 'complete'])('cancels an unanswered review on turn %s even if the tool stays connected', async (end) => {
+  const run = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Review schedules',
+  })
+  if (end === 'idle stop') provider.emit(run.id, { type: 'turn.completed' })
+  const draft = approve()
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const result = chat.call(run.id, 'request', { id: draft.id, revision: draft.revision, action: 'enable', bindingVersion: token(draft) })
+  const id = chat.conversation(run.id).request!.id
+  if (end === 'complete') provider.emit(run.id, { type: 'turn.completed' })
+  else await supervisor.interrupt(run.id)
+  expect(hasManagedReview(db, run.id)).toBe(false)
+  await expect(result).resolves.toContain('cancelled')
+  await expect(chat.answer(run.id, id, true)).rejects.toThrow(/expired/)
+  expect(managed.state(draft).binding?.enabled).toBe(false)
+})
+
 it('broadcasts idle request expiry and an old deadline cannot clear a replacement', async () => {
   vi.useFakeTimers()
   try {
@@ -755,8 +790,10 @@ it('broadcasts idle request expiry and an old deadline cannot clear a replacemen
     vi.advanceTimersByTime(20 * 60_000)
     expect(changed).not.toHaveBeenCalled()
     expect(chat.conversation(caller).request?.id).toBe(replacement)
+    expect(hasManagedReview(db, caller)).toBe(true)
     vi.advanceTimersByTime(10 * 60_000)
     expect(changed).toHaveBeenCalledExactlyOnceWith(caller)
+    expect(hasManagedReview(db, caller)).toBe(false)
     expect(chat.conversation(caller).request).toBeNull()
     await expect(chat.answer(caller, replacement, true)).rejects.toThrow(/expired or was already answered/)
     expect(managed.state(draft).binding?.enabled).toBe(false)
@@ -1236,4 +1273,297 @@ it('keeps an unconfigured revision unapproved and returns an expired outcome wit
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('manages a project selected from another session without moving the caller or exposing its run history', async () => {
+  const { caller, chat, propose, view, answer } = proposals()
+  const target = join(root, 'field-notes')
+  mkdirSync(target)
+  const peer = managedChat(target)
+  const draft = agents.save(PLAN, undefined, false, caller)
+  const ref = { id: draft.id, revision: 1, projectFolder: '~/field-notes' }
+  expect(JSON.parse(chat.call(peer, 'list', {}))).toEqual([])
+  expect(JSON.parse(chat.call(caller, 'read', ref))).toMatchObject({ binding: null })
+  const settings = { projectFolder: 'Field Notes', model: MODEL, provider: 'claude', time: '07:00', cadence: 'custom', days: [5], enable: true }
+  propose(draft, 'configure', settings)
+  expect(view()?.config?.folder).toBe(target)
+  expect(managed.state(draft).binding).toBeNull()
+  await answer(false)
+  expect(managed.state(draft).binding).toBeNull()
+  propose(draft, 'configure', settings)
+  await answer()
+  expect(JSON.parse(chat.call(caller, 'verify', ref)).binding).toMatchObject({ folder: target, approved: true, enabled: true, days: [5] })
+  expect(JSON.parse(chat.call(caller, 'list', {}))).toEqual([])
+  expect(JSON.parse(chat.call(caller, 'list', { projectFolder: target }))).toEqual([{ id: draft.id, revision: 1, name: PLAN.name }])
+  propose(draft, 'revise', { projectFolder: target, instructions: 'Review the weekly notes.' })
+  await answer()
+  const current = { ...ref, revision: 2 }
+  expect(managed.state(current).nextAt).toBe(local(25, 7))
+  clock = local(25, 7)
+  await managed.tick()
+  expect(provider.callsOf('start')[0]).toMatchObject({ cfg: { folder: target, permissionProfile: 'auto' },
+    firstMessage: expect.stringContaining('Review the weekly notes.') })
+  expect(JSON.parse(chat.call(caller, 'verify', current))).toMatchObject({ history: [], runId: null, lastAttempt: null })
+  expect(JSON.parse(chat.call(peer, 'verify', current)).history).toHaveLength(1)
+  expect(getRun(db, caller)).toMatchObject({ folder: config.folder, extraFolders: [] })
+})
+
+it('keeps the approved weekly schedule, model and effort on a folder-only move', async () => {
+  const { propose, view, answer } = proposals()
+  const draft = agents.save(PLAN)
+  const saved = { ...config, provider: 'codex' as const, model: CODEX_MODEL, effort: 'high', cadence: 'custom' as const, days: [2, 5] }
+  managed.configure(draft, null, saved, undefined, true)
+  const folder = join(root, 'new-project')
+  mkdirSync(folder)
+  propose(draft, 'configure', { destinationFolder: folder })
+  expect(view()).toMatchObject({ config: { ...saved, folder }, enable: true })
+  await answer()
+  expect(managed.state(draft).binding).toMatchObject({ ...saved, folder, enabled: true })
+  propose(draft, 'configure', { projectFolder: folder, destinationFolder: config.folder, cadence: 'daily', enable: false })
+  await answer()
+  expect(managed.state(draft).binding).toMatchObject({ folder: config.folder, enabled: false, cadence: 'daily' })
+  expect(managed.state(draft).binding?.days).toBeUndefined()
+})
+
+it('reviews folder moves, rechecks both projects and replaces only an active destination schedule', async () => {
+  const { caller, chat, propose, view, answer, ref } = proposals()
+  const source = approve(true)
+  const destinationFolder = join(root, 'destination')
+  mkdirSync(destinationFolder)
+  const move = { destinationFolder, provider: 'claude', model: MODEL, time: '08:00', enable: true }
+  const other = approve(true)
+  expect(() => propose(source, 'configure', { ...move, replace: ref(other) })).toThrow(/scope/)
+  propose(source, 'configure', move)
+  expect(view()?.config?.folder).toBe(destinationFolder)
+  renameSync(destinationFolder, join(root, 'prior'))
+  mkdirSync(destinationFolder)
+  await expect(answer()).rejects.toThrow(/project or agent changed/)
+  expect(managed.state(source).binding).toMatchObject({ folder: config.folder, enabled: true })
+  managed.configure(other, token(other), { ...config, folder: destinationFolder }, undefined, true)
+  propose(source, 'configure', { ...move, replace: ref(other) })
+  await answer()
+  expect(managed.state(other).binding?.enabled).toBe(false)
+  const read = { id: source.id, revision: 1, projectFolder: destinationFolder }
+  expect(JSON.parse(chat.call(caller, 'read', read)).binding).toMatchObject({ folder: destinationFolder, enabled: true })
+  propose(source, 'pause', { projectFolder: destinationFolder })
+  renameSync(destinationFolder, join(root, 'second'))
+  mkdirSync(destinationFolder)
+  await expect(answer()).rejects.toThrow(/project or agent changed/)
+})
+
+it('refuses invalid, broad, missing and protected project selections even through aliases', () => {
+  const { caller, chat, propose, view } = proposals()
+  const plan = agents.save(PLAN, undefined, false, caller)
+  const hidden = join(root, '.git')
+  mkdirSync(hidden)
+  const alias = join(root, 'alias')
+  mkdirSync(join(root, 'orbit-data'))
+  symlinkSync(hidden, alias)
+  for (const projectFolder of [null, 0, '', '  ', root, '/', hidden, alias, '~/orbit-data', '~/missing', '../work']) {
+    expect(() => chat.call(caller, 'list', { projectFolder })).toThrow()
+    expect(() => propose(plan, 'configure', { destinationFolder: projectFolder, provider: 'claude', model: MODEL, time: null })).toThrow()
+  }
+  expect(view()).toBeNull()
+})
+
+it('moves from the agent’s own follow-up only after its check ends and catches up a due slot once', async () => {
+  const { chat, ref } = proposals()
+  const draft = approve(true)
+  await managed.runNow(draft, token(draft))
+  const caller = managed.state(draft).runId!
+  const destinationFolder = join(root, 'next')
+  mkdirSync(destinationFolder)
+  const move = () => chat.call(caller, 'request', { ...ref(draft), action: 'configure', destinationFolder })
+  expect(move).toThrow(/turn to finish/)
+  provider.emit(caller, { type: 'turn.completed' })
+  await supervisor.continueRun(caller, { text: 'Move this agent.', images: [] })
+  clock = local(18, 10)
+  const pending = move()
+  const request = chat.conversation(caller).request!
+  expect(request).toMatchObject({ moveFrom: config.folder, config: { folder: destinationFolder } })
+  await chat.answer(caller, request.id, true)
+  await expect(pending).resolves.toContain('applied')
+  expect(getRun(db, caller)?.status).toBe('running')
+  await managed.tick()
+  await managed.tick()
+  expect(provider.callsOf('start').map(call => call.cfg.folder)).toEqual([config.folder, destinationFolder])
+})
+
+it('allows an interview at home to propose a safe project while refusing home as the working folder', async () => {
+  const caller = managedChat(root)
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const { id, revision } = agents.save(PLAN, undefined, false, caller)
+  const args = { id, revision, action: 'configure', bindingVersion: null, provider: 'claude', model: MODEL, time: null }
+  expect(() => chat.call(caller, 'request', args)).toThrow(/accessible project/)
+  const pending = chat.call(caller, 'request', { ...args, projectFolder: config.folder })
+  await chat.answer(caller, chat.conversation(caller).request!.id, true)
+  await expect(pending).resolves.toContain('applied')
+  expect(managed.state({ id, revision }).binding?.folder).toBe(config.folder)
+})
+
+it('coalesces cron ticks across sleep, concurrent polls, busy turns, restart and clock rollback', async () => {
+  config = { ...config, cadence: 'cron', time: null, cron: '*/15 8-17 * * MON-FRI' }
+  const draft = approve(true)
+  expect(managed.state(draft).nextAt).toBe(local(18, 8, 15))
+  expect(managed.localSchedules([draft])[draft.id]).toMatchObject({ cron: config.cron })
+  clock = local(18, 10, 38)
+  await Promise.all([managed.tick(), managed.tick()])
+  const id = managed.state(draft).runId!
+  expect(provider.callsOf('start')).toHaveLength(1)
+  expect(provider.callsOf('start')[0]?.firstMessage).toContain('scheduled check set for 10:30')
+  clock = local(18, 11, 2)
+  await managed.tick()
+  expect(managed.state(draft).history).toHaveLength(1)
+  provider.emit(id, { type: 'turn.completed' })
+  await managed.tick()
+  expect(provider.callsOf('send')).toHaveLength(1)
+  expect(provider.callsOf('send')[0]?.text).toContain('scheduled check set for 11:00')
+  provider.emit(id, { type: 'turn.completed' })
+  managed.dispose()
+  db.close()
+  openEngine()
+  await managed.tick()
+  clock = local(18, 10)
+  await managed.tick()
+  expect(provider.calls).toEqual([])
+  expect(managed.state(draft).nextAt).toBe(local(18, 11, 15))
+  clock = local(18, 11, 15)
+  await managed.tick()
+  expect(provider.callsOf('send')).toHaveLength(1)
+  clock = local(19, 10)
+  expect(managed.state(draft).nextAt).toBe(local(21, 8))
+})
+
+it('reviews exact cron settings through MCP, preserving them on move and dropping them on return to daily', async () => {
+  const { caller, propose, view, answer } = proposals()
+  const draft = agents.save(PLAN, undefined, false, caller)
+  const settings = { provider: config.provider, model: config.model, cadence: 'cron', enable: true }
+  for (const cron of [undefined, 'bad', '*/0 * * * *', '0 9 31 2 *', '90 5 * * *', '0 0 * * * exec']) {
+    expect(() => propose(draft, 'configure', { ...settings, cron })).toThrow(/cron|never occurs/)
+  }
+  const cron = '0 9,17 * * 1-5'
+  expect(() => propose(draft, 'configure', { ...settings, cron, time: '09:00' })).toThrow(/without/)
+  expect(() => propose(draft, 'configure', { ...settings, cron, days: [1] })).toThrow(/without/)
+  propose(draft, 'configure', { ...settings, cron })
+  expect(view()).toMatchObject({ config: { time: null, cron }, enable: true })
+  expect(managed.state(draft).binding).toBeNull()
+  await answer()
+  const folder = join(root, 'new-project')
+  mkdirSync(folder)
+  propose(draft, 'configure', { destinationFolder: folder })
+  await answer()
+  expect(managed.state(draft).binding).toMatchObject({ folder, cron, enabled: true })
+  expect(managed.state(draft).nextAt).toBe(local(18, 9))
+  propose(draft, 'configure', { projectFolder: folder, destinationFolder: config.folder, cadence: 'daily', time: '12:30' })
+  await answer()
+  expect(managed.state(draft).binding?.cron).toBeUndefined()
+  expect(managed.state(draft).nextAt).toBe(local(18, 12, 30))
+})
+
+it('does not backfill earlier minutes on enable or consume a cron slot with a manual run', async () => {
+  config = { ...config, time: null, cadence: 'cron', cron: '*/10 * * * *' }
+  const draft = approve(true)
+  clock = local(18, 8, 9)
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  provider.emit(id, { type: 'turn.completed' })
+  clock = local(18, 8, 10)
+  await managed.tick()
+  provider.emit(id, { type: 'turn.completed' })
+  managed.schedule(draft, token(draft), false)
+  clock = local(18, 9, 32)
+  managed.schedule(draft, token(draft), true)
+  await managed.tick()
+  expect(provider.callsOf('send')).toHaveLength(1)
+  expect(managed.state(draft).nextAt).toBe(local(18, 9, 40))
+})
+
+const gated = { channelId: 'C0123456789', match: 'Find new releases' }
+function withScreen(screen: NonNullable<ConstructorParameters<typeof ManagedRuns>[5]>) {
+  managed.dispose()
+  managed = new ManagedRuns(agents, sessions(), vi.fn(), () => quitting, () => clock, screen)
+  config = { ...config, provider: 'codex', model: CODEX_MODEL, effort: 'high', time: null,
+    cadence: 'cron', cron: '*/30 * * * *', slackCheck: gated }
+  return approve(true)
+}
+
+it('screens exactly once per half hour and starts the selected model and effort only on a match', async () => {
+  const screen = vi.fn().mockImplementation(async (_check, _previous, at) => ({
+    cursor: { through: at, seen: [] }, ids: ['1700000000.000100'],
+    outcome: at === local(18, 9) ? 'filtered' : at === local(18, 9, 30) ? 'match' : 'quiet',
+  }))
+  const draft = withScreen(screen)
+  expect(managed.state(draft).binding?.slackCheck).toEqual(gated)
+  for (const time of [local(18, 8, 30), local(18, 9)]) {
+    clock = time
+    await Promise.all([managed.tick(), managed.tick()])
+    expect(codex.calls).toHaveLength(0)
+  }
+  expect(screen).toHaveBeenCalledTimes(2)
+  expect(managed.state(draft).history.map(r => r.outcome)).toEqual(['filtered', 'quiet'])
+  clock = local(18, 9, 30)
+  await managed.tick()
+  expect(codex.callsOf('start')[0]).toMatchObject({ cfg: { model: CODEX_MODEL, effort: 'high' },
+    firstMessage: expect.stringContaining('1700000000.000100') })
+  const id = managed.state(draft).runId!
+  codex.emit(id, { type: 'turn.completed' })
+  clock = local(18, 10)
+  await managed.tick()
+  expect(screen.mock.calls[3]?.[1].through).toBe(local(18, 9, 30))
+  expect(codex.callsOf('start')).toHaveLength(1)
+  await managed.runNow(draft, token(draft))
+  expect(screen).toHaveBeenCalledTimes(4)
+})
+
+it('honors a pause while screening and does not dispatch a stale match', async () => {
+  const screen = vi.fn()
+  const draft = withScreen(screen)
+  screen.mockImplementation(async () => {
+    managed.schedule(draft, token(draft), false)
+    return { outcome: 'match', cursor: { through: clock, seen: [] }, ids: [] }
+  })
+  clock = local(18, 8, 30)
+  await managed.tick()
+  expect(screen).toHaveBeenCalledOnce()
+  expect(managed.state(draft).binding?.enabled).toBe(false)
+  expect(codex.calls).toHaveLength(0)
+})
+
+it('validates and reviews Slack settings, keeping the check during unrelated schedule changes', async () => {
+  const caller = managedChat()
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const draft = agents.save(PLAN, undefined, false, caller)
+  const ref = { id: draft.id, revision: draft.revision }
+  const { folder: _folder, ...settings } = config
+  const request = (args: Record<string, unknown>) => chat.call(caller, 'request', {
+    ...ref, action: 'configure', bindingVersion: managed.state(draft).binding?.token ?? null, ...settings, ...args,
+  })
+  expect(() => request({ slackCheck: { ...gated, channelId: 'D0123456789' } })).toThrow(/channel ID/)
+  expect(() => request({ slackCheck: gated, time: null })).toThrow(/schedule/)
+  for (const args of [{ slackCheck: gated }, { time: '13:30' }, { slackCheck: null }]) {
+    request(args)
+    const proposal = chat.conversation(caller).request!
+    const expected = args.slackCheck === null ? undefined : gated
+    expect(proposal.config?.slackCheck).toEqual(expected)
+    await chat.answer(caller, proposal.id, true)
+    expect(JSON.parse(chat.call(caller, 'verify', ref)).binding.slackCheck).toEqual(expected)
+  }
+})
+
+it('retries failed reads and failed handoffs from the previous Slack checkpoint', async () => {
+  const screen = vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockImplementation(async () => ({
+    outcome: 'match', ids: ['1700000000.000100'], cursor: { through: clock, seen: ['1700000000.000100'] },
+  }))
+  const draft = withScreen(screen)
+  clock = local(18, 8, 30)
+  await managed.tick()
+  expect(managed.state(draft).lastAttempt).toBe('failed')
+  expect(codex.calls).toHaveLength(0)
+  clock = local(18, 9)
+  await managed.tick()
+  codex.emit(managed.state(draft).runId!, { type: 'run.failed', message: 'Failed' })
+  expect(managed.state(draft).history[0]?.outcome).toBe('failed')
+  clock = local(18, 9, 30)
+  await managed.tick()
+  expect(screen.mock.calls.map(call => call[1])).toEqual(Array(3).fill({ through: local(18, 8), seen: [] }))
 })

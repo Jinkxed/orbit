@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { lineSplitter } from '../lines'
 import { isMissing } from '../fsErrors'
 import type { Readable, Writable } from 'node:stream'
 import type { ReportedCommand } from '../../shared/commands'
@@ -12,6 +13,7 @@ export interface ChildLike {
   stdin: Writable
   stdout: Readable
   stderr: Readable
+  on(event: 'spawn', cb: () => void): this
   /** 'close' fires after the process exited and its stdio streams closed. */
   on(event: 'close', cb: (code: number | null, signal: NodeJS.Signals | null) => void): this
   /** 'exit' fires when the process ended, before 'close'; a grandchild holding its stdio can hold 'close' back. */
@@ -29,24 +31,20 @@ export const HEARTBEAT_MS = 1000
 
 /**
  * Keeps the last `max` non-blank lines of a stream, live: the returned array fills as the stream writes. A final
- * line without a newline is kept once the stream ends.
+ * line without a newline is kept once the stream ends. The tail, including separators, fits in TAIL_MAX_BYTES.
  */
 export function collectStderr(stream: Readable, max = STDERR_TAIL): string[] {
   const tail: string[] = []
-  let partial = ''
-  const push = (lines: string[]) => {
-    tail.push(...lines.filter((l) => l.trim()))
-    if (tail.length > max) tail.splice(0, tail.length - max)
-  }
-  stream.on('data', (chunk: Buffer | string) => {
-    const parts = (partial + chunk.toString()).split('\n')
-    partial = parts.pop() ?? ''
-    push(parts)
-  })
-  stream.on('end', () => {
-    push([partial])
-    partial = ''
-  })
+  let bytes = 0
+  const split = lineSplitter((line) => {
+    bytes += Buffer.byteLength(line) + (tail.length ? 1 : 0)
+    tail.push(line)
+    while (tail.length && (tail.length > max || bytes > TAIL_MAX_BYTES)) {
+      bytes -= Buffer.byteLength(tail.shift()!) + (tail.length ? 1 : 0)
+    }
+  }, TAIL_MAX_BYTES)
+  stream.on('data', split)
+  stream.once('end', split.flush)
   return tail
 }
 

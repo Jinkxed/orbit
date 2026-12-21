@@ -34,8 +34,10 @@ import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
 import type { NormalizedEvent, RunConfig } from '../../../src/main/providers/types'
 import { FakeAppServer, HOLD, loadFixture, noSkills } from './fakeAppServer'
+import { startFreshServer } from '../../fixtures/codex/freshServer'
 import { fakeCodexBin } from '../../fixtures/nodeLauncher'
 import { ps } from '../../../src/main/outside/liveness'
+import * as detached from '../../../src/main/detached'
 import { letRunsGo } from '../../../src/main/supervisor'
 
 const FAKE = fakeCodexBin()
@@ -80,7 +82,8 @@ afterEach(async () => {
 
 describe('ensureCodexServer', () => {
   it('starts a server on $ORBIT_HOME/run/codex.sock, detached with cwd /, and records it', async () => {
-    const record = await ensure()
+    const record = await startFreshServer(FAKE, ARGS)
+    started.add(record.pid)
     expect(record.sock).toBe(join(home, 'run', 'codex.sock'))
     expect(codexServerSocket()).toBe(record.sock)
     expect(record.version).toBe('codex-cli 1.0.0')
@@ -418,10 +421,23 @@ int main(int argc, char **argv) {
   })
 
   it('a server that exits before it answers fails with its output, and leaves no record', async () => {
-    const err = await failure(ensure({ FAKE_CODEX_FAIL: 'fatal: config.toml is broken' }))
-    expect(err).toBeInstanceOf(Error)
-    expect(err.message).toMatch(/config\.toml is broken/)
-    expect(existsSync(codexServerRecordPath())).toBe(false)
+    // Keep real timers for the preflight process scan: ps can need a retry while another process execs.
+    // Freeze at spawn so only the exit, never a poll or handshake timer, can end the server wait.
+    const spawnServer = detached.spawnDetached
+    const launch = vi.spyOn(detached, 'spawnDetached').mockImplementationOnce((...args) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      return spawnServer(...args)
+    })
+    try {
+      const err = await failure(ensure({ FAKE_CODEX_FAIL: 'fatal: config.toml is broken' }))
+      expect(err).toBeInstanceOf(Error)
+      expect(launch).toHaveBeenCalledOnce()
+      expect(err.message).toMatch(/config\.toml is broken/)
+      expect(existsSync(codexServerRecordPath())).toBe(false)
+    } finally {
+      launch.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   describe('waits for as long as codex runs, with no time limit', () => {
@@ -1468,6 +1484,7 @@ describe('CodexAdapter dispose and activeThreads', () => {
     server().emitLine({ id: resumeId, result: { thread: { id: 't-late', turns: [turn] } } })
     server().emitLine({ method: 'item/started', params: { threadId: 't-late', turnId: 'turn-1', item: { ...item, id: 'exec-2' } } })
     expect(await attempt).toBe('none')
+    expect(server().sent('thread/turns/list')).toHaveLength(0)
     await vi.waitFor(() => expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: 't-late' }]))
     expect(events).toEqual([])
     expect(adapter.activeThreads()).toEqual([])

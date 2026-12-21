@@ -4,3 +4,13 @@
   flex: 1;
   min-width: 0;
 }
+
+.menu {
+  left: auto;
+  right: 0;
+  min-width: 220px;
+}
+
+.moreButton.moreButton {
+  color: var(--fg-tertiary);
+}

@@ -72,13 +72,14 @@ describe('the rename message', () => {
 
 describe('pushing to Codex', () => {
   it('names the thread over thread/name/set, sending meanwhile, then the app title is the name and nothing is pending', async () => {
+    const { id } = upsertExternalSession(db, { provider: 'codex', nativeRef: THREAD, folder: null, title: null, firstMessage: 'Sample', lastActivityAt: 1000 })
     renameInOrbit(db, 'codex', THREAD, 'Enterprise proposal')
     let release!: () => void
     const setThreadName = vi.fn((_thread: string, _name: string) => new Promise<void>((r) => (release = r)))
     const { push, events } = pusher({ codex: { setThreadName } })
     const done = push.push('codex', THREAD)
     expect(row('codex', THREAD)).toMatchObject({ sync: { state: 'sending', error: null } })
-    expect(events).toContainEqual({ kind: 'outside' })
+    expect(events).toContainEqual({ kind: 'outside', listOnly: true, outsideIds: [id] })
     release()
     expect(await done).toEqual({ orbitOnly: false })
     expect(setThreadName).toHaveBeenCalledWith(THREAD, 'Enterprise proposal')
@@ -169,7 +170,7 @@ describe('pushing to Claude', () => {
     vi.advanceTimersByTime(1)
     expect(row()).toMatchObject({ sync: { state: 'failed', error: NOT_CONFIRMED } })
     expect(NOT_CONFIRMED).toBe('Claude did not confirm the rename')
-    expect(events).toContainEqual({ kind: 'sessions' })
+    expect(events).toContainEqual({ kind: 'outside', listOnly: true, outsideIds: [expect.any(String)] })
   })
 
   it('a landing within 120 s stands: the timer changes nothing', async () => {

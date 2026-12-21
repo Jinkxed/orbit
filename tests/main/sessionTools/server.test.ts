@@ -1,19 +1,19 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
 import { connect, createServer, type Socket } from 'node:net'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import RELAY from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { readLines } from '../../../src/main/lines'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CALL_LIMIT_S, relayWaitS, sessionToolsRelayPath, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
+import { CALL_LIMIT_S, relayWaitS, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
 import { type SessionToolHandlers, TOOL_NAMES } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { readFirstLine } from '../../../src/main/unixSocket'
 import { deferred } from '../../deferred'
 
-const RELAY = resolve(__dirname, '../../../resources/hooks/orbit-session-tools.pl')
 
 let root: string
 let server: SessionToolsServer
@@ -47,7 +47,7 @@ const handlers: SessionToolHandlers = {
  * line by line. `onLine` hears each printed message as it comes.
  */
 async function relay(socket: string, run: string, lines: object[], onLine?: (m: Record<string, unknown>) => void, wait = relayWaitS('claude')): Promise<Record<string, unknown>[]> {
-  const child = spawn('/usr/bin/perl', [RELAY, socket, run, String(wait)], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const child = spawn('/usr/bin/perl', ['-e', RELAY, socket, run, String(wait)], { stdio: ['pipe', 'pipe', 'inherit'] })
   const out: Record<string, unknown>[] = []
   readLines(child.stdout, (l) => {
     const m = JSON.parse(l) as Record<string, unknown>
@@ -296,7 +296,7 @@ describe('the session tools relay and socket', () => {
 
   it('refuses to start for a run id that is not one, or a wait that is not a number of seconds', async () => {
     for (const args of [['a_b', '300'], ['run-1'], ['run-1', '0'], ['run-1', 'x'], ['run-1', '999999']]) {
-      const child = spawn('/usr/bin/perl', [RELAY, join(root, 'tools.sock'), ...args], { stdio: 'ignore' })
+      const child = spawn('/usr/bin/perl', ['-e', RELAY, join(root, 'tools.sock'), ...args], { stdio: 'ignore' })
       expect(await new Promise((done) => child.on('close', done)), args.join(' ')).toBe(2)
     }
   })
@@ -342,15 +342,15 @@ describe('the session tools relay and socket', () => {
     expect((errors as unknown as { id: number }[]).map((e) => e.id)).toEqual([1, 2])
   })
 
-  it('open writes the relay (0755) where every run\'s server names it, and listens on the socket it names', async () => {
+  it('open listens on the socket every run\'s server names, which carries the relay itself', async () => {
     await server.open()
     server.bind(handlers)
-    expect(readFileSync(sessionToolsRelayPath(), 'utf8')).toBe(readFileSync(RELAY, 'utf8'))
-    expect(statSync(sessionToolsRelayPath()).mode & 0o777).toBe(0o755)
     expect(statSync(sessionToolsSocketPath()).mode & 0o777).toBe(0o600)
     const { command, args } = sessionToolsServer('run-3', 'gemini')
     expect(command).toBe('/usr/bin/perl')
-    expect(args).toEqual([sessionToolsRelayPath(), sessionToolsSocketPath(), 'run-3', String(relayWaitS('gemini'))])
+    expect(args).toEqual(['-e', RELAY, sessionToolsSocketPath(), 'run-3', String(relayWaitS('gemini'))])
+    // Nothing it runs is a file in the data root: its only path there is the socket.
+    expect(args.filter((a) => a.includes(root))).toEqual([sessionToolsSocketPath()])
     const [res] = await relay(sessionToolsSocketPath(), 'run-3', [{ jsonrpc: '2.0', id: 1, method: 'ping' }])
     expect(res).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
     expect(logs).toEqual([])

@@ -16,6 +16,7 @@ export function enrollment(host?: TrialHost, now = Date.now(), version: 2 | 3 = 
   let candidate: string | undefined
   let endpoint: string | undefined
   let closed = false
+  let contested = false
   let attempts = 0
   const available = () => !closed && Date.now() < expires
   const denied: { status: string; code?: string; address?: string } = { status: 'denied' }
@@ -28,12 +29,22 @@ export function enrollment(host?: TrialHost, now = Date.now(), version: 2 | 3 = 
 
   return {
     token, expires, revoke,
+    // The QR reached a second device: someone else saw it.
+    get contested() { return contested },
     async receive(peer: string, request: { action?: unknown; text?: unknown; orbit?: unknown } | null) {
       if (!available() || !request || !peer) return denied
+      if (request.action === 'pair' && request.text === token && candidate) {
+        // The same device retrying keeps its invite.
+        if (candidate !== peer) {
+          contested = true
+          revoke()
+        }
+        return denied
+      }
       // A live QR relabelled as a pilot must not enroll a client that skips
       // local device authentication or labels real commands simulated.
       if (!host && request.action === 'pair' && request.orbit !== version) return denied
-      if (request.action === 'pair' && !candidate && request.text === token) {
+      if (request.action === 'pair' && request.text === token) {
         candidate = peer
         const confirmed = !host || (await host.handle(peer, request)).status === 'confirm'
         if (available() && confirmed) return { status: 'confirm', code }

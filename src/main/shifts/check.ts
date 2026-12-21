@@ -93,7 +93,9 @@ export async function runCheck(input: {
   // The read ends when the output closes, which a process left in the background would hold open: the shell's exit ends
   // the check, and its leftovers with it, unless a Stop's wait is under way (its timer ends them).
   child.on('exit', () => {
-    if (!forceKill) signalGroup(child, 'SIGKILL')
+    // A child may have joined the group during the first kill. Sweep again after the shell
+    // has stopped forking, including when Quit ended a Stop's grace before this exit.
+    if (!forceKill || kill.signal.aborted) signalGroup(child, 'SIGKILL')
   })
   let ran: Ran
   try {

@@ -1,3 +1,4 @@
+import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, Text, VStack } from '@orbit/design-system'
 import { Bot, CalendarClock, ChevronRight, Circle, CircleCheck, ListChecks, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -237,7 +238,11 @@ export function ForYou({
   const quickRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
   // The tasks are read at launch: a landing never waits on them.
-  useLandOn(pageRef, focus, true, onFocused)
+  useLandOn(pageRef, focus, true, () => {
+    // Search can land on this same page without remounting it. Keep type-to-add ready.
+    pageRef.current?.focus({ preventScroll: true })
+    onFocused?.()
+  })
   const [notice, setNotice] = useState<Notice | null>(null)
   const noticeKey = useRef(0)
   const say = (text: string, onUndo?: () => Promise<unknown>) => setNotice({ key: ++noticeKey.current, text, onUndo })
@@ -342,6 +347,7 @@ export function ForYou({
         <Text variant="heading-h3" as="h1">
           Tasks
         </Text>
+        <SearchButton scope="tasks" />
         {passRate.screened > 0 && (
           <Text variant="body-sm" tone="tertiary" as="span" className={styles.passRate}>
             Screened this week: {passRate.ready} of {passRate.screened} ready

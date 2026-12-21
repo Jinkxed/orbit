@@ -1,11 +1,11 @@
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { mayTouchEverything, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { isMissing } from '../fsErrors'
 import { inBatches } from '../outside/observe'
 import type { GitProbeFolder, StoredGit } from '../store/gitProgress'
-import { alternatesOf, readGitPointerAsync } from './pointer'
+import { alternatesOf, type GitPointer, readGitPointerAsync } from './pointer'
 import { type GitReading, landedAfterRemoval, probeGit } from './probe'
 
 /** Folders of sessions and runs active within this long are read. */
@@ -37,7 +37,7 @@ export interface GitProgressDeps {
   /** Drops a folder now in no repository; true when it had a row (forgetGitProgress). */
   forget: (folder: string) => boolean
   /** Drops the rows, not gone, of folders not in `listed`; true when any went (pruneGitProgress). */
-  prune: (listed: string[]) => boolean
+  prune: (listed: string[], removed: Set<string>) => boolean
   /** Default: probeGit. */
   probe?: (folder: string) => Promise<GitReading | null>
   /** Default: landedAfterRemoval. */
@@ -76,7 +76,7 @@ export class GitProgressPoller {
   private log: (message: string) => void
 
   constructor(
-    private onChange: () => void,
+    private onChange: (folders: Set<string>) => void,
     private deps: GitProgressDeps,
   ) {
     this.log = deps.log ?? ((m) => console.warn(m))
@@ -128,13 +128,18 @@ export class GitProgressPoller {
     const names = listed.map((f) => f.folder)
     this.forgetUnlisted(new Set(names))
     // A folder that left the window loses its row, so its card shows no state rather than one nothing refreshes.
-    let changed = this.deps.prune(names) || moved
+    const folders = new Set<string>()
+    let changed = this.deps.prune(names, folders) || moved
     const due = listed.filter((f) => now - (this.visitedAt.get(f.folder) ?? -Infinity) >= this.gapOf(f, now)).map((f) => f.folder)
+    const readings = new Map<string, ReturnType<typeof probeGit>>()
     await inBatches(due, () => this.disposed, async (folder) => {
       this.visitedAt.set(folder, now)
-      if (await this.visit(folder)) changed = true
+      if (await this.visit(folder, readings)) {
+        folders.add(folder)
+        changed = true
+      }
     })
-    if (changed && !this.disposed) this.onChange()
+    if (changed && !this.disposed) this.onChange(folders)
     return changed
   }
 
@@ -153,7 +158,7 @@ export class GitProgressPoller {
   }
 
   /** Reads one folder, or marks it gone; true when its stored row changed. */
-  private async visit(folder: string): Promise<boolean> {
+  private async visit(folder: string, readings: Map<string, ReturnType<typeof probeGit>>): Promise<boolean> {
     if (this.disposed) return false
     if (!mayTouchInBackground(folder)) return this.holdBack(folder)
     this.heldBack.delete(folder)
@@ -163,8 +168,11 @@ export class GitProgressPoller {
       // Only a folder that is not there is gone; one macOS will not let Orbit read is a failed read.
       if (!(await (this.deps.exists ?? folderExists)(folder))) return this.gone(folder, stored)
       // A folder outside a guarded one can still keep its repository's git data in one, which git would read.
-      if (!(await gitDataMayBeTouched(folder, stored?.commonDir))) return this.holdBack(folder)
-      reading = await (this.deps.probe ?? probeGit)(folder)
+      const path = this.deps.probe ? folder : await realpath(folder)
+      if (path !== folder && !mayTouchInBackground(path)) return this.holdBack(folder)
+      const pointer = this.deps.probe && mayTouchEverything() ? null : await allowedPointer(path, stored?.commonDir)
+      if (pointer === false) return this.holdBack(folder)
+      reading = this.deps.probe ? await this.deps.probe(folder) : await probeOnce(path, pointer, readings)
     } catch (err) {
       const message = `[orbit] reading git progress in ${folder} failed: ${errorMessage(err)}`
       if (this.failed.get(folder) !== message) this.log(message)
@@ -220,16 +228,21 @@ export class GitProgressPoller {
  *   yet (dotfiles kept at ~) would walk into it (mayTouchTree);
  * - the object stores each common dir borrows (commonDirMayBeTouched), the stored one's too when the folder's `.git` is
  *   gone (a removed worktree's merge check reads them).
- * Nothing is read when every guarded folder is granted. A `.git` that cannot be read leaves it to git, which fails on it.
+ * A `.git` that cannot be read leaves it to git, which fails on it.
  */
 export async function gitDataMayBeTouched(folder: string, storedCommonDir: string | undefined): Promise<boolean> {
-  if (mayTouchEverything()) return true
+  return mayTouchEverything() || (await allowedPointer(folder, storedCommonDir)) !== false
+}
+
+/** Keep the freshly checked root for this pass. False holds the folder back, null leaves discovery to git. */
+async function allowedPointer(folder: string, storedCommonDir?: string): Promise<GitPointer | null | false> {
   if (storedCommonDir && !mayTouchInBackground(storedCommonDir)) return false
   const read = await readGitPointerAsync(folder)
   const pointer = read.refused ? null : read.pointer
+  if (mayTouchEverything()) return pointer
   if (pointer && (!mayTouchTree(pointer.root) || !mayTouchInBackground(pointer.gitDir))) return false
   for (const common of new Set([pointer?.commonDir, storedCommonDir])) if (common && !(await commonDirMayBeTouched(common))) return false
-  return true
+  return pointer
 }
 
 /**
@@ -248,6 +261,21 @@ export async function commonDirMayBeTouched(commonDir: string): Promise<boolean>
     stores = [...new Set(borrowed)]
   }
   return true
+}
+
+/** Share in-flight and completed reads only within this pass. Resolve aliases before walking up
+ * to .git, and let git handle folders inside its own data directory or without a known root. */
+async function probeOnce(path: string, pointer: GitPointer | null, readings: Map<string, ReturnType<typeof probeGit>>) {
+  if (!pointer || path.split(sep).includes('.git')) return probeGit(path)
+  const { root } = pointer
+  const reading = readings.get(root)
+  if (!reading) {
+    const first = probeGit(path)
+    readings.set(root, first)
+    return first
+  }
+  const shared = await reading
+  return shared?.toplevel === root ? shared : probeGit(path)
 }
 
 /** Whether `outer` is a folder strictly above `inner`. */

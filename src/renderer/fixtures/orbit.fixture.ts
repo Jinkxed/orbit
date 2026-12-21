@@ -12,7 +12,7 @@ import type { DiscoveredModels, ModelInfo } from '../../shared/models'
 import { markCurrent } from '../../shared/modelFamilies'
 import { sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
-import { sessionLink } from '../../shared/orbitLinks'
+import { runLink, sessionLink } from '../../shared/orbitLinks'
 import { homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
@@ -26,8 +26,8 @@ import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { describePending } from '../../shared/pendingPrompt'
 import { searchTerms } from '../../shared/text'
 import { addDays, todayLocal } from '../../shared/dates'
-import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, sessionNoticeNumber, updateNotification } from '../../shared/notifications'
-import { searchLists } from '../../shared/search'
+import { type OrbitNotification, type Release, type ReleaseNotes, releaseTitle, keptNoticeNumber, updateNotification } from '../../shared/notifications'
+import { searchFolderPath, searchLists } from '../../shared/search'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY } from '../../shared/foryou'
 import { HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../../shared/housekeeping'
 import { DOT_ENABLED_KEY, dotDisplayName, type DotStatus } from '../../shared/dot'
@@ -99,6 +99,7 @@ import type {
   Run,
   SendPreviewRow,
   SendResult,
+  StartProposal,
   TaskGroup,
   TaskPassRate,
   TaskScreen,
@@ -214,6 +215,8 @@ const runView = ({ kind: _kind, finishedAt: _finished, items, ...run }: FixtureS
 
 export interface FixtureSeed {
   mobile?: MobileStatus['state']
+  /** Side session starts waiting on the user's approval, by the run whose agent proposed them. */
+  proposals?: Record<string, StartProposal[]>
   runs?: Run[]
   events?: RunEvent[]
   pending?: PendingRequest[]
@@ -343,6 +346,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const runs = clone(seed.runs ?? [])
   const events = clone(seed.events ?? [])
   const pending = clone(seed.pending ?? [])
+  const proposals = new Map(Object.entries(clone(seed.proposals ?? {})))
   const settings = new Map(Object.entries(seed.settings ?? {}))
   const contextualReplies = new Map(Object.entries(seed.contextualReplies ?? {}))
   const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
@@ -902,6 +906,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       const row = runRow(r)
       const approvals = approvalsOf(r.provider, r.nativeRef)
       const open = openPending(r.id)
+      const status = runHeader(r, openKinds(open.map((p) => p.kind), approvals.length), Date.now())
       return {
         ref,
         provider: r.provider,
@@ -911,7 +916,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         // Like main: a provider that runs nowhere on this Mac (the dot) has no folder.
         folder: PROVIDER_TRAITS[r.provider].local ? row.folder : null,
         extraFolders: row.extraFolders,
-        status: runHeader(r, openKinds(open.map((p) => p.kind), approvals.length), Date.now()),
+        status,
+        statusKind: status === WORKING ? 'working' : status === WAITING_FOR_YOU && row.needsYou ? 'needs_you' : null,
         working: isActive(r.status),
         ...(contextualReply ? { contextualReply: clone(contextualReply) } : {}),
         stoppable: PROVIDER_TRAITS[r.provider].stoppable,
@@ -921,6 +927,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         run: clone(r),
         pending: clone(open),
         approvals,
+        sessionLink: runLink(r),
         opensIn: row.opensIn,
         resumeCommand: row.resumeCommand,
         ...(row.cost ? { cost: clone(row.cost) } : {}),
@@ -939,6 +946,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     }
     const o = outside.find((x) => x.id === ref.id)
     if (!o) throw new Error(`Unknown session ${ref.id}`)
+    const card = parseCardKey(o.cardKey)
     const desktop = o.provider === 'claude' && o.opensIn === 'claude'
     const working = o.lastTurn === 'in_progress'
     const steps = taskLists.get(o.id)
@@ -956,6 +964,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       ...(o.git ? { git: clone(o.git) } : {}),
       // Like main (outside/file.ts): the board row's step, only while its turn runs.
       ...(working && o.step ? { step: clone(o.step) } : {}),
+      statusKind: working ? 'working' : o.needsYou ? 'needs_you' : null,
       status: working
         ? WORKING
         : o.needsYou
@@ -972,6 +981,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       tasks: fixtureTasks(steps, working, o.jobs ?? []),
       pending: [],
       approvals: approvalsOf(o.provider, o.id),
+      sessionLink: card?.kind === 'session' ? runLink(card) : null,
       opensIn: o.opensIn,
       resumeCommand: o.resumeCommand,
       // A desktop session the fixture treats as open in Claude: the reply goes into it there.
@@ -1085,7 +1095,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       },
     },
     outside: {
-      list: async () => clone(outside.map((row) => withHeldApproval(withChecks(row), row.id))).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      list: async (ids) => clone(outside.filter((row) => !ids || ids.includes(row.id)).map((row) => withHeldApproval(withChecks(row), row.id))).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
       setDone: async (id, done) => {
         const o = outside.find((x) => x.id === id)
         if (!o) throw new Error(`Unknown outside session ${id}`)
@@ -1399,16 +1409,19 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       sttCancel: () => {},
       onEvent: () => () => {},
     },
-    search: async (query) => {
+    search: async (query, folder) => {
       const terms = searchTerms(query.toLowerCase())
-      if (terms.length === 0) return { sessions: [], tasks: [], sites: [], agents: [] }
+      const scope = folder === undefined ? undefined : searchFolderPath(folder, HOME)
+      if (terms.length === 0 && scope === undefined) return { sessions: [], tasks: [], sites: [], agents: [] }
       const holds = (text: string) => terms.every((t) => text.toLowerCase().includes(t))
       // Like main: one result per card, by title, first message and folder, title matches first, then the newest.
       const sessions = oneRowPerCard([...outside, ...runs.map(runRow)])
+        .filter((r) => scope === undefined || (!!r.folder && searchFolderPath(r.folder, HOME) === scope))
         .filter((r) => holds([rowTitle(r), r.firstMessage, r.folder ?? ''].join('\n')))
         .map(sessionHit)
         .sort((a, b) => Number(holds(b.title)) - Number(holds(a.title)) || b.activityAt.localeCompare(a.activityAt))
         .slice(0, SESSION_HITS_MAX)
+      if (scope !== undefined) return { sessions, tasks: [], sites: [], agents: [] }
       return { sessions, ...searchLists(query, { todos: listedTodos(), today: todayLocal(), sites, standing }) }
     },
     runs: {
@@ -1419,6 +1432,15 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const r = run(runId)
         const { effort, fast } = choiceForModel(model, r.fast, r, r.provider)
         relaunchSetting(runId, { model, effort, fast })
+      },
+      proposals: async (runId) => proposals.get(runId) ?? [],
+      // As main answers one: it ends once, and the panel reads the run's list again.
+      answerProposal: async (runId, id) => {
+        const open = proposals.get(runId) ?? []
+        if (!open.some((p) => p.id === id)) return false
+        proposals.set(runId, open.filter((p) => p.id !== id))
+        emit({ kind: 'managed-request', runId })
+        return true
       },
       continue: async (runId, text, images) => {
         const r = run(runId)
@@ -1773,7 +1795,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       markAllRead: async (through) => {
         const shown = (n: OrbitNotification) =>
           n.kind === 'release' ||
-          (n.kind === 'update' ? n.version === through.update : through.sessions !== null && sessionNoticeNumber(n) <= through.sessions)
+          (n.kind === 'update' ? n.version === through.update : through.sessions !== null && keptNoticeNumber(n) <= through.sessions)
         if (listed().every((n) => n.read || !shown(n))) return
         if (update.ready === through.update) updateRead = update.ready
         notifications = notifications.map((n) => (shown(n) ? { ...n, read: true } : n))
@@ -1971,13 +1993,14 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         pinned = rest
         emit({ kind: 'board' })
       },
-      // Like main: without force a cleanup that would lose work keeps everything; a removal happens once.
+      // Like main: without force a cleanup that would lose work keeps everything; a removal happens once, and a seeded
+      // removal answers as seeded (with why the branch stayed on its remote, when it says).
       cleanUpWorktree: async (row, force) => {
         const found = worktreeCleanup.get(row.id)
         if (!found || found.status === 'none') return { status: 'none' }
         if (found.status === 'kept' && !force) return clone(found)
         worktreeCleanup.delete(row.id)
-        return { status: 'removed', name: found.name, branch: found.branch }
+        return found.status === 'removed' ? clone(found) : { status: 'removed', name: found.name, branch: found.branch }
       },
       worktreeOf: async (row) => {
         const own = [...outside, ...runs.map(runRow)].find((r) => r.kind === row.kind && r.id === row.id)
@@ -3055,7 +3078,13 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
   const editPath = '/Users/me/work/vendor-contracts/notes/redline-summary.md'
   const editPrompt = {
     tool_name: 'Edit',
-    input: { file_path: editPath },
+    input: {
+      file_path: editPath,
+      old_string: '## Liability\n\nNo changes yet.',
+      new_string:
+        '## Liability\n\n- Cap drops from 12 to 6 months of fees.\n- Indemnity no longer covers data incidents.\n- Renewal notice shortens from 60 to 30 days.',
+      replace_all: false,
+    },
     description: 'Adds the three liability changes to the summary',
     sessionScope: `Edit(/${editPath})`,
   }
@@ -3401,8 +3430,8 @@ export function sampleSeed(now = Date.now()): FixtureSeed {
               '```',
               '',
               '```bash',
-              '# rerun the timings',
-              'pnpm ttv --flows "$FLOWS" --out results.json',
+              '# rerun the timings against last month and write the report',
+              'pnpm ttv --flows "$FLOWS" --out results.json --baseline results/2026-11-baseline.json --runs 5 --report docs/time-to-value.md',
               '```',
               '',
               '```python',

@@ -302,8 +302,7 @@ const pidAlive = (pid) => {
  * still there (that worktree's session may want the process). A working directory alone names nothing: a daemon that
  * merely started there (tmux, pm2) serves other work too. An app that lives outside this repository is spared, since
  * it was only opened on the folder (an editor). Reads the processes itself, since ship gets here minutes after its
- * in-use check, and reads them again before each signal, so a pid that ended and was given to another process is
- * never signalled.
+ * in-use check. Recheck commands before both signals to catch pids reassigned since the previous snapshot.
  */
 function stopStrays() {
   const base = worktreesRoot + sep
@@ -333,15 +332,23 @@ function stopStrays() {
   const commands = new Map(all.map(({ pid, command }) => [pid, command]))
   /** Each stray after everything it started, so no child is left for launchd to adopt in its turn. */
   const targets = []
-  const visit = (pid) => {
-    for (const child of children.get(pid) ?? []) visit(child)
-    targets.push({ pid, command: commands.get(pid) })
+  const visit = (pid, tree) => {
+    const command = commands.get(pid)
+    if (slugsIn(command).some((slug) => existsSync(worktreeDir(slug)))) return false
+    for (const child of children.get(pid) ?? []) if (!visit(child, tree)) return false
+    tree.push({ pid, command })
+    return true
   }
-  for (const { pid } of roots) visit(pid)
+  // A surviving worktree anywhere below a parent protects its runner too.
+  for (const { pid } of roots) {
+    const tree = []
+    if (visit(pid, tree)) targets.push(...tree)
+  }
+  if (!targets.length) return
   /** The targets still running as the processes they were when found. */
-  const left = () => {
+  const left = (candidates) => {
     const now = new Map(readProcesses().map(({ pid, command }) => [pid, command]))
-    return targets.filter(({ pid, command }) => now.get(pid) === command)
+    return candidates.filter(({ pid, command }) => now.get(pid) === command)
   }
   const refused = new Set()
   const signal = (name, to) => {
@@ -353,12 +360,14 @@ function stopStrays() {
       }
     }
   }
-  signal('SIGTERM', targets)
-  for (let waited = 0; waited < 2000 && targets.some(({ pid }) => pidAlive(pid)); waited += 100) pause(100)
-  signal('SIGKILL', left())
+  const confirmed = left(targets)
+  if (!confirmed.length) return
+  signal('SIGTERM', confirmed)
+  for (let waited = 0; waited < 2000 && confirmed.some(({ pid }) => pidAlive(pid)); waited += 100) pause(100)
+  signal('SIGKILL', left(confirmed))
   pause(200)
-  const remaining = left()
-  const stopped = targets.length - remaining.length
+  const remaining = left(confirmed)
+  const stopped = confirmed.length - remaining.length
   const slugs = [...new Set(roots.flatMap(({ slugs }) => slugs))].sort().join(', ')
   if (stopped) console.log(`stopped ${stopped} ${stopped === 1 ? 'process' : 'processes'} left by removed worktrees (${slugs})`)
   if (remaining.length) {

@@ -354,13 +354,13 @@ describe('drivenActiveCount', () => {
 describe('approval wiring', () => {
   it('a session with an outside row gets its thread event and one outside board event', () => {
     const id = upsertExternalSession(db, { provider: 'claude', nativeRef: 'w-out', folder: null, title: 'T', firstMessage: 'x', lastActivityAt: 1_000 }).id
-    expect(approvalEvents(db, 'claude', 'w-out')).toEqual({ events: [{ kind: 'thread', key: `outside:${id}` }, { kind: 'outside' }], unlisted: false })
+    expect(approvalEvents(db, 'claude', 'w-out')).toEqual({ events: [{ kind: 'thread', key: `outside:${id}` }, { kind: 'outside', listOnly: true, outsideIds: [id] }], unlisted: false })
   })
 
   it('a run gets its thread event and one sessions event', () => {
     const run = newRun({ provider: 'codex' })
     setNativeRef(db, run.id, 'w-run')
-    expect(approvalEvents(db, 'codex', 'w-run')).toEqual({ events: [{ kind: 'thread', key: `run:${run.id}` }, { kind: 'sessions' }], unlisted: false })
+    expect(approvalEvents(db, 'codex', 'w-run')).toEqual({ events: [{ kind: 'thread', key: `run:${run.id}` }, { kind: 'sessions', runIds: [run.id] }], unlisted: false })
   })
 
   it('a session Orbit has not listed yet is unlisted, with no events', () => {

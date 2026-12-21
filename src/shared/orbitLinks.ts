@@ -41,3 +41,8 @@ export function parseOrbitUrl(url: string): OrbitLink | null {
   if (!isProvider(provider) || !ref || !SESSION_ID.test(ref)) return null
   return { provider, ref }
 }
+
+/** The orbit:// session links written anywhere in `text`, each as parseOrbitUrl reads it. */
+export function sessionLinksIn(text: string): OrbitLink[] {
+  return [...text.matchAll(/orbit:\/\/session\/\w+\/[\w-]+/gi)].flatMap(([match]) => parseOrbitUrl(match) ?? [])
+}

@@ -17,7 +17,7 @@ import { readForYouMode } from './settings'
 export const FINAL_TEXT_MAX = 4_000
 
 /**
- * A turn's key: the first 16 hex characters of SHA-256 over its end time and final answer. History turns have no id,
+ * A turn's key: the first 16 hex characters of SHA-256 over its end time and final answer. Some turns have no id,
  * and Codex keeps whole seconds, so the answer tells apart turns that end in the same second.
  */
 export const turnKey = (endedAt: string, assistantFinal: string): string =>
@@ -89,6 +89,26 @@ function endingsAfter(history: ProviderHistory, mark: Mark): Ending[] {
   return after.filter((e) => Date.parse(e.turn.endedAt) > since)
 }
 
+function markOf(ending: Ending | undefined): Mark {
+  return ending ? { key: ending.key, endedAt: ending.turn.endedAt, ...(ending.turn.turnId && { turnId: ending.turn.turnId }) } : NO_MARK
+}
+
+/** Older marks and turns completed while Tasks was off have only a time to page back to.
+ * A filed run also imports messages, including every turn in the last imported second. */
+export function historyThrough(db: DatabaseSync, target: QueueTarget, importedThrough?: number | null) {
+  if (target.provider !== 'codex') return
+  let mark
+  try {
+    mark = getMark(db, target)
+  } catch {
+    // A damaged mark must not block observation. The queue reports the failure after the read.
+    return
+  }
+  if (!mark?.endedAt) return
+  if (importedThrough == null && mark.turnId) return mark.turnId
+  return Math.min(Date.parse(mark.endedAt), importedThrough ?? Infinity)
+}
+
 const NO_MARK: Mark = { key: null, endedAt: null }
 
 /**
@@ -118,7 +138,7 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
       newest = endings.at(-1)
       fresh = since === null ? [] : endings.filter((e) => Date.parse(e.turn.endedAt) >= since)
       if (fresh.length === 0) {
-        setMark(db, target, { key: newest?.key ?? null, endedAt: newest?.turn.endedAt ?? null })
+        setMark(db, target, markOf(newest))
         return 0
       }
     } else {
@@ -126,7 +146,7 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
       newest = fresh.at(-1)
       if (!newest) return 0
     }
-    const moved: Mark = { key: newest!.key, endedAt: newest!.turn.endedAt }
+    const moved = markOf(newest)
     // While off, the mark still moves: turning Tasks back on never backfills what finished meanwhile.
     if (off) {
       setMark(db, target, moved)
@@ -156,7 +176,7 @@ export function queueTurnEndings(db: DatabaseSync, target: QueueTarget, history:
 
 export interface ForYouHookDeps {
   /** The run's provider record, read through its adapter. */
-  readHistory(provider: Provider, nativeRef: string): Promise<ProviderHistory | null>
+  readHistory(provider: Provider, nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
   log(message: string): void
 }
 
@@ -177,8 +197,9 @@ export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks
       const target = runTarget(run)
       if (!target || isForYouSession(db, target.nativeRef)) return
       if (readForYouMode(db) === 'off') return setMark(db, target, { key: null, endedAt: new Date().toISOString() })
-      void deps
-        .readHistory(target.provider, target.nativeRef)
+      const through = historyThrough(db, target)
+      const read = through === undefined ? deps.readHistory(target.provider, target.nativeRef) : deps.readHistory(target.provider, target.nativeRef, through)
+      void read
         .then((history) => {
           if (history) queueTurnEndings(db, target, history)
         })

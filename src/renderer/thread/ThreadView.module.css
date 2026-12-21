@@ -9,6 +9,16 @@
   min-height: 0;
 }
 
+/* Keep the standard reading column centred over the composer while there is room on both sides. */
+.bar,
+.scroll {
+  margin-right: var(--session-panel, 0px);
+}
+
+.view:not([data-wide]) :is(.bar, .scroll) {
+  padding-left: clamp(0px, 100% - var(--measure) - var(--session-panel, 0px), var(--session-panel, 0px));
+}
+
 .scroll {
   position: relative;
   flex: 1;
@@ -50,7 +60,7 @@
   /* The scroller's gutter (.scroll), so the bar's measure is the thread's below it. */
   overflow: hidden;
   scrollbar-gutter: stable;
-  padding: var(--padding-xl) 0 var(--padding-md);
+  padding: var(--padding-md) 0 var(--padding-xs);
 }
 
 .bar > .measure {
@@ -63,7 +73,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--padding-2xl);
-  /* With the bar's bottom padding, the --padding-2xl gap from the top row to the header. */
   padding-top: var(--padding-md);
   padding-bottom: var(--padding-3xl);
 }
@@ -81,7 +90,10 @@
   min-width: 0;
 }
 
-.title {
+.titleRow .title {
+  --text-color: var(--text-heading);
+  text-transform: none;
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   margin: 0;
@@ -110,11 +122,11 @@
   flex: 1;
   min-width: 0;
   height: auto;
-  font-family: var(--type-heading-h3-font-family), sans-serif;
-  font-weight: var(--type-heading-h3-weight);
-  font-size: var(--type-heading-h3-size);
-  line-height: var(--type-heading-h3-line-height);
-  letter-spacing: var(--type-heading-h3-tracking);
+  font-family: var(--type-body-title-lg-font-family), sans-serif;
+  font-weight: var(--type-body-title-lg-weight);
+  font-size: var(--type-body-title-lg-size);
+  line-height: var(--type-body-title-lg-line-height);
+  letter-spacing: var(--type-body-title-lg-tracking);
 }
 
 .host {
@@ -125,7 +137,12 @@
   color: var(--fg-secondary);
 }
 
+.provider {
+  display: inline-flex;
+}
+
 .meta {
+  overflow-wrap: anywhere;
   margin: 0;
 }
 
@@ -290,11 +307,46 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--padding-sm);
+  flex-wrap: wrap;
+  gap: var(--gap-xs);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  padding-bottom: var(--padding-sm);
+}
+
+.reviewSlot {
+  margin-right: auto;
+}
+
+.copyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-xs);
+  border-right: var(--border-width-thin) solid var(--border-primary);
+  padding-right: var(--padding-sm);
+  margin-right: var(--gap-xs);
+}
+
+.topRow button[data-icon-only]:not(:disabled, [aria-pressed='true']) {
+  color: var(--fg-tertiary);
+}
+
+.topRow button[data-icon-only]:is(:hover, :focus-visible):not(:disabled, [aria-pressed='true']) {
+  color: var(--fg-primary);
+}
+
+.topRow button[aria-pressed='true'][data-view-toggle] {
+  color: var(--fg-accent-blue);
 }
 
 .scroll.unbarred > .measure {
   padding-top: var(--padding-2xl);
+}
+
+.sideReviews {
+  position: relative;
+  max-height: 26vh;
+  overflow-y: auto;
 }
 
 /* Approvals the session waits on where it runs sit right above the composer, a step apart from it. */

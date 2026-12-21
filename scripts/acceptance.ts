@@ -119,7 +119,7 @@ async function forYouModules() {
     DISABLED_FEATURES: lockdown.DISABLED_FEATURES,
     openDb: db.openDb,
     setSetting: settings.setSetting,
-  }
+  } as const
 }
 type ForYouModules = Awaited<ReturnType<typeof forYouModules>>
 

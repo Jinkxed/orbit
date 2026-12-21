@@ -4,6 +4,7 @@ import { isRecord } from '../../shared/guards'
 import { isObserved } from '../../shared/outside'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
+import type { BoardProjection } from '../boardProjection'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import type { ManagedRuns } from '../managedRuns'
 import { userInput } from '../providers/codex/adapter'
@@ -28,6 +29,7 @@ interface MobileRequestSource {
 }
 
 export interface MobileDeps extends SessionsDeps {
+  displayBoard?: BoardProjection
   supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'> &
     Partial<Pick<RunSupervisor, 'currentStopTurn' | 'interruptCurrentTurn' | 'heldFor'>>
   startingChoice?: () => AgentChoice

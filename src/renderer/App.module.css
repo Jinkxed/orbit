@@ -91,6 +91,11 @@
   overflow: auto;
 }
 
+/* Expanding a card can bring up a classic scrollbar. Keep the Home columns in place either way. */
+.boardScroll:has(> [data-home-board]) {
+  scrollbar-gutter: stable;
+}
+
 /* The thread's reading measure (ThreadView.module.css), so the box sits where it does there. */
 .measure {
   box-sizing: border-box;
@@ -113,6 +118,7 @@
 }
 
 .error,
+.notice,
 .checking {
   padding: var(--padding-sm) var(--padding-2xl);
 }

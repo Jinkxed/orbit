@@ -296,7 +296,8 @@ const replacementKey = 'nodekey:' + 'b'.repeat(64)
 async function statusHost(...helpers: ReturnType<typeof pipe>[]) {
   const h = await fixture()
   const foreground = pipe()
-  const grant = { peer: 'peer', target: 'home', identity: { secret: 'foreground' } }
+  // Status updates are part of controls.
+  const grant = { peer: 'peer', target: 'home', identity: { secret: 'foreground' }, interactive: true, work: true }
   const sealed = JSON.stringify(grant)
   h.deps.db.prepare('INSERT INTO mobile_grant(id,sealed) VALUES(1,?)').run(Buffer.from(sealed))
   const vault = {
@@ -331,7 +332,6 @@ it('gives only authenticated Home summaries their own status helper and restrict
   h.foreground.request({ action: 'subscribe', text: statusKey })
   expect(await response(h.foreground)).toEqual({ status: 'denied' })
   expect(h.launch).toHaveBeenCalledTimes(1)
-  expect(h.host.interactive).toBe(false)
 
   h.foreground.request({ ...request, id: h.card })
   expect(await response(h.foreground)).toEqual({ status: 'ok', explore: expect.any(String) })
@@ -360,15 +360,50 @@ it('gives only authenticated Home summaries their own status helper and restrict
   h.foreground.request({ ...request, session: viewing })
   expect(await response(h.foreground)).toMatchObject({ status: 'ok', address: 'status address', session: h.card })
   expect(status.start).toHaveBeenCalledTimes(1)
-  await h.host.setControls(true)
-  await h.host.setControls(false)
-  expect(status.stop).not.toHaveBeenCalled()
   h.foreground.request({ action: 'unsubscribe' }, 'other')
   expect(await response(h.foreground)).toEqual({ status: 'denied' })
   expect(status.stop).not.toHaveBeenCalled()
   h.foreground.request({ action: 'unsubscribe' })
   expect(await response(h.foreground)).toEqual({ status: 'ok' })
   expect(status.stop).toHaveBeenCalledTimes(1)
+})
+
+it('serves status updates only while controls are on and stops the helper when they are turned off', async () => {
+  const status = pipe()
+  const restarted = pipe()
+  const h = await statusHost(status, restarted)
+  const summary = async (request: object) => {
+    h.foreground.request(request)
+    return response(h.foreground)
+  }
+  const subscribe = { action: 'summary', text: statusKey }
+  expect(await summary({ action: 'summary' })).toEqual({ status: 'ok', explore: expect.any(String) })
+  expect(await summary(subscribe)).not.toHaveProperty('address')
+  expect(await summary(subscribe)).toMatchObject({ status: 'ok', address: 'address' })
+
+  await h.host.setControls(false)
+  expect(h.host.interactive).toBe(false)
+  await status.closed
+  expect(status.stop).toHaveBeenCalledTimes(1)
+  for (const request of [{ action: 'summary' }, subscribe, { ...subscribe, id: h.card }]) {
+    expect(await summary(request)).toEqual({ status: 'locked' })
+  }
+  expect(await summary({ action: 'subscribe', text: statusKey })).toEqual({ status: 'denied' })
+  h.foreground.request(subscribe, 'other')
+  expect(await response(h.foreground)).toEqual({ status: 'denied' })
+  expect(h.launch).toHaveBeenCalledTimes(2)
+  // A phone turning its updates off can still stop asking.
+  expect(await summary({ action: 'unsubscribe' })).toEqual({ status: 'ok' })
+  expect(h.host.state).toBe('paired')
+
+  await h.host.setControls(true)
+  expect(await summary({ action: 'summary' })).toEqual({ status: 'ok', explore: expect.any(String) })
+  expect(await summary(subscribe)).not.toHaveProperty('address')
+  expect(await summary(subscribe)).toMatchObject({ status: 'ok', address: 'address' })
+  expect(restarted.start.mock.calls).toEqual([[statusKey]])
+  restarted.request({ action: 'summary' }, statusKey)
+  expect(await response(restarted)).toEqual({ status: 'ok', explore: expect.any(String) })
+  expect(h.problem).not.toHaveBeenCalled()
 })
 
 it('replaces the helper on key change and keeps foreground summary working through helper errors', async () => {
@@ -501,35 +536,102 @@ it.each(['revoke', 'stop', 'disconnect'] as const)('stops the status listener on
   await new Promise(resolve => setImmediate(resolve))
   expect(h.foreground.sent).toEqual([])
   expect(status.sent).toEqual([])
-  expect(h.host.state).toBe(mode === 'revoke' ? 'off' : 'offline')
+  // A helper that drops its transport is the unexpected stop a saved pairing reconnects from by itself.
+  expect(h.host.state).toBe({ revoke: 'off', stop: 'offline', disconnect: 'connecting' }[mode])
+  expect(h.host.retrying).toBe(mode === 'disconnect')
+  expect(h.problem).not.toHaveBeenCalled()
 })
 
-it('prevents an expired Home invitation from creating a status helper', async () => {
+async function pairing() {
   const h = await fixture()
-  const [invite, mac, foreground] = [pipe(), pipe(), pipe()]
-  const pipes = [invite, mac, foreground]
+  const pipes = [pipe(), pipe(), pipe()]
+  const [invite, mac, listener] = pipes as [ReturnType<typeof pipe>, ReturnType<typeof pipe>, ReturnType<typeof pipe>]
   const launch = vi.fn((_pairing: boolean) => pipes.shift()!)
   const vault = {
     isAsyncEncryptionAvailable: async () => true,
     encryptStringAsync: async (value: string) => Buffer.from(value),
     decryptStringAsync: async () => { throw new Error('No saved grant') },
   }
-  const host = new MobileHost(h.deps, vault, launch, vi.fn())
+  const problem = vi.fn()
+  const host = new MobileHost(h.deps, vault, launch, problem)
   onTestFinished(() => host.stop())
   host.start('home')
   const { token } = await response(mac)
-  invite.request({ action: 'pair', text: token, orbit: 3 })
+  const pair = (peer: string) => invite.request({ action: 'pair', text: token, orbit: 3 }, peer)
+  pair('peer')
   const { code } = await response(invite)
   expect(await mac.receive()).toBe('code')
-  mac.write(code)
-  expect(await mac.receive()).toBe('connecting')
+  return { ...h, host, pipes, invite, mac, listener, launch, problem, pair, code }
+}
+
+it('prevents an expired Home invitation from creating a status helper', async () => {
+  const h = await pairing()
+  h.mac.write(h.code)
+  expect(await h.mac.receive()).toBe('connecting')
   const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001)
   try {
-    invite.request({ action: 'claim' })
-    expect(await response(invite)).toEqual({ status: 'denied' })
-    invite.request({ action: 'summary', text: statusKey })
-    expect(await response(invite)).toEqual({ status: 'denied' })
-    expect(launch.mock.calls).toEqual([[false], [true], [false]])
-    expect(host.hasGrant).toBe(false)
+    h.invite.request({ action: 'claim' })
+    expect(await response(h.invite)).toEqual({ status: 'denied' })
+    h.invite.request({ action: 'summary', text: statusKey })
+    expect(await response(h.invite)).toEqual({ status: 'denied' })
+    expect(h.launch.mock.calls).toEqual([[false], [true], [false]])
+    expect(h.host.hasGrant).toBe(false)
   } finally { clock.mockRestore() }
+})
+
+it.each(['before', 'after'] as const)('cancels pairing when a second device presents the code %s the PIN', async when => {
+  const h = await pairing()
+  if (when === 'after') {
+    h.mac.write(h.code)
+    expect(await h.mac.receive()).toBe('connecting')
+  }
+  h.pair('intruder')
+  expect(await response(h.invite)).toEqual({ status: 'denied' })
+  expect(await h.mac.receive()).toBe('cancelled')
+  expect(h.invite.stop).toHaveBeenCalledTimes(1)
+  expect(h.listener.stop).toHaveBeenCalledTimes(when === 'after' ? 1 : 0)
+  // The attempt is over at once, while the window stays on its notice.
+  expect(h.host.state).toBe('off')
+  expect(h.mac.stop).not.toHaveBeenCalled()
+  h.mac.write(h.code)
+  h.mac.write('revoke')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(h.mac.sent).toEqual([])
+  expect(h.host.hasGrant).toBe(false)
+  expect(h.problem).not.toHaveBeenCalled()
+  // Starting again closes the old window.
+  h.pipes.push(pipe(), pipe())
+  h.host.start('home')
+  expect(h.mac.stop).toHaveBeenCalledTimes(1)
+  expect(h.host.state).toBe('connecting')
+})
+
+it('keeps the invite when the first device retries its own request', async () => {
+  const h = await pairing()
+  h.pair('peer')
+  expect(await response(h.invite)).toEqual({ status: 'denied' })
+  h.mac.write(h.code)
+  expect(await h.mac.receive()).toBe('connecting')
+  h.invite.request({ action: 'claim' })
+  expect(await response(h.invite)).toEqual({ status: 'paired', address: 'address' })
+  expect(h.invite.stop).not.toHaveBeenCalled()
+  expect(h.problem).not.toHaveBeenCalled()
+})
+
+it('stops the listener a PIN was still opening when a second device cancels pairing', async () => {
+  const h = await pairing()
+  const pending = deferred<Awaited<ReturnType<typeof h.listener.start>>>()
+  h.listener.start.mockReturnValue(pending.promise)
+  h.mac.write(h.code)
+  await vi.waitFor(() => expect(h.listener.start).toHaveBeenCalledWith('peer'))
+  h.pair('intruder')
+  expect(await h.mac.receive()).toBe('cancelled')
+  expect(h.listener.stop).toHaveBeenCalledTimes(1)
+  pending.resolve({ address: 'address', identity: { secret: 'late' } })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(h.mac.sent).toEqual([])
+  expect(h.host.state).toBe('off')
+  expect(h.problem).not.toHaveBeenCalled()
+  h.host.stop()
+  expect(h.mac.stop).toHaveBeenCalledTimes(1)
 })

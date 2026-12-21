@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { observeFixture } from '../../folderWatchFixture'
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +13,7 @@ import { outsideRows } from '../../../src/main/outside/file'
 import { claudeSource, listClaudeSessions } from '../../../src/main/outside/sources/claude'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import {
-  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, WAITING_PER_SCAN, WATCH_DEBOUNCE_MS, type WatcherDeps,
+  cursorKey, FIRST_SCAN_WINDOW_MS, type RowDataChange, SessionWatcher, STORE_BATCH, WAITING_PER_SCAN, WATCH_DEBOUNCE_MS, type WatcherDeps,
 } from '../../../src/main/outside/watcher'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { RECENT_MS } from '../../../src/shared/outside'
@@ -28,6 +29,11 @@ import { scansOf, setScan } from '../../../src/main/store/scans'
 import { ticketsForSession } from '../../../src/main/store/tickets'
 import { waitUntil } from '../../processes'
 import { http, listBody, trigger, TRIGGER_ID, triggerCall, triggerResult } from '../tickets/routineFixtures'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, stat: vi.fn(fs.stat) }
+})
 
 const NOW = Date.parse('2026-11-26T12:00:00Z')
 const FOLDER = '/Users/placeholder/fixture/outside'
@@ -101,6 +107,33 @@ function run(folder: string, at: number, opts: { nativeRef?: string } = {}): str
   return r.id
 }
 
+it('commits once per listing batch and keeps the rows on both sides of a bad insert', async () => {
+  const sessions = Array.from({ length: STORE_BATCH + 3 }, (_, i) => claude({ nativeRef: `sample-${i}` }))
+  db.exec(`CREATE TRIGGER reject_one AFTER INSERT ON external_sessions WHEN NEW.native_ref = 'sample-2'
+    BEGIN SELECT RAISE(FAIL, 'bad row'); END`)
+  const log = vi.fn()
+  const watcher = new SessionWatcher(db, {
+    sources: [fakeSource('claude', { list: async () => sessions })],
+    housekeeper: () => null, onChange: () => {}, log,
+  })
+  const exec = vi.spyOn(db, 'exec')
+  try {
+    await watcher.scan()
+    const sql = exec.mock.calls.map(([sql]) => sql)
+    const first = sql.indexOf('SAVEPOINT listed_row')
+    const last = sql.lastIndexOf('RELEASE listed_row')
+    expect(first).toBeGreaterThan(0)
+    expect(sql.slice(first, last + 2).filter(s => s === 'COMMIT')).toHaveLength(2)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('bad row'))
+    expect(listExternalSessions(db).map(s => s.nativeRef).sort()).toEqual(sessions.filter((_, i) => i !== 2).map(s => s.nativeRef).sort())
+    db.exec('DROP TRIGGER reject_one')
+    expect(await watcher.scan()).toBe(1)
+  } finally {
+    exec.mockRestore()
+    watcher.dispose()
+  }
+})
+
 /** A housekeeper that answers `expected` with `answer`, awaited so a test can hold it, and records each input it was given. */
 function fakeHousekeeper(answer: (input: string) => unknown, expected: HousekeepingTask) {
   const inputs: string[] = []
@@ -129,6 +162,38 @@ function watcher(over: Partial<Omit<WatcherDeps, 'sources'>> & ProviderDeps = {}
   }))
   return { w, changes }
 }
+
+it('manual refresh waits for a new full scan even when a narrower one is underway', async () => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const listClaude = vi.fn(async () => { await gate; return [] })
+  const listCodex = vi.fn(async () => [codex()])
+  const { w } = watcher({ listClaude, listCodex })
+  const partial = w.scan(new Set(['claude']))
+  const refreshed = w.refreshAll()
+  release()
+  await Promise.all([partial, refreshed])
+  expect(listClaude).toHaveBeenCalledTimes(2)
+  expect(listCodex).toHaveBeenCalledTimes(1)
+  expect(listExternalSessions(db)).toHaveLength(1)
+  listCodex.mockRejectedValueOnce(new Error('offline'))
+  await expect(w.refreshAll()).rejects.toThrow(/codex/)
+})
+
+it('reports missing desktop metadata even if the preceding scan read it', async () => {
+  let broken = false
+  const { w } = watcher({
+    desktopMeta: async () => {
+      if (broken) throw new Error('offline')
+      return new Map()
+    },
+  })
+  await w.refreshAll()
+  broken = true
+  await expect(w.refreshAll()).rejects.toThrow(/claude/)
+  broken = false
+  await w.refreshAll()
+})
 
 describe('discoverForHours', () => {
   it('reports later listing failures and recovery without initiating redundant scans', async () => {
@@ -217,7 +282,8 @@ describe('SessionWatcher exclusions', () => {
   it('temp folders are excluded; Claude desktop scratch workspaces and other folders are kept', async () => {
     const tmp = tmpdir()
     const keep = claude({ folder: '/Users/placeholder/fixture/work' })
-    const desktopScratch = claude({ folder: join(homedir(), 'Library', 'Application Support', 'Claude', 'scratch-workspaces', 'a', 'b') })
+    // The test runner's home can itself be under /tmp.
+    const desktopScratch = claude({ folder: '/Users/placeholder/Library/Application Support/Claude/scratch-workspaces/a/b' })
     const { w } = watcher({
       listClaude: async () => [
         claude({ folder: join(tmp, 'orbit-housekeeping-abc123') }),
@@ -785,6 +851,61 @@ describe('scheduled task runs on the Board', () => {
   const stored = () => listExternalSessions(db).map((s) => s.nativeRef)
   const needsYou = (ref: string) => outsideRows(db, '/Users/placeholder', [source()]).find((r) => r.cardKey.endsWith(ref))?.needsYou
 
+  it('stats only the changed transcript and reconciles missed events on a full scan', async () => {
+    const watches = new Map<string, (file?: string) => void>()
+    let flush!: () => void
+    let done!: () => void
+    const flushScan = () => new Promise<void>((resolve) => {
+      done = resolve
+      flush()
+    })
+    const signalsDir = join(root, 'signals')
+    mkdirSync(signalsDir)
+    env = { CLAUDE_PROJECTS_DIR: projects + '/', CLAUDE_DESKTOP_SESSIONS_DIR: desktop + '/' }
+    const watched = claudeSource({ env, signalsDir, readHistory: async () => null, live: async () => null })
+    const w = new SessionWatcher(db, {
+      sources: [watched], housekeeper: () => null, onChange: () => {}, now: () => NOW, onScanned: () => { if (done) setImmediate(done) },
+      watch: (dir, changed) => {
+        watches.set(dir, changed)
+        return { close() {} }
+      },
+      setTimeout: (fn) => {
+        flush = fn
+        return {} as NodeJS.Timeout
+      },
+    })
+    for (let i = 0; i < 100; i++) {
+      const ref = '5c000000-0000-4000-8000-' + String(i).padStart(12, '0')
+      transcript(ref, NOW - 10000)
+      run(ref, 'local_' + i)
+      if (i >= 90) writeFileSync(join(signalsDir, ref + '.json'), JSON.stringify({
+        session_id: ref, transcript_path: join(projects, '-tmp-orbit-fixture-outside', ref + '.jsonl'), at: Date.now(),
+      }))
+    }
+    w.watchFolders()
+    await w.scan()
+    expect(stored()).toHaveLength(10)
+    const key = cursorKey('claude', watched.listingVersion)
+    const before = getSetting(db, key)
+    const file = join('-tmp-orbit-fixture-outside', WAITING + '.jsonl')
+    transcript(FINISHED, NOW - 5000)
+    transcript(WAITING, NOW - 2000)
+    vi.mocked(stat).mockClear()
+    watches.get(projects + '/')!(file)
+    await flushScan()
+    const paths = vi.mocked(stat).mock.calls.map(([path]) => String(path)).filter((p) => p.startsWith(projects) || p.startsWith(desktop))
+    expect(paths).toEqual([join(projects, file)])
+    expect(getSetting(db, key)).toBe(before)
+    run(WAITING, 'local_1', { waiting: true })
+    watches.get(desktop + '/')!('acct/org/local_1.json')
+    await flushScan()
+    expect(stored()).toContain(WAITING)
+    expect(stored()).toHaveLength(11)
+    await w.scan()
+    expect(Number(getSetting(db, key))).toBe(NOW - 2000)
+    w.dispose()
+  })
+
   it('a waiting run is stored and needs Chad, a finished one is not stored, and the waiting one leaves once he replies', async () => {
     run(WAITING, 'local_waiting', { waiting: true })
     run(FINISHED, 'local_finished')
@@ -1307,6 +1428,20 @@ describe('SessionWatcher waiting checks', () => {
       (db.prepare('SELECT waiting_judged_at FROM external_sessions WHERE id = ?').get(idOf(s)) as { waiting_judged_at: number | null }).waiting_judged_at
     return { w, changes, reads, logs, scan, idOf, needsYou, judgedAt }
   }
+
+  it('names only the outside session whose record advanced', async () => {
+    const a = claude({ lastActivityAt: NOW - 3000 })
+    const b = claude({ lastActivityAt: NOW - 2000 })
+    const records = new Map([a, b].map((s) => [s.nativeRef, record('in_progress', s.lastActivityAt)]))
+    const onChange = vi.fn()
+    const { scan, idOf } = setup([a, b], records, { onChange })
+    await scan()
+    onChange.mockClear()
+    b.lastActivityAt = NOW
+    records.set(b.nativeRef, record('completed', NOW))
+    await scan()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([idOf(b)])
+  })
 
   /** The shared model-call slots held busy until `free()`: a call through `limit` waits for it. */
   function heldSlot() {

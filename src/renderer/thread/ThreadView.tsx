@@ -1,3 +1,4 @@
+import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
@@ -18,8 +19,8 @@ import type { ChildDefaults, SessionRef, SessionThread, ThreadItem } from '../..
 import { applyThreadChanges, threadChanges } from '../../shared/threadChanges'
 import { isCliProvider } from '../../shared/types'
 import type { ChangeEvent, OrbitBridge, Provider } from '../../shared/types'
-import { HostBadge, WorktreeBadge } from '../board/brands'
-import { ACCENT_ICON, DoneCheck, PinButton } from '../board/status'
+import { HOST_COLOR, HostBadge, WorktreeBadge } from '../board/brands'
+import { DoneCheck, PinButton, StatusLabel } from '../board/status'
 import { folderSummary } from '../board/folders'
 import { GitChip } from '../board/GitChip'
 import { TicketChip } from '../board/TicketChip'
@@ -29,19 +30,20 @@ import { StatusLines } from '../state/signals'
 import { draftFor, updateDraft, moveDraft, type Drafts } from '../composer/drafts'
 import { threadPrompts } from '../composer/promptHistory'
 import { ManagedScheduleCard } from '../composer/ManagedScheduleCard'
+import { StartProposalCards } from '../composer/StartProposalCard'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
 import { opensStarted, PROVIDER_LABEL } from '../composer/send'
 import { DeliveryActions } from './DeliveryActions'
 import { PendingCard } from './PendingCard'
-import { ResumeCommand } from './ResumeCommand'
+import { SessionCopyActions } from './SessionCopyActions'
 import { useAttended } from '../state/attended'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import type { VoiceStart } from '../views'
 import { finalAnswer } from '../voice/finalAnswer'
 import { useVoiceFollow } from '../voice/VoiceProvider'
-import { itemSize, markBefore, readLeftOff, saveLeftOff } from './leftOff'
+import { itemSize, leftOffWriter, markBefore, readLeftOff, type LeftOff } from './leftOff'
 import { LiveStatus, unshownStep } from './LiveStatus'
 import { Markdown } from './Markdown'
 import { NextStepCard } from './NextStepCard'
@@ -60,6 +62,8 @@ import type { ToolView } from './toolViews'
 import { LocalImageRow, RefreshImages, ShowAllImageHistory } from './LocalImages'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
+import { visibleReads } from '../state/visibleReads'
+import { sameData } from '../state/shareRows'
 import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
 import type { ShiftLink } from '../../shared/shifts'
@@ -71,6 +75,9 @@ import { isTextField } from '../textField'
 /** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
 const BOTTOM_SLACK = 48
 export const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
+
+const tailSeen = (place: LeftOff | null, tail: ThreadItem | null | undefined) =>
+  !tail || (place?.item === tail.id && place.size === itemSize(tail))
 
 export interface ThreadViewProps {
   bridge: OrbitBridge
@@ -108,6 +115,7 @@ export interface ThreadViewProps {
    * own, as the card does; none when it has none or sits on no card.
    */
   sideCosts?: readonly (SessionCost | undefined)[]
+  sideReviews?: readonly { id: string; title: string }[]
   /** Whether the thread opens wide (Settings' Session width) until this session's own toggle says otherwise. */
   wideDefault?: boolean
   /** This session's shift; none: no strip, no Add to a shift. */
@@ -142,7 +150,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
@@ -168,6 +176,11 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
     let pending = false
     const read = threadReader(bridge.sessions, sessionRef)
     let asOpened = opened
+    let resumeAt: { revision: number; place: LeftOff | null } | undefined
+    const reads = visibleReads(() => { resumeAt = { revision: refreshRevision.current + 1, place: seen.current } })
+    let last: SessionThread | undefined
+    let resolvedRun: string | null | undefined
+    let quietTimer: ReturnType<typeof setTimeout> | undefined
     let driven = false
     let hintsInvalidatedAt = 0
     let reading: Map<string, ShellChange> | null = null
@@ -180,6 +193,10 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
       // Combine broadcasts in the same turn and let a discarded effect clean up before starting its first read.
       await Promise.resolve()
       while (active && pending) {
+        if (document.hidden) {
+          reads.request(refresh)
+          break
+        }
         pending = false
         const revision = refreshRevision.current
         const options = asOpened ? { opened: true } : undefined
@@ -187,15 +204,36 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
         try {
           const next = await read(options)
           if (!active) return
+          resolvedRun = next.run?.id ?? null
+          if (resumeAt && revision >= resumeAt.revision) {
+            // The first new output can now arrive after focus returns. Preserve the pre-hide marker.
+            const tail = next.thread?.items.at(-1)
+            if (!tailSeen(resumeAt.place, tail)) setLeftOff(resumeAt.place)
+            resumeAt = undefined
+          }
+          clearTimeout(quietTimer)
+          if (next.quietAt && next.reply.mode === 'hold') {
+            quietTimer = setTimeout(() => reads.request(refresh), Math.max(0, next.quietAt - Date.now()))
+          }
           driven = !!next.run && !isObserved(next.run)
           // Show each completed snapshot while broadcasts keep arriving. Shell storage can belong to a filed run.
           const latest = during.get(next.shellsKey)
+          // Full broadcasts can include an unchanged thread. The reader shares unchanged item arrays,
+          // so comparing the rest never walks the transcript. Unseen output still needs its revision.
+          const unchanged = last && last.thread?.items === next.thread?.items && sameData(last, next)
+          last = latest || revision < hintsInvalidatedAt ? undefined : next
+          if (!latest && unchanged && !(next.run?.hasOutput && next.run.outputSeenAt === null) &&
+              !next.run?.outside?.jobs.some((job) => job.kind === 'loop' && job.until)) {
+            during.clear()
+            continue
+          }
           setSnapshot((prev) => {
             const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(next.shells, latest) : next.shells)
             return { data: { ...next, shells, ...(revision < hintsInvalidatedAt ? { contextualReply: undefined } : {}) }, revision }
           })
           setLoadError(null)
         } catch (err) {
+          last = undefined
           if (active && !pending) setLoadError(errorMessage(err))
         }
         during.clear()
@@ -220,6 +258,7 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
       }
       // Shell commands change only themselves: no re-read of the record while their output streams.
       if (e.kind === 'shells') {
+        if (last?.shellsKey === e.key) last = undefined
         const buffered = reading?.get(e.key)
         reading?.set(e.key, buffered && !buffered.outputOnly && e.outputOnly
           ? { ...buffered, shells: applyShells(buffered.shells, e) } : e)
@@ -229,13 +268,20 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
       // Retire the hint immediately while a record or setting change is being read.
       if ((e.kind === 'settings' && housekeepingSetting(e.key)) || (e.kind === 'thread' && e.key === key) ||
         (e.kind === 'sessions' && sessionRef.type === 'run' && e.runIds?.includes(sessionRef.id))) {
+        last = undefined
         hintsInvalidatedAt = refreshRevision.current + 1
         setSnapshot((s) => s?.data.contextualReply ? { ...s, data: { ...s.data, contextualReply: undefined } } : s)
-        return void refresh()
+        return reads.request(refresh)
       }
-      // Outside refs can be filed. Observed runs can become replyable as their quiet period passes without a write.
-      if (e.kind === 'sessions' && e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
-      if (e.kind === 'sessions' || (e.kind === 'outside' && sessionRef.type === 'outside')) void refresh()
+      if (e.kind === 'outside' && !e.pairedWithSessions && !e.listOnly && sessionRef.type === 'outside') {
+        if (!e.outsideIds || e.outsideIds.includes(sessionRef.id)) reads.request(refresh)
+      }
+      if (e.kind !== 'sessions') return
+      // A filed outside ref follows its resolved run. Observed runs also recheck their quiet period.
+      if (sessionRef.type === 'outside' && e.runIds && resolvedRun !== undefined &&
+          (resolvedRun === null || !e.runIds.includes(resolvedRun))) return
+      if (e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
+      reads.request(refresh)
     })
     void refresh()
     void bridge.sessions.watch(sessionRef).catch(() => {})
@@ -243,6 +289,8 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
       active = false
       refreshRevision.current++
       reading?.clear()
+      clearTimeout(quietTimer)
+      reads.dispose()
       off()
       void bridge.sessions.unwatch(sessionRef).catch(() => {})
     }
@@ -277,11 +325,20 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
   const lastSize = last ? itemSize(last) : 0
   // The newest item, at its current size, counts as seen once Chad is at the end of the thread with it on screen.
   const seen = useRef(leftOff)
-  const lastSeen = () => !last || (seen.current?.item === last.id && seen.current.size === lastSize)
+  const writer = useMemo(() => leftOffWriter(key), [key])
+  useEffect(() => {
+    if (!onScreen) return
+    window.addEventListener('pagehide', writer.flush)
+    return () => {
+      window.removeEventListener('pagehide', writer.flush)
+      writer.flush()
+    }
+  }, [onScreen, writer])
+  const lastSeen = () => tailSeen(seen.current, last)
   const noteSeen = () => {
     if (!onScreen || !atBottom.current || !last || lastSeen()) return
     seen.current = { item: last.id, size: lastSize }
-    saveLeftOff(key, seen.current)
+    writer.note(seen.current)
   }
   useEffect(() => {
     if (onScreen && !lastSeen()) setLeftOff(seen.current)
@@ -629,12 +686,17 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
   // Another session's thread does not show this one's failed command.
   useEffect(() => setRunError(null), [key])
 
+  const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
+  const managed = bridge.portable?.managed
+  const showPrompt = !!composerProps && (!shared || !terminalReady || child || draft?.text || !!draft?.files.length)
   const view = (
     // The viewer steps through every mounted image on the page: the thread's, and those in the cards waiting on Chad.
-    <div className={styles.view} data-image-scope="" data-wide={wide || undefined}>
+    <div className={styles.view} data-image-scope="" data-wide={wide || undefined} data-no-prompt={!showPrompt || undefined}>
       <div className={styles.bar}>
         <div className={styles.measure}>
           <div className={styles.topRow}>
+            <div ref={setReviewSlot} className={styles.reviewSlot} />
+            {data && <SessionCopyActions key={key} data={data} />}
             {parent && (
               <HoverTooltip content="New child session" focusable={false}>
                 <Button
@@ -643,7 +705,6 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
                   iconOnly
                   startIcon={<Plus />}
                   aria-label="New child session"
-                  className={ACCENT_ICON}
                   disabled={newSession.busy || child !== null}
                   onClick={() => openChild(parent)}
                 />
@@ -657,8 +718,9 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
                 iconOnly
                 startIcon={<SquareTerminal />}
                 aria-label="Terminal"
+                data-view-toggle=""
                 aria-pressed={terminalOpen}
-                className={terminalReady ? ACCENT_ICON : `${ACCENT_ICON} ${styles.hiddenInPlace}`}
+                className={terminalReady ? undefined : styles.hiddenInPlace}
                 tabIndex={terminalReady ? undefined : -1}
                 aria-hidden={terminalReady ? undefined : true}
                 onClick={() => setTerminalOpen(!terminalOpen)}
@@ -671,8 +733,8 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
                 iconOnly
                 startIcon={<MoveHorizontal />}
                 aria-label="Wide"
+                data-view-toggle=""
                 aria-pressed={wide}
-                className={ACCENT_ICON}
                 onClick={() => setWide(!wide)}
               />
             </HoverTooltip>
@@ -683,14 +745,13 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
                   pinned={card.pinned}
                   disabled={cardAction.busy}
                   onToggle={() => void cardAction.run(() => card.onPin(!card.pinned))}
-                  accent
                 />
                 {setCardDone && (
                   <DoneCheck
                     done={card.done}
                     disabled={cardAction.busy}
                     onToggle={() => void cardAction.run(() => setCardDone(!card.done))}
-                    accent
+                    tooltip={card.done ? 'Reopen' : 'Mark done'}
                   />
                 )}
               </>
@@ -910,11 +971,28 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
                 <Text variant="body-sm" tone="tertiary">Both windows share one prompt. Finish typing in one before switching.</Text>
               </HStack>
             )}
-            {!child && data?.run?.origin === 'orbit' && bridge.portable?.managed && (
-              <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={bridge.portable.managed}
+            {!child && sideReviews.length > 0 && (
+              <section aria-label="Side session requests" className={styles.sideReviews}>
+                {sideReviews.map(({ id, title }) => (
+                  <Fragment key={id}>
+                    {managed && (
+                      <ManagedScheduleCard runId={id} api={managed}
+                        side={{ title, reportError: setRunError, restoreFocus: () => scrollRef.current?.focus({ preventScroll: true }) }}
+                        onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
+                    )}
+                    <StartProposalCards runId={id} side={title} runs={bridge.runs} onChange={bridge.onChange} />
+                  </Fragment>
+                ))}
+              </section>
+            )}
+            {!child && data?.run?.origin === 'orbit' && managed && (
+              <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot}
                 onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
-            {(!shared || !terminalReady || child || draft?.text || !!draft?.files.length) && (
+            {!child && data?.run?.origin === 'orbit' && (
+              <StartProposalCards key={`${data.run.id}:starts`} runId={data.run.id} runs={bridge.runs} onChange={bridge.onChange} />
+            )}
+            {showPrompt && (
               <SessionComposer key={child ? `${key}:new` : key} {...composerProps} voice={bridge} />
             )}
           </div>
@@ -958,7 +1036,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
       setOrbitOnly(reach.orbitOnly ? reach.why : null)
     }),
   )
-  const command = data.resumeCommand
+  const host = modelRoute(data.run?.model, data.provider) ?? data.provider
   const sync = syncLine(data, orbitOnly)
   const folders = data.folder ? folderSummary(data.folder, data.extraFolders) : null
   return (
@@ -966,7 +1044,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
       <div className={styles.titleRow}>
         <span className={styles.host}>
           {data.worktree && <WorktreeBadge worktree={data.worktree} size={16} />}
-          <HostBadge provider={modelRoute(data.run?.model, data.provider) ?? data.provider} size={16} />
+          <span className={styles.provider} style={{ color: HOST_COLOR[host] }}><HostBadge provider={host} size={18} /></span>
         </span>
         <TicketChip tickets={data.tickets} />
         {edit.editing ? (
@@ -978,7 +1056,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
             {...edit.inputProps}
           />
         ) : (
-          <Text variant="heading-h3" as="h1" className={styles.title}>
+          <Text variant="body-title-lg" tone="inherit" as="h1" className={styles.title}>
             {data.renamable ? (
               <button type="button" className={styles.rename} disabled={busy} onClick={edit.begin}>
                 {data.title}
@@ -992,7 +1070,7 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
           <HoverTooltip content={`Open in ${PROVIDER_LABEL[data.opensIn]}`} focusable={false}>
             <Button
               hierarchy="ghost"
-              size="sm"
+              size="xs"
               iconOnly
               startIcon={<ArrowUpRight />}
               aria-label={`Open in ${PROVIDER_LABEL[data.opensIn]}`}
@@ -1007,13 +1085,13 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
         </Text>
       )}
       <Text variant="body-sm" tone="tertiary" as="p" className={styles.meta}>
-        <Text variant="body-sm" tone={data.status.tone} as="span">
-          {data.status.text}
-        </Text>
-        {folders && (
+        {data.statusKind ? <StatusLabel status={data.statusKind} label={data.status.text} /> : (
+          <Text variant="body-sm" tone={data.status.tone} as="span">{data.status.text}</Text>
+        )}
+        {folders && data.folder && (
           <span title={folders.title}>
             {' · '}
-            {folders.label}
+            <SearchButton scope={{ folder: data.folder }}>{folders.label}</SearchButton>
           </span>
         )}
         {data.git && (
@@ -1022,7 +1100,6 @@ function Header({ bridge, data }: { bridge: OrbitBridge; data: SessionThread }) 
             <GitChip git={data.git} density="header" />
           </>
         )}
-        {command && <ResumeCommand command={command} relay={data.claudeTerminal === 'relay'} />}
       </Text>
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">

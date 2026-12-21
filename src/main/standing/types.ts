@@ -22,6 +22,10 @@ export interface StandingReader {
    * while a fetch runs joins it, unless `force` (Chad's Refresh): then that fetch is stopped and a new one started.
    */
   refresh?(force?: boolean): Promise<void>
+  /** For stores otherwise kept up to date by a scan or subscription. Only the Refresh button requests a fresh lookup. */
+  manualRefresh?(signal: AbortSignal): Promise<void>
+  /** A live source can recover between clicks. Recheck its warning with every read. */
+  warning?(): string | undefined
   /**
    * Stops whatever it still runs (a fetch's process), when Orbit quits. Settles once what it stopped is gone: the
    * process has exited and its scratch folder is removed. Never rejects.

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { errorMessage } from '../../../shared/errors'
 import { type Appearance, THEME_LEVELS, type ThemeDef, type ThemeFileError, type ThemeFiles, type ThemeLevel } from '../../../shared/themes'
 import type { ThemeLevelSpec } from './types'
 
@@ -68,13 +69,29 @@ export function registerThemes(defs: readonly ThemeDef[]): void {
 }
 
 /**
- * Replaces every file theme with what main read now. A file's theme is rejected, and listed with its file, when its
- * id is a built-in's or an earlier file's of the same level. The chosen themes are not applied again here.
+ * Replaces every file theme with what main read now. A file is rejected whole, and listed with why, when one of its
+ * themes breaks its level's rule (ThemeLevelSpec.check), as main rejects a file with any defect. A file's theme is
+ * rejected, and listed with its file, when its id is a built-in's or an earlier file's of the same level. The chosen
+ * themes are not applied again here.
  */
 export function registerFileThemes(files: ThemeFiles): void {
   fromFiles = new Map()
   fileErrors = [...files.errors]
+  const rejected = new Set<string>()
   for (const { file, def } of files.themes) {
+    if (rejected.has(file)) continue
+    try {
+      levels.get(def.level)?.check?.(def)
+    } catch (err) {
+      const message = errorMessage(err)
+      console.warn(`[themes] ${file} rejected: ${message}`)
+      rejected.add(file)
+      const named = THEME_LEVELS.filter((level) => files.themes.some((t) => t.file === file && t.def.level === level))
+      fileErrors.push({ file, message, levels: named })
+    }
+  }
+  for (const { file, def } of files.themes) {
+    if (rejected.has(file)) continue
     const key = keyOf(def.level, def.id)
     if (builtIn.has(key)) fileErrors.push({ file, message: `"${def.id}" is a built-in ${def.level} theme; pick another id`, levels: [def.level] })
     else if (fromFiles.has(key)) fileErrors.push({ file, message: `"${def.id}" is already a ${def.level} theme in ${fromFiles.get(key)!.file}`, levels: [def.level] })

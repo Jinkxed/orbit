@@ -1,8 +1,22 @@
-import { fireEvent } from '@testing-library/react'
+import { act, fireEvent } from '@testing-library/react'
 import { onTestFinished, vi } from 'vitest'
 import type { ChangeEvent, OrbitBridge, OutsideRow, Run, Todo } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { AT_READY } from '../launchEvents'
+
+export function broadcasts(bridge: OrbitBridge) {
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const onChange = bridge.onChange
+  bridge.onChange = (listener) => {
+    const off = onChange(listener)
+    listeners.add(listener)
+    return () => {
+      off()
+      listeners.delete(listener)
+    }
+  }
+  return (event: ChangeEvent) => act(async () => listeners.forEach((listener) => listener(event)))
+}
 
 export function run(partial: Partial<Run> & Pick<Run, 'id' | 'provider'>): Run {
   return {

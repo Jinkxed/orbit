@@ -49,7 +49,8 @@ const answering: FolderChecks = { blocks: async () => false, opened: () => false
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-task-send-'))
-  process.env['ORBIT_HOME'] = root
+  // The data root sits beside the projects, as in a real install: a folder inside it is Orbit's own.
+  process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   work = join(root, 'work')
   mkdirSync(work)
   db = openDb(dbPath())

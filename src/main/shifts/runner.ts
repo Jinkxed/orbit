@@ -50,6 +50,7 @@ import {
   setSession,
   setWorkspace,
   activeShiftWorkers,
+  shiftLeads,
   shiftWorkerIds,
   type ShiftItemRow,
   startChecking,
@@ -198,8 +199,11 @@ export class ShiftRunner {
   /** Where Night shift fell when last looked at (nightPlaceNow), so settingsChanged knows a move from any other change. */
   private nightPlace: string
 
+  private readonly leads: ReadonlyMap<string, string>
+
   constructor(private readonly deps: ShiftRunnerDeps) {
     this.db = deps.db
+    this.leads = shiftLeads(this.db)
     this.now = deps.now ?? Date.now
     this.log = deps.log ?? ((m) => console.error(m))
     this.nightPlace = this.nightPlaceNow()
@@ -284,7 +288,7 @@ export class ShiftRunner {
 
   /** A session's turn ended (RunHooks.onTurnEnded): an item's session moves its item on. */
   turnEnded(run: Run): void {
-    if (this.closed) return
+    if (this.closed || !this.leads.has(run.id)) return
     const item = itemByRun(this.db, run.id)
     if (!item || (item.phase !== 'working' && item.phase !== 'needs_you')) return
     this.queue(item.id, () => this.afterTurn(item.id, item.runId!))
@@ -292,12 +296,14 @@ export class ShiftRunner {
 
   /**
    * Sessions changed (the supervisor's broadcast): an item whose session now waits on the user (an approval, a question)
-   * needs you and frees its slot; one the user answered, whose session works again, is working again. Cheap when no
-   * run is going: one read.
+   * needs you and frees its slot; one the user answered, whose session works again, is working again. Unrelated sessions need no store reads.
    */
-  sessionsChanged(): void {
+  sessionsChanged(runId?: string): void {
     if (this.closed) return
-    const items = runItems(this.db).filter((i) => i.runId !== null && (i.phase === 'working' || i.phase === 'checking' || i.phase === 'needs_you'))
+    if (runId !== undefined && !this.leads.has(runId)) return
+    const item = runId === undefined ? null : itemByRun(this.db, runId)
+    const current = runId === undefined ? runItems(this.db) : item && !item.finished ? [item] : []
+    const items = current.filter((i) => i.runId !== null && (i.phase === 'working' || i.phase === 'checking' || i.phase === 'needs_you'))
     if (items.length === 0) return
     const runIds = items.map((i) => i.runId!)
     const workers = activeShiftWorkers(this.db, runIds)
@@ -589,8 +595,9 @@ export class ShiftRunner {
   }
 
   /** Also covers an answered item whose shift had already moved to Past. */
-  workerRecordsChanged(): void {
+  workerRecordsChanged(runId?: string): void {
     for (const [id, { lead }] of this.background) {
+      if (runId !== undefined && this.leads.get(runId) !== lead) continue
       this.clearBackground(id)
       this.queue(id, () => this.afterTurn(id, lead))
     }

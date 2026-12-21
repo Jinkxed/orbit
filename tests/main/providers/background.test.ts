@@ -297,6 +297,21 @@ describe('background jobs in a Claude history read', () => {
     expect(await readsDuring(() => jobs())).toEqual([[0, before + Buffer.byteLength(more)]])
   })
 
+  it('does not recopy the growing prefix of a multi-chunk line on each read', async () => {
+    writeFileSync(path, prompt + shellStarted('b1') + ended)
+    await jobs()
+    const notice = notified('b1')
+    const prefix = ' '.repeat(8 * SCAN_CHUNK_BYTES)
+    appendFileSync(path, prefix + notice.slice(0, -1))
+    const concat = vi.spyOn(Buffer, 'concat')
+    expect(await jobs()).toBe(1)
+    const copied = concat.mock.calls.reduce((sum, [parts]) => sum + parts.reduce((n, part) => n + part.length, 0), 0)
+    concat.mockRestore()
+    expect(copied).toBeLessThanOrEqual(prefix.length * 2)
+    appendFileSync(path, '\n')
+    expect(await jobs()).toBe(0)
+  })
+
   it('a long stretch written since is read in fixed chunks', async () => {
     writeFileSync(path, prompt + shellStarted('b1') + ended)
     await jobs()

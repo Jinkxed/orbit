@@ -22,6 +22,10 @@ const board = read('Board.module.css')
 const side = read('sideSessions.module.css')
 
 describe('board cards stay inside their column track', () => {
+  it('reserves room for the scrollbar before side sessions expand', () => {
+    expect(rule(read('../App.module.css'), '.boardScroll:has(> [data-home-board])')).toMatch(/scrollbar-gutter:\s*stable/)
+  })
+
   it('keeps a title line within the button or row that holds it (the "Waiting on you in X" line sized at its full text)', () => {
     expect(rule(board, '.titleLine')).toMatch(/max-width:\s*100%/)
   })

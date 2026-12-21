@@ -1,4 +1,5 @@
-import { Button, Text } from '@orbit/design-system'
+import { SearchButton } from '../search/SearchButton'
+import { Button, Text, useHoverTooltip } from '@orbit/design-system'
 import { PanelRightClose, PanelRightOpen, Split } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -7,6 +8,8 @@ import { subagentsOfJob, SUBAGENTS_IDLE_POLL_MS, SUBAGENTS_POLL_MS, type Subagen
 import { sessionKey, type SessionRef } from '../../shared/thread'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { BackgroundJob, OrbitBridge, Provider, StatusKind } from '../../shared/types'
+import { STATUS_LABEL } from '../board/look'
+import { StatusIcon } from '../board/status'
 import { inertWhen } from '../inert'
 import { Covered, useCovered } from '../state/covered'
 import { Breadcrumb, type Crumb } from '../tabs/Breadcrumb'
@@ -103,6 +106,8 @@ export interface SessionSubagentsProps {
   familyKey?: string
   /** Its agent, once known; one whose subagents Orbit does not read (PROVIDER_TRAITS) has none read. */
   provider: Provider | null
+  /** The parent has its own status, independent of any child waiting for input. */
+  topSession?: Pick<SessionFamily, 'row' | 'ownPlacement'> | null
   /** The top session's side sessions, at any depth (its card's), as rows beside its subagents; absent: none. */
   sides?: SessionFamily['children'] | undefined
   /** A side session just started and not listed yet, shown as working until it is; absent or null: none. */
@@ -144,6 +149,7 @@ export function SessionSubagents({
   visit,
   familyKey,
   breadcrumb,
+  topSession,
   sides = NO_SIDES,
   pending = null,
   activeSideId = null,
@@ -176,8 +182,7 @@ export function SessionSubagents({
     setSawWorking(false)
     firstSeen.current = new Map()
   }
-  const groups = useMemo((): PanelGroup[] | null => {
-    if (!hasSides && (!agents || !provider)) return null
+  const { groups, side, subs } = useMemo(() => {
     const seen = firstSeen.current
     for (const c of sides) if (!seen.has(c.row.id)) seen.set(c.row.id, seen.size)
     const side = sides.toSorted((a, b) => seen.get(a.row.id)! - seen.get(b.row.id)!).map(sideRow)
@@ -187,13 +192,14 @@ export function SessionSubagents({
     }
     const subs = agents && provider ? agents.map(rowOf(provider)) : []
     const working = (r: PanelRow) => r.look === 'working'
-    return [
+    const groups: PanelGroup[] = [
       { label: 'Needs you', folded: false, rows: side.filter((r) => r.look === 'needs_you') },
       { label: 'Working', folded: false, rows: [...side.filter(working), ...subs.filter(working)] },
       // A side session at rest can still be answered, so it stays in view; one marked done folds away with finished subagents.
       { label: 'Idle', folded: false, rows: side.filter((r) => r.look === 'ready' || r.look === 'ready_to_review') },
       { label: 'Finished', folded: true, rows: [...side.filter((r) => r.look === 'done'), ...subs.filter((r) => !working(r))] },
     ]
+    return { groups, side, subs }
   }, [agents, provider, sides, pending, familyKey])
   const open = openId !== null ? agents?.find((s) => s.id === openId) : undefined
   const any = hasSides || hasAgents
@@ -221,16 +227,29 @@ export function SessionSubagents({
   const onOpen = (id: string | null) => {
     if (id !== null && !id.startsWith(SIDE)) return setOpenId(id)
     setOpenId(null)
-    const side = id === null ? null : id.slice(SIDE.length)
-    if (side !== activeSideId) onShowSession?.(side)
+    const sideId = id === null ? null : id.slice(SIDE.length)
+    if (sideId !== activeSideId) onShowSession?.(sideId)
   }
   const shown = any && (chosen ?? (hasSides || open !== undefined || sawWorking))
+  // Move focus to the replacement button only after an explicit toggle.
+  const toggled = useRef(false)
+  const toggleRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button && toggled.current) {
+      toggled.current = false
+      button.focus({ preventScroll: true })
+    }
+  }, [])
+  const toggle = () => {
+    toggled.current = true
+    setChosen(!shown)
+  }
+  const selected = open?.id ?? (activeSideId !== null ? SIDE + activeSideId : null)
   const name = panelName(hasSides, hasAgents)
   const named = name.toLowerCase()
   // A subagent open goes one level further: the session it opened over closes it.
   const crumbs = breadcrumb && (open ? [...breadcrumb.levels.slice(0, -1), { label: breadcrumb.levels.at(-1)!.label, onOpen: () => setOpenId(null) }, { label: open.name }] : breadcrumb.levels)
   return (
-    <div className={styles.layout}>
+    <div className={styles.layout} data-panel={shown ? 'open' : any ? 'closed' : undefined} data-subagent-open={open ? true : undefined}>
       {breadcrumb?.into && crumbs && createPortal(<Breadcrumb levels={crumbs} />, breadcrumb.into)}
       <div className={styles.conversation}>
         {/* Hidden, not unmounted, while a subagent is open: it keeps its scroll and draft, and does not count as seen. */}
@@ -249,32 +268,64 @@ export function SessionSubagents({
           label={name}
           pinned={{ label: 'Session' }}
           groups={groups}
-          search={{ label: `Search ${named}`, none: `No ${named}`, noMatch: 'Nothing matches' }}
-          openId={open ? open.id : activeSideId !== null ? SIDE + activeSideId : null}
+          empty={`No ${named}`}
+          openId={selected}
           onOpen={onOpen}
           top={
-            <Button
-              hierarchy="ghost"
-              size="xs"
-              startIcon={<PanelRightClose />}
-              iconOnly
-              aria-label={`Hide ${named}`}
-              title={`Hide ${named}`}
-              onClick={() => {
-                setChosen(false)
-                setOpenId(null)
-              }}
-            />
+            <>
+              <SearchButton scope={{
+                parent: topSession ? rowTitle(topSession.row) : breadcrumb?.levels.at(-1)?.label ?? 'Session',
+                rows: [...side, ...subs],
+                open: onOpen,
+              }} />
+              <Button
+                hierarchy="ghost"
+                size="xs"
+                startIcon={<PanelRightClose />}
+                iconOnly
+                aria-label={`Hide ${named}`}
+                title={`Hide ${named}`}
+                ref={toggleRef}
+                onClick={toggle}
+              />
+            </>
           }
         />
       ) : (
         any && (
           <div className={styles.rail}>
-            <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} onClick={() => setChosen(true)} />
+            <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightOpen />} aria-label={`Show ${named}`} ref={toggleRef} onClick={toggle} />
+            <nav aria-label={name} className={styles.icons}>
+              {topSession && (
+                <SessionIcon title={rowTitle(topSession.row)} look={sideLook(topSession.ownPlacement)} current={selected === null} onClick={() => onOpen(null)} />
+              )}
+              {[...side, ...subs.filter((row) => row.look === 'working' || row.id === selected)].map((row) => (
+                <SessionIcon key={row.id} title={row.title} look={row.look} detail={row.latestLine} current={selected === row.id} onClick={() => onOpen(row.id)} />
+              ))}
+            </nav>
           </div>
         )
       )}
     </div>
+  )
+}
+
+function SessionIcon({ title, look, detail, current, onClick }: Pick<PanelRow, 'title' | 'look'> & {
+  detail?: string | null
+  current: boolean
+  onClick(): void
+}) {
+  const state = look === 'ready' ? detail ?? 'Idle' : look === 'ready_to_review' ? 'Idle · New output' : STATUS_LABEL[look]
+  const label = `${title} · ${state}`
+  const { trigger, tooltip } = useHoverTooltip<HTMLButtonElement>(label, { placement: 'left', describes: false })
+  useEffect(() => {
+    if (current) trigger.ref.current?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
+  }, [current, trigger.ref])
+  return (
+    <button {...trigger} type="button" className={styles.icon} aria-label={label} aria-current={current || undefined} onClick={onClick}>
+      <StatusIcon status={look} size={16} />
+      {tooltip}
+    </button>
   )
 }
 

@@ -20,20 +20,23 @@ import { type CliProvider, isCliProvider, type Provider, type Run } from '../../
 import { runLink, sessionLink } from '../../shared/orbitLinks'
 import { plural } from '../../shared/text'
 import { errorMessage } from '../../shared/errors'
-import { isInside } from '../paths'
+import { hasManagedReview } from '../managedRequests'
+import { isInside, realOrSelf } from '../paths'
+import { mayTouchInBackground } from '../backgroundAccess'
 import { tooBroad } from '../approvals/protocol'
-import { belowWorktree, isProtectedFolder } from '../protectedPaths'
+import { belowWorktree, inDataRoot, isProtectedAt, isProtectedFolder } from '../protectedPaths'
 import { FENCED_PROVIDERS, FOLDER_FENCE } from './fence'
 import { serialByKey } from '../serial'
 import { HeldElsewhereError, heldElsewhere, sendInOrbit, type SessionsDeps, startSession } from '../sessions'
 import { stmt } from '../store/db'
 import { savedAgentDefault } from '../agents'
+import { noteShiftWorker } from '../store/shifts'
 import { finalAnswerSince, finalAnswers, getRun, lastEventSeq, lastMessageSeq, listChildRuns, newestRunOf, openDelivery, openPendingKinds } from '../store/runs'
 import { costOfSession, rowCost, runCost } from '../store/costs'
 import type { SessionRef } from '../store/scans'
 import { costLines, formatUsd, type SessionCost } from '../../shared/cost'
 import { LIST_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, type SessionToolHandlers } from './mcp'
-import { parseSessionLink, readSessionText, THEIR_WORDS } from './read'
+import { folderHolds, parseSessionLink, type ReadScope, readSessionText, THEIR_WORDS } from './read'
 import { standing, WAITING } from './standing'
 import type { TurnWaits, WaitEnd } from './waits'
 import { oneDiscoveryPerAction } from '../skills/discover'
@@ -152,7 +155,7 @@ export function liveUnder(db: DatabaseSync, top: string): Run[] {
  * every run started under one (`runs`, a session resumed in several runs once each), and the outside side sessions
  * Orbit lists (`outside`). Each session is walked once (by its key), so a parent cycle ends.
  */
-function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: SessionRef[] } {
+function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: SessionRef[]; keys: ReadonlySet<string> } {
   const runs: Run[] = []
   const outside: SessionRef[] = []
   const visited = new Set([top])
@@ -171,7 +174,47 @@ function sessionsUnder(db: DatabaseSync, top: string): { runs: Run[]; outside: S
     }
     for (const child of outsideChildren(db, key)) if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
   }
-  return { runs, outside }
+  return { runs, outside, keys: visited }
+}
+
+/** The folders of the session `key`: its newest run's folder and extra folders, else the outside session's folder. */
+function foldersOf(db: DatabaseSync, key: string): string[] {
+  const card = parseCardKey(key)
+  if (card?.kind !== 'session') return []
+  const run = newestRunOf(db, card.provider, card.nativeRef)
+  if (run) return [run.folder, ...run.extraFolders]
+  const outside = stmt(db, 'SELECT folder FROM external_sessions WHERE provider = ? AND native_ref = ?').get(card.provider, card.nativeRef) as { folder: string | null } | undefined
+  return outside?.folder ? [outside.folder] : []
+}
+
+/**
+ * What `run` may read with read_session on its own (ReadScope): the sessions on its card, the thread a shift item was
+ * added from (the user linked the two by adding it), the sessions in its folders, and those named in the user's own
+ * message that began its turn (userWords: typed, pasted or a suggested reply sent from Orbit's composer).
+ */
+function readScope(db: DatabaseSync, home: string, run: Run): ReadScope {
+  const homes = [home, realOrSelf(home)]
+  const sessions = new Set<string>()
+  let folders = [run.folder, ...run.extraFolders]
+  if (run.nativeRef) {
+    const top = topOf(db, run)
+    for (const key of sessionsUnder(db, top).keys) sessions.add(key)
+    // A side session's folder is the agent's choice, not the user's: of its folders, only those its card's top session
+    // holds (the one the user started) count, so starting a side session elsewhere never widens what it reads.
+    if (top !== sessionRefKey(run.provider, run.nativeRef)) {
+      // As written and resolved: Orbit resolves a side session's folder through symlinks when it starts one.
+      const chosen = foldersOf(db, top).flatMap((root) => [root, ...(mayTouchInBackground(root) ? [realOrSelf(root)] : [])])
+      folders = folders.filter((folder) => chosen.some((root) => folderHolds(root, folder, homes)))
+    }
+    const sources = stmt(db, `SELECT s.provider, s.native_ref FROM shift_items i JOIN runs w ON w.id = i.run_id
+      JOIN runs s ON s.id = i.source_run_id WHERE w.provider = ? AND w.native_ref = ? AND s.native_ref IS NOT NULL`)
+      .all(run.provider, run.nativeRef) as { provider: Provider; native_ref: string }[]
+    for (const s of sources) sessions.add(sessionRefKey(s.provider, s.native_ref))
+  } else if ((stmt(db, 'SELECT parent_ref FROM runs WHERE id = ?').get(run.id) as { parent_ref: string | null } | undefined)?.parent_ref) {
+    folders = [] // A side session with no provider session yet has no card to check its folders against.
+  }
+  const said = userWords(db, run)?.texts[0]
+  return { runId: run.id, sessions, folders, homes, ...(said ? { said } : {}) }
 }
 
 /**
@@ -227,7 +270,7 @@ function startItYourself(parent: { provider: Provider; nativeRef: string }, requ
  * - In the parent's own folder or below (both resolved through symlinks), any side session goes, except a fenced one
  *   from an unfenced parent in the home folder or above (tooBroad): it would write anywhere there unchecked.
  * - Outside it, a Claude side session of a Claude parent (another repo, another worktree), or, with `deferFence`, a
- *   fenced one whose caller decides (outsideFence): a cross-provider child on a model and in a project the user named.
+ *   fenced one whose caller decides (outsideFence): directedStart, a project the user named or one they approve.
  *   Exclude the home folder, its ancestors and protected locations either way.
  * - Never a protected location (.git, agent settings, CI and the like) below the parent's folder either: edits there ask
  *   the user, and from inside one its name would no longer be in the path those checks read.
@@ -259,20 +302,20 @@ async function childFolder(
       throw refuse(`${named} is the home folder or above it, and ${FOLDER_FENCE[childProvider]}.`)
     }
     const parts = relative(root, target).split(sep)
-    if (isProtectedFolder(parts) && !(await isChildWorktree(root, parts))) throw refuse(protectedWhy(named))
+    if (inDataRoot(target) || (isProtectedFolder(parts) && !(await isChildWorktree(root, parts)))) throw refuse(protectedWhy(named))
     return { folder: target }
   }
   if (shift) throw new Error('Shift workers must use the shift workspace.')
   const outsideFence = fenced && refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} works only in this session's folder (${parent.folder}) or inside it, since ${fenced}.`)
   if (outsideFence && !deferFence) throw outsideFence
   if (broad) throw refuse(`${named} is the home folder or above it, too wide a reach for a side session an agent starts.`)
-  if (isProtectedFolder(belowWorktree(target.split(sep).filter(Boolean)))) throw refuse(protectedWhy(named))
+  if (isProtectedAt(target, belowWorktree(target.split(sep).filter(Boolean)))) throw refuse(protectedWhy(named))
   // The folder as checked, so a link swapped in after the check cannot move the side session elsewhere.
   return { folder: target, ...(outsideFence && { outsideFence }) }
 }
 
 const protectedWhy = (folder: string) =>
-  `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user), so a side session cannot work from it.`
+  `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user) or Orbit's own data, so a side session cannot work from it.`
 
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
@@ -319,7 +362,7 @@ async function startSideSession(
   const args = parseStartArgs(raw)
   const parent = callingRun(deps.db, runId)
   const shift = !!stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
-  // What the user typed in this conversation, while they began the live turn: naming a model there approves it.
+  // The user's request this turn, while they began the live turn: naming a model and a project there approves them.
   const words = shift ? undefined : userWords(deps.db, parent)
   const choice = childChoice(deps.db, parent, args, words)
   const userNamed = !!words && userNamedModel(words, choice)
@@ -335,7 +378,9 @@ async function startSideSession(
     if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
     const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && !!access, true)
     const directed = project?.outsideFence
-      ? directedStart(deps.db, parent, choice, words, { folder: project.folder, given: args.folder, home: deps.home, outsideFence: project.outsideFence }, signal)
+      ? await directedStart(deps.db, parent, choice, words, {
+        folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent),
+      }, signal)
       : undefined
     const scratch = args.scratch ? await prepareScratch(parent, args.prompt, args.inputs) : null
     const launch = async () => {
@@ -358,7 +403,7 @@ async function startSideSession(
       // Only the launch shares one skill discovery pass. A wait after it does not.
       return await oneDiscoveryPerAction(async () => {
         await oneAtATime(top, () => new Promise<void>((written) => {
-          assertRoomUnder(deps.db, top, undefined, access ? parent : undefined)
+          assertRoomUnder(deps.db, top, undefined, access ? { run: parent, concurrent: access.limits.concurrent } : undefined)
           assertNotStopped(signal)
           started = startSession(deps, input, undefined, (run) => {
             stmt(deps.db, 'UPDATE runs SET agent_started = 1 WHERE id = ?').run(run.id)
@@ -366,6 +411,7 @@ async function startSideSession(
               const current = authorizeWorker(deps.db, callingRun(deps.db, runId), choice, raw.role, deps, signal)
               if (current?.turnSeq !== access.turnSeq) throw new Error('The request changed before the worker started.')
               stmt(deps.db, 'INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, ?, ?)').run(run.id, runId, access.seq, access.role)
+              noteShiftWorker(deps.db, runId, run.id)
             }
             directed?.claim(run)
             scratch?.claim(deps.db, run)
@@ -420,14 +466,19 @@ async function withLaunchRecovery(failures: Map<string, string>, key: string, si
  * running there. A send's `sendingTo` takes no new place when it holds one already, or when it is the card's top
  * session, which is never one of its side sessions.
  */
-function assertRoomUnder(db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>, lead?: Run & { nativeRef: string }): void {
+function assertRoomUnder(
+  db: DatabaseSync, top: string, sendingTo?: Pick<Run, 'id' | 'provider' | 'nativeRef'>, lead?: { run: Run & { nativeRef: string }; concurrent: number },
+): void {
   if (sendingTo && sessionRefKey(sendingTo.provider, sendingTo.nativeRef ?? '') === top) return
   const live = liveUnder(db, top)
   if (live.some((r) => r.id === sendingTo?.id)) return
   if (lead) {
     // A thread-sourced shift is nested under the source card. Its own lead and sibling shifts aren't its workers.
-    const key = sessionRefKey(lead.provider, lead.nativeRef)
-    if ((key === top ? live : liveUnder(db, key)).length >= 2) throw new Error('Two workers are already running. Wait for a worker to finish first.')
+    const key = sessionRefKey(lead.run.provider, lead.run.nativeRef)
+    const { concurrent } = lead
+    if ((key === top ? live : liveUnder(db, key)).length >= concurrent) {
+      throw new Error(`${concurrent === 1 ? 'A worker is' : `${concurrent} workers are`} already running, the most at once. Wait for a worker to finish first.`)
+    }
   }
   if (live.length < MAX_LIVE_SIDE_SESSIONS) return
   // Every one under the card, at any depth (LIST_TOOL shows only the caller's own), each as Orbit shows it.
@@ -567,14 +618,14 @@ async function sendToSession(
         try {
           access = check(current)
         } catch (error) {
-          // A side session on a model the user named in this conversation takes follow-ups as it took its start,
+          // A side session on a model the user named in their request this turn takes follow-ups as it took its start,
           // outside delegation's policy; a delegated worker keeps its limits.
           const words = worker ? undefined : userWords(deps.db, callingRun(deps.db, runId))
           if (!words || !userNamedModel(words, current)) throw error
         }
       }
       const guardedWorker = !!access || (!project && worker)
-      assertRoomUnder(deps.db, top, current, access ? caller : undefined)
+      assertRoomUnder(deps.db, top, current, access ? { run: caller, concurrent: access.limits.concurrent } : undefined)
       if (scratch) verifyWorkspace(scratch, current)
       const batch = scratch ? await revision(scratch, caller, text, inputs) : null
       afterSeq = lastEventSeq(deps.db, current.id)
@@ -588,7 +639,7 @@ async function sendToSession(
         if (!dispatch) return
         // Codex can still refuse turn/start for another writer. Keep its files staged until acceptance.
         if (current.provider !== 'codex') batch?.deliver?.()
-        if (access) stmt(deps.db, 'UPDATE delegation_workers SET corrected = 1 WHERE run_id = ?').run(current.id)
+        if (access) stmt(deps.db, 'UPDATE delegation_workers SET corrected = corrected + 1 WHERE run_id = ?').run(current.id)
       }
       guard.requiresFreshInputs = inputs.length > 0
       guard.beforeResume = project
@@ -659,6 +710,8 @@ export function outcomeText(end: WaitEnd, child: Run): string {
     }
     // Asked again at once, a wait would only answer this again: the agent tells the user and ends its turn.
     case 'needs-user':
+      if (end.reason === 'managed')
+        return `${name} is waiting on the user to review a request${link ? ` (${link})` : ''}. Ask the user to review it in the composer of the requesting session or its parent, or to reply yes or no in the requesting session. Call ${WAIT_TOOL} after the decision.`
       return `${name} is ${WAITING[end.reason].toLowerCase()}, which only the user can give, in Orbit${link ? ` (${link})` : ''}. Tell the user, and end your turn unless you have other work; once they have answered, ${WAIT_TOOL} gets its reply.`
     case 'ended': {
       const { run, reply } = end
@@ -691,7 +744,8 @@ export function listSideSessions(db: DatabaseSync, runId: string, approvals?: Se
   return startedBy + runs
     .map((run, i) => {
       const held = run.nativeRef ? (approvals?.forSession(run.provider, run.nativeRef).length ?? 0) : 0
-      const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${standing(run, openKinds(open.get(run.id) ?? [], held), now)}`]
+      const status = standing(run, openKinds(open.get(run.id) ?? [], held), now, hasManagedReview(db, run.id))
+      const lines = [`${i + 1}. ${runDisplayTitle(run)} (${run.provider}, ${run.model}): ${status}`]
       if (run.nativeRef) lines.push(`   Link: ${sessionLink(run.provider, run.nativeRef)}`)
       const result = results?.get(run.id)
       const collected = result && !isActive(run.status) && result.seq === lastMessageSeq(db, run.id)
@@ -865,9 +919,12 @@ export function sessionToolHandlers(
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.
+    // Every provider's call comes here, whatever its permission mode allowed (Antigravity's Auto allows Orbit's tools
+    // unasked), so the scope holds for all of them.
     read: async (runId, args) => {
-      if (!getRun(deps.db, runId)) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
-      return readSessionText(deps, args)
+      const run = getRun(deps.db, runId)
+      if (!run) throw new Error('Orbit has no record of this session, so it cannot read sessions for it')
+      return readSessionText(deps, readScope(deps.db, deps.home, run), args)
     },
     list: async (runId) => {
       const caller = callingRun(deps.db, runId)

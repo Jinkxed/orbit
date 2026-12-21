@@ -1,6 +1,8 @@
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
+import { slackScreen } from './managedSlack'
 import { ManagedRuns, projectFolder } from './managedRuns'
+import { answerStartProposal, onComposerRequests, startProposals } from './managedRequests'
 import { PortableAgents, readAgentJson } from './portableAgents'
 import { generateReviewer, previewModel, reviewer, testReviewer } from './reviewer'
 import { MANAGED_AGENTS_LABEL, parsePortableDefinition, type Revision } from '../shared/portableAgents'
@@ -28,29 +30,31 @@ import { checkKind } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import { type CliProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, MobileStatus, NewTodo, OrbitBridge, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
-import { homeRelative } from '../shared/outside'
+import { homeRelative, isObserved } from '../shared/outside'
+import { searchFolderPath } from '../shared/search'
 import { discover } from './previews'
 import { ThreadUpdates } from '../shared/threadUpdates'
 import { SCRATCH, sessionFromKey, sessionKey as threadKey, type SessionRef } from '../shared/thread'
 import { acceptMessage, isRecorded, sendOrDiscard } from './attachments'
-import { mentioned } from '../shared/attachments'
+import { mentioned, type UserMessage } from '../shared/attachments'
 import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hooks/approvalHook'
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
 import { transaction } from './store/db'
-import { getRun, markOutputSeen } from './store/runs'
+import { getRun, markOutputSeen, refsOfSession } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
+import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
 import { readThemeFiles, setGround } from './themes'
 import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
-import { isAppUrl, openExternalUrl, openPrivacySettings } from './navigation'
+import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { clearSessionNotices, type Notifications } from './notifications'
 import { runLink } from '../shared/orbitLinks'
@@ -69,6 +73,7 @@ import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, pa
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { ManagedAgentConversation } from './sessionTools/managedAgents'
+import { answerTyped } from './typedAnswers'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type OrbitUpdateTools, type ReadUsage, orbitUpdateHandler, sessionToolHandlers } from './sessionTools/tools'
 import type { TurnWaits } from './sessionTools/waits'
@@ -352,7 +357,7 @@ export interface IpcOptions {
   grantFolder?: (path: string) => void
   /** The guarded folder checks (macOSBlocks), shared with the run hook that checks a folder a run got into. */
   folderChecks?: FolderChecks
-  mobile?: { url: string; controller(): { status(): MobileStatus; act: OrbitBridge['mobile']['act'] } | undefined }
+  mobile?: () => { status(): MobileStatus; act: OrbitBridge['mobile']['act'] } | undefined
   /**
    * Each provider's phone connection (Settings > Providers > Phone): its status, and Codex's paired phones and pairing
    * codes. Without it every provider reads as off and Codex has no phones.
@@ -519,7 +524,7 @@ export function registerIpc(
       return result
     })
   const board: ChangeEvent = { kind: 'board' }
-  // A page reads its outside sessions, its runs and its todos again on this one event.
+  // The launch may have reconciled any rows since the page made its early reads.
   const outsideChanged: ChangeEvent = { kind: 'outside' }
   // Where Chad's typed text enters main, it is classified once, against the list the composer's `/` menu showed for the
   // same target (or, for a name not on it, that list once Antigravity's stale skill verdicts are refreshed:
@@ -533,6 +538,17 @@ export function registerIpc(
     return mentioned(command ? { ...message, command } : { ...message, composerRequest: message.text })
   }
 
+  /**
+   * A plain yes or no Chad types while run `runId` waits on him answers what it waits on, as his click would, and is not
+   * sent (typedAnswers). Only his composer messages come here: a command or an image makes it more than an answer.
+   */
+  const answeredTyped = async (runId: string | undefined, message: UserMessage, picked: string | undefined) =>
+    runId !== undefined && picked === undefined && !message.images.length && await answerTyped({
+      db,
+      answerManaged: (id, request, accept) => managedConversation.answer(id, request, accept),
+      answerPending: (pendingId, answer) => supervisor.answer(pendingId, answer),
+    }, runId, message.text)
+
   // The supervisor claims the request atomically, so the CLI gets one answer however many arrive.
   handle('orbit:pending:answer', (_e, pendingId: string, answer: RequestAnswer) => {
     if (!isValidAnswer(answer)) throw new Error('Invalid answer')
@@ -544,6 +560,7 @@ export function registerIpc(
   handle('orbit:runs:continue', (_e, runId: string, text: unknown, images: unknown, command: unknown) => oneDiscoveryPerAction(async () => {
     const picked = pickedCommand(command)
     const message = await acceptMessage(text, images)
+    if (await answeredTyped(runId, message, picked)) return
     return sendOrDiscard(message, async () => supervisor.continueRun(runId, await typed({ runId }, message, picked)), isRecorded)
   }))
   handle('orbit:runs:interrupt', (_e, runId: string) => supervisor.interrupt(runId))
@@ -571,13 +588,20 @@ export function registerIpc(
     return supervisor.resolveDelivery(runId, action, deliverySeq as number | undefined)
   })
   handle('orbit:runs:markSeen', (_e, runId: string) => {
-    if (markOutputSeen(db, runId)) broadcast({ kind: 'sessions' })
+    if (markOutputSeen(db, runId)) broadcast({ kind: 'sessions', runIds: [runId] })
   })
 
   // Settings and theme files answer at once, not after the launch check: the renderer reads its theme before first
-  // paint, and neither depends on runs.
-  early('orbit:settings:get', (_e, key: string) => getSetting(db, key))
-  handle('orbit:settings:set', (_e, key: string, value: string) => {
+  // paint, and neither depends on runs. Only keys Orbit knows (settingKeys.ts): the window reads any of them, and writes
+  // only those it owns, each value in its key's shape; anything else is refused before the store is touched.
+  early('orbit:settings:get', (_e, key: unknown) => {
+    if (!isSettingKey(key)) throw new Error('Unknown setting')
+    return getSetting(db, key)
+  })
+  handle('orbit:settings:set', (_e, key: unknown, value: unknown) => {
+    if (!isSettingKey(key)) throw new Error('Unknown setting')
+    if (!isWindowSettingKey(key)) throw new Error(`Orbit's window cannot change setting ${key}`)
+    if (!settingValueFits(key, value)) throw new Error(`Invalid value for setting ${key}`)
     if (housekeepingSetting(key) && getSetting(db, key) !== value) jobs.replies?.clear(key !== SUGGESTED_REPLIES_KEY)
     setSetting(db, key, value)
     broadcast({ kind: 'settings', key })
@@ -661,15 +685,9 @@ export function registerIpc(
     const paths = hookPaths()
     return paths ? approvalHookInfo(hookProviderArg(p), paths) : null
   })
-  function mobileController(e: IpcMainInvokeEvent) {
-    if (!mobile) return
-    const frame = e.senderFrame
-    if (!frame || frame !== e.sender.mainFrame || !isAppUrl(frame.url, mobile.url)) throw new Error('Open Mobile in Orbit Settings.')
-    return mobile.controller()
-  }
-  handle('orbit:mobile:status', (e): MobileStatus => mobileController(e)?.status() ?? { state: 'unavailable', revision: 0 })
-  handle('orbit:mobile:act', (e, action: unknown, revision: unknown) => {
-    const controller = mobileController(e)
+  handle('orbit:mobile:status', (): MobileStatus => mobile?.()?.status() ?? { state: 'unavailable', revision: 0 })
+  handle('orbit:mobile:act', (_e, action: unknown, revision: unknown) => {
+    const controller = mobile?.()
     if (!controller) throw new Error('iPhone pairing is unavailable in this build.')
     if ((action !== 'pair' && action !== 'reconnect' && action !== 'cancel' && action !== 'revoke' &&
          action !== 'enableControls' && action !== 'disableControls') ||
@@ -750,8 +768,10 @@ export function registerIpc(
 
   // Early, with one field that is not the database's: a row's worktree, which before the terminal's environment is in
   // may be named another way for those seconds (see worktreeOf). orbit:sessions:list builds its rows the same way.
-  early('orbit:outside:list', () => boardRows(db, outside.sources, { ...rowOptions(), only: 'outside' }), outsideChanged)
-  // Dismissing takes the session's card off the board, out of its group and pins.
+  early('orbit:outside:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
+    ...rowOptions(), only: 'outside', outsideIds: ids === undefined ? undefined : parseIds(ids, 'outside ids'),
+  }), outsideChanged)
+  // Dismissal also rehomes children on either list and can change which todo sources still open.
   handle('orbit:outside:dismiss', (_e, sessionId: unknown) => {
     dismissOutsideSession(db, id(sessionId, 'session'))
     broadcast(board)
@@ -786,7 +806,7 @@ export function registerIpc(
       await shell.openExternal(url)
       if (run.provider === 'claude') supervisor.releaseWhenIdle(run.id)
       clearNotices(run)
-      if (markOutputSeen(db, run.id)) broadcast({ kind: 'sessions' })
+      if (markOutputSeen(db, run.id)) broadcast({ kind: 'sessions', runIds: [run.id] })
       return
     }
     const url = openWays(outside.sources, session).url
@@ -794,12 +814,12 @@ export function registerIpc(
     await shell.openExternal(url)
     clearNotices(session)
     markSeen(db, session.id)
-    broadcast({ kind: 'outside' })
+    broadcast({ kind: 'outside', outsideIds: [session.id] })
   })
   handle('orbit:outside:setDone', (_e, sessionId: unknown, done: unknown) => {
     // Its checks close with it (or reopen): Tasks and the cards then reload.
     if ((setSessionDone(db, { type: 'outside', id: id(sessionId, 'session') }, done === true) ?? 0) > 0) notifyTodos()
-    broadcast({ kind: 'outside' })
+    broadcast({ kind: 'outside', outsideIds: [sessionId as string] })
     if (done === true) onSessionsDone([{ type: 'outside', id: sessionId as string }])
   })
   handle('orbit:outside:scan', async () => {
@@ -863,8 +883,9 @@ export function registerIpc(
       if (read) {
         const now = isFolder(read) ? read : folder
         if (setWorkFolder(db, nativeRef, folder, now)) {
-          broadcast({ kind: 'sessions' })
-          broadcast({ kind: 'outside' })
+          const refs = refsOfSession(db, provider, nativeRef)
+          if (refs.runs.length) broadcast({ kind: 'sessions', runIds: refs.runs })
+          if (refs.outside.length) broadcast({ kind: 'outside', outsideIds: refs.outside })
         }
         return now
       }
@@ -897,7 +918,7 @@ export function registerIpc(
     // A shift item's worktree is its session's working folder while it works or is checked: checked here, right before
     // the removal, whatever the card or its confirm showed.
     if (await workspaceReserved(db, tree.path)) throw new Error(SHIFT_WORKTREE_IN_USE)
-    const changed: ChangeEvent = kind === 'run' ? { kind: 'sessions' } : { kind: 'outside' }
+    // Cleanup affects every session under the removed tree, including paths reached through aliases.
     try {
       const cleanup = await cleanUpWithTerminals(tree.path, force, () => cleanUpWorktree(tree, force), terminals)
       if (!reached && cleanup.status !== 'none') grantFolder(folder)
@@ -908,7 +929,8 @@ export function registerIpc(
       }
       return cleanup
     } finally {
-      broadcast(changed)
+      broadcast(kind === 'run' ? { kind: 'outside', pairedWithSessions: true } : { kind: 'outside' })
+      if (kind === 'run') broadcast({ kind: 'sessions' })
     }
   })
   /** Clear notices and close idle terminals only after the marks commit. Running jobs continue. */
@@ -941,8 +963,10 @@ export function registerIpc(
       return count
     })
     if (checks) notifyTodos()
-    if (refs.some((r) => r.type === 'outside')) broadcast({ kind: 'outside' })
-    if (refs.some((r) => r.type === 'run')) broadcast({ kind: 'sessions' })
+    const outsideIds = refs.filter(r => r.type === 'outside').map(r => r.id)
+    const runIds = refs.filter(r => r.type === 'run').map(r => r.id)
+    if (outsideIds.length) broadcast({ kind: 'outside', outsideIds })
+    if (runIds.length) broadcast({ kind: 'sessions', runIds })
     onSessionsDone(refs)
   })
   // Board sessions: runs and the thread view. Starting and replying go through the supervisor, which
@@ -977,9 +1001,23 @@ export function registerIpc(
     { ...sessions, providerShown: (provider) => isCliProvider(provider) && !!agents.current?.() && providerShown?.(provider) === true },
     broadcast,
     quitting,
+    Date.now,
+    slackScreen(jobs),
   )
-  const managedConversation = new ManagedAgentConversation(db, portable, managed, sessions.home, (runId) => broadcast({ kind: 'managed-request', runId }))
-  handle('orbit:managed:conversation', (_e, runId: string) => managedConversation.conversation(runId))
+  const composerChanged = (runId: string) => {
+    broadcast({ kind: 'managed-request', runId })
+    broadcast({ kind: 'sessions', runIds: [runId] })
+    sessionTools?.waits.changed(runId)
+  }
+  const managedConversation = new ManagedAgentConversation(db, portable, managed, sessions.home, composerChanged)
+  // A side session start an agent proposed tells the windows and waits as a managed request does.
+  onComposerRequests(db, composerChanged)
+  handle('orbit:runs:proposals', (_e, runId: unknown) => startProposals(db, id(runId, 'run')))
+  handle('orbit:runs:answerProposal', (_e, runId: unknown, proposal: unknown, accept: unknown) => {
+    if (typeof accept !== 'boolean') throw new Error('Choose whether to start this side session.')
+    return answerStartProposal(db, id(runId, 'run'), id(proposal, 'proposal'), accept)
+  })
+  handle('orbit:managed:conversation', (_e, runId: string, requestOnly?: boolean) => managedConversation.conversation(runId, requestOnly))
   handle('orbit:managed:answer', (_e, runId: string, requestId: string, accept: unknown) => {
     if (typeof accept !== 'boolean') throw new Error('Choose whether to apply this request.')
     return managedConversation.answer(runId, requestId, accept)
@@ -1077,6 +1115,8 @@ export function registerIpc(
       managed: (runId, tool, args, signal) => ready.then(() => managedConversation.call(runId, tool, args, signal)),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
       update: update && ((runId, tool, args, signal) => ready.then(() => update(runId, tool, args, signal))),
+      // Judged once the launch has taken back the runs it can (reconcileAfterRestart), so a reattached run's calls work.
+      live: (runId) => ready.then(() => supervisor.agentLive(runId)),
     })
   }
   early('orbit:sessions:list', (_e, ids?: unknown) => boardRows(db, outside.sources, {
@@ -1127,6 +1167,8 @@ export function registerIpc(
       refuseReplyEarly(sessions, from)
       const picked = pickedCommand(command)
       const message = await acceptMessage(text, images)
+      const resolved = from.type === 'outside' ? null : resolveSession(db, from)
+      if (await answeredTyped(resolved && 'run' in resolved && !isObserved(resolved.run) ? resolved.run.id : undefined, message, picked)) return from
       const recorded = (err: unknown) => err instanceof RecordedReplyError
       return await sendOrDiscard(
         message,
@@ -1138,8 +1180,11 @@ export function registerIpc(
         recorded,
       )
     } finally {
-      if (from.type === 'outside') broadcast({ kind: 'outside' })
-      broadcast({ kind: 'sessions' })
+      if (from.type === 'outside') {
+        // A reply may have filed the session even on failure, moving its children between parents.
+        broadcast({ kind: 'outside', pairedWithSessions: true })
+        broadcast({ kind: 'sessions' })
+      } else broadcast({ kind: 'sessions', runIds: [from.id] })
     }
   }))
   // The `/` menu's commands for a run, a session, or a new session's provider and folder.
@@ -1235,7 +1280,7 @@ export function registerIpc(
     const checks = setSessionDone(db, { type: 'run', id: id(runId, 'run') }, done)
     if (checks === null) throw new Error('Unknown run')
     if (checks > 0) notifyTodos()
-    broadcast({ kind: 'sessions' })
+    broadcast({ kind: 'sessions', runIds: [runId as string] })
     if (done) onSessionsDone([{ type: 'run', id: runId as string }])
   })
   handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
@@ -1334,7 +1379,7 @@ export function registerIpc(
     notifyTodos()
     if (result.started.length) {
       broadcast(board)
-      broadcast({ kind: 'sessions' })
+      broadcast({ kind: 'sessions', runIds: result.started.map(s => s.runId) })
     }
     return result
   })
@@ -1434,11 +1479,16 @@ export function registerIpc(
   mutate('orbit:sites:leave', (key: unknown) => leaveSiteGroup(db, siteKey(key)), sitesChanged)
   mutate('orbit:sites:renameGroup', (groupId: unknown, label: unknown) => renameSiteGroup(db, id(groupId, 'group', 512), checkGroupLabel(label)), sitesChanged)
   mutate('orbit:sites:ungroup', (groupId: unknown) => ungroupSites(db, id(groupId, 'group', 512)), sitesChanged)
-  handle('orbit:search', (_e, query: unknown) => {
+  handle('orbit:search', (_e, query: unknown, folder: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
     const text = query.trim().slice(0, MAX_QUERY)
+    const home = homedir()
+    if (folder !== undefined) {
+      const sessions = searchSessions(db, home, text, undefined, searchFolderPath(folder, home))
+      return { sessions, tasks: [], sites: [], agents: [] }
+    }
     return searchEverything(text, {
-      sessions: () => searchSessions(db, homedir(), text),
+      sessions: () => searchSessions(db, home, text),
       todos: () => listTodos(db, Date.now(), outside.sources).todos,
       sites: () => sites()?.lastList(),
       standing: () => standing()?.list(),
@@ -1496,7 +1546,10 @@ export function registerUsageIpc(usage: Pick<UsageService, 'snapshot'>, hours: P
   trustedHandle('orbit:usage:get', () => usage.snapshot())
   // The scan reads session records, so like every registerIpc call it waits for the launch's start: the shell's
   // environment (PATH, CODEX_HOME, Claude's folders) is in before any record is looked for.
-  trustedHandle('orbit:hours:get', () => hours.get(), ready)
+  trustedHandle('orbit:hours:get', async () => {
+    await ready
+    return hours.get()
+  })
 }
 
 /**

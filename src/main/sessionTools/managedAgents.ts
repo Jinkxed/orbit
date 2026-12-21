@@ -4,30 +4,25 @@ import { sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord, isUuid } from '../../shared/guards'
 import {
-  managedEffort, managedModelError, managedTiming, MANAGED_ACTIONS, type ManagedConfig, type ManagedConversation,
+  hasManagedSchedule, managedEffort, managedModelError, managedSchedule, MANAGED_ACTIONS, type ManagedConfig, type ManagedConversation,
   type ManagedDraft, type ManagedModel, type ManagedRequest,
 } from '../../shared/managedRuns'
 import { parsePortableDefinition, type AgentDraft, type Revision } from '../../shared/portableAgents'
+import { isTerminal } from '../../shared/status'
 import { isCliProvider } from '../../shared/types'
 import { tooBroad } from '../approvals/protocol'
+import { managedRequests, type Pending } from '../managedRequests'
 import { projectFolder, type ManagedRuns } from '../managedRuns'
+import { isInside, orbitHome, realOrSelf } from '../paths'
 import type { PortableAgents } from '../portableAgents'
 import { belowWorktree, isProtectedFolder } from '../protectedPaths'
 import { transaction } from '../store/db'
 import { getRun } from '../store/runs'
+import { resolveChildProject, userWords } from './directedChild'
+import { userAskedFor } from './managedIntent'
 import { waitBudgetMs } from './launch'
 
 type Project = ReturnType<typeof projectFolder>
-type Pending = {
-  view: ManagedRequest
-  project: Project
-  token: string | null
-  replaceToken?: string
-  finishedAttempt?: string
-  resolve(result: string): void
-  cleanup(): void
-  expiresAt: number
-}
 type Tool = 'list' | 'read' | 'verify' | 'request'
 
 const REF = ['id', 'revision', 'bindingVersion']
@@ -36,13 +31,16 @@ const asManaged = (draft: AgentDraft): ManagedDraft | null =>
   draft.definition.schemaVersion === 2 && !draft.imported
     ? { id: draft.id, revision: draft.revision, definition: draft.definition } : null
 
+const accepted = (view: ManagedRequest) =>
+  'Request accepted and applied.' + (view.proposed ? ' Saved revision ' + view.proposed.revision + '.' : '')
+
 function only(args: Record<string, unknown>, keys: readonly string[]) {
   if (Object.keys(args).some((key) => !keys.includes(key))) throw new Error('Unexpected managed agent argument.')
 }
 
 /** The session tool can only stage a proposal. Only the native composer has access to answer(). */
 export class ManagedAgentConversation {
-  private readonly pending = new Map<string, Pending>()
+  private readonly pending: Map<string, Pending>
 
   constructor(
     private readonly db: DatabaseSync,
@@ -50,13 +48,15 @@ export class ManagedAgentConversation {
     private readonly managed: ManagedRuns,
     private readonly home: string,
     private readonly changed: (runId: string) => void,
-  ) {}
+  ) {
+    this.pending = managedRequests(db)
+  }
 
   private caller(runId: string) {
     const run = getRun(this.db, runId)
     if (!run || run.origin !== 'orbit' || !isCliProvider(run.provider) || !run.nativeRef)
       throw new Error('Open a started Orbit session to manage agents.')
-    return { folder: run.folder, provider: run.provider }
+    return { folder: run.folder, provider: run.provider, ended: run.stopping || isTerminal(run.status) }
   }
 
   private project(folder: string): Project | null {
@@ -68,6 +68,15 @@ export class ManagedAgentConversation {
       // A missing or unreadable project has no MCP scope.
     }
     return null
+  }
+
+  private selectProject(value: unknown): Project {
+    if (typeof value !== 'string' || !value.trim()) throw new Error('Choose a project folder.')
+    const path = resolveChildProject(this.db, value, this.home)
+    const project = this.project(path)
+    if (!project || isInside(realOrSelf(orbitHome()), project.folder))
+      throw new Error('Choose an accessible, unprotected project folder.')
+    return project
   }
 
   private scoped(record: AgentDraft, runId: string, project: Project | null) {
@@ -125,16 +134,18 @@ export class ManagedAgentConversation {
     return request
   }
 
-  conversation(runId: string): ManagedConversation {
+  conversation(runId: string, requestOnly = false): ManagedConversation {
     const run = getRun(this.db, runId)
     if (!run || run.origin !== 'orbit' || !isCliProvider(run.provider)) return { drafts: [], request: null }
+    const request = this.proposal(runId)?.view ?? null
+    if (requestOnly) return { drafts: [], request }
     const project = this.project(run.folder)
     return {
       drafts: this.agents.list().drafts.flatMap(record => {
         const draft = record.sourceRunId === runId ? asManaged(record) : this.scoped(record, runId, project)?.draft
         return draft ? [draft] : []
       }),
-      request: this.proposal(runId)?.view ?? null,
+      request,
     }
   }
 
@@ -171,14 +182,16 @@ export class ManagedAgentConversation {
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal): string | Promise<string>
   call(runId: string, tool: Tool, args: Record<string, unknown>, signal?: AbortSignal) {
     const run = this.caller(runId)
-    const project = this.project(run.folder)
+    // An interview can originate at home. Only a safe project can be the working folder.
+    const caller = args.projectFolder === undefined ? this.project(run.folder) : projectFolder(run.folder)
+    const project = args.projectFolder === undefined ? caller : this.selectProject(args.projectFolder)
     if (tool === 'list') {
-      only(args, [])
+      only(args, ['projectFolder'])
       return JSON.stringify(this.list(runId, project))
     }
-    if (tool !== 'request') only(args, ['id', 'revision'])
+    if (tool !== 'request') only(args, ['id', 'revision', 'projectFolder'])
     const draft = this.scopedDraft(runId, project, args)
-    const { models, binding, ...state } = this.managed.state(draft, project)
+    const { models, binding, ...state } = this.managed.state(draft, caller)
     const bindingVersion = binding?.token ?? null
     if (tool !== 'request') {
       const { token: _token, ...settings } = binding ?? {}
@@ -189,12 +202,14 @@ export class ManagedAgentConversation {
       })
     }
 
-    if (!project) throw new Error('Choose an accessible project in Orbit.')
+    if (run.ended) throw new Error('This turn has stopped.')
+    if (!caller || !project) throw new Error('Choose an accessible project in Orbit.')
     if (args.bindingVersion !== bindingVersion) throw new Error('Run settings changed. Read the managed agent again.')
     const action = MANAGED_ACTIONS.find((value) => value === args.action)
     if (!action) throw new Error('Choose a managed agent action.')
     if (this.proposal(runId)) throw new Error('This session already has a request. Review or dismiss it in Orbit.')
-    const fields = [...REF, 'action']
+    const fields = [...REF, 'action', 'projectFolder']
+    let destination = project
     const view: ManagedRequest = { id: randomUUID(), action, draft, config: binding, timeZone: state.timeZone }
     let finishedAttempt: string | undefined
     if (action === 'revise' || action === 'rename') {
@@ -205,15 +220,30 @@ export class ManagedAgentConversation {
       view.proposed = { id: draft.id, revision: draft.revision + 1, definition }
       view.enable = binding?.enabled
     } else if (action === 'configure') {
-      only(args, [...fields, 'provider', 'model', 'effort', 'time', 'cadence', 'days', 'enable', 'replace'])
+      only(args, [...fields, 'destinationFolder', 'provider', 'model', 'effort', 'time', 'cadence', 'days', 'cron', 'slackCheck', 'enable', 'replace'])
       if (args.enable !== undefined && typeof args.enable !== 'boolean') throw new Error('Choose whether to enable the schedule.')
-      view.config = this.requestConfig(args, project, binding, models)
-      view.enable = args.enable === true
-      if (view.enable && !view.config.time) throw new Error('Set a schedule time before enabling the schedule.')
+      if (args.destinationFolder !== undefined) destination = this.selectProject(args.destinationFolder)
+      const moving = binding && destination.folder !== binding.folder
+      if (moving) {
+        view.moveFrom = binding.folder
+        if (state.busy) {
+          if (state.runId !== runId) throw new Error('Wait for the managed session to finish before moving the agent.')
+          finishedAttempt = this.managed.detachableAttempt(draft.id)
+        }
+      }
+      const settings = moving ? {
+        provider: binding.provider, model: binding.model, time: args.cadence === 'cron' ? null : binding.time, cadence: binding.cadence,
+        cron: args.cadence === undefined || args.cadence === 'cron' ? binding.cron : undefined,
+        days: args.cadence === undefined || args.cadence === 'custom' ? binding.days : undefined,
+        ...args,
+      } : args
+      view.config = this.requestConfig(settings, destination, binding, models)
+      view.enable = args.enable === undefined ? !!moving && binding.enabled : args.enable
+      if (view.enable && !hasManagedSchedule(view.config)) throw new Error('Set a schedule time before enabling the schedule.')
     } else {
       only(args, action === 'enable' ? [...fields, 'replace'] : fields)
       if (!binding && action !== 'archive') throw new Error('Configure this agent in Orbit first.')
-      if (action === 'enable' && (!binding?.approved || !binding.time))
+      if (action === 'enable' && (!binding?.approved || !hasManagedSchedule(binding)))
         throw new Error('Approve a revision with a schedule time first.')
       if (action === 'pause' && !binding?.enabled) throw new Error('The schedule is already paused.')
       if (action === 'run_now' && !state.canRun) throw new Error('The agent is not ready to run. Verify its state.')
@@ -227,8 +257,8 @@ export class ManagedAgentConversation {
       if (!isRecord(args.replace) || (action !== 'enable' && !view.enable))
         throw new Error('Replacement requires enabling a schedule.')
       only(args.replace, REF)
-      const old = this.scopedDraft(runId, project, args.replace)
-      const previous = this.managed.state(old, project).binding
+      const old = this.scopedDraft(runId, destination, args.replace)
+      const previous = this.managed.state(old, caller).binding
       if (old.id === draft.id || !previous?.enabled || previous.token !== args.replace.bindingVersion)
         throw new Error('Read a different active schedule to replace.')
       view.replace = { draft: old, config: previous }
@@ -236,6 +266,14 @@ export class ManagedAgentConversation {
     }
 
     signal?.throwIfAborted()
+    // The user's own words in this turn asked for it: they are the approval, so it applies as a click would.
+    const words = userWords(this.db, getRun(this.db, runId)!)
+    // Scheduling alone does not grant a new Slack source or remove an existing filter.
+    const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
+    if (!checkChanged && words && userAskedFor(words.texts, view)) {
+      return this.apply(runId, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt })
+        .then(() => accepted(view) + ' The user asked for it in their message, so it applied without a separate review.')
+    }
     const lifetime = Math.min(REQUEST_LIFETIME_MS, waitBudgetMs(run.provider))
     return new Promise<string>((resolve) => {
       const cancel = () => this.removeProposal(runId, view.id, 'cancelled')
@@ -244,8 +282,8 @@ export class ManagedAgentConversation {
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
       }
-      this.pending.set(runId, { view, project, token: bindingVersion, replaceToken, finishedAttempt,
-        expiresAt: Date.now() + lifetime, resolve, cleanup })
+      this.pending.set(runId, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt,
+        expiresAt: Date.now() + lifetime, resolve, cancel, cleanup })
       signal?.addEventListener('abort', cancel, { once: true })
       this.changed(runId)
     })
@@ -262,7 +300,8 @@ export class ManagedAgentConversation {
     const effort = args.effort === undefined ? savedEffort : managedEffort(args.effort)
     const error = managedModelError(model, effort)
     if (error) throw new Error(error)
-    return { folder: project.folder, provider: model.provider, model: model.id, effort, ...managedTiming(args) }
+    const check = args.slackCheck === undefined ? binding?.slackCheck : args.slackCheck
+    return { folder: project.folder, provider: model.provider, model: model.id, effort, ...managedSchedule(args, check) }
   }
 
   async answer(runId: string, requestId: string, accept: boolean) {
@@ -271,40 +310,50 @@ export class ManagedAgentConversation {
       this.changed(runId)
       throw new Error('This request expired or was already answered.')
     }
+    // An interrupt can fail. Leave the proposal open until the turn actually ends.
+    if (accept && getRun(this.db, runId)?.stopping) throw new Error('Wait for Stop to finish before approving.')
     this.removeProposal(runId, requestId, accept ? 'accepted' : 'dismissed')
     if (!accept) return
     try {
       await this.apply(runId, request)
-      request.resolve('Request accepted and applied.' + (request.view.proposed ? ' Saved revision ' + request.view.proposed.revision + '.' : ''))
+      request.resolve(accepted(request.view))
     } catch (error) {
       request.resolve('Request accepted but failed. Read the current state before retrying.')
       throw error
     }
   }
 
-  private async apply(runId: string, request: Pending) {
-    const project = this.project(this.caller(runId).folder)
+  private async apply(runId: string, request: Omit<Pending, 'resolve' | 'cancel' | 'cleanup' | 'expiresAt'>) {
+    const { caller, project, destination } = request
     const { draft, action, config, timeZone, proposed, enable, replace } = request.view
-    if (!project || project.folder !== request.project.folder || project.folderId !== request.project.folderId)
-      throw new Error('The project or agent changed. Request the action again.')
-    const check = (expected: ManagedDraft, token: string | null) => {
+    const recheck = (expected: Project, current: Project | null) => {
+      if (current?.folder !== expected.folder || current.folderId !== expected.folderId)
+        throw new Error('The project or agent changed. Request the action again.')
+    }
+    const run = this.caller(runId)
+    if (run.ended) throw new Error('This turn has stopped.')
+    const origin = run.folder
+    recheck(caller, project === caller ? this.project(origin) : projectFolder(origin))
+    if (project !== caller) recheck(project, this.project(project.folder))
+    if (destination !== project) recheck(destination, this.project(destination.folder))
+    const check = (expected: ManagedDraft, token: string | null, scope: Project) => {
       const record = this.agents.current(expected)
-      if (!this.scoped(record, runId, project) || JSON.stringify(record.definition) !== JSON.stringify(expected.definition)) throw new Error('The project or agent changed. Request the action again.')
+      if (!this.scoped(record, runId, scope) || JSON.stringify(record.definition) !== JSON.stringify(expected.definition)) throw new Error('The project or agent changed. Request the action again.')
       const state = this.managed.state(expected)
       if (state.timeZone !== timeZone || (state.binding?.token ?? null) !== token)
         throw new Error('The timezone or run settings changed. Request the action again.')
     }
-    check(draft, request.token)
+    check(draft, request.token, project)
     if (proposed) this.managed.revise(draft, proposed.definition)
     else if (action === 'archive') this.archive(draft)
     else if (action === 'detach') this.managed.resetSession(draft, request.token, request.finishedAttempt)
     else if (action === 'run_now') await this.managed.runNow(draft, request.token)
     else transaction(this.db, () => {
       if (replace) {
-        check(replace.draft, request.replaceToken!)
+        check(replace.draft, request.replaceToken!, destination)
         this.managed.schedule(replace.draft, request.replaceToken, false)
       }
-      if (action === 'configure' || action === 'approve') this.managed.configure(draft, request.token, config, project, enable)
+      if (action === 'configure' || action === 'approve') this.managed.configure(draft, request.token, config, destination, enable, request.finishedAttempt)
       else this.managed.schedule(draft, request.token, action === 'enable')
     })
   }

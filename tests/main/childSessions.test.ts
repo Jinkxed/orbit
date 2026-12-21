@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { boardRowsByRef, dismissOutsideSession, fileOutsideSession, runRows, outsideRows } from '../../src/main/outside/file'
-import { dbPath } from '../../src/main/paths'
+import { attachmentsDir, dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { childDefaults, parseNewSession, startSession } from '../../src/main/sessions'
 import { macOSBlocks } from '../../src/main/folderGrant'
@@ -43,7 +43,8 @@ const PARENT_THREAD: ThreadItem[] = [
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-child-'))
-  process.env['ORBIT_HOME'] = root
+  // Orbit's data root beside the projects the sessions work in, as in a real install: never around them.
+  process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
@@ -364,7 +365,7 @@ describe('a forked child session', () => {
     await startSession(deps, input({ images: [png], parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
     const native = claude.callsOf('start').at(-1)!
     expect(native).toMatchObject({ firstMessage: 'Placeholder child ask', cfg: { forkFrom: parent.nativeRef } })
-    expect(native.images).toEqual([{ path: expect.stringMatching(new RegExp(`^${join(root, 'attachments')}/[0-9a-f-]{36}\\.png$`)), mediaType: 'image/png' }])
+    expect(native.images).toEqual([{ path: expect.stringMatching(new RegExp(`^${attachmentsDir()}/[0-9a-f-]{36}\\.png$`)), mediaType: 'image/png' }])
     await startSession(deps, input({ provider: 'codex', model: DEFAULT_MODEL.codex.model, effort: null, text: '', images: [png, png], parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
     const across = codex.callsOf('start').at(-1)!
     expect(across.firstMessage.startsWith('<orbit_context>\nContext from Orbit\n')).toBe(true)

@@ -263,7 +263,7 @@
   border: var(--border-width-thin) solid var(--border-primary);
   border-radius: var(--border-radius-sm);
   line-height: var(--type-body-sm-line-height);
-  white-space: pre;
+  /* Lines as written by the pre's own white-space, so a block that wraps (shared .wrapped) needs no override. */
   color: var(--text-code-block);
 }
 

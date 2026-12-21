@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
-import { parseCron, STANDING_RUNS_MAX, type AgentRun, type StandingAgent, type StandingState } from '../../shared/standing'
+import { nextCronFire, STANDING_RUNS_MAX, type AgentRun, type StandingAgent, type StandingState } from '../../shared/standing'
 import { isMissing, subdirs } from '../fsErrors'
 import { claudeDesktopLink, claudeDesktopSessionsDir, readDesktopMetadata } from '../outside/sources/claude'
 import type { AppState } from '../outside/sources/types'
@@ -195,35 +195,4 @@ export function parseTasksFile(text: string): TasksFile {
   return { tasks, skips }
 }
 
-/** How many days ahead the next fire is looked for: past a leap day, so `0 0 29 2 *` is found. */
-const CRON_HORIZON_DAYS = 5 * 366
-
-/**
- * The first time after `after` that a standard 5-field cron expression fires (parseCron), read in the system's time
- * zone (as the desktop app runs it); when both the day of month and the day of week are restricted, a day matching
- * either fires, as cron has it. Null for an expression it cannot read (macros, six fields), or one that never fires
- * within the horizon.
- */
-export function nextCronFire(expression: string, after: Date): Date | null {
-  const cron = parseCron(expression)
-  if (!cron) return null
-  const dayFires = (d: Date): boolean => {
-    const byDate = cron.days.has(d.getDate())
-    const byWeekday = cron.weekdays.has(d.getDay())
-    return cron.months.has(d.getMonth() + 1) && (cron.dayOrWeekday ? byDate || byWeekday : byDate && byWeekday)
-  }
-  const sortedHours = [...cron.hours].sort((a, b) => a - b)
-  const sortedMinutes = [...cron.minutes].sort((a, b) => a - b)
-  const start = new Date(after.getFullYear(), after.getMonth(), after.getDate())
-  for (let i = 0; i <= CRON_HORIZON_DAYS; i++) {
-    const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
-    if (!dayFires(day)) continue
-    for (const h of sortedHours) {
-      for (const m of sortedMinutes) {
-        const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m)
-        if (at.getTime() > after.getTime()) return at
-      }
-    }
-  }
-  return null
-}
+export { nextCronFire } from '../../shared/standing'

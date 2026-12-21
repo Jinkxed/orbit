@@ -1,6 +1,6 @@
-import { HoverTooltip, Search, Text } from '@orbit/design-system'
+import { HoverTooltip, Text } from '@orbit/design-system'
 import { ChevronRight, MessageSquare } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { StatusKind } from '../../shared/types'
 import { formatAgo } from '../../shared/status'
 import { StatusIcon } from '../board/status'
@@ -34,8 +34,7 @@ export interface ConversationPanelProps {
   pinned: { label: string }
   /** The rows in the caller's groups, in order; null until first read. Empty groups are not shown. */
   groups: readonly PanelGroup[] | null
-  /** The search's label and placeholder ("Search threads"), and what the list says when it has no row or no match. */
-  search: { label: string; none: string; noMatch: string }
+  empty: string
   /** The row open beside the panel, or null for the main conversation. */
   openId: string | null
   now: number
@@ -44,13 +43,8 @@ export interface ConversationPanelProps {
   top?: ReactNode
 }
 
-export function ConversationPanel({ label, pinned, groups, search, openId, now, onOpen, top }: ConversationPanelProps) {
-  const [query, setQuery] = useState('')
-  const q = query.trim().toLowerCase()
-  const shown = useMemo(
-    () => (groups ?? []).map((g) => ({ ...g, rows: q ? g.rows.filter((r) => r.title.toLowerCase().includes(q)) : g.rows })).filter((g) => g.rows.length > 0),
-    [groups, q],
-  )
+export function ConversationPanel({ label, pinned, groups, empty, openId, now, onOpen, top }: ConversationPanelProps) {
+  const shown = groups?.filter((g) => g.rows.length > 0) ?? []
   const pinnedOpen = openId === null
   return (
     <aside className={styles.panel} aria-label={label}>
@@ -65,14 +59,13 @@ export function ConversationPanel({ label, pinned, groups, search, openId, now, 
         </button>
         {top}
       </div>
-      <Search aria-label={search.label} placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} />
       <div className={styles.groups}>
         {shown.map((group) => (
-          <Group key={group.label} group={group} openId={openId} now={now} onOpen={onOpen} searching={q !== ''} />
+          <Group key={group.label} group={group} openId={openId} now={now} onOpen={onOpen} />
         ))}
         {groups && shown.length === 0 && (
           <Text variant="body-sm" tone="tertiary" as="p" className={styles.empty}>
-            {q ? search.noMatch : search.none}
+            {empty}
           </Text>
         )}
       </div>
@@ -89,18 +82,17 @@ function RowMark({ icon, label }: { icon: ReactNode; label: string }) {
   )
 }
 
-/** One group: its name and count, then its rows. A folded group opens on click; a search shows every match. */
+/** One group: its name and count, then its rows. A folded group opens on click. */
 function Group({
   group,
   openId,
   now,
   onOpen,
-  searching,
-}: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & { group: PanelGroup; searching: boolean }) {
+}: Pick<ConversationPanelProps, 'openId' | 'now' | 'onOpen'> & { group: PanelGroup }) {
   // A folded group shows while it holds the open row, so the open row is always in view.
   const [opened, setOpened] = useState(!group.folded)
   const holdsOpen = group.rows.some((r) => r.id === openId)
-  const open = opened || searching || holdsOpen
+  const open = opened || holdsOpen
   const heading = (
     <>
       <Text variant="body-emphasis-sm" as="span" tone="inherit">
@@ -114,7 +106,7 @@ function Group({
   return (
     <section className={styles.group} aria-label={group.label}>
       {group.folded ? (
-        <button type="button" className={styles.heading} aria-expanded={open} onClick={() => setOpened(!opened)} disabled={searching || holdsOpen}>
+        <button type="button" className={styles.heading} aria-expanded={open} onClick={() => setOpened(!opened)} disabled={holdsOpen}>
           <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
           {heading}
         </button>

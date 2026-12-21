@@ -133,6 +133,9 @@ struct PairingWindow: View {
                 Text("Phone connected").font(.title2.bold())
                     .onAppear { if live { emit("displayed") } }
                 Text(live ? "Manage access in Settings → Mobile." : "Closing this window ends access.")
+            case "cancelled":
+                Text("Pairing cancelled").font(.title2.bold())
+                Text("A second device tried to use this code, so start again in Settings → Mobile.")
             default:
                 Text("Invitation closed").font(.title2.bold())
                 Text(live ? "Pair again in Settings → Mobile." : "Restart the pilot to get a new code.")

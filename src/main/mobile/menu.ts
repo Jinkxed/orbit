@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, dialog, safeStorage, type MenuItemConstructorOptions } from 'electron'
+import { app, dialog, net, powerMonitor, safeStorage, type MenuItemConstructorOptions } from 'electron'
 import type { MobileAction, MobileStatus } from '../../shared/types'
+import { SYSTEM_CLOCK } from '../clock'
 import { stmt } from '../store/db'
 import { getRun } from '../store/runs'
 import { MobileHost, mobilePipe } from './host'
@@ -13,12 +14,15 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   if (!existsSync(join(bin, 'orbit-mobile')) || !existsSync(join(bin, 'orbit-pairing'))) return
   const host = new MobileHost(deps, safeStorage, pairing => mobilePipe(bin, pairing), () => {
     void dialog.showMessageBox({ message: 'Couldn’t connect to your iPhone', detail: 'Check the network, Keychain and selected session. Try again in Settings → Mobile.' })
-  }, changed)
+  }, changed, SYSTEM_CLOCK, () => net.isOnline())
+  // Electron's main process has no network-up event; a wake is the signal it does give.
+  const wake = () => host.wake()
+  powerMonitor.on('resume', wake)
   host.start()
 
   function status(): MobileStatus {
     const { state, revision } = host
-    if (state === 'connecting') return { state: host.hasGrant ? 'restoring' : 'pairing', revision }
+    if (state === 'connecting') return { state: host.hasGrant ? 'restoring' : 'pairing', revision, ...(host.retrying && { retrying: true }) }
     if (state === 'paired') return host.target === 'home' ? { state: 'home', revision, interactive: host.interactive, workEnabled: host.workEnabled } : { state: 'session', revision }
     return { state, revision }
   }
@@ -42,7 +46,8 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
     if (shown !== host.revision || asking) return
     const state = host.state
     if (action === 'cancel' && state === 'connecting') return host.stop()
-    if (action === 'reconnect' && state === 'offline') return host.start()
+    // The host reconnects only a saved pairing that is offline or waiting to retry.
+    if (action === 'reconnect') return host.start()
     if (action === 'pair' && state === 'off') {
       const detail = [
         'This phone can read and reply to current and future single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It can send attachments with messages and answer supported one-time Claude requests.',
@@ -55,7 +60,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
       if (action === 'disableControls') return host.setControls(false)
       if (action === 'enableControls' && !host.workEnabled) {
         const detail = [
-          'Your iPhone can pin cards, search conversations, preview changes and receive private status updates.',
+          'Your iPhone can pin cards, search conversations, preview changes and receive private status updates until you disable controls.',
           'It can add and complete tasks, review shifts and start agents on this Mac.',
           'It can also queue messages, steer or stop sessions, answer questions and approve supported actions once. Agents can change files or run commands.',
         ].join('\n\n')
@@ -82,7 +87,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
         { label: state === 'offline' ? 'Connection unavailable' : state === 'connecting' ? 'Connecting…' : 'iPhone paired', enabled: false },
         ...(host.target === 'home' ? [{ label: 'Orbit Home', enabled: false }] : []),
         ...(run ? [{ label: mobileTitle(run), enabled: false }] : []),
-        ...(state === 'offline' ? [{ label: 'Reconnect', click: click('reconnect') }] : []),
+        ...(state === 'offline' || host.retrying ? [{ label: 'Reconnect', click: click('reconnect') }] : []),
         state === 'connecting' ? { label: 'Cancel connection', click: click('cancel') } : { label: 'Revoke iPhone access', click: click('revoke') },
       ]
     }
@@ -113,6 +118,9 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
   return {
     status, act,
     item: (): MenuItemConstructorOptions => ({ label: 'Orbit for iPhone', submenu: submenu() }),
-    stop: () => host.stop(),
+    stop: () => {
+      powerMonitor.off('resume', wake)
+      host.stop()
+    },
   }
 }

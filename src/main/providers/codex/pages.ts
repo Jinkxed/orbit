@@ -9,17 +9,22 @@ export interface Page<T> {
 }
 
 /**
- * Every item of a cursor-paged app-server list, page after page from `page(null)` until a page names no next cursor.
+ * Every item of a cursor-paged app-server list, page after page from `page(null)` through the first match or the last page.
  * Throws, naming `what`, when the server hands back a cursor already followed: the list would loop forever, and what
  * was read so far is not the whole list.
  */
-export async function allPages<T>(what: string, page: (cursor: string | null) => Promise<Page<T>>): Promise<T[]> {
+export async function allPages<T>(what: string, page: (cursor: string | null) => Promise<Page<T>>, signal?: AbortSignal, through?: (item: T) => boolean): Promise<T[]> {
   const items: T[] = []
   const followed = new Set<string>()
   let cursor: string | null = null
   do {
+    signal?.throwIfAborted()
     const next: Page<T> = await page(cursor)
-    for (const item of next.data) items.push(item)
+    signal?.throwIfAborted()
+    for (const item of next.data) {
+      items.push(item)
+      if (through?.(item)) return items
+    }
     cursor = next.nextCursor || null
     if (cursor !== null && followed.has(cursor)) throw new Error(`the codex app-server repeated a page of ${what}`)
     if (cursor !== null) followed.add(cursor)

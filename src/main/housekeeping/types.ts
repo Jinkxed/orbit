@@ -18,6 +18,7 @@ export type HousekeepingTask =
   | 'kind_tasks'
   | 'draft_reviewer'
   | 'test_reviewer'
+  | 'screen_slack'
 export type { HousekeepingBackend } from '../../shared/housekeeping'
 
 export interface HousekeepingResult<T> {

@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { alive, killAll, waitUntil } from '../processes'
 
-async function exerciseWorker(mode: 'hold' | 'disconnect' | 'pass' | 'fail', interrupt?: NodeJS.Signals) {
+async function exerciseWorker(mode: 'signal' | 'hold' | 'disconnect' | 'pass' | 'fail', interrupt?: NodeJS.Signals) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-vitest-worker-'))
   const marker = join(dir, 'worker')
   const runner = spawn(process.execPath, [
@@ -59,7 +59,10 @@ async function exerciseWorker(mode: 'hold' | 'disconnect' | 'pass' | 'fail', int
     const [, ...events] = readMarker()
     return { ...result!, stderr, events }
   } finally {
-    if (runner.pid && runner.exitCode === null && runner.signalCode === null) await killAll([runner.pid])
+    if (runner.pid && runner.exitCode === null && runner.signalCode === null) {
+      stopRunner()
+      await closed
+    }
     if (workerPid) await killAll([workerPid])
     rmSync(dir, { recursive: true, force: true })
   }
@@ -74,15 +77,35 @@ it.each([
 })
 
 it('stops the worker when the IPC channel closes while the runner is still alive', async () => {
-  expect(await exerciseWorker('disconnect')).toMatchObject({ status: 1, signal: null, events: ['disconnect requested'] })
+  const result = await exerciseWorker('disconnect')
+  expect(result.stderr).toMatch(/worker \d+ exited with code 1/)
+  expect(result).toMatchObject({ status: 1, signal: null, events: ['disconnect requested'] })
 })
 
 it('preserves the result of a completed test run', async () => {
-  expect(await exerciseWorker('pass')).toMatchObject({ status: 0, signal: null, events: [] })
+  const result = await exerciseWorker('pass')
+  expect(result.stderr).not.toMatch(/worker \d+ exited/)
+  expect(result).toMatchObject({ status: 0, signal: null, events: [] })
 })
 
 it('preserves assertion failures from a completed test run', async () => {
   const result = await exerciseWorker('fail')
   expect(result).toMatchObject({ status: 1, signal: null, events: [] })
   expect(result.stderr).toContain("expected 'fail' to be 'pass'")
+})
+
+it('reports the signal when a worker dies before it can report an error', async () => {
+  const result = await exerciseWorker('signal')
+  expect(result.status).toBe(1)
+  expect(result.stderr).toMatch(/worker \d+ exited with signal SIGKILL/)
+})
+
+it('spares process groups and pids now belonging to a worker or its runner during cleanup', async () => {
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+  try {
+    await killAll([Number(''), -42, process.pid, process.ppid], 0)
+    expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+  } finally {
+    kill.mockRestore()
+  }
 })

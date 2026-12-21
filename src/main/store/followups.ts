@@ -80,6 +80,7 @@ export const inputExists = (db: DatabaseSync, id: string): boolean => stmt(db, '
  * without reading the record: what ended after that time is new.
  */
 export interface Mark {
+  turnId?: string
   key: string | null
   endedAt: string | null
 }

@@ -242,9 +242,41 @@ function roots(db: DatabaseSync) {
 
 interface Span { start: number; end: number }
 
+/** Closed waits apply across turns. Open ones may be orphaned, so keep their individual
+ * starts: only the first one at or after a turn's original start can block that turn. */
+function indexWaits(waits: WorkPause[]) {
+  const closed: Span[] = []
+  const open: number[] = []
+  for (const { start, end } of waits.sort((a, b) => a.start - b.start)) {
+    if (end === null) {
+      open.push(start)
+      continue
+    }
+    const last = closed.at(-1)
+    if (last && last.end >= start) last.end = Math.max(last.end, end)
+    else if (end > start) closed.push({ start, end })
+  }
+  return { closed, open }
+}
+
+function firstIndex<T>(items: T[], matches: (item: T) => boolean): number {
+  let low = 0
+  let high = items.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (matches(items[mid]!)) high = mid
+    else low = mid + 1
+  }
+  return low
+}
+
 /** Split a worker before combining it with siblings. Nested or simultaneous waits block only once. */
-function active({ start, end, pauses }: Observation, add: (span: Span) => void) {
-  for (const pause of pauses.sort((a, b) => a.start - b.start)) {
+function active({ start, end, pauses }: Observation, waits: Span[], add: (span: Span) => void) {
+  if (pauses.length > 1) pauses.sort((a, b) => a.start - b.start)
+  let i = firstIndex(waits, (w) => w.end > start)
+  let j = 0
+  while (i < waits.length || j < pauses.length) {
+    const pause = j === pauses.length || (i < waits.length && waits[i]!.start < pauses[j]!.start) ? waits[i++]! : pauses[j++]!
     if (pause.start >= end) break
     if (pause.start > start) add({ start, end: pause.start })
     start = Math.max(start, pause.end ?? end)
@@ -288,8 +320,9 @@ export function execution(db: DatabaseSync, from: number, to: number, now: numbe
     observations.push(turn)
   }
   const byWorker = groupBy(observations, (turn) => turn.worker)
-  const waits = groupBy(stmt(db, `SELECT worker, started_at AS start, ended_at AS end
+  const rawWaits = groupBy(stmt(db, `SELECT worker, started_at AS start, ended_at AS end
     FROM agent_waits WHERE started_at < ? AND coalesce(ended_at,?) > ?`).all(to, now, from) as (WorkPause & { worker: string })[], (r) => r.worker)
+  const waits = new Map([...rawWaits].map(([worker, list]) => [worker, indexWaits(list)]))
   const rows = stmt(db, `SELECT t.provider || ':' || t.native_ref AS worker, t.provider || ':' || nullif(t.turn_key,'') AS key,
       t.started_at AS start, t.ended_at AS end, t.timing,
       CASE WHEN t.ended_at IS NULL THEN ${LAST_ACTIVITY} END AS activity,
@@ -326,7 +359,16 @@ export function execution(db: DatabaseSync, from: number, to: number, now: numbe
     const same = turn.key && byKey.get(turn.key)
     if (same) {
       // A copied turn can omit a hook wait observed only on the original.
-      same.pauses.push(...turn.pauses, ...workerWaits(turn.worker, turn.start))
+      same.pauses.push(...turn.pauses)
+      // The canonical turn can have different bounds. Its copy supplies waits from the other worker.
+      const copy = waits.get(turn.worker)
+      if (copy) {
+        addOpenWait(copy.open, turn.start, same.pauses)
+        const { closed } = copy
+        for (let i = firstIndex(closed, (w) => w.end > same.start); i < closed.length && closed[i]!.start < same.end; i++) {
+          same.pauses.push(closed[i]!)
+        }
+      }
       continue
     }
     if (turn.key) byKey.set(turn.key, turn)
@@ -334,22 +376,21 @@ export function execution(db: DatabaseSync, from: number, to: number, now: numbe
   }
   const root = roots(db)
   const groups = new Map<string, Span[]>()
-  function count(turn: Observation) {
+  function addOpenWait(open: number[], start: number, pauses: WorkPause[]) {
+    const at = open[firstIndex(open, (t) => t >= start)]
+    if (at !== undefined) pauses.push({ start: at, end: null })
+  }
+  function count(turn: Observation, worker?: string) {
     // The old prune could remove an open wait by its start. Its turn may extend past the cutoff.
     if (turn.start < waitsSince && turn.end > from) gap()
     const key = root(turn.worker)
     const spans = groups.get(key) ?? []
-    active({ ...turn, start: Math.max(from, turn.start), end: Math.min(to, turn.end) }, (span) => spans.push(span))
+    const shared = worker ? waits.get(worker) : undefined
+    if (shared) addOpenWait(shared.open, turn.start, turn.pauses)
+    active({ ...turn, start: Math.max(from, turn.start), end: Math.min(to, turn.end) }, shared?.closed ?? [], (span) => spans.push(span))
     groups.set(key, spans)
   }
-  function workerWaits(worker: string, start: number) {
-    // A wait orphaned by a crash belongs only to the turn that opened it.
-    return (waits.get(worker) ?? []).filter((w) => w.end !== null || w.start >= start)
-  }
-  for (const turn of observations) {
-    turn.pauses.push(...workerWaits(turn.worker, turn.start))
-    count(turn)
-  }
+  for (const turn of observations) count(turn, turn.worker)
   const jobs = stmt(db, `SELECT provider || ':' || native_ref AS worker, started_at AS start, ended_at AS end,
       provider || ':' || block_key AS key, timing FROM agent_background WHERE started_at<? AND ended_at>?
       ORDER BY ended_at DESC`).all(to, from) as unknown as (Span & { worker: string; key: string; timing: string | null })[]
@@ -362,9 +403,7 @@ export function execution(db: DatabaseSync, from: number, to: number, now: numbe
     // Keep a copied job with the canonical turn that launched it, even if its fork was read first.
     const source = copies.get(job.worker)?.find((t) => t.start <= job.start && job.start < (t.end ?? now))
     const worker = source?.key ? byKey.get(source.key)?.worker ?? job.worker : job.worker
-    const pauses = timing.pauses ?? []
-    if (timing.worker) pauses.push(...workerWaits(timing.worker, job.start))
-    count({ ...job, worker, pauses })
+    count({ ...job, worker, pauses: timing.pauses ?? [] }, timing.worker)
   }
   return { agentMs: unionMs(groups), partial }
 }

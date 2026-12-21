@@ -1,29 +1,45 @@
 import type { WebContents } from 'electron'
 import { httpUrl } from '../shared/urls'
 
-/** Whether url is the app page itself (same protocol, host and path; a hash or query is fine). */
-export function isAppUrl(url: string, appUrl: string): boolean {
+/** Orbit's own page, set once at launch before any window or IPC exists. Until then nothing is Orbit's page. */
+let orbitPage: URL | null = null
+
+/**
+ * Sets Orbit's own page: the page on Orbit's scheme (./appScheme), or the dev server's under a dev launch. A file: URL
+ * is refused, since every local HTML file shares that origin.
+ */
+export function setOrbitPage(url: string): void {
+  const page = new URL(url)
+  if (page.protocol === 'file:') throw new Error('Orbit’s page is never a file: URL')
+  orbitPage = page
+}
+
+/**
+ * Whether url is Orbit's own page (same protocol, host and path; a hash or query is fine): the page on Orbit's scheme,
+ * or the dev server's under a dev launch. Every check that trusts a page (IPC senders, permissions, navigation, a
+ * reload) asks here, so the page moving elsewhere changes one place.
+ */
+export function isOrbitPage(url: string): boolean {
+  if (!orbitPage) return false
   try {
-    const a = new URL(url)
-    const b = new URL(appUrl)
-    return a.protocol === b.protocol && a.host === b.host && a.pathname === b.pathname
+    const u = new URL(url)
+    return u.protocol === orbitPage.protocol && u.host === orbitPage.host && u.pathname === orbitPage.pathname
   } catch {
     return false
   }
 }
 
 /**
- * The renderer shows agent output, so nothing it renders may open a window or navigate the app away from its own
- * page. Every new window is denied; evidence links open in the browser only through openExternalUrl.
+ * The renderer shows agent output, so nothing it renders may open a window, attach a webview or navigate away from
+ * Orbit's page. Applied to every web contents Orbit makes, its window's and any made later. Evidence links open in the
+ * browser only through openExternalUrl.
  */
-export function guardNavigation(
-  contents: Pick<WebContents, 'setWindowOpenHandler' | 'on'>,
-  appUrl: string,
-): void {
+export function guardWebContents(contents: Pick<WebContents, 'setWindowOpenHandler' | 'on'>): void {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', (event, url) => {
-    if (!isAppUrl(url, appUrl)) event.preventDefault()
+    if (!isOrbitPage(url)) event.preventDefault()
   })
+  contents.on('will-attach-webview', (event) => event.preventDefault())
 }
 
 /**
@@ -49,15 +65,11 @@ export async function openPrivacySettings(open: (url: string) => Promise<void>):
 
 /**
  * Calls `onReload` when the window starts loading the app again (a reload): the page's own cleanup never runs then. A
- * navigation guardNavigation blocks (a dropped file, a link) and an in-page one leave the page as it is, so they do not
+ * navigation guardWebContents blocks (a dropped file, a link) and an in-page one leave the page as it is, so they do not
  * count.
  */
-export function onAppReload(
-  contents: Pick<WebContents, 'on'>,
-  appUrl: string,
-  onReload: () => void,
-): void {
+export function onAppReload(contents: Pick<WebContents, 'on'>, onReload: () => void): void {
   contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument && isAppUrl(details.url, appUrl)) onReload()
+    if (details.isMainFrame && !details.isSameDocument && isOrbitPage(details.url)) onReload()
   })
 }

@@ -6,6 +6,17 @@ body,
   background: var(--bg-base);
 }
 
+/* Chromium gives scrollable panels its own bright blue outline. Use a quiet inset
+   keyboard indicator, leaving components' own keyboard styles in charge. */
+:where(div, section, main, nav, aside, article, ul, ol, pre, h1, h2):focus-visible {
+  outline: var(--border-width-thin) solid var(--border-input-controls-primary-hover);
+  outline-offset: calc(-1 * var(--border-width-thin));
+}
+
+:root body [data-pointer-focus]:focus-visible {
+  outline: none;
+}
+
 /* Scrollbars (scrollbars.ts), only where the system draws classic bars (macOS overlay bars already show only while
    scrolling): a styled bar paints only what is styled, so the track stays clear and the thumb shows only on a
    scroller the user is scrolling (data-scrolling), or while the thumb itself is hovered or held. The probe that

@@ -14,7 +14,7 @@ const withClass = (base: string | undefined, className?: string) => (className ?
 function Thumbnail({ src, alt }: { src: string; alt: string }) {
   const [broken, setBroken] = useState(false)
   if (broken) return null
-  return <img src={src} alt={alt} className={styles.image} onError={() => setBroken(true)} />
+  return <img loading="lazy" decoding="async" src={src} alt={alt} className={styles.image} onError={() => setBroken(true)} />
 }
 
 /** Images in a row at thumbnail height. */

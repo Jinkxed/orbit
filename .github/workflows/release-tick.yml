@@ -29,7 +29,6 @@ on:
 
 permissions:
   contents: read
-  actions: write # gh workflow run, and reading the Release workflow's runs
 
 jobs:
   # The release run that started this tick reads as in progress until its last job ends, seconds from now. Waiting is a
@@ -38,6 +37,8 @@ jobs:
     if: ${{ inputs.after }} # empty when started by hand, and absent on a push or the schedule
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read # reads the release run's status
     steps:
       - name: Wait for the release run that started this tick to end
         env:
@@ -66,6 +67,9 @@ jobs:
     if: ${{ !failure() && !cancelled() }} # runs when wait is skipped, which is every tick not started by a release's end
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read # checks out scripts and reads main, the tags and the releases
+      actions: write # reads the Release workflow's runs and starts one (gh workflow run)
     concurrency:
       group: release-tick
       cancel-in-progress: false
@@ -78,7 +82,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: package.json # engines.node, the Node Orbit's Electron ships (cone mode checks out root files)
+          node-version: 24.24.0 # engines.node's 24.x at the patch Orbit's Electron ships
 
       # A repo without every secret a release needs (a fork) starts nothing: release.yml's plan would fail at once.
       # The same check as that plan's. An attempt that failed though GitHub took its start is normally listed by the next

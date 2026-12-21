@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -18,6 +18,17 @@ export const git = async (cwd: string, ...args: string[]): Promise<string> =>
       encoding: 'utf8',
     })
   ).stdout.trim()
+
+/**
+ * Copies a fixture made in `from` (a repository `repo` with the linked worktree `wt`) to `to`, then points the paths git
+ * wrote into it there: the worktree's link to the repository and back, and origin's URL.
+ */
+export function copyFixture(from: string, to: string): void {
+  cpSync(from, to, { recursive: true })
+  for (const file of [join(to, 'wt', '.git'), join(to, 'repo', '.git', 'worktrees', 'wt', 'gitdir'), join(to, 'repo', '.git', 'config')]) {
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(from, to))
+  }
+}
 
 /** Writes `file` in `cwd` and commits it; returns the new HEAD. */
 export async function commitIn(cwd: string, file: string): Promise<string> {

@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { chromium, type Browser, type Page } from 'playwright'
 import { parsePluginTag } from '../src/shared/plugins/manifest'
+import { APP_PAGE_URL } from '../src/main/appScheme'
 import { recordTickets } from '../src/main/store/tickets'
 import { acceptancePaths, ACCEPTANCE_ROOT_PREFIX, FIXTURE_RELEASE_URLS } from '../src/main/plugins/acceptanceMode'
 import { digestOf, GitHubPlugins, MAX_ARCHIVE_BYTES, type GitHubRelease } from '../src/main/plugins/github'
@@ -166,7 +167,7 @@ async function start(): Promise<Page> {
     if (endpoint) {
       browser = await chromium.connectOverCDP(endpoint, { timeout: 10_000 })
       for (let retry = 0; retry < 100; retry++) {
-        const page = browser.contexts().flatMap((context) => context.pages()).find((p) => p.url().startsWith('file:'))
+        const page = browser.contexts().flatMap((context) => context.pages()).find((p) => p.url() === APP_PAGE_URL)
         if (page) {
           page.setDefaultTimeout(8_000)
           await page.getByRole('button', { name: 'Settings', exact: true }).waitFor()

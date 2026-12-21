@@ -58,3 +58,20 @@ it('offers Work separately to a phone with earlier controls', async () => {
   fireEvent.click(await button('Enable Work'))
   expect(act).toHaveBeenCalledWith('enableControls', 3)
 })
+
+it('shows a pending automatic retry as reconnecting with Reconnect and Cancel', async () => {
+  const bridge = createFixtureBridge({ mobile: 'restoring' })
+  vi.spyOn(bridge.mobile, 'status').mockResolvedValue({ state: 'restoring', revision: 4, retrying: true })
+  const act = vi.spyOn(bridge.mobile, 'act').mockResolvedValue(undefined)
+  render(<MobileSettings bridge={bridge} />)
+  expect(await screen.findByText('Reconnecting to your iPhone…')).toBeInTheDocument()
+  expect(await button('Cancel connection')).toBeEnabled()
+  fireEvent.click(await button('Reconnect'))
+  expect(act).toHaveBeenCalledWith('reconnect', 4)
+})
+
+it('offers no Reconnect while a reconnect is already under way', async () => {
+  render(<MobileSettings bridge={createFixtureBridge({ mobile: 'restoring' })} />)
+  expect(await button('Cancel connection')).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull()
+})

@@ -11,6 +11,7 @@ import { jobLabel } from '../../src/shared/jobs'
 import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
 import type { StandingAgent, StandingList } from '../../src/shared/standing'
 import type { BackgroundJob } from '../../src/shared/types'
+import { deferred } from '../deferred'
 import { outsideRow, run } from './helpers'
 
 const NOW = Date.parse('2026-12-04T15:00:00')
@@ -612,7 +613,7 @@ describe('the Agents tab in the app', () => {
     expect(rowNames('Running now').filter((n) => n === 'pnpm test in Reconcile seats')).toHaveLength(1)
     fireEvent.click(within(row).getByRole('button', { name: 'Go to session Reconcile seats' }))
     await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:run:r-seats'))
-    await waitFor(() => expect(document.querySelector('[data-strip-title]')).toHaveTextContent('Reconcile seats'))
+    await waitFor(() => expect(document.querySelector('nav[aria-label="Breadcrumb"] [aria-current="page"]')).toHaveTextContent('Reconcile seats'))
   })
 
   it('Refresh reads the list again, so a read that failed clears once one succeeds, though nothing changed', async () => {
@@ -630,5 +631,47 @@ describe('the Agents tab in the app', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
     await waitFor(() => expect(rowNames('Scheduled')).toEqual(['Morning brief', 'Weekly report', 'Dependency sweep']))
     expect(screen.queryByText('standing store unreadable')).not.toBeInTheDocument()
+  })
+
+  it('Refresh rereads the sources of Running now and keeps a row read failure visible until retry', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const refresh = vi.spyOn(bridge.standing, 'refresh').mockResolvedValue(undefined)
+    const shifts = vi.spyOn(bridge.shifts, 'state')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    await screen.findByRole('region', { name: 'Scheduled' })
+    expect(refresh.mock.calls).toEqual([[false]])
+    const scanned = deferred()
+    const scan = vi.spyOn(bridge.outside, 'scan').mockReturnValueOnce(scanned.promise)
+    const outside = vi.spyOn(bridge.outside, 'list')
+    const sessions = vi.spyOn(bridge.sessions, 'list').mockRejectedValueOnce(new Error('session rows unavailable'))
+    const shiftsReads = shifts.mock.calls.length
+    shifts.mockRejectedValueOnce(new Error('shift state unavailable'))
+    const snapshot = deferred<Awaited<ReturnType<typeof bridge.outside.list>>>()
+    outside.mockReturnValueOnce(snapshot.promise)
+
+    const button = screen.getByRole('button', { name: 'Refresh agents' })
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(refresh).toHaveBeenLastCalledWith(true)
+    expect(scan).toHaveBeenCalledTimes(1)
+    expect(outside).not.toHaveBeenCalled()
+    await act(async () => scanned.resolve())
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    await act(async () => snapshot.resolve([outsideRow({
+      id: 'manual-read',
+      title: 'Index rebuild',
+      jobs: [{ id: 'index', kind: 'shell', name: 'rebuild index', startedAt: recent, activity: null }],
+    })]))
+    expect(await screen.findByRole('listitem', { name: 'rebuild index in Index rebuild' })).toBeInTheDocument()
+    expect(screen.getByText(/session rows unavailable/)).toBeInTheDocument()
+    expect(screen.getByText(/shift state unavailable/)).toBeInTheDocument()
+    expect(outside).toHaveBeenCalledWith(undefined)
+    expect(sessions).toHaveBeenCalledWith(undefined)
+    expect(shifts).toHaveBeenCalledTimes(shiftsReads + 1)
+
+    fireEvent.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'false'))
+    expect(screen.queryByText(/session rows unavailable|shift state unavailable/)).toBeNull()
   })
 })

@@ -19,12 +19,14 @@ files:
 # in app.asar.unpacked, where electron-builder unpacks a module holding a .node file). A rebuild would not recognise them
 # as prebuilt and compile it with node-gyp instead.
 npmRebuild: false
-# Build both mobile helpers before extraResources is copied, for local and release packages alike.
+# Build the icon catalog and both mobile helpers before extraResources is copied, for local and release packages alike.
 beforePack: ./scripts/before-pack.mjs
 # Run keepers run as a background-only bundle of their own nested in Orbit.app, made here before signing.
 afterPack: ./scripts/after-pack.mjs
 # The speech helper is a native executable: it runs from Contents/Resources/bin, never from inside app.asar.
 extraResources:
+  - from: resources/bin/Assets.car
+    to: Assets.car
   - from: resources/bin
     to: bin
     filter: [orbit-pairing, orbit-mobile, Tailcat-LICENSE]
@@ -42,12 +44,17 @@ mac:
   category: public.app-category.developer-tools
   # The bundled orbit-speech helper needs macOS 26.
   minimumSystemVersion: '26.0'
-  icon: build/icon.png
+  icon: resources/bin/AppIcon.icns
   hardenedRuntime: true
-  entitlements: build/entitlements.mac.plist
-  entitlementsInherit: build/entitlements.mac.plist
+  # Signs as electron-builder does, but with each executable's own entitlements (scripts/entitlements.mjs says which
+  # and why), not one set for every nested executable.
+  sign: ./scripts/sign.mjs
   notarize: true
   extendInfo:
+    CFBundleIconName: AppIcon
+    # Squirrel.Mac refuses an update whose CFBundleShortVersionString is lower than the running app's (SQRLUpdater.m
+    # verifyUpdate:fromBundle:, read from the installed app, so it guards updates from the first release that carries it).
+    ElectronSquirrelPreventDowngrades: true
     NSLocalNetworkUsageDescription: Orbit connects to an iPhone you pair with a session.
     NSMicrophoneUsageDescription: Orbit listens to the microphone only while you dictate or talk to a session.
     NSSpeechRecognitionUsageDescription: Orbit transcribes your dictation on this Mac.
@@ -66,6 +73,9 @@ electronFuses:
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
   enableCookieEncryption: true
+  # The packaged page loads from Orbit's own scheme (src/main/appScheme.ts), so file: pages get no privileges past a
+  # browser's: no fetching other files, no service workers, no reach into file: frames.
+  grantFileProtocolExtraPrivileges: false
 dmg:
   # The website links to releases/latest/download/Orbit.dmg. Only the updater ZIP needs a versioned name.
   artifactName: Orbit.dmg

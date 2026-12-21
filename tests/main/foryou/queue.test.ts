@@ -373,6 +373,20 @@ describe('Orbit runs', () => {
     return getRun(db, run.id)!
   }
 
+  it('passes the stored Codex turn id to the next Tasks read, including same-second answers', async () => {
+    const run = { ...newRun(nextRef()), provider: 'codex' as const }
+    const first = turn(61, { turnId: 'first' })
+    const second = turn(61, { turnId: 'second', assistantFinal: 'Second answer' })
+    const readHistory = vi.fn().mockResolvedValueOnce(record([first])).mockResolvedValueOnce(record([first, second]))
+    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
+    hooks.onRunStarted!(run)
+    hooks.onTurnCompleted!(run, 1)
+    await vi.waitFor(() => expect(inputs()).toHaveLength(1))
+    hooks.onTurnCompleted!(run, 2)
+    await vi.waitFor(() => expect(inputs()).toHaveLength(2))
+    expect(readHistory).toHaveBeenLastCalledWith('codex', run.nativeRef, 'first')
+  })
+
   it("a new run's first completed turn is queued, read through its adapter", async () => {
     const nativeRef = nextRef()
     const h = record([turn(1)])

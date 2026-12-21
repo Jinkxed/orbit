@@ -9,11 +9,12 @@ const settle = () => new Promise((r) => setTimeout(r, 0))
  * A guard over a settable turn count whose dialog answers when `answer` or `fail` is called, and whose quit preparation
  * (letting runs go) ends when `letGo` or `failLetGo` is called.
  */
-function setup(active = 2) {
+function setup(active = 2, probe?: () => Promise<boolean>) {
   let turns = active
   let dialog = deferred<QuitChoice>()
   const prep = deferred()
   const deps = {
+    probe,
     activeTurns: () => turns,
     ask: vi.fn(() => {
       dialog = deferred<QuitChoice>()
@@ -48,6 +49,26 @@ function setup(active = 2) {
 }
 
 describe('QuitGuard', () => {
+  it('probes before counting at quit, on choosing idle, and when work ends', async () => {
+    const probe = vi.fn(async () => true)
+    const t = setup(0, probe)
+    t.guard.holds()
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(t.deps.prepare).not.toHaveBeenCalled()
+    t.setTurns(1)
+    await settle()
+    expect(t.deps.ask).toHaveBeenCalledWith(1)
+    await t.answer('idle')
+    expect(probe).toHaveBeenCalledTimes(2)
+    t.setTurns(0)
+    t.guard.turnEnded()
+    expect(probe).toHaveBeenCalledTimes(3)
+    expect(t.deps.quit).not.toHaveBeenCalled()
+    t.guard.activated()
+    await settle()
+    expect(t.deps.quit).not.toHaveBeenCalled()
+  })
+
   it('with no turn running, prepares the quit without asking, holds it meanwhile, then quits and lets the teardown through', async () => {
     const t = setup(0)
     expect(t.guard.quitting).toBe(false)

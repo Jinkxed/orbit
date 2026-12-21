@@ -102,6 +102,46 @@ policy and Gitleaks rules still require maintainer review.
   rewrites his Claude and Codex approval hooks and takes the `orbit://` scheme (it happened on 2026-12-03). A check
   that must exercise LaunchServices copies the app and gives the copy its own bundle id first.
 
+## Performance rules
+
+Orbit's work is proportional to what changed, not to how many sessions exist. Features have put that cost back
+before without breaking anything: each one worked, and each read the whole board again. So a branch that breaks a
+rule below is a regression even when every feature works. Each rule names the tests that fail when the work comes
+back; never weaken or delete one to land a branch. Fix the branch, or take the rule to Chad.
+
+- **A change event names its rows.** `broadcast` carries the run or session ids it is about, and every consumer
+  patches only those rows. An event with no ids makes every consumer reload its whole list, so each one still sent
+  has a comment saying why its rows cannot be known, and `tests/main/layers.test.ts` counts them per file.
+  `tests/main/rowChanges.test.ts`.
+- **Nothing in the main process rebuilds the board on a change event.** The menu bar, the dot, the iPhone and
+  anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).
+  `tests/main/layers.test.ts` lists the files that may use the board readers and how often: a new file or one more
+  read is a decision, written there with its reason. `tests/main/boardProjection.test.ts`.
+- **The window renders what changed.** Unchanged rows keep their identity across reloads
+  (`src/renderer/state/shareRows.ts`) and the actions the app shell hands down are stable, so one changed session
+  renders one card and nothing renders for a session that is not on screen. `tests/renderer/Board.test.tsx`,
+  `tests/renderer/quietUpdates.test.tsx`, `tests/renderer/useOrbit.test.tsx`.
+- **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
+  thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
+  idle terminal is polled slowly, and the preview port check stops behind another page.
+  `tests/renderer/quietUpdates.test.tsx`, `tests/main/tickets/refresh.test.ts`, `tests/main/usage/service.test.ts`,
+  `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
+- **Scans and history reads stop at what changed.** A file event refreshes that file, a history read stops at the
+  stored mark, git reads are shared by every folder of one worktree, and the Codex watcher reads only threads that
+  are active. `tests/main/outside/watcher.test.ts`, `tests/main/providers/history.test.ts`,
+  `tests/main/git/progress.test.ts`, `tests/main/store/agentTurns.test.ts`, `tests/main/keeper/codexWatchIdle.test.ts`.
+- **A process start is counted.** Each one costs most of a second on Chad's Mac (see Commands), so work on a timer
+  or on every change event shares a start already made or skips it. Scheduled Slack checks share one reader per slot
+  and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
+  `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
+- **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the
+  same under any load; a wall-clock assertion fails on this machine for reasons that are not the code's.
+
+A feature that listens to change events, lists sessions or does work on a timer ships with a counting test of its
+own, named under its rule above. To see what a branch costs on a large board, run `node --run bench:board` (20,000
+generated runs; `ORBIT_BENCH_RUNS` sets the size) for the main process, and
+`ORBIT_FIXTURES=1 pnpm build && node scripts/bench-interactions.mjs --busy-home` for the window.
+
 ## Releases
 
 Orbit ships as a signed, notarized Mac app (`com.jinkxed.orbit`, config in `electron-builder.yml`) that updates
@@ -182,7 +222,7 @@ unfinished, whatever state the code is in. `scripts/worktree.mjs` runs each step
    - **Simplify pass** for reuse, simplification, efficiency and altitude. Apply the fixes, then re-verify
      the target behavior: a cleanup that reverts the fix is a regression.
    - **Correctness review.** Fix every confirmed finding. A finding that is really a product or architecture
-     decision goes to Chad instead of looping.
+     decision goes to Chad instead of looping. The review checks the diff against the Performance rules above.
    - Any later change (a fix, a scope change, a `git merge main` that needed conflict resolution) means both
      passes run again on what will actually merge.
 

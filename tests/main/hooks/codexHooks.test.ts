@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { forwarderCommand } from '../../../src/main/hooks/claudeSettings'
 import { codexHookStatus, codexHooksPath, ensureCodexHook, removeCodexHook, trustedHash } from '../../../src/main/hooks/codexHooks'
 
 let root: string
@@ -22,7 +23,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-const COMMAND = "/usr/bin/perl '/o/hooks/orbit-approval-forwarder.pl' '/o/run/approvals.sock' codex 30 # orbit-approval-box"
+const COMMAND = forwarderCommand('/o/run/approvals.sock', 'codex', { approve: 30 })
 const opts = () => ({ hooksPath, configPath, trustPath: join(root, 'orbit', 'hooks', 'codex-trust.json') })
 /** Codex's config with `hash` trusted for group `index` of the hooks file, as Codex writes it once Chad trusts it. */
 const trusted = (hash: string, index = 0) =>
@@ -150,6 +151,27 @@ describe('ensureCodexHook', () => {
     trusted('sha256:new')
     expect(await codexHookStatus(opts())).toBe('installed')
     expect(await ensureCodexHook({ ...opts(), command: moved, timeout: 40 })).toBe('installed')
+  })
+
+  it('upgrading from an entry that ran the forwarder file: one inline entry in its place, needing trust once, and again only when a build changes the forwarder', async () => {
+    const command = "/usr/bin/perl '/o/hooks/orbit-approval-forwarder.pl' '/o/run/approvals.sock' codex approve 30 # orbit-approval-box trust-0123abcd"
+    const fileEntry = { matcher: '*', hooks: [{ type: 'command', command, timeout: 40 }] }
+    writeFileSync(hooksPath, JSON.stringify({ ...OTHER, hooks: { ...OTHER.hooks, PermissionRequest: [...OTHER.hooks.PermissionRequest, fileEntry] } }))
+    const inline = COMMAND
+    expect(await ensureCodexHook({ ...opts(), command: inline, timeout: 40 })).toBe('needs_trust')
+    expect(read().hooks['PermissionRequest']).toEqual([...OTHER.hooks.PermissionRequest, { matcher: '*', hooks: [{ type: 'command', command: expect.stringMatching(/ trust-[0-9a-f]{8}$/), timeout: 40 }] }])
+    expect(read().hooks['Stop']).toEqual(OTHER.hooks.Stop)
+    expect(orbitCommand().startsWith(`${inline} trust-`)).toBe(true)
+    codexTrusts(1)
+    expect(await codexHookStatus(opts())).toBe('installed')
+    expect(await ensureCodexHook({ ...opts(), command: inline, timeout: 40 })).toBe('installed')
+    // A later build bundles a changed forwarder: its command differs, so Codex's trust no longer covers it.
+    const changed = inline.replace(/'[A-Za-z0-9+/=]{100,}'/, `'${Buffer.from('# a later forwarder\n').toString('base64')}'`)
+    expect(changed).not.toBe(inline)
+    expect(await ensureCodexHook({ ...opts(), command: changed, timeout: 40 })).toBe('needs_trust')
+    expect(await codexHookStatus(opts())).toBe('needs_trust')
+    codexTrusts(1)
+    expect(await codexHookStatus(opts())).toBe('installed')
   })
 
   it('needs trust when the entry changed since the trust Orbit saw, even without Orbit making the change', async () => {

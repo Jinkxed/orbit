@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watchFixture } from '../watchFixture'
+import type { SettingKey } from '../../src/shared/settingKeys'
 
 const windows: { setBackgroundColor: (c: string) => void }[] = []
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => windows }, nativeTheme: { themeSource: 'system', shouldUseDarkColors: true } }))
@@ -90,10 +91,10 @@ describe('watchThemes', () => {
 describe('startThemes', () => {
   const theme = nativeTheme as { themeSource: string; shouldUseDarkColors: boolean }
   /** A launch on a Mac in `kind` over a store holding `settings`: what it leaves stored, and the native theme it pins. */
-  function launch(kind: 'light' | 'dark', settings: Record<string, string> = {}) {
+  function launch(kind: 'light' | 'dark', settings: Partial<Record<SettingKey, string>> = {}) {
     const db = openDb(dbPath())
     try {
-      for (const [key, value] of Object.entries(settings)) setSetting(db, key, value)
+      for (const [key, value] of Object.entries(settings) as [SettingKey, string][]) setSetting(db, key, value)
       theme.themeSource = 'system'
       theme.shouldUseDarkColors = kind === 'dark'
       startThemes(db)

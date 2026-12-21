@@ -34,8 +34,9 @@ on:
         type: string
         default: ''
 
+# Read-only by default. Only the mac job, which publishes, may write contents, and the tick job may start the tick.
 permissions:
-  contents: write # the publish step creates the release and its tag, and uploads the dmg, zip and latest-mac.yml here
+  contents: read
 
 # Dry runs queue apart from releases: one must neither replace a pending release nor hold the slot a release waits for.
 concurrency:
@@ -81,7 +82,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !inputs.dry_run }}
         with:
-          node-version-file: package.json # engines.node, the Node Orbit's Electron ships
+          node-version: 24.24.0 # engines.node's 24.x at the patch Orbit's Electron ships
 
       - name: See whether main's head is already released
         id: head
@@ -105,6 +106,10 @@ jobs:
     if: ${{ inputs.dry_run || inputs.bump != 'patch' || needs.plan.outputs.released == '' }}
     runs-on: macos-26 # the speech helper uses the macOS 26 SDK (SpeechAnalyzer)
     timeout-minutes: 60
+    # The publish step creates the release and its tag and uploads the dmg, zip and latest-mac.yml. A dry run gets the
+    # same token: `permissions` takes no expressions, and build, sign and publish stay one job.
+    permissions:
+      contents: write
     steps:
       # A release checks out main as it stands now, not as it stood when the run was asked for (github.sha).
       - name: Check out the source
@@ -118,7 +123,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: package.json
+          node-version: 24.24.0 # engines.node's 24.x at the patch Orbit's Electron ships
           cache: pnpm
 
       # Packaging builds the mobile helper with the toolchain pinned in scripts/build-mobile.sh.
@@ -221,17 +226,47 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/notary.p8"
 
-      - name: Check the signature and notarization before anything is published
-        if: ${{ !inputs.dry_run }}
+      # The updater ZIP is checked as installed copies will get it: its digest and size against latest-mac.yml, then the
+      # app inside for its version, bundle id, downgrade guard and fuses, and, in a release, its signing team, signature,
+      # Gatekeeper and notarization ticket (scripts/verify-update-zip.mjs). The app beside it and the dmg are checked as
+      # before. A dry run of a branch or tag from before the script checks nothing here, and says so.
+      - name: Check the updater ZIP, the signatures and notarization before anything is published
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TEAM_ID: 326USGX58V # the Apple team of the Developer ID certificate in CSC_LINK; a fork that signs puts its own
         run: |
-          app="dist/mac-arm64/Orbit.app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          spctl --assess --type exec --verbose "$app"
-          xcrun stapler validate "$app"
-          dmg=$(ls dist/*.dmg)
-          codesign --verify --verbose=2 "$dmg"
-          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
-          xcrun stapler validate "$dmg"
+          if [[ "$DRY_RUN" == "true" && ! -f scripts/verify-update-zip.mjs ]]; then
+            echo "::notice::this ref has no scripts/verify-update-zip.mjs, so its updater ZIP is not checked"
+          elif [[ "$DRY_RUN" == "true" ]]; then
+            node scripts/verify-update-zip.mjs dist "$VERSION" "$RUNNER_TEMP/update" --unsigned
+          else
+            node scripts/verify-update-zip.mjs dist "$VERSION" "$RUNNER_TEMP/update" --team "$TEAM_ID"
+            app="dist/mac-arm64/Orbit.app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            spctl --assess --type exec --verbose "$app"
+            xcrun stapler validate "$app"
+            dmg=$(ls dist/*.dmg)
+            codesign --verify --verbose=2 "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+            xcrun stapler validate "$dmg"
+          fi
+
+      # The app as installed copies get it (the updater ZIP the step above extracted) is launched once in its smoke mode,
+      # on a temp data folder of its own: its window, store, IPC, page and a shell in the terminal host (node-pty in a
+      # utility process) must all work, and it must exit 0 by itself (scripts/launch-check.mjs). A release whose signed
+      # app does not start publishes nothing; a dry run launches its unsigned app the same way. The check ends when the
+      # app exits; the step's limit only stops a launch that hangs. A dry run of a branch or tag from before the script
+      # launches nothing, and says so.
+      - name: Launch the app once before anything is published
+        timeout-minutes: 10
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$DRY_RUN" == "true" && ! -f scripts/launch-check.mjs ]]; then
+            echo "::notice::this ref has no scripts/launch-check.mjs, so its app is not launched"
+            exit 0
+          fi
+          node scripts/launch-check.mjs "$RUNNER_TEMP/update/Orbit.app"
 
       - name: List the release files
         run: |
@@ -254,6 +289,9 @@ jobs:
           fi
           cat "$RUNNER_TEMP/notes.md"
 
+      # gh creates the release as a draft, uploads every file to it, then publishes it (deleting the draft when an upload
+      # or the publish fails), so with immutable releases every asset is in place before the release and its tag lock.
+      # Nothing after this step changes the release, its assets or its tag.
       # gh creates the tag with the release, on SHA. A tag of that name made during the build is refused first: gh
       # would publish onto it and ignore --target. One failure gh cannot explain: GitHub answers 404 or 403 when a
       # change under .github/workflows reached main during the build, because this token may not tag a commit whose
@@ -271,6 +309,23 @@ jobs:
             echo "::error::Publishing $TAG failed for the reason gh gave above. If it is a 404 or 403, main changed a file under .github/workflows during this build and GitHub will not let this run tag the commit it built: nothing was tagged, and the next release run has the change. Otherwise look for a draft of $TAG among the releases and delete it before the next run."
             exit 1
           fi
+
+      # Reads only. The published release's tag must be on the commit this run built: an installed copy updates to what
+      # the tag's release holds, and the notes and the history describe SHA.
+      - name: Check the tag is on the commit this run built
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha) && break
+            sleep 10
+          done
+          if [[ "$tagged" != "$SHA" ]]; then
+            echo "::error::$TAG is on ${tagged:-no commit that could be read}, not on $SHA, the commit this run built and published. The release is out and immutable: find out how the tag moved before anything else is released."
+            exit 1
+          fi
+          echo "$TAG is on $SHA"
 
   # Every release run that ends, failed or not, starts the release tick, which waits for this run to finish before it
   # decides (release-tick.yml says why). A run cancelled by hand starts none, so cancelling stops releases until the next

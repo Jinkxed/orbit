@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import { HoverTooltip, Text } from '@orbit/design-system'
 import { PROVIDERS } from '../../shared/types'
 import { severityOf, type ProviderUsage, type UsageKind } from '../../shared/usage'
@@ -6,6 +7,7 @@ import { PROVIDER_NAME } from '../../shared/providerNames'
 import { useNow } from '../state/useNow'
 import { checkedLine, failedLine, SEVERITY_TONE, windowLine } from './format'
 import { RatioChip } from './RatioChip'
+import { followTerminal } from './terminalHeight'
 import { useWeekHours } from './useWeekHours'
 import { useUsage } from './useUsage'
 import styles from './UsageCorner.module.css'
@@ -37,10 +39,30 @@ export function UsageCorner({ hidden = false, footer = false }: { hidden?: boole
   const hours = useWeekHours()
   const now = useNow(CHECKED_TICK_MS)
   const shown = usage ? PROVIDERS.flatMap((p) => usage[p] ?? []) : []
-  if (!hours && shown.length === 0) return null
+  const visible = !!hours || shown.length > 0
+  const row = useRef<HTMLDivElement>(null)
+  // Only the part floating beside the composer needs a band. When usage takes its own row the
+  // frame is as tall as the figures. Observe both so a layout switch with identical text still counts.
+  useLayoutEffect(() => {
+    const figures = row.current
+    const frame = figures?.parentElement
+    const area = frame?.parentElement
+    if (!figures || !frame || !area || footer) return
+    const stopFollowing = followTerminal(figures)
+    const measure = () => area.style.setProperty('--usage-height', `${figures.offsetHeight - frame.offsetHeight}px`)
+    const observer = new ResizeObserver(measure)
+    observer.observe(figures)
+    observer.observe(frame)
+    return () => {
+      observer.disconnect()
+      stopFollowing()
+      area.style.removeProperty('--usage-height')
+    }
+  }, [visible, footer])
+  if (!visible) return null
   return (
     <div className={footer ? styles.footer : styles.frame} hidden={hidden}>
-      <div role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
+      <div ref={row} role="group" aria-label="Usage" className={footer ? styles.row : styles.corner}>
         {hours && <RatioChip hours={hours} />}
         {shown.map((u) => (
           <UsageItem key={u.provider} usage={u} now={now} />

@@ -6,8 +6,9 @@ import { type ModelMention, modelMentions } from '../../shared/modelNames'
 import { type ModelInfo, modelKey, modelLabel } from '../../shared/models'
 import { FENCED_BLOCK } from '../../shared/parseMarkdown'
 import { expandHome, isOrbitDriven } from '../../shared/outside'
-import type { AgentChoice, Provider, Run } from '../../shared/types'
+import type { AgentChoice, CliProvider, Provider, Run } from '../../shared/types'
 import { mayTouchInBackground } from '../backgroundAccess'
+import { proposeStart } from '../managedRequests'
 import { directoryIdentity, isInside, orbitHome, realOrSelf } from '../paths'
 import type { DeliveryGuard } from '../providers/types'
 import { recentFolders } from '../sessions'
@@ -65,11 +66,12 @@ function checkProject(grant: ProjectGrant) {
 }
 
 /**
- * What the user typed in Orbit's composer in this conversation, while the live turn is one such message began
- * (currentComposerRequest). Only these words approve a side session: its project from any of the texts (oldest first),
- * its model from `mentions`, the model names in the message that began the turn and, when that one is a short
- * reaffirmation ("try now", "yes, do it"), in the ones it reaffirms, newest first. Text the user pasted counts as their
- * own, as typed text does; fenced code and quoted lines are left out: they mark someone else's words.
+ * The user's request this turn, while the live turn is one their message in Orbit's composer began
+ * (currentComposerRequest): that message and, when it is a short reaffirmation ("try now", "yes, do it"), the user's
+ * message right before it, if they sent that one from the composer too. Only these words approve a side session: its
+ * project from `texts`, its model from `mentions` (each text's model names), both newest first. What the user said
+ * earlier in the conversation approves nothing now. Text the user pasted counts as their own, as typed text does;
+ * fenced code and quoted lines are left out: they mark someone else's words.
  */
 export interface UserWords {
   seq: number
@@ -78,20 +80,9 @@ export interface UserWords {
   mentions: ModelMention[][]
 }
 
-/** A message that only says to go ahead: no model names, a few words. */
+/** A message that only says to go ahead: a few words, no model names, counted as sent (fenced or quoted text included). */
 const REAFFIRMS_WORDS = 6
-const reaffirms = (text: string, mentions: ModelMention[]) => !mentions.length && text.trim().split(/\s+/).length <= REAFFIRMS_WORDS
-
-/** The newest message's model names, and those of each message a run of reaffirmations right after it points back to. */
-function approvingMentions(texts: string[]): ModelMention[][] {
-  const approving: ModelMention[][] = []
-  for (let i = texts.length - 1; i >= 0; i--) {
-    const mentions = modelMentions(texts[i]!)
-    approving.push(mentions)
-    if (!reaffirms(texts[i]!, mentions)) break
-  }
-  return approving
-}
+const reaffirms = (sent: string) => sent.trim().split(/\s+/).length <= REAFFIRMS_WORDS && !modelMentions(sent).length
 
 const CARRIED = [FENCED_BLOCK, /^[ \t]*>.*$/gmu]
 const ownWords = (text: string) => CARRIED.reduce((left, pattern) => left.replace(pattern, ' '), text)
@@ -99,14 +90,15 @@ const ownWords = (text: string) => CARRIED.reduce((left, pattern) => left.replac
 export function userWords(db: DatabaseSync, run: Run): UserWords | undefined {
   const current = currentComposerRequest(db, run)
   if (!current) return
-  // The instr() test skips parsing the payloads (assistant replies above all) that carry no composer text.
-  const rows = stmt(db, `SELECT json_extract(payload, '$.composerRequest') AS request FROM events
-    WHERE run_id = ? AND seq <= ? AND type = 'message' AND instr(payload, '"composerRequest"') > 0
-      AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL
-      AND json_extract(payload, '$.composerRequest') IS NOT NULL
-    ORDER BY seq`).all(run.id, current.seq) as { request: string }[]
-  const texts = rows.map(({ request }) => ownWords(request))
-  return { ...current, texts, mentions: approvingMentions(texts) }
+  // The message that began the turn and the user's message before it. One the composer did not send (another
+  // session's, a slash command) has no request: a reaffirmation reaches no further back than it.
+  const [asked, before] = (stmt(db, `SELECT json_extract(payload, '$.composerRequest') AS request FROM events
+    WHERE run_id = ? AND seq <= ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+      AND json_extract(payload, '$.historical') IS NULL
+    ORDER BY seq DESC LIMIT 2`).all(run.id, current.seq) as { request: string | null }[]).map(({ request }) => request)
+  const requests = [asked!, ...(before && reaffirms(asked!) ? [before] : [])]
+  const texts = requests.map(ownWords)
+  return { ...current, texts, mentions: texts.map(modelMentions) }
 }
 
 /** Whether the user named exactly this provider's model, by any of its names (modelNames.ts). */
@@ -165,55 +157,84 @@ function userNamedProject(words: UserWords, folder: string, names: string[], hom
   })
 }
 
+/** How long a start proposal waits on the user, at most: as long as a managed agent request. */
+const PROPOSAL_LIFETIME_MS = 30 * 60_000
+/** What a proposal leaves of its call's time limit for the launch after the user approves (process starts can queue). */
+const LAUNCH_ALLOWANCE_MS = 60_000
+
 /**
- * Starts a fenced side session outside its parent's folder, or refuses in one sentence saying what would make it work:
- * a cross-provider child, in a turn the user began from Orbit's composer, on a model and in a project the user named in
- * this conversation. Returns the grant, rechecked before creating the child and before every turn delivered to it (the
- * same user turn, the same folder) and recorded for the parent's later sends (directedChildGuard).
+ * Starts a fenced side session (Codex or Antigravity, or any child of one) outside its parent's folder. The folder
+ * follows the scope of the request: a project the user named in the message that began a turn from Orbit's composer, or
+ * one it reaffirms (UserWords), is their approval; any other becomes a proposal the user approves in the parent's
+ * composer (a click, or a typed "yes") while this call waits, and declined, it is refused. Automatic workers stay in
+ * their lead's folder. Returns the grant, rechecked before creating the child and before every turn delivered to it,
+ * and recorded for the parent's later sends (directedChildGuard).
  */
-export function directedStart(
+export async function directedStart(
   db: DatabaseSync,
   parent: Run & { nativeRef: string },
   choice: Pick<AgentChoice, 'provider' | 'model'>,
   words: UserWords | undefined,
-  start: { folder: string; given?: string; home: string; outsideFence: Error },
+  start: { folder: string; given?: string; home: string; prompt: string; worker: boolean; lifetimeMs: number },
   signal?: AbortSignal,
 ) {
-  const { folder, given, home, outsideFence } = start
-  if (choice.provider === parent.provider) throw outsideFence
-  const side = `a ${modelLabel(choice.model, choice.provider)} side session`
-  if (!words) throw new Error(`${side} can start outside this session's folder only in a turn the user began from Orbit's composer, so ask the user to reply there.`)
-  if (!userNamedModel(words, choice)) throw new Error(`${folder} is outside this session's folder, so ${side} can start there only if the user named that model in their request: ask the user which model to use.`)
+  const { folder, given, home } = start
+  if (start.worker) throw new Error(`Automatic workers work only in this session's folder (${parent.folder}) or inside it: do this part yourself.`)
+  if (isInside(realOrSelf(orbitHome()), folder)) throw new Error(`${folder} is Orbit's own data, so a side session cannot work from it.`)
+  const identity = projectIdentity(folder)
+  if (!identity) throw new Error(`${folder} cannot be read as a project folder.`)
+  const grant = { folder, identity }
   // A name counts only for a folder in session history (the folder's own, or the bare name the agent gave, which
   // resolveChildProject matched to it, perhaps through an alias); any other folder the user must give by its path.
   const known = recentFolders(db, 'background', Infinity, (path) => realOrSelf(path) === folder).length > 0
   const names = known ? [folder, ...(given && !/^[~/]/.test(given) ? [given] : [])] : []
-  if (!userNamedProject(words, folder, names, home)) {
-    throw new Error(`${folder} is outside this session's folder, so ${side} can start there only once the user names that project in this conversation: ask the user to confirm it by name or path.`)
+  if (words && userNamedProject(words, folder, names, home)) {
+    const { seq, turnSeq } = words
+    return childGrant(db, parent, grant, seq, (live) => {
+      const current = currentComposerRequest(db, live)
+      if (current?.turnSeq !== turnSeq || current.seq !== seq) throw new Error('The user request changed before the side session started.')
+    }, signal)
   }
-  const directed = approveChildProject(db, parent, words, folder, signal)
-  if (!directed) throw outsideFence
-  return directed
+  const label = modelLabel(choice.model, choice.provider)
+  // Only a session the user works in from Orbit's composer shows a proposal; a shift runs with no one to approve it.
+  if (parent.origin !== 'orbit' || stmt(db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)) {
+    throw new Error(`${folder} is outside this session's folder, so a ${label} side session can start there only if the user names that project in their message: ask the user to name it, or give its path, in their reply.`)
+  }
+  // The whole task: the user approves what the side session will be told, so the card shows all of it.
+  const outcome = await proposeStart(db, parent.id, {
+    provider: choice.provider as CliProvider, model: label, folder, task: start.prompt.trim(),
+  }, Math.min(PROPOSAL_LIFETIME_MS, Math.max(0, start.lifetimeMs - LAUNCH_ALLOWANCE_MS)), signal)
+  signal?.throwIfAborted()
+  if (outcome !== 'accepted') {
+    throw new Error(outcome === 'dismissed'
+      ? `The user declined starting a ${label} side session in ${folder}. Do not ask again unless they bring it up.`
+      : `The user did not approve starting a ${label} side session in ${folder} in time: ask them whether to start it there.`)
+  }
+  // Each approval is its own request: a value no composer message's sequence number can take.
+  return childGrant(db, parent, grant, -Date.now() * 1000 - (proposalCount++ % 1000), (live) => {
+    if (live.stopping) throw new Error('This session stopped before the side session started.')
+  }, signal)
 }
 
-/** The grant for a directed start; undefined for Orbit's own data folder or a folder whose identity cannot be read. */
-function approveChildProject(db: DatabaseSync, parent: Run & { nativeRef: string }, words: UserWords, folder: string, signal?: AbortSignal) {
-  if (isInside(realOrSelf(orbitHome()), folder)) return
-  const identity = projectIdentity(folder)
-  if (!identity) return
-  const grant = { folder, identity }
-  const { seq, turnSeq } = words
+let proposalCount = 0
+
+/**
+ * The grant for a directed start: the parent as it was (its session, folder and permissions), still the same request
+ * (`current`, given the parent as it is now), and the project folder the same one.
+ */
+function childGrant(
+  db: DatabaseSync, parent: Run & { nativeRef: string }, grant: ProjectGrant, requestSeq: number, current: (live: Run) => void, signal?: AbortSignal,
+) {
   let creation: 'pending' | 'creating' | 'cancelled' = 'pending'
   const check = () => {
     signal?.throwIfAborted()
     if (creation === 'cancelled') throw new Error('The earlier side session launch ended before creation.')
     const live = getRun(db, parent.id)
-    const current = live && currentComposerRequest(db, live)
     if (!live || live.nativeRef !== parent.nativeRef || live.folder !== parent.folder ||
-        live.permissionProfile !== parent.permissionProfile || current?.turnSeq !== turnSeq ||
-        current.seq !== seq || stmt(db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)) {
+        live.permissionProfile !== parent.permissionProfile || stmt(db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)) {
       throw new Error('The user request changed before the side session started.')
     }
+    current(live)
     assertNotWorker(db, parent.id)
     checkProject(grant)
   }
@@ -230,7 +251,7 @@ function approveChildProject(db: DatabaseSync, parent: Run & { nativeRef: string
       const inserted = stmt(db, `INSERT INTO directed_child_projects
         (run_id, parent_key, request_run_id, request_seq, provider, folder, identity) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (request_run_id, request_seq, provider, folder) DO NOTHING`)
-        .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, seq, child.provider, folder, identity)
+        .run(child.id, sessionRefKey(parent.provider, parent.nativeRef), parent.id, requestSeq, child.provider, grant.folder, grant.identity)
       if (inserted.changes === 0) throw new Error('This request already started a child for this provider and project. Check its session in Orbit.')
       reserved = child.id
     },

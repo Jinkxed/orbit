@@ -47,6 +47,8 @@ const orbit: OrbitBridge = {
   },
   runs: {
     continue: (runId, text, images, command) => ipcRenderer.invoke('orbit:runs:continue', runId, text, images, command),
+    proposals: (runId) => ipcRenderer.invoke('orbit:runs:proposals', runId),
+    answerProposal: (runId, id, accept) => ipcRenderer.invoke('orbit:runs:answerProposal', runId, id, accept),
     setFast: (runId, fast) => ipcRenderer.invoke('orbit:runs:setFast', runId, fast),
     setEffort: (runId, effort) => ipcRenderer.invoke('orbit:runs:setEffort', runId, effort),
     setModel: (runId, model) => ipcRenderer.invoke('orbit:runs:setModel', runId, model),
@@ -117,7 +119,7 @@ const orbit: OrbitBridge = {
     full: (approvalId) => ipcRenderer.invoke('orbit:approvals:full', approvalId),
   },
   outside: {
-    list: () => ipcRenderer.invoke('orbit:outside:list'),
+    list: (ids) => ipcRenderer.invoke('orbit:outside:list', ids),
     dismiss: (id) => ipcRenderer.invoke('orbit:outside:dismiss', id),
     setDone: (id, done) => ipcRenderer.invoke('orbit:outside:setDone', id, done),
     open: (id) => ipcRenderer.invoke('orbit:outside:open', id),
@@ -199,7 +201,7 @@ const orbit: OrbitBridge = {
     list: () => ipcRenderer.invoke('orbit:portable:list'),
     save: (d, previous, imported) => ipcRenderer.invoke('orbit:portable:save', d, previous, imported),
     managed: {
-      conversation: (id) => ipcRenderer.invoke('orbit:managed:conversation', id),
+      conversation: (id, requestOnly) => ipcRenderer.invoke('orbit:managed:conversation', id, requestOnly),
       answer: (id, request, accept) => ipcRenderer.invoke('orbit:managed:answer', id, request, accept),
       state: (ref, runId) => ipcRenderer.invoke('orbit:managed:state', ref, runId),
       chooseFolder: () => ipcRenderer.invoke('orbit:managed:folder'),
@@ -260,7 +262,7 @@ const orbit: OrbitBridge = {
       }
     },
   },
-  search: (query) => ipcRenderer.invoke('orbit:search', query),
+  search: (query, folder) => ipcRenderer.invoke('orbit:search', query, folder),
   openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
   openLink: (href, folder) => ipcRenderer.invoke('orbit:openLink', href, folder),
   revealLink: (href, folder) => ipcRenderer.invoke('orbit:revealLink', href, folder),
@@ -297,6 +299,7 @@ const orbit: OrbitBridge = {
     close: (id) => ipcRenderer.invoke('orbit:terminals:close', id),
     input: (id, data) => ipcRenderer.send('orbit:terminals:input', id, data),
     resize: (id, cols, rows) => ipcRenderer.send('orbit:terminals:resize', id, cols, rows),
+    visible: (id, visible) => ipcRenderer.send('orbit:terminals:visible', id, visible),
     flow: (id, paused) => ipcRenderer.send('orbit:terminals:flow', id, paused),
     menu: (id, hasSelection, anchor) => ipcRenderer.send('orbit:terminals:menu', id, hasSelection, anchor),
     copyText: (token, text) => ipcRenderer.send('orbit:terminals:copyText', token, text),

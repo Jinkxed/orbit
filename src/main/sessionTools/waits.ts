@@ -3,12 +3,13 @@
  * wait_for_session): on the run, never on a clock of Orbit's. A wait ends when the side session's turn ends (it
  * finished, failed or was stopped), when it needs the user (an approval or a question card: blocking the caller then
  * would hold a Working card on work no agent can move), when a composer reply queues behind the caller,
- * or when the caller's own turn ends (Stop, a failure). It is checked again on every run change and once at the
+ * or when the caller's own turn ends (Stop, a failure). It is checked again when either run changes and once at the
  * start, so a turn that ended before the wait began ends it at once. The one clock is the caller's CLI's: a call may
  * take only so long there (launch.ts CALL_LIMIT_S), so a wait that reaches it answers that the side session is still
  * working, rather than be cut off with nothing.
  */
 import type { DatabaseSync } from 'node:sqlite'
+import { hasManagedReview } from '../managedRequests'
 import type { RunSupervisor } from '../supervisor'
 import { recordWait } from '../store/agentTurns'
 import { sessionCardKey } from '../../shared/board'
@@ -18,7 +19,7 @@ import type { NeedsYouReason, Run } from '../../shared/types'
 import { deliverySince, finalAnswerSince, getRun, lastEventSeq, lastMessageSeq, openPendingKinds } from '../store/runs'
 
 /** What the user answers on a card mid-turn: an approval or a question (one asked in text is a turn that ended). */
-export type CardReason = Exclude<NeedsYouReason, 'text'>
+export type CardReason = Exclude<NeedsYouReason, 'text'> | 'managed'
 
 /** Where a waited-on turn stands once the wait ends. */
 export type TurnOutcome =
@@ -46,7 +47,7 @@ interface Wait {
   done(end: WaitEnd): void
 }
 
-/** The waits under way, checked again on every run change (changed) and ended with their caller's turn (turnEnded). */
+/** The waits under way, checked again when either run changes (changed) and ended with their caller's turn (turnEnded). */
 export class TurnWaits {
   private readonly waits = new Set<Wait>()
   private closed = false
@@ -94,6 +95,7 @@ export class TurnWaits {
 
   /** held, but for a message on its way: a wait is on one turn, and work queued behind it is not that turn's. */
   private holds(run: Run): CardReason | 'working' | null {
+    if (hasManagedReview(this.db, run.id)) return 'managed'
     const reason = runWaitingReason(run, openPendingKinds(this.db, [run.id]).get(run.id) ?? [])
     if (reason && reason !== 'text') return reason
     // As the board judges it: one Orbit only observes (a terminal's) works while its record and process say so.
@@ -179,9 +181,10 @@ export class TurnWaits {
     return this.waits.size
   }
 
-  /** A run changed: every wait is checked again. One whose check throws ends with it, never leaving its caller blocked. */
-  changed(): void {
+  /** Check waits involving the changed run. One whose check throws ends with it, never leaving its caller blocked. */
+  changed(runId?: string): void {
     for (const wait of [...this.waits]) {
+      if (runId !== undefined && runId !== wait.caller && runId !== wait.child) continue
       try {
         // A caller Orbit only observes (Claude's TUI in a terminal) gets no turnEnded: its turn ending ends its waits here.
         if (!this.callerInTurn(wait.caller)) {

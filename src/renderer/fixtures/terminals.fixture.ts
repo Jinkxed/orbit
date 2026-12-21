@@ -87,6 +87,7 @@ export function fixtureTerminals(emit: (e: ChangeEvent) => void): OrbitBridge['t
       }
     },
     resize: () => {},
+    visible: () => {},
     flow: () => {},
     menu: () => {},
     copyText: () => {},

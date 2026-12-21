@@ -18,6 +18,11 @@
   overflow-x: auto;
 }
 
+/* The board scrolls sideways and therefore clips vertically. Even with just one card, give its two menu rows room. */
+.board:has(.iconActions [data-open]) {
+  min-height: 224px;
+}
+
 /* The folded column: its expand icon, column icon and count stacked, then its name running up the strip. The whole
    strip is the button, quiet at rest (no fill) and brightening on hover. */
 .strip {
@@ -118,6 +123,10 @@
 /* A session card drags onto another to group them. */
 .card[draggable='true'] {
   cursor: grab;
+}
+
+.board .card {
+  background: var(--bg-base);
 }
 
 .card {
@@ -224,10 +233,60 @@
   align-self: stretch;
 }
 
-/* A session's title opens its thread in Orbit: the button takes the band's width up to the host mark and out-arrow,
-   which are their own buttons beside it. */
+/* A session's title takes the band up to its actions. Keep them on a second line if a ticket crowds it out. */
+.band:has(.iconActions) {
+  flex-wrap: wrap;
+}
+
+.band .iconActions {
+  margin-block: calc(-1 * var(--padding-xs));
+  align-items: center;
+}
+
+.menuItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.review {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-md);
+  align-items: center;
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  padding-top: var(--padding-sm);
+}
+
+.review .open {
+  flex: 1 1 18ch;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-md);
+  color: var(--fg-tertiary);
+}
+
+.review .open > svg,
+.reviewReason,
+.reviewLink {
+  flex: none;
+}
+
+.reviewLink.reviewLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  margin-left: auto;
+  color: var(--status-needs-you);
+}
+
+.review .open:hover .reviewLink {
+  text-decoration: underline;
+}
+
 .bandOpen.bandOpen {
   flex: 1;
+  min-width: 5ch;
   flex-direction: row;
   align-items: center;
   gap: var(--gap-md);
@@ -249,7 +308,7 @@
   background: color-mix(in srgb, var(--fg-accent-lilac) 18%, transparent);
 }
 
-/* Its "New", beside the host mark: the theme's text on a stronger step of the band's lilac, so it stands out on it.
+/* Its "New", beside the title: the theme's text on a stronger step of the band's lilac, so it stands out on it.
    Tripled to outrank the Tag's own `[data-color]` colors, whichever stylesheet loads last. */
 .newTag.newTag.newTag {
   flex-shrink: 0;
@@ -296,6 +355,15 @@
   min-width: 10ch;
 }
 
+/* Keep the host with the folder. Let approvals and counts wrap before a git state runs out of space. */
+.details {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  flex: 1 1 0;
+  min-width: min(100%, 17ch);
+}
+
 .meta > svg {
   flex-shrink: 0;
 }
@@ -327,20 +395,20 @@
 }
 
 .statusLabel {
+  /* A surrounding Text may set a quieter tone. Keep the words in the icon's color. */
+  --text-color: currentColor;
   display: inline-flex;
   align-items: center;
   gap: var(--gap-sm);
   vertical-align: middle;
 }
 
-/* Where a session is hosted: the Anthropic or OpenAI mark at the right of its title bar (after a branch mark when it
-   started in a git worktree), quiet until hovered. */
+/* The host mark just before the project, with a branch mark for a worktree. */
 .host {
   display: inline-flex;
   align-items: center;
   gap: var(--gap-sm);
   flex-shrink: 0;
-  margin-left: auto;
   color: var(--fg-tertiary);
 }
 

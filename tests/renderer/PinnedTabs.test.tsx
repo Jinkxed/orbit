@@ -173,7 +173,7 @@ describe('The pinned row in the app', () => {
     await screen.findByRole('listitem', { name: 'Vendor review' })
     const emptyRow = () => {
       const row = screen.getByRole('main').previousElementSibling as HTMLElement
-      expect(row).not.toContainElement(screen.getByRole('combobox', { name: 'Search' }))
+      expect(row).not.toContainElement(screen.getByRole('button', { name: 'Search' }))
       expect(within(row).queryAllByRole('tab')).toHaveLength(0)
     }
     expect(queryPinRow()).not.toBeInTheDocument()

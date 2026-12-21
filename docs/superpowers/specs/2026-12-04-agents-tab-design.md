@@ -6,8 +6,9 @@ Research and options: [2026-12-04-agents-view-exploration.md](2026-12-04-agents-
 
 1. **Approach A.** An Agents tab beside Board and For You. It covers standing agents (things that run on a schedule
    without him), cloud runs, and a live "Running now" rollup. Spawned children stay on their parent's card.
-2. **Claude cloud routines are shown "as of" a time.** They come from the RemoteTrigger results already in session
-   records, with a link to `claude.ai/code/routines`. There is no borrowed login and no model turn.
+2. **Claude cloud routines are shown "as of" a time.** Opening the tab uses the latest RemoteTrigger results.
+   Manual Refresh asks Claude Code for the current list through its MCP server with no borrowed login or model turn.
+   A complete list reconciles deletions. Failed and incomplete lists keep the previous rows with a warning.
 3. **Needs you, yes.** A scheduled run that waits on Chad shows on the Board in Needs you as its own session card.
    Finished scheduled runs stay hidden, as today.
 4. **No new connectors.**
@@ -50,7 +51,7 @@ the per-store reader interface is `StandingReader` in `src/main/standing/types.t
 | Source | Reads | Freshness | Runs |
 |---|---|---|---|
 | `claude-desktop` | `scheduled-tasks.json` in each `claude-code-sessions/<acct>/<org>/` folder (already watched), plus the desktop metadata of run sessions tagged `scheduledTaskId` | live | the run sessions (desktop metadata `scheduledTaskId`): needs-you from the app's waiting flag; each opens in the desktop app |
-| `claude-cloud` | RemoteTrigger results (`list`, `create`, `update`) found in session records by the existing tool-call scan; the newest per trigger id wins | as of the result's time | `last_run` only; `list_runs` results add web URLs when seen |
+| `claude-cloud` | RemoteTrigger results (`list`, `create`, `update`) from manual refresh and the session scan; the newest per trigger id wins | as of the result's time | `last_run` only; `list_runs` results add web URLs when seen |
 | `codex-app` | `~/.codex/sqlite/codex.db` tables `automations` and `automation_runs`, opened read-only, one narrow query; watched through the db and `-wal` files, debounced | live | `automation_runs`; each opens `codex://threads/<id>` |
 | `codex-cloud` | `codex cloud list --json`, run once each time the tab opens (and on a manual refresh), from a temp folder, with the ChatGPT-bundled binary Orbit already resolves | as of the fetch | the task itself |
 
@@ -96,6 +97,13 @@ stored, and it shows as a session card in Needs you.
    `workflows/wf_*.json` state files never get a final status, so they are not used.
 2. **Codex `thread_spawn` sub-agents** become `agent` jobs on the parent's card while they run. They are read from
    the rollouts Orbit already tails.
+
+## Manual refresh
+
+Refresh rechecks Claude desktop tasks and session metadata, Claude cloud routines, Codex automations and cloud tasks,
+and the connected dot. It also reloads Orbit Managed agents and running work, preserving unsaved edits.
+The routine lookup requests only `RemoteTrigger` with `action: list` in a temporary directory. Overlapping clicks
+cancel the previous lookup. Background scans continue to collect run history.
 
 ## As built (2026-12-04)
 

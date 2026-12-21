@@ -42,7 +42,7 @@ interface Stored {
 const UNSET: Stored = { mode: null, provider: null, model: null }
 
 const readStored = async (settings: OrbitBridge['settings']): Promise<Stored> => {
-  const [mode, provider, model] = await Promise.all([FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY, FOR_YOU_MODEL_KEY].map((key) => settings.get(key)))
+  const [mode, provider, model] = await Promise.all(([FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY, FOR_YOU_MODEL_KEY] as const).map((key) => settings.get(key)))
   return { mode: mode ?? null, provider: provider ?? null, model: model ?? null }
 }
 

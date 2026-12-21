@@ -1,6 +1,8 @@
-import { DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption } from '@orbit/design-system'
+import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, type useDropdown } from '@orbit/design-system'
+import { MoreHorizontal } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import dialogStyles from './dialog.module.css'
 import styles from './MenuList.module.css'
 
 export interface MenuItem {
@@ -109,5 +111,46 @@ export function MenuList({
       </DropdownMenuList>
       {footer}
     </DropdownMenu>
+  )
+}
+
+/**
+ * A quiet "..." button and its menu, named for `text`; a pick or a click outside closes it. A row passes styles.more so
+ * it shows on the row's hover or focus (and while its menu is open), always in the tab order and the accessibility tree.
+ */
+export function MoreMenu({
+  text,
+  label,
+  items,
+  dropdown,
+  className,
+}: {
+  text: string
+  label: string
+  items: MenuItem[]
+  dropdown: ReturnType<typeof useDropdown<HTMLButtonElement>>
+  className?: string
+}) {
+  const { open, setOpen, close, rootRef, triggerRef } = dropdown
+  return (
+    <div ref={rootRef} className={className ? `${dialogStyles.menuRoot} ${className}` : dialogStyles.menuRoot} data-open={open || undefined}>
+      {/* The button names itself to keyboard and screen-reader users; the tooltip is for the pointer. */}
+      <HoverTooltip content="More" focusable={false}>
+        <Button
+          ref={triggerRef}
+          hierarchy="ghost"
+          size="xs"
+          iconOnly
+          startIcon={<MoreHorizontal />}
+          className={styles.moreButton}
+          aria-label={`More actions for ${text}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        />
+      </HoverTooltip>
+      {/* Keyed by its label, so Move to's choices mount as a new menu that takes focus. */}
+      {open && <MenuList key={label} label={label} items={items} onClose={close} className={styles.menu} />}
+    </div>
   )
 }

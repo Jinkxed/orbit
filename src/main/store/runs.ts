@@ -572,13 +572,24 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
   })
 }
 
-/** Per database: each run's next event sequence, seeded once from MAX(seq), and when it was last heard from. */
+/** Per database: each active run's next event sequence, seeded once from MAX(seq), and when it was last heard from. */
 const runClocks = new WeakMap<DatabaseSync, { nextSeq: Map<string, number>; touchedAt: Map<string, number> }>()
 
 function clocks(db: DatabaseSync) {
   let c = runClocks.get(db)
   if (!c) runClocks.set(db, (c = { nextSeq: new Map(), touchedAt: new Map() }))
   return c
+}
+
+function forgetClocks(db: DatabaseSync, runId: string): void {
+  const c = runClocks.get(db)
+  c?.nextSeq.delete(runId)
+  c?.touchedAt.delete(runId)
+}
+
+export function runClockCounts(db: DatabaseSync) {
+  const { nextSeq, touchedAt } = clocks(db)
+  return { nextSeq: nextSeq.size, touchedAt: touchedAt.size }
 }
 
 /** A heartbeat within this long of the run's last write does not touch the database again. */
@@ -589,34 +600,39 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
   const now = Date.now()
   const { nextSeq, touchedAt } = clocks(db)
   return transaction(db, () => {
-    const seq =
-      nextSeq.get(runId) ??
-      (stmt(db, 'SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM events WHERE run_id = ?').get(runId) as { n: number }).n
+    // A late event still belongs in the log, but must not restart an ended run's clocks.
+    const cached = nextSeq.get(runId)
+    const seed = cached === undefined
+      ? stmt(db, 'SELECT status, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE run_id = ?1) AS n FROM runs WHERE id = ?1')
+          .get(runId) as { status: RunStatus; n: number } | undefined
+      : undefined
+    const seq = cached ?? seed?.n ?? 1
     stmt(db, 'INSERT INTO events(run_id, seq, type, payload, at) VALUES(?,?,?,?,?)').run(runId, seq, e.type, JSON.stringify(e), now)
     stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
+    if (seed && !isActive(seed.status)) return seq
     nextSeq.set(runId, seq + 1)
     touchedAt.set(runId, now)
     // A caller's transaction can still roll this write back: forget the clocks so they re-seed from the database.
-    onRollback(db, () => {
-      nextSeq.delete(runId)
-      touchedAt.delete(runId)
-    })
+    onRollback(db, () => forgetClocks(db, runId))
     return seq
   })
 }
+
+// Inactive runs have no clock, so throttle their late heartbeats against the stored time.
+// An observed run's last activity is its record's, never a heartbeat from a child still holding it.
+const TOUCH_RUN = `UPDATE runs SET last_event_at = ?1 WHERE id = ?2
+  AND (status IN (${sqlList(ACTIVE_STATUSES)}) OR coalesce(last_event_at, 0) <= ?3)
+  AND NOT EXISTS (SELECT 1 FROM external_sessions es WHERE es.run_id = ?2 AND ${observedSessionSql('es')})
+  RETURNING status`
 
 /** True when this heartbeat wrote a new activity time. Skip writes within TOUCH_EVERY_MS. */
 export function touch(db: DatabaseSync, runId: string): boolean {
   const now = Date.now()
   const { touchedAt } = clocks(db)
   if (now - (touchedAt.get(runId) ?? 0) < TOUCH_EVERY_MS) return false
-  // An observed run's last activity is its record's, never a heartbeat from a child of Orbit's still holding it.
-  const { changes } = stmt(
-    db,
-    "UPDATE runs SET last_event_at = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE run_id = ?2 AND state = 'filed' AND driven_at IS NULL)",
-  ).run(now, runId)
-  touchedAt.set(runId, now)
-  return Number(changes) > 0
+  const row = stmt(db, TOUCH_RUN).get(now, runId, now - TOUCH_EVERY_MS) as { status: RunStatus } | undefined
+  if (row && isActive(row.status)) touchedAt.set(runId, now)
+  return !!row
 }
 
 /**
@@ -654,7 +670,10 @@ export function setRunStatus(
       )
     const moved = Number(res.changes) === 1
     // Retain a marker so the next ordinary message can revoke the prior prompt's instructions.
-    if (moved && !isActive(status)) stmt(db, 'UPDATE delegation_turns SET seq = -1 WHERE run_id = ?').run(runId)
+    if (moved && !isActive(status)) {
+      stmt(db, 'UPDATE delegation_turns SET seq = -1 WHERE run_id = ?').run(runId)
+      forgetClocks(db, runId)
+    }
     if (moved && isTerminal(status)) expirePending(db, runId)
     return moved
   })
@@ -681,14 +700,17 @@ export function restoreRun(
 ): boolean {
   const ended = was.endedAt === null ? null : Date.parse(was.endedAt)
   const sql = 'UPDATE runs SET status = ?, error = ?, ended_at = ? WHERE id = ?'
-  if (unmovedSince === undefined) return Number(stmt(db, sql).run(was.status, was.error, ended, runId).changes) === 1
-  const res = stmt(
-    db,
-    `${sql} AND status = 'running'
-       AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = ? AND seq > ?
-         AND (type IN (${sqlList(MOVING_EVENTS)}) OR (type = 'message' AND json_extract(payload, '$.role') IS NOT 'user')))`,
-  ).run(was.status, was.error, ended, runId, runId, unmovedSince)
-  return Number(res.changes) === 1
+  const res = unmovedSince === undefined
+    ? stmt(db, sql).run(was.status, was.error, ended, runId)
+    : stmt(
+        db,
+        `${sql} AND status = 'running'
+           AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = ? AND seq > ?
+             AND (type IN (${sqlList(MOVING_EVENTS)}) OR (type = 'message' AND json_extract(payload, '$.role') IS NOT 'user')))`,
+      ).run(was.status, was.error, ended, runId, runId, unmovedSince)
+  const restored = Number(res.changes) === 1
+  if (restored && !isActive(was.status)) forgetClocks(db, runId)
+  return restored
 }
 
 /** Sets only the run's error: its status, end time and open requests stay as they are. */
@@ -697,8 +719,8 @@ export function setRunError(db: DatabaseSync, runId: string, error: string | nul
 }
 
 /**
- * Records a request the provider opened. A delivery of a request already open is a no-op: it keeps its row, state and
- * time. One the provider asks again after its row was answered or expired opens that row again, as new: the provider
+ * Records a request the provider opened. A changed approval keeps its place, but gets a fresh card ID.
+ * An in-flight answer for the previous card can neither claim nor expire its replacement. One the provider asks again after its row was answered or expired opens that row again, as new: the provider
  * asks again only when it never got an answer (an answer it did get closes the request there), so the turn waits on
  * it. Nothing is ever sent to the provider here.
  */
@@ -712,8 +734,11 @@ export function openPending(
     db,
     `INSERT INTO pending_requests(id, run_id, provider_request_id, kind, prompt, state, created_at) VALUES(?,?,?,?,?,'open',?)
      ON CONFLICT(run_id, provider_request_id) DO UPDATE SET
-       state = 'open', answer = NULL, answered_at = NULL, kind = excluded.kind, prompt = excluded.prompt, created_at = excluded.created_at
-     WHERE pending_requests.state != 'open'`,
+       id = CASE WHEN excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt
+                 THEN excluded.id ELSE pending_requests.id END,
+       state = 'open', answer = NULL, answered_at = NULL, kind = excluded.kind, prompt = excluded.prompt,
+       created_at = CASE WHEN pending_requests.state = 'open' THEN pending_requests.created_at ELSE excluded.created_at END
+     WHERE pending_requests.state != 'open' OR (excluded.kind = 'approval' AND pending_requests.prompt != excluded.prompt)`,
   ).run(id, runId, req.providerRequestId, req.kind, JSON.stringify(req.prompt ?? null), Date.now())
   const row = stmt(db, 'SELECT * FROM pending_requests WHERE run_id = ? AND provider_request_id = ?')
     .get(runId, req.providerRequestId) as unknown as PendingRow
@@ -1091,6 +1116,21 @@ export const dotRunOf = (db: DatabaseSync, roomId: string): Run | null => newest
 export function refsOfSession(db: DatabaseSync, provider: Provider, nativeRef: string): { outside: string[]; runs: string[] } {
   const outside = (stmt(db, "SELECT id FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new'").all(provider, nativeRef) as { id: string }[]).map((r) => r.id)
   return { outside, runs: runIdsOfSession(db, provider, nativeRef) }
+}
+
+/** Every board row for a set of provider sessions, including runs sharing a native ref. */
+export function refsOfSessions(db: DatabaseSync, sessions: Iterable<{ provider: Provider; nativeRef: string }>) {
+  const keys = Array.from(sessions, s => [s.provider, s.nativeRef])
+  const runs = new Set<string>()
+  const outside = new Set<string>()
+  if (keys.length) {
+    const refs = JSON.stringify(keys)
+    // Start from the changed keys in order and use the session indexes, even for a one-row patch.
+    const match = "ON s.provider = (k.value ->> 0) AND s.native_ref = (k.value ->> 1)"
+    for (const { id } of stmt(db, `SELECT s.id FROM json_each(?) k CROSS JOIN runs s ${match}`).all(refs)) runs.add(String(id))
+    for (const { id } of stmt(db, `SELECT s.id FROM json_each(?) k CROSS JOIN external_sessions s ${match} WHERE s.state = 'new'`).all(refs)) outside.add(String(id))
+  }
+  return { runs, outside }
 }
 
 /** The ids of the runs under provider session `nativeRef` (a session resumed in several runs has one each). */

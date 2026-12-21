@@ -8,15 +8,33 @@ export interface LineSplitter {
   flush(): void
 }
 
+/** Keep a UTF-8 suffix without starting in the middle of a character. */
+function suffix(text: string, limit: number): string {
+  const bytes = Buffer.from(text)
+  let start = bytes.length - limit
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++
+  return bytes.toString('utf8', start)
+}
+
 /**
  * Splits a stream's chunks into lines for `onLine`, skipping blank ones. A partial line (and a character split across
  * chunks) is held until the rest arrives; each chunk is searched for newlines once, and a line that spans chunks is
- * joined once, when its newline comes.
+ * joined once, when its newline comes. With a byte limit, keep only the end of a long line, trimming
+ * unfinished lines in batches so an endless line costs bounded space and linear work.
  */
-export function lineSplitter(onLine: (line: string) => void): LineSplitter {
+export function lineSplitter(onLine: (line: string) => void, maxBytes?: number): LineSplitter {
   const decoder = new StringDecoder('utf8')
   let partial: string[] = []
-  const take = (line: string) => {
+  let size = 0
+  const take = (tail: string) => {
+    let line = tail
+    if (partial.length) {
+      partial.push(tail)
+      line = partial.join('')
+      partial = []
+      size = 0
+    }
+    if (maxBytes !== undefined && Buffer.byteLength(line) > maxBytes) line = suffix(line, maxBytes)
     if (line.trim()) onLine(line)
   }
   const split = (chunk: Buffer | string) => {
@@ -25,25 +43,20 @@ export function lineSplitter(onLine: (line: string) => void): LineSplitter {
     for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', start)) {
       const tail = text.slice(start, nl)
       start = nl + 1
-      if (partial.length === 0) {
-        take(tail)
-        continue
-      }
-      partial.push(tail)
-      const line = partial.join('')
-      partial = []
-      take(line)
+      take(tail)
     }
-    if (start < text.length) partial.push(text.slice(start))
+    if (start === text.length) return
+    const rest = text.slice(start)
+    partial.push(rest)
+    if (maxBytes !== undefined) {
+      size += Buffer.byteLength(rest)
+      if (size > 2 * maxBytes) {
+        partial = [suffix(partial.join(''), maxBytes)]
+        size = Buffer.byteLength(partial[0]!)
+      }
+    }
   }
-  return Object.assign(split, {
-    flush: () => {
-      partial.push(decoder.end())
-      const line = partial.join('')
-      partial = []
-      take(line)
-    },
-  })
+  return Object.assign(split, { flush: () => take(decoder.end()) })
 }
 
 /**

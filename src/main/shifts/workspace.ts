@@ -6,11 +6,11 @@ import { isMissing } from '../fsErrors'
 import type { ShiftChanges } from '../../shared/shifts'
 import { firstLine, oneLine } from '../../shared/text'
 import { deleteBranchAt, hiddenFromStatus, readBranch, SHOW_UNTRACKED, unsavedCommits } from '../git/branches'
-import { ceilingAbove, configEnv, git, ORBIT_IDENTITY_ENV } from '../git/cli'
+import { ceilingAbove, configEnv, git, NO_DIFF_DRIVERS, ORBIT_IDENTITY_ENV } from '../git/cli'
 import { readGitPointerAsync } from '../git/pointer'
 import { commitLanded } from '../git/probe'
 import { inWorktreeTurn } from '../git/worktreeTurn'
-import { isInside, orbitHome, realOrResolved } from '../paths'
+import { isInside, realOrResolved, shiftsDir, shiftWorkspacesDir } from '../paths'
 
 /**
  * A shift item's working copy: a linked Git worktree of its folder's repository at the HEAD it had when the item
@@ -20,24 +20,13 @@ import { isInside, orbitHome, realOrResolved } from '../paths'
  */
 
 /**
- * Config every git start here runs with (command-line scope, over the repository's own): no hooks and no fsmonitor.
- * Orbit makes the worktree and reads its changes on its own, with nobody there: a source's post-checkout hook (a husky
- * install, say) would hold the item at its start while it hangs and fail the start when it fails, and an fsmonitor
- * program would start with every read.
+ * A git start on a shift's project: `config` over the repository's own, no time limit, and the C locale, so what git
+ * says is read the same whatever language a git built with translations (Homebrew's) would say it in. No hook runs, as
+ * for every git start of Orbit's (startGit): a post-checkout hook would hold an item's start while it hangs.
  */
-const NO_HOOKS: readonly (readonly [string, string])[] = [
-  ['core.hooksPath', '/dev/null'],
-  ['core.fsmonitor', 'false'],
-]
+const noLimit = (config: readonly (readonly [string, string])[] = []) => ({ timeout: 0, env: { ...configEnv(config), LC_ALL: 'C' } })
 
-/**
- * A git start on a shift's project: NO_HOOKS, no time limit, and the C locale, so what git says is read the same
- * whatever language a git built with translations (Homebrew's) would say it in.
- */
-const noLimit = (config: readonly (readonly [string, string])[] = []) => ({ timeout: 0, env: { ...configEnv([...NO_HOOKS, ...config]), LC_ALL: 'C' } })
-
-const shiftsDir = (): string => join(orbitHome(), 'shifts')
-export const workspacesDir = (): string => join(shiftsDir(), 'work')
+export const workspacesDir = shiftWorkspacesDir
 /** Where items' check logs are kept. */
 export const evidenceDir = (): string => join(shiftsDir(), 'evidence')
 /** Where the check an item ran at `at` (epoch ms) writes its log. */
@@ -257,7 +246,7 @@ export async function retireWorkspace(
   onOwnBranch(await checkedOut())
   await git(root, ['add', '--all'], inTree)
   onOwnBranch(await checkedOut())
-  await git(root, ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', saveMessage(task)], { ...inTree, env: { ...inTree.env, ...ORBIT_IDENTITY_ENV } })
+  await git(root, ['commit', '--quiet', '-m', saveMessage(task)], { ...inTree, env: { ...inTree.env, ...ORBIT_IDENTITY_ENV } })
   return (await remove()) ? { common, committed: true } : null
 }
 
@@ -339,7 +328,7 @@ export async function lineCount(path: string, buf: Buffer): Promise<number> {
  */
 export async function workspaceChanges(root: string, base: string): Promise<ShiftChanges> {
   const [numstat, untracked] = await Promise.all([
-    git(root, ['diff', '--numstat', '-z', '--no-renames', base], noLimit()),
+    git(root, ['diff', '--numstat', '-z', '--no-renames', ...NO_DIFF_DRIVERS, base], noLimit()),
     git(root, ['ls-files', '--others', '--exclude-standard', '-z'], noLimit()),
   ])
   let files = 0

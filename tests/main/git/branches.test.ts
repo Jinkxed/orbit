@@ -51,7 +51,8 @@ describe('deleteBranchAt', () => {
       [
         '#!/bin/sh',
         'PATH="$ORBIT_TEST_REAL_PATH"',
-        '[ "$1" = branch ] && [ "$2" = -D ] && [ "$LC_ALL" != C ] || exec git "$@"',
+        // The delete found past any `-c name=value` Orbit puts first.
+        'case " $* " in *" branch -D "*) [ "$LC_ALL" != C ] || exec git "$@" ;; *) exec git "$@" ;; esac',
         'out=$(git "$@") || exit $?',
         `printf '%s\\n' "$out" | sed 's/^Deleted branch \\(.*\\) (was \\(.*\\))\\.$/Branch \\1 entfernt (war \\2)./'`,
         '',

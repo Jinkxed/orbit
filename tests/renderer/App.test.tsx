@@ -8,6 +8,7 @@ import type { ChangeEvent } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
+import { everyAgent } from '../../src/shared/agents'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
 import { sessionRow, sideRow } from './familyPanel'
@@ -50,11 +51,34 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
+  it('keeps one decorative sky on Home and pauses it behind Settings or a hidden window', async () => {
+    await renderHome()
+    const sky = () => document.querySelectorAll('[aria-hidden="true"][data-paused]')
+    expect(sky()).toHaveLength(1)
+    const layer = sky()[0]
+    expect(layer).toHaveAttribute('data-paused', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(layer).toHaveAttribute('data-paused', 'true')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    try {
+      fireEvent(document, new Event('visibilitychange'))
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+      expect(layer).toHaveAttribute('data-paused', 'true')
+    } finally {
+      visibility.mockRestore()
+      fireEvent(document, new Event('visibilitychange'))
+    }
+    expect(layer).toHaveAttribute('data-paused', 'false')
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+    await screen.findByRole('heading', { name: 'Tasks' })
+    expect(sky()).toHaveLength(0)
+  })
+
   it('search sits in the top strip before the bell; the host filter sits over the board columns, keeping its choice', async () => {
     // A default agent is stored, as after first-run setup, so the board shows.
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude' } })} />)
     await screen.findByRole('region', { name: 'Needs you' })
-    const search = screen.getByRole('combobox', { name: 'Search' })
+    const search = screen.getByRole('button', { name: 'Search' })
     const main = screen.getByRole('main')
     // Search is in the top strip, with the tabs, before the update arrow's place and the bell; the pinned row is left
     // to pins.
@@ -94,10 +118,10 @@ describe('App', () => {
   it("in the left layout search stays at the pinned row's end: the rail has no room for it", async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude', 'ui.layout': 'left' } })} />)
     const rail = await screen.findByRole('navigation', { name: 'Main navigation' })
-    const search = screen.getByRole('combobox', { name: 'Search' })
+    const search = screen.getByRole('button', { name: 'Search' })
     expect(rail).not.toContainElement(search)
     expect(screen.getByRole('main').previousElementSibling).toContainElement(search)
-    expect(screen.getAllByRole('combobox', { name: 'Search' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Search' })).toHaveLength(1)
   })
 
   it("Home's prompt box keeps unsent text while a card or another page is open", async () => {
@@ -282,7 +306,8 @@ describe('App', () => {
      * Sends a screenshot with ASK, then leaves for Tasks and comes back while the start is still out.
      */
     async function sendAndComeBack() {
-      const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, [OPEN_STARTED_KEY]: STAY } })
+      // Keep the real navigation and pending send, without rendering every sample card on both trips through Home.
+      const bridge = createFixtureBridge({ agents: everyAgent('installed'), settings: { ...SETTLED, [OPEN_STARTED_KEY]: STAY } })
       const starting = deferred()
       const start = bridge.sessions.start
       const starts = vi.fn(async (input: Parameters<typeof start>[0]) => {

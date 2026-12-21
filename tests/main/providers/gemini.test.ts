@@ -14,7 +14,7 @@ import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { answerMcp, INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
-import { useTempOrbitHome } from '../../processes'
+import { useTempOrbitHome, waitUntil } from '../../processes'
 
 useTempOrbitHome()
 
@@ -74,7 +74,7 @@ function setup(
       const a = new FakeAcpAgent(typeof fixture === 'string' ? loadAcpFixture(fixture) : fixture, agents.length === 0 ? opts : {})
       configure?.(a, agents.length)
       agents.push(a)
-      return a
+      return a.spawn()
     },
   })
   const events: { runId: string; e: NormalizedEvent }[] = []
@@ -220,7 +220,7 @@ describe('GeminiAdapter', () => {
         binPath: '/fake/agy',
         env: {},
         injectSkills: async (folder) => ({ dir: skillsFor(folder), skills: [] }),
-        spawn: () => new FakeAcpAgent(loadAcpFixture(WRITE_AND_RUN)),
+        spawn: () => new FakeAcpAgent(loadAcpFixture(WRITE_AND_RUN)).spawn(),
       })
       const opened: string[] = []
       adapter.onEvent((_, e) => {
@@ -246,6 +246,22 @@ describe('GeminiAdapter', () => {
     await waitFor(() => agent().responsesTo('1').length > 0)
     expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'selected', optionId: 'deny' } } }])
     expect(of('request.closed')).toEqual([{ type: 'request.closed', providerRequestId: 'gi.1:1' }])
+  })
+
+  it('uses only the explicit persistent ACP option on the matching delivery', async () => {
+    const fixture = loadAcpFixture(WRITE_AND_RUN)
+    const params = fixture.find(m => m.method === GEMINI_PERMISSION_METHOD)!.params as Json
+    params.options = [{ optionId: 'pin', name: 'Always allow writes here', kind: 'allow_always' }]
+    const { adapter, agent, of, waitFor } = setup(fixture)
+    await adapter.start(cfg(), msg('write it'))
+    await waitFor(() => of('request.opened').length === 1)
+    const { always } = of('request.opened')[0]!.prompt as { always: { generation: string; scope: string } }
+    expect(always.scope).toEqual('Always allow writes here')
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'acceptAlways', generation: 'old' })).rejects.toThrow('changed')
+    await expect(adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'accept' })).rejects.toThrow('no allow-once')
+    await adapter.answer('run-1', 'gi.1:1', { kind: 'approval', decision: 'acceptAlways', generation: always.generation })
+    await waitFor(() => agent().responsesTo('1').length > 0)
+    expect(agent().responsesTo('1')[0]?.result).toEqual({ outcome: { outcome: 'selected', optionId: 'pin' } })
   })
 
   it('never grants for the session: acceptForSession is refused and the request stays open', async () => {
@@ -1162,6 +1178,64 @@ describe('GeminiAdapter', () => {
     await resumed
     await stopped
     await expect(adapter.send('run-1', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  describe('waiting for the child to spawn', () => {
+    it('gives a queued child the full handshake deadline after spawn', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const { adapter, agent } = setup(WRITE_AND_RUN, { holdSpawn: true })
+      try {
+        const started = adapter.start(cfg(), msg('hi'))
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(agent().sent('initialize')).toHaveLength(0)
+        agent().emit('spawn')
+        await started
+        expect(agent().sent('session/new')).toHaveLength(1)
+      } finally {
+        adapter.dispose()
+        vi.useRealTimers()
+      }
+    })
+
+    it('times an unanswered initialize from spawn', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const { adapter, agent } = setup(WRITE_AND_RUN, { holdSpawn: true }, (a) => a.handlers.set('initialize', () => HOLD))
+      try {
+        const failed = expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow('did not respond to initialize within 30s')
+        await vi.advanceTimersByTimeAsync(15_000)
+        agent().emit('spawn')
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(agent().sent('initialize')).toHaveLength(1)
+        expect(agent().killed).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        await failed
+        expect(agent().killed).toBe(true)
+      } finally {
+        adapter.dispose()
+        vi.useRealTimers()
+      }
+    })
+
+    it('reports an early exit with the output before any deadline', async () => {
+      const { adapter, agent } = setup(WRITE_AND_RUN, { holdSpawn: true }, (a) => a.die(1, ['bad configuration']))
+      await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(/exited .*bad configuration/s)
+      expect(agent().sent('initialize')).toHaveLength(0)
+    })
+
+    it('Stop releases one waiter and quit ends the remaining resume', async () => {
+      const { adapter, agent } = setup(WRITE_AND_RUN, { holdSpawn: true })
+      const stop = new AbortController()
+      const start = adapter.start(cfg(), msg('hi'), stop.signal)
+      const resume = adapter.resume({ ...cfg({ runId: 'another' }), nativeRef: SESSION })
+      await waitUntil(() => expect(agent()).toBeDefined(), start)
+      stop.abort()
+      await expect(start).rejects.toBeInstanceOf(StoppedBeforeSendError)
+      expect(agent().killed).toBe(false)
+      adapter.dispose()
+      await expect(resume).rejects.toThrow('agy acp stopped')
+      expect(agent().killed).toBe(true)
+      expect(agent().sent('initialize')).toHaveLength(0)
+    })
   })
 
   it('a setup call agy never answers fails within the deadline, and the next start spawns a fresh child', async () => {

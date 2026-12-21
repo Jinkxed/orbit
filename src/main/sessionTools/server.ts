@@ -1,12 +1,9 @@
 import type { Server, Socket } from 'node:net'
-import relay from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
-import { writeScript } from '../fsAtomic'
 import { isRunId } from '../keeper/protocol'
 import { sessionToolsSocketPath, unixSocketPath } from '../paths'
 import { listenUnixSocket, readFirstLine } from '../unixSocket'
-import { sessionToolsRelayPath } from './launch'
 import { answerMcp, type SessionToolHandlers, type ToolCalls } from './mcp'
 
 /** The most one relayed message may be: a tool call carries a prompt, never more than this. */
@@ -38,10 +35,9 @@ export class SessionToolsServer {
     this.tools = tools
   }
 
-  /** Writes the relay every run's CLI starts (launch.ts) and listens on its socket; on failure, logs why and runs on without the tools. */
+  /** Listens on the socket every run's relay reaches (launch.ts); on failure, logs why and runs on without the tools. */
   async open(): Promise<void> {
     try {
-      await writeScript(sessionToolsRelayPath(), relay)
       await this.listen(sessionToolsSocketPath())
     } catch (err) {
       this.log(`[orbit] could not open the session tools (sessions cannot start side sessions): ${errorMessage(err)}`)

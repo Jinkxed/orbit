@@ -1,16 +1,10 @@
 .panel {
-  position: relative;
-  flex: none;
-  /* Wide enough for a thread title on one line, narrow enough to leave the conversation its measure. */
-  width: clamp(260px, 30%, 360px);
+  position: absolute;
   display: flex;
   flex-direction: column;
   gap: var(--padding-lg);
-  /* The bottom keeps the last rows clear of the usage corner, which sits over the content area's lower right. */
-  padding: var(--padding-xl) var(--padding-lg) 64px;
-  border-left: var(--border-width-thin) solid var(--border-primary);
+  padding: var(--padding-xl) var(--padding-lg);
   overflow-y: auto;
-  box-sizing: border-box;
 }
 
 .header {
@@ -96,6 +90,7 @@
 }
 
 .heading {
+  box-sizing: border-box;
   padding: 0 var(--padding-md);
   color: var(--fg-secondary);
   cursor: default;

@@ -12,13 +12,14 @@ import { warnOnce } from './skills/common'
 import { folderList, FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
+import { runLink } from '../shared/orbitLinks'
 import { sessionContextOf } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel, modelRoute } from '../shared/models'
-import { continueBlock, isObserved, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
+import { continueBlock, isObserved, OUTSIDE_QUIET_MS, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
-import { isActive, isTerminal, liveBackgroundJobs, openKinds, turnLive } from '../shared/status'
+import { isActive, isTerminal, liveBackgroundJobs, openKinds, runWaitingReason, turnLive } from '../shared/status'
 import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
@@ -32,6 +33,7 @@ import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
 import { forYouHome, isInside, orbitHome, scratchRoot } from './paths'
+import { hasManagedReview } from './managedRequests'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
 import { costField, fileOutsideSession, gitField, openWays, runOpenWays, runStep, sessionRefKey, ticketsField } from './outside/file'
@@ -381,7 +383,9 @@ const INTERVIEW = [
   'Orbit agent interview. The message and attachments describe the agent to design. Do not perform that work.',
   'Interview me one question at a time. Ask about one missing decision per turn, in plain chat. Skip anything I already answered.',
   'Clarify what should trigger the agent, what it may read, how to decide, who gets the result and what needs approval. Do not assume a schedule, provider or access.',
-  'Show me a concise draft and ask before saving. Only after approval, save once with draft_agent. Use draft_pr_reviewer instead only for private read-only reviews of newly opened GitHub pull requests. Use no other tools during this interview.',
+  'If I am exploring options, show a concise draft and ask before saving. For a clear request to create a new agent or migrate an external one, save once with draft_agent without asking again. For an existing Orbit Managed agent, keep its ID and use the managed agent tools.',
+  'For requested setup, use the managed agent tools and projectFolder for the intended project. Show the proposed settings for composer approval. Never run the agent during this interview.',
+  'Reserve draft_pr_reviewer for standalone private read-only reviews of newly opened GitHub pull requests. Use draft_agent for new scheduled reviewers. Use no other tools during this interview.',
   'Omit credentials, private examples, identifiers and chat history. If the save tool is unavailable, give me the draft here. Nothing is deployed.',
   '</orbit_context>',
 ].join('\n')
@@ -1153,8 +1157,10 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const access = threadAccess(deps, at, opened)
   const working = isActive(run.status) && !isObserved(run)
   const pending = listOpenPendingForRun(db, run.id)
-  // A tool approval the permission hook holds for its session counts as the board counts it (BoardRowOptions.waiting).
-  const status = runHeader(run, openKinds(pending.map((p) => p.kind), approvals.length), now)
+  // The header counts hook approvals and live managed reviews as the board does.
+  const held = approvals.length + Number(hasManagedReview(db, run.id))
+  const kinds = openKinds(pending.map((p) => p.kind), held)
+  const status = runHeader(run, kinds, now)
   // While its turn runs, the step its card shows (runStep), read for this run alone rather than with the whole board;
   // Orbit's events are read only while it drives that turn and the run's record does not already say. It shows exactly
   // while the header says Working: never while something waits on Chad, nor for an observed turn that stopped where it ran.
@@ -1176,6 +1182,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     ...folderFields(folder, home, access, at, run.extraFolders),
     ...(await workFolderField(folder, at, home, access)),
     status,
+    statusKind: status === WORKING ? 'working' : status === WAITING_FOR_YOU && runWaitingReason(run, kinds) ? 'needs_you' : null,
     working,
     answerComplete,
     ...(step ? { step } : {}),
@@ -1188,6 +1195,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
     run,
     pending,
     approvals,
+    sessionLink: runLink(run),
     opensIn: ways.url ? run.provider : null,
     ...threadReply(deps, working ? null : filed, ways.resume, runReply(run, now, filed, deps.supervisor.terminalHolds?.bind(deps.supervisor)), key, thread),
     // Replies held for the session it was filed from go first (sent from there, in order), then what waits in Orbit's run.
@@ -1246,8 +1254,10 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const status = outsideStatus(s, approvals.length > 0, now)
   const answerComplete = completedOutsideAnswer(record, s.lastTurn, iso(s.recordActivityAt))
   const contextualReply = answerComplete ? outsideContextualReply(deps, s, record, thread) : undefined
+  const quietAt = s.recordActivityAt === null ? 0 : s.recordActivityAt + OUTSIDE_QUIET_MS
   const view: SessionThread = {
     ref,
+    ...(quietAt > now && quietAt - now <= OUTSIDE_QUIET_MS ? { quietAt } : {}),
     provider: s.provider,
     title: outsideTitle(s),
     sync: s.sessionSync,
@@ -1255,6 +1265,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     ...folderFields(s.folder, deps.home, access, at),
     ...(await workFolderField(s.folder, at, deps.home, access)),
     status,
+    statusKind: status === WORKING ? 'working' : status === WAITING_FOR_YOU ? 'needs_you' : null,
     working: false,
     answerComplete,
     ...(contextualReply ? { contextualReply } : {}),
@@ -1267,6 +1278,7 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
     run: null,
     pending: [],
     approvals,
+    sessionLink: runLink(s),
     opensIn: ways.url ? s.provider : null,
     ...threadReply(deps, s, ways.resume, outsideReply(s, now), sessionKey(ref), thread),
     held: deps.held?.list(s.id) ?? [],
@@ -1640,7 +1652,9 @@ export class HeldReplies {
     const first = this.queue(id)[0]
     if (first?.row !== row || first.error !== SHARED_PROMPT) return
     this.drop(id, first)
-    this.broadcast({ kind: 'sessions' })
+    const runId = this.deps && getExternalSession(this.deps.db, id)?.runId
+    if (runId) this.broadcast({ kind: 'sessions', runIds: [runId] })
+    else this.broadcast({ kind: 'outside', outsideIds: [id] })
     this.tick()
   }
 
@@ -1738,7 +1752,6 @@ export class HeldReplies {
           const to = await replyToSession({ ...deps, held: undefined }, { type: 'outside', id }, { ...message, shells: shells ?? [] })
           outbox.remove(id, reply)
           this.broadcast({ kind: 'thread', key, movedTo: to, sent: reply.message.text })
-          this.broadcast({ kind: 'sessions' })
         } catch (err) {
           // A quit under way refused it: it waits, stored, and goes once Orbit is back.
           if (errorMessage(err) === QUITTING) {
@@ -1754,6 +1767,11 @@ export class HeldReplies {
           ;(deps.log ?? console.warn)(`[orbit] held reply to session ${id} failed: ${errorMessage(err)}`)
         } finally {
           sending.done()
+          // A failed delivery can still have filed the session, changing parent links on either list.
+          const runId = getExternalSession(deps.db, id)?.runId
+          if (runId && !s.runId) this.broadcast({ kind: 'outside' })
+          if (runId) this.broadcast({ kind: 'sessions', runIds: [runId] })
+          else this.broadcast({ kind: 'outside', outsideIds: [id] })
         }
       }
     } finally {

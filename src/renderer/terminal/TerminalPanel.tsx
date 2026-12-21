@@ -5,6 +5,7 @@ import { errorMessage } from '../../shared/errors'
 import type { TerminalKind } from '../../shared/terminal'
 import type { SessionRef } from '../../shared/thread'
 import type { OrbitBridge } from '../../shared/types'
+import { setTerminalHeight } from '../usage/terminalHeight'
 import styles from './TerminalPanel.module.css'
 
 /** The panel's height across sessions and launches, as Chad last dragged it. */
@@ -80,20 +81,21 @@ export function TerminalPanel({ onHide, ...props }: TerminalPanelProps) {
     }
   }, [content])
 
-  // What sits on the view's bottom edge (the usage corner) rises above the panel while it is open. On the body, not the
-  // root element, whose style the color theme writes.
+  // Follow the available room and keep usage above the actual panel, including during a drag.
   useEffect(() => {
-    document.body.style.setProperty('--terminal-panel-height', `${shownHeight}px`)
-    return () => void document.body.style.removeProperty('--terminal-panel-height')
-  }, [shownHeight])
-
-  // The room the view has follows its size (a window made shorter, another display).
-  useEffect(() => {
-    const view = panel.current?.parentElement
-    if (!view) return
-    const observer = new ResizeObserver(() => setRoom(view.clientHeight * MAX_SHARE))
+    const el = panel.current
+    const view = el?.parentElement
+    if (!el || !view) return
+    const observer = new ResizeObserver(() => {
+      setRoom(view.clientHeight * MAX_SHARE)
+      setTerminalHeight(el.offsetHeight)
+    })
     observer.observe(view)
-    return () => observer.disconnect()
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      setTerminalHeight(null)
+    }
   }, [])
 
   // Dragging the top edge resizes it, within MIN_HEIGHT and MAX_SHARE of the view: drawn directly while it moves, then

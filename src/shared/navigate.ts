@@ -2,9 +2,14 @@
 export const NAVIGATE_CHANNEL = 'orbit:navigate'
 /**
  * Renderer to main: what waits to be shown, cleared as it is taken: a link's session key (`outside:<id>` or `run:<id>`),
- * or RELEASE_NOTES_PLACE.
+ * or a Settings page (settingsPlace).
  */
 export const NAVIGATE_PENDING_CHANNEL = 'orbit:navigate:pending'
 
-/** The pending place that opens Settings > Release notes (the menu bar's release notifications), not a session. */
-export const RELEASE_NOTES_PLACE = 'settings:releases'
+const SETTINGS_PREFIX = 'settings:'
+
+/** The pending place that opens Settings at `section` (one of its pages, as SettingsPage names them), not a session. */
+export const settingsPlace = (section: string): string => `${SETTINGS_PREFIX}${section}`
+
+/** The Settings section a pending place opens; null when it names a session. */
+export const settingsSectionOf = (place: string): string | null => (place.startsWith(SETTINGS_PREFIX) ? place.slice(SETTINGS_PREFIX.length) : null)

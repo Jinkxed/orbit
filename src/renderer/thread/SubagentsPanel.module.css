@@ -1,9 +1,44 @@
-/* A session's view with its subagents beside it: the conversation fills, the panel keeps its width. */
+/* The composer and terminal keep the full pane. Only the transcript and toolbar reserve the panel width. */
 .layout {
+  container-type: inline-size;
   display: flex;
   height: 100%;
   min-height: 0;
   position: relative;
+}
+
+.layout[data-panel='open'] {
+  --session-panel: clamp(260px, 50% - 410px, 360px);
+}
+
+.layout[data-panel='closed'] {
+  --session-panel: calc(var(--size-height-standard-xs) + 2 * var(--padding-xs) + var(--border-width-thin));
+}
+
+.layout > :where(aside, .rail) {
+  /* A session sharing its prompt with the terminal can have a dock without a usage band. */
+  inset: 0 0 anchor(--usage-band top, anchor(--prompt-dock bottom, 0px)) auto;
+  width: var(--session-panel);
+  box-sizing: border-box;
+  border-left: var(--border-width-thin) solid var(--border-primary);
+}
+
+/* Where the panel would cross the composer, end above the dock instead. */
+@container (width < 1340px) {
+  .layout > aside {
+    bottom: anchor(--prompt-dock top, 0px);
+  }
+}
+
+@container (width < 900px) {
+  .layout > .rail {
+    bottom: anchor(--prompt-dock top, 0px);
+  }
+}
+
+/* A read-only conversation has its own usage row. Ignore the hidden session's anchors. */
+.layout[data-subagent-open] > :where(aside, .rail) {
+  bottom: 0;
 }
 
 .conversation {
@@ -38,11 +73,54 @@
   outline: none;
 }
 
-/* The Show button's own strip beside the view, so it covers nothing of it. */
+/* The expand button stays above a scrollable list, clear of the usage corner. */
 .rail {
-  flex: none;
+  position: absolute;
+  min-height: calc(2 * var(--size-height-standard-xs) + 2 * var(--padding-xs) + var(--gap-sm));
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gap-sm);
   padding: var(--padding-xs);
-  border-left: var(--border-width-thin) solid var(--border-primary);
+}
+
+.icons {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-xs);
+  overflow-y: auto;
+  scrollbar-width: none;
+  scroll-snap-type: y proximity;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-height-standard-xs);
+  aspect-ratio: 1;
+  scroll-snap-align: start;
+  padding: 0;
+  border: none;
+  border-radius: var(--border-radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.icon:hover {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.icon[aria-current] {
+  background: var(--bg-interactive-ghost-focus);
+  box-shadow: inset 2px 0 var(--fg-primary);
+}
+
+.icon:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: -2px;
 }
 
 .note {

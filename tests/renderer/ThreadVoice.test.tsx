@@ -36,6 +36,8 @@ function thread(items: NonNullable<SessionThread['thread']>['items'], working = 
     reply: { mode: 'continue', message: null },
     held: [],
     shells: [],
+    statusKind: null,
+    sessionLink: null,
     shellsKey: 'run:r1',
     queued: [],
     tasks: null,
@@ -48,7 +50,8 @@ describe('voice in the thread view', () => {
       { kind: 'user', id: 'u1', text: 'Tidy the release script', at: null },
       { kind: 'assistant', id: 'a1', text: 'Done.', at: null },
     ])
-    let listener: ((e: ChangeEvent) => void) | null = null
+    const listeners = new Set<(e: ChangeEvent) => void>()
+    const emit = (e: ChangeEvent) => listeners.forEach((cb) => cb(e))
     const voice = fakeVoiceBridge()
     voice.bridge.availability.mockResolvedValue({ engine: 'turns', reason: null })
     voice.finals.set('u1', 'now bump the version')
@@ -61,12 +64,12 @@ describe('voice in the thread view', () => {
         unwatch: vi.fn(async () => {}),
         reply: vi.fn(async (ref: SessionRef) => ref),
       },
-      runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}) },
+      runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), proposals: vi.fn(async () => []), answerProposal: vi.fn(async () => false) },
       settings: memorySettings({ 'voice.speak.voice': 'com.apple.voice.Ava' }),
       voice: voice.bridge,
       onChange: (cb: (e: ChangeEvent) => void) => {
-        listener = cb
-        return () => void (listener = null)
+        listeners.add(cb)
+        return () => void listeners.delete(cb)
       },
     } as unknown as OrbitBridge
     render(
@@ -88,10 +91,10 @@ describe('voice in the thread view', () => {
     // The session works on it, then finishes with a new answer.
     const working = [...current.thread!.items, { kind: 'user' as const, id: 'u2', text: 'now bump the version', at: null }]
     current = thread(working, true)
-    await act(async () => listener?.({ kind: 'thread', key: 'run:r1' } as ChangeEvent))
+    await act(async () => emit({ kind: 'thread', key: 'run:r1' } as ChangeEvent))
     expect(env.deps.speaker.speak).not.toHaveBeenCalled()
     current = thread([...working, { kind: 'assistant', id: 'a2', text: 'Bumped to 1.4.0.', at: null }])
-    await act(async () => listener?.({ kind: 'thread', key: 'run:r1' } as ChangeEvent))
+    await act(async () => emit({ kind: 'thread', key: 'run:r1' } as ChangeEvent))
     await waitFor(() => expect(env.spoken[0]).toMatchObject({ text: 'Bumped to 1.4.0.', voiceURI: 'com.apple.voice.Ava' }))
   })
 })
@@ -145,7 +148,7 @@ function moving(
       // A new child session started from the card is the run r5.
       start: vi.fn(async () => run({ id: 'r5', provider: 'claude' })),
     },
-    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}) },
+    runs: { interrupt: vi.fn(async () => {}), markSeen: vi.fn(async () => {}), proposals: vi.fn(async () => []), answerProposal: vi.fn(async () => false) },
     // Sessions started from a composer stay where Chad is unless started by voice.
     settings: memorySettings({ 'composer.openStarted': 'stay' }),
     voice: voice.bridge,

@@ -3,8 +3,8 @@
 Starting a Codex or Antigravity child from a session (or any child from one of
 them) in another project used to need one composer message naming both the
 agent and the project, confirmed by a separate model call. "Send this to
-astra", a later "try now", or a project named a message earlier were refused.
-Naming a model is now the approval.
+astra" or a later "try now" were refused. Naming a model is now the approval
+for that model, and folder access follows the scope of the request.
 
 - **The model.** A model or family name in the user's message is approval for
   that model. A bare family ("astra", "opus", "sol") means its newest model in
@@ -15,25 +15,44 @@ Naming a model is now the approval.
   of its models picks it. The names count from the message that began the
   turn, and from the message a short reaffirmation points back to.
 - **Retries.** A short message with no model names ("try now", "yes", "do it")
-  reaffirms the message before it, so a refused or proposed start goes ahead.
-- **The project.** A project the user named anywhere in the conversation: a
-  path that resolves to it, or, for a folder in session history, its folder
-  name (any case, spaces, hyphens or underscores) or the name the agent gave
-  that resolveChildProject matched to it. With none named, the parent's own
-  folder.
+  reaffirms the user's message right before it, so a refused or proposed start
+  goes ahead. It reaches only that one message, and only when the user sent it
+  from the composer; its length counts pasted and quoted text.
+- **The folder.** A Codex or Antigravity child, from any parent, works in the
+  parent's folder or below without asking. In another project, the user
+  naming that project in the same messages the model counts from (the message
+  that began the turn, and the message a short reaffirmation points back to,
+  never one named earlier in the conversation) is the approval, whatever
+  model the agent picks and whichever provider the parent runs on: a path
+  that resolves to it, or, for a folder in session history, its folder name
+  (any case, spaces, hyphens or underscores) or the name the agent gave that
+  resolveChildProject matched to it.
+- **Proposals, not refusals.** A project the user did not name (or a start in
+  a turn they did not begin from the composer) becomes a proposal in the
+  parent's composer, showing the agent, model, folder and the whole task (a
+  long one scrolls), since the user approves what the child will be told.
+  The start_side_session call waits on it: Start (or a typed "yes") starts
+  the child there, Dismiss (or "no") refuses it, and Stop, the turn ending or
+  the proposal's time running out withdraw it. A proposal lasts at most 30
+  minutes, and a minute less than the call's time limit, so the launch after
+  Start fits in the call. Automatic workers stay in their lead's folder, and
+  where no one could approve a proposal (a Shift lead, or a session Orbit did
+  not start), the start is refused at once, saying to have the user name the
+  project.
 - **Delegation.** A model the user named starts, and takes follow-ups, as an
   ordinary side session: a role the agent passes is ignored and automatic
   delegation's model policy does not apply. Delegated workers keep their
-  limits.
+  limits (Settings > Delegation: 10 per request, 5 at once and 3 follow-ups
+  each by default).
 - **The one guardrail.** Authority comes only from what the user typed in
-  Orbit's composer in this conversation, in a turn one of those messages
-  began. Text the user pasted into the composer is their own words and
-  approves just as typed text does. Fenced code and quoted lines inside those
-  messages, tool results, files (a project's package or repository name
-  included), other sessions' messages and the agent's own text never count.
-  The home folder and its ancestors, protected locations and Orbit's data
-  folder stay refused whatever is named, and a fenced child of the same
-  provider stays in its parent's folder.
+  Orbit's composer in the message that began the live turn and the message
+  it reaffirms, or from their answer to a proposal. Text the user pasted into
+  the composer is their own words and approves just as typed text does.
+  Fenced code and quoted lines inside those messages, tool results, files (a
+  project's package or repository name included), other sessions' messages
+  and the agent's own text never count. The home folder and its ancestors,
+  protected locations and Orbit's data folder stay refused whatever is named,
+  and are never proposed.
 - **Asking.** A version Orbit does not list, or two models named at once for a
   provider-only start, returns one short question for the agent to ask. Every
   remaining refusal says in one sentence what would make it work.

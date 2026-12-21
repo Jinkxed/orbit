@@ -180,6 +180,19 @@ export function preferredAgent(d: DetectedAgents | null, preferred: string | nul
 }
 
 /**
+ * The agent defaults follow from the settings as stored (HIDDEN_KEY's and AGENT_PREFERRED_KEY's values) and `detected`,
+ * hidden providers read as missing: what main reads (readPreferredAgent) and what a sending notice names alike.
+ */
+export const defaultAgent = (hidden: string | null, preferred: string | null, d: DetectedAgents | null): CliProvider =>
+  preferredAgent(withHidden(d, parseHidden(hidden)), preferred)
+
+/** The companies whose models the agent CLIs run. */
+export type Company = 'Anthropic' | 'OpenAI' | 'Google'
+
+/** The company behind each agent CLI's own models. */
+export const COMPANY_OF: Record<CliProvider, Company> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google' }
+
+/**
  * The agent a surface with its own setting runs on: the stored one unless it is missing, then the preferred agent with
  * the missing one named as `stale` (its stored value is kept, so reinstalling restores it). A stored agent that is the
  * preferred one is never stale: there is nothing else to run instead.

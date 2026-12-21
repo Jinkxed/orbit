@@ -1,8 +1,9 @@
 /**
  * How a run Orbit drives reaches Orbit's session tools: an MCP server named `orbit` that every provider's CLI starts
- * for the run, a small relay (resources/hooks/orbit-session-tools.pl) that passes each MCP message to Orbit over a Unix
- * socket and prints Orbit's answer. The tools themselves run in Orbit's main process (server.ts), so they work under
- * any sandbox the CLI runs its shell in: the CLI starts its MCP servers itself, outside that sandbox.
+ * for the run, a small relay (resources/hooks/orbit-session-tools.pl, carried in the run's command line itself, so it
+ * runs no file anyone could rewrite) that passes each MCP message to Orbit over a Unix socket and prints Orbit's
+ * answer. The tools themselves run in Orbit's main process (server.ts), so they work under any sandbox the CLI runs its
+ * shell in: the CLI starts its MCP servers itself, outside that sandbox.
  *
  * The relay names the run it serves on its command line, set by Orbit when it launches the run, so a session's tool
  * calls are always its own. The socket is owner-only, as the approval forwarder's is, and carries no secret: a command
@@ -11,9 +12,9 @@
  *
  * Electron-free: a run keeper builds a kept Claude child's command line with it (providers/claude/args.ts).
  */
-import { join } from 'node:path'
+import relay from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { isRunId } from '../keeper/protocol'
-import { hooksDir, sessionToolsSocketPath } from '../paths'
+import { sessionToolsSocketPath } from '../paths'
 import type { RunConfig } from '../providers/types'
 import type { CliProvider } from '../../shared/types'
 
@@ -49,19 +50,19 @@ export const relayWaitS = (provider: CliProvider): number => CALL_LIMIT_S[provid
  */
 export const waitBudgetMs = (provider: CliProvider): number => (relayWaitS(provider) - MARGIN_S) * 1000
 
-/** Where Orbit writes the relay at launch. */
-export const sessionToolsRelayPath = (): string => join(hooksDir(), 'orbit-session-tools.pl')
-
 /** A stdio MCP server as each provider's config names one. */
 export interface McpStdioServer {
   command: string
   args: string[]
 }
 
-/** The `orbit` MCP server of run `runId` on `provider`. Throws on a run id the relay would refuse. */
+/**
+ * The `orbit` MCP server of run `runId` on `provider`: macOS's perl runs the relay as this build bundles it, passed as
+ * one argument (`-e`, no shell in between). Throws on a run id the relay would refuse.
+ */
 export function sessionToolsServer(runId: string, provider: CliProvider, chrome?: boolean): McpStdioServer {
   if (!isRunId(runId)) throw new Error(`Run id ${JSON.stringify(runId)} is not one the session tools take`)
-  const args = [sessionToolsRelayPath(), sessionToolsSocketPath(), runId, String(relayWaitS(provider))]
+  const args = ['-e', relay, sessionToolsSocketPath(), runId, String(relayWaitS(provider))]
   if (provider === 'codex') args.push(chrome ? 'codex-chrome' : 'codex')
   return { command: '/usr/bin/perl', args }
 }

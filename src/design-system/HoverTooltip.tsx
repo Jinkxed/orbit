@@ -47,6 +47,8 @@ export interface HoverTooltipProps extends Omit<HTMLAttributes<HTMLElement>, 'co
 const SPACE = 8
 
 export interface HoverTooltipOptions {
+  /** Prefer the space to the left for controls stacked along the right edge. */
+  placement?: 'auto' | 'left'
   /** How long the pointer rests before it opens. Focus opens it at once. */
   hoverDelayMs?: number
   /**
@@ -102,7 +104,7 @@ export function useHoverTooltip<T extends HTMLElement>(content: ReactNode, optio
 export function useHoverTooltip<T extends HTMLElement>(content: ReactNode, options?: HoverTooltipOptions): HoverTooltipState<FocusTrigger<T>>
 export function useHoverTooltip<T extends HTMLElement>(
   content: ReactNode,
-  { hoverDelayMs = 0, describes = true, focus = true, armWhenEmpty = false }: HoverTooltipOptions = {},
+  { hoverDelayMs = 0, describes = true, focus = true, armWhenEmpty = false, placement }: HoverTooltipOptions = {},
 ): HoverTooltipState<PointerTrigger<T> | FocusTrigger<T>> {
   const id = useId()
   const shown = content != null && content !== false
@@ -147,11 +149,16 @@ export function useHoverTooltip<T extends HTMLElement>(
     const trigger = triggerRef.current?.getBoundingClientRect()
     const tip = tipRef.current?.getBoundingClientRect()
     if (!trigger || !tip) return
+    if (placement === 'left' && trigger.left >= tip.width + 2 * SPACE) {
+      const center = trigger.top + (trigger.height - tip.height) / 2
+      setPlace({ left: trigger.left - SPACE - tip.width, top: Math.max(SPACE, Math.min(center, window.innerHeight - tip.height - SPACE)) })
+      return
+    }
     const below = trigger.bottom + SPACE
     const top = below + tip.height > window.innerHeight - SPACE ? trigger.top - SPACE - tip.height : below
     const left = Math.min(Math.max(trigger.left, SPACE), window.innerWidth - tip.width - SPACE)
     setPlace({ top, left })
-  }, [visible, content])
+  }, [visible, content, placement])
 
   // A fixed tooltip would drift from a trigger that scrolls; listened for only while one shows or is about to.
   useEffect(() => {

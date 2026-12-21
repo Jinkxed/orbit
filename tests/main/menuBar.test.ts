@@ -17,7 +17,7 @@ import {
   TICK_MS,
 } from '../../src/main/menuBar/menuBar'
 import { EMPTY_LAYOUT } from '../../src/shared/board'
-import { type ReleaseNotification, type SessionNotification, type ShownThrough, updateNotification } from '../../src/shared/notifications'
+import { type ReleaseNotification, type SessionNotification, type ShownThrough, updateNotification, type SendingNotification } from '../../src/shared/notifications'
 import { RECENT_MS } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
 import { outsideRow } from '../renderer/helpers'
@@ -67,7 +67,7 @@ function fakeActions() {
   return {
     session: vi.fn<(key: string) => void>(),
     link: vi.fn<(href: string) => void>(),
-    releaseNotes: vi.fn<() => void>(),
+    settings: vi.fn<(section: string) => void>(),
     installUpdate: vi.fn<() => void>(),
     show: vi.fn<() => void>(),
     markRead: vi.fn<(shown: ShownThrough) => void>(),
@@ -151,11 +151,29 @@ describe('menuBarTemplate', () => {
     click(item(t, 'Notice 1'))
     expect(actions.link).toHaveBeenCalledWith('orbit://session/claude/s1')
     click(item(t, "What's new in Orbit 0.1.120"))
-    expect(actions.releaseNotes).toHaveBeenCalledTimes(1)
+    expect(actions.settings).toHaveBeenCalledExactlyOnceWith('releases')
     click(item(t, 'Open Orbit'))
     expect(actions.show).toHaveBeenCalledTimes(1)
     click(item(t, 'Quit Orbit'))
     expect(actions.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it("lists a setting that started sending content, with what is sent, opening the Settings page that turns it off", () => {
+    const actions = fakeActions()
+    const sending: SendingNotification = {
+      id: 'sending:4',
+      kind: 'sending',
+      title: 'Updates to your dot are on',
+      body: 'Orbit now tells your dot things. Turn it off in Settings > Experimental.',
+      section: 'experimental',
+      at: '2026-12-10T10:00:00.000Z',
+      read: false,
+    }
+    const t = menuBarTemplate({ needsYou: [], notifications: [sending] }, actions)
+    expect(labels(t)).toContain('Notifications (1 new)')
+    expect(item(t, 'Updates to your dot are on').sublabel).toContain('Orbit now tells your dot things.')
+    click(item(t, 'Updates to your dot are on'))
+    expect(actions.settings).toHaveBeenCalledExactlyOnceWith('experimental')
   })
 
   it('lists a downloaded update, which restarts into it, and counts it as new while unread', () => {
@@ -166,7 +184,7 @@ describe('menuBarTemplate', () => {
     expect(item(t, 'Orbit 0.2.0 is ready to install').sublabel).toBe('Restart to update')
     click(item(t, 'Orbit 0.2.0 is ready to install'))
     expect(actions.installUpdate).toHaveBeenCalledTimes(1)
-    expect(actions.releaseNotes).not.toHaveBeenCalled()
+    expect(actions.settings).not.toHaveBeenCalled()
   })
 
   it('says when a section is empty, and counts no new notifications when none is unread', () => {

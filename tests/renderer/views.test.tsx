@@ -4,6 +4,8 @@ import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
 import { AGENTS, BOARD, FOR_YOU, hasComposer, sessionView, shiftRunView, SHIFTS, SITES, viewFromKey, viewKey } from '../../src/renderer/views'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
+import type { StandingList } from '../../src/shared/standing'
+import { deferred } from '../deferred'
 
 describe('views', () => {
   it('a view and its stored key round trip, and an empty key is the board', () => {
@@ -198,6 +200,7 @@ describe('views', () => {
       .mockResolvedValueOnce(undefined)
       .mockImplementationOnce(() => new Promise((_, reject) => (hang = reject)))
       .mockResolvedValueOnce(undefined)
+    const list = vi.spyOn(bridge.standing, 'list')
     const { result } = renderHook(() => useOrbit(bridge))
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     // The first forced refresh hangs; a second goes out anyway and answers.
@@ -205,11 +208,28 @@ describe('views', () => {
     act(() => void (first = result.current.refreshStanding()))
     await act(() => result.current.refreshStanding())
     expect(refresh.mock.calls).toEqual([[false], [true], [true]])
+    const reads = list.mock.calls.length
     // The hung one, stopped by main, settles last: its failure is not news.
     await act(async () => {
       hang(new Error('stopped by a newer refresh'))
       await first
     })
     expect(result.current.standingErrors).toEqual([])
+    expect(list).toHaveBeenCalledTimes(reads)
+  })
+
+  it('keeps the newest standing list when a pre-refresh read answers late', async () => {
+    const bridge = createFixtureBridge()
+    const changed = handBroadcasts(bridge)
+    const oldRead = deferred<StandingList>()
+    const list = vi.spyOn(bridge.standing, 'list')
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.standing).not.toBeNull())
+    list.mockReturnValueOnce(oldRead.promise)
+    await changed()
+    await act(() => result.current.refreshStanding())
+    const fresh = result.current.standing
+    await act(async () => oldRead.resolve({ agents: [], problems: [{ source: 'codex-app', message: 'Old result' }] }))
+    expect(result.current.standing).toBe(fresh)
   })
 })

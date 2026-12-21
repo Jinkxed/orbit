@@ -3,6 +3,7 @@ import { versionAtLeast } from '../../../shared/models'
 import { textLine } from '../../../shared/text'
 import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
+import { lineSplitter } from '../../lines'
 import { serialByKey } from '../../serial'
 import type { BackgroundSpan } from '../types'
 import { blocks, NEWLINE, textOf, type Block, type Entry } from './history'
@@ -322,25 +323,26 @@ async function resume(path: string, handle: FileHandle, size: number): Promise<J
   const state = scans.get(path)
   if (!state) return [] // evicted meanwhile: the next read scans its tail
   if (size <= state.scannedTo) return keep(path, state)
-  let carry = Buffer.alloc(0)
+  const split = lineSplitter((line) => {
+    // A loop result is known by its call id, so read every tool result while one is pending.
+    if (!mayMatter(line) && !(state.scan.pendingCalls.size > 0 && line.includes('"tool_result"'))) return
+    const e = parseJsonObject<ScanEntry>(line)
+    if (e) applyEntry(e, state.scan)
+  })
+  let scannedTo = state.scannedTo
   let at = state.scannedTo
   while (at < size) {
     const chunk = Buffer.allocUnsafe(Math.min(SCAN_CHUNK_BYTES, size - at))
     const { bytesRead } = await handle.read(chunk, 0, chunk.length, at)
     if (bytesRead === 0) break // cut shorter since its stat
+    const bytes = chunk.subarray(0, bytesRead)
+    split(bytes)
+    const newline = bytes.lastIndexOf(NEWLINE)
+    if (newline !== -1) scannedTo = at + newline + 1
     at += bytesRead
-    const bytes = carry.length ? Buffer.concat([carry, chunk.subarray(0, bytesRead)]) : chunk.subarray(0, bytesRead)
-    const end = bytes.lastIndexOf(NEWLINE) + 1
-    for (const line of bytes.subarray(0, end).toString('utf8').split('\n')) {
-      // A loop call's result (a CronDelete's names nothing of its own) is known by its call's id: while one is pending,
-      // every tool result is read.
-      if (!mayMatter(line) && !(state.scan.pendingCalls.size > 0 && line.includes('"tool_result"'))) continue
-      const e = parseJsonObject<ScanEntry>(line)
-      if (e) applyEntry(e, state.scan)
-    }
-    carry = Buffer.from(bytes.subarray(end))
   }
-  state.scannedTo = at - carry.length
+  // Do not flush a partial line. The next scan reads it again from its first byte.
+  state.scannedTo = scannedTo
   // A tail scan that replaced this state meanwhile stands; this one only updated the state it read.
   return scans.get(path) === state ? keep(path, state) : running(state.scan)
 }

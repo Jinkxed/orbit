@@ -1,3 +1,6 @@
+import { join, relative } from 'node:path'
+import { isInside, orbitHome, realOrSelf, scratchRoot, shiftWorkspacesDir } from './paths'
+
 /**
  * Config and hook locations an edit never gets through without asking, even inside a run's folder: a write there runs
  * code later (git, husky and pre-commit hooks, CI workflows and actions, direnv, editor tasks, package manager hooks,
@@ -33,6 +36,23 @@ export const PROTECTED_EDIT_PATHS = {
   filePrefixes: ['.env'],
 } as const
 
+/**
+ * Whether `path` (absolute, symlinks resolved) is in Orbit's data root (orbitHome): its database, settings, hook
+ * scripts, sockets and keepers. Orbit never auto-allows an agent's edit there itself (Gemini's Auto: autoAllowsEdit),
+ * never places a side session there, and never takes it as a session's extra folder; an agent's own Auto mode (Claude,
+ * Codex) is not gated by it. Open are only the folders Orbit makes for sessions to work in: a Scratch folder and a
+ * shift item's workspace, each below its root (the root itself holds every other session's).
+ */
+export function inDataRoot(path: string): boolean {
+  const home = orbitHome()
+  const root = realOrSelf(home)
+  if (!isInside(root, path)) return false
+  return ![scratchRoot(), shiftWorkspacesDir()].some((folder) => {
+    const work = join(root, relative(home, folder))
+    return path !== work && isInside(work, path)
+  })
+}
+
 const lowered = (segments: string[]): string[] => segments.map((s) => s.toLowerCase())
 
 /** Whether `lower` holds a protected folder name or a protected sequence anywhere in it. */
@@ -52,6 +72,9 @@ export function isProtected(segments: string[]): boolean {
  * protected location, or it ends where a protected sequence starts (`.github` of `.github/workflows`), where a run
  * rooted there would see only the rest of the sequence, which matches nothing. File-name rules do not apply to it.
  */
+/** Whether folder `path` (absolute, symlinks resolved) is protected: in the data root, or by `segments`, its names (isProtectedFolder). */
+export const isProtectedAt = (path: string, segments: string[]): boolean => inDataRoot(path) || isProtectedFolder(segments)
+
 export function isProtectedFolder(segments: string[]): boolean {
   const lower = lowered(segments)
   return (

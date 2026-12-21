@@ -9,6 +9,7 @@ import { errorMessage } from '../../shared/errors'
 import {
   STANDING_REFRESH_AFTER_MS, type StandingAgent, type StandingList, type StandingProblem, type StandingSourceId, type StandingState,
 } from '../../shared/standing'
+import { latestFetch } from '../latestFetch'
 import { coalesced } from '../serial'
 import type { StandingReader } from './types'
 
@@ -42,8 +43,8 @@ function compareAgents(a: StandingAgent, b: StandingAgent): number {
   return a.name.localeCompare(b.name)
 }
 
-/** One reader's last read: its agents, or the problem it threw. */
-type SourceResult = { agents: StandingAgent[] } | { problem: StandingProblem }
+/** A failed manual lookup can report a problem alongside the last known rows. */
+type SourceResult = { agents: StandingAgent[]; problem?: StandingProblem }
 
 /** One source in the hub: its last read and that read's text (what a change is judged by), and the read under way. */
 interface SourceEntry {
@@ -57,6 +58,8 @@ interface SourceEntry {
   changed: boolean
   /** When its refresh last finished (epoch ms); null before the first. */
   fetchedAt: number | null
+  manual?: ReturnType<typeof latestFetch<void>>
+  manualProblem?: StandingProblem
 }
 
 export interface StandingHub {
@@ -70,6 +73,7 @@ export interface StandingHub {
    */
   invalidate(source: StandingSourceId): Promise<void>
   /**
+   * On a click, also calls manualRefresh for stores otherwise updated by scans or subscriptions.
    * Fetches the network sources again (the readers with a refresh), each only when `force` or its last fetch is older
    * than STANDING_REFRESH_AFTER_MS, then reads it again (invalidate). A failed fetch is only logged: its reader's read()
    * says what went wrong, as its problem. A fetch counts as fresh only when it worked (the read after it is no problem),
@@ -117,6 +121,18 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
         changed: false,
         fetchedAt: null,
       }
+      const manual = reader.manualRefresh
+      if (manual) {
+        entry.manual = latestFetch(async (signal) => {
+          try {
+            await manual(signal)
+            if (!signal.aborted) delete entry.manualProblem
+          } catch (err) {
+            if (!signal.aborted) entry.manualProblem = { source: reader.id, message: errorMessage(err) }
+          }
+          if (!signal.aborted) await read(reader.id)
+        }, undefined)
+      }
       return [reader.id, entry]
     }),
   )
@@ -126,8 +142,11 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
     let result: SourceResult
     try {
       result = { agents: await reader.read() }
+      const warning = reader.warning?.()
+      if (warning) result.problem = { source: reader.id, message: warning }
+      else if (entry.manualProblem) result.problem = entry.manualProblem
     } catch (err) {
-      result = { problem: { source: reader.id, message: errorMessage(err) } }
+      result = { agents: [], problem: { source: reader.id, message: errorMessage(err) } }
     }
     const text = JSON.stringify(result)
     const changed = entry.text !== null && text !== entry.text
@@ -143,8 +162,8 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
     for (const r of readers) {
       const result = entries.get(r.id)!.result
       if (!result) continue
-      if ('agents' in result) agents.push(...result.agents)
-      else problems.push(result.problem)
+      agents.push(...result.agents)
+      if (result.problem) problems.push(result.problem)
     }
     return { agents: agents.sort(compareAgents), problems }
   }
@@ -176,6 +195,7 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
       await Promise.all(
         readers.map(async (reader) => {
           const entry = entries.get(reader.id)!
+          if (force && entry.manual) return entry.manual.refresh(true)
           const fetches = reader.refresh && (force || entry.fetchedAt === null || now() - entry.fetchedAt >= STANDING_REFRESH_AFTER_MS)
           if (!fetches && !force) return
           if (!fetches) return read(reader.id)
@@ -188,14 +208,14 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
           }
           await read(reader.id)
           // A fetch that failed (its reader's read is now a problem) is not fresh: the next arrival fetches again.
-          entry.fetchedAt = fetched && entry.result && 'agents' in entry.result ? now() : null
+          entry.fetchedAt = fetched && entry.result && !entry.result.problem ? now() : null
         }),
       )
     },
     link: (key, runId) => standingLink(readers, key, runId),
     async dispose() {
       disposed = true
-      await Promise.all(readers.map((reader) => reader.dispose?.()))
+      await Promise.all(readers.flatMap((reader) => [reader.dispose?.(), entries.get(reader.id)?.manual?.dispose()]))
     },
   }
 }

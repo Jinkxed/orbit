@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { promisify } from 'node:util'
 import { afterAll, beforeAll, expect, onTestFailed, onTestFinished } from 'vitest'
 import { pidAlive } from '../src/main/outside/liveness'
 
@@ -30,7 +32,23 @@ export function useTempOrbitHome(): void {
 
 /** SIGKILLs every process of `pids` still running, then waits (up to `timeoutMs`) until they are all gone. */
 export async function killAll(pids: Iterable<number>, timeoutMs = 3000): Promise<void> {
-  const left = [...pids].filter(alive)
+  // Zero and negatives signal whole groups. A pid saved before a child exited may
+  // now belong to another suite's worker. Check all surviving candidates in one read.
+  const running = new Set([...pids].filter(pid => Number.isSafeInteger(pid) && pid > 1 && alive(pid)))
+  if (!running.size) return
+  const { stdout } = await promisify(execFile)('/bin/ps', ['-ww', '-o', 'pid=,ppid=,command=', '-p', [...running].join(',')]).catch(err => {
+    if (err.code === 1) return { stdout: '' } // all gone
+    throw err
+  })
+  const left = stdout.split('\n').flatMap(line => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line)
+    if (!match || !running.has(Number(match[1]))) return []
+    // The nested runner test also cleans up its own orphan after the runner has exited.
+    const command = match[3]!
+    if (/vitest\/vitest\.mjs|node \(vitest\)/.test(command)) return []
+    if (match[2] !== '1' && /vitestWorkerLifetime\.cjs|node \(vitest \d+\)/.test(command)) return []
+    return [Number(match[1])]
+  })
   for (const pid of left) {
     try {
       process.kill(pid, 'SIGKILL')
@@ -40,6 +58,16 @@ export async function killAll(pids: Iterable<number>, timeoutMs = 3000): Promise
   }
   const until = Date.now() + timeoutMs
   while (left.some(alive) && Date.now() < until) await new Promise((r) => setTimeout(r, 20))
+}
+
+/** A file exists between its creation and the write of its pid. Never interpret that empty file as pid zero. */
+export async function waitForPid(file: string, unless: Promise<unknown>): Promise<number> {
+  let pid = 0
+  await waitUntil(() => {
+    pid = Number(readFileSync(file, 'utf8'))
+    expect(pid).toBeGreaterThan(1)
+  }, unless)
+  return pid
 }
 
 /** The real clock's timer, as it was before any test faked timers. */

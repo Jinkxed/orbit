@@ -25,7 +25,7 @@ async function setup(provider: 'codex' | 'gemini') {
   server.handlers.set('turn/start', () => ({ turn: { id: 'turn-a' } }))
   acp.handlers.set('session/prompt', () => HOLD)
   const codex = new CodexAdapter({ binPath: '/fake/codex', spawn: () => server, injectSkills: noSkills })
-  const gemini = new GeminiAdapter({ binPath: '/fake/agy', spawn: () => acp, instanceId: 'fixture', injectSkills: noSkills })
+  const gemini = new GeminiAdapter({ binPath: '/fake/agy', spawn: () => acp.spawn(), instanceId: 'fixture', injectSkills: noSkills })
   const supervisor = new RunSupervisor(db, { codex, gemini,
     claude: new FakeAdapter('claude'), dot: new FakeAdapter('dot') }, () => {})
   onTestFinished(async () => {

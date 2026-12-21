@@ -1,25 +1,22 @@
-import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import forwarder from '../../../resources/hooks/orbit-approval-forwarder.pl?raw'
 import { APPROVAL_HOOK_KEYS, type ApprovalHookInfo, type ApprovalHookState, type HookProvider } from '../../shared/approvalHook'
 import { CLAUDE_APPROVAL_WAIT_S, CODEX_APPROVAL_WAIT_S, HOOK_TIMEOUT_MARGIN_S } from '../../shared/outsideApproval'
 import { homeRelative } from '../../shared/outside'
-import { writeScript } from '../fsAtomic'
 import { approvalSocketPath, claudeSignalsDir, hooksDir } from '../paths'
 import { setSetting } from '../store/settings'
 import { approvalHookStatus, claudeSettingsPath, ensureApprovalHook, forwarderCommand, removeApprovalHook } from './claudeSettings'
 import { codexConfigPath, codexHookStatus, codexHooksPath, ensureCodexHook, removeCodexHook } from './codexHooks'
 
 /**
- * Where the approval hooks' scripts live, where the signal markers go, the socket the forwarder reaches Orbit on,
- * and the provider files they are installed in.
+ * Where Orbit keeps its notes on the hooks (and where older builds wrote their scripts, leftoverScripts.ts), where the
+ * signal markers go, the socket the forwarder reaches Orbit on, and the provider files they are installed in.
  */
 export interface ApprovalHookPaths {
+  hooksDir: string
   signalsDir: string
   settingsPath: string
-  forwarderPath: string
   socketPath: string
   codexHooksPath: string
   codexConfigPath: string
@@ -35,26 +32,32 @@ export function managesUserHooks(env: NodeJS.ProcessEnv): boolean {
   return !env['ORBIT_HOME'] && env['ORBIT_SMOKE'] !== '1'
 }
 
-/** The real paths: scripts under ORBIT_HOME/hooks, markers under ORBIT_HOME/signals/claude, the providers' user files. */
+/** The real paths: notes under ORBIT_HOME/hooks, markers under ORBIT_HOME/signals/claude, the providers' user files. */
 export function approvalHookPaths(env: NodeJS.ProcessEnv = process.env): ApprovalHookPaths {
   return {
+    hooksDir: hooksDir(),
     signalsDir: claudeSignalsDir(),
     settingsPath: claudeSettingsPath(env),
-    forwarderPath: join(hooksDir(), 'orbit-approval-forwarder.pl'),
     socketPath: approvalSocketPath(),
     codexHooksPath: codexHooksPath(env),
     codexConfigPath: codexConfigPath(env),
   }
 }
 
+/**
+ * Every hooks file an older build may have installed its file-based entries in (leftoverScripts.ts): the ones this
+ * launch's environment names, and each provider's default, which an environment that set CLAUDE_CONFIG_DIR or
+ * CODEX_HOME since then leaves as it was.
+ */
+export const everyHooksFile = (paths: ApprovalHookPaths): string[] => [
+  ...new Set([paths.settingsPath, paths.codexHooksPath, claudeSettingsPath({}), codexHooksPath({})]),
+]
+
 /** The forwarder's PermissionRequest command for a provider, and its hook timeout (a little past its own wait). */
 export const answerHook = (paths: ApprovalHookPaths, provider: HookProvider) => {
   const wait = provider === 'claude' ? CLAUDE_APPROVAL_WAIT_S : CODEX_APPROVAL_WAIT_S
-  return { command: forwarderCommand(paths.forwarderPath, paths.socketPath, provider, { approve: wait }), timeout: wait + HOOK_TIMEOUT_MARGIN_S }
+  return { command: forwarderCommand(paths.socketPath, provider, { approve: wait }), timeout: wait + HOOK_TIMEOUT_MARGIN_S }
 }
-
-/** Where Orbit's older signal script was written; removed on apply, since the forwarder now covers its event. */
-const legacyScript = (paths: ApprovalHookPaths): string => join(dirname(paths.forwarderPath), 'claude-approval-signal.sh')
 
 /** One provider's hook: the file it lives in, and how Orbit installs, removes and reads its entries there. */
 interface ProviderHook {
@@ -67,7 +70,7 @@ interface ProviderHook {
 const codexOpts = (paths: ApprovalHookPaths) => ({
   hooksPath: paths.codexHooksPath,
   configPath: paths.codexConfigPath,
-  trustPath: join(dirname(paths.forwarderPath), 'codex-trust.json'),
+  trustPath: join(paths.hooksDir, 'codex-trust.json'),
 })
 
 const HOOKS: Record<HookProvider, ProviderHook> = {
@@ -77,7 +80,7 @@ const HOOKS: Record<HookProvider, ProviderHook> = {
     install: (paths) =>
       ensureApprovalHook({
         settingsPath: paths.settingsPath,
-        notify: forwarderCommand(paths.forwarderPath, paths.socketPath, 'claude', { notify: paths.signalsDir }),
+        notify: forwarderCommand(paths.socketPath, 'claude', { notify: paths.signalsDir }),
         answer: answerHook(paths, 'claude'),
       }),
     remove: (paths) => removeApprovalHook({ settingsPath: paths.settingsPath }),
@@ -98,17 +101,13 @@ const info = (path: string, state: ApprovalHookState): ApprovalHookInfo => ({ st
 let applying: Promise<unknown> = Promise.resolve()
 
 /**
- * Applies a provider's approval hook: writes the forwarder its entries run (when changed), then installs Orbit's entries
- * when on, or removes them when off. Returns the hook as it now is ('unreadable' when the file could not be read and
- * was left alone).
+ * Applies a provider's approval hook: installs Orbit's entries when on, or removes them when off (an older entry that
+ * ran a script file is Orbit's too, and replaced or removed). Returns the hook as it now is ('unreadable' when the file
+ * could not be read and was left alone).
  */
 export function applyApprovalHook(provider: HookProvider, on: boolean, paths: ApprovalHookPaths): Promise<ApprovalHookInfo> {
   const hook = HOOKS[provider]
-  const run = applying.then(async () => {
-    await writeScript(paths.forwarderPath, forwarder)
-    await rm(legacyScript(paths), { force: true })
-    return info(hook.file(paths), await (on ? hook.install(paths) : hook.remove(paths)))
-  })
+  const run = applying.then(async () => info(hook.file(paths), await (on ? hook.install(paths) : hook.remove(paths))))
   applying = run.catch(() => undefined)
   return run
 }

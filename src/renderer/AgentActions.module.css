@@ -1,8 +1,8 @@
-/* Why an install or sign-in failed: its lines kept, long output scrolling in place rather than lengthening the page. */
+/* Why an install or sign-in failed: wrapped (shared .wrapped), long output scrolling in place rather than lengthening
+   the page. */
 .failure {
+  composes: wrapped from './shared.module.css';
   position: relative;
   max-height: 12lh;
   overflow-y: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }

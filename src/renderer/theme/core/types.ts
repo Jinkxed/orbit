@@ -9,4 +9,9 @@ export interface ThemeLevelSpec<D = unknown> {
   defaultId: string
   /** color/text: applyVars; icon: updates what its hook reads. */
   apply(def: ThemeDef<D>): void
+  /**
+   * Throws, with why, when a theme file's theme of this level breaks the level's own rule, past the shape main checks
+   * (checkThemeDef): the color level's names come from the app's stylesheets, which only the renderer reads.
+   */
+  check?(def: ThemeDef<D>): void
 }

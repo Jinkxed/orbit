@@ -45,8 +45,25 @@ import Foundation
         precondition(replacement.destination(from: approval) == .top)
         precondition(several.destination(from: approval) == .bottom)
         precondition(first.destination(from: approval) == .top)
+        checkSessionSwipe()
         checkHistoryRollover()
         print("Mobile transcript layout and rollover checks passed")
+    }
+
+    private static func checkSessionSwipe() {
+        let code = CGRect(x: 20, y: 80, width: 350, height: 100)
+        let editor = CGRect(x: 0, y: 600, width: 390, height: 60)
+        func drag(from y: CGFloat) -> SessionDrag {
+            SessionDrag(start: CGPoint(x: 150, y: y), excluding: [code, editor])
+        }
+        let reading = drag(from: 300)
+        let left = CGSize(width: -120, height: 12)
+        let right = CGSize(width: 120, height: -12)
+        precondition(reading.returnsToBoard(left) && reading.returnsToBoard(right))
+        precondition(!reading.returnsToBoard(CGSize(width: 30, height: 0)))
+        precondition(!reading.returnsToBoard(CGSize(width: -80, height: 180)))
+        precondition(!reading.returnsToBoard(CGSize(width: 100, height: -75)))
+        precondition(!drag(from: 100).returnsToBoard(left) && !drag(from: 625).returnsToBoard(right))
     }
 
     private static func checkHistoryRollover() {

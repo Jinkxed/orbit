@@ -1,8 +1,9 @@
+import { latestRead } from './useBridgeRead'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef,
+  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef, WorktreeCleanup,
 } from '../../shared/types'
-import { EMPTY_LAYOUT, pinnedOnBoard, oneRowPerCard } from '../../shared/board'
+import { compareBoardRows, EMPTY_LAYOUT, pinnedOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
@@ -12,12 +13,15 @@ import { errorMessage } from '../../shared/errors'
 import { opensStarted } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
-import { RELEASE_NOTES_PLACE } from '../../shared/navigate'
+import { settingsSectionOf } from '../../shared/navigate'
 import { initialHistory, visit, destination, moveVisits } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, ViewIntent, VoiceStart } from '../views'
+import { visibleReads } from './visibleReads'
+import { shareRows } from './shareRows'
 import { useSettingsChoice } from './useSettingsChoice'
 import { clampRailWidth, RAIL_DEFAULT } from '../tabs/railSize'
+import type { SettingKey } from '../../shared/settingKeys'
 
 export const LAYOUT_KEY = 'ui.layout'
 /** The stored layout; anything but 'left' is the top strip. */
@@ -28,7 +32,7 @@ export const RAIL_WIDTH_KEY = 'ui.railWidth'
 /** The one labels choice both navs shared before each had its own: it stands for either until that one is picked. */
 const SHARED_LABELS_KEY = 'ui.navLabels'
 /** A stored labels choice; anything but 'icons' is text. */
-const labelsReader = (key: string) => async (settings: OrbitBridge['settings']): Promise<NavLabels> =>
+const labelsReader = (key: SettingKey) => async (settings: OrbitBridge['settings']): Promise<NavLabels> =>
   ((await settings.get(key)) ?? (await settings.get(SHARED_LABELS_KEY))) === 'icons' ? 'icons' : 'text'
 const readTopLabels = labelsReader(TOP_LABELS_KEY)
 const readRailLabels = labelsReader(RAIL_LABELS_KEY)
@@ -52,14 +56,33 @@ export function keep<T>(old: T | undefined, next: T): T {
   return JSON.stringify(old) === JSON.stringify(next) ? old : next
 }
 
+/** Keep showing completed reads during a stream, but never let a pre-hide read replace a newer snapshot. */
+function orderedReader<T>(read: () => Promise<T>, apply: (value: T) => void, fail: (error: string) => void) {
+  let requested = 0
+  let applied = 0
+  return async () => {
+    const request = ++requested
+    try {
+      const value = await read()
+      if (request > applied) {
+        applied = request
+        apply(value)
+      }
+    } catch (err) {
+      if (request === requested) {
+        applied = request
+        fail(errorMessage(err))
+      }
+    }
+  }
+}
+
 /** Match listBoardRuns: a run's lastActivityAt is its last event or start, with equal times ordered by id. */
-function patchRuns(old: OutsideRow[], ids: Set<string>, rows: OutsideRow[]): OutsideRow[] {
+function patchRows(old: OutsideRow[], ids: Set<string>, rows: OutsideRow[]): OutsideRow[] {
   const previous = old.filter((row) => ids.has(row.id))
-  if (keep(previous, rows) === previous) return old
-  return old.filter((row) => !ids.has(row.id)).concat(rows).sort((a, b) => {
-    if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt > b.lastActivityAt ? -1 : 1
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-  })
+  const patch = shareRows(previous, rows)
+  if (patch === previous) return old
+  return old.filter((row) => !ids.has(row.id)).concat(patch).sort(compareBoardRows)
 }
 
 /**
@@ -96,14 +119,17 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
 export interface OrbitHooks {
   /** A session was asked for: it shows over anything covering the view, Settings included. */
   onSession?(): void
-  /** Settings > Release notes were asked for. */
-  onReleaseNotes?(): void
+  /** A Settings page was asked for (Release notes, from the menu bar; the page a sending notice names), by its section. */
+  onSettings?(section: string): void
 }
 
 /**
  * The app's state, read through the bridge: the board's sessions, Tasks, layout and selection. Main's change broadcasts
  * reload the lists they touch.
  */
+
+/** No branch left on a remote: one list, so clearing an empty one changes nothing. */
+const NONE_LEFT: readonly string[] = []
 
 export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const [ready, setReady] = useState(false)
@@ -132,6 +158,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const [outside, setOutside] = useState<OutsideRow[]>([])
   /** Runs Orbit drives as board rows (kind 'run'). */
   const [sessionRows, setSessionRows] = useState<OutsideRow[]>([])
+  const refreshRunningRows = useRef<() => Promise<string[]>>()
   const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
   /** The live task groups and this week's screen pass rate. */
   const [tasks, setTasks] = useState<{ groups: TaskGroup[]; passRate: TaskPassRate }>({ groups: [], passRate: { ready: 0, screened: 0 } })
@@ -143,6 +170,16 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
    * The confirm asks about the first; a card marked done while it is open waits its turn.
    */
   const [keptWorktrees, setKeptWorktrees] = useState<{ row: OutsideRow; cleanup: KeptWorktree }[]>([])
+  /**
+   * Why each worktree removed since the last action began left its merged branch on its remote (WorktreeCleanup's
+   * remoteLeft), oldest first, each once: the shell's line says them until the next action on that line (act) or the
+   * next done mark starts.
+   */
+  const [remoteLeft, setRemoteLeft] = useState<readonly string[]>(NONE_LEFT)
+  const noteRemoteLeft = (cleanup: WorktreeCleanup) => {
+    const why = cleanup.status === 'removed' ? cleanup.remoteLeft : undefined
+    if (why) setRemoteLeft((q) => (q.includes(why) ? q : [...q, why]))
+  }
   /** Standing agents and the sources that could not be read, for the Agents tab; null until first read there. */
   const [standing, setStanding] = useState<StandingList | null>(null)
   /**
@@ -188,78 +225,98 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         setReady(true)
       },
     )
-    // Outside sessions tracked on the board: loaded now and again whenever main lists, reads, files or updates one.
-    const loadOutside = () =>
-      bridge.outside.list().then(
-        (rows) => live && setOutside((old) => keep(old, rows)),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
-    void loadOutside()
-    // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
-    // A broad change or a failed read needs a complete snapshot before applying patches again.
-    let reading = false
-    let full = true
-    let linkExpiry = Infinity
-    const pending = new Set<string>()
-    const loadSessions = async (ids?: string[]) => {
-      if (!ids) full = true
-      else for (const id of ids) pending.add(id)
-      if (reading) return
-      reading = true
-      while (live && (full || pending.size)) {
-        const changed = full ? undefined : new Set(pending)
-        pending.clear()
-        full = false
-        try {
-          const rows = await bridge.sessions.list(changed && [...changed])
-          if (!live) break
-          // A finished shift may age off an untouched card even while this read is in flight.
-          if (changed && Date.now() >= linkExpiry) {
-            full = true
-            continue
-          }
-          if (!changed) linkExpiry = Infinity
-          for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
-          setSessionRows((old) => changed ? patchRuns(old, changed, rows) : keep(old, rows))
-        } catch (err) {
-          if (live) setRefreshError(errorMessage(err))
-          const again = full || pending.size > 0
-          full = true
-          if (!again) break
-        }
-      }
-      reading = false
+    const reads = visibleReads()
+    function listReader<T>(read: () => Promise<T>, apply: (value: T) => void) {
+      const load = orderedReader(read, (value) => live && apply(value), (error) => live && setRefreshError(error))
+      reads.request(load)
+      return load
     }
+    const rowLoader = (list: (ids?: string[]) => Promise<OutsideRow[]>, setRows: typeof setOutside) => {
+      // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
+      // A broad change or a failed read needs a complete snapshot before applying patches again.
+      let reading: symbol | undefined
+      let full = true
+      let linkExpiry = Infinity
+      const pending = new Set<string>()
+      // The show refresh supersedes a pre-hide request. Its toolbar callers wait for the new snapshot.
+      const waiting: ((message: string | null) => void)[] = []
+      const settle = (count: number, message: string | null) => {
+        if (count) waiting.splice(0, count).forEach((done) => done(message))
+      }
+      const defer = () => {
+        reading = undefined
+        reads.request(load)
+      }
+      const load = async (ids?: string[], onRead?: (message: string | null) => void) => {
+        if (onRead) waiting.push(onRead)
+        if (document.hidden) return defer()
+        if (!ids) full = true
+        else for (const id of ids) pending.add(id)
+        if (reading) return
+        const request = Symbol()
+        reading = request
+        while (live && (full || pending.size)) {
+          if (document.hidden) return defer()
+          const changed = full ? undefined : new Set(pending)
+          const readers = waiting.length
+          pending.clear()
+          full = false
+          try {
+            const rows = await list(changed && [...changed])
+            if (!live || request !== reading) return
+            // A finished shift may age off an untouched card even while this read is in flight.
+            if (changed && Date.now() >= linkExpiry) {
+              full = true
+              continue
+            }
+            if (!changed) linkExpiry = Infinity
+            for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
+            setRows((old) => changed ? patchRows(old, changed, rows) : shareRows(old, rows))
+            settle(readers, null)
+          } catch (err) {
+            if (!live || request !== reading) return
+            const message = errorMessage(err)
+            if (!readers) setRefreshError(message)
+            settle(readers, message)
+            const again = full || pending.size > 0
+            full = true
+            if (!again) break
+          }
+        }
+        reading = undefined
+      }
+      return { load, dispose: () => settle(waiting.length, null) }
+    }
+    const { load: loadOutside, dispose: disposeOutside } = rowLoader((ids) => bridge.outside.list(ids), setOutside)
+    const { load: loadSessions, dispose: disposeSessions } = rowLoader((ids) => bridge.sessions.list(ids), setSessionRows)
+    refreshRunningRows.current = async () => {
+      const errors: string[] = []
+      try {
+        await bridge.outside.scan()
+      } catch (err) {
+        errors.push(errorMessage(err))
+      }
+      if (!live) return errors
+      const [outsideError, sessionsError] = await Promise.all([
+        new Promise<string | null>((done) => void loadOutside(undefined, done)),
+        new Promise<string | null>((done) => void loadSessions(undefined, done)),
+      ])
+      if (outsideError !== null) errors.push("Couldn't read outside sessions: " + outsideError)
+      if (sessionsError !== null) errors.push("Couldn't read Orbit sessions: " + sessionsError)
+      return errors
+    }
+    void loadOutside()
     void loadSessions()
-    // Follow-ups: loaded now and again whenever main (or Tasks) changes one.
-    const loadTodos = () =>
-      bridge.todos.list().then(
-        (next) => live && setFollowUps((old) => ({ todos: keep(old.todos, next.todos), suggestions: keep(old.suggestions, next.suggestions) })),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
-    void loadTodos()
-    // Task groups and the pass rate: loaded now and again with the todos (every group change tells 'todos') and the
-    // board (a dissolved Home group clears Open on Home).
-    const loadTaskGroups = () =>
-      bridge.tasks.groups().then(
-        (next) => live && setTasks((old) => keep(old, next)),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
-    void loadTaskGroups()
-    // Whether the Tasks session is paused: loaded now and again whenever it pauses or resumes.
-    const loadForYou = () =>
-      bridge.foryou.status().then(
-        (status) => live && setForYouPaused(status.paused),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
-    void loadForYou()
-    // Chad's groups and pins: loaded now and again whenever he groups, renames, ungroups or pins.
-    const loadBoard = () =>
-      bridge.board.layout().then(
-        (next) => live && setBoardLayout((old) => keep(old, next)),
-        (err: unknown) => live && setRefreshError(errorMessage(err)),
-      )
-    void loadBoard()
+    const loadTodos = listReader(() => bridge.todos.list(), (next) => {
+      setFollowUps((old) => {
+        const todos = shareRows(old.todos, next.todos)
+        const suggestions = shareRows(old.suggestions, next.suggestions)
+        return todos === old.todos && suggestions === old.suggestions ? old : { todos, suggestions }
+      })
+    })
+    const loadTaskGroups = listReader(() => bridge.tasks.groups(), (next) => setTasks((old) => keep(old, next)))
+    const loadForYou = listReader(() => bridge.foryou.status(), (status) => setForYouPaused(status.paused))
+    const loadBoard = listReader(() => bridge.board.layout(), (next) => setBoardLayout((old) => keep(old, next)))
     // While main launches, the lists above hold what the last quit left; its change events at the end of the launch
     // read them again, like any change.
     void bridge.launched().then(
@@ -278,19 +335,23 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       }
       // Replying to an outside session files it as a run, so outside changes can move rows between the two.
       if (e.kind === 'outside') {
-        void loadOutside()
-        void loadSessions()
+        void loadOutside(e.outsideIds)
+        if (!e.outsideIds && !e.pairedWithSessions) void loadSessions()
       }
       if (e.kind === 'sessions') void loadSessions(e.heartbeatIds ? e.runIds?.concat(e.heartbeatIds) : e.runIds)
       // A todo's source title and whether it opens come from the outside sessions, so their changes reload todos too.
-      if (e.kind === 'outside' || e.kind === 'todos') void loadTodos()
+      if ((e.kind === 'outside' && (!e.outsideIds || e.sourcesChanged)) || e.kind === 'todos') reads.request(loadTodos)
       // A group's counts change with its todos, and its Home group (Open on Home) with the board.
-      if (e.kind === 'todos' || e.kind === 'board') void loadTaskGroups()
-      if (e.kind === 'foryou') void loadForYou()
-      if (e.kind === 'board') void loadBoard()
+      if (e.kind === 'todos' || e.kind === 'board') reads.request(loadTaskGroups)
+      if (e.kind === 'foryou') reads.request(loadForYou)
+      if (e.kind === 'board') reads.request(loadBoard)
     })
     return () => {
       live = false
+      reads.dispose()
+      disposeOutside()
+      disposeSessions()
+      refreshRunningRows.current = undefined
       off()
     }
   }, [bridge])
@@ -302,45 +363,48 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   // reads too (a read that failed is tried again) and asks main to fetch the cloud sources when its last fetch is stale
   // (Codex Cloud is fetched when the tab opens, not polled); a fetch that changes the list broadcasts, which rereads it.
   // What was read stays held, so the tab never paints empty.
-  const readStanding = useCallback(
-    (held = false) =>
-      (held ? bridge.standing.held() : bridge.standing.list()).then(
-        (next) => {
-          setStanding((old) => keep(old ?? undefined, next))
-          setStandingReadError(null)
-        },
-        (err: unknown) => setStandingReadError(errorMessage(err)),
-      ),
-    [bridge],
-  )
+  const standingReads = useMemo(() => latestRead(
+    (held: boolean = false) => held ? bridge.standing.held() : bridge.standing.list(),
+    (next) => {
+      setStanding((old) => keep(old ?? undefined, next))
+      setStandingReadError(null)
+    },
+    (err) => setStandingReadError(errorMessage(err)),
+  ), [bridge])
   // A forced refresh while one runs replaces it (main stops the running fetch), so a hung fetch never holds the tab:
   // only the latest request's outcome counts, and one it replaced says nothing when it settles.
   const refreshStanding = useCallback(
-    (force: boolean) => {
+    (force: boolean, rows?: Promise<unknown>) => {
       const asked = ++standingRefreshes.current
       const latest = () => asked === standingRefreshes.current
       return bridge.standing.refresh(force).then(
         () => latest() && setStandingRefreshError(null),
         (err: unknown) => latest() && setStandingRefreshError(errorMessage(err)),
-      )
+      ).then(() => rows).then(() => force && latest() ? standingReads.refresh() : undefined)
     },
-    [bridge],
+    [bridge, standingReads],
   )
   useEffect(() => {
+    const reads = visibleReads()
     const off = bridge.onChange((e) => {
-      if (e.kind === 'standing') void readStanding()
+      if (e.kind === 'standing') reads.request(standingReads.reread)
     })
     // What main already holds: a window opened after main's first reads (a reload, reopened from the Dock) hears no
     // broadcast for them.
-    void readStanding(true)
-    return off
-  }, [bridge, readStanding])
+    void standingReads.reread(true)
+    return () => {
+      reads.dispose()
+      standingReads.dispose()
+      standingRefreshes.current++
+      off()
+    }
+  }, [bridge, standingReads])
   const agentsShown = view.kind === 'agents'
   useEffect(() => {
     if (!agentsShown) return
-    void readStanding()
+    void standingReads.reread()
     void refreshStanding(false)
-  }, [agentsShown, readStanding, refreshStanding])
+  }, [agentsShown, standingReads, refreshStanding])
   const standingErrors = useMemo(
     () => [...new Set([standingRefreshError, standingReadError].filter((e): e is string => e !== null))],
     [standingRefreshError, standingReadError],
@@ -349,30 +413,14 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   // Published sites are read only while the Sites tab shows (no count needs them elsewhere): once on arriving (with a
   // fetch of ChatGPT Sites when its last one is stale) and on every 'sites' broadcast; what was read stays held for the
   // next arrival.
-  const readSites = useCallback(
-    () =>
-      bridge.sites.list().then(
-        (next) => {
-          setSites((old) => keep(old ?? undefined, next))
-          setSitesReadError(null)
-        },
-        (err: unknown) => setSitesReadError(errorMessage(err)),
-      ),
-    [bridge],
-  )
-  // Chad's groups are the database's alone: read on arriving, on Refresh and on each 'siteGroups' broadcast. A failed
-  // read keeps the groups last read (none, before one worked), and the page says why.
-  const readSiteLayout = useCallback(
-    () =>
-      bridge.sites.layout().then(
-        (layout) => {
-          setSiteLayout((old) => keep(old ?? undefined, layout))
-          setSiteLayoutError(null)
-        },
-        (err: unknown) => setSiteLayoutError(errorMessage(err)),
-      ),
-    [bridge],
-  )
+  const readSites = useMemo(() => orderedReader(() => bridge.sites.list(), (next) => {
+    setSites((old) => keep(old ?? undefined, next))
+    setSitesReadError(null)
+  }, setSitesReadError), [bridge])
+  const readSiteLayout = useMemo(() => orderedReader(() => bridge.sites.layout(), (layout) => {
+    setSiteLayout((old) => keep(old ?? undefined, layout))
+    setSiteLayoutError(null)
+  }, setSiteLayoutError), [bridge])
   // As with standing: a forced refresh replaces one still running, and only the latest request's outcome counts.
   const refreshSites = useCallback(
     (force: boolean) => {
@@ -404,14 +452,19 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     // Listening first, so the refresh's own broadcast is heard. A session filed, renamed or moved ('sessions', 'outside')
     // changes the session a row links to, which main names at each read; a running session broadcasts many times a
     // second, so those read at most once per SITES_SESSION_READ_MS, never put off for longer by later broadcasts.
+    const reads = visibleReads()
     let pending: ReturnType<typeof setTimeout> | undefined
     const off = bridge.onChange((e) => {
-      if (e.kind === 'sites') void readSites()
-      else if (e.kind === 'siteGroups') void readSiteLayout()
-      else if ((e.kind === 'sessions' || e.kind === 'outside') && pending === undefined) {
+      if (e.kind === 'siteGroups') return reads.request(readSiteLayout)
+      if (e.kind !== 'sites' && e.kind !== 'sessions' && e.kind !== 'outside') return
+      if (document.hidden || e.kind === 'sites') {
+        clearTimeout(pending)
+        pending = undefined
+        reads.request(readSites)
+      } else if (pending === undefined) {
         pending = setTimeout(() => {
           pending = undefined
-          void readSites()
+          reads.request(readSites)
         }, SITES_SESSION_READ_MS)
       }
     })
@@ -420,6 +473,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     void refreshSites(false)
     return () => {
       clearTimeout(pending)
+      reads.dispose()
       off()
     }
   }, [bridge, sitesShown, readSites, readSiteLayout, refreshSites])
@@ -463,12 +517,14 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
    */
   const act = useCallback(async (fn: () => Promise<unknown>) => {
     setActionError(null)
+    setRemoteLeft(NONE_LEFT)
     try {
       await fn()
     } catch (err) {
       setActionError(errorMessage(err))
     }
   }, [])
+  const viewSession = useCallback((ref: SessionRef) => act(() => select(sessionView(ref))), [act, select])
   // These go through context to every Markdown message. Board activity must not invalidate the thread.
   const openExternal = useCallback((url: string) => act(() => bridge.openExternal(url)), [act, bridge])
   const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])
@@ -496,8 +552,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       void act(async () => {
         const key = await bridge.pendingNavigate()
         if (key === null) return
-        if (key === RELEASE_NOTES_PLACE) {
-          hooksLatest.current.onReleaseNotes?.()
+        const section = settingsSectionOf(key)
+        if (section !== null) {
+          hooksLatest.current.onSettings?.(section)
           return
         }
         const ref = sessionFromKey(key)
@@ -544,6 +601,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     cleaning.current.add(path)
     try {
       const cleanup = await bridge.board.cleanUpWorktree(rowRef(row), false)
+      noteRemoteLeft(cleanup)
       // Reopened while the cleanup ran (possible once the thread view has left for the board): nothing to confirm.
       if (cleanup.status === 'kept' && stillDone(row)) setKeptWorktrees((q) => [...q.filter((k) => k.row.id !== row.id), { row, cleanup }])
     } catch (err) {
@@ -552,6 +610,38 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       cleaning.current.delete(path)
     }
   }
+
+  const taskActions = useMemo(() => ({
+    /** Follow-up actions resolve or reject to the tab, which shows its own error beside the row; main's broadcast refreshes the list. */
+    createTodo: (input: NewTodo) => bridge.todos.create(input),
+    updateTodo: (id: string, patch: TodoPatch) => bridge.todos.update(id, patch),
+    closeTodo: (id: string, kind?: 'closed' | 'dismissed') => bridge.todos.close(id, kind),
+    reopenTodo: (id: string) => bridge.todos.reopen(id),
+    undoTodo: (eventId: string) => bridge.todos.undo(eventId),
+    removeTodo: (id: string) => bridge.todos.remove(id),
+    openTodoSource: (id: string) => bridge.todos.openSource(id),
+    acceptSuggestion: (id: string) => bridge.todos.acceptSuggestion(id),
+    dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
+    /** Task group actions resolve or reject to the tab, which shows its own error; main's 'todos' broadcast reloads the groups. */
+    createTaskGroup: (name: string, todoIds?: string[]) => bridge.tasks.createGroup(name, todoIds),
+    renameTaskGroup: (id: string, name: string) => bridge.tasks.renameGroup(id, name),
+    setTaskGroupFolder: (id: string, folder: string | null) => bridge.tasks.setGroupFolder(id, folder),
+    setTaskGroupExtraFolders: (id: string, folders: string[]) => bridge.tasks.setGroupExtraFolders(id, folders),
+    /** The task groups read again now (the send dialog's Retry); a failed read rejects with why. */
+    reloadTaskGroups: () => bridge.tasks.groups().then((next) => setTasks((old) => keep(old, next))),
+    taskExtraFolderDefaults: () => bridge.foryou.extraFolders(),
+    setTaskExtraFolderDefaults: (folders: string[]) => bridge.foryou.setExtraFolders(folders),
+    dissolveTaskGroup: (id: string) => bridge.tasks.dissolveGroup(id),
+    moveTodo: (todoId: string, groupId: string | null) => bridge.tasks.move(todoId, groupId),
+    groupSimilar: (kind: TodoKind) => bridge.tasks.groupSimilar(kind),
+    undoTaskBatch: (batchId: string) => bridge.tasks.undoBatch(batchId),
+    screenTaskGroup: (groupId: string) => bridge.tasks.screen(groupId),
+    previewTaskSend: (groupId: string) => bridge.tasks.sendPreview(groupId),
+    sendTaskGroup: (req: SendRequest) => bridge.tasks.send(req),
+    /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
+    tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
+    resumeForYou: () => bridge.foryou.resume(),
+  }), [bridge])
 
   return {
     // Ready once the stored layout, labels, rail width and thread width are applied too, so the shell never shows its
@@ -562,6 +652,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
     awaitsLaunch: view.kind === 'session' && !launched,
     error: actionError ?? launchError ?? refreshError,
+    /** Why a worktree removed since the last action or done mark began left its merged branch on its remote, one line each; empty when none did. */
+    remoteLeft,
     outside,
     sessionRows,
     todos: followUps.todos,
@@ -613,7 +705,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** Opening resolves or rejects to the card, which shows its own error. */
     openOutside: (id: string) => bridge.outside.open(id),
     /** Opens a board session's thread. */
-    viewSession: (ref: SessionRef) => act(() => select(sessionView(ref))),
+    viewSession,
     /** Restarts into the downloaded update; a failure shows on the error line like any action's. */
     installUpdate,
     startSession,
@@ -629,6 +721,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     setRowDone: async (target: { row: OutsideRow; done: boolean } | { rows: OutsideRow[] }, recorded?: () => void) => {
       // A conservative lower bound on the saved mark. Work that resumes while IPC returns must hold its tree.
       const at = new Date().toISOString()
+      // A done mark is not run through act, so it ends the last one's reasons itself.
+      setRemoteLeft(NONE_LEFT)
       if ('rows' in target) await bridge.board.markDone(target.rows.map(({ kind, id }) => ({ type: kind, id })))
       else {
         const { row, done } = target
@@ -672,8 +766,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
           throw new Error('The worktree changed since this asked. Check what it holds now before removing it.')
         }
         checkOpen()
-        await bridge.board.cleanUpWorktree(rowRef(head.row), true)
-      }
+        noteRemoteLeft(await bridge.board.cleanUpWorktree(rowRef(head.row), true))
+      } else noteRemoteLeft(now)
       setKeptWorktrees((q) => q.slice(1))
     },
     /** Renames a board session; resolves or rejects to its card. */
@@ -686,32 +780,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     movePin: (cardKey: string, beforeKey: string | null) => act(() => bridge.board.movePin(cardKey, beforeKey)),
     /** Unpins a card from its pinned tab; a failure shows as the app's error. */
     unpin: (cardKey: string) => act(() => bridge.board.pin(cardKey, false)),
-    /** Follow-up actions resolve or reject to the tab, which shows its own error beside the row; main's broadcast refreshes the list. */
-    createTodo: (input: NewTodo) => bridge.todos.create(input),
-    updateTodo: (id: string, patch: TodoPatch) => bridge.todos.update(id, patch),
-    closeTodo: (id: string, kind?: 'closed' | 'dismissed') => bridge.todos.close(id, kind),
-    reopenTodo: (id: string) => bridge.todos.reopen(id),
-    undoTodo: (eventId: string) => bridge.todos.undo(eventId),
-    removeTodo: (id: string) => bridge.todos.remove(id),
-    openTodoSource: (id: string) => bridge.todos.openSource(id),
-    acceptSuggestion: (id: string) => bridge.todos.acceptSuggestion(id),
-    dismissSuggestion: (id: string) => bridge.todos.dismissSuggestion(id),
-    /** Task group actions resolve or reject to the tab, which shows its own error; main's 'todos' broadcast reloads the groups. */
-    createTaskGroup: (name: string, todoIds?: string[]) => bridge.tasks.createGroup(name, todoIds),
-    renameTaskGroup: (id: string, name: string) => bridge.tasks.renameGroup(id, name),
-    setTaskGroupFolder: (id: string, folder: string | null) => bridge.tasks.setGroupFolder(id, folder),
-    setTaskGroupExtraFolders: (id: string, folders: string[]) => bridge.tasks.setGroupExtraFolders(id, folders),
-    /** The task groups read again now (the send dialog's Retry); a failed read rejects with why. */
-    reloadTaskGroups: () => bridge.tasks.groups().then((next) => setTasks((old) => keep(old, next))),
-    taskExtraFolderDefaults: () => bridge.foryou.extraFolders(),
-    setTaskExtraFolderDefaults: (folders: string[]) => bridge.foryou.setExtraFolders(folders),
-    dissolveTaskGroup: (id: string) => bridge.tasks.dissolveGroup(id),
-    moveTodo: (todoId: string, groupId: string | null) => bridge.tasks.move(todoId, groupId),
-    groupSimilar: (kind: TodoKind) => bridge.tasks.groupSimilar(kind),
-    undoTaskBatch: (batchId: string) => bridge.tasks.undoBatch(batchId),
-    screenTaskGroup: (groupId: string) => bridge.tasks.screen(groupId),
-    previewTaskSend: (groupId: string) => bridge.tasks.sendPreview(groupId),
-    sendTaskGroup: (req: SendRequest) => bridge.tasks.send(req),
+    ...taskActions,
     /** Why the Tasks session is paused, or null while it runs. */
     forYouPaused,
     /** Standing agents for the Agents tab, read while it shows; null until the first read there. */
@@ -723,7 +792,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
      * main broadcasts only a change, so a read that failed would otherwise stay on screen. Never rejects: a failure
      * shows in standingErrors.
      */
-    refreshStanding: () => refreshStanding(true).then(() => readStanding()),
+    refreshStanding: (rows?: Promise<unknown>) => refreshStanding(true, rows),
+    /** Re-reads both row stores used by Running now, in order with their background reads. */
+    refreshRunningRows: () => refreshRunningRows.current?.(),
     /** Opens a standing agent (or one of its runs) in its app or on the web; rejects to the row, which shows why. */
     openStanding: (key: string, runId?: string) => bridge.standing.open(key, runId),
     /** Published sites for the Sites tab, read while it shows; null until the first read there. */
@@ -747,9 +818,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     siteGroupsUnreadable: siteLayout === null && siteLayoutError !== null,
     /** Making, joining, leaving, renaming and dissolving site groups; each rejects to the page, and its broadcast rereads. */
     siteGroups: bridge.sites,
-    /** Tell Tasks and Retry resolve or reject to the tab; main's broadcasts refresh the list and the pause. */
-    tellForYou: (text: string, images: Attachment[]) => bridge.foryou.tell(text, images),
-    resumeForYou: () => bridge.foryou.resume(),
     openExternal,
     openLink,
   }

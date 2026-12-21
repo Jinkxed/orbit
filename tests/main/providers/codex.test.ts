@@ -269,6 +269,40 @@ describe('CodexAdapter', () => {
     expect(server().responsesTo(0)[0]?.['result']).toEqual({ decision: 'cancel' })
   })
 
+  it('applies only the command prefix offered on this delivery', async () => {
+    const { adapter, server, events, waitFor } = setup('approval')
+    await adapter.start(cfg(), msg('run the command'))
+    const opened = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])[0]
+    await waitFor(() => !!opened())
+    const { always, params } = opened()!.prompt as { always: { generation: string; scope: string }; params: { availableDecisions: unknown[] } }
+    expect(always.scope).toContain('Commands starting with ["/bin/zsh","-lc",')
+    const id = fixtureRequestKey('approval')
+    await expect(adapter.answer('run-1', id, { kind: 'approval', decision: 'acceptAlways', generation: 'old' })).rejects.toThrow('changed')
+    expect(server().responsesTo(0)).toEqual([])
+    await adapter.answer('run-1', id, { kind: 'approval', decision: 'acceptAlways', generation: always.generation })
+    expect(server().responsesTo(0)[0]?.result).toEqual({ decision: params.availableDecisions[1] })
+  })
+
+  it.each(['session', 'always'] as const)('returns just the chosen %s mode for Computer Use', async mode => {
+    const { adapter, server, events, waitFor } = setup('simple', { holdAfter: m => m.method === 'turn/started' })
+    await adapter.start(cfg(), msg('Inspect the editor'))
+    server().emitLine({ id: 48, method: 'mcpServer/elicitation/request', params: {
+      threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'),
+      mode: 'form', serverName: 'demo', requestedSchema: { type: 'object', properties: {} },
+      message: 'Use Editor?', _meta: { codex_approval_kind: 'mcp_tool_call', connector_name: 'Computer Use',
+        tool_name: 'get_app_state', persist: ['session', 'always'], tool_params_display: [{ display_name: 'App', value: 'Editor' }] },
+    } })
+    const opened = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])[0]
+    await waitFor(() => !!opened())
+    const { providerRequestId } = opened()!
+    const scope = 'Computer Use may take other actions in Editor'
+    expect(describePending(opened()!)).toMatchObject({ sessionScope: scope, always: { scope, generation: providerRequestId } })
+    await adapter.answer('run-1', providerRequestId, mode === 'always'
+      ? { kind: 'approval', decision: 'acceptAlways', generation: providerRequestId }
+      : { kind: 'approval', decision: 'acceptForSession' })
+    expect(server().responsesTo(48)[0]?.result).toEqual({ action: 'accept', content: null, _meta: { persist: mode } })
+  })
+
   it.each(['auto', 'forced'] as const)('opens separate one-time connector approvals (%s)', async (mode) => {
     const env = mode === 'forced' ? { ORBIT_FORCE_PROMPTS: '1' } : {}
     const { adapter, server, waitFor, events } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, { env })
@@ -307,13 +341,14 @@ describe('CodexAdapter', () => {
         { label: 'Missing', code: '[value unavailable]' },
         { label: 'Some action details were omitted.' },
       ]
-      expect(e.prompt).toEqual({ connector: { connector: 'Demo Tickets', tool: 'Update ticket', message: 'Update demo ticket?', details } })
+      expect(e.prompt).toEqual({ always: { scope: 'Future calls to Update ticket on Demo Tickets may use different inputs', generation: e.providerRequestId },
+        connector: { connector: 'Demo Tickets', tool: 'Update ticket', message: 'Update demo ticket?', details } })
       expect(describePending(e)).toMatchObject({
         title: 'Allow Demo Tickets to run a tool', sessionScope: null, details: [{ label: 'Tool', code: 'Update ticket' }, ...details],
       })
     }
     expect(server().responsesTo(44)).toEqual([])
-    await expect(adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('one-time')
+    await expect(adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })).rejects.toThrow('did not offer')
     await adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'accept' })
     expect(server().responsesTo(44)[0]?.['result']).toEqual({ action: 'accept', content: {}, _meta: null })
     server().emitLine({ method: 'serverRequest/resolved', params: { threadId: params.threadId, requestId: 44 } })
@@ -327,6 +362,7 @@ describe('CodexAdapter', () => {
     server().emitLine({ id: 44, method, params: { ...params, _meta: { codex_approval_kind: 'mcp_tool_call' } } })
     await waitFor(() => opened().length === 3)
     const fresh = opened()[2]!
+    await expect(adapter.answer('run-1', fresh.providerRequestId, { kind: 'approval', decision: 'acceptAlways', generation: fresh.providerRequestId })).rejects.toThrow('did not offer')
     expect(fresh.providerRequestId).not.toBe(allow!.providerRequestId)
     expect(describePending(fresh)).toMatchObject({ details: [{ label: 'Codex provided no action details.' }] })
     await expect(adapter.answer('run-1', allow!.providerRequestId, { kind: 'approval', decision: 'decline' })).rejects.toThrow('No open Codex request')
@@ -350,6 +386,11 @@ describe('CodexAdapter', () => {
     expect(opened()).toMatchObject({ kind: 'approval', prompt: { connector: { message: 'Allow Demo Tickets to update the ticket?' } } })
     await adapter.answer('run-1', opened().providerRequestId, { kind: 'approval', decision: 'decline' })
     expect(server().responsesTo(48)[0]?.['result']).toEqual({ answers: { [id]: { answers: ['Cancel'] } } })
+    sendQuestion(50, ['Allow', 'Allow for this session', 'Cancel'])
+    const latest = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])[1]
+    await waitFor(() => !!latest())
+    await adapter.answer('run-1', latest()!.providerRequestId, { kind: 'approval', decision: 'acceptForSession' })
+    expect(server().responsesTo(50)[0]?.result).toEqual({ answers: { [id]: { answers: ['Allow for this session'] } } })
     sendQuestion(49, ['Allow for this session', 'Cancel'])
     expect(server().responsesTo(49)[0]?.['error']).toMatchObject({ message: 'Orbit could not identify a one-time connector approval decision' })
   })
@@ -1837,7 +1878,7 @@ describe('codexPermissions', () => {
       params: {
         threadId,
         turnId,
-        item: { type: 'fileChange', id: 'fc1', changes: [{ path: '/work/a.ts', kind: { type: 'update', move_path: null }, diff: '' }, { path: '/work/b.ts', kind: { type: 'add' }, diff: '' }], status: 'inProgress' },
+        item: { type: 'fileChange', id: 'fc1', changes: [{ path: '/work/a.ts', kind: { type: 'update', move_path: null }, diff: '-a\n+b\n' }, { path: '/work/b.ts', kind: { type: 'add' }, diff: '' }], status: 'inProgress' },
       },
     })
     server().emitLine({
@@ -1848,13 +1889,28 @@ describe('codexPermissions', () => {
     await waitFor(() => events.some((x) => x.e.type === 'request.opened'))
     const opened = events.find((x) => x.e.type === 'request.opened')!.e as { prompt: Json }
     expect(opened.prompt['paths']).toEqual(['/work/a.ts', '/work/b.ts'])
+    // Each file's diff goes with it, so the card shows what the change writes, not only where.
+    expect(opened.prompt['changes']).toEqual([
+      { path: '/work/a.ts', kind: { type: 'update', move_path: null }, diff: '-a\n+b\n' },
+      { path: '/work/b.ts', kind: { type: 'add' }, diff: '' },
+    ])
     expect(opened.prompt['method']).toBe('item/fileChange/requestApproval')
     const started = events.find((x) => x.e.type === 'tool.started' && x.e.name === 'file change')!.e
     expect(started).toMatchObject({ paths: ['/work/a.ts', '/work/b.ts'] })
 
-    // Once the item completes its paths are dropped: a later approval for it has none to show.
-    const paths = (adapter as unknown as { fileChangePaths: Map<string, string[]> }).fileChangePaths
+    // A patch update replaces what the item started with, so a later approval shows the patch as it now stands; one for
+    // an item never seen keeps nothing.
+    const paths = (adapter as unknown as { fileChanges: Map<string, unknown> }).fileChanges
+    const moved = [{ path: '/work/a.ts', kind: { type: 'update', move_path: '/work/c.ts' }, diff: '-a\n+c\n' }]
+    server().emitLine({ method: 'item/fileChange/patchUpdated', params: { threadId, turnId, itemId: 'fc1', changes: moved } })
+    server().emitLine({ method: 'item/fileChange/patchUpdated', params: { threadId, turnId, itemId: 'fc-unseen', changes: moved } })
+    server().emitLine({ id: 51, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId: 'fc1', startedAtMs: 2, reason: 'edit again' } })
+    await waitFor(() => events.filter((x) => x.e.type === 'request.opened').length === 2)
+    const reopened = events.filter((x) => x.e.type === 'request.opened')[1]!.e as { prompt: Json }
+    expect(reopened.prompt['changes']).toEqual(moved)
     expect(paths.size).toBe(1)
+
+    // Once the item completes its changes are dropped: a later approval for it has none to show.
     server().emitLine({
       method: 'item/completed',
       params: { threadId, turnId, item: { type: 'fileChange', id: 'fc1', changes: [], status: 'completed' } },
@@ -1953,6 +2009,73 @@ describe('CodexAdapter final review', () => {
     await expect(adapter.start(cfg(), msg('hi'))).rejects.toThrow(timeoutMessage('turn/start', 40))
     expect(timeoutMessage('turn/start', 40)).toBe('codex app-server did not respond to turn/start within 40ms')
     expect(timeoutMessage('initialize', 30_000)).toBe('codex app-server did not respond to initialize within 30s')
+  })
+
+  describe('cancelling recovery', () => {
+    const recovery = { storedItemIds: () => [], lastUserTurn: () => ({ lastUserText: null, lastUserAt: null }) }
+    const run = { ...cfg(), nativeRef: 'thread-a' }
+
+    it.each(['read', 'reattach'])('stops a %s on the first page and releases any subscription', async (action) => {
+      const cancel = new AbortController()
+      const { adapter, server } = setup('simple', {}, (s) => {
+        s.handlers.set('thread/read', () => ({ thread: { id: run.nativeRef } }))
+        s.handlers.set('thread/turns/list', () => {
+          cancel.abort(new Error('cancelled'))
+          return { data: [], nextCursor: 'more' }
+        })
+        s.handlers.set('thread/unsubscribe', () => ({}))
+      }, recovery)
+      if (action === 'read') await expect(adapter.readHistory(run.nativeRef, cancel.signal)).rejects.toThrow('cancelled')
+      else expect(await adapter.reattach(run, cancel.signal)).toBe('none')
+      expect(server().sent('thread/turns/list')).toHaveLength(1)
+      expect(server().sent('thread/items/list')).toHaveLength(0)
+      expect(server().sent('thread/unsubscribe')).toHaveLength(action === 'read' ? 0 : 1)
+      expect(adapter.activeThreads()).toEqual([])
+      await adapter.dispose()
+    })
+
+    it('sends no routed thread read when cancelled during connection', async () => {
+      const { adapter, server } = setup('simple', {}, undefined, recovery)
+      const cancel = new AbortController()
+      const taking = adapter.reattach({ ...run, model: 'openrouter/auto-code' }, cancel.signal)
+      cancel.abort()
+      expect(await taking).toBe('none')
+      await adapter.connected()
+      expect(server().sent('thread/read')).toHaveLength(0)
+      expect(server().sent('thread/resume')).toHaveLength(0)
+      await adapter.dispose()
+    })
+
+    it('unsubscribes when a sent resume never answers', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const { adapter, server } = setup('simple', {}, (s) => {
+        s.handlers.set('initialize', () => ({}))
+        s.handlers.set('account/read', () => ({}))
+        s.handlers.set('thread/resume', () => HOLD)
+        s.handlers.set('thread/unsubscribe', () => ({}))
+      }, { ...recovery, callTimeoutMs: 30_000 })
+      try {
+        const failed = expect(adapter.reattach(run)).rejects.toThrow(timeoutMessage('thread/resume', 30_000))
+        await vi.advanceTimersByTimeAsync(30_000)
+        await failed
+        expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: run.nativeRef }])
+        expect(server().sent('thread/turns/list')).toHaveLength(0)
+      } finally {
+        await adapter.dispose()
+        vi.useRealTimers()
+      }
+    })
+
+    it('unsubscribes and drops the session if a page fails after resume', async () => {
+      const { adapter, server } = setup('simple', {}, (s) => {
+        s.handlers.set('thread/items/list', () => new Reject('page failed'))
+        s.handlers.set('thread/unsubscribe', () => ({}))
+      }, recovery)
+      await expect(adapter.reattach(run)).rejects.toThrow('page failed')
+      expect(server().sent('thread/unsubscribe').map((m) => m['params'])).toEqual([{ threadId: run.nativeRef }])
+      await expect(adapter.send(run.runId, msg('hi'))).rejects.toThrow(/No live Codex session/)
+      await adapter.dispose()
+    })
   })
 
   it('connected() starts the app-server and resolves once its handshake is done, sending nothing to any thread', async () => {

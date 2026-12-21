@@ -9,6 +9,7 @@ import * as themeCore from '../../src/renderer/theme/core'
 import { loadThemes, useAppliedThemes } from '../../src/renderer/theme/core/appearance'
 import type { ThemeDef, ThemeFiles, ThemeLevel } from '../../src/shared/themes'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
+import { parse } from './contrast'
 
 /**
  * A stand-in level on the 'text' slot: applies its vars, like the real color and text levels. The real text themes stay
@@ -254,6 +255,29 @@ describe('Appearance section', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it.each([0, 0.4])('shades a file theme with opacity %s over its window ground and resets on a switch', (opacity) => {
+    const background = `rgba(255, 255, 255, ${opacity})`
+    const def: ThemeDef = { id: 'clear-dark', label: 'Clear', level: 'color', kind: 'dark', data: { '--bg-base': background } }
+    registerFileThemes({ themes: [{ file: 'clear.json', def }], errors: [] })
+    vi.spyOn(themeCore, 'colorBytes').mockReturnValue(opacity ? [255, 255, 255, 102] : null)
+    applyAppearance({ color: def.id })
+    const base = root.style.getPropertyValue('--footer-base')
+    // Four coats of 40% white over #181818 give #e1e1e1. A transparent page leaves #181818.
+    expect(parse(base).map(Math.round)).toEqual(opacity ? [225, 225, 225, 1] : [24, 24, 24, 1])
+    applyAppearance({ color: 'slate' })
+    expect(root.style.getPropertyValue('--footer-base')).toBe('')
+  })
+
+  it("keeps a file theme's own footer base, translucent or not, and clears it on a switch", () => {
+    const def: ThemeDef = { id: 'own-footer', label: 'Own footer', level: 'color', kind: 'dark', data: { '--bg-base': 'rgba(255, 255, 255, 0.4)', '--footer-base': '#202024' } }
+    registerFileThemes({ themes: [{ file: 'own.json', def }], errors: [] })
+    vi.spyOn(themeCore, 'colorBytes').mockReturnValue([255, 255, 255, 102])
+    applyAppearance({ color: def.id })
+    expect(root.style.getPropertyValue('--footer-base')).toBe('#202024')
+    applyAppearance({ color: 'slate' })
+    expect(root.style.getPropertyValue('--footer-base')).toBe('')
   })
 
   it('a transparent page background is reported as the plain ground of its kind', async () => {

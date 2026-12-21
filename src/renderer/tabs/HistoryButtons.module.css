@@ -1,0 +1,4 @@
+.history {
+  display: flex;
+  --bg-disabled: transparent;
+}

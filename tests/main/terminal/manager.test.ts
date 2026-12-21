@@ -248,6 +248,23 @@ describe('TerminalManager', () => {
     expect(manager.hasRunningTerminal()).toBe(false)
   })
 
+  it('cannot confirm idle when the host stops taking probes', async () => {
+    const { host, manager } = setUp()
+    manager.open('one', 'shell', spec(), SIZE)
+    host.channel.post = () => { throw new Error('closed') }
+    expect(await manager.probe()).toBe(false)
+  })
+
+  it('does not count a terminal opened during a probe as checked', async () => {
+    const { host, manager } = setUp()
+    manager.open('one', 'shell', spec(), SIZE)
+    host.state.answersProbes = false
+    const read = manager.probe()
+    manager.open('two', 'shell', spec(), SIZE)
+    host.say({ type: 'probed', seq: 1 })
+    expect(await read).toBe(false)
+  })
+
   it('ends no terminal as idle when what they run cannot be read now', async () => {
     vi.useFakeTimers()
     try {

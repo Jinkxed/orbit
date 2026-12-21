@@ -6,6 +6,7 @@
 /** What the main process asks of the host. */
 export type ToHost =
   | { type: 'spawn'; id: string; file: string; args: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number }
+  | { type: 'visibility'; id: string; visible: boolean }
   | { type: 'input'; id: string; data: string }
   | { type: 'resize'; id: string; cols: number; rows: number }
   /** Ends one terminal: SIGHUP, as closing a terminal window does; SIGKILL for one that ignored it. */

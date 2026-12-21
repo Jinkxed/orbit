@@ -171,6 +171,11 @@ import Foundation
         """)
         precondition(modern.viewing == first && modern.items?.first?.state == .needsYou)
         precondition(modern.items?.first?.eventDate == now)
+        // Controls off is the person's own setting, not an old Mac: the note says where to turn them on.
+        let off = SmartAlertSummary.unavailableNote(controlsOff: true)
+        precondition(off.contains("Enable controls") && !off.contains("Update Orbit"))
+        let old = SmartAlertSummary.unavailableNote(controlsOff: false)
+        precondition(old.hasPrefix("Update Orbit on your Mac") && !old.contains("Enable controls"))
         for bad in [
             #"{"working":-1,"needsYou":0,"completed":0,"failed":0}"#,
             #"{"working":0,"needsYou":1,"completed":0,"failed":0,"viewing":"raw-id"}"#,

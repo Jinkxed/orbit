@@ -39,6 +39,7 @@ import {
 import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
 import { JsonRpcClient } from '../../../src/main/providers/jsonrpc'
 import { alive, killAll, shortOrbitHome, waitUntil } from '../../processes'
+import { startFreshServer } from '../../fixtures/codex/freshServer'
 import { fakeCodexBin } from '../../fixtures/nodeLauncher'
 import { ps } from '../../../src/main/outside/liveness'
 
@@ -62,7 +63,7 @@ beforeEach(async () => {
   chmodSync(FAKE, 0o755)
   home = shortOrbitHome()
   process.env['ORBIT_HOME'] = home
-  serverPid = (await ensureCodexServer({ bin: FAKE, args: ARGS, env: { FAKE_CODEX_VERSION: '1.0.0' } })).pid
+  serverPid = (await startFreshServer(FAKE, ARGS)).pid
   pids.add(serverPid)
 })
 

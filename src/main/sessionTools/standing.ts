@@ -8,14 +8,16 @@ import { isObserved } from '../../shared/outside'
 import { runWaitingReason, runWorking } from '../../shared/status'
 import type { NeedsYouReason, PendingRequest, Run } from '../../shared/types'
 
-export const WAITING: Record<NeedsYouReason, string> = {
+export const WAITING: Record<NeedsYouReason | 'managed', string> = {
+  managed: 'Waiting on the user to review a request in the composer',
   approval: 'Waiting on the user to approve a tool call',
   question: 'Waiting on the user to answer its question',
   text: 'Waiting on the user (its reply asks something)',
 }
 
 /** How run `run` stands: as its thread view says, except a turn it ended with output is said so. */
-export function standing(run: Run, kinds: readonly PendingRequest['kind'][], now: number): string {
+export function standing(run: Run, kinds: readonly PendingRequest['kind'][], now: number, managedReview: boolean): string {
+  if (managedReview) return WAITING.managed
   const reason = runWaitingReason(run, kinds)
   if (reason) return WAITING[reason]
   // Idle with output and nothing else going on (no loop or background work, no Stop under way, not continued

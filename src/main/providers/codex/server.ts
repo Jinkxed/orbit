@@ -14,7 +14,7 @@ import { errorMessage } from '../../../shared/errors'
 import { isMissing } from '../../fsErrors'
 import { orbitHome, unixSocketPath } from '../../paths'
 import { parseJsonObject, readTextSync } from '../../jsonl'
-import { retryWhile, sleep, unlessAborted, withDeadline } from '../../timeout'
+import { sleep, unlessAborted, withDeadline } from '../../timeout'
 import { answering } from '../../unixSocket'
 import { readLastLines, STDERR_TAIL } from '../common'
 import { JsonRpcClient } from '../jsonrpc'
@@ -679,6 +679,7 @@ async function activeThreadIds(rpc: JsonRpcClient): Promise<string[]> {
 }
 
 async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<CodexServerRecord> {
+  signal?.throwIfAborted()
   ensurePrivateDir(dirname(want.sock))
   // A socket left by a server that did not exit cleanly; the new one makes its own.
   removeFile(want.sock)
@@ -693,34 +694,32 @@ async function startServer(bin: string, want: Omit<CodexServerRecord, 'pid'>, en
     const tail = codexServerLogSince(0)
     return tail.length ? `. Its output:\n${tail.join('\n')}` : ''
   }
-  // Set once the server exited: polling the socket stops at once.
-  let ended: string | null = null
-  void exited.then((how) => (ended = how))
   const pid = child.pid
   if (pid === undefined) throw new Error(`codex app-server at ${bin} ${await exited}${output()}`)
   const record: CodexServerRecord = { pid, ...want }
   // Recorded before it answers, so a later launch finds it even if Orbit dies meanwhile.
   writeRecord(record)
-  try {
-    // Polled for as long as the server runs, with no time limit: its start can wait many seconds behind an
-    // endpoint-security agent. One that exits ends the wait with its output.
-    const lines = await retryWhile(() => connectCodexServer(want.sock, CHECK_TIMEOUT_MS), {
-      retryable: (err) => !(err instanceof UntrustedSocketError) && ended === null && !signal?.aborted,
-      everyMs: POLL_MS,
-    })
-    lines.close()
-    return record
-  } catch (err) {
-    if (err instanceof UntrustedSocketError) {
-      await stopRecorded(record)
-      throw err
+  // Exit and Stop wake even a pending socket probe or the sleep between probes.
+  const ended = new AbortController()
+  void exited.then((how) => ended.abort(how))
+  const stop = signal ? AbortSignal.any([signal, ended.signal]) : ended.signal
+  while (!stop.aborted) {
+    try {
+      const probe = connectCodexServer(want.sock, CHECK_TIMEOUT_MS).then((lines) => lines.close())
+      await unlessAborted(probe, stop)
+      return record
+    } catch (err) {
+      if (err instanceof UntrustedSocketError) {
+        await stopRecorded(record)
+        throw err
+      }
+      await sleep(POLL_MS, stop)
     }
-    // Recorded, it is the next start's to check: one that answers by then is reused, one that does not is replaced.
-    if (ended === null && signal?.aborted) throw signal.reason
-    // Only its exit stops the polling otherwise.
-    forget(record)
-    throw new Error(`codex app-server at ${bin} ${ended} before it answered on ${want.sock}${output()}`)
   }
+  // A stopped wait leaves the server recorded for the next start to check.
+  if (!ended.signal.aborted) throw stop.reason
+  forget(record)
+  throw new Error(`codex app-server at ${bin} ${ended.signal.reason} before it answered on ${want.sock}${output()}`)
 }
 
 function writeRecord(record: CodexServerRecord): void {

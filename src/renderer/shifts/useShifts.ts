@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, type Ref } from 'react'
 import { storedChoice } from '../../shared/models'
 import { parseShiftSettings, SHIFT_SETTINGS_KEY, shiftModel, type ShiftItem, type ShiftRun, type ShiftSettings, type ShiftsState } from '../../shared/shifts'
 import type { AgentChoice, ChangeEvent, OrbitBridge } from '../../shared/types'
@@ -17,8 +17,8 @@ type RunRead = { id: string | null; run: ShiftRun | null }
 /**
  * The Shifts page's state (groups, Queued, running and past runs), read at once and on each `shifts` change; null until the first read answers. A read that says what shows already keeps what it has.
  */
-export function useShiftsState(bridge: Pick<OrbitBridge, 'onChange' | 'shifts'>): ShiftsState | null {
-  return useBridgeRead(bridge.onChange, bridge.shifts.state, shiftsChanged, { same })
+export function useShiftsState(bridge: Pick<OrbitBridge, 'onChange' | 'shifts'>, refreshRef?: Ref<() => Promise<void>>): ShiftsState | null {
+  return useBridgeRead(bridge.onChange, bridge.shifts.state, shiftsChanged, { same, refreshRef })
 }
 
 /**

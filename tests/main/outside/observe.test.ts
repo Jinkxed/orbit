@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileOutsideSession } from '../../../src/main/outside/file'
-import { applyRecord, OBSERVE_PER_SCAN, observeTrackedSessions, refreshJobs, runningStep } from '../../../src/main/outside/observe'
+import * as runs from '../../../src/main/store/runs'
+import { applyOwnRecord, applyRecord, OBSERVE_PER_SCAN, observeTrackedSessions, refreshJobs, runningStep } from '../../../src/main/outside/observe'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { watcherDeps } from './fakeSources'
 import { SessionWatcher } from '../../../src/main/outside/watcher'
@@ -127,6 +128,23 @@ const messages = (runId: string) => listEventsForRun(db, runId, { type: 'message
 const drivenMarkers = (runId: string) => listEventsForRun(db, runId).filter((e) => e.type === 'external.driven')
 
 describe('observing filed outside sessions', () => {
+  it('asks for messages only when matching imports and detecting a continuation', async () => {
+    const history = { precision: 'ms' as const, turns: [turn()], lastActivityAt: iso(Date.now() + 1000) }
+    const filed = await fileWith(history)
+    const own = await sup.startRun('claude', msg('Draft'), { folder })
+    claude.emit(own.id, { type: 'turn.completed' })
+    const events = vi.spyOn(runs, 'listEventsForRun')
+    try {
+      applyRecord(db, filed.id, history)
+      applyOwnRecord(db, own.id, history, { held: true, releasedAt: 0 })
+      expect(events.mock.calls.map(([, id, opts]) => [id, opts])).toEqual([
+        [filed.id, { type: 'message' }], [own.id, { type: 'message' }],
+      ])
+    } finally {
+      events.mockRestore()
+    }
+  })
+
   it('a new completed turn in the record appears in its thread', async () => {
     const run = await fileWith({ turns: [turn({ userText: 'First question', assistantFinal: 'First answer' })], lastActivityAt: iso(Date.now() - 10 * 60_000) })
     db.prepare('UPDATE runs SET output_seen_at = ? WHERE id = ?').run(Date.now(), run.id)
@@ -998,6 +1016,25 @@ describe('tracked sessions (not filed)', () => {
     expect(getExternalSession(db, id)!.jobs).toEqual([])
   })
 
+  it('sends a job change to the run when filing happens during the read', async () => {
+    const id = track()
+    const write = Date.now()
+    const job: BackgroundJob = { id: 'a', kind: 'agent', name: 'Review', startedAt: iso(write), activity: null }
+    await observeTrackedSessions(db, deps(async () => ({ ...history('completed', write), jobs: [job] })))
+    const run = createRun(db, {
+      provider: 'claude', instruction: 'Review', folder, model: 'unknown', effort: null, permissionProfile: 'auto',
+    })
+    const changes = { runs: new Set<string>(), tracked: new Set<string>() }
+    await refreshJobs(db, {
+      refreshJobs: async () => {
+        markFiled(db, id, run.id)
+        return []
+      },
+      log: vi.fn(),
+    }, changes)
+    expect(changes).toEqual({ runs: new Set([run.id]), tracked: new Set() })
+  })
+
   it("refreshJobs reads each running session's jobs again from their own records, never its record, and stores what moved", async () => {
     const tracked = track()
     const idle = track()
@@ -1012,7 +1049,7 @@ describe('tracked sessions (not filed)', () => {
     applyRecord(db, filed.id, { precision: 'ms', ...claude.history.get(filed.nativeRef!)! })
     const readHistory = vi.fn()
     const refresh = vi.fn(async (_p: string, _ref: string, jobs: readonly BackgroundJob[]) => jobs.map((j) => ({ ...j, activity: { ...j.activity!, tool: { name: 'Read', summary: `${j.activity!.tool!.summary}.next` } } })))
-    const changes = () => ({ runs: false, tracked: false })
+    const changes = () => ({ runs: new Set<string>(), tracked: new Set<string>() })
     const result = changes()
     await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, result)
     // Only sessions with jobs are read again; the session that ran none is not, nor any session's record.
@@ -1020,7 +1057,7 @@ describe('tracked sessions (not filed)', () => {
     expect(refresh.mock.calls.some((c) => c[1] === getExternalSession(db, idle)!.nativeRef)).toBe(false)
     expect(readHistory).not.toHaveBeenCalled()
     // A tracked session and a filed run changed.
-    expect(result).toEqual({ tracked: true, runs: true })
+    expect(result).toEqual({ tracked: new Set([tracked]), runs: new Set([filed.id]) })
     expect(getExternalSession(db, tracked)!.jobs[0]!.activity!.tool!.summary).toBe('a.ts.next')
     expect(JSON.parse(observedRecord(db, filed.id)!.jobsText!)[0].activity.tool.summary).toBe('f.ts.next')
     // Nothing moved: nothing reported.
@@ -1047,7 +1084,7 @@ describe('tracked sessions (not filed)', () => {
     await observeTrackedSessions(db, deps(async (_p, ref) => (ref === getExternalSession(db, stale)!.nativeRef ? { ...history('completed', old), jobs: [job] } : { ...history('completed', Date.now()), jobs: [job] })))
     setClaudeRunning(db, [getExternalSession(db, gone)!.nativeRef], false)
     const refresh = vi.fn(async (_p: string, _r: string, jobs: readonly BackgroundJob[]) => [...jobs])
-    await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, { runs: false, tracked: false })
+    await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, { runs: new Set<string>(), tracked: new Set<string>() })
     expect(refresh).not.toHaveBeenCalled()
   })
 

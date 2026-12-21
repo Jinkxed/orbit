@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { describePending, DOT_CONFIRMATION_CHANGED } from '../../src/shared/pendingPrompt'
+import { ARGUMENT_CHARS, describePending, DOT_CONFIRMATION_CHANGED } from '../../src/shared/pendingPrompt'
 
 const codexCommand = (command: string | null) => ({
   kind: 'approval' as const,
@@ -52,34 +52,44 @@ describe('describePending: Gemini (ACP session/request_permission)', () => {
     return { kind: 'approval' as const, prompt: { method: req.method, params: req.params } }
   }
 
-  it('shows a command as the exact command line, with its description, and offers no session grant', () => {
+  it('shows a command as the exact command line, with its description, then its other arguments, and offers no session grant', () => {
     expect(describePending(stored('run_command'))).toEqual({
       kind: 'approval',
       title: 'Run a command',
-      details: [{ code: 'cat hello.txt' }],
+      details: [{ code: 'cat hello.txt' }, { label: 'WaitMsBeforeAsync', code: '5000' }],
       cwd: null,
       reason: 'Read hello.txt contents',
       sessionScope: null,
-      decisions: { accept: 'Allow', decline: 'Deny' },
+      decisions: { accept: 'Allow once', decline: 'Deny' },
     })
   })
 
-  it("titles a new file's write Write and its absolute path, then shows the path and how many lines it writes", () => {
+  it("titles a new file's write Write and its absolute path, then shows the path, how many lines it writes and what", () => {
     expect(describePending(stored('write_file'))).toEqual({
       kind: 'approval',
       title: 'Write /tmp/orbit-acp-probe/ws/hello.txt',
-      details: [{ code: '/tmp/orbit-acp-probe/ws/hello.txt' }, { label: 'Writes 1 line' }],
+      details: [
+        { code: '/tmp/orbit-acp-probe/ws/hello.txt' },
+        { label: 'Writes 1 line' },
+        { label: 'Content', code: 'orbit\n' },
+        { label: 'Overwrite', code: 'true' },
+      ],
       cwd: null,
       reason: null,
       sessionScope: null,
-      decisions: { accept: 'Allow', decline: 'Deny' },
+      decisions: { accept: 'Allow once', decline: 'Deny' },
     })
   })
 
-  it('titles an edit Edit and its absolute path, then shows the path and how many lines it replaces with how many', () => {
+  it('titles an edit Edit and its absolute path, then shows the path, how many lines it replaces with how many, and the text', () => {
     expect(describePending(stored('edit_file'))).toMatchObject({
       title: 'Edit /tmp/orbit-acp-t3/ws/notes.txt',
-      details: [{ code: '/tmp/orbit-acp-t3/ws/notes.txt' }, { label: 'Replaces 3 lines with 3 lines' }],
+      details: [
+        { code: '/tmp/orbit-acp-t3/ws/notes.txt' },
+        { label: 'Replaces 3 lines with 3 lines' },
+        { label: 'Replacement', code: 'a\nB\nc' },
+        { label: 'Target', code: 'a\nb\nc' },
+      ],
       sessionScope: null,
     })
   })
@@ -173,7 +183,116 @@ describe('describePending: ChatGPT dot confirmation', () => {
 
   it("leaves every other provider's approval on Allow and Deny, with nothing blocking Allow", () => {
     const view = describePending({ kind: 'approval', prompt: { tool_name: 'Bash', input: { command: 'ls' } } })
-    expect(view).toMatchObject({ decisions: { accept: 'Allow', decline: 'Deny' } })
+    expect(view).toMatchObject({ decisions: { accept: 'Allow once', decline: 'Deny' } })
     expect(view).not.toHaveProperty('acceptBlocked')
+  })
+})
+
+describe('describePending: every argument of the call', () => {
+  const claude = (tool_name: string, input: Record<string, unknown>) =>
+    describePending({ kind: 'approval', prompt: { tool_name, input } })
+
+  it('an MCP call lists every argument by name, where before it showed only its name', () => {
+    const input = { channel: '#launch-room', text: 'Shipping at noon', thread: { ts: '1700000000.000100' }, unfurl: false }
+    expect(claude('mcp__chat__send_message', input)).toMatchObject({
+      title: 'mcp__chat__send_message',
+      details: [
+        { label: 'channel', code: '#launch-room' },
+        { label: 'text', code: 'Shipping at noon' },
+        { label: 'thread', code: '{\n  "ts": "1700000000.000100"\n}' },
+        { label: 'unfurl', code: 'false' },
+      ],
+    })
+  })
+
+  it('shows what the call acts on first, unnamed, then every other argument by name, an empty one as ""', () => {
+    expect(claude('Grep', { pattern: 'TODO', path: '/work/src', glob: '' })).toMatchObject({
+      details: [{ code: '/work/src' }, { label: 'pattern', code: 'TODO' }, { label: 'glob', code: '""' }],
+    })
+  })
+
+  it("a Write shows its content; content past the cap is cut with the cut stated, never silently", () => {
+    const short = claude('Write', { file_path: '/work/notes.md', content: '# Notes\n' })
+    expect(short).toMatchObject({ details: [{ code: '/work/notes.md' }, { label: 'content', code: '# Notes\n' }] })
+    const content = 'é'.repeat(ARGUMENT_CHARS + 2345)
+    const view = claude('Write', { file_path: '/work/big.txt', content })
+    if (view.kind !== 'approval') throw new Error('not an approval')
+    const [path, written] = view.details
+    expect(path).toEqual({ code: '/work/big.txt' })
+    expect(written!.label).toBe('content')
+    expect(written!.code).toBe('é'.repeat(ARGUMENT_CHARS))
+    expect(written!.note).toBe('First 10,000 of 12,345 characters')
+  })
+
+  it('an Edit shows the text it replaces and the text it writes', () => {
+    expect(claude('Edit', { file_path: '/work/a.ts', old_string: 'let a = 1', new_string: 'const a = 1', replace_all: true })).toMatchObject({
+      details: [
+        { code: '/work/a.ts' },
+        { label: 'old_string', code: 'let a = 1' },
+        { label: 'new_string', code: 'const a = 1' },
+        { label: 'replace_all', code: 'true' },
+      ],
+    })
+  })
+
+  it('writes out a direction override and every other invisible character, in the target, arguments, title and reason', () => {
+    const view = describePending({
+      kind: 'approval',
+      prompt: { tool_name: 'Bash\u200b', input: { command: 'rm -rf ./build \u202e#gnp.tahc', note: 'a\u{E0041}b' }, description: 'Clean\u2066 up' },
+    })
+    expect(view).toMatchObject({
+      title: 'Bash\\u{200b}',
+      details: [{ code: 'rm -rf ./build \\u{202e}#gnp.tahc' }, { label: 'note', code: 'a\\u{e0041}b' }],
+      reason: 'Clean\\u{2066} up',
+    })
+  })
+
+  it("a Gemini MCP call lists its arguments, not only the agent's title", () => {
+    const toolCall = { kind: 'other', name: 'send_message', title: 'chat: send_message', rawInput: { channel: '#ops', text: 'Deploy done' } }
+    expect(describePending({ kind: 'approval', prompt: { method: 'session/request_permission', params: { toolCall } } })).toMatchObject({
+      title: 'chat: send_message',
+      details: [
+        { label: 'channel', code: '#ops' },
+        { label: 'text', code: 'Deploy done' },
+      ],
+    })
+  })
+
+  it('a Codex file change shows each file with its diff, and an older request with its paths alone', () => {
+    const fileChange = (extra: Record<string, unknown>) =>
+      describePending({ kind: 'approval', prompt: { method: 'item/fileChange/requestApproval', params: {}, paths: ['/w/a.ts', '/w/b.ts'], ...extra } })
+    expect(fileChange({ changes: [{ path: '/w/a.ts', diff: '-a\n+b\n' }, { path: '/w/b.ts', diff: '' }] })).toMatchObject({
+      details: [{ code: '/w/a.ts' }, { label: 'diff', code: '-a\n+b\n' }, { code: '/w/b.ts' }],
+    })
+    expect(fileChange({})).toMatchObject({ details: [{ code: '/w/a.ts' }, { code: '/w/b.ts' }] })
+  })
+
+  it('a Codex file change names an add or a delete, and where a moved file goes', () => {
+    const view = describePending({
+      kind: 'approval',
+      prompt: {
+        method: 'item/fileChange/requestApproval',
+        params: {},
+        changes: [
+          { path: '/w/notes.md', kind: { type: 'update', move_path: '/w/archive/notes.md' }, diff: '-a\n+b\n' },
+          { path: '/w/old.md', kind: { type: 'delete' }, diff: '' },
+          { path: '/w/new.md', kind: { type: 'add' }, diff: '+hello\n' },
+          { path: '/w/same.md', kind: { type: 'update', move_path: null }, diff: '' },
+        ],
+      },
+    })
+    expect(view).toMatchObject({
+      details: [
+        { code: '/w/notes.md' },
+        { label: 'move_path', code: '/w/archive/notes.md' },
+        { label: 'diff', code: '-a\n+b\n' },
+        { code: '/w/old.md' },
+        { label: 'kind', code: 'delete' },
+        { code: '/w/new.md' },
+        { label: 'kind', code: 'add' },
+        { label: 'diff', code: '+hello\n' },
+        { code: '/w/same.md' },
+      ],
+    })
   })
 })

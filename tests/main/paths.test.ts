@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { dataRootIn, defaultOrbitHome, orbitHome } from '../../src/main/paths'
@@ -15,6 +15,8 @@ afterEach(() => {
 describe('the data root in a test run', () => {
   it("refuses the account's real data root when ORBIT_HOME is unset, rather than read and write the user's data", () => {
     delete process.env['ORBIT_HOME']
+    // Exercise the account-home comparison even under an isolated HOME. This only resolves a path.
+    process.env['HOME'] = userInfo().homedir
     expect(() => orbitHome()).toThrow(/ORBIT_HOME is unset in a test run/)
   })
 

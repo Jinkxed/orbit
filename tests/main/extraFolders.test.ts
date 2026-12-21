@@ -2,7 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { goneFolders, listableExtraFolders, systemFolder, usableExtraFolders, validateExtraFolders } from '../../src/main/extraFolders'
 import { EXTRA_FOLDERS_MAX, sameFolders } from '../../src/shared/extraFolders'
 
@@ -19,9 +19,13 @@ const ok = (folders: unknown, mainFolder: string | null = main) => validateExtra
 beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-extra-')))
   home = dir('home')
+  vi.stubEnv('ORBIT_HOME', dir('home', 'orbit-data'))
   main = dir('home', 'work', 'main')
 })
-afterEach(() => rmSync(base, { recursive: true, force: true }))
+afterEach(() => {
+  vi.unstubAllEnvs()
+  rmSync(base, { recursive: true, force: true })
+})
 
 describe('validateExtraFolders', () => {
   it('accepts two real folders and returns their real paths, in order', async () => {
@@ -98,6 +102,7 @@ describe('validateExtraFolders', () => {
   })
 
   it('refuses a protected folder, and a link to one (resolved first)', async () => {
+    await expect(ok([dir('home', 'orbit-data', 'hooks')])).rejects.toThrow(/protected/)
     const ssh = dir('home', '.ssh')
     await expect(ok([ssh])).rejects.toThrow(/protected/)
     const link = join(base, 'innocent')

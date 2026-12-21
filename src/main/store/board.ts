@@ -23,7 +23,7 @@ function writeBoard<T>(db: DatabaseSync, write: () => T): T {
 
 // A scan can discover a parent long after the card was pinned. Resolve the
 // tab on read, retaining the original storage key for reordering older pins.
-function pinnedKeys(db: DatabaseSync): Map<string, string> {
+export function pinnedKeys(db: DatabaseSync): Map<string, string> {
   const rows = stmt(db, 'SELECT card_key AS key FROM board_cards WHERE pinned_at IS NOT NULL ORDER BY pin_position, card_key')
     .all() as { key: string }[]
   const keys = new Set(rows.map(({ key }) => key))
@@ -36,14 +36,14 @@ function pinnedKeys(db: DatabaseSync): Map<string, string> {
 }
 
 /** Chad's live groups (dissolved ones left out), which live group each session card is in, and the pins in tab order. */
-export function boardLayout(db: DatabaseSync): BoardLayout {
+export function boardLayout(db: DatabaseSync, pins = pinnedKeys(db)): BoardLayout {
   const groups = stmt(db, 'SELECT id, label FROM board_groups WHERE dissolved_at IS NULL ORDER BY created_at, id').all() as { id: string; label: string }[]
   const members = stmt(
     db,
     `SELECT c.card_key AS key, c.group_id AS groupId FROM board_cards c
      JOIN board_groups g ON g.id = c.group_id WHERE g.dissolved_at IS NULL`,
   ).all() as { key: string; groupId: string }[]
-  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), pinned: [...pinnedKeys(db).keys()] }
+  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), pinned: [...pins.keys()] }
 }
 
 /**
@@ -64,7 +64,7 @@ export function runCardKey(db: DatabaseSync, runId: string): string | null {
 }
 
 /** A side session keeps a direct tab when its standalone card folds back into its parent's family. */
-function pinKey(db: DatabaseSync, key: string): string {
+export function pinKey(db: DatabaseSync, key: string): string {
   const card = parseCardKey(key)
   if (card?.kind === 'run') {
     return stmt(db, 'SELECT 1 FROM runs WHERE id = ? AND parent_ref IS NOT NULL').get(card.runId) ? childPinKey(key) : key

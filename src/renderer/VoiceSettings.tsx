@@ -11,6 +11,7 @@ import { SettingsError } from './HousekeepingPicker'
 import { useSettingsChoice } from './state/useSettingsChoice'
 import { useVoiceDeps } from './voice/deps'
 import type { Speaker, SpeechVoice } from './voice/deps'
+import type { SettingKey } from '../shared/settingKeys'
 
 type Settings = OrbitBridge['settings']
 
@@ -33,7 +34,7 @@ export function speakingVoices(voices: SpeechVoice[], systemLanguage: string): S
   )
 }
 
-const readText = (key: string) => async (settings: Settings) => (await settings.get(key)) ?? ''
+const readText = (key: SettingKey) => async (settings: Settings) => (await settings.get(key)) ?? ''
 const readLive = readText(VOICE_LIVE_KEY)
 const readSpeak = readText(VOICE_SPEAK_KEY)
 const readStyle = async (settings: Settings): Promise<LiveVoiceStyle> => liveVoiceStyle(await settings.get(VOICE_STYLE_KEY))

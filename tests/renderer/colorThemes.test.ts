@@ -95,12 +95,23 @@ describe('color themes', () => {
     for (const name of names) expect(() => parse(resolve(tokens, name)), `${theme.id} ${name}`).not.toThrow()
   })
 
+  it.each(each)('%s keeps the footer distinct and close to the page color', (_id, theme) => {
+    const tokens = tokensOf(theme)
+    const difference = deltaE(painted(tokens, '--bg-base'), painted(tokens, '--footer-bg'))
+    expect(difference).toBeGreaterThan(2)
+    expect(difference).toBeLessThan(5)
+  })
+
+  it('keeps a visible edge on a custom theme with a black background', () => {
+    const tokens = { ...tokensOf(byId('default')), '--bg-base': '#000000' }
+    expect(deltaE(painted(tokens, '--bg-base'), painted(tokens, '--footer-bg'))).toBeGreaterThan(2)
+  })
+
   it.each(each)('%s keeps usage figures and composer notices legible on the footer', (_id, theme) => {
     const tokens = tokensOf(theme)
     const light = theme.kind === 'light'
-    const bg = light ? '--footer-light' : '--footer-dark'
     const tones = light ? ['--footer-warning', '--footer-error'] : ['--fg-system-warning', '--fg-system-destructive']
-    for (const fg of ['--fg-secondary', ...tones]) expect(contrast(tokens, fg, bg), fg).toBeGreaterThanOrEqual(4.5)
+    for (const fg of ['--fg-secondary', ...tones]) expect(contrast(tokens, fg, '--footer-bg'), fg).toBeGreaterThanOrEqual(4.5)
   })
 
   // Recent shares ready to review's color and done shares ready's, as in theme.css; the four columns' colors differ.

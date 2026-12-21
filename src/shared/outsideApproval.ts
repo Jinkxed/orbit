@@ -48,6 +48,7 @@ export interface OutsideApproval {
    * is / or home.
    */
   always: string | null
+  sessionOnly?: boolean
   /** What the preview leaves out ("Input truncated, 1,204 more characters"); null when the whole input shows. */
   cut: string | null
   /**

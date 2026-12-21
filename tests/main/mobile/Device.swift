@@ -554,7 +554,9 @@ struct StartSubmission {
         do {
             let result = try await mobileRead(Request(action: "workTaskDraft", generation: task.generation, workTarget: task.id))
             guard result.status == "ok", let text = result.workDraft, canPrefillWorkTask, startDraft === draft else {
-                work.notice = "This task is unavailable. Refresh Work and try again."
+                // Controls turned off on the Mac after Work loaded.
+                work.notice = result.status == "locked" ? MobileWorkState.controlsInstructions
+                    : "This task is unavailable. Refresh Work and try again."
                 work.revision += 1
                 return false
             }

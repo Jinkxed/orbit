@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { strangerEvents } from '../orbitEvent'
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = new Map<string, Handler>()
@@ -107,5 +108,22 @@ describe('registerVoiceIpc', () => {
     send('orbit:voice:sttCancel', 'utt-1')
     expect(speech.cancel).toHaveBeenCalledTimes(1)
     expect(speech.cancel).toHaveBeenCalledWith('utt-1')
+  })
+})
+
+describe('registerVoiceIpc senders', () => {
+  it('answers and listens only to the main frame of Orbit’s page', async () => {
+    const { speech } = setup()
+    const start = handlers.get('orbit:voice:sttStart')!
+    const audio = listeners.get('orbit:voice:sttAudio')!
+    for (const e of strangerEvents()) {
+      expect(await start(e)).toBeUndefined()
+      audio(e, 'utt-1', new Uint8Array([1, 2]))
+    }
+    expect(speech.start).not.toHaveBeenCalled()
+    expect(speech.audio).not.toHaveBeenCalled()
+    expect(await start(renderer.event)).toBe('utt-1')
+    audio(renderer.event, 'utt-1', new Uint8Array([1, 2]))
+    expect(speech.audio).toHaveBeenCalledTimes(1)
   })
 })

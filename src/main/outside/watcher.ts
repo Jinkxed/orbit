@@ -1,5 +1,5 @@
 import { watch as fsWatch } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
@@ -10,7 +10,8 @@ import type { ContextualReplies } from '../housekeeping/contextualReplies'
 import { assessWaiting, type TurnAssessment } from '../housekeeping/waiting'
 import { rolloutTurnMarker } from '../providers/codex/rollout'
 import { recordRevision } from './thread/tail'
-import { stmt } from '../store/db'
+import { refsOfSessions } from '../store/runs'
+import { stmt, transaction } from '../store/db'
 import type { SessionRef } from '../store/scans'
 import {
   canJudgeWaiting, getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,
@@ -26,6 +27,7 @@ import { scanSessionUsage } from '../cost/scan'
 import { scanSessionTickets } from '../tickets/scan'
 import type { AppState, AppTitles, OutsideSession, SessionSource } from './sources/types'
 import { inTempFolder, tempRoots } from './folders'
+import type { SettingKey } from '../../shared/settingKeys'
 
 /** The first scan (no cursor yet) lists sessions active this recently. */
 export const FIRST_SCAN_WINDOW_MS = 30 * 24 * 3_600_000
@@ -37,10 +39,10 @@ export const WATCH_DEBOUNCE_MS = 250
  * Per provider and listing version: the newest activity (epoch ms) any scan has listed, never past a listing's start;
  * the next scan lists from there. A new version (see SessionSource.listingVersion) starts without a cursor.
  */
-export const cursorKey = (provider: Provider, listingVersion = 1): string =>
+export const cursorKey = (provider: Provider, listingVersion = 1): SettingKey =>
   listingVersion === 1 ? `outside.cursor.${provider}` : `outside.cursor.${provider}.v${listingVersion}`
 /** Per provider: the byte offset its app's log of session names (SessionSource.appTitles) is read from next. */
-export const appTitlesKey = (provider: Provider): string => `${provider}.index.offset`
+export const appTitlesKey = (provider: Provider): SettingKey => `${provider}.index.offset`
 /** At most this many relisted Codex rollout revisions are kept across scans. */
 const CODEX_REVISIONS_MAX = OBSERVE_PER_SCAN * 2
 type CodexRevision = { path: string; revision: string; marker?: Awaited<ReturnType<typeof rolloutTurnMarker>> }
@@ -54,10 +56,10 @@ export const STORE_BATCH = 50
  * Watches a folder tree and calls back on any change, and with the error a watch that fails once started reports (EMFILE,
  * say); read only. One that cannot start throws.
  */
-export type FolderWatch = (dir: string, onChange: () => void, onError: (err: Error) => void) => { close(): void }
+export type FolderWatch = (dir: string, onChange: (file?: string) => void, onError: (err: Error) => void) => { close(): void }
 
 /** fs.watch over the whole tree (FSEvents on macOS); never keeps the process alive. */
-const watchTree: FolderWatch = (dir, onChange, onError) => fsWatch(dir, { recursive: true, persistent: false }, () => onChange()).on('error', onError)
+const watchTree: FolderWatch = (dir, onChange, onError) => fsWatch(dir, { recursive: true, persistent: false }, (_, file) => onChange(file ?? undefined)).on('error', onError)
 
 /** Watches one file and calls back on any change to it, and with the error a watch that fails once started reports; read only. */
 export type FileWatch = (file: string, onChange: () => void, onError: (err: Error) => void) => { close(): void }
@@ -91,14 +93,14 @@ export interface WatcherDeps {
   /** Runs one housekeeping call in the shared model-call slots (HousekeeperJobs.limited). Default: unlimited. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
   /** New rows landed, or a tracked session moved (told as soon as its record was read). */
-  onChange: () => void
+  onChange: (outsideIds?: string[], sourcesChanged?: boolean) => void
   /**
    * What rows carry from their records changed, saying which: a session's Linear tickets (a new one, or a state) or
    * its cost (more tokens used, a record replaced or forgotten, or read through). Told once per scan pass however many
    * of them changed, after a tracked session's onChange, never in its place: a moved session reaches the board without
    * waiting on these reads. A working agent moves its cost on every pass, so the caller may hold cost-only changes back.
    */
-  onRowDataChange?: (changed: RowDataChange) => void
+  onRowDataChange?: (changed: RowDataChange, sessions: SessionRef[]) => void
   /** A session's RemoteTrigger results changed what Orbit knows of the Claude cloud routines (told after onRowDataChange). */
   onRoutinesChange?: () => void
   /** A session's artifact calls changed what Orbit knows of the Claude artifacts published (told after onRoutinesChange). */
@@ -113,9 +115,9 @@ export interface WatcherDeps {
    * The names Orbit shows for these sessions changed because their app named them ('changed'), or the app now shows
    * the rename Orbit pushed ('landed'). Called at most once per scan, with every such session, before onChange.
    */
-  onTitleChange?: (changes: TitleChange[]) => void
+  onTitleChange?: (changes: TitleChange[], rows: ReturnType<typeof refsOfSessions>) => void
   /** An observed run changed (new turns, status, or what its record shows). */
-  onRunChange?: () => void
+  onRunChange?: (ids: string[]) => void
   /**
    * Orbit's own hold on a run's session (the supervisor's): a session Orbit drives is read for what happens there while
    * no process of Orbit's holds it. Absent: such sessions read as held, so none reads as continued elsewhere.
@@ -202,6 +204,9 @@ export class SessionWatcher {
   private timer: NodeJS.Timeout | null = null
   /** Providers whose folders changed while a scan was in flight: scanned again once it ends. */
   private queued = new Set<Provider>()
+  private pendingFiles = new Set<string>()
+  private queuedFiles: Set<string> | undefined
+  private partial = false
   private watches: { close(): void }[] = []
   private debounce = new Map<Provider, NodeJS.Timeout>()
   private codexRevisions = new Map<string, CodexRevision>()
@@ -210,6 +215,7 @@ export class SessionWatcher {
   private disposed = false
   /** The last failure logged per provider's listing, per run or session read, and per provider's app titles read. */
   private lastError = new Map<Provider, string>()
+  private missingAppState = new Set<Provider>()
   private lastRunError = new Map<string, string>()
   private lastTitlesError = new Map<Provider, string>()
   /** The providers listed this launch, and how many scans in a row each other one's listing has failed (readAll). */
@@ -251,6 +257,7 @@ export class SessionWatcher {
     this.watches = []
     for (const t of this.debounce.values()) (this.deps.clearTimeout ?? clearTimeout)(t)
     this.debounce.clear()
+    this.pendingFiles.clear()
   }
 
   /**
@@ -271,7 +278,7 @@ export class SessionWatcher {
       for (const { path, start } of targets) {
         const failed = (err: unknown) => this.log(`[orbit] watching ${path} failed; ${provider} sessions update each minute: ${errorMessage(err)}`)
         try {
-          this.watches.push(start(path, () => this.changed(provider), failed))
+          this.watches.push(start(path, (file?: string) => this.changed(provider, file ? join(path, file) : ''), failed))
         } catch (err) {
           failed(err)
         }
@@ -279,17 +286,31 @@ export class SessionWatcher {
     }
   }
 
-  private changed(provider: Provider): void {
+  private changed(provider: Provider, path: string): void {
+    // An unnamed event requires a full scan, even in a burst with named writes.
+    if (provider === 'claude') this.pendingFiles.add(path)
     const set = this.deps.setTimeout ?? setTimeout
     const clear = this.deps.clearTimeout ?? clearTimeout
     const pending = this.debounce.get(provider)
     if (pending) clear(pending)
     const timer = set(() => {
       this.debounce.delete(provider)
+      const files = provider === 'claude' && !this.pendingFiles.has('') && this.listedOnce.has(provider) ? this.pendingFiles : undefined
+      if (provider === 'claude') this.pendingFiles = new Set()
       if (this.disposed || !(this.deps.shown?.() ?? true)) return
-      // A write landing while a scan runs may be missed by it: scan that provider again once it ends.
-      if (this.inFlight) this.queued.add(provider)
-      else void this.scan(new Set([provider]))
+      if (!this.inFlight) {
+        const providers = new Set([provider])
+        if (files) void this.startScan(providers, files)
+        else void this.scan(providers)
+        return
+      }
+      // Writes during a scan belong to the next pass. A queued full scan always wins.
+      if (provider === 'claude') {
+        if (!this.queued.has(provider)) this.queuedFiles = files
+        else if (!files) this.queuedFiles = undefined
+        else for (const file of files) this.queuedFiles?.add(file)
+      }
+      this.queued.add(provider)
     }, WATCH_DEBOUNCE_MS)
     timer.unref?.()
     this.debounce.set(provider, timer)
@@ -309,11 +330,23 @@ export class SessionWatcher {
    */
   scan(providers: ReadonlySet<Provider> = this.allProviders): Promise<number> {
     if (this.inFlight) {
-      for (const p of providers) if (!this.inFlightProviders.has(p)) this.queued.add(p)
+      for (const p of providers) {
+        if (!this.inFlightProviders.has(p) || (this.partial && p === 'claude')) this.queueFull(p)
+      }
       return this.inFlight
     }
+    return this.startScan(providers)
+  }
+
+  private queueFull(provider: Provider) {
+    if (provider === 'claude') this.queuedFiles = undefined
+    this.queued.add(provider)
+  }
+
+  private startScan(providers: ReadonlySet<Provider>, files?: ReadonlySet<string>): Promise<number> {
     this.inFlightProviders = providers
-    this.inFlight = this.runScan(providers)
+    this.partial = !!files
+    this.inFlight = this.runScan(providers, files)
       .catch((err: unknown) => {
         const why = `[orbit] scanning outside sessions failed: ${errorMessage(err)}`
         for (const provider of providers) this.lastError.set(provider, why)
@@ -323,10 +356,25 @@ export class SessionWatcher {
       .finally(() => {
         this.inFlight = null
         const again = this.queued
+        const files = this.queuedFiles
         this.queued = new Set()
-        if (again.size > 0 && !this.disposed) void this.scan(again)
+        this.queuedFiles = undefined
+        if (again.size > 0 && !this.disposed) void this.startScan(again, files)
       })
     return this.inFlight
+  }
+
+  /** The Agents button needs a complete pass started after the click, even mid-scan. The current
+   * pass starts its queued successor before its promise settles, so concurrent clicks join that successor. */
+  async refreshAll(): Promise<void> {
+    if (this.inFlight) {
+      for (const provider of this.allProviders) this.queueFull(provider)
+      await this.inFlight
+    }
+    if (this.disposed) return
+    await this.scan()
+    const failed = new Set([...this.lastError.keys(), ...this.missingAppState])
+    if (failed.size) throw new Error(`Could not refresh sessions for ${[...failed].join(', ')}.`)
   }
 
   /** Join a pass covering every hours source before backfilling the two rolling periods. */
@@ -339,7 +387,7 @@ export class SessionWatcher {
     } else {
       if (this.inFlight && sources.some((p) => !this.inFlightProviders.has(p))) {
         // Queue the full set so narrower file watches cannot leave a source out.
-        for (const provider of providers) this.queued.add(provider)
+        for (const provider of providers) this.queueFull(provider)
         await this.inFlight
       }
       if (this.disposed) return false
@@ -358,9 +406,10 @@ export class SessionWatcher {
   async readUsage(sessions: readonly SessionRef[]): Promise<void> {
     const failures: string[] = []
     if (!this.disposed) {
-      const opts = { log: this.log, stopped: () => this.disposed, sessions, failed: (why: string) => void failures.push(why) }
+      const updated: SessionRef[] = []
+      const opts = { log: this.log, stopped: () => this.disposed, updated, sessions, failed: (why: string) => void failures.push(why) }
       const changed = await scanSessionUsage(this.db, this.deps.sources, opts)
-      if (changed && !this.disposed) this.deps.onRowDataChange?.({ tickets: false, costs: true })
+      if (changed && !this.disposed) this.deps.onRowDataChange?.({ tickets: false, costs: true }, updated)
     }
     if (this.disposed) failures.push('Orbit quit before it finished reading')
     if (failures.length) throw new Error(failures.join('; '))
@@ -381,7 +430,7 @@ export class SessionWatcher {
   }
 
   /** Lists and observes only `providers`; the watched-folder path scans just the provider whose records changed. */
-  private async runScan(providers: ReadonlySet<Provider>): Promise<number> {
+  private async runScan(providers: ReadonlySet<Provider>, files?: ReadonlySet<string>): Promise<number> {
     if (this.disposed) return 0
     // A row stored before an Orbit run took its session (the run's id arrived after a scan) is Orbit's own.
     let removed = Number(
@@ -393,12 +442,18 @@ export class SessionWatcher {
     const sources = this.deps.sources.filter((source) => providers.has(source.provider))
     // Every source's reads (app state, archived check, listing) run at once; the store is written only once all are in,
     // in a fixed order: app states, then archived removals, then each source's listing in source order.
-    const reads = await Promise.all(sources.map((source) => this.readSource(source)))
+    const reads = await Promise.all(sources.map((source) => this.readSource(source, source.provider === 'claude' ? files : undefined)))
     // Each source's app state moves the board too (focused, waiting on Chad); its listing read titles and flags from it.
-    let appChanged = false
-    let filedParentChanged = false
+    const updated: SessionRef[] = []
     for (const { source, appState } of reads) {
-      if (appState && setAppStates(this.db, source.provider, appState)) appChanged = true
+      if (!appState) {
+        if (source.appState) this.missingAppState.add(source.provider)
+        continue
+      }
+      this.missingAppState.delete(source.provider)
+      const refs: string[] = []
+      setAppStates(this.db, source.provider, appState, refs)
+      for (const nativeRef of refs) updated.push({ provider: source.provider, nativeRef })
     }
     for (const { source, archived } of reads) {
       for (const ref of archived) removed += this.removeNew(source.provider, ref)
@@ -424,23 +479,39 @@ export class SessionWatcher {
       if (this.disposed) return created
       // Loaded once per listing: excluding Orbit's sessions is then pure computation.
       const orbitRefs = orbitNativeRefs(this.db)
-      for (const [i, s] of sessions.entries()) {
-        if (i > 0 && i % STORE_BATCH === 0) {
+      let failed = false
+      for (let i = 0; i < sessions.length; i += STORE_BATCH) {
+        if (i > 0) {
           await yieldToEventLoop()
           if (this.disposed) return created
         }
-        const reason = exclusionReason(s, orbitRefs, roots)
-        if (s.provider === 'codex' && (!reason || reason === 'orbit run')) relistedCodex.add(s.nativeRef)
-        if (reason) {
-          // A filed session is an Orbit run's: its listed activity tells observation whether to read it again.
-          if (reason === 'orbit run' && touchFiled(this.db, s)) filedParentChanged = true
-          removed += this.removeNew(s.provider, s.nativeRef)
-          continue
-        }
-        const row = upsertExternalSession(this.db, s)
-        if (row.created) created++
-        if (row.parentChanged) appChanged = true
+        transaction(this.db, () => {
+          for (const s of sessions.slice(i, i + STORE_BATCH)) {
+            // A filed row may take several writes. Roll back just that row and retry the listing next scan.
+            this.db.exec('SAVEPOINT listed_row')
+            try {
+              const reason = exclusionReason(s, orbitRefs, roots)
+              if (s.provider === 'codex' && (!reason || reason === 'orbit run')) relistedCodex.add(s.nativeRef)
+              if (reason) {
+                if (reason === 'orbit run' && touchFiled(this.db, s)) updated.push(s)
+                removed += this.removeNew(s.provider, s.nativeRef)
+              } else {
+                const row = upsertExternalSession(this.db, s)
+                if (row.created) created++
+                if (row.parentChanged) updated.push(s)
+              }
+            } catch (err) {
+              this.db.exec('ROLLBACK TO listed_row')
+              failed = true
+              this.log(`[orbit] storing outside ${provider} session failed: ${errorMessage(err)}`)
+            } finally {
+              this.db.exec('RELEASE listed_row')
+            }
+          }
+        })
       }
+      // Only a complete listing can advance the cursor past a missed file event.
+      if (failed || (provider === 'claude' && files)) continue
       // The newest activity listed, excluded sessions included, capped by the source's own rule at the listing's
       // start; never backwards.
       const newest = Math.min(
@@ -455,8 +526,17 @@ export class SessionWatcher {
     // After the listings, so a session listed for the first time this scan is one Orbit lists. Told once for the scan:
     // a first read of a whole log can name dozens of sessions at once.
     const titled = reads.flatMap((read) => this.observeAppTitles(read))
-    if (titled.length > 0) this.deps.onTitleChange?.(titled)
-    this.announce({ runs: filedParentChanged, tracked: created > 0 || removed > 0 || appChanged || titled.length > 0 })
+    const titleRows = refsOfSessions(this.db, titled)
+    if (titled.length > 0) this.deps.onTitleChange?.(titled, titleRows)
+    const { runs, outside } = refsOfSessions(this.db, updated)
+    if (runs.size) this.deps.onRunChange?.([...runs])
+    // New and removed parents can change links on either list. Bulk removal returns only a count.
+    if (created || removed) this.deps.onChange()
+    else if (updated.length || titled.length) {
+      for (const id of titleRows.outside) outside.add(id)
+      // Desktop attachment and title changes can also change a todo's source link.
+      this.deps.onChange([...outside], true)
+    }
     // Each source's app state, by native ref, so a queued turn ending carries the app's summary of the latest turn.
     const appStates = new Map(reads.flatMap(({ source, appState }) => (appState ? [[source.provider, appState] as const] : [])))
     await this.observe(listed, sources, appStates, relistedCodex)
@@ -468,11 +548,12 @@ export class SessionWatcher {
     // Linear tickets sessions created, the cloud routines they saw and the Claude artifacts they published, then the
     // tokens they used (what each card says its work cost). Told once for tickets and costs, routines and artifacts
     // each on their own. Each ends where it is once the watcher is disposed (Orbit quits), between sessions or records.
-    const opts = { log: this.log, stopped: () => this.disposed }
+    const rowData: SessionRef[] = []
+    const opts = { log: this.log, stopped: () => this.disposed, updated: rowData }
     const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false, artifacts: false })
     const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, opts), false)
     const { tickets, routines, artifacts } = records
-    if (!this.disposed && (tickets || costs)) this.deps.onRowDataChange?.({ tickets, costs })
+    if (!this.disposed && (tickets || costs || rowData.length)) this.deps.onRowDataChange?.({ tickets, costs }, rowData)
     if (!this.disposed && routines) this.deps.onRoutinesChange?.()
     if (!this.disposed && artifacts) this.deps.onArtifactsChange?.()
     if (!this.disposed) this.deps.onScanned?.(appStates, this.readAll())
@@ -484,7 +565,7 @@ export class SessionWatcher {
    * first) its archived check says are archived now (archiving need not bump a session's activity), and its listing
    * since its cursor. A failed app state or archived check is logged and reads as none; a failed listing is returned.
    */
-  private async readSource(source: SessionSource): Promise<SourceRead> {
+  private async readSource(source: SessionSource, changed?: ReadonlySet<string>): Promise<SourceRead> {
     const stored = Number(getSetting(this.db, cursorKey(source.provider, source.listingVersion)))
     const cursor = Number.isFinite(stored) && stored > 0 ? stored : null
     const refs = source.archived
@@ -494,7 +575,7 @@ export class SessionWatcher {
           ) as { native_ref: string }[]
         ).map((r) => r.native_ref)
       : []
-    const appState = await this.readAppState(source)
+    const appState = await this.readAppState(source, changed)
     const appTitles = await this.readAppTitles(source)
     const archived = await this.readArchived(source, refs, appState)
     // When this listing starts: a write landing while it runs may be missed by it (its file was stat'd before),
@@ -502,7 +583,7 @@ export class SessionWatcher {
     const listStart = this.now()
     const since = cursor ?? listStart - FIRST_SCAN_WINDOW_MS
     try {
-      return { source, appState, appTitles, archived, cursor, listStart, listing: { sessions: await source.list(since, { appState }) } }
+      return { source, appState, appTitles, archived, cursor, listStart, listing: { sessions: await source.list(since, { appState, ...(changed && { changed }) }) } }
     } catch (error) {
       return { source, appState, appTitles, archived, cursor, listStart, listing: { error } }
     }
@@ -540,11 +621,13 @@ export class SessionWatcher {
       this.codexRevisions.set(ref, observed)
       if (this.codexRevisions.size > CODEX_REVISIONS_MAX) this.codexRevisions.delete(this.codexRevisions.keys().next().value!)
     }
+    const changes: ScanChanges = { runs: new Set(), tracked: new Set() }
     const deps = {
+      changes,
       // Only the scanned sources' providers are observed, so each record is read through its own source.
-      readHistory: async (provider: Provider, nativeRef: string) => {
+      readHistory: async (provider: Provider, nativeRef: string, through?: string | number) => {
         const observed = await revisionOf(provider, nativeRef)
-        const history = await readers.get(provider)!.readHistory(nativeRef)
+        const history = await readers.get(provider)!.readHistory(nativeRef, through)
         const marker = observed?.marker
         // The app-server can lag a newly appended completion. Leave the old revision in place until it catches up.
         if (history && observed && (!marker?.turnId || history.turns.at(-1)?.turnId === marker.turnId) &&
@@ -579,13 +662,9 @@ export class SessionWatcher {
     }
     // Sessions Orbit drives come first: one continued elsewhere is observed from then, and read again below as such.
     this.ownUnread ??= new Set(ownRunIds(this.db, OBSERVE_PER_SCAN))
-    const own = await observeOwnRuns(this.db, { ...deps, readOnce: this.ownUnread }, () => this.disposed)
-    const filed = await observeFiledRuns(this.db, deps, () => this.disposed)
-    const changes = {
-      runs: own || filed,
-      // Sessions not filed are tracked on the board by their own record.
-      tracked: await observeTrackedSessions(this.db, deps, () => this.disposed),
-    }
+    await observeOwnRuns(this.db, { ...deps, readOnce: this.ownUnread }, () => this.disposed)
+    await observeFiledRuns(this.db, deps, () => this.disposed)
+    await observeTrackedSessions(this.db, deps, () => this.disposed)
     // Background jobs move on in their own records (a subagent's transcript), which the session's record never shows:
     // each still running whose record this scan did not read is read again, so the board and thread view follow it.
     await refreshJobs(this.db, deps, changes, () => this.disposed)
@@ -608,8 +687,8 @@ export class SessionWatcher {
 
   /** One broadcast for runs, and one for tracked sessions. */
   private announce(changes: ScanChanges): void {
-    if (changes.runs) this.deps.onRunChange?.()
-    if (changes.tracked) this.deps.onChange()
+    if (changes.runs.size) this.deps.onRunChange?.([...changes.runs])
+    if (changes.tracked.size) this.deps.onChange([...changes.tracked])
   }
 
   /** Deletes the session's row when it is still 'new' (Chad has not filed or dismissed it); 1 when it did. */
@@ -619,10 +698,10 @@ export class SessionWatcher {
   }
 
   /** The source's app state for this scan; undefined when it has none or it is unreadable (logged). */
-  private async readAppState(source: SessionSource): Promise<Map<string, AppState> | undefined> {
+  private async readAppState(source: SessionSource, changed?: ReadonlySet<string>): Promise<Map<string, AppState> | undefined> {
     if (!source.appState) return undefined
     try {
-      return await source.appState()
+      return await source.appState(changed)
     } catch (err) {
       this.log(`[orbit] reading ${source.provider} app state failed: ${errorMessage(err)}`)
       return undefined
@@ -720,7 +799,7 @@ export class SessionWatcher {
     const limit = this.deps.limit ?? ((fn) => fn())
     const replies = this.deps.replies
     const due = waitingDue(this.db, this.now() - RECENT_MS, WAITING_PER_SCAN)
-    const changes: ScanChanges = { runs: false, tracked: false }
+    const changes: ScanChanges = { runs: new Set(), tracked: new Set() }
     await inBatches(due, () => this.disposed, async (s) => {
       let assessment: TurnAssessment | undefined
       let answer: string | undefined
@@ -774,7 +853,7 @@ export class SessionWatcher {
       const reply = canKeepReply() ? assessment?.reply : null
       if (answer && reply) replies?.keep(ref, { recordRevision: revision, turnId: s.turnId }, answer, reply)
       if (waits || reply) {
-        noteSessionChange(changes, getExternalSession(this.db, s.id)?.runId ?? null)
+        noteSessionChange(changes, s.id, getExternalSession(this.db, s.id)?.runId ?? null)
       }
     })
     // A reply also refreshes the thread when the waiting flag stays false.

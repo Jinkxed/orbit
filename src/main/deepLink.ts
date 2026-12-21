@@ -73,7 +73,7 @@ export class DeepLinks {
     this.early = []
   }
 
-  /** What waits to be shown (a session key, or RELEASE_NOTES_PLACE: showPlace), cleared as it is taken; null when nothing does. */
+  /** What waits to be shown (a session key, or a Settings page's place, settingsPlace: showPlace), cleared as it is taken; null when nothing does. */
   take(): string | null {
     const key = this.pending
     this.pending = null
@@ -86,7 +86,7 @@ export class DeepLinks {
   }
 
   /**
-   * Brings Orbit's window forward showing `key`: a session key (`outside:<id>`, `run:<id>`), or RELEASE_NOTES_PLACE. It
+   * Brings Orbit's window forward showing `key`: a session key (`outside:<id>`, `run:<id>`), or a Settings page's place (settingsPlace). It
    * waits for the page to take it, as a link's session does; nothing before the app is ready or once closed.
    */
   showPlace(key: string): void {

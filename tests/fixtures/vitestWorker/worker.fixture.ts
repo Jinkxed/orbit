@@ -17,6 +17,7 @@ it('exercises the forked worker', async () => {
   })
   writeFileSync(marker, `${process.pid}\n`)
 
+  if (mode === 'signal') process.kill(process.pid, 'SIGKILL')
   if (mode === 'disconnect') {
     process.disconnect!()
     appendFileSync(marker, 'disconnect requested\n')

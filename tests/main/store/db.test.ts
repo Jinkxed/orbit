@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import { dbPath, orbitHome } from '../../../src/main/paths'
-import { afterCommit, iso, onRollback, openDb, transaction } from '../../../src/main/store/db'
+import { afterCommit, iso, onRollback, openDb, openOrbitDb, transaction } from '../../../src/main/store/db'
 import { makeGroup, setPinned } from '../../../src/main/store/board'
 import { getExternalSession, setAppStates, upsertExternalSession } from '../../../src/main/store/external'
 import { DOT_PARENT_REF } from '../../../src/shared/dot'
@@ -971,5 +971,40 @@ describe('paths', () => {
   it('iso converts epoch ms and keeps null', () => {
     expect(iso(0)).toBe('1970-01-01T00:00:00.000Z')
     expect(iso(null)).toBeNull()
+  })
+})
+
+describe("the database is its owner's only", () => {
+  const mode = (path: string) => statSync(path).mode & 0o777
+  const files = () => [dbPath(), `${dbPath()}-wal`, `${dbPath()}-shm`]
+
+  it('makes a fresh data root 0700 under a 0755 parent, and the database with its write-ahead and shared-memory files 0600', () => {
+    chmodSync(root, 0o755)
+    process.env['ORBIT_HOME'] = join(root, 'Orbit', 'Data')
+    const db = openOrbitDb()
+    try {
+      db.exec('CREATE TABLE probe (x); INSERT INTO probe VALUES (1)')
+      expect(mode(root)).toBe(0o755)
+      expect(mode(orbitHome())).toBe(0o700)
+      for (const f of files()) expect(mode(f), f).toBe(0o600)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('tightens a data root and database files an earlier launch left open to others', () => {
+    const old = oldDatabase()
+    try {
+      old.exec('PRAGMA journal_mode = WAL')
+      old.exec('CREATE TABLE probe (x); INSERT INTO probe VALUES (1)')
+      chmodSync(orbitHome(), 0o755)
+      for (const f of files()) chmodSync(f, 0o644)
+      const db = openOrbitDb()
+      db.close()
+      expect(mode(orbitHome())).toBe(0o700)
+      for (const f of files()) expect(mode(f), f).toBe(0o600)
+    } finally {
+      old.close()
+    }
   })
 })

@@ -4,6 +4,13 @@ import { PROVIDER_TRAITS } from './providerTraits'
 import { isProvider } from './types'
 import type { BoardGroup, BoardLayout, OutsideRow, Provider } from './types'
 
+/** Match the board lists in SQLite, including their tie breaker. */
+export function compareBoardRows(a: OutsideRow, b: OutsideRow): number {
+  if (a.kind !== b.kind) return a.kind === 'outside' ? -1 : 1
+  if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt > b.lastActivityAt ? -1 : 1
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
 /** A provider session as one key: `provider:nativeRef`, the form runs.parent_ref stores. */
 export const sessionRefKey = (provider: Provider, nativeRef: string): string => `${provider}:${nativeRef}`
 

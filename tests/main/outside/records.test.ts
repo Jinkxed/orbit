@@ -35,6 +35,38 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
+it('shares activity between scans, reading only changed sessions of requested providers', () => {
+  db.exec(`WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM ids WHERE i<2000)
+    INSERT INTO runs (id,instruction,provider,status,native_ref,last_event_at)
+    SELECT 'run-'||i,'example',CASE WHEN i%2 THEN 'claude' ELSE 'codex' END,'idle','ref-'||i,i FROM ids`)
+  // Count inputs to the single-argument aggregate, leaving the scalar max(a,b) untouched.
+  let rows = 0
+  db.aggregate('max', {
+    start: null,
+    step: (value, next) => {
+      rows++
+      return value === null ? next : Math.max(Number(value), Number(next))
+    },
+  })
+  const scan = (table: ScanTable) => scanCandidates(db, table, 1, ['claude'], NOW)
+  const newest = [{ provider: 'claude', nativeRef: 'ref-1999' }]
+  expect(scan('ticket_scans')).toEqual(newest)
+  expect(scan('usage_scans')).toEqual(newest)
+  expect(rows).toBe(1000)
+  rows = 0
+  scan('ticket_scans')
+  scan('usage_scans')
+  expect(rows).toBe(0)
+  db.exec("UPDATE runs SET last_event_at=3000 WHERE id='run-1'")
+  expect(scan('usage_scans')[0]?.nativeRef).toBe('ref-1')
+  expect(scan('ticket_scans')[0]?.nativeRef).toBe('ref-1')
+  expect(rows).toBe(1)
+  db.exec("UPDATE runs SET native_ref='renamed' WHERE id='run-1'")
+  expect(scan('usage_scans')[0]?.nativeRef).toBe('renamed')
+  db.exec("DELETE FROM runs WHERE id='run-1'")
+  expect(scan('ticket_scans')).toEqual(newest)
+})
+
 const session = recordSessions(NOW)
 
 /** A Claude save_issue call for ticket `id` and its result, as two transcript lines. */

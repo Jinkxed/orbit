@@ -239,8 +239,8 @@ describe('sync and lookups', () => {
       { kind: 'thread', key: `outside:${outsideId}` },
       { kind: 'thread', key: `run:${plain.id}` },
       { kind: 'thread', key: `run:${filed.id}` },
-      { kind: 'outside' },
-      { kind: 'sessions' },
+      { kind: 'outside', listOnly: true, outsideIds: [outsideId] },
+      { kind: 'sessions', runIds: [plain.id, filed.id] },
     ])
     createTodo(db, { text: 'Placeholder follow-up', by: 'for_you', origin: 'session', source: { provider: 'claude', nativeRef: REF } })
     expect(titleChangeEvents(db, 'claude', REF).at(-1)).toEqual({ kind: 'todos' })
@@ -258,7 +258,7 @@ describe('sync and lookups', () => {
       ],
       (e) => sent.push(e),
     )
-    expect(sent).toEqual([{ kind: 'thread', key: `outside:${a}` }, { kind: 'outside' }, { kind: 'sessions' }, { kind: 'thread', key: `outside:${b}` }])
+    expect(sent).toEqual([{ kind: 'thread', key: `outside:${a}` }, { kind: 'thread', key: `outside:${b}` }, { kind: 'outside', listOnly: true, outsideIds: [a, b] }])
   })
 
   it('observeAppTitles applies the one-session rules to many at once, returning only the sessions it named or landed', () => {

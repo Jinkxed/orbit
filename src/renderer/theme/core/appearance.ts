@@ -3,13 +3,14 @@ import { errorMessage } from '../../../shared/errors'
 import { APPEARANCE_KEY, type Appearance, GROUND_COLOR, GROUNDS, mobileColors, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
 import type { OrbitBridge } from '../../../shared/types'
 import { activeTheme, applyAppearance, chosenAppearance, colorBytes, isBuiltIn, registerFileThemes } from '.'
+import type { WindowSettingKey } from '../../../shared/settingKeys'
 
 type Bridge = Pick<OrbitBridge, 'settings' | 'themes' | 'onChange'>
 
 export const readAppearance = async (settings: OrbitBridge['settings']) => parseAppearance(await settings.get(APPEARANCE_KEY))
 
 /** The settings row an Appearance is stored as. */
-export const appearanceRow = (appearance: Partial<Appearance>): [string, string] => [APPEARANCE_KEY, JSON.stringify(appearance)]
+export const appearanceRow = (appearance: Partial<Appearance>): [WindowSettingKey, string] => [APPEARANCE_KEY, JSON.stringify(appearance)]
 
 /**
  * The page background in a form the window takes: computed colors stay in their own space (oklch(), lab(),

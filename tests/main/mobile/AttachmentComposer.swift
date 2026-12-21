@@ -218,6 +218,8 @@ struct MessageComposer: View {
     let editing: FocusState<Bool>.Binding
     let locked: Bool
     let supportsAttachments: Bool
+    /// Whether the Mac can take attachments at all. A newer Mac can still refuse them here, as while a session works.
+    let macTakesAttachments: Bool
     let sendAllowed: Bool
     let send: () -> Void
     @Environment(\.dynamicTypeSize) private var type
@@ -291,7 +293,7 @@ struct MessageComposer: View {
             if let problem = draft.problem {
                 Text(verbatim: problem).font(.footnote).foregroundStyle(theme.warning)
             }
-            if let warning = !supportsAttachments && !draft.items.isEmpty
+            if let warning = !macTakesAttachments && !draft.items.isEmpty
                 ? "Update Orbit on your Mac to send attachments." : draft.textWarning {
                 Text(verbatim: warning).font(.footnote).foregroundStyle(theme.warning)
             }

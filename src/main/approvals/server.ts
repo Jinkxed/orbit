@@ -11,6 +11,11 @@ import { decisionOutput, describeRequest, type ForwardedNotify, type ForwardedRe
 const CHECK_EVERY_MS = 2000
 /** A connection that has not sent its one request line within this long is closed. */
 const REQUEST_LINE_MS = 10_000
+/**
+ * The most requests held open at once for one session, and in all: far beyond what a real session asks at once (one
+ * per tool call waiting on Chad, a few at most), so only a flood meets them. Each holds a connection and a box.
+ */
+const MAX_OPEN = { perSession: 64, total: 512 }
 
 /** A check of whether a Claude session moved past one request in its own app; each call reads only what is new. */
 export type MovedOnCheck = () => Promise<boolean>
@@ -50,6 +55,8 @@ export interface ApprovalServerDeps {
   checkEveryMs?: number
   /** How long a connection may take to send its request line; REQUEST_LINE_MS by default. */
   requestLineMs?: number
+  /** The most requests held open at once, per session and in all; MAX_OPEN by default. */
+  maxOpen?: { perSession: number; total: number }
   log?(message: string): void
 }
 
@@ -191,6 +198,15 @@ export class ApprovalServer {
       socket.end()
       return
     }
+    const key = keyOf(request.provider, request.sessionId)
+    // Over a cap, a request is never allowed, not even one Orbit would allow unseen: it is closed with nothing written,
+    // as one Orbit does not show, so the agent's own app prompt decides it. The requests already open stay as they are.
+    const max = this.deps.maxOpen ?? MAX_OPEN
+    if (this.open.size >= max.total || (this.bySession.get(key)?.size ?? 0) >= max.perSession) {
+      this.log(`[orbit] too many approval requests open; one for a ${request.provider} session goes to its app's own prompt`)
+      socket.end()
+      return
+    }
     if (this.deps.autoAllow?.(request)) {
       socket.end(`${decisionOutput(request, 'allow')}\n`)
       return
@@ -210,7 +226,6 @@ export class ApprovalServer {
       check,
       checking: false,
     })
-    const key = keyOf(request.provider, request.sessionId)
     this.bySession.set(key, (this.bySession.get(key) ?? new Set()).add(id))
     // The hook gone (answered in the app, timed out, its session ended) takes the box with it.
     socket.on('close', () => this.drop(id))

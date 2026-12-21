@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { SafeStorage } from 'electron'
 import { isRecord } from '../../shared/guards'
+import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { stmt, transaction } from '../store/db'
 import { mobileAlerts } from './alerts'
 import { dropWaitingFollowUps } from './controls'
@@ -45,9 +46,19 @@ type Pipe = ReturnType<typeof mobilePipe>
 type StatusHelper = { peer: string; pipe: Pipe; expires: number; address?: string }
 const statusLeaseMs = 24 * 60 * 60 * 1000
 
+// A saved pairing whose helper stops on its own is started again after a wait that doubles from `first` to `cap`, so a
+// helper that keeps failing starts at most once every five minutes. A connection that stayed up for `held` starts the
+// doubling over. The helper's own failures are quick (a crash) or end its 30 s relay timeout (no network), so the first
+// wait outlasts a crash and the cap keeps a long outage to twelve starts an hour.
+export const reconnectWait = { first: 5_000, cap: 300_000, held: 60_000 }
+
 export class MobileHost {
   private close?: () => void
   private connected = false
+  private connectedAt = 0
+  // The pending automatic reconnect's timer, set only between an unexpected stop and its retry.
+  private retry?: unknown
+  private failures = 0
   // Identifies this connection attempt even after a disconnect. The same
   // saved phone must still be revocable if the gateway exits during consent.
   private attempt = 0
@@ -55,12 +66,41 @@ export class MobileHost {
 
   target?: Scope
   constructor(private deps: MobileDeps, private vault: Vault, private launch: (pairing: boolean) => Pipe, private problem: () => void,
-    private changed: () => void = () => {}) {}
+    private changed: () => void = () => {}, private clock: DotUpdatesClock = SYSTEM_CLOCK,
+    // Whether a start could reach the relay. While it is false a pending retry waits and starts nothing.
+    private online: () => boolean = () => true) {}
 
   get state() {
     if (this.connected) return 'paired'
-    if (this.close) return 'connecting'
+    if (this.close || this.retrying) return 'connecting'
     return this.hasGrant ? 'offline' : 'off'
+  }
+
+  get retrying() {
+    return this.retry !== undefined
+  }
+
+  private cancelRetry() {
+    if (this.retry !== undefined) this.clock.clearTimeout(this.retry)
+    this.retry = undefined
+  }
+
+  // Waits `first` doubled `steps` times (at most `cap`), then restores the saved pairing.
+  private reconnect(steps: number) {
+    this.retry = this.clock.setTimeout(() => {
+      this.retry = undefined
+      // Offline, a start would only wait out the relay timeout and fail, so it checks again later, less often each time.
+      if (!this.online()) return this.reconnect(steps + 1)
+      this.open(undefined, true)
+    }, Math.min(reconnectWait.cap, reconnectWait.first * 2 ** steps))
+  }
+
+  // After the Mac wakes, a pending retry runs soon instead of finishing a wait that sleep stretched. A failure after
+  // it waits on from the failures so far: waking says nothing about the helper.
+  wake() {
+    if (!this.retrying) return
+    this.cancelRetry()
+    this.reconnect(0)
   }
 
   get hasGrant() {
@@ -68,6 +108,10 @@ export class MobileHost {
   }
 
   private grant?: Grant
+  // Lets turning controls off stop the current connection's status helper.
+  private endStatus?: () => void
+  // A cancelled pairing window left open on its notice.
+  private notice?: Pipe
   get interactive() {
     return this.connected && this.grant?.target === 'home' && this.grant.interactive === true
   }
@@ -83,18 +127,28 @@ export class MobileHost {
     const sealed = await this.vault.encryptStringAsync(JSON.stringify(updated))
     if (this.grant !== grant) return
     stmt(this.deps.db, 'UPDATE mobile_grant SET sealed=? WHERE id=1').run(sealed)
-    if (!enabled) dropWaitingFollowUps(this.deps.db)
     this.grant = updated
+    if (!enabled) {
+      dropWaitingFollowUps(this.deps.db)
+      this.endStatus?.()
+    }
     this.attempt++
     this.changed()
   }
 
   private disconnect() {
+    this.cancelRetry()
     this.grant = undefined
+    this.closeNotice()
     this.close?.()
     this.close = undefined
     this.connected = false
     this.target = undefined
+  }
+
+  private closeNotice() {
+    this.notice?.stop()
+    this.notice = undefined
   }
 
   stop() {
@@ -114,10 +168,25 @@ export class MobileHost {
     }
   }
 
+  // Pairs a new phone with a target, or reconnects the saved pairing at once, even while an automatic retry waits.
+  start(target?: Scope) {
+    if (!target) this.cancelRetry()
+    if (this.close || (target ? this.state !== 'off' : this.state !== 'offline')) return
+    this.failures = 0
+    this.open(target)
+  }
+
+  private markConnected() {
+    this.connected = true
+    this.connectedAt = this.clock.now()
+    this.changed()
+  }
+
   // A connection owns all its helpers. Neither a late PIN nor an outstanding
   // Keychain read can bring back access after the user cancels or quits.
-  start(target?: Scope) {
-    if (this.close || (target ? this.state !== 'off' : this.state !== 'offline')) return
+  // An automatic retry shows no dialog: one that cannot read the saved pairing leaves it offline for a Reconnect.
+  private open(target?: Scope, automatic = false) {
+    this.closeNotice()
     const pipes = new Set<Pipe>()
     let status: StatusHelper | undefined
     let statusTimer: NodeJS.Timeout | undefined
@@ -144,10 +213,19 @@ export class MobileHost {
       stopStatus()
       for (const pipe of pipes) pipe.stop()
     }
+    // Set once a saved pairing is read and valid: from then on a failure is the helper's, and is retried.
+    let restorable = false
     const fail = () => {
       if (!active()) return
-      this.stop()
-      this.problem()
+      const again = restorable || this.connected
+      const held = this.connected && this.clock.now() - this.connectedAt >= reconnectWait.held
+      this.disconnect()
+      if (again) {
+        if (held) this.failures = 0
+        this.reconnect(this.failures++)
+      }
+      this.changed()
+      if (!again && !automatic) this.problem()
     }
     const launch = (pairing = false) => {
       if (!active()) throw new Error('Cancelled')
@@ -159,6 +237,7 @@ export class MobileHost {
     let timer: ReturnType<typeof setTimeout> | undefined
     this.attempt++
     this.close = close
+    this.endStatus = stopStatus
     this.target = target
     this.changed()
 
@@ -184,7 +263,7 @@ export class MobileHost {
           if (!active() || liveStatus() !== current || typeof address !== 'string' || !address) return
           current.address = address
           for await (const line of pipe.lines) {
-            if (!active() || liveStatus() !== current) return
+            if (!active() || liveStatus() !== current || !this.interactive) return
             const { peer: sender, request } = JSON.parse(line)
             const result = sender === peer && isRecord(request) && request.action === 'summary' &&
               Object.keys(request).length === 1 ? summary() : { status: 'denied' }
@@ -210,11 +289,15 @@ export class MobileHost {
         let result
         if (alerts && isRecord(request) &&
             (request.action === 'summary' || request.action === 'subscribe' || request.action === 'unsubscribe')) {
+          // Status updates are part of controls. Unsubscribing stays open so a phone can always stop asking.
           result = { status: 'denied' }
           if (peer === grant.peer) {
             if (request.action === 'unsubscribe') {
               stopStatus()
               result = { status: 'ok' }
+            } else if (request.action === 'summary' && !this.interactive) {
+              // The answer a paired phone gets for any control while controls are off.
+              result = { status: 'locked' }
             } else if (request.action === 'summary') {
               const key = request.text
               const address = typeof key === 'string' && key !== peer && /^nodekey:[0-9a-f]{64}$/.test(key)
@@ -255,11 +338,11 @@ export class MobileHost {
       const grant: Grant = JSON.parse(decrypted.result)
       if (!grant.peer || !grant.identity || (grant.target !== 'home' && !selected(this.deps, grant.target))) throw new Error('Unavailable session')
       this.target = grant.target
+      restorable = true
       const pipe = launch()
       await pipe.start(grant.peer, grant.identity)
       if (!active()) return
-      this.connected = true
-      this.changed()
+      this.markConnected()
       await serve(pipe, grant)
     }
 
@@ -306,6 +389,14 @@ export class MobileHost {
         const { peer, request } = JSON.parse(line)
         const result = await invite.receive(peer, request)
         bootstrap.send(JSON.stringify(result))
+        if (invite.contested) {
+          // End the attempt but leave the window on its notice, so pairing can start again at once.
+          pipes.delete(mac)
+          this.stop()
+          this.notice = mac
+          mac.send('cancelled')
+          return
+        }
         if (result.status === 'confirm') mac.send('code')
         if (result.status === 'paired' && saved) {
           const { grant, pipe, sealed } = saved
@@ -316,8 +407,7 @@ export class MobileHost {
             if (!active()) return
             stmt(db, 'INSERT INTO mobile_grant(id,sealed) VALUES(1,?)').run(sealed)
             clearTimeout(timer)
-            this.connected = true
-            this.changed()
+            this.markConnected()
             invite.revoke()
             bootstrap.stop()
           })

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { oneRowPerCard, sessionCardKey } from '../../shared/board'
 import { addCosts, costLines } from '../../shared/cost'
-import { gitStateLabel, gitStateSentence } from '../../shared/git'
+import { gitStateLabel, gitStateSentence, type GitProgress } from '../../shared/git'
 import { jobNames } from '../../shared/jobs'
 import { activityAt, familyMembers, familyOpens, isLive, PREVIOUS_MS, rowTitle, sessionFamilies, type Placement } from '../../shared/outside'
 import { liveBackgroundJobs, NEEDS_YOU_LABEL } from '../../shared/status'
@@ -22,7 +22,7 @@ function activity(p: Placement, retained: boolean) {
     : p.done || p.column === 'previous' || retained ? 'earlier' : 'idle'
 }
 
-function displayGit(git: OutsideRow['git']) {
+function displayGit(git?: GitProgress) {
   if (!git) return
   const { branch, head, state, changed, ahead, base, gone } = git
   return { branch, head, state, changed, ahead, base, gone, label: gitStateLabel(git), tooltip: gitStateSentence(git) }

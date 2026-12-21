@@ -285,10 +285,17 @@ it('frames the first answer as an interview and keeps the session title free of 
   expect(first).toContain(text)
   expect(first).toContain('one question at a time')
   expect(first).toContain('ask before saving')
+  expect(first).toContain('save once with draft_agent without asking again')
+  expect(first).toContain('projectFolder for the intended project')
   expect(first).toContain('draft_agent')
+  expect(first).toContain('Use draft_agent for new scheduled reviewers')
 })
 
 describe('extra folders', () => {
+  // Extra folders sit beside the data root, as in a real install: one inside it is Orbit's own.
+  beforeEach(() => {
+    process.env['ORBIT_HOME'] = join(root, 'orbit-data')
+  })
   /** A real folder beside the session's own, as the validator resolves it. */
   const extraDir = (name: string): string => {
     const dir = join(root, name)
@@ -740,6 +747,7 @@ describe('sessionThread', () => {
     }
     const forSession = vi.fn((provider: Provider, sessionId: string) => (provider === 'claude' && sessionId === ref ? [approval] : []))
     const t = await sessionThread({ ...deps, approvals: { forSession } }, { type: 'outside', id })
+    expect(t.sessionLink).toBe(`orbit://session/claude/${ref}`)
     expect(t.approvals).toEqual([approval])
     expect(t.status).toEqual({ text: 'Waiting for you', tone: 'tertiary' })
     expect((await sessionThread(deps, { type: 'outside', id })).approvals).toEqual([])
@@ -1169,14 +1177,24 @@ describe('sessionThread', () => {
     const t = await sessionThread(deps, { type: 'run', id: run.id })
     expect(t).toMatchObject({ ref: { type: 'run', id: run.id }, title: 'Placeholder task', working: true, thread: THREAD, status: { text: 'Waiting for you' } })
     expect(t.run?.id).toBe(run.id)
+    expect(t.statusKind).toBe('needs_you')
     expect(t.pending.map((p) => p.providerRequestId)).toEqual(['p1'])
     expect(t.reply).toEqual({ mode: 'continue', message: null })
+    expect(t.sessionLink).toBe(`orbit://session/claude/${run.nativeRef}`)
     expect(t.resumeCommand).toBe(`claude --resume ${run.nativeRef}`)
     // While Chad's Stop is under way, nothing may go in: the reply mode says so.
     setRunStopping(db, run.id, true)
     expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'blocked', message: STOPPING })
     setRunStopping(db, run.id, false)
     expect((await sessionThread(deps, { type: 'run', id: run.id })).reply).toEqual({ mode: 'continue', message: null })
+  })
+
+  it('keeps ordinary idle output out of the Needs you highlight', async () => {
+    const run = await startSession(deps, valid())
+    db.prepare("UPDATE runs SET status = 'idle', has_output = 1 WHERE id = ?").run(run.id)
+    const view = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(view.status.text).toBe('Waiting for you')
+    expect(view.statusKind).toBeNull()
   })
 
   it("carries a run's live step while its turn runs, the one its board row shows, thought included; none once it ended", async () => {

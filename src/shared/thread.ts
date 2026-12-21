@@ -279,6 +279,8 @@ export interface UndeliveredMessage {
 
 /** What the thread view shows for one board session. */
 export interface SessionThread {
+  /** When an outside session may become replyable without a record write. */
+  quietAt?: number
   ref: SessionRef
   provider: Provider
   title: string
@@ -304,6 +306,8 @@ export interface SessionThread {
   git?: GitProgress
   /** What it is doing, in a few words, and whether that reads as a failure. */
   status: { text: string; tone: 'tertiary' | 'system-destructive' }
+  /** Only real waits get the board's warning. An idle run with output can have the same status text. */
+  statusKind: 'working' | 'needs_you' | null
   /** The session's last assistant message is final. Absent when only Orbit's run status is known. */
   answerComplete?: boolean
   /** A housekeeping draft tied to the last visible answer's item id. */
@@ -340,6 +344,8 @@ export interface SessionThread {
    * its PermissionRequest hook and answered here; empty when none.
    */
   approvals: OutsideApproval[]
+  /** The exact link another session can read, once the provider has assigned an ID. */
+  sessionLink: string | null
   /** The app the out-arrow opens it in, or null. */
   opensIn: Provider | null
   resumeCommand: string | null

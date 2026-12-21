@@ -15,13 +15,13 @@ export function shownInThread(db: DatabaseSync, watching: (key: string) => boole
 
 /**
  * What to broadcast when one session's open approvals change: a targeted thread event per view it shows under, and
- * one board event for the list its card is on: its outside row, or the board's runs. `unlisted`: Orbit has no row or run
+ * one board event per affected list. `unlisted`: Orbit has no row or run
  * for it yet, so the caller scans for it.
  */
 export function approvalEvents(db: DatabaseSync, provider: Provider, sessionId: string): { events: ChangeEvent[]; unlisted: boolean } {
   const refs = refsOfSession(db, provider, sessionId)
   const events: ChangeEvent[] = keysOf(refs).map((key) => ({ kind: 'thread', key }))
-  if (refs.outside.length > 0) events.push({ kind: 'outside' })
-  else if (refs.runs.length > 0) events.push({ kind: 'sessions' })
+  if (refs.outside.length > 0) events.push({ kind: 'outside', listOnly: true, outsideIds: refs.outside })
+  if (refs.runs.length > 0) events.push({ kind: 'sessions', runIds: refs.runs })
   return { events, unlisted: refs.outside.length === 0 && refs.runs.length === 0 }
 }

@@ -99,6 +99,38 @@ const optionsIn = (section: string) =>
 afterEach(() => localStorage.clear())
 
 describe('Search: sections', () => {
+  it('narrows by heading, widens without retyping, and clears a scope only on an empty Backspace', async () => {
+    setup()
+    const input = await searchFor('atlas')
+    fireEvent.click(screen.getByRole('button', { name: 'Search Sites' }))
+    expect(input).toHaveValue('atlas')
+    expect(sectionNames()).toEqual(['Sites'])
+    fireEvent.keyDown(input, { key: 'Backspace' })
+    expect(sectionNames()).toEqual(['Sites'])
+    fireEvent.click(screen.getByRole('button', { name: 'Search all of Orbit' }))
+    expect(input).toHaveValue('atlas')
+    expect(sectionNames()).toEqual(['Tasks', 'Sites', 'Agents'])
+    fireEvent.click(screen.getByRole('button', { name: 'Search Agents' }))
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.keyDown(input, { key: 'Backspace' })
+    expect(screen.queryByRole('button', { name: /Remove scope/ })).toBeNull()
+    expect(input).toHaveFocus()
+  })
+
+  it.each(['Sites', 'Tasks', 'Agents'])('opens a scoped palette from %s, with Command K widening the search', async (title) => {
+    setup()
+    fireEvent.click(await screen.findByRole('tab', { name: new RegExp(title) }))
+    fireEvent.click(await screen.findByRole('button', { name: `Search ${title}` }))
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.change(input, { target: { value: 'atlas' } })
+    await waitFor(() => expect(sectionNames()).toEqual([title]))
+    fireEvent.keyDown(input, { key: 'k', metaKey: true })
+    expect(input).toHaveValue('atlas')
+    expect(sectionNames()).toEqual(['Tasks', 'Sites', 'Agents'])
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('sections the results Sessions, Tasks, Sites, Agents, each listing its own kind', async () => {
     setup()
     await searchFor('atlas')
@@ -113,6 +145,19 @@ describe('Search: sections', () => {
     ])
     expect(optionsIn('Agents')).toEqual([expect.stringContaining('Atlas weekly digest')])
     expect(optionsIn('Agents')[0]).toContain('Claude scheduled tasks')
+  })
+
+  it('returns typing to quick add when picking a result on Tasks', async () => {
+    setup()
+    fireEvent.click(await screen.findByRole('tab', { name: /^Tasks/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Search Tasks' }))
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.change(input, { target: { value: 'checklist' } })
+    await screen.findByRole('option', { name: /Atlas launch checklist/ })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('listitem', { name: 'Atlas launch checklist' })).toHaveAttribute('data-flash'))
+    fireEvent.keyDown(document.activeElement!, { key: 'a' })
+    expect(screen.getByLabelText('New todo')).toHaveFocus()
   })
 
   it('a task picked opens the Tasks tab and flashes its row', async () => {

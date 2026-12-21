@@ -55,7 +55,7 @@ export interface LiveRepliesDeps {
   /** Opens a link in its app (shell.openExternal). */
   openExternal: (url: string) => Promise<void>
   /** A Claude session's liveness changed in the store (the board and thread view should follow). */
-  onChange: () => void
+  onChange: (refs: string[]) => void
   /** Tells the renderer a thread changed (a reply sent into a live session showed, or did not in time). */
   broadcast: (event: ChangeEvent) => void
   /** Pids of Orbit's own CLI children (ClaudeAdapter.ownPids): never read as another process holding a session. */
@@ -106,10 +106,13 @@ export function liveReplies(deps: LiveRepliesDeps): {
     // What an earlier launch stored stands only until the registry is read: then every session it does not show held
     // is gone.
     onFirstRead: (held) => {
-      if (claudeHeldOnly(deps.db, held) > 0) deps.onChange()
+      const gone: string[] = []
+      if (claudeHeldOnly(deps.db, held, gone) > 0) deps.onChange(gone)
     },
     onChange: (started, gone, attachmentChanged) => {
-      if (setClaudeRunning(deps.db, started, true) + setClaudeRunning(deps.db, gone, false) > 0 || attachmentChanged) deps.onChange()
+      if (setClaudeRunning(deps.db, started, true) + setClaudeRunning(deps.db, gone, false) > 0 || attachmentChanged.length) {
+        deps.onChange([...started, ...gone, ...attachmentChanged])
+      }
     },
   })
   return {

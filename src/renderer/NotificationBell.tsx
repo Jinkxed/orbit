@@ -4,7 +4,8 @@ import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { UNTITLED_SESSION } from '../shared/runs'
 import { formatAgo } from '../shared/status'
-import { noticeTone, type OrbitNotification, type ReleaseNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
+import { noticeTone, type OrbitNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
+import type { SendingSection } from '../shared/sending'
 import type { OrbitBridge } from '../shared/types'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
 import { useAttended } from './state/attended'
@@ -29,19 +30,23 @@ function sentLabel(at: string, now: number): string {
  * while anything is unread. A click opens Orbit's notifications under it (above it at the rail's foot), newest first, each
  * tinted by its tone (noticeTone) so what waits on Chad stands apart from news: a downloaded update, which a click
  * restarts into (`onInstallUpdate`); a release's title, date and notes; a session's notification (SessionRow), led by
- * the session it is from. A session's notification is a button that opens that session, closing the list once it has
- * opened (a failure stays in the list, saying why). While it is open, anything unread in it is marked read (also what
+ * the session it is from; a setting that started sending session content (SendingRow). A session's notification is a
+ * button that opens that session, closing the list once it has opened (a failure stays in the list, saying why); a
+ * sending one opens the Settings page that turns it off (`onSettings`). While it is open, anything unread in it is marked read (also what
  * arrives after it opened) while the window is in front. All release notes, at the foot, opens Settings at Release
  * notes. Not a modal: Escape closes it, and only while it is open does it take the key.
  */
 export const NotificationBell = memo(function NotificationBell({
   bridge,
   onAllReleaseNotes,
+  onSettings,
   onSessionOpened,
   onInstallUpdate,
 }: {
   bridge: Pick<OrbitBridge, 'notifications' | 'onChange' | 'openLink'>
   onAllReleaseNotes(): void
+  /** Opens Settings at a page: a sending notice's, which turns that setting off. */
+  onSettings(section: SendingSection): void
   /** After a session's notification opened its session: whatever covers the session (Settings) goes. */
   onSessionOpened(): void
   /** Restarts into the downloaded update (as the update arrow does), saying any failure on the shell's error line. */
@@ -67,6 +72,13 @@ export const NotificationBell = memo(function NotificationBell({
     close()
     onSessionOpened()
   }, [close, onSessionOpened])
+  const openSettings = useCallback(
+    (section: SendingSection) => {
+      close()
+      onSettings(section)
+    },
+    [close, onSettings],
+  )
 
   return (
     <div ref={menu.rootRef} className={dialogStyles.menuRoot} onKeyDown={menu.open ? menu.onMenuKeyDown : undefined}>
@@ -94,7 +106,7 @@ export const NotificationBell = memo(function NotificationBell({
                 No notifications
               </Text>
             ) : (
-              <Rows list={list} bridge={bridge} onOpened={opened} onInstallUpdate={onInstallUpdate} />
+              <Rows list={list} bridge={bridge} onOpened={opened} onSettings={openSettings} onInstallUpdate={onInstallUpdate} />
             )}
             {error && (
               <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.empty}>
@@ -139,11 +151,13 @@ function Rows({
   list,
   bridge,
   onOpened,
+  onSettings,
   onInstallUpdate,
 }: {
   list: OrbitNotification[]
   bridge: Pick<OrbitBridge, 'openLink'>
   onOpened(): void
+  onSettings(section: SendingSection): void
   onInstallUpdate(): Promise<void>
 }) {
   const now = useNow(AGO_TICK_MS)
@@ -153,6 +167,7 @@ function Rows({
         const when = n.kind !== 'release' || n.at ? sentLabel(n.at!, now) : dayLabel(n.date, todayLocal(now))
         if (n.kind === 'release') return <ReleaseRow key={n.id} n={n} when={when} />
         if (n.kind === 'update') return <UpdateRow key={n.id} n={n} when={when} onInstall={onInstallUpdate} />
+        if (n.kind === 'sending') return <SendingRow key={n.id} n={n} when={when} onSettings={onSettings} />
         return <SessionRow key={n.id} n={n} when={when} bridge={bridge} onOpened={onOpened} />
       })}
     </ul>
@@ -168,6 +183,20 @@ function UpdateRow({ n, when, onInstall }: { n: UpdateNotification; when: string
         <Head title={n.title} when={when} />
         <Text variant="body-sm" tone="secondary" as="span">
           {restart.busy ? 'Restarting…' : 'Restart to update'}
+        </Text>
+      </button>
+    </li>
+  )
+}
+
+/** A setting that started sending session content: what is now sent and to whom; a click opens the page that turns it off. */
+function SendingRow({ n, when, onSettings }: { n: SendingNotification; when: string; onSettings(section: SendingSection): void }) {
+  return (
+    <li>
+      <button type="button" className={`${styles.item} ${styles.open}`} data-tone={noticeTone(n)} onClick={() => onSettings(n.section)}>
+        <Head title={n.title} when={when} />
+        <Text variant="body-sm" tone="secondary" as="span">
+          {n.body}
         </Text>
       </button>
     </li>

@@ -3,7 +3,15 @@ import { sessionRefKey } from '../../shared/board'
 import { isTicketId, type Found, type LinearTicket, type TicketFinds, type TicketLookup, type TicketState, type TicketStateType } from '../../shared/tickets'
 import type { Provider } from '../../shared/types'
 import { isIssueUrl } from '../tickets/parse'
-import { groupBy, stmt, transaction } from './db'
+import type { SessionRef } from './scans'
+import { afterCommit, groupBy, stmt, transaction } from './db'
+
+// A session can report a change to another session's ticket. Capture its owner before a move can replace it.
+function noteOwner(db: DatabaseSync, id: string, updated?: SessionRef[]): void {
+  if (!updated) return
+  const owner = stmt(db, 'SELECT provider, native_ref AS nativeRef FROM session_tickets WHERE ticket_id = ?').get(id) as SessionRef | undefined
+  if (owner) afterCommit(db, () => updated.push(owner))
+}
 
 interface TicketRow {
   id: string
@@ -87,7 +95,7 @@ function merge(t: LinearTicket, stored: Stored | null, stateAt: number | null): 
  * Stores what a result said about a ticket (merge), its state as of Linear's updatedAt, else as of the result line's
  * time, else of unknown time. Returns the stored key and whether a displayed field changed.
  */
-function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found): { id: string; changed: boolean } | null {
+function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found, updatedRows?: SessionRef[]): { id: string; changed: boolean } | null {
   const updated = ticket.updatedAt ? Date.parse(ticket.updatedAt) : NaN
   const observedAt = Number.isNaN(updated) ? at : updated
   const keyObservedAt = at ?? observedAt
@@ -102,7 +110,7 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found): { id: strin
   if (other) {
     const keyAt = other.keyAt ?? other.stateAt
     if (keyObservedAt !== null && (keyAt === null || keyObservedAt > keyAt)) {
-      const canonical = moveTicket(db, other, ticket.id, uuid ?? null, ticket.url, keyObservedAt)
+      const canonical = moveTicket(db, other, ticket.id, uuid ?? null, ticket.url, keyObservedAt, updatedRows)
       if (canonical) {
         stored = canonical
         moved = true
@@ -121,6 +129,7 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found): { id: strin
   }
   const changed = moved || !stored || shown(next) !== shown(stored)
   if (changed || next.stateAt !== stored?.stateAt || next.keyAt !== stored?.keyAt || next.uuid !== stored?.uuid) saveTicket(db, next)
+  if (changed) noteOwner(db, id, updatedRows)
   return { id, changed }
 }
 
@@ -129,12 +138,12 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found): { id: strin
  * the session that created the ticket is read later), and links each `created` ticket to the session unless another
  * session holds it, as created when the find says, else at `at` (when the record was read). True when anything changed.
  */
-export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: string, finds: TicketFinds, at: number): boolean {
+export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: string, finds: TicketFinds, at: number, updated?: SessionRef[]): boolean {
   if (finds.created.length === 0 && finds.seen.length === 0) return false
   return transaction(db, () => {
     let changed = false
     for (const found of finds.created) {
-      const written = writeTicket(db, found)
+      const written = writeTicket(db, found, updated)
       if (!written) continue
       if (written.changed) changed = true
       const linked = stmt(db, 'INSERT OR IGNORE INTO session_tickets (ticket_id, provider, native_ref, created_at) VALUES (?, ?, ?, ?)').run(
@@ -143,9 +152,12 @@ export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: s
         nativeRef,
         found.createdAt ?? at,
       )
-      if (Number(linked.changes) > 0) changed = true
+      if (Number(linked.changes) > 0) {
+        changed = true
+        if (updated) afterCommit(db, () => updated.push({ provider, nativeRef }))
+      }
     }
-    for (const found of finds.seen) if (writeTicket(db, found)?.changed) changed = true
+    for (const found of finds.seen) if (writeTicket(db, found, updated)?.changed) changed = true
     return changed
   })
 }
@@ -155,7 +167,7 @@ export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: s
  * lookup asks about others first). A verified move keeps the original session link and any newer stored state.
  * The answer's state holds as of `at`, when the lookup started. True when a displayed field changed.
  */
-export function applyTicketStates(db: DatabaseSync, asked: string[], states: TicketState[], at: number): boolean {
+export function applyTicketStates(db: DatabaseSync, asked: string[], states: TicketState[], at: number, updated?: SessionRef[]): boolean {
   return transaction(db, () => {
     const byLookup = groupBy(states, (s) => s.previousId ?? s.id)
     const moves = groupBy(states.filter((s) => s.previousId && s.previousId !== s.id), (s) => s.id)
@@ -171,7 +183,7 @@ export function applyTicketStates(db: DatabaseSync, asked: string[], states: Tic
       let current = stored
       if (id !== answer.id) {
         if (moves.get(answer.id)?.length !== 1) continue
-        const moved = moveTicket(db, stored, answer.id, answer.uuid ?? null, url, at)
+        const moved = moveTicket(db, stored, answer.id, answer.uuid ?? null, url, at, updated)
         if (!moved) continue
         current = moved
         changed = true
@@ -186,13 +198,16 @@ export function applyTicketStates(db: DatabaseSync, asked: string[], states: Tic
         refreshedAt: later(current.refreshedAt, at),
       }
       saveTicket(db, next)
-      if (shown(next) !== shown(current)) changed = true
+      if (current !== stored || shown(next) !== shown(current)) {
+        changed = true
+        noteOwner(db, next.id, updated)
+      }
     }
     return changed
   })
 }
 
-function moveTicket(db: DatabaseSync, stored: TicketRecord, id: string, readUuid: string | null, readUrl: string | null, at: number): TicketRecord | null {
+function moveTicket(db: DatabaseSync, stored: TicketRecord, id: string, readUuid: string | null, readUrl: string | null, at: number, updated?: SessionRef[]): TicketRecord | null {
   const existing = storedTicket(db, id)
   const alias = aliasFor(db, id)
   const uuid = readUuid ?? stored.uuid
@@ -211,6 +226,7 @@ function moveTicket(db: DatabaseSync, stored: TicketRecord, id: string, readUuid
   stmt(db, 'UPDATE linear_ticket_aliases SET ticket_id = ? WHERE ticket_id = ?').run(id, stored.id)
   stmt(db, 'INSERT INTO linear_ticket_aliases (prior_id, ticket_id) VALUES (?, ?)').run(stored.id, id)
   if (stmt(db, 'SELECT 1 FROM session_tickets WHERE ticket_id = ?').get(stored.id)) {
+    noteOwner(db, id, updated)
     stmt(db, 'DELETE FROM session_tickets WHERE ticket_id = ?').run(id)
     stmt(db, 'UPDATE session_tickets SET ticket_id = ? WHERE ticket_id = ?').run(id, stored.id)
   }

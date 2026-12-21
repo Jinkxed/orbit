@@ -190,6 +190,8 @@ export async function orbitRunning(): Promise<boolean> {
 
 /** How often the threads are read again. */
 const POLL_MS = 2000
+/** Even without a status notification, reconcile every loaded thread this often. */
+const RECONCILE_MS = 30_000
 /** The longest wait before a thread whose call failed is tried again. */
 const RETRY_MAX_MS = 30_000
 /** How long the server may take to answer one of the watcher's calls. */
@@ -228,6 +230,8 @@ class CodexWatch {
   private readonly open = new Map<string, { threadId: string; key: string; method: string }>()
   /** Requests already notified, by thread and item: the server sends a pending one again after every resume. */
   private readonly notified = new Set<string>()
+  private reconcileAt = 0
+  private changes = 0
   private watching = -1
   /** Stopping the server, whose connection then closes. */
   private stopping = false
@@ -255,7 +259,12 @@ class CodexWatch {
       const p = (params ?? {}) as Record<string, unknown>
       if (method === 'serverRequest/resolved') this.open.delete(String(p['requestId']))
       // Status changes reach every connection: a turn may have started or ended on any thread.
-      else if (method === 'thread/status/changed') void this.tick()
+      else if (method === 'thread/status/changed') {
+        this.changes++
+        const t = this.threads.get(String(p['threadId']))
+        if (t) t.status = null
+        void this.tick()
+      }
     }
     // The server itself went away: nothing is left to watch or stop.
     void lines.closed.then(() => {
@@ -307,10 +316,12 @@ class CodexWatch {
     async () => {
       try {
         if (await this.orbitRunning()) return
+        const changes = this.changes
         const listed = await this.readThreads()
         await this.notifyDue()
-        // Stopped only once every loaded thread is known.
-        if (listed) await this.settle()
+        // A change during a read can race its answer. Reconcile again before trusting idle states.
+        if (changes !== this.changes) this.reconcileAt = 0
+        else if (listed) await this.settle(changes)
       } catch (err) {
         this.deps.log(`watching failed: ${errorMessage(err)}`)
       }
@@ -319,21 +330,34 @@ class CodexWatch {
   )
 
   /**
-   * Lists the loaded threads and reads each one's status, resuming the ones with a turn running. False when the listing
+   * Lists loaded threads and reads new, changed and non-idle ones, resuming active turns. False when the listing
    * failed, so the threads known may not be every loaded one.
    */
   private async readThreads(): Promise<boolean> {
-    let ids: string[]
+    let ids: Set<string>
     try {
-      ids = await loadedThreadIds(this.rpc!, CALL_TIMEOUT_MS)
+      ids = new Set(await loadedThreadIds(this.rpc!, CALL_TIMEOUT_MS))
     } catch (err) {
       this.deps.log(`listing the loaded threads failed: ${errorMessage(err)}`)
       return false
     }
     // A thread no longer loaded has no turn running.
-    for (const id of this.threads.keys()) if (!ids.includes(id)) this.threads.delete(id)
+    for (const id of this.threads.keys()) if (!ids.has(id)) this.threads.delete(id)
     for (const id of ids) if (!this.threads.has(id)) this.threads.set(id, { status: null, subscribed: false, failures: 0, retryAt: 0 })
-    await Promise.all([...this.threads].map(([id, t]) => this.readThread(id, t)))
+    const now = Date.now()
+    const full = now >= this.reconcileAt
+    if (full) this.reconcileAt = now + RECONCILE_MS
+    const skipped: [string, Watched][] = []
+    const reads: Promise<void>[] = []
+    for (const [id, t] of this.threads) {
+      if (!full && t.status === 'idle') skipped.push([id, t])
+      else reads.push(this.readThread(id, t))
+    }
+    await Promise.all(reads)
+    // Never stop the server based on a cached idle answer, even if a notification went missing.
+    if (skipped.length && this.canStop()) {
+      await Promise.all(skipped.map(([id, t]) => this.readThread(id, t)))
+    }
     const watching = [...this.threads.values()].filter((t) => t.status === 'active').length
     if (watching !== this.watching) this.deps.log(`watching ${watching} thread${watching === 1 ? '' : 's'}`)
     this.watching = watching
@@ -370,17 +394,20 @@ class CodexWatch {
     }
   }
 
+  private canStop(): boolean {
+    return ![...this.threads.values()].some((t) => t.status === null || t.status === 'active')
+  }
+
   /**
    * Stops the server once every loaded thread was read and none has a turn running, with Orbit not running, even as
    * the stop begins (stopCodexServer's `unless`); a launch that came meanwhile keeps the server, and watching goes on.
    */
-  private async settle(): Promise<void> {
-    if (this.done) return
-    if ([...this.threads.values()].some((t) => t.status === null || t.status === 'active')) return
+  private async settle(changes: number): Promise<void> {
+    if (this.done || !this.canStop()) return
     this.stopping = true
     let stopped: boolean
     try {
-      stopped = await stopCodexServer({ unless: () => this.orbitRunning() })
+      stopped = await stopCodexServer({ unless: async () => (await this.orbitRunning()) || changes !== this.changes })
     } catch (err) {
       this.deps.log(`stopping the codex app-server failed: ${errorMessage(err)}`)
       stopped = false

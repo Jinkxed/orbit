@@ -114,7 +114,7 @@ export class HousekeeperJobs implements RunHooks {
     private db: DatabaseSync,
     private getHousekeeper: () => Housekeeper | null,
     /** A job wrote to a run. */
-    private broadcast: () => void,
+    private broadcast: (runId: string) => void,
     deps: JobDeps = {},
   ) {
     this.log = deps.log ?? ((m) => console.warn(m))
@@ -131,7 +131,7 @@ export class HousekeeperJobs implements RunHooks {
     // wait on Chad. Cleared before the judging, so a failed or interrupted turn keeps no older question.
     this.latestEnded.set(run.id, { afterSeq: this.latestEnded.get(run.id)?.uptoSeq ?? 0, uptoSeq })
     this.replies.forget({ type: 'run', id: run.id })
-    if (setWaitsOnYou(this.db, run.id, false)) this.broadcast()
+    if (setWaitsOnYou(this.db, run.id, false)) this.broadcast(run.id)
   }
 
   onTurnCompleted(run: Run, uptoSeq: number): void {
@@ -166,7 +166,7 @@ export class HousekeeperJobs implements RunHooks {
   private enqueue(run: Run, task: string, job: () => Promise<boolean>): void {
     const next = (this.queues.get(run.id) ?? Promise.resolve()).then(async () => {
       try {
-        if (!this.disposed && (await job())) this.broadcast()
+        if (!this.disposed && (await job())) this.broadcast(run.id)
       } catch (err) {
         this.log(`[orbit] housekeeping ${task} failed for run ${run.id}: ${errorMessage(err)}`)
       }

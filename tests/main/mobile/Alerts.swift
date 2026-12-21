@@ -10,6 +10,13 @@ struct SmartAlertSummary: Decodable {
         case working, needsYou, idle, failed
     }
 
+    /// Why status is unavailable: the Mac's controls are off, or it predates status updates.
+    static func unavailableNote(controlsOff: Bool) -> String {
+        controlsOff
+            ? "To get updates and Smart Notifications, open Settings → Mobile on your Mac and choose Enable controls."
+            : "Update Orbit on your Mac to get Smart Notifications. Open Orbit to refresh Live Activity counts."
+    }
+
     struct Item: Decodable {
         let key: String
         let state: State
@@ -235,6 +242,9 @@ import UserNotifications
     private(set) var note = ""
     var showing = false { didSet { refresh = .distantPast } }
     private(set) var supportsSmart: Bool?
+    /// The Mac answered that its controls are off, so it sends no status until they are turned on.
+    /// The footer says so for as long as it holds; no note is left behind for when they come back.
+    private(set) var controlsOff = false
     private(set) var backgroundAvailable = false
 
     private enum Destination: Equatable {
@@ -329,6 +339,7 @@ import UserNotifications
         notificationChoice = UUID()
         settings = Settings()
         supportsSmart = nil
+        controlsOff = false
         showing = false
         clearNotifications()
         endActivities()
@@ -428,6 +439,7 @@ import UserNotifications
         consuming = true
         defer { consuming = false }
         supportsSmart = summary.items != nil
+        controlsOff = false
         let now = Date()
         let deliveries = notify ? settings.history.observe(summary, at: now, opening: opening, requestedAt: requestedAt) : []
         await updateLive(summary, at: now, mayStart: mayStart)
@@ -537,11 +549,18 @@ import UserNotifications
             guard result.status == "ok", let json = result.explore else {
                 backgroundAvailable = false
                 supportsSmart = false
+                controlsOff = result.status == "locked"
                 if link != nil, destination == target {
                     destination = nil
                     unavailable = true
                 }
-                note = "Update Orbit on your Mac to use these updates."
+                note = controlsOff ? "" : "Update Orbit on your Mac to use these updates."
+                // The Lock Screen must not keep counts the Mac has stopped sending. Ending one that is showing
+                // lets it start again when controls come back; one the person dismissed stays dismissed.
+                if controlsOff, !Live.activities.isEmpty {
+                    endActivities()
+                    settings.liveStarted = false
+                }
                 return
             }
             let summary = try SmartAlertSummary.decode(json)
@@ -601,7 +620,7 @@ struct AlertSettings: View {
                     .listRowBackground(theme.surface)
                 } footer: {
                     Text(alerts.supportsSmart == false
-                         ? "Update Orbit on your Mac to get Smart Notifications. Open Orbit to refresh Live Activity counts."
+                         ? SmartAlertSummary.unavailableNote(controlsOff: alerts.controlsOff)
                          : "Get private alerts when a session finishes, stops unexpectedly or needs your input.")
                         .foregroundStyle(theme.secondary)
                 }

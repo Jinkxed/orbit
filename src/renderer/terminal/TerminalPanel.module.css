@@ -1,5 +1,6 @@
 /* The session's terminal: the bottom of the thread view, the page's own ground, a hairline above it. */
 .panel {
+  box-sizing: border-box;
   position: relative;
   flex: none;
   display: flex;

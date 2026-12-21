@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TERMINAL_ACTION_CHANNEL, TERMINAL_COPY_MAX, type TerminalInfo } from '../../../src/shared/terminal'
 import { deferred } from '../../deferred'
 import { clickMenuItem, menuShape } from '../helpers'
+import { strangerEvents } from '../orbitEvent'
 
 const ipcListeners = new Map<string, (event: unknown, ...args: unknown[]) => void>()
+const ipcHandlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
 const popups: { items: MenuItemConstructorOptions[]; options: PopupOptions }[] = []
 let hasPlainText: () => Promise<boolean> = async () => true
 let readPlainText: () => Promise<string> = async () => 'pasted line'
@@ -25,7 +27,9 @@ vi.mock('electron', () => ({
     },
   },
   ipcMain: {
-    handle: () => {},
+    handle: (channel: string, cb: (event: unknown, ...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, cb)
+    },
     on: (channel: string, cb: (event: unknown, ...args: unknown[]) => void) => {
       ipcListeners.set(channel, cb)
     },
@@ -244,5 +248,29 @@ describe('registerTerminalIpc context menu and copyText channels', () => {
     await new Promise((r) => setImmediate(r))
     expect(popups).toHaveLength(3)
     expect(() => clickMenuItem(popups[1]!.items, 'Select All')).not.toThrow()
+  })
+})
+
+describe('registerTerminalIpc senders', () => {
+  it('answers and listens only to the main frame of Orbit’s page', async () => {
+    ipcHandlers.clear()
+    ipcListeners.clear()
+    const sessions = { list: vi.fn(async () => []) }
+    const terminals = { input: vi.fn() }
+    registerTerminalIpc(Promise.resolve(), sessions as never, terminals as never)
+    const list = ipcHandlers.get('orbit:terminals:list')!
+    const input = ipcListeners.get('orbit:terminals:input')!
+    const ref = { type: 'run', id: 'run-1' }
+    for (const e of strangerEvents()) {
+      expect(await list(e, ref)).toBeUndefined()
+      input(e, TERM_ID, 'ls\r')
+    }
+    expect(sessions.list).not.toHaveBeenCalled()
+    expect(terminals.input).not.toHaveBeenCalled()
+    const { event } = fakeSender()
+    await list(event, ref)
+    input(event, TERM_ID, 'ls\r')
+    expect(sessions.list).toHaveBeenCalledTimes(1)
+    expect(terminals.input).toHaveBeenCalledWith(TERM_ID, 'ls\r')
   })
 })

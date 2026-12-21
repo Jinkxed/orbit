@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="build/icon.png" width="112" alt="Orbit app icon">
+  <img src="build/AppIcon.icon/Assets/Vortex.svg" width="112" alt="Orbit app icon">
 </p>
 
 <h1 align="center">Orbit</h1>
@@ -113,7 +113,7 @@ A development-signed [iPhone companion](tests/main/mobile/README.md) can browse 
 
 ## Build from source
 
-You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper. Packaging and the optional mobile helpers also need Go 1.27.5.
+You need Node 24, pnpm 9, and the Xcode Command Line Tools (`xcode-select --install`), which compile the speech helper. Packaging and the optional mobile helpers also need Go 1.27.5. Packaging compiles the shared Mac and iPhone icon with Xcode 26 or later. If the command line tools are selected, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the packaging command.
 
 ```sh
 pnpm install
@@ -136,7 +136,8 @@ the way this repository does, through `.github/workflows/release.yml`:
 2. Run `node scripts/release-secrets.mjs` (its header says how); it stores the five secrets the workflow needs on your
    fork, read from your `origin` (or `--repo owner/name`).
 3. Change `owner` and `repo` under `publish` in `electron-builder.yml` to your fork, so your copies update from your
-   releases.
+   releases, and `TEAM_ID` in `.github/workflows/release.yml` to your Apple team ID (the one in your certificate's
+   name), which the workflow checks the app is signed by before it publishes.
 4. Run `pnpm release`, which starts the workflow there. It builds your `origin/main` and tags the version when the
    release is published. Once the secrets are set, the release tick (`.github/workflows/release-tick.yml`) also starts
    a patch release when you push to `main` and when a release run ends, whenever `main` has unreleased changes beyond

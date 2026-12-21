@@ -240,6 +240,18 @@
             <span class="tag"><span class="vh">Why: </span>Updates</span>
           </li>
           <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-github"/></svg></span>
+            <div class="dest"><strong>Plugin releases</strong><span><code>api.github.com</code>, <code>release-assets.githubusercontent.com</code> and <code>objects.githubusercontent.com</code>. GitHub receives the repository, tag and asset requests. Private releases use your GitHub CLI login.</span></div>
+            <p class="when"><span class="vh">When: </span>When you check, install or update a plugin</p>
+            <span class="tag"><span class="vh">Why: </span>Plugins</span>
+          </li>
+          <li>
+            <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
+            <div class="dest"><strong>Plugin connector reads</strong><span>Through Codex, the connected service receives the approved queries and their arguments. Settings shows which reads a plugin can request.</span></div>
+            <p class="when"><span class="vh">When: </span>When an approved plugin reads data or Orbit verifies a reference or draft</p>
+            <span class="tag"><span class="vh">Why: </span>Plugin data</span>
+          </li>
+          <li>
             <span class="tile mono"><svg class="mark" aria-hidden="true"><use href="#m-codex"/></svg></span>
             <div class="dest"><strong>Codex Cloud</strong><span>through <code>codex cloud list</code></span></div>
             <p class="when"><span class="vh">When: </span>When you open or refresh the Agents tab</p>
@@ -413,7 +425,7 @@
           <div><dt>Checked by Apple</dt><dd>Signed with an Apple Developer ID and notarized, so macOS confirms it came from us, unchanged. It runs under the hardened runtime.</dd></div>
           <div><dt>A window that only runs Orbit</dt><dd>The window is sandboxed, with context isolation and a content security policy that loads only Orbit's own scripts.</dd></div>
           <div><dt>Hard to tamper with</dt><dd>Electron's fuses are set so the app can't be run as plain Node or opened for inspection, and it loads only from its own checked archive.</dd></div>
-          <div><dt>Few moving parts</dt><dd>Seven runtime dependencies, all listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a>.</dd></div>
+          <div><dt>Few moving parts</dt><dd>Runtime dependencies are listed in <a href="https://github.com/Jinkxed/orbit/blob/main/package.json">package.json</a>.</dd></div>
         </dl>
       </div>
 

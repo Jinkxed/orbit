@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { checkSessionTitle, sessionKey } from '../../shared/thread'
 import type { ChangeEvent, Provider, SessionSync } from '../../shared/types'
 import { stmt, transaction } from './db'
-import { refsOfSession } from './runs'
+import { refsOfSessions } from './runs'
 
 /** Where a rename Orbit pushes to the session's app stands, as session_titles.sync stores it. */
 export type SyncState = NonNullable<SessionSync>['state']
@@ -184,37 +184,25 @@ export function queued(db: DatabaseSync, provider: Provider): SessionTitle[] {
 }
 
 /**
- * What to broadcast when a session's name changes: a thread event per view it shows under, the board's two lists
- * (each shows the name), and the follow-ups when one names it as its source.
+ * Each thread and board list showing the name, plus follow-ups when one names it as its source.
  */
 export function titleChangeEvents(db: DatabaseSync, provider: Provider, ref: string): ChangeEvent[] {
-  const refs = refsOfSession(db, provider, ref)
-  const sourced = stmt(db, 'SELECT 1 FROM todos WHERE source_provider = ? AND source_ref = ? AND deleted_at IS NULL LIMIT 1').get(provider, ref) !== undefined
-  return [
-    ...refs.outside.map((id): ChangeEvent => ({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })),
-    ...refs.runs.map((id): ChangeEvent => ({ kind: 'thread', key: sessionKey({ type: 'run', id }) })),
-    { kind: 'outside' },
-    { kind: 'sessions' },
-    ...(sourced ? [{ kind: 'todos' } as const] : []),
-  ]
+  const events: ChangeEvent[] = []
+  tellTitleChanges(db, [{ provider, nativeRef: ref }], event => events.push(event))
+  return events
 }
 
-/**
- * Tells the renderer, through `broadcast`, that these sessions' names changed: titleChangeEvents for each, every event
- * sent once however many of the sessions share it (a scan naming many sessions moves the board's lists once).
- */
+/** Tell each thread and affected list once, even when one scan names many sessions. */
 export function tellTitleChanges(
   db: DatabaseSync,
   sessions: readonly { provider: Provider; nativeRef: string }[],
   broadcast: (event: ChangeEvent) => void,
+  { outside, runs } = refsOfSessions(db, sessions),
 ): void {
-  const sent = new Set<string>()
-  for (const { provider, nativeRef } of sessions) {
-    for (const event of titleChangeEvents(db, provider, nativeRef)) {
-      const key = JSON.stringify(event)
-      if (sent.has(key)) continue
-      sent.add(key)
-      broadcast(event)
-    }
-  }
+  for (const id of outside) broadcast({ kind: 'thread', key: sessionKey({ type: 'outside', id }) })
+  for (const id of runs) broadcast({ kind: 'thread', key: sessionKey({ type: 'run', id }) })
+  if (outside.size) broadcast({ kind: 'outside', listOnly: true, outsideIds: [...outside] })
+  if (runs.size) broadcast({ kind: 'sessions', runIds: [...runs] })
+  const sourced = stmt(db, 'SELECT 1 FROM todos WHERE source_provider = ? AND source_ref = ? AND deleted_at IS NULL LIMIT 1')
+  if (sessions.some(s => sourced.get(s.provider, s.nativeRef))) broadcast({ kind: 'todos' })
 }

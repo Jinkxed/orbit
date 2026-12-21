@@ -7,6 +7,7 @@ import styles from './Settings.module.css'
 import { useAction } from './state/useAction'
 import { useDot } from './state/useDot'
 import { useSettingsChoice } from './state/useSettingsChoice'
+import type { WindowSettingKey } from '../shared/settingKeys'
 
 /** What Experimental says about the dot, on or off: how Orbit reaches it, and what that means. */
 export const DOT_DISCLOSURE = "Uses ChatGPT's unpublished interface, so it may stop working at any time."
@@ -101,7 +102,7 @@ function DotUpdates({ settings }: { settings: OrbitBridge['settings'] }) {
  * A settings row that turns the setting `settingKey` on or off (read with readOnOff, on unless turned off): its label,
  * then its On/Off choice once the stored value is read. The choice's error shows where its caller puts it.
  */
-function OnUnlessOffRow({ label, settingKey, choice }: { label: string; settingKey: string; choice: ReturnType<typeof useSettingsChoice<string>> }) {
+function OnUnlessOffRow({ label, settingKey, choice }: { label: string; settingKey: WindowSettingKey; choice: ReturnType<typeof useSettingsChoice<string>> }) {
   return (
     <div className={styles.row}>
       <Text variant="body-emphasis-sm">

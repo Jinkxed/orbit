@@ -63,6 +63,21 @@ describe('PendingCard approval', () => {
     expect(screen.getByText('/a/two.ts')).toBeInTheDocument()
   })
 
+  it('shows shared scope once and locks every choice after a persistent grant', async () => {
+    const answer = vi.fn().mockResolvedValue({ ok: true })
+    const scope = 'Computer Use access to Editor, including other actions'
+    const prompt = { connector: { connector: 'Computer Use', tool: 'get_app_state', sessionScope: scope }, always: { scope, generation: 'live' } }
+    render(<PendingCard folder={null} pending={{ ...claudeBash, prompt }} onAnswer={answer} />)
+    expect(screen.getByRole('button', { name: 'Allow for session' })).toHaveAccessibleDescription(/Computer Use access to Editor/)
+    expect(screen.getAllByText(/Computer Use access to Editor/)).toHaveLength(1)
+    const always = screen.getByRole('button', { name: 'Always allow' })
+    expect(always).toHaveAccessibleDescription(/Computer Use access to Editor/)
+    fireEvent.click(always)
+    expect(answer).toHaveBeenCalledWith({ kind: 'approval', decision: 'acceptAlways', generation: 'live' })
+    expect(await screen.findByText('Sent')).toBeInTheDocument()
+    for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled()
+  })
+
   it('Allow, Deny and the session scope map to the right decisions', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     const { unmount } = render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
@@ -91,14 +106,14 @@ describe('PendingCard approval', () => {
         onAnswer={okAnswer}
       />,
     )
-    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /session/i })).toBeNull()
   })
 
   it('answer button disabled after first click', () => {
     const onAnswer = vi.fn().mockResolvedValue({ ok: true })
     render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
-    const allow = screen.getByRole('button', { name: 'Allow' })
+    const allow = screen.getByRole('button', { name: 'Allow once' })
     fireEvent.click(allow)
     fireEvent.click(allow)
     expect(onAnswer).toHaveBeenCalledTimes(1)
@@ -194,7 +209,7 @@ describe('PendingCard ChatGPT dot confirmation', () => {
 
   it("other providers' cards keep Allow, Deny and Allow for session", () => {
     render(<PendingCard folder={null} pending={claudeBash} onAnswer={okAnswer} />)
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Allow', 'Deny', 'Allow for session'])
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Allow once', 'Allow for session', 'Deny'])
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 })
@@ -288,6 +303,7 @@ describe('PendingCard grant scope', () => {
       method: 'item/permissions/requestApproval',
       params: { cwd: '/w', reason: 'needs more', permissions: { network: { enabled: true }, fileSystem: { read: ['/r/one'], write: ['/w/two'] } } },
     })
+    expect(screen.getByRole('button', { name: 'Allow for this turn' })).toBeEnabled()
     // Words describing a grant are text; the paths they cover are code, exactly as given.
     expect(screen.getByText('Network access').closest('pre')).toBeNull()
     expect(screen.getByText('Read').closest('pre')).toBeNull()
@@ -325,12 +341,12 @@ describe('PendingCard answer outcomes', () => {
     let resolve!: (r: { ok: true }) => void
     const onAnswer = vi.fn(() => new Promise<{ ok: true }>((r) => (resolve = r)))
     render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     expect(onAnswer).toHaveBeenCalledTimes(1)
     resolve({ ok: true })
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Sent'))
-    expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeDisabled()
   })
 
   it.each([
@@ -338,7 +354,7 @@ describe('PendingCard answer outcomes', () => {
     ['expired', 'Expired'],
   ] as const)('%s keeps the card locked and says so', async (reason, text) => {
     render(<PendingCard folder={null} pending={claudeBash} onAnswer={() => Promise.resolve({ ok: false, reason })} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(text))
     for (const b of screen.getAllByRole('button')) expect(b).toBeDisabled()
   })
@@ -346,9 +362,9 @@ describe('PendingCard answer outcomes', () => {
   it('a thrown error unlocks the card and offers a retry', async () => {
     const onAnswer = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue({ ok: true })
     render(<PendingCard folder={null} pending={claudeBash} onAnswer={onAnswer} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Could not send. Try again.'))
-    const allow = screen.getByRole('button', { name: 'Allow' })
+    const allow = screen.getByRole('button', { name: 'Allow once' })
     expect(allow).toBeEnabled()
     fireEvent.click(allow)
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(2))
@@ -537,5 +553,38 @@ describe('PendingCard free text answers', () => {
     expect(screen.getByText('Name')).toBeInTheDocument()
     expect(screen.queryByText(/of 1/)).toBeNull()
     expect(screen.queryByText(/answered$/)).toBeNull()
+  })
+})
+
+describe('PendingCard approval: every argument', () => {
+  const claude = (tool_name: string, input: Record<string, unknown>) =>
+    render(<PendingCard folder={null} pending={{ ...claudeBash, prompt: { tool_name, input } }} onAnswer={okAnswer} />)
+
+  it('an MCP approval lists every argument, each name over its value as code that scrolls inside the card', () => {
+    claude('mcp__chat__send_message', { channel: '#launch-room', text: 'Shipping at noon' })
+    const box = screen.getByRole('group', { name: 'Needs you' })
+    expect(box).toHaveTextContent('mcp__chat__send_message')
+    for (const [name, value] of [['channel', '#launch-room'], ['text', 'Shipping at noon']] as const) {
+      expect(screen.getByText(name).tagName).not.toBe('PRE')
+      const code = screen.getByText(value)
+      expect(code.tagName).toBe('PRE')
+      // Long values stay in the card: wrapped and bounded, scrolling from the keyboard too.
+      expect(code.className).toMatch(/detail/)
+      expect(code).toHaveAttribute('tabindex', '0')
+    }
+  })
+
+  it("a Write approval shows its content, a long one capped with how many characters it holds", () => {
+    claude('Write', { file_path: '/work/big.txt', content: 'x'.repeat(10_500) })
+    expect(screen.getByText('/work/big.txt').tagName).toBe('PRE')
+    expect(screen.getByText('x'.repeat(10_000)).tagName).toBe('PRE')
+    expect(screen.getByRole('note')).toHaveTextContent('First 10,000 of 10,500 characters')
+  })
+
+  it('a command holding a right-to-left override renders with the override written out, never applied', () => {
+    claude('Bash', { command: 'cat notes\u202etxt.exe' })
+    const code = screen.getByText('cat notes\\u{202e}txt.exe')
+    expect(code.tagName).toBe('PRE')
+    expect(code.textContent).not.toContain('\u202e')
   })
 })

@@ -58,10 +58,11 @@ export const MAX_QUERY = 200
  * matching every word of the query, each as a case-insensitive substring of the session's title, first message or
  * folder. Sessions whose title holds every word come first; within each, the most recently active first. Every match
  * is ranked from one small row; only the ones shown become hits, each as its board row names, places and dates it.
+ * A supplied absolute folder limits candidates to that primary folder, including for an empty query.
  */
-export function searchSessions(db: DatabaseSync, home: string, query: string, limit = SESSION_HITS_MAX): SessionHit[] {
+export function searchSessions(db: DatabaseSync, home: string, query: string, limit = SESSION_HITS_MAX, folder?: string): SessionHit[] {
   const words = searchTerms(query).map((typed) => toWord(typed, home))
-  const ranked = matchSessions(db, words, FIRST_LINE_READ).map((m) => {
+  const ranked = matchSessions(db, words, FIRST_LINE_READ, folder).map((m) => {
     const row = line(m, home)
     const title = rowTitle(row).toLowerCase()
     return { row, titled: words.every((w) => w.some((spelling) => title.includes(spelling.toLowerCase()))), at: Date.parse(activityAt(row)) || 0 }

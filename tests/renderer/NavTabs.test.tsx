@@ -17,9 +17,6 @@ const tabNames = () =>
     .getAllByRole('tab')
     .map((t) => t.textContent)
 
-/** The open session's title in the top strip, when one shows. */
-const stripTitle = () => document.querySelector('[data-strip-title]')
-
 describe('NavTabs', () => {
   it("a card's ticket chip opens the chosen ticket through the shell's bridge", async () => {
     const bridge = createFixtureBridge(sampleSeed())
@@ -31,98 +28,49 @@ describe('NavTabs', () => {
     await waitFor(() => expect(opened).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/linear\.app\/[^/]+\/issue\/DEMO-31(\/|$)/)))
   })
 
-  it("an open session's title sits in the top strip, follows its card's sessions, and leaves with the thread", async () => {
-    render(<App bridge={createFixtureBridge(sampleSeed())} />)
+  it.each(['top', 'left'] as const)('keeps the session path in the breadcrumb and switching in the panel in %s navigation', async (layout) => {
+    const seed = sampleSeed()
+    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.layout': layout } })} />)
     const working = await screen.findByRole('region', { name: 'Working' })
-    expect(stripTitle()).toBeNull()
-
     fireEvent.click(await within(working).findByRole('button', { name: 'Open Harbor: review gate' }))
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Harbor: review gate'))
-    // Its Linear tickets (the fixture's five, three finished) lead the title there too.
-    expect(stripTitle()!.textContent).toBe('3/5Harbor: review gate')
+    const trail = () => screen.queryByRole('navigation', { name: 'Breadcrumb' })
+    await waitFor(() => expect(trail()).toHaveTextContent('Harbor: review gate'))
+    expect(nav().parentElement).not.toHaveTextContent('Harbor: review gate')
+    expect(screen.queryByRole('button', { name: /side sessions?: show them/ })).toBeNull()
+    expect(await screen.findByRole('button', { name: '5 Linear tickets, 3 done' })).toBeInTheDocument()
     fireEvent.click(sideRow(await findFamilyPanel(), 'Harbor: integration suite'))
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Harbor: integration suite'))
-    // Settings covers the session, and its title with it; Back brings both back.
+    await waitFor(() => expect(trail()).toHaveTextContent('Harbor: integration suite'))
+    expect(nav().parentElement).not.toHaveTextContent('Harbor: integration suite')
+    const hide = screen.getByRole('button', { name: /^Hide side sessions/ })
+    hide.focus()
+    fireEvent.click(hide)
+    const show = screen.getByRole('button', { name: /^Show side sessions/ })
+    expect(show).toHaveFocus()
+    const rail = within(screen.getByRole('navigation', { name: /^Side sessions/ }))
+    fireEvent.click(rail.getByRole('button', { name: /^Harbor: review gate/ }))
+    await waitFor(() => expect(trail()).not.toHaveTextContent('Harbor: integration suite'))
+    fireEvent.click(rail.getByRole('button', { name: /^Harbor: integration suite/ }))
+    await waitFor(() => expect(trail()).toHaveTextContent('Harbor: integration suite'))
+    show.focus()
+    fireEvent.click(show)
+    expect(screen.getByRole('button', { name: /^Hide side sessions/ })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    await waitFor(() => expect(stripTitle()).toBeNull())
+    await waitFor(() => expect(trail()).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Harbor: integration suite'))
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-    await waitFor(() => expect(stripTitle()).toBeNull())
+    await waitFor(() => expect(trail()).toHaveTextContent('Harbor: integration suite'))
+    const home = layout === 'top' ? screen.getByRole('tab', { name: 'Home' }) : within(trail()!).getByRole('button', { name: 'Home' })
+    fireEvent.click(home)
+    await waitFor(() => expect(trail()).toBeNull())
   })
 
-  it("a session with side sessions shows +N beside its whole title, whose list opens any of them; without any, nothing", async () => {
-    const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': 'session:outside:o9', 'ui.layout': 'top' } })} />)
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: child sessions'))
-    const link = await screen.findByRole('button', { name: '3 side sessions: show them' })
-    expect(link.textContent).toBe('+3 side sessions')
-    // The link is laid out in the column right of the title, before search and the controls, so it takes room there
-    // rather than hanging over them; the title's own column holds the title alone.
-    const right = screen.getByRole('combobox', { name: 'Search' }).closest('[class*="stripRight"]')!
-    expect(right).toContainElement(link)
-    expect(link.compareDocumentPosition(screen.getByRole('combobox', { name: 'Search' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(stripTitle()!.parentElement).not.toContainElement(link)
-    fireEvent.click(link)
-    const list = screen.getByRole('list', { name: 'Sessions on this card' })
-    fireEvent.click(within(list).getByRole('button', { name: 'Open Orbit: approval signal' }))
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: approval signal'))
-    // On a side session the same card's count stays, its list now leading with the top session.
-    fireEvent.click(screen.getByRole('button', { name: '3 side sessions: show them' }))
-    expect(within(screen.getByRole('list', { name: 'Sessions on this card' })).getAllByRole('listitem')[0]).toHaveTextContent('Orbit: child sessions')
-    // A list left open does not follow to the next session (a row picked from the keyboard presses nothing outside it).
-    fireEvent.click(sideRow(await findFamilyPanel(), 'Orbit: todo due dates'))
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Orbit: todo due dates'))
-    expect(screen.queryByRole('list', { name: 'Sessions on this card' })).toBeNull()
-    expect(screen.getByRole('button', { name: '3 side sessions: show them' })).toHaveAttribute('aria-expanded', 'false')
-    // Settings covers the session, and the link with its title.
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: /side sessions: show them/ })).toBeNull())
-  })
-
-  it('a session with no side sessions shows its title alone', async () => {
-    const seed = sampleSeed()
-    render(<App bridge={createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': 'session:outside:o1', 'ui.layout': 'top' } })} />)
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Check the MSA limitation of liability against our template'))
-    expect(screen.queryByRole('button', { name: /side sessions: show them/ })).toBeNull()
-  })
-
-  it('a session gone quiet off the board keeps its title in the strip', async () => {
+  it('a session gone quiet off the board keeps its title in the breadcrumb', async () => {
     const seed = sampleSeed()
     // Quiet for 40 days, o1 is off the board: no card names it.
     const old = new Date(Date.now() - 40 * 24 * 3_600_000).toISOString()
     const outside = seed.outside!.map((o) => (o.id === 'o1' ? { ...o, lastActivityAt: old, recordActivityAt: old } : o))
     render(<App bridge={createFixtureBridge({ ...seed, outside, settings: { ...seed.settings, 'ui.selected': 'session:outside:o1', 'ui.layout': 'top' } })} />)
     await screen.findByRole('heading', { name: 'Check the MSA limitation of liability against our template' })
-    await waitFor(() => expect(stripTitle()).toHaveTextContent('Check the MSA limitation of liability against our template'))
-  })
-
-  it('only a session title cut to fit shows its whole title on hover, and only then leaves the drag region', () => {
-    const { rerender } = render(
-      <NavTabs view={BOARD} layout="top" title="Short title" onSelect={() => {}} />,
-    )
-    const strip = () => document.querySelector('[data-strip-title]')!
-    // jsdom lays nothing out: a title that fits measures 0 wide inside 0.
-    expect(strip()).not.toHaveAttribute('data-clipped')
-    expect(tooltipOf(strip())).toBeNull()
-    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(900)
-    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480)
-    try {
-      rerender(
-        <NavTabs view={BOARD} layout="top" title="A much longer session title that is cut to fit" onSelect={() => {}} />,
-      )
-      expect(strip()).toHaveAttribute('data-clipped')
-      expect(tooltipOf(strip())).toBe('A much longer session title that is cut to fit')
-    } finally {
-      scroll.mockRestore()
-      client.mockRestore()
-    }
-  })
-
-  it('the left rail shows no session title', () => {
-    render(<NavTabs view={BOARD} layout="left" title="Harbor: review gate" onSelect={() => {}} />)
-    expect(screen.queryByText('Harbor: review gate')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Check the MSA limitation of liability against our template'))
   })
 
   it.each(['top', 'left'] as const)(
@@ -229,7 +177,7 @@ describe('NavTabs', () => {
   it.each([
     ['Layout', 'ui.layout', 'Tab layout', 'Left', 'Top', 'top'],
     ['Top nav', 'ui.topLabels', 'Top nav labels', 'Icons', 'Text', null],
-  ])('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, group, pick, kept, stored) => {
+  ] as const)('a %s pick that cannot be saved goes back to what was stored and says why', async (_, key, group, pick, kept, stored) => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'agents', 'ui.layout': 'top' } })
     const set = bridge.settings.set.bind(bridge.settings)
     vi.spyOn(bridge.settings, 'set').mockImplementation((k, value) => (k === key ? Promise.reject(new Error('disk full')) : set(k, value)))

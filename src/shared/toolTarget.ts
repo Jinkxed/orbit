@@ -1,4 +1,4 @@
-import { isRecord } from './guards'
+import { isRecord, isStrings } from './guards'
 
 /** Input keys that name what a Claude tool call acts on, most specific first. */
 export const TOOL_TARGET_KEYS = ['command', 'file_path', 'notebook_path', 'url', 'path', 'pattern', 'query'] as const
@@ -15,6 +15,31 @@ export function firstTargetString(input: unknown, keys: readonly string[] = TOOL
     if (typeof v === 'string' && v) return v
   }
   return null
+}
+
+/**
+ * Every part of a tool call's input, nothing left out: what it acts on (its command, paths or URL, by TOOL_TARGET_KEYS
+ * order; a Codex command given as words is joined), then every other argument as given. Keys in `omit` (shown
+ * elsewhere, such as a description shown as the reason) are left out of both. Values are raw: show them through
+ * visible().
+ */
+export function inputParts(input: Record<string, unknown>, omit: readonly string[] = []): { targets: [string, string][]; rest: [string, unknown][] } {
+  const command = input['command']
+  const targets: [string, string][] = []
+  const used = new Set(omit)
+  // An empty command is not a command: it stays with the other arguments rather than showing as a blank line.
+  if (isStrings(command) && command.length > 0) {
+    targets.push(['command', command.join(' ')])
+    used.add('command')
+  }
+  for (const k of TOOL_TARGET_KEYS) {
+    const v = input[k]
+    if (!used.has(k) && typeof v === 'string' && v !== '') {
+      targets.push([k, v])
+      used.add(k)
+    }
+  }
+  return { targets, rest: Object.entries(input).filter(([k]) => !used.has(k)) }
 }
 
 /** The raw-input keys an Antigravity CLI (Gemini) tool call names a file under. */

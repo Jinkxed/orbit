@@ -27,6 +27,38 @@ function setup(opts: { ids?: string[]; reply?: () => Promise<Tickets>; off?: boo
 }
 
 describe('TicketRefresher', () => {
+  it('catches up once after hidden intervals, even if hidden while waiting for a slot', async () => {
+    vi.useFakeTimers()
+    let active = true
+    const { hk, run } = fakeHousekeeper(async () => [])
+    let slots = 0
+    const refresher = new TicketRefresher(() => hk, vi.fn(), {
+      openTickets: () => lookups(['SAMPLE-5001']),
+      apply: () => false,
+      active: () => active,
+      limit: async (fn) => {
+        if (++slots === 1) active = false
+        return fn()
+      },
+    })
+    try {
+      refresher.start()
+      await vi.advanceTimersByTimeAsync(TICKET_REFRESH_MS * 3)
+      refresher.resume()
+      expect(slots).toBe(1)
+      expect(run).not.toHaveBeenCalled()
+      active = true
+      refresher.resume()
+      expect(run).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(0)
+      refresher.resume()
+      expect(run).toHaveBeenCalledTimes(1)
+    } finally {
+      refresher.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('no housekeeper, no call', async () => {
     const { refresher, run, openIds, apply, onChange } = setup({ off: true })
     expect(await refresher.refreshNow()).toBe(false)

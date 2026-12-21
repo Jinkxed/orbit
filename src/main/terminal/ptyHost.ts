@@ -5,6 +5,7 @@
  */
 import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
+import { basename } from 'node:path'
 import type { IPty, IPtyForkOptions } from 'node-pty'
 import { errorMessage } from '../../shared/errors'
 import type { FromHost, ToHost } from './protocol'
@@ -47,8 +48,12 @@ const BATCH_MS = 4
 const BATCH_MAX = 64 * 1024
 /** How often what a running terminal runs is read, while any runs. */
 const ACTIVITY_POLL_MS = 1000
+const IDLE_POLL_MS = 10_000
 
 interface Live {
+  program: string
+  visible: boolean
+  idle: boolean
   pty: IPty
   pending: string
   timer: NodeJS.Timeout | null
@@ -63,6 +68,8 @@ export class PtyHost {
   /** Reads run one at a time, in order: a probe waits for the read under way, then reads again. */
   private reads: Promise<void> = Promise.resolve()
   private reading = 0
+  /** Idle terminals share a single table read even when they went idle at different times. */
+  private idlePollAt = 0
 
   constructor(
     private readonly spawnPty: SpawnPty,
@@ -74,8 +81,19 @@ export class PtyHost {
     switch (msg.type) {
       case 'spawn':
         return this.spawn(msg)
-      case 'input':
-        return this.live.get(msg.id)?.pty.write(msg.data)
+      case 'visibility': {
+        const live = this.live.get(msg.id)
+        if (!live || live.visible === msg.visible) return
+        live.visible = msg.visible
+        if (live.visible) void this.readActivity()
+        return
+      }
+      case 'input': {
+        const live = this.live.get(msg.id)
+        if (!live) return
+        live.idle = false
+        return live.pty.write(msg.data)
+      }
       case 'resize':
         return this.resize(msg.id, msg.cols, msg.rows)
       case 'kill':
@@ -104,13 +122,13 @@ export class PtyHost {
     } catch (err) {
       return this.send({ type: 'failed', id: msg.id, message: errorMessage(err) })
     }
-    const live: Live = { pty, pending: '', timer: null, activity: '' }
+    const live: Live = { program: basename(msg.file), visible: false, idle: false, pty, pending: '', timer: null, activity: '' }
     this.live.set(msg.id, live)
     this.send({ type: 'spawned', id: msg.id, pid: pty.pid })
     if (!this.poll) {
       // A tick never queues behind a read still under way.
       this.poll = setInterval(() => {
-        if (this.reading === 0) void this.readActivity()
+        if (this.reading === 0) void this.readActivity(false)
       }, ACTIVITY_POLL_MS)
       this.poll.unref()
     }
@@ -138,6 +156,7 @@ export class PtyHost {
     live.pending = ''
     // A short program can report a question and exit entirely between two identical idle samples.
     // Deliver the next sample after output even if the foreground hasn't changed.
+    live.idle = false
     live.activity = ''
     this.send({ type: 'data', id, data })
   }
@@ -159,17 +178,22 @@ export class PtyHost {
   }
 
   /** Each terminal's foreground program, and whether its program has children (a script it runs, a job, a stopped editor). */
-  private readActivity(): Promise<void> {
+  private readActivity(force = true): Promise<void> {
     this.reading++
-    this.reads = this.reads.then(() => this.readOnce()).finally(() => void this.reading--)
+    this.reads = this.reads.then(() => this.readOnce(force)).finally(() => void this.reading--)
     return this.reads
   }
 
-  private async readOnce(): Promise<void> {
-    if (this.live.size === 0) return
+  private async readOnce(force: boolean): Promise<void> {
+    const now = Date.now()
+    const all = force || now >= this.idlePollAt
+    if (all) this.idlePollAt = now + IDLE_POLL_MS
+    const due = [...this.live].filter(([, live]) => all || live.visible || !live.idle)
+    if (!due.length) return
     // A table that cannot be read reads as children: a terminal whose state is unknown is never taken for idle.
     const counts = await this.children().catch(() => null)
-    for (const [id, live] of this.live) {
+    for (const [id, live] of due) {
+      if (this.live.get(id) !== live) continue
       let foreground = ''
       try {
         foreground = live.pty.process
@@ -179,6 +203,7 @@ export class PtyHost {
       // An unreadable foreground is unknown too: it reads as another program in front.
       const shown = foreground || '?'
       const children = counts === null || (counts.get(live.pty.pid) ?? 0) > 0
+      live.idle = !children && basename(shown) === live.program
       const activity = `${shown}\0${children}`
       if (activity === live.activity) continue
       live.activity = activity

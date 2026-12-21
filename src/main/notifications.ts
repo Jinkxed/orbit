@@ -4,22 +4,28 @@ import { errorMessage } from '../shared/errors'
 import { isRecord, isStrings } from '../shared/guards'
 import { versionOrder } from '../shared/models'
 import {
+  keptNoticeId,
   type OrbitNotification,
   type Release,
   type ReleaseNotification,
   type ReleaseNotes,
   releaseTitle,
-  sessionNoticeId,
+  type SendingNotification,
   type SessionNotification,
   type ShownThrough,
   type UpdateNotification,
   updateNotification,
 } from '../shared/notifications'
 import { parseOrbitUrl } from '../shared/orbitLinks'
+import { isSendingId, SENDING } from '../shared/sending'
+import type { SettingKey } from '../shared/settingKeys'
 import { readTextSync } from './jsonl'
 import type { SessionNotice } from './notices'
 import { stmt, transaction } from './store/db'
+import { keepNotice, MAX_NOTIFICATIONS } from './store/sessionNotices'
 import { getSetting, setSetting } from './store/settings'
+
+export { MAX_NOTIFICATIONS }
 
 /** A released build's version: X.Y.Z, no prerelease part. */
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/
@@ -33,8 +39,6 @@ export const FIRST_SEEN_VERSION_KEY = 'notifications.firstSeenVersion'
 export const LAST_READ_VERSION_KEY = 'notifications.lastReadVersion'
 /** The downloaded update whose notification has been read (the bell or the menu showed it). */
 export const LAST_READ_UPDATE_KEY = 'notifications.lastReadUpdate'
-/** The most notifications listed (and session notifications kept); older ones are left out. */
-export const MAX_NOTIFICATIONS = 50
 
 /**
  * The bundled release history: out/release-notes.json, beside the main bundle's folder (`mainDir`, out/main: the app
@@ -106,10 +110,11 @@ interface NoticeRow {
   read: number
   created_at: number
   needs_you: number
+  sending: string | null
 }
 
 /**
- * Orbit's notifications, newest first, at most MAX_NOTIFICATIONS, of three kinds.
+ * Orbit's notifications, newest first, at most MAX_NOTIFICATIONS, of four kinds.
  *
  * Releases are derived when read: one per release in the bundled history after the first version seen here, up to the
  * running one. A release is unread until its version passes the last read. Only those two versions are kept (in the
@@ -119,7 +124,8 @@ interface NoticeRow {
  * Sessions' notifications (the notify tool, and a session entering Needs you) are kept as sent in the session_notices
  * table, the newest MAX_NOTIFICATIONS of them, each unread until marked read. A session's Needs you notices are one: each
  * new one replaces its older ones, so the bell says what waits on Chad rather than every approval a session ever asked
- * for.
+ * for. Orbit's notices of a setting starting to send session content (setSetting keeps them) share that table and its
+ * numbering, with no session.
  *
  * A downloaded update waiting for a restart (`ready`) is listed from when it became ready, unread until marked read (the
  * version read is kept in the settings table), and goes once the restart installs it.
@@ -156,8 +162,9 @@ export class Notifications {
    * At launch: the first launch of a released build (a plain X.Y.Z version whose own release is in the history it
    * carries) records its version as the first seen, so nothing before it is news. A dev build carries no history (or a
    * stale one without its version) and a dry run's build is 0.0.0-dryrun, so neither takes that place.
+   * Return whether this is the first release seen here so other launch work can tell an upgrade from a new install.
    */
-  noteLaunch(now = Date.now()): void {
+  noteLaunch(now = Date.now()): 'first' | 'returning' | undefined {
     // Only a strictly later visit or done mark can retire a saved notice. Neither the bell's read bit
     // nor a run's output_seen_at (also set while the window is hidden) proves a visit.
     transaction(this.db, () => {
@@ -176,11 +183,12 @@ export class Notifications {
     if (!RELEASE_VERSION.test(this.version)) return
     const current = this.history().releases?.find((r) => r.version === this.version)
     if (!current) return
-    if (getSetting(this.db, FIRST_SEEN_VERSION_KEY) === null) setSetting(this.db, FIRST_SEEN_VERSION_KEY, this.version)
+    const first = getSetting(this.db, FIRST_SEEN_VERSION_KEY) === null
+    if (first) setSetting(this.db, FIRST_SEEN_VERSION_KEY, this.version)
     // The build precedes publication. Its own bell entry arrives on the first launch of this version.
     // A later bundle knows the actual publication time. Date-only histories keep their original day.
     if (releaseTime(current)) {
-      const key = `notifications.installed.${this.version}`
+      const key: SettingKey = `notifications.installed.${this.version}`
       const at = getSetting(this.db, key)
       if (at && Number.isFinite(Date.parse(at))) this.installedAt = at
       else {
@@ -188,6 +196,7 @@ export class Notifications {
         setSetting(this.db, key, this.installedAt)
       }
     }
+    return first ? 'first' : 'returning'
   }
 
   /**
@@ -197,24 +206,30 @@ export class Notifications {
   addSessionNotice(notice: SessionNotice, at: number = Date.now()): void {
     transaction(this.db, () => {
       if (notice.needsYou) stmt(this.db, 'DELETE FROM session_notices WHERE needs_you = 1 AND link = ?').run(notice.link)
-      stmt(this.db, 'INSERT INTO session_notices (title, body, session, link, created_at, needs_you) VALUES (?, ?, ?, ?, ?, ?)').run(
-        notice.title,
-        notice.body,
-        notice.session,
-        notice.link,
-        at,
-        notice.needsYou ? 1 : 0,
-      )
-      // Visits and replacement alerts leave gaps in the ids. Count only notices still in the bell.
-      stmt(this.db, 'DELETE FROM session_notices WHERE id IN (SELECT id FROM session_notices ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?)').run(MAX_NOTIFICATIONS)
+      keepNotice(this.db, { ...notice, at })
     })
     this.onChange()
   }
 
-  /** Apply the limit after merging all three kinds by time. */
+  /**
+   * The sending notices (store/settings.ts setSetting keeps them, in the bell from then on) not yet shown on the desktop,
+   * oldest first, each marked shown as it is taken, so each is shown once: at the turn-on, or at the next launch when
+   * it came before the app could show it (a write at startup, or the last run quit first). Hears onChange, so the bell lists any taken.
+   */
+  takeUnshownSending(): SendingNotification[] {
+    const taken = transaction(this.db, () => {
+      const rows = stmt(this.db, 'SELECT * FROM session_notices WHERE shown = 0 AND sending IS NOT NULL ORDER BY id').all() as unknown as NoticeRow[]
+      stmt(this.db, 'UPDATE session_notices SET shown = 1 WHERE shown = 0').run()
+      return rows.map(keptNotice).filter((n) => n.kind === 'sending')
+    })
+    if (taken.length) this.onChange()
+    return taken
+  }
+
+  /** Apply the limit after merging all four kinds by time. */
   list(): OrbitNotification[] {
     const update = this.update()
-    const list = [...(update ? [update] : []), ...this.releases(), ...this.sessionNotices()]
+    const list = [...(update ? [update] : []), ...this.releases(), ...this.keptNotices()]
     return list.sort((a, b) => orderOf(b) - orderOf(a)).slice(0, MAX_NOTIFICATIONS)
   }
 
@@ -267,18 +282,18 @@ export class Notifications {
       }))
   }
 
-  private sessionNotices(): SessionNotification[] {
+  private keptNotices(): (SessionNotification | SendingNotification)[] {
     const rows = stmt(this.db, 'SELECT * FROM session_notices ORDER BY id DESC').all() as unknown as NoticeRow[]
-    return rows.map((r) => ({
-      id: sessionNoticeId(r.id),
-      kind: 'session',
-      title: r.title,
-      body: r.body,
-      session: r.session,
-      link: r.link,
-      at: new Date(r.created_at).toISOString(),
-      read: r.read === 1,
-      needsYou: r.needs_you === 1,
-    }))
+    return rows.map(keptNotice)
   }
+}
+
+/** A session_notices row as the bell lists it: a sending notice when it names a sending setting, else a session's. */
+function keptNotice(r: NoticeRow): SessionNotification | SendingNotification {
+  const at = new Date(r.created_at).toISOString()
+  const read = r.read === 1
+  if (isSendingId(r.sending)) {
+    return { id: keptNoticeId('sending', r.id), kind: 'sending', title: r.title, body: r.body, section: SENDING[r.sending].section, at, read }
+  }
+  return { id: keptNoticeId('session', r.id), kind: 'session', title: r.title, body: r.body, session: r.session, link: r.link, at, read, needsYou: r.needs_you === 1 }
 }

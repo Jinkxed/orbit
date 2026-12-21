@@ -5,7 +5,7 @@ import { homeRelative } from '../shared/outside'
 import { tooBroad } from './approvals/protocol'
 import { isMissing } from './fsErrors'
 import { isInside, realHome, realOrResolved } from './paths'
-import { belowWorktree, isProtectedFolder } from './protectedPaths'
+import { belowWorktree, isProtectedAt } from './protectedPaths'
 import { usableFolder } from './taskGroups/folders'
 
 /** Why a list holding more than EXTRA_FOLDERS_MAX folders is refused. */
@@ -138,7 +138,7 @@ export async function validateExtraFolders(
     if (!found.directory) throw new Error(`Extra folder ${where} is not a folder`)
     if (tooBroad(path, home)) throw new Error(`Extra folder ${where} is too broad to share with a session`)
     if (systemFolder(path, home)) throw new Error(`Extra folder ${where} is a system folder or another user's, which a session cannot take`)
-    if (isProtectedFolder(protectedSegments(path, home))) throw new Error(`Extra folder ${where} is a protected folder`)
+    if (isProtectedAt(path, protectedSegments(path, home))) throw new Error(`Extra folder ${where} is a protected folder`)
     if (kept.includes(path) || keeps.includes(path)) continue
     if (opts.dropMain && path === mainReal) continue
     if (mainReal !== null && overlaps(mainReal, path)) {
@@ -185,7 +185,7 @@ export async function listableExtraFolders(main: string | null, folders: unknown
       !breaksLine(path) &&
       !tooBroad(path, home) &&
       !systemFolder(path, home) &&
-      !isProtectedFolder(protectedSegments(path, home)) &&
+      !isProtectedAt(path, protectedSegments(path, home)) &&
       !(mainReal !== null && overlaps(mainReal, path))
     )
   })

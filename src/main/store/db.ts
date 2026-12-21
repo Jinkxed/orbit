@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
@@ -6,6 +6,8 @@ import { sessionCardKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { NIGHT_GROUP_ID } from '../../shared/shifts'
 import type { Provider } from '../../shared/types'
+import { ensurePrivateDir } from '../fsAtomic'
+import { dbPath, orbitHome } from '../paths'
 // board.ts imports this module too; dropCoworkEra only calls into it once both have loaded.
 import { dropCard } from './board'
 import { HOURS_WAITS_SINCE } from './settings'
@@ -150,7 +152,7 @@ function addMissingColumns(db: DatabaseSync, table: string, columns: { column: s
   }
 }
 
-const hasTable = (db: DatabaseSync, name: string): boolean =>
+export const hasTable = (db: DatabaseSync, name: string): boolean =>
   db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined
 
 /** Drops each of the table's columns it still has. */
@@ -325,7 +327,12 @@ export function migrate(db: DatabaseSync): void {
     { column: 'kind_at', decl: 'INTEGER' },
   ])
   // session_notices shipped before it kept which were Needs you's: those it kept then show as news, and age out.
-  addMissingColumns(db, 'session_notices', [{ column: 'needs_you', decl: 'INTEGER NOT NULL DEFAULT 0' }])
+  addMissingColumns(db, 'session_notices', [
+    { column: 'needs_you', decl: 'INTEGER NOT NULL DEFAULT 0' },
+    // ...and before it kept Orbit's notices of a setting starting to send session content.
+    { column: 'sending', decl: 'TEXT' },
+    { column: 'shown', decl: 'INTEGER NOT NULL DEFAULT 1' },
+  ])
   // Before a session's Needs you notice replaced its older ones (Notifications.addSessionNotice), each was kept: keep the newest.
   db.exec('DELETE FROM session_notices WHERE needs_you = 1 AND id NOT IN (SELECT MAX(id) FROM session_notices WHERE needs_you = 1 GROUP BY link)')
   // task_groups shipped before extra folders.
@@ -347,6 +354,7 @@ export function migrate(db: DatabaseSync): void {
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
   // they were sent to: here, not in the schema, as these columns came by addMissingColumns above.
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_ref)')
+  db.exec('CREATE INDEX IF NOT EXISTS idx_external_jobs ON external_sessions(provider) WHERE background_job_list IS NOT NULL')
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_group ON todos(group_id)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_run ON todos(run_id)')
@@ -363,11 +371,29 @@ export function migrate(db: DatabaseSync): void {
 }
 
 /**
+ * Makes the database and its write-ahead and shared-memory files 0600 before SQLite opens it: a new database is created
+ * 0600 here (its folder, when missing, 0700), and those SQLite adds later take its mode. A file an earlier launch left
+ * wider is tightened.
+ */
+function privateFiles(file: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  closeSync(openSync(file, 'a', 0o600))
+  for (const f of [file, `${file}-wal`, `${file}-shm`]) if (existsSync(f)) chmodSync(f, 0o600)
+}
+
+/** Opens Orbit's database at launch (dbPath), its data root made the owner's only (0700) first, as it was left or not. */
+export function openOrbitDb(): DatabaseSync {
+  ensurePrivateDir(orbitHome())
+  return openDb(dbPath())
+}
+
+/**
  * Opens (creating the parent folder if needed) the Orbit database, with WAL and foreign keys on. Under WAL,
- * synchronous NORMAL stays consistent and only risks the last commits on power loss, not corruption.
+ * synchronous NORMAL stays consistent and only risks the last commits on power loss, not corruption. The database is
+ * the owner's only (privateFiles).
  */
 export function openDb(file: string): DatabaseSync {
-  mkdirSync(dirname(file), { recursive: true })
+  if (file !== ':memory:') privateFiles(file)
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')

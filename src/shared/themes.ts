@@ -1,3 +1,4 @@
+import { isColorValue, LOADS } from './colorValue'
 import { errorMessage } from './errors'
 import { isRecord } from './guards'
 import { TEXT_VAR_NAMES } from './textTheme'
@@ -71,6 +72,13 @@ export function checkThemeDef(value: unknown): ThemeDef {
     if (level !== 'icon' && !key.startsWith('--')) throw new Error(`theme "${id}" data "${key}" is not a CSS custom property`)
     const allowed = LEVEL_VARS[level]
     if (allowed && !allowed.has(key)) throw new Error(`${level} theme "${id}" data "${key}" is not a ${level} theme variable`)
+    // No theme value may fetch anything: one set on any level could be named by another's var() and load there.
+    if (level !== 'icon' && LOADS.test(v)) {
+      throw new Error(`${level} theme "${id}" data "${key}" can load a resource${level === 'color' ? '; a color theme sets colors only' : ''}`)
+    }
+    // A color theme sets colors only. Which tokens it may set comes from the app's stylesheets, which only the renderer
+    // reads (the color level's check).
+    if (level === 'color' && !isColorValue(v)) throw new Error(`color theme "${id}" data "${key}" value ${JSON.stringify(v)} is not a color`)
   }
   return { id, label: label.trim(), level, ...(kind ? { kind } : {}), data }
 }

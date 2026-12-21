@@ -50,3 +50,6 @@ export { VerticalTabs } from './VerticalTabs'
 export type { VerticalTabsItem, VerticalTabsProps } from './VerticalTabs'
 
 export { VisuallyHidden } from './VisuallyHidden'
+
+export { PaletteInput } from './PaletteInput'
+export type { PaletteInputProps } from './PaletteInput'

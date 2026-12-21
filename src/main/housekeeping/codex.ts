@@ -83,6 +83,7 @@ export class CodexHousekeeper implements Housekeeper {
     const { thread } = (await rpc.request('thread/start', threadParams)) as ThreadStartResponse
     const turnParams: TurnStartParams = {
       threadId: thread.id,
+      ...(task === 'screen_slack' && { effort: 'low' as const }),
       input: [{ type: 'text', text: TASKS[task].prompt(input()), text_elements: [] }],
       outputSchema: TASKS[task].schema as TurnStartParams['outputSchema'],
     }

@@ -3,6 +3,8 @@ import { RotateCcw, X } from 'lucide-react'
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { TERMINAL_CANCELLED, type TerminalInfo, type TerminalKind } from '../../shared/terminal'
+import { useDocumentVisible } from '../state/attended'
+import { useCovered } from '../state/covered'
 import { OpenExternal } from '../openExternal'
 import { fitTerminal, focusTerminal, hideTerminal, reclaimSharedSize, showTerminal } from './liveTerminals'
 import type { TerminalPanelProps } from './TerminalPanel'
@@ -83,6 +85,15 @@ export function TerminalPanelContent({
     started.current.add(kind)
     if (!shown) open(kind)
   }, [terminals, kind, shown, opening, error, open])
+
+  const visible = useDocumentVisible()
+  const covered = useCovered()
+  const visibleId = visible && !covered && shown?.running ? shown.id : null
+  useEffect(() => {
+    if (!visibleId) return
+    bridge.terminals.visible(visibleId, true)
+    return () => bridge.terminals.visible(visibleId, false)
+  }, [bridge, visibleId])
 
   // The shown terminal's screen moves into this panel and takes the keyboard; it follows the panel's size.
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatElapsed, jobNames, knownNames } from '../../src/shared/jobs'
-import { continueBlock, familyOf, familyOpens, homeRelative, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement, sideSessionsUnder } from '../../src/shared/outside'
+import { continueBlock, familyOf, familyOpens, homeRelative, managedReviewsUnder, OUTSIDE_QUIET_MS, outsideLine, PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement, sideSessionsUnder } from '../../src/shared/outside'
 import { BACKGROUND_STALE_AFTER_MS, liveBackgroundJobs, OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { OutsideRow, Run, RunOutside } from '../../src/shared/types'
 import { fakeJobs } from '../fakeJobs'
@@ -109,6 +109,12 @@ describe('sessionPlacement', () => {
   })
 
   const col = (r: OutsideRow) => sessionPlacement(r, NOW)?.column ?? null
+
+  it('keeps a live managed request visible until resolved even on a finished card', () => {
+    const done = row({ markedDoneAt: at(0) })
+    expect(sessionPlacement({ ...done, managedReview: true }, NOW)).toMatchObject({ column: 'needs_you', reason: 'approval', done: true })
+    expect(col(done)).toBe('previous')
+  })
 
   it('a turn in progress is Working only while live, never quiet: its process decides, else its record written lately', () => {
     expect(sessionPlacement(row({ lastTurn: 'in_progress' }), NOW)).toEqual({ column: 'working', unseen: false, done: false, background: 0 })
@@ -275,6 +281,15 @@ describe('sessionFamilies', () => {
       { id: 'c', column: 'recent', children: [], waitingOn: null },
       { id: 'o', column: 'recent', children: [], waitingOn: null },
     ])
+  })
+
+  it('brings live reviews to reopened parents through quiet ancestors and ignores other sessions', () => {
+    const quiet = { lastActivityAt: at(PREVIOUS_MS), recordActivityAt: at(PREVIOUS_MS) }
+    const child = row('c', { parentId: 'old', managedReview: true })
+    const rows = [row('p', quiet), row('old', { parentId: 'p', ...quiet }), child,
+      row('other', { managedReview: true }), row('loop', { managedReview: true, parentId: 'loop' })]
+    expect(managedReviewsUnder(rows, 'p')).toEqual([child])
+    expect(managedReviewsUnder(rows, 'c')).toEqual([])
   })
 
   it('a child off the board leaves the family', () => {

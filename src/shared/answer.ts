@@ -6,6 +6,7 @@ export function isValidAnswer(a: unknown): a is RequestAnswer {
   if (!a || typeof a !== 'object') return false
   const x = a as Record<string, unknown>
   if (x['kind'] === 'approval') {
+    if (x['decision'] === 'acceptAlways') return typeof x['generation'] === 'string' && !!x['generation']
     return (APPROVAL_DECISIONS as readonly unknown[]).includes(x['decision'])
   }
   if (x['kind'] === 'question') {

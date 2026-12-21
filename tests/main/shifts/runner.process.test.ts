@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setBackgroundAccess } from '../../../src/main/backgroundAccess'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { sessionToolHandlers } from '../../../src/main/sessionTools/tools'
@@ -168,7 +168,7 @@ beforeEach(() => {
   defaultFast = false
   runner = newRunner()
   // The hooks reach whichever runner is current, so a test can stand in a new one as a relaunch does.
-  supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => runner.sessionsChanged(), {
+  supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (id) => runner.sessionsChanged(id), {
     onTurnEnded: (run) => runner.turnEnded(run),
   })
 })
@@ -237,6 +237,19 @@ describe('ShiftRunner', () => {
     expect(run.items.map((i) => i.id)).toEqual([linked.id, ...others.map((o) => o.id)])
     await waitUntil(() => expect(items().filter((i) => i.runId !== null)).toHaveLength(3))
     expect(started()).toHaveLength(3)
+    // The source is related by its link, but is neither a shift lead nor a delegated worker.
+    const get = vi.spyOn(StatementSync.prototype, 'get')
+    const all = vi.spyOn(StatementSync.prototype, 'all')
+    try {
+      runner.sessionsChanged(source.id)
+      runner.workerRecordsChanged(source.id)
+      runner.turnEnded(source)
+      expect(get).not.toHaveBeenCalled()
+      expect(all).not.toHaveBeenCalled()
+    } finally {
+      get.mockRestore()
+      all.mockRestore()
+    }
     // The fourth waits for a slot.
     expect(rowOf(others[2]!.id)).toMatchObject({ phase: 'waiting', runId: null, workspace: null })
     const head = git(repo, 'rev-parse', 'HEAD')
@@ -285,7 +298,10 @@ describe('ShiftRunner', () => {
   const delegate = () => setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced' }))
 
   it('lets a thread-linked shift lead use the original executor for a failed check and review the repair', async () => {
-    delegate()
+    // Tight limits from the delegation settings, so each one is reached here: 2 at once, 4 per request, 1 follow-up.
+    setSetting(db, DELEGATION_KEY, JSON.stringify({
+      ...parseDelegation(null), strategy: 'balanced', limits: { total: 4, concurrent: 2, followUps: 1 },
+    }))
     const source = await supervisor.startRun('codex', { text: 'Plan', images: [] }, { folder: repo, model: 'gpt-6.2-sol' })
     setSetting(db, delegationRunKey(source.id), 'economy')
     const task = add({ sourceRunId: source.id, check: 'npm test' })
@@ -306,7 +322,7 @@ describe('ShiftRunner', () => {
     await calls.start(lead, review)
     const reviewer = started().at(-1)!
     expect(reviewer.firstMessage).toContain('independent reviewer')
-    await expect(calls.start(lead, executor)).rejects.toThrow('Two workers')
+    await expect(calls.start(lead, executor)).rejects.toThrow('2 workers are already running')
     finish(reviewer.cfg.runId)
     checkResults = [{ result: 'failed', exitCode: 1, detail: 'Missing row' }]
     finish(lead)
@@ -326,12 +342,12 @@ describe('ShiftRunner', () => {
     await calls.send(lead, correction)
     expect(codex.callsOf('send').at(-1)!.text).toContain('executor')
     codex.emit(worker.runId, { type: 'turn.completed' })
-    await expect(calls.send(lead, correction)).rejects.toThrow('one follow-up')
+    await expect(calls.send(lead, correction)).rejects.toThrow('already took 1 follow-up')
     await calls.start(lead, review)
     finish(started().at(-1)!.cfg.runId)
     await calls.start(lead, review)
     finish(started().at(-1)!.cfg.runId)
-    await expect(calls.start(lead, review)).rejects.toThrow('Four workers')
+    await expect(calls.start(lead, review)).rejects.toThrow('4 workers already started')
     finish(lead, 'Repaired')
     await waitUntil(() => expect(itemOf(task.id).phase).toBe('done'))
     expect(rowOf(task.id).repairs).toBe(1)

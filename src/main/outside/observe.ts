@@ -3,7 +3,7 @@ import { errorMessage } from '../../shared/errors'
 import { timedStep } from '../../shared/thread'
 import { isActive } from '../../shared/status'
 import type { BackgroundJob, Provider, Run, SessionStep } from '../../shared/types'
-import { queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
+import { historyThrough, queueTurnEndings, runTarget, sessionTarget, type QueueTarget } from '../foryou/queue'
 import { unwrapDelegation } from '../providers/codex/delegation'
 import { withoutMemoryCitation } from '../providers/codex/memoryCitation'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
@@ -87,7 +87,7 @@ function turnTimes(turns: ProviderHistoryTurn[], activity: number | null): numbe
 function importedPairs(db: DatabaseSync, run: Run): string[][] {
   const pairs: string[][] = []
   let user: string | null = null
-  for (const e of listEventsForRun(db, run.id)) {
+  for (const e of listEventsForRun(db, run.id, { type: 'message' })) {
     if (e.type !== 'message') continue
     if (e.role === 'user') user = unwrapDelegation(e.text)
     else {
@@ -195,7 +195,8 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
 }
 
 export interface ObserveDeps {
-  readHistory(provider: Provider, nativeRef: string): Promise<ProviderHistory | null>
+  changes?: ScanChanges
+  readHistory(provider: Provider, nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
   /**
    * Providers listed this scan: their filed rows carry the activity the listing just gave (a Claude transcript's
    * mtime, a Codex thread's updatedAt), so a record whose listed activity has not moved since it was last read is
@@ -298,9 +299,12 @@ async function observeRuns(
     const known = recordSignature(db, id)
     const { skip, sig } = listedSkip(deps, run.provider, known?.listedActivity ?? null, known?.sig ?? null)
     if (skip && !deps.readOnce?.has(id) && !readAnyway(id) && !(await deps.recordMoved?.(run.provider, run.nativeRef))) return
+    const target = runTarget(run)!
     let history: ProviderHistory | null
     try {
-      history = await deps.readHistory(run.provider, run.nativeRef)
+      const observed = run.provider === 'codex' ? observedRecord(db, id) : null
+      const boundary = observed ? observed.importedThrough : run.lastEventAt ? Date.parse(run.lastEventAt) : 0
+      history = await deps.readHistory(run.provider, run.nativeRef, historyThrough(db, target, boundary))
     } catch (err) {
       deps.log(id, `[orbit] reading the record of ${what} ${id} failed: ${errorMessage(err)}`)
       return
@@ -309,11 +313,13 @@ async function observeRuns(
     deps.read?.add(id)
     deps.readOnce?.delete(id)
     const applied = apply(run, history)
-    if (applied === true || (typeof applied === 'object' && applied.changed)) changed = true
+    if (applied === true || (typeof applied === 'object' && applied.changed)) {
+      changed = true
+      deps.changes?.runs.add(id)
+    }
     // A fresh history of a run Orbit observes: its completed turns since Tasks' mark are queued for the Tasks
     // session (a session Orbit drives queues its own turns as they end).
-    const target = runTarget(run)
-    if (history && target && observedRecord(db, id)) queueFor(db, deps, id, target, history)
+    if (history && observedRecord(db, id)) queueFor(db, deps, id, target, history)
     setRecordSignature(db, id, typeof applied === 'object' ? null : sig)
   })
   return changed
@@ -374,7 +380,7 @@ function continuedElsewhere(db: DatabaseSync, run: Run, history: ProviderHistory
   if (activity === null || activity <= lastEvent) return false
   if (otherHolder) return true
   const ours = { user: new Set<string>(), answers: new Set<string>() }
-  for (const e of listEventsForRun(db, run.id)) {
+  for (const e of listEventsForRun(db, run.id, { type: 'message' })) {
     if (e.type !== 'message') continue
     if (e.role === 'user') ours.user.add(e.text)
     else {
@@ -464,9 +470,10 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     if (deps.providers && !deps.providers.has(s.provider)) return
     const { skip, sig } = listedSkip(deps, s.provider, s.listedActivity, s.sig)
     if (skip && !(await deps.recordMoved?.(s.provider, s.nativeRef))) return
+    const target = sessionTarget(s)
     let history: ProviderHistory | null
     try {
-      history = await deps.readHistory(s.provider, s.nativeRef)
+      history = await deps.readHistory(s.provider, s.nativeRef, historyThrough(db, target))
     } catch (err) {
       deps.log(s.id, `[orbit] reading the record of outside session ${s.id} failed: ${errorMessage(err)}`)
       // A record that cannot be read (one too large to read in time) waits for new activity, not the next scan.
@@ -483,19 +490,22 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     const jobs = recordJobs(history, s.jobsText)
     const step = stepText(runningStep(history))
     deps.read?.add(s.id)
-    if (lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText) changed = true
-    if (turnId && s.waitingTurnId && turnId !== s.waitingTurnId) changed = true
+    const moved = lastTurn !== s.lastTurn || activity !== s.recordActivityAt || awaitingUser !== s.awaitingUser || jobs !== s.jobsText || step !== s.stepText
+    if (moved || (turnId && s.waitingTurnId && turnId !== s.waitingTurnId)) {
+      changed = true
+      deps.changes?.tracked.add(s.id)
+    }
     setTrackedRecord(db, s.id, { lastTurn, recordActivityAt: activity, awaitingUser, jobsText: jobs, stepText: step, sig, waitingTurnId: turnId })
     // A fresh history: its completed turns since Tasks' mark are queued (sessions marked done included).
-    queueFor(db, deps, s.id, sessionTarget(s), history)
+    queueFor(db, deps, s.id, target, history)
   })
   return changed
 }
 
 /** What a watcher scan's observe passes changed: any observed run, and any tracked session. */
 export interface ScanChanges {
-  runs: boolean
-  tracked: boolean
+  runs: Set<string>
+  tracked: Set<string>
 }
 
 /**
@@ -525,13 +535,14 @@ export async function refreshJobs(
       deps.log(s.runId ?? s.id, `[orbit] reading the background jobs of session ${s.id} failed: ${errorMessage(err)}`)
       return
     }
-    if (stopped() || text === s.jobsText || !setJobs(db, s.id, s.jobsText, text)) return
-    noteSessionChange(changes, s.runId)
+    if (stopped() || text === s.jobsText) return
+    const current = setJobs(db, s.id, s.jobsText, text)
+    if (current) noteSessionChange(changes, s.id, current.runId)
   })
 }
 
 /** Adds a session that changed to `changes`: a tracked one (no run), or a run. */
-export function noteSessionChange(changes: ScanChanges, runId: string | null): void {
-  if (runId === null) changes.tracked = true
-  else changes.runs = true
+export function noteSessionChange(changes: ScanChanges, id: string, runId: string | null): void {
+  if (runId === null) changes.tracked.add(id)
+  else changes.runs.add(runId)
 }

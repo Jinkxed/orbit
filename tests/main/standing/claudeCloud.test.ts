@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { deferred } from '../../deferred'
 import { dbPath } from '../../../src/main/paths'
 import { CLAUDE_ROUTINES_URL, claudeCloudStanding } from '../../../src/main/standing/claudeCloud'
+import { standingHub } from '../../../src/main/standing'
 import { openDb } from '../../../src/main/store/db'
 import { recordRoutines } from '../../../src/main/store/routines'
 import { routineUrl, type Routine, type RoutineRun } from '../../../src/main/tickets/routines'
@@ -202,5 +204,57 @@ describe('claudeCloudStanding', () => {
 
   it('reads nothing from an empty store', async () => {
     expect(await reader().read()).toEqual([])
+  })
+})
+
+const mcpList = (data: unknown[], has_more = false, at = NOW) => ({
+  at,
+  result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, json: JSON.stringify({ data, has_more }) }) }] },
+})
+
+describe('manual routine refresh', () => {
+  it('reads on every click, including a first discovery and a deletion, without calling Claude on tab entry', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(mcpList([{ id: 'new', name: 'Morning', prompt: 'private' }])).mockResolvedValueOnce(mcpList([], false, NOW + 2))
+    const hub = standingHub([claudeCloudStanding(db, () => NOW, fetch)], { onChange: vi.fn() })
+    await hub.refresh()
+    expect((await hub.list()).agents).toEqual([])
+    expect(fetch).not.toHaveBeenCalled()
+    await hub.refresh(true)
+    expect((await hub.list()).agents.map(a => a.name)).toEqual(['Morning'])
+    expect(JSON.stringify(await hub.list())).not.toContain('private')
+    // A session saw this routine after the click, before the complete response.
+    recordRoutines(db, { routines: [{ routine: routine(), at: NOW + 1 }], lists: [], runs: [] })
+    await hub.refresh(true)
+    expect(await hub.list()).toEqual({ agents: [], problems: [] })
+    expect(await reader().read()).toEqual([])
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([mcpList([], true), mcpList([{ id: 'b' }, {}]), { at: NOW, result: { ...mcpList([]).result, isError: true } }, null])(
+    'preserves the snapshot and flags an unsuccessful or incomplete response until a good refresh',
+    async (response) => {
+      store(routine())
+      const fetch = vi.fn().mockResolvedValueOnce(response).mockResolvedValueOnce(mcpList([]))
+      const hub = standingHub([claudeCloudStanding(db, () => NOW, fetch)], { onChange: vi.fn() })
+      await hub.refresh(true)
+      await hub.invalidate('claude-cloud')
+      expect(await hub.list()).toMatchObject({ agents: [{ key: 'claude-cloud:trig_a' }], problems: [{ source: 'claude-cloud' }] })
+      await hub.refresh(true)
+      expect(await hub.list()).toEqual({ agents: [], problems: [] })
+    },
+  )
+
+  it('ignores a superseded answer, and a transport error never exposes raw provider data', async () => {
+    store(routine())
+    const delayed = deferred<unknown>()
+    const fetch = vi.fn().mockReturnValueOnce(delayed.promise).mockRejectedValueOnce(new Error('private'))
+    const hub = standingHub([claudeCloudStanding(db, () => NOW, fetch)], { onChange: vi.fn() })
+    const first = hub.refresh(true)
+    await hub.refresh(true)
+    expect(fetch.mock.calls[0][0].aborted).toBe(true)
+    delayed.resolve(mcpList([]))
+    await first
+    expect(await hub.list()).toMatchObject({ agents: [{ key: 'claude-cloud:trig_a' }], problems: [{ source: 'claude-cloud' }] })
+    expect(JSON.stringify(await hub.list())).not.toContain('private')
   })
 })

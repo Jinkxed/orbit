@@ -665,7 +665,12 @@ CREATE TABLE IF NOT EXISTS session_notices (
   read INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   -- 1 for a session entering Needs you (Orbit's own notice), 0 for what a session sent (the notify tool).
-  needs_you INTEGER NOT NULL DEFAULT 0
+  needs_you INTEGER NOT NULL DEFAULT 0,
+  -- Orbit's notice that a setting started sending session content to a provider (a SendingId, settingKeys.ts), kept
+  -- with no session or link; null for a session's.
+  sending TEXT,
+  -- 0 until a sending notice has been shown on the desktop (each is shown once); every other notice is shown as sent.
+  shown INTEGER NOT NULL DEFAULT 1
 );
 
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.

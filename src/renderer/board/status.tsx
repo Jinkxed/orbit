@@ -22,7 +22,7 @@ export function StatusIcon({ status, size = 14 }: { status: StatusKind; size?: n
  * (`jobs`, when known; else their count) on hover. A screen reader hears only their count: the hover's title is hidden
  * from it, as a description would read a loop's whole prompt aloud.
  */
-export function StatusLabel({ status, background = 0, jobs }: { status: StatusKind; background?: number; jobs?: string[] }) {
+export function StatusLabel({ status, label, background = 0, jobs }: { status: StatusKind; label?: string; background?: number; jobs?: string[] }) {
   const look = status === 'working' && background ? placementLook({ column: 'working', unseen: false, background, jobs }) : null
   return (
     <>
@@ -34,7 +34,7 @@ export function StatusLabel({ status, background = 0, jobs }: { status: StatusKi
       >
         {look ? <look.Icon size={13} color={look.color} aria-hidden className={styles.statusIcon} /> : <StatusIcon status={status} size={13} />}
         <Text variant="body-emphasis-sm" as="span" tone="inherit">
-          {STATUS_LABEL[status]}
+          {label ?? STATUS_LABEL[status]}
         </Text>
       </span>
       {look && <VisuallyHidden>{look.spoken}</VisuallyHidden>}
@@ -70,11 +70,13 @@ export function ReasonTag({
   reason,
   row,
   onApprove,
-}: Pick<Placement, 'reason'> & { row?: OutsideRow | null; onApprove?: ApproveAction }) {
+  approvalOnly,
+}: Pick<Placement, 'reason'> & { row?: OutsideRow | null; onApprove?: ApproveAction; approvalOnly?: boolean }) {
   if (!reason) return null
   if (reason === 'approval' && row?.approval && onApprove) {
     return <ApproveButton key={row.approval.id} approval={row.approval} title={rowTitle(row)} onApprove={onApprove} />
   }
+  if (approvalOnly) return null
   return (
     <Tag color="warning" className={styles.reason}>
       {NEEDS_YOU_LABEL[reason]}

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { STANDING_RUNS_MAX, type AgentRun, type AgentRunResult, type StandingAgent, type StandingState } from '../../shared/standing'
-import { storedRoutines, type StoredRoutine, type StoredRoutineRun } from '../store/routines'
+import { recordRoutines, storedRoutines, type StoredRoutine, type StoredRoutineRun } from '../store/routines'
+import { fetchClaudeRoutines, routineList } from './claudeRoutines'
 import type { StandingReader } from './types'
 
 /** The routines page on claude.ai: where a routine, or a run with no page of its own, opens. */
@@ -93,14 +94,22 @@ function toAgent(r: StoredRoutine, now: number): StandingAgent {
 }
 
 /**
- * Claude cloud routines, as sessions' own RemoteTrigger results last showed them (store/routines): each as of the
+ * Claude cloud routines, as a manual refresh or a session's RemoteTrigger results last showed them (store/routines): each as of the
  * freshest result behind its row. A run opens on its own page when list_runs gave one, and a routine on its latest
  * run's page when that run has one, else on the routines page: only https claude.ai pages, the only run pages the parse
  * keeps (routineUrl).
  */
-export function claudeCloudStanding(db: DatabaseSync, now: () => number = Date.now): StandingReader {
+export function claudeCloudStanding(db: DatabaseSync, now: () => number = Date.now, fetch = fetchClaudeRoutines): StandingReader {
   return {
     id: SOURCE,
+    async manualRefresh(signal) {
+      // Never log the MCP response or a transport error that could contain routine prompts.
+      const reply = await fetch(signal, now).catch(() => undefined)
+      if (signal.aborted) return
+      if (reply === null && !storedRoutines(db).length) return
+      if (!reply) throw new Error('Could not reach Claude Code. Check that it is installed and signed in.')
+      recordRoutines(db, routineList(reply.result, reply.at))
+    },
     read: async () => storedRoutines(db).map((r) => toAgent(r, now())),
     link: async (id, runId) => {
       const routine = storedRoutines(db).find((r) => r.id === id)

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import type { Dirent } from 'node:fs'
 import { lstat, readdir, readlink, realpath, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
@@ -6,7 +5,7 @@ import { errorMessage } from '../shared/errors'
 import { FILE_LIST_MAX, type FileListing } from '../shared/files'
 import { GUARDED_FOLDERS, guardedPath } from '../shared/folderAccess'
 import { isMissing, isUnreadable } from './fsErrors'
-import { GIT_ENV } from './git/cli'
+import { git, startGit } from './git/cli'
 import { realHome } from './paths'
 import { collectStderr, withStderr } from './providers/common'
 
@@ -32,8 +31,7 @@ const homeSkips = (home: string): Set<string> =>
  * folder or one holding it (a dotfiles repository would have git read every guarded folder), a walk of the folder that
  * skips dot-folders, node_modules, symlinked folders, Finder's .DS_Store and the home folder's skipped ones
  * (homeSkips). The folder and home are compared as their real paths, so a link to either is no way around that. Stops
- * at `max` files, `truncated` then true. A folder that is not there throws. `bin` is git's, `home` the home folder
- * (tests pass a temp one).
+ * at `max` files, `truncated` then true. A folder that is not there throws. `home` is the home folder (tests pass a temp one).
  */
 export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, opts: ListOptions = {}): Promise<FileListing> {
   const root = await folderRoot(folder)
@@ -42,9 +40,8 @@ export async function listFolderFiles(folder: string, max = FILE_LIST_MAX, opts:
   return listRoot(root, max, opts)
 }
 
-/** git's binary (tests pass a stand-in) and the home folder (tests pass a temp one; absent: the account's). */
+/** The home folder (tests pass a temp one; absent: the account's). */
 interface ListOptions {
-  bin?: string
   home?: string
 }
 
@@ -64,7 +61,7 @@ async function folderRoot(folder: string): Promise<string | null | false> {
 }
 
 /** listFolderFiles of a folder already resolved (folderRoot). */
-async function listRoot(root: string, max: number, { bin = 'git', home }: ListOptions): Promise<FileListing> {
+async function listRoot(root: string, max: number, { home }: ListOptions): Promise<FileListing> {
   const realHomeFolder = home === undefined ? await realHome() : await realpath(home).catch(() => home)
   const holdsHome = realHomeFolder === root || realHomeFolder.startsWith(root === '/' ? '/' : `${root}/`)
   const at: Listing = { root, skipped: homeSkips(realHomeFolder), folders: new Map() }
@@ -72,8 +69,8 @@ async function listRoot(root: string, max: number, { bin = 'git', home }: ListOp
     const kept = await Promise.all(paths.map((path) => isFileAt(at, path)))
     return paths.filter((_, i) => kept[i])
   }
-  const listed = holdsHome ? null : await gitFiles(root, max, bin, accept)
-  const found = listed && (listed.files.length > 0 || !(await gitIgnores(root, bin))) ? listed : await walk(at, max)
+  const listed = holdsHome ? null : await gitFiles(root, max, accept)
+  const found = listed && (listed.files.length > 0 || !(await gitIgnores(root))) ? listed : await walk(at, max)
   return { files: found.files.sort(), truncated: found.truncated }
 }
 
@@ -131,22 +128,24 @@ async function listExtra(extra: string, max: number, opts: ListOptions): Promise
   }
 }
 
-/** git's environment for these reads: never prompting, and in the C locale, so WALK_INSTEAD reads its messages in any language. */
-const gitEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...GIT_ENV, LC_ALL: 'C' })
 /**
- * No command the repository's config names runs (a cloned repository's core.fsmonitor would, on every `@`), and no lock
- * is taken: as probeGitAt reads status. ls-files and check-ignore run no clean or process filter, reading no file's
- * contents.
+ * How these reads run, besides what every git start of Orbit's has (no command the repository's config names, as
+ * startGit says): in the C locale, so WALK_INSTEAD reads git's messages in any language, and with no clock, as a start
+ * waits on the process.
  */
-const SAFE = ['--no-optional-locks', '-c', 'core.fsmonitor=false']
+const LISTING = { env: { LC_ALL: 'C' }, timeout: 0 }
+/**
+ * No lock is taken, as probeGitAt reads status. ls-files and check-ignore run no clean or process filter, reading no
+ * file's contents.
+ */
+const NO_LOCKS = '--no-optional-locks'
 
 /** Whether the repository ignores the folder itself (an ignored build or temp folder): git lists nothing in it. */
-function gitIgnores(root: string, bin: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const child = spawn(bin, [...SAFE, 'check-ignore', '-q', '.'], { cwd: root, env: gitEnv(), stdio: 'ignore' })
-    child.on('error', () => resolve(false))
-    child.on('close', (code) => resolve(code === 0))
-  })
+function gitIgnores(root: string): Promise<boolean> {
+  return git(root, [NO_LOCKS, 'check-ignore', '-q', '.'], LISTING).then(
+    () => true,
+    () => false,
+  )
 }
 
 /**
@@ -240,11 +239,10 @@ async function isFileAt(at: Listing, rel: string): Promise<boolean> {
  * (WALK_INSTEAD) or is not installed. Waits on the process, with no clock: ls-files reads the index and the folder, and
  * asks nothing of a network or a terminal.
  */
-function gitFiles(folder: string, max: number, bin: string, accept: (paths: string[]) => Promise<string[]>): Promise<FileListing | null> {
+function gitFiles(folder: string, max: number, accept: (paths: string[]) => Promise<string[]>): Promise<FileListing | null> {
   return new Promise((resolve, reject) => {
     // --deduplicate: an unmerged file once, not once per stage.
-    const args = [...SAFE, 'ls-files', '-co', '--exclude-standard', '--deduplicate', '-z']
-    const child = spawn(bin, args, { cwd: folder, env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = startGit(folder, [NO_LOCKS, 'ls-files', '-co', '--exclude-standard', '--deduplicate', '-z'], LISTING)
     const files: string[] = []
     let truncated = false
     let rest = ''

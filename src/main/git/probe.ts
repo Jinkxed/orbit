@@ -133,7 +133,7 @@ async function rebaseMerged(cwd: string, refSha: string, commit: string, options
   if (lines.length === 0 || !lines.every((line) => line.startsWith('-'))) return false
   // Confirmed byte for byte (landedExactly). A commit changing nothing has nothing to land.
   const [changes, names] = await Promise.all([
-    git(cwd, ['log', ...PATCH, '--no-merges', '--no-show-signature', '--format=%x00', `${refSha}..${commit}`], { ...options, ...WHOLE_OUTPUT }),
+    git(cwd, ['log', ...PATCH, '--no-merges', '--format=%x00', `${refSha}..${commit}`], { ...options, ...WHOLE_OUTPUT }),
     git(cwd, ['log', '--format=', '--name-only', '-z', '--no-renames', '--no-merges', `${refSha}..${commit}`], { ...options, ...WHOLE_OUTPUT }),
   ])
   const each = changes.split('\0').slice(1).map(changeText).filter(Boolean)
@@ -227,9 +227,9 @@ export async function probeGit(folder: string): Promise<GitReading | null> {
 export async function probeGitAt(folder: string, commonDir: string, toplevel: string): Promise<GitReading> {
   const ceiling = ceilingAbove(toplevel)
   const [status, refs] = await Promise.all([
-    // No command the repository's config names runs: no fsmonitor (status would run it on every read, and it starts a
-    // monitor daemon), and no clean or process filter (status runs one on a file it cannot tell is unchanged by its
-    // stat; git-lfs's among them). With no filter a stat-dirty filtered file can read changed; it never runs code.
+    // No command the repository's config names runs: no fsmonitor or hook (none for any git start of Orbit's, startGit),
+    // and no clean or process filter (status runs one on a file it cannot tell is unchanged by its stat; git-lfs's
+    // among them). With no filter a stat-dirty filtered file can read changed; it never runs code.
     // Submodules are not looked into for changes of their own: status reads each in a child git that takes none of
     // these overrides, so a filter in a submodule's own config would run (a submodule moved to another commit still
     // shows). Untracked files count as git lists them by default, a new folder once: listing every file of a large
@@ -237,7 +237,7 @@ export async function probeGitAt(folder: string, commonDir: string, toplevel: st
     filterDrivers(folder, { env: ceiling }).then((drivers) =>
       git(
         folder,
-        ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v2', '--branch', '--ignore-submodules=dirty'],
+        ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '--ignore-submodules=dirty'],
         { env: { ...ceiling, ...configEnv(filtersOff(drivers)) } },
       ),
     ),

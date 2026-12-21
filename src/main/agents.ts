@@ -11,8 +11,8 @@ import {
   ONBOARDED_KEY,
   ONBOARDING_PENDING_KEY,
   parseAgentDefault,
+  defaultAgent,
   parseHidden,
-  preferredAgent,
   type SetupState,
   setupState,
   wasOnboarded,
@@ -109,6 +109,8 @@ export interface Agents {
    * finishes: what housekeeping and Tasks decide from.
    */
   current(): DetectedAgents | null
+  /** The last finished detection as found, hidden providers included, or null before the first one finishes. */
+  found(): DetectedAgents | null
   /** OpenRouter can use the Codex CLI even when the native provider is hidden. */
   installed(provider: CliProvider): boolean
   /**
@@ -129,6 +131,7 @@ export function createAgents(db: DatabaseSync, detector: AgentDetector = createA
   const onboarded = () => onboardedAtLaunch || getSetting(db, ONBOARDED_KEY) !== null
   return {
     current: () => shownAgents(db, detector.current()),
+    found: () => detector.current(),
     installed: (provider) => detector.current()?.[provider] !== 'missing',
     async detect(fresh) {
       const detected = await detector.detect(fresh)
@@ -163,7 +166,7 @@ export const readSetupState = (db: DatabaseSync, detected: DetectedAgents | null
 
 /** The agent defaults follow (preferredAgent), from the stored preferred agent and `detected`, hidden ones read as missing. */
 export const readPreferredAgent = (db: DatabaseSync, detected: DetectedAgents | null): CliProvider =>
-  preferredAgent(shownAgents(db, detected), getSetting(db, AGENT_PREFERRED_KEY))
+  defaultAgent(getSetting(db, HIDDEN_KEY), getSetting(db, AGENT_PREFERRED_KEY), detected)
 
 /**
  * The Settings default (AGENT_DEFAULT_KEY) with the model it names (with Gemini preferred, its Gemini model first), or

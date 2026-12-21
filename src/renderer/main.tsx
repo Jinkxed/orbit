@@ -7,6 +7,7 @@ import './theme.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { trackPointerFocus } from './pointerFocus'
 import { showScrollbarsWhileScrolling } from './scrollbars'
 import { loadThemes } from './theme/core/appearance'
 import { registerLevels } from './theme/levels'
@@ -45,6 +46,7 @@ async function boot() {
   }
   // The chosen themes go on before the first paint, so a light theme never flashes the default dark.
   registerLevels()
+  trackPointerFocus()
   showScrollbarsWhileScrolling()
   if (window.orbit) await loadThemes(window.orbit)
   createRoot(document.getElementById('root') as HTMLElement).render(

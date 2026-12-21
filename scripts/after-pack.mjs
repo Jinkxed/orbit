@@ -33,7 +33,7 @@ const INHERITED = ['CFBundleShortVersionString', 'CFBundleVersion', 'LSMinimumSy
 /** The privacy usage strings, in case macOS asks on the keeper's behalf (TCC attribution is not verified). */
 const USAGE_RE = /^NS\w+UsageDescription$/
 
-const readPlist = (path) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path], { encoding: 'utf8' }))
+export const readPlist = (path) => JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', path], { encoding: 'utf8' }))
 
 function writePlist(path, value) {
   const dir = mkdtempSync(join(tmpdir(), 'orbit-plist-'))

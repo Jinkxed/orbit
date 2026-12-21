@@ -149,11 +149,14 @@ interface Rec {
   end: () => void
 }
 
+const busy = (r: Rec): boolean => r.info.busy || r.unconfirmed
+
 export class TerminalManager {
   private readonly recs = new Map<string, Rec>()
   private host: HostChannel | null = null
   /** Probes asked of the host (probe), answered by sequence number. */
   private probes = 0
+  private starts = 0
   private readonly probed = new Map<number, () => void>()
   /** The read asked for after input (confirmSoon), while one is due. */
   private confirming: NodeJS.Timeout | null = null
@@ -231,10 +234,19 @@ export class TerminalManager {
       ended,
       end,
     }
+    this.starts++
     this.recs.set(id, rec)
     host.post({ type: 'spawn', id, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, ...size })
     this.changed(key)
     return { ...rec.info }
+  }
+
+  visible(id: string, visible: boolean): void {
+    if (this.recs.get(id)?.info.running) this.host?.post({ type: 'visibility', id, visible })
+  }
+
+  hideAll(): void {
+    for (const id of this.recs.keys()) this.visible(id, false)
   }
 
   input(id: string, data: string): void {
@@ -316,8 +328,6 @@ export class TerminalManager {
    * as a process inside the folder, as any would. Resolves how many it ended.
    */
   async closeInside(folder: string, busyToo: boolean): Promise<number> {
-    // Idle only as read now: a job started since the last read is not ended for an idle prompt.
-    if (!busyToo && !(await this.probe())) return 0
     const real = realPath(folder)
     const running = [...this.recs.values()].filter((r) => r.info.running)
     const cwds = await this.cwds(running.flatMap((r) => (r.pid ? [r.pid] : [])))
@@ -326,8 +336,9 @@ export class TerminalManager {
       const now = r.pid ? cwds.get(r.pid) : undefined
       return now ? isInside(real, now) || isInside(folder, now) : isInside(folder, r.cwd)
     }))
-    // Busy is judged after the reads, on what they found: one that became busy meanwhile stays.
-    return this.closeAndForget((r) => inside.has(r) && (busyToo || !r.info.busy), busyToo)
+    // Probe last: a job may have started while the working folders were being read.
+    if (!busyToo && inside.size && !(await this.probe())) return 0
+    return this.closeAndForget((r) => inside.has(r) && (busyToo || !busy(r)), busyToo)
   }
 
   /**
@@ -339,19 +350,28 @@ export class TerminalManager {
     const ended = matching.filter((r) => !r.info.running)
     for (const r of ended) this.recs.delete(r.info.id)
     for (const key of new Set(ended.map((r) => r.info.key))) this.changed(key)
-    if (matching.length > ended.length && (await this.probe())) await this.closeAndForget((r) => keys.has(r.info.key) && !r.info.busy)
+    if (matching.length > ended.length && (await this.probe())) await this.closeAndForget((r) => keys.has(r.info.key) && !busy(r))
   }
 
   /**
    * What the terminals run, read now by the host (each change reported before this resolves). False when it could not
-   * be read (no host answered within PROBE_MS): a caller then ends nothing as idle.
+   * be read or a new terminal started meanwhile: a caller then ends nothing as idle.
    */
-  private probe(): Promise<boolean> {
-    if (!this.host) return Promise.resolve(true)
+  async probe(): Promise<boolean> {
+    if (!this.host) return true
+    // A new terminal opened during a probe was not in the host's sample.
+    const starts = this.starts
     const seq = ++this.probes
     const answered = new Promise<void>((resolve) => this.probed.set(seq, resolve))
-    this.host.post({ type: 'probe', seq })
-    return waitAtMost(answered, PROBE_MS).finally(() => this.probed.delete(seq))
+    try {
+      this.host.post({ type: 'probe', seq })
+      return await waitAtMost(answered, PROBE_MS) && starts === this.starts
+    } catch {
+      // A host that went away before it could take the probe cannot confirm idle.
+      return false
+    } finally {
+      this.probed.delete(seq)
+    }
   }
 
   /**
@@ -360,7 +380,7 @@ export class TerminalManager {
    */
   busyCount(): number {
     let n = 0
-    for (const r of this.recs.values()) if (r.info.running && r.info.kind === 'shell' && (r.info.busy || r.unconfirmed)) n++
+    for (const r of this.recs.values()) if (r.info.running && r.info.kind === 'shell' && busy(r)) n++
     return n
   }
 

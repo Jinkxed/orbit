@@ -1,3 +1,4 @@
+import { SearchButton } from '../search/SearchButton'
 import type { OrbitBridge } from '../../shared/types'
 import { ManagedAgents } from './ManagedAgents'
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
@@ -6,6 +7,7 @@ import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList, StandingProblem } from '../../shared/standing'
+import { errorMessage } from '../../shared/errors'
 import boardStyles from '../board/Board.module.css'
 import { ColumnHead, ColumnIcon } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
@@ -24,8 +26,8 @@ export interface AgentsProps {
   /** Background jobs running now across the board's sessions (runningNow). */
   running: RunningJob[]
   now: number
-  /** Fetches the cloud sources again, replacing a fetch still running. */
-  onRefresh(): Promise<unknown>
+  /** Refreshes standing agents and Running now, returning any read errors that belong to this click. */
+  onRefresh(): Promise<void | string[]>
   /** Opens a standing agent, or one of its runs, in its app or on the web; rejects with why. */
   onOpen(key: string, runId?: string): Promise<unknown>
   /** Shows a session in Orbit: a running job's, or a standing agent's that is one (StandingAgent.session). */
@@ -68,12 +70,20 @@ export function Agents({ bridge, onNew, standing, errors, running, now, onRefres
   // A click while a refresh runs asks again (main stops a fetch that hangs and starts anew); the spinner follows the
   // latest request alone, so one it replaced cannot stop it early.
   const [refreshing, setRefreshing] = useState(false)
+  const [refreshErrors, setRefreshErrors] = useState<string[]>([])
   const refreshes = useRef(0)
-  const refresh = () => {
+  const refreshManaged = useRef<() => Promise<void>>(null)
+  const refresh = async () => {
     const asked = ++refreshes.current
     setRefreshing(true)
-    const settled = () => asked === refreshes.current && setRefreshing(false)
-    void onRefresh().then(settled, settled)
+    const [tab, managed] = await Promise.allSettled([
+      (async () => onRefresh())(),
+      refreshManaged.current?.(),
+    ])
+    if (asked !== refreshes.current) return
+    const nextErrors = tab.status === 'fulfilled' ? tab.value ?? [] : [errorMessage(tab.reason)]
+    setRefreshErrors(managed.status === 'rejected' ? [...nextErrors, errorMessage(managed.reason)] : nextErrors)
+    setRefreshing(false)
   }
   const agents = standing?.agents ?? []
   const problems = standing?.problems ?? []
@@ -85,6 +95,7 @@ export function Agents({ bridge, onNew, standing, errors, running, now, onRefres
         <Text variant="heading-h3" as="h1">
           Agents
         </Text>
+        <SearchButton scope="agents" />
         <HoverTooltip content="Refresh" focusable={false}>
           <Button
             hierarchy="ghost"
@@ -93,11 +104,11 @@ export function Agents({ bridge, onNew, standing, errors, running, now, onRefres
             startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
             aria-label="Refresh agents"
             aria-busy={refreshing}
-            onClick={refresh}
+            onClick={() => void refresh()}
           />
         </HoverTooltip>
       </div>
-      {errors.map((error) => (
+      {[...new Set([...errors, ...refreshErrors])].map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
           {error}
         </Text>
@@ -108,7 +119,15 @@ export function Agents({ bridge, onNew, standing, errors, running, now, onRefres
         </Text>
       )}
       <div className={styles.columns}>
-        {bridge?.portable && <ManagedAgents onNew={onNew} api={bridge.portable} onChange={bridge.onChange} openRun={(id) => onGoTo({ ref: { type: 'run', id } })} />}
+        {bridge?.portable && (
+          <ManagedAgents
+            onNew={onNew}
+            api={bridge.portable}
+            onChange={bridge.onChange}
+            refreshRef={refreshManaged}
+            openRun={(id) => onGoTo({ ref: { type: 'run', id } })}
+          />
+        )}
         {STANDING_SECTIONS.map(({ label, icon, cloud, order }) => {
           const rows = order(agents.filter((a) => STANDING_SOURCES[a.source].cloud === cloud))
           const unread = problems.filter((p) => STANDING_SOURCES[p.source].cloud === cloud)

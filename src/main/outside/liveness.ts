@@ -252,7 +252,7 @@ export interface LivenessDeps {
   /** The first registry read: the sessions it shows held (every other one is not). */
   onFirstRead?: (held: ReadonlySet<string>) => void
   /** Sessions a live process now holds (`started`) or no longer does (`gone`), by native ref. */
-  onChange: (started: string[], gone: string[], attachmentChanged: boolean) => void
+  onChange: (started: string[], gone: string[], attachmentChanged: string[]) => void
   /**
    * The holders of the sessions a read found newly held, after onChange; the first read reports every session held
    * then. Optional.
@@ -367,16 +367,16 @@ export class ClaudeLiveness {
     const started = [...next.keys()].filter((ref) => !this.holders.has(ref))
     const gone = this.known ? [...this.holders.keys()].filter((ref) => !next.has(ref)) : []
     // The same session can move between a foreground CLI and a shared job between reads.
-    const attachmentChanged = [...next].some(([ref, holder]) => {
+    const attachmentChanged = [...next].flatMap(([ref, holder]) => {
       const previous = this.holders.get(ref)
-      return previous && backgroundJob(previous) !== backgroundJob(holder)
+      return previous && backgroundJob(previous) !== backgroundJob(holder) ? [ref] : []
     })
     const pids = new Set([...next.values()].map((h) => String(h.pid)))
     for (const k of this.verifiedStarts) if (!pids.has(k.slice(0, k.indexOf(':')))) this.verifiedStarts.delete(k)
     this.holders = next
     this.known = true
     this.arm()
-    if (started.length || gone.length || attachmentChanged) this.deps.onChange(started, gone, attachmentChanged)
+    if (started.length || gone.length || attachmentChanged.length) this.deps.onChange(started, gone, attachmentChanged)
     if (started.length) this.deps.onStarted?.(started.map((ref) => next.get(ref)!))
   }
 

@@ -269,6 +269,7 @@ struct Conversation: View {
                 transcript(page, target: target)
                     .id(page.session.map { Data($0.utf8) })
                 dock(page, target: target)
+                    .reservesHorizontalDrag()
                     .disabled(confirmStop)
                     .layoutPriority(1)
             } else {
@@ -551,6 +552,7 @@ struct Conversation: View {
                             sendLabel: controls == nil ? "Send message" : "Queue follow-up",
                             editing: $composing, locked: session.busy,
                             supportsAttachments: controls == nil && page.attachments == true,
+                            macTakesAttachments: page.attachments == true,
                             sendAllowed: !controlsDisabled && !blocked && (controls?.queue ?? true)) {
                 submit(controls == nil ? "reply" : "queue", target)
             }.id(ObjectIdentifier(session.composer))
@@ -851,6 +853,7 @@ private struct MobileQuestionForm: View {
                     if question.freeText {
                         TextField(question.options.isEmpty ? "Your answer" : "Other answer", text: $answers[index].text, axis: .vertical)
                             .textFieldStyle(.roundedBorder)
+                            .reservesHorizontalDrag()
                             .onChange(of: answers[index].text) { _, value in
                                 if !question.multiSelect && !value.isEmpty { answers[index].choices = [] }
                             }

@@ -5,6 +5,8 @@ import { managedDate } from './ManagedScheduleFields'
 import styles from './ManagedRunHistory.module.css'
 
 const OUTCOME: Record<ManagedOutcome, string> = {
+  quiet: 'No new Slack messages',
+  filtered: 'No match in Slack',
   starting: 'Starting',
   handed_off: 'Handed off',
   completed: 'Parent turn completed',
@@ -13,6 +15,8 @@ const OUTCOME: Record<ManagedOutcome, string> = {
 }
 
 const LEGACY_OUTCOME: Record<NonNullable<ManagedState['lastAttempt']>, string> = {
+  quiet: OUTCOME.quiet,
+  filtered: OUTCOME.filtered,
   preparing: 'Preparing',
   sent: 'Sent to session',
   failed: 'Failed',

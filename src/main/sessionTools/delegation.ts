@@ -2,7 +2,7 @@ import { CODEX_COMMANDS } from '../../shared/commands'
 import type { DatabaseSync } from 'node:sqlite'
 import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, HIDDEN_KEY, parseAgentDefault, parseHidden } from '../../shared/agents'
 import type { UserMessage } from '../../shared/attachments'
-import { DELEGATION_KEY, type DelegationRole, delegationRoles, delegationRunKey, isDelegationStrategy, parseDelegation } from '../../shared/delegation'
+import { DELEGATION_KEY, type DelegationLimits, type DelegationRole, delegationRoles, delegationRunKey, isDelegationStrategy, parseDelegation } from '../../shared/delegation'
 import { catalog, controllable, effectiveModelVisibility, modelKey, modelShown, MODELS_SHOWN_KEY, parseShown } from '../../shared/models'
 import { runLink } from '../../shared/orbitLinks'
 import { DELEGATION_OPENER } from '../../shared/orbitContext'
@@ -65,7 +65,7 @@ function policy(db: DatabaseSync, run: Run, { providerShown, routerAvailable }: 
     const rate = standardRates(m.provider, m.id)
     return [{ provider: m.provider, model: m.id, roles: allowed, ...(rate && { usdPerMillion: [rate.input, rate.output] }) }]
   })
-  return { strategy, models, selfReview: roles(run.model, run.provider).includes('review') }
+  return { strategy, models, selfReview: roles(run.model, run.provider).includes('review'), limits: settings.limits }
 }
 
 type Plan = NonNullable<ReturnType<typeof policy>>
@@ -76,8 +76,8 @@ function eligible(plan: Plan, choice: Pick<Run, 'provider' | 'model'>, role: Rol
 
 // A repair belongs to the original request. Only the lead knows which assignment produced a failure.
 function repairInstructions(db: DatabaseSync, lead: Run, requestSeq: number, plan: Plan): string {
-  const executors = stmt(db, "SELECT run_id FROM delegation_workers WHERE lead_id = ? AND seq = ? AND role = 'execute' AND corrected = 0")
-    .all(lead.id, requestSeq).flatMap(({ run_id }) => {
+  const executors = stmt(db, "SELECT run_id FROM delegation_workers WHERE lead_id = ? AND seq = ? AND role = 'execute' AND corrected < ?")
+    .all(lead.id, requestSeq, plan.limits.followUps).flatMap(({ run_id }) => {
       const run = getRun(db, String(run_id))
       const link = run && runLink(run)
       return run && link && run.status === 'idle' && eligible(plan, run, 'execute') ? [link] : []
@@ -116,16 +116,27 @@ export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessa
     ...(session?.shift ? ["Keep workers in this task's folder. Wait for their results and finish review before ending your turn."] : []),
     `Use only Orbit ${START_TOOL} for delegation, never native subagents. Give automatic workers an exact provider, model and role (execute or review). Supply a self-contained prompt with scope, constraints and checks. Share only necessary context. Never assign overlapping writes.`,
     ...(!session?.shift && !message.shiftRepair ? ['When the user names a model, family or provider for a side session, pass that name as model and any project they named as folder: their words approve it, and this policy does not apply to it.'] : []),
-    'At most two concurrent workers and four total per request. Each worker can receive one follow-up.',
+    limitsText(plan.limits),
     ...(message.shiftRepair ? [] : ['Prefer the least costly capable executor.']),
     ...(balanced ? [] : [
       'Define acceptance criteria and important edge cases first. Keep trivial, tightly coupled or already cached work local. Avoid duplicating worker context.',
       `Use wait=true or ${WAIT_TOOL}.`,
-      ...(message.shiftRepair ? [] : [`Return failed checks to the same executor via ${SEND_TOOL} once, then resolve or report blockers yourself.`]),
+      ...(message.shiftRepair ? [] : [`Return failed checks to the same executor via ${SEND_TOOL}, then resolve or report blockers yourself.`]),
       plan.selfReview ? 'Independently verify the result against the original request before answering.' : 'For delegated work use an eligible review worker to independently check the result before answering. If none is available, work directly.',
     ]),
     'Allowed new workers with standard input/output USD per million tokens where known. If none fit, work directly. ' + JSON.stringify(models),
   ])
+}
+
+const times = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const NO_FOLLOW_UPS = 'Workers take no follow-ups.'
+
+/** The worker limits as the lead reads them. */
+function limitsText({ total, concurrent, followUps }: DelegationLimits): string {
+  const follow = followUps
+    ? `Each worker can receive ${times(followUps, 'follow-up', 'follow-ups')} via ${SEND_TOOL}: redirect or correct a worker that way rather than starting a new one.`
+    : NO_FOLLOW_UPS
+  return `At most ${times(concurrent, 'concurrent worker', 'concurrent workers')} and ${total} total per request. ${follow}`
 }
 
 function withPolicy(message: UserMessage, lines: string[]): UserMessage {
@@ -147,12 +158,16 @@ export function workerStartGuard(db: DatabaseSync, run: Run, availability: Avail
   return () => {
     const parent = getRun(db, child.lead_id)
     if (!parent) throw new Error('The lead is gone.')
-    authorizeWorker(db, parent, run, child.role, availability, signal, run.id)
+    authorizeWorker(db, parent, run, child.role, availability, signal, run.id, true)
   }
 }
 
 /** Enforced inside the card's serialized start/send, again when the new run is committed. */
-export function authorizeWorker(db: DatabaseSync, lead: Run, choice: Pick<AgentChoice, 'model' | 'provider'>, requested: unknown, availability: Availability, signal?: AbortSignal, targetId?: string) {
+/** `starting`: the check of `targetId`'s own start (workerStartGuard), which spends no follow-up. */
+export function authorizeWorker(
+  db: DatabaseSync, lead: Run, choice: Pick<AgentChoice, 'model' | 'provider'>, requested: unknown, availability: Availability,
+  signal?: AbortSignal, targetId?: string, starting = false,
+) {
   assertNotWorker(db, lead.id)
   const active = turn(db, lead.id)
   const seq = active?.seq
@@ -177,14 +192,18 @@ export function authorizeWorker(db: DatabaseSync, lead: Run, choice: Pick<AgentC
   const requestSeq = active.requestSeq
   if (!targetId && seq !== requestSeq && role === 'execute') throw new Error('Send the repair to the original executor or fix it yourself.')
   if (targetId) {
-    if (!previous || previous.lead_id !== lead.id || previous.seq !== requestSeq || previous.corrected) {
-      throw new Error('Only one follow-up to a worker from this request is allowed.')
+    if (!previous || previous.lead_id !== lead.id || previous.seq !== requestSeq) {
+      throw new Error('Only workers from this request take follow-ups.')
+    }
+    if (!starting && previous.corrected >= plan.limits.followUps) {
+      const taken = plan.limits.followUps ? `This worker already took ${times(plan.limits.followUps, 'follow-up', 'follow-ups')}, the most for one request.` : NO_FOLLOW_UPS
+      throw new Error(`${taken} Finish with its result or do the rest yourself.`)
     }
   } else {
     const count = stmt(db, 'SELECT count(*) AS n FROM delegation_workers WHERE lead_id = ? AND seq = ?').get(lead.id, requestSeq)
-    if (Number(count?.n) >= 4) throw new Error('Four workers already started for this request. Finish with the available results.')
+    if (Number(count?.n) >= plan.limits.total) throw new Error(`${plan.limits.total} workers already started for this request, the most for one. Finish with the available results.`)
   }
-  return { seq: requestSeq, turnSeq: active.seq, role }
+  return { seq: requestSeq, turnSeq: active.seq, role, limits: plan.limits }
 }
 
 export function isDelegatedWorker(db: DatabaseSync, runId: string) {

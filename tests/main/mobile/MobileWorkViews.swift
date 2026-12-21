@@ -73,7 +73,7 @@ struct MobileWorkView: View {
                 .refreshable { await read(page) }
             if response?.status == "ok", section == .tasks {
                 MessageComposer(draft: device.work.draft, prompt: "Add a task", sendLabel: "Save task", editing: $editing,
-                                locked: locked, supportsAttachments: false, sendAllowed: true) {
+                                locked: locked, supportsAttachments: false, macTakesAttachments: true, sendAllowed: true) {
                     let request = Request(action: "workTaskAdd", id: UUID().uuidString, text: device.work.draft.text)
                     Task { await device.submitWork(request) }
                 }.padding(.horizontal, 14).padding(.bottom, 6)

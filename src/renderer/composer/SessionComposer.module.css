@@ -23,13 +23,17 @@
 .dock {
   --rim: var(--gap-xl);
   --curve: var(--border-radius-md);
-  --outset: calc(var(--rim) + var(--border-width-thin));
-  --rise: 44px;
+  --band-height: var(--usage-height, 48px);
+  anchor-name: --prompt-dock;
   position: relative;
   container-type: inline-size;
   flex: none;
   padding: calc(var(--padding-lg) + var(--rim)) 0 var(--padding-xl);
   box-shadow: 0 -10px 12px -4px var(--bg-base);
+}
+
+.dock .wrap {
+  position: relative;
 }
 
 .dock .surface {
@@ -49,11 +53,11 @@
   --fg-system-destructive: var(--footer-error);
 }
 
-/* The band follows the bottom of the box even with a note below it. The raised middle and two
-   inside corners follow the box itself, so growing a draft needs no measurements. */
+/* Usage sets the band's height, even when the prompt has a note beneath it. The raised middle
+   follows the top of the prompt, and the two inside corners meet the top of the band. */
 .dock:has(.surface)::after,
-.dock .surface::before,
-.dock .surface::after {
+.dock .wrap::before,
+.dock .wrap::after {
   content: '';
   position: absolute;
   z-index: -1;
@@ -61,21 +65,23 @@
 }
 
 .dock:has(.surface)::after {
+  anchor-name: --usage-band;
+  inset: auto 0 0;
+  height: var(--band-height);
+  background: var(--footer-bg);
+}
+
+.dock .wrap::after {
   position-anchor: --prompt;
-  inset: calc(anchor(bottom) - var(--rise)) 0 0;
+  inset: calc(anchor(top) - var(--rim)) calc(-1 * var(--rim)) calc(-1 * var(--padding-xl));
+  border-radius: calc(var(--border-radius-md) + var(--rim)) calc(var(--border-radius-md) + var(--rim)) 0 0;
   background: var(--footer-bg);
 }
 
-.dock .surface::before {
-  inset: calc(-1 * var(--outset));
-  border-radius: calc(var(--border-radius-md) + var(--rim));
-  background: var(--footer-bg);
-}
-
-.dock .surface::after {
+.dock .wrap::before {
   --stop: transparent calc(var(--curve) - 0.5px), var(--footer-bg) var(--curve);
-  inset-inline: calc(-1 * (var(--outset) + var(--curve)));
-  bottom: calc(var(--rise) - var(--border-width-thin));
+  inset-inline: calc(-1 * (var(--rim) + var(--curve)));
+  bottom: calc(var(--band-height) - var(--padding-xl));
   height: var(--curve);
   background:
     radial-gradient(circle at top left, var(--stop)) left,
@@ -86,16 +92,8 @@
 
 /* Fit the curve inside the page padding when the 800px measure fills the pane. */
 @container (width < 820px) {
-  .dock .surface {
+  .dock .wrap {
     --curve: calc(var(--padding-2xl) - var(--rim));
-  }
-}
-
-/* Room for two rows of figures in the smaller gutter (UsageCorner). */
-@container (1120px <= width < 1440px) {
-  .dock:has(.surface)::after,
-  .dock .surface {
-    --rise: 60px;
   }
 }
 

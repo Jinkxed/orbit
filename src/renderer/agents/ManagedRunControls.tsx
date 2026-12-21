@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useImperativeHandle, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarClock, FolderOpen } from 'lucide-react'
-import { managedModelError, type ManagedBridge, type ManagedCadence } from '../../shared/managedRuns'
+import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import type { OrbitBridge } from '../../shared/types'
@@ -9,20 +9,23 @@ import { useAction } from '../state/useAction'
 import boardStyles from '../board/Board.module.css'
 import styles from './ManagedAgents.module.css'
 import { ManagedRunHistory } from './ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, ManagedDays, managedDate, ManagedEffort, ManagedRepeat } from './ManagedScheduleFields'
+import { MANAGED_SESSION_CHANGE, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat } from './ManagedScheduleFields'
 import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
 export function ManagedRunControls({
-  api, id, revision, changed, onChange, openRun,
+  api, id, revision, changed, onChange, openRun, refreshRef, onDirty,
 }: Revision & {
   api: ManagedBridge
   changed: boolean
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
+  refreshRef?: Ref<() => Promise<void>>
+  onDirty?: (dirty: boolean) => void
 }) {
-  const { state, readError } = useManagedState(api, { id, revision }, onChange)
-  const [form, setForm] = useState<{ token: string | null; folder: string; model: string; effort: string | null; time: string; cadence: ManagedCadence; days: number[] }>()
+  const { state, readError, refresh } = useManagedState(api, { id, revision }, onChange)
+  useImperativeHandle(refreshRef, () => refresh, [refresh])
+  const [form, setForm] = useState<{ token: string | null; folder: string; model: string; effort: string | null } & ReturnType<typeof timingForm>>()
   const [confirmReset, setConfirmReset] = useState(false)
   const settings = useAction()
   const launch = useAction()
@@ -34,21 +37,20 @@ export function ManagedRunControls({
   const model = form?.model ?? savedModel
   const savedEffort = saved?.effort ?? null
   const effort = form ? form.effort : savedEffort
-  const time = form?.time ?? saved?.time ?? ''
-  const cadence = form?.cadence ?? saved?.cadence ?? 'daily'
-  const days = form?.days ?? saved?.days ?? []
-  const custom = cadence === 'custom'
+  const fields = form ?? timingForm(saved)
+  const { time, cadence, days, cron, slackCheck } = fields
+  const schedule = scheduleEdit(fields, saved)
   const options = state?.models.map((m) => ({ value: modelKey(m.provider, m.id), label: PROVIDER_NAME[m.provider] + ' · ' + m.label })) ?? []
   const selected = state?.models.find((m) => modelKey(m.provider, m.id) === model)
   options.unshift({ value: '', label: 'Choose a model' })
   if (model && !selected && saved && model === savedModel) options.push({ value: model, label: PROVIDER_NAME[saved.provider] + ' · ' + saved.model + ' (unavailable)' })
   const newSession = folder !== (saved?.folder ?? '') || model !== savedModel || effort !== savedEffort
-  const dirty = newSession || time !== (saved?.time ?? '') || cadence !== (saved?.cadence ?? 'daily') ||
-    (custom && days.join() !== saved?.days?.join())
+  const dirty = newSession || schedule.dirty
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty])
   const stale = !saved?.approved
   const formStale = !!form && form.token !== token
   const edit = (patch: Partial<Omit<NonNullable<typeof form>, 'token'>>) =>
-    setForm({ token: form ? form.token : token, folder, model, effort, time, cadence, days, ...patch })
+    setForm({ token: form ? form.token : token, folder, model, effort, time, cadence, days, cron, slackCheck, ...patch })
   const modelError = model ? managedModelError(selected, effort) : null
   const error = readError ?? settings.error ?? modelError ?? state?.error ?? launch.error
   const ready = !dirty && !changed && !stale && !formStale && !readError && !modelError
@@ -87,29 +89,31 @@ export function ManagedRunControls({
             </div>
           )}
           <div className={styles.executionSettings}>
-            <label>
+            {cadence !== 'cron' && cadence !== 'half-hour' && <label>
               Schedule time
               <Input type="time" value={time} onChange={(e) => edit({ time: e.target.value })} disabled={settings.busy} />
-            </label>
+            </label>}
             <div className={styles.executionField}>
               Repeat
               <ManagedRepeat cadence={cadence} disabled={settings.busy} onChange={(cadence) => edit({ cadence })} />
             </div>
           </div>
         </div>
-        {custom && <ManagedDays days={days} disabled={settings.busy} onChange={(days) => edit({ days })} />}
+        {cadence === 'cron' && <ManagedCron value={cron} disabled={settings.busy} onChange={(cron) => edit({ cron })} />}
+        {cadence === 'custom' && <ManagedDays days={days} disabled={settings.busy} onChange={(days) => edit({ days })} />}
+        <SlackFields value={slackCheck} disabled={settings.busy} onChange={slackCheck => edit({ slackCheck })} />
         <span>{state.timeZone}</span>
         <Text variant="body-sm" tone="tertiary">
-          Uses Auto permissions. Scheduled checks run while Orbit is open, with one catch-up on a scheduled day.
+          Uses Auto permissions. Scheduled checks run while Orbit is open, catching up only the latest missed time today.
         </Text>
         {changed && <span>Save your draft changes before approving this revision. {saved?.enabled && 'The approved revision remains scheduled until you save or pause.'}</span>}
         {formStale && <span>Run settings changed while you were editing. <Button hierarchy="ghost" onClick={() => setForm(undefined)}>Reload settings</Button></span>}
         {newSession && state.runId && <span>{MANAGED_SESSION_CHANGE}</span>}
         <div className={styles.actions}>
           {(!saved || stale || dirty) && (
-            <Button hierarchy="secondary" disabled={changed || !selected || !!modelError || !folder || (custom && !days.length) || settings.busy || formStale || !!readError}
+            <Button hierarchy="secondary" disabled={changed || !selected || !!modelError || !folder || schedule.invalid || settings.busy || formStale || !!readError}
               onClick={() => selected && void settings.run(async () => {
-                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, time: time || null, cadence, ...(custom && { days }) })
+                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing })
                 setForm(undefined)
               })}>
               Approve revision {revision}
@@ -119,7 +123,7 @@ export function ManagedRunControls({
             <Button hierarchy="secondary" disabled={settings.busy}
               onClick={() => void settings.run(() => api.schedule(ref, saved.token, false))}>Pause schedule</Button>
           )}
-          {saved && !saved.enabled && saved.time && (
+          {saved && !saved.enabled && hasManagedSchedule(saved) && (
             <Button hierarchy="secondary" disabled={!ready || settings.busy || !selected}
               onClick={() => void settings.run(() => api.schedule(ref, saved.token, true))}>Enable schedule</Button>
           )}
@@ -131,7 +135,7 @@ export function ManagedRunControls({
         <div role="status">
           {saved?.approved ? `Approved revision ${saved.revision}` : 'Awaiting approval'}
           {saved?.enabled && state.nextAt !== null ? ' · Next run ' + managedDate(state.nextAt, state.timeZone)
-            : saved?.time ? ' · Schedule paused' : ' · No schedule'}
+            : saved && hasManagedSchedule(saved) ? ' · Schedule paused' : ' · No schedule'}
           {state.status && ' · ' + state.status}
           {dirty && saved && ' · Saved folder: ' + saved.folder}
         </div>

@@ -252,6 +252,48 @@ describe('createUsageService', () => {
     expect(t.fetchers.claude).toHaveBeenCalledTimes(3)
   })
 
+  it('coalesces hidden turns per provider on show, including a timer armed before hide', async () => {
+    let active = true
+    const { service, fetchers } = make({ active: () => active, now: Date.now })
+    service.turnEnded('claude')
+    active = false
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS)
+    service.turnEnded('gemini')
+    service.turnEnded('claude')
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS * 2)
+    service.resume()
+    for (const read of Object.values(fetchers)) expect(read).not.toHaveBeenCalled()
+    active = true
+    service.resume()
+    expect(fetchers.claude).toHaveBeenCalledTimes(1)
+    expect(fetchers.gemini).toHaveBeenCalledTimes(1)
+    expect(fetchers.codex).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS)
+    service.resume()
+    expect(fetchers.claude).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the visible post-turn delay across a periodic read', async () => {
+    const { service, fetchers } = make({ now: Date.now })
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS - 1000)
+    service.turnEnded('claude')
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS)
+    expect(fetchers.claude).toHaveBeenCalledTimes(2)
+    expect(fetchers.gemini).toHaveBeenCalledTimes(1)
+  })
+
+  it('a full catch-up also serves a turn that ended just before show', async () => {
+    let active = false
+    const { service, fetchers, onChange } = make({ active: () => active, now: Date.now })
+    await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS)
+    service.turnEnded('claude')
+    active = true
+    service.resume()
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS)
+    for (const read of Object.values(fetchers)) expect(read).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
   it('skips the periodic read while Orbit is out of view, and catches up when it comes back', async () => {
     let active = true
     const t = make({ active: () => active, now: () => Date.now() })

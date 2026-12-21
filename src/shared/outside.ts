@@ -181,13 +181,16 @@ const needsYouPlacement = (
  * board; a done mark does not move it.
  */
 export function sessionPlacement(row: OutsideRow, now: number, pinned = false): Placement | null {
+  // A live composer request still needs a decision. Keep a saved Done check reversible.
+  const done = !!row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)
+  if (row.managedReview) return { ...needsYouPlacement('approval'), done }
   const at = Date.parse(activityAt(row))
   const quiet = now - at
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
   if (!assistant) {
     if (quiet >= PREVIOUS_MS && !pinned) return null
     // Marked done and nothing since (listed or recorded): Chad is finished with it, so it is previous work, unless pinned.
-    if (row.markedDoneAt && Date.parse(row.markedDoneAt) >= workedAt(row)) {
+    if (done) {
       return { column: pinned ? 'recent' : 'previous', unseen: false, done: true, background: 0 }
     }
   }
@@ -320,11 +323,24 @@ export function familyOf(families: SessionFamily[], id: string): SessionFamily |
  * those whose parent chain runs through it for a side session, none for a session not in the family.
  */
 export function sideSessionsUnder(family: SessionFamily, id: string): OutsideRow[] {
-  const byId = new Map(family.children.map((c) => [c.row.id, c.row]))
-  const under = (row: OutsideRow): boolean => {
-    // Each step is a family member, so the walk is at most the family long (sessionFamilies leaves no loop in it).
-    for (let parent = row.parentId; parent; parent = byId.get(parent)?.parentId ?? null) if (parent === id) return true
+  return descendants(family.children.map((c) => c.row), id)
+}
+
+/** An open parent can be older than the board's cutoff. Follow recorded links even through quiet ancestors. */
+export function managedReviewsUnder(rows: OutsideRow[], id: string): OutsideRow[] {
+  const reviews = rows.filter(row => row.managedReview && row.id !== id)
+  return reviews.length ? descendants(rows, id, reviews) : []
+}
+
+function descendants(rows: OutsideRow[], id: string, candidates = rows): OutsideRow[] {
+  const parents = new Map(rows.map(row => [row.id, row.parentId]))
+  return candidates.filter(row => {
+    let parent = row.parentId
+    // A malformed cycle cannot take more steps than there are rows.
+    for (let left = parents.size; parent && left > 0; left--) {
+      if (parent === id) return true
+      parent = parents.get(parent) ?? null
+    }
     return false
-  }
-  return family.children.map((c) => c.row).filter(under)
+  })
 }

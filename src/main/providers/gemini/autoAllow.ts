@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { isDeepStrictEqual } from 'node:util'
 import { isRecord } from '../../../shared/guards'
 import { isInside } from '../../paths'
-import { isProtected } from '../../protectedPaths'
+import { inDataRoot, isProtected } from '../../protectedPaths'
 
 /**
  * The edit tools agy offers over ACP that `auto` may allow in-band, with every raw-input key each one sends and what
@@ -82,7 +82,7 @@ function inside(root: string, path: string): string[] | null {
  * Whether `auto` may allow a permission request in-band: a known edit tool whose every named file is inside one of the
  * run's folders (its main folder and its extra folders) once symlinks are resolved on both sides (agy reports one file
  * as /tmp/... and /private/tmp/... in one request on macOS) and is not a protected config or hook location, by its real
- * path or as written within any of them (a link named .git counts).
+ * path or as written within any of them (a link named .git counts), nor in Orbit's data root (inDataRoot).
  */
 export async function autoAllowsEdit(folders: readonly string[], call: unknown): Promise<boolean> {
   const paths = editPaths(call)
@@ -95,7 +95,7 @@ export async function autoAllowsEdit(folders: readonly string[], call: unknown):
   const reals = await Promise.all(unique.map(realLocation))
   return unique.every((path, i) => {
     const real = reals[i] ?? null
-    if (real === null) return false
+    if (real === null || inDataRoot(real)) return false
     const at = roots.some((r) => {
       const segments = r.real === null ? null : inside(r.real, real)
       return segments !== null && !isProtected(segments)

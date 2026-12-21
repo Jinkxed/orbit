@@ -14,7 +14,9 @@ it('binds the QR, owner consent and the new address to one authenticated peer', 
     const read = { action: 'read' }
     const result = await e.receive('a', pair)
     expect(result.code).toMatch(/^\d{6}$/)
-    expect(await e.receive('b', pair)).toEqual({ status: 'denied' })
+    // The same device retrying its own request keeps the invite.
+    expect(await e.receive('a', pair)).toEqual({ status: 'denied' })
+    expect(e.contested).toBe(false)
     expect(await e.receive('a', claim)).toEqual({ status: 'waiting' })
     expect(await host.handle('a', read)).toEqual({ status: 'denied' })
     expect(await e.approve('wrong', async () => 'unused')).toBe('retry')
@@ -44,6 +46,25 @@ it('fails closed after three mistakes or revocation during listener startup', as
         e.revoke()
         return 'secret'
       })).toBe('denied')
+      expect(await host.handle('a', { action: 'read' })).toEqual({ status: 'denied' })
+    }
+  } finally { host.dispose() }
+})
+
+it('revokes the invite for both devices when a second device presents the valid token', async () => {
+  const host = await pilot()
+  try {
+    for (const stage of ['code', 'approved'] as const) {
+      const e = enrollment(host)
+      const pair = { action: 'pair', text: e.token }
+      const { code } = await e.receive('a', pair)
+      if (stage === 'approved') expect(await e.approve(code!, async peer => peer + '-only')).toBe('approved')
+      expect(await e.receive('b', pair)).toEqual({ status: 'denied' })
+      expect(e.contested).toBe(true)
+      expect(await e.approve(code!, async () => 'unused')).toBe('denied')
+      expect(await e.receive('a', { action: 'claim' })).toEqual({ status: 'denied' })
+      expect(await e.receive('b', { action: 'claim' })).toEqual({ status: 'denied' })
+      expect(await e.receive('a', pair)).toEqual({ status: 'denied' })
       expect(await host.handle('a', { action: 'read' })).toEqual({ status: 'denied' })
     }
   } finally { host.dispose() }

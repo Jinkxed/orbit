@@ -123,10 +123,8 @@ export function formatTime(d: Date): string {
 
 const sameDay = (a: Date, b: Date): boolean => a.toDateString() === b.toDateString()
 
-/** How long ago, briefly: "Just now", "5m ago", "3h ago", "Yesterday", else the date ("Nov 20"). */
-export function formatAgo(iso: string, now: Date | number): string {
-  const then = new Date(iso)
-  const at = new Date(now)
+/** The changing part of an age label. Once it shows the calendar date, only the timestamp matters. */
+function relativeAge(then: Date, at: Date): string | null {
   const mins = Math.floor((at.getTime() - then.getTime()) / 60_000)
   if (mins < 1) return 'Just now'
   if (mins < 60) return `${mins}m ago`
@@ -134,7 +132,19 @@ export function formatAgo(iso: string, now: Date | number): string {
   const yesterday = new Date(at)
   yesterday.setDate(at.getDate() - 1)
   if (sameDay(then, yesterday)) return 'Yesterday'
-  return then.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return null
+}
+
+/** Whether an unchanged timestamp still has the same label, without formatting a fixed date twice. */
+export function sameAge(iso: string, before: number, after: number): boolean {
+  const then = new Date(iso)
+  return relativeAge(then, new Date(before)) === relativeAge(then, new Date(after))
+}
+
+/** How long ago, briefly: "Just now", "5m ago", "3h ago", "Yesterday", else the date ("Nov 20"). */
+export function formatAgo(iso: string, now: Date | number): string {
+  const then = new Date(iso)
+  return relativeAge(then, new Date(now)) ?? then.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
 /** A time for today ("3:05 PM"), else with its date ("Nov 20, 9:05 AM"). */

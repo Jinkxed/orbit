@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -338,10 +338,20 @@ describe('listFolderFiles outside git', () => {
     expect((await listFolderFiles(above, undefined, { home })).files).toEqual(['me/code/Documents/readme.md', 'me/code/app.ts', 'me/notes.txt'])
   })
 
-  it('walks when git is not installed', async () => {
+  it('runs the git found on PATH, and walks when that git will not list the folder', async () => {
     const folder = plain()
     write(folder, 'one.ts', 'sub/two.ts')
-    expect(await listFolderFiles(folder, undefined, { bin: join(folder, 'no-such-git') })).toEqual({ files: ['one.ts', 'sub/two.ts'], truncated: false })
+    // A git outside the folder that says, as git does outside a repository, that it will not list it.
+    const bin = plain()
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$@" >> '${join(bin, 'ran')}'\necho 'fatal: not a git repository' >&2\nexit 128\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`)
+    try {
+      expect(await listFolderFiles(folder)).toEqual({ files: ['one.ts', 'sub/two.ts'], truncated: false })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(readFileSync(join(bin, 'ran'), 'utf8')).toMatch(/ ls-files /)
   })
 
   it('stops at max with truncated, and an exact fit is not truncated', async () => {

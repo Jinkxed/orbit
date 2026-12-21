@@ -62,9 +62,11 @@ export function setWorkFolder(db: DatabaseSync, nativeRef: string, started: stri
 }
 
 /** Drops the working folders of Claude sessions not in `listed` (native refs: those still followed); true when any went. */
-export function pruneWorkFolders(db: DatabaseSync, listed: readonly string[]): boolean {
+export function pruneWorkFolders(db: DatabaseSync, listed: readonly string[], removed?: Set<string>): boolean {
   const sql = "DELETE FROM session_work_folders WHERE provider = 'claude' AND native_ref NOT IN (SELECT value FROM json_each(?))"
-  return Number(stmt(db, sql).run(JSON.stringify(listed)).changes) > 0
+  const rows = stmt(db, `${sql} RETURNING native_ref`).all(JSON.stringify(listed))
+  for (const row of rows) removed?.add(String(row.native_ref))
+  return rows.length > 0
 }
 
 /**

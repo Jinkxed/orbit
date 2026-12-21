@@ -4,7 +4,7 @@ import { App } from '../../src/renderer/App'
 import { NotificationBell } from '../../src/renderer/NotificationBell'
 import { createFixtureBridge, sampleReleases, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { todayLocal } from '../../src/shared/dates'
-import { type OrbitNotification, updateNotification } from '../../src/shared/notifications'
+import { type OrbitNotification, updateNotification, type SendingNotification } from '../../src/shared/notifications'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 
@@ -47,7 +47,7 @@ type BellProps = Parameters<typeof NotificationBell>[0]
 
 /** The bell on `bridge`, each handler a no-op unless `props` gives one. */
 const renderOn = (bridge: BellProps['bridge'], props: Partial<Omit<BellProps, 'bridge'>> = {}) =>
-  render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} {...props} />)
+  render(<NotificationBell bridge={bridge} onAllReleaseNotes={() => {}} onSettings={() => {}} onSessionOpened={() => {}} onInstallUpdate={async () => {}} {...props} />)
 
 async function renderBell(notifications: OrbitNotification[], onAllReleaseNotes = () => {}, onSessionOpened = () => {}) {
   const bridge = createFixtureBridge({ notifications })
@@ -103,6 +103,29 @@ describe('NotificationBell', () => {
     vi.spyOn(bridge.notifications, 'markAllRead').mockRejectedValueOnce(new Error('database is locked'))
     fireEvent.click(bell())
     expect(await within(panel()!).findByRole('alert')).toHaveTextContent('Could not mark them read: database is locked')
+  })
+
+  it("a setting that started sending content shows what is sent, and opens the Settings page that turns it off", async () => {
+    const sending: SendingNotification = {
+      id: 'sending:3',
+      kind: 'sending',
+      title: 'Claude remote control is on',
+      body: 'Anthropic now keeps them. Turn it off in Settings > Providers.',
+      section: 'providers',
+      at: new Date().toISOString(),
+      read: false,
+    }
+    const onSettings = vi.fn()
+    const bridge = createFixtureBridge({ notifications: [sending] })
+    renderOn(bridge, { onSettings })
+    await act(async () => {})
+    expect(bell()).toHaveAccessibleName('Notifications, 1 unread')
+    fireEvent.click(bell())
+    const row = within(panel()!).getByRole('button', { name: /Claude remote control is on/ })
+    expect(row).toHaveTextContent('Anthropic now keeps them. Turn it off in Settings > Providers.')
+    fireEvent.click(row)
+    expect(onSettings).toHaveBeenCalledExactlyOnceWith('providers')
+    expect(panel()).toBeNull()
   })
 
   it('with nothing to show, says so', async () => {

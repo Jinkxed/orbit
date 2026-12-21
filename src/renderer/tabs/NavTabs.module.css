@@ -79,44 +79,18 @@
   gap: var(--padding-lg);
 }
 
-/* Untitled windows give the tabs and controls separate rows when they cannot share one. */
+/* Give the tabs and controls separate rows when they cannot share one. */
 @media (max-width: 680px) {
-  .strip:not([data-titled]) {
+  .strip {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
 
-  .strip:not([data-titled]) .stripRight {
+  .strip .stripRight {
     margin: 0 0 var(--padding-sm) calc(var(--padding-2xl) - var(--strip-start));
   }
 }
 
-/* While a session's thread shows, its title sits in the window's center: equal columns either side keep it centered
-   whatever the tabs and controls take, and the tabs scroll within theirs. */
-.strip[data-titled] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  /* No padding, so the columns are even about the window's center; the strip's insets move onto its ends. */
-  padding-inline: 0;
-}
-
-.strip[data-titled] .tabs {
-  justify-self: start;
-  max-width: calc(100% - var(--strip-start));
-  margin-left: var(--strip-start);
-}
-
-/* The title, centered on its own in the middle column. */
-.stripCenter {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-/* The column right of the title: what sits beside the title (the "+N side sessions"), then the end. Both take room in
-   it, so they never overlap; when it runs short, search narrows. Equal columns keep the title centered as either comes
-   and goes. No transform here: one would make a stacking context and trap a raised panel opened from the aside (the
-   side-session list) under the thread. */
 .stripRight {
   display: flex;
   align-items: center;
@@ -124,20 +98,9 @@
   min-width: 0;
 }
 
-.strip[data-titled] .stripRight {
-  margin-right: var(--padding-2xl);
-}
-
 .stripRight .end {
   min-width: 0;
   margin-left: auto;
-}
-
-.stripAside {
-  position: relative;
-  display: flex;
-  flex: none;
-  align-items: center;
 }
 
 /* Search gives up width first when the strip runs short, down to its icon; the controls after it keep theirs. */
@@ -150,22 +113,6 @@
 .search.search > * {
   flex-shrink: 1;
   min-width: 0;
-}
-
-.stripTitle {
-  composes: title;
-  max-width: min(480px, 40vw);
-  margin: 0;
-}
-
-/* A cut title takes the pointer (out of the window's drag region) so its tooltip can show the whole title. */
-.stripTitle[data-clipped] {
-  -webkit-app-region: no-drag;
-}
-
-/* The open session's tickets before its title: the title is running text, so the gap a flex row gives is a margin. */
-.stripMark {
-  margin-right: var(--gap-sm);
 }
 
 /* Left rail: a column ruled off from the content. Its width is its style (railSize.ts): as wide as Chad dragged it, or

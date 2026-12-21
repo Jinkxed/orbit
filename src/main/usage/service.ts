@@ -27,7 +27,7 @@ export interface UsageServiceDeps {
   /** Called when the snapshot changes: once per refresh that changed any reading or checked time, once per push. */
   onChange(): void
   /**
-   * Whether Chad can see Orbit now (a window shown and not minimized). The periodic read skips while he cannot, and
+   * Whether Chad can see Orbit now (a window shown and not minimized). Periodic and post-turn reads skip while he cannot, and
    * resume() catches up when he is back. Always true when not given.
    */
   active?(): boolean
@@ -61,7 +61,7 @@ export interface UsageService {
   start(): void
   /**
    * Orbit came back into view: reads every visible provider when the last full read is USAGE_REFRESH_MS old or older,
-   * the reads skipped while it was out of view. Does nothing before start or after stop.
+   * or just the providers whose turn reads were deferred. Does nothing before start or after stop.
    */
   resume(): void
   /**
@@ -95,7 +95,11 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   const reader = createProviderReader<ParsedUsage>({
     fetchers: deps.fetchers,
     land: (provider, outcome) => store(provider, outcome.status === 'fulfilled' ? outcome.value : failed(errorMessage(outcome.reason))),
-    readAll: () => void refresh(),
+    readAll: () => {
+      // A full read covers deferred providers. A visible burst keeps its original timer.
+      if (turnTimer === undefined) turnProviders.clear()
+      void refresh()
+    },
     everyMs: USAGE_REFRESH_MS,
     active: deps.active,
     now,
@@ -164,16 +168,27 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
     return snapshot()
   }
 
+  function readTurns(): void {
+    turnTimer = undefined
+    if (!turnProviders.size || deps.active?.() === false) return
+    const providers = [...turnProviders]
+    turnProviders.clear()
+    void refresh(providers)
+  }
+
+  function resume(): void {
+    if (reader.stopped || deps.active?.() === false) return
+    reader.resume()
+    if (turnTimer === undefined) readTurns()
+  }
+
   function turnEnded(provider: Provider): void {
     if (reader.stopped || !isCliProvider(provider)) return
     turnProviders.add(provider)
-    if (turnTimer !== undefined) return
-    turnTimer = setTimeout(() => {
+    if (deps.active?.() === false) {
+      clearTimeout(turnTimer)
       turnTimer = undefined
-      const providers = [...turnProviders]
-      turnProviders.clear()
-      void refresh(providers)
-    }, TURN_REFRESH_DELAY_MS)
+    } else turnTimer ??= setTimeout(readTurns, TURN_REFRESH_DELAY_MS)
   }
 
   function start(): void {
@@ -188,5 +203,5 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
     return reader.stop()
   }
 
-  return { snapshot, refresh, visibilityChanged, turnEnded, apply, start, resume: () => reader.resume(), stop }
+  return { snapshot, refresh, visibilityChanged, turnEnded, apply, start, resume, stop }
 }

@@ -224,7 +224,8 @@ describe('Board sessions on the fixture bridge', () => {
     expect(runDone).toHaveBeenCalledTimes(1)
     const renameCard = async (title: string, next: string) => {
       const card = await screen.findByRole('listitem', { name: title })
-      fireEvent.click(within(card).getByRole('button', { name: `Rename ${title}` }))
+      fireEvent.click(within(card).getByRole('button', { name: `More actions for ${title}` }))
+      fireEvent.click(within(card).getByRole('menuitem', { name: 'Rename' }))
       const field = within(card).getByRole('textbox', { name: 'Session name' })
       fireEvent.change(field, { target: { value: next } })
       fireEvent.keyDown(field, { key: 'Enter' })
@@ -257,10 +258,12 @@ describe('Board sessions on the fixture bridge', () => {
     const name = dotDisplayName(DOT_PREVIEWS.ready!)
     render(<App bridge={createFixtureBridge(withDotPreview(sampleSeed(), 'ready'))} />)
     const card = await screen.findByRole('listitem', { name })
-    fireEvent.click(within(card).getByRole('button', { name: `Rename ${name}` }))
+    fireEvent.click(within(card).getByRole('button', { name: `More actions for ${name}` }))
+    fireEvent.click(within(card).getByRole('menuitem', { name: 'Rename' }))
     expect(within(card).getByRole('textbox')).toHaveValue(name)
     const other = await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })
-    expect(within(other).getByRole('button', { name: 'Rename Docs site dark mode toggle' })).toBeInTheDocument()
+    fireEvent.click(within(other).getByRole('button', { name: 'More actions for Docs site dark mode toggle' }))
+    expect(within(other).getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
   })
 
   it("the dot's card says when Orbit polls its conversation instead of hearing it live", async () => {

@@ -1,3 +1,5 @@
+import { createRef } from 'react'
+import { deferred } from '../deferred'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { withShiftsPreview } from '../../src/renderer/fixtures/orbit.fixture'
@@ -55,6 +57,18 @@ describe('useShiftRun', () => {
 })
 
 describe('useShiftsState', () => {
+  it('manual refresh follows a newer broadcast and reports its failure', async () => {
+    const { bridge, state, send } = shiftBridge({ run: null })
+    const refresh = createRef<() => Promise<void>>()
+    renderHook(() => useShiftsState(bridge, refresh))
+    const stale = deferred<ShiftsState>()
+    state.mockReturnValueOnce(stale.promise).mockRejectedValueOnce(new Error('offline'))
+    const pending = refresh.current!()
+    send({ kind: 'shifts' })
+    await expect(pending).rejects.toThrow('offline')
+    stale.reject(new Error('late'))
+  })
+
   it('reads the state at once and again on each `shifts` change, and on no other', async () => {
     const shifts = withShiftsPreview({}, null).shifts!
     const current = { run: null, state: { groups: [], queued: [], active: [], past: shifts.runs.slice(1) } as ShiftsState }

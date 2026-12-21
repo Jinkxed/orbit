@@ -1,8 +1,6 @@
-import { Text, TooltipButton, useHoverTooltip, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
+import { Text, TooltipButton, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
 import { Bot, Globe, House, ListTodo, MoonStar, Puzzle, type LucideIcon } from 'lucide-react'
-import type { LinearTicket } from '../../shared/tickets'
-import { TicketMark } from '../board/TicketChip'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
 import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
@@ -38,12 +36,6 @@ export interface NavTabsProps {
   notice?: ReactNode
   /** Search, first at the strip's end (before the notice), spaced as the icons after it. */
   search?: ReactNode
-  /** The open session's title, centered in the top strip while its thread shows; the rail shows none. */
-  title?: string
-  /** The Linear tickets that session created, shown read only before its title. */
-  titleTickets?: LinearTicket[]
-  /** Beside the title, off its right edge so the title stays centered (the open card's "+N side sessions"). */
-  titleAside?: ReactNode
 }
 
 /**
@@ -80,9 +72,6 @@ export function NavTabs({
   controls,
   notice,
   search,
-  title,
-  titleTickets,
-  titleAside,
 }: NavTabsProps) {
   // A picked run's brief is still the Shifts tab.
   const current = view ? viewKey(view.kind === 'shifts' ? SHIFTS : view) : ''
@@ -98,16 +87,9 @@ export function NavTabs({
   /** A tab's tooltip: its name, needed only when the name does not show. */
   const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
-    <div className={styles.strip} data-titled={title ? '' : undefined} data-labels={labels}>
+    <div className={styles.strip} data-labels={labels}>
       <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
-      {title && (
-        <div className={styles.stripCenter}>
-          <StripTitle title={title} tickets={titleTickets} />
-        </div>
-      )}
-      {/* The same element with or without a title, so search keeps its query and focus as a thread opens or closes. */}
       <div className={styles.stripRight}>
-        {title && titleAside && <div className={styles.stripAside}>{titleAside}</div>}
         <div className={styles.end}>
           {search && <div className={styles.search}>{search}</div>}
           {notice}
@@ -213,35 +195,6 @@ function TopTabs({
         )
       })}
     </div>
-  )
-}
-
-/**
- * The open session's title in the strip, cut to fit. Only a title that is cut has a tooltip, the whole title: the strip
- * drags the window, so a cut title alone stops dragging (pointer events reach it), and one that fits keeps dragging and
- * repeats nothing.
- */
-function StripTitle({ title, tickets }: { title: string; tickets?: LinearTicket[] }) {
-  const [clipped, setClipped] = useState(false)
-  // Hover only: the title is not a control and takes no focus; its words are the text itself.
-  const { trigger, tooltip } = useHoverTooltip<HTMLParagraphElement>(clipped ? title : undefined, { focus: false })
-  const { ref } = trigger
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () => setClipped(el.scrollWidth > el.clientWidth)
-    measure()
-    // The strip's width moves with the window and the tabs beside the title.
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(el)
-    return () => observer?.disconnect()
-  }, [ref, title])
-  return (
-    <Text {...trigger} variant="body-emphasis-sm" as="p" className={styles.stripTitle} data-clipped={clipped || undefined} data-strip-title>
-      <TicketMark tickets={tickets} className={styles.stripMark} />
-      {title}
-      {tooltip}
-    </Text>
   )
 }
 

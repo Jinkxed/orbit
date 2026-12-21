@@ -1,8 +1,10 @@
+import type { SendingSection } from './sending'
+
 /**
  * Orbit's own notifications (the bell in the navigation), and the release history the packaged app carries. Each
  * notification has a kind: `release` (what a newly installed version brought), `update` (a downloaded update waiting for
- * a restart) and `session` (a notification about a session: one it sent, or one entering Needs you, the same one macOS
- * shows).
+ * a restart), `session` (a notification about a session: one it sent, or one entering Needs you, the same one macOS
+ * shows) and `sending` (a setting started sending session content to a provider, also shown by macOS).
  */
 
 /** A release Orbit was updated to since it was first installed here, with its notes from the bundled history. */
@@ -70,17 +72,32 @@ export interface SessionNotification {
   needsYou: boolean
 }
 
-const SESSION_PREFIX = 'session:'
+/**
+ * Orbit's notice that a setting started sending session content to a company (SENDING in sending.ts), by whatever
+ * path it changed: what is now sent, to whom, and the Settings page that turns it off.
+ */
+export interface SendingNotification {
+  /** `sending:<n>`, n counted with the session notifications' (they are kept together). */
+  id: string
+  kind: 'sending'
+  title: string
+  body: string
+  /** The Settings page it is turned off on. */
+  section: SendingSection
+  /** When it turned on, ISO. */
+  at: string
+  read: boolean
+}
 
-/** A session notification's id: `session:<n>`. */
-export const sessionNoticeId = (n: number): string => `${SESSION_PREFIX}${n}`
+/** A kept notification's id: `session:<n>` or `sending:<n>`. */
+export const keptNoticeId = (kind: 'session' | 'sending', n: number): string => `${kind}:${n}`
 
-/** A session notification's number, the n in its id (sessionNoticeId). */
-export const sessionNoticeNumber = (n: SessionNotification): number => Number(n.id.slice(SESSION_PREFIX.length))
+/** A kept notification's number, the n in its id (keptNoticeId). */
+export const keptNoticeNumber = (n: SessionNotification | SendingNotification): number => Number(n.id.slice(n.kind.length + 1))
 
 /**
  * What a list of notifications showed, so marking it read stops there and what arrived since stays unread: its newest
- * session notification's number, and its update's version (each null when it showed none).
+ * kept notification's number (a session's or a sending one's), and its update's version (each null when it showed none).
  */
 export interface ShownThrough {
   sessions: number | null
@@ -92,14 +109,14 @@ export function shownThrough(list: readonly OrbitNotification[]): ShownThrough {
   let sessions: number | null = null
   let update: string | null = null
   for (const n of list) {
-    if (n.kind === 'session') sessions = Math.max(sessions ?? 0, sessionNoticeNumber(n))
+    if (n.kind === 'session' || n.kind === 'sending') sessions = Math.max(sessions ?? 0, keptNoticeNumber(n))
     else if (n.kind === 'update') update = n.version
   }
   return { sessions, update }
 }
 
 /** Every kind of notification the bell lists. */
-export type OrbitNotification = ReleaseNotification | UpdateNotification | SessionNotification
+export type OrbitNotification = ReleaseNotification | UpdateNotification | SessionNotification | SendingNotification
 
 /**
  * How a notification looks in the bell and the menu bar's menu, so what waits on Chad stands apart from news: a session
@@ -107,7 +124,9 @@ export type OrbitNotification = ReleaseNotification | UpdateNotification | Sessi
  */
 export type NoticeTone = 'needs-you' | 'session' | 'update' | 'release'
 
-export const noticeTone = (n: OrbitNotification): NoticeTone => (n.kind === 'session' ? (n.needsYou ? 'needs-you' : 'session') : n.kind)
+/** A sending notice is news about Orbit itself, toned as an update is. */
+export const noticeTone = (n: OrbitNotification): NoticeTone =>
+  n.kind === 'session' ? (n.needsYou ? 'needs-you' : 'session') : n.kind === 'sending' ? 'update' : n.kind
 
 /** One published release in the bundled history. */
 export interface Release {

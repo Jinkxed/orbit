@@ -9,7 +9,7 @@ import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './ForYou.module.css'
-import { MoreMenu } from './TodoRow'
+import { MoreMenu } from '../MenuList'
 
 export interface TaskGroupCardProps {
   group: TaskGroup

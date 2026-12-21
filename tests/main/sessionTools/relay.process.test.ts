@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
-import { rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import RELAY from '../../../resources/hooks/orbit-session-tools.pl?raw'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readLines } from '../../../src/main/lines'
 import { sessionToolsFor, sessionToolsServer } from '../../../src/main/sessionTools/launch'
@@ -57,11 +58,9 @@ async function relayInstructions(runId: string, provider: 'claude' | 'codex' = '
   }
 }
 
-const RELAY = resolve(__dirname, '../../../resources/hooks/orbit-session-tools.pl')
-
-/** Starts the relay for run `run`, its output collected. */
-function startRelay(socket: string, run: string) {
-  const child = spawn('/usr/bin/perl', [RELAY, socket, run, '30'], { stdio: ['pipe', 'pipe', 'inherit'] })
+/** Starts the relay for run `run` (or as `server`, a launch's, names it), its output collected. */
+function startRelay(socket: string, run: string, server = { command: '/usr/bin/perl', args: ['-e', RELAY, socket, run, '30'] }) {
+  const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'inherit'] })
   const out: Record<string, unknown>[] = []
   readLines(child.stdout!, (l) => out.push(JSON.parse(l) as Record<string, unknown>))
   const closed = new Promise<number | null>((done) => child.on('close', done))
@@ -121,6 +120,41 @@ describe('the orbit relay a launch names', () => {
     }
     expect(await relayInstructions('run-7', 'claude', true)).toBe(INSTRUCTIONS)
     expect(sessionToolsFor({ runId: 'run-7', sessionTools: true, tools: 'none', chrome: true }, 'codex')).toBeNull()
+  })
+
+  it('carries the relay itself for every provider, and names no file in the data root', () => {
+    for (const provider of ['claude', 'codex', 'gemini'] as const) {
+      const { command, args } = sessionToolsServer('run-7', provider)
+      expect(command).toBe('/usr/bin/perl')
+      expect(args.slice(0, 2)).toEqual(['-e', RELAY])
+      expect(args.slice(2).filter((a) => a.startsWith(home))).toEqual([join(home, 'run', 'tools.sock')])
+    }
+    // Nothing Claude substitutes in a server's args (${VAR} and ${VAR:-default}).
+    expect(RELAY).not.toContain('${')
+  })
+
+  it('as a launch starts it, relays a tool call to Orbit and prints the answer; with Orbit not running, answers with an error', async () => {
+    const socket = join(home, 'run', 'tools.sock')
+    mkdirSync(join(home, 'run'), { recursive: true })
+    const call = { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_side_sessions', arguments: {} } }
+    const launch = () => {
+      const relay = startRelay(socket, 'run-7', sessionToolsServer('run-7', 'claude'))
+      relay.child.stdin!.end(`${JSON.stringify(call)}\n`)
+      return relay
+    }
+    const peer = await capturingPeer(socket)
+    try {
+      const up = launch()
+      expect(await up.closed).toBe(0)
+      expect(up.out).toEqual([{ jsonrpc: '2.0', id: 4, result: {} }])
+      expect(peer.lines).toEqual([`{"orbit":1,"run":"run-7","message":${JSON.stringify(call)}}`])
+    } finally {
+      peer.close()
+    }
+    rmSync(socket, { force: true })
+    const down = launch()
+    expect(await down.closed).toBe(0)
+    expect(down.out).toEqual([{ jsonrpc: '2.0', id: 4, error: { code: -32000, message: expect.stringContaining('Orbit did not answer (it is not reachable; is Orbit running?)') } }])
   })
 
   it('serves Orbit\'s instructions, the same text agy\'s launch appends to its system prompt', async () => {

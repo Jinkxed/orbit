@@ -1,15 +1,15 @@
 // @vitest-environment node
-import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { ApprovalServer, type ApprovalServerDeps } from '../../../src/main/approvals/server'
 import { forwarderCommand } from '../../../src/main/hooks/claudeSettings'
+import type { HookProvider } from '../../../src/shared/approvalHook'
+import { run } from '../../scripts/run'
 import { mkdirSync } from 'node:fs'
 
-const FORWARDER = resolve(__dirname, '../../../resources/hooks/orbit-approval-forwarder.pl')
 
 let root: string
 let socketPath: string
@@ -59,17 +59,21 @@ function fakeClient(line: string): { done: Promise<string>; close(): void } {
 
 const envelope = (provider: string, req: unknown, wait = 30) => JSON.stringify({ orbit: 1, provider, wait, request: req })
 
-/** The real forwarder script under macOS's perl, as the provider runs it. */
-function forward(provider: string, wait: number | string, stdin: string, sock = socketPath, mode = 'approve'): Promise<{ code: number | null; stdout: string; ms: number }> {
+type Ran = { code: number | null; stdout: string; ms: number }
+
+/** An installed hook command, run as Claude runs one (`sh -c`; Codex runs its own the same way), `stdin` its input. */
+async function viaShell(command: string, stdin: string, shell = ['/bin/sh', '-c']): Promise<Ran> {
   const t0 = Date.now()
-  return new Promise((r) => {
-    const child = spawn('/usr/bin/perl', [FORWARDER, sock, provider, mode, String(wait)])
-    let stdout = ''
-    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
-    child.on('close', (code) => r({ code, stdout, ms: Date.now() - t0 }))
-    child.stdin.end(stdin)
-  })
+  const { status, stdout } = await run(shell[0]!, [...shell.slice(1), command], { input: stdin })
+  return { code: status, stdout, ms: Date.now() - t0 }
 }
+
+/**
+ * The real forwarder under macOS's perl, run from its installed command (forwarderCommand) through the shell. A
+ * provider or wait the forwarder refuses goes into the command as given, as a hand-edited entry would carry it.
+ */
+const forward = (provider: string, wait: number | string, stdin: string, sock = socketPath, mode: 'approve' | 'notify' = 'approve'): Promise<Ran> =>
+  viaShell(forwarderCommand(sock, provider as HookProvider, mode === 'approve' ? { approve: wait as number } : { notify: String(wait) }), stdin)
 
 const until = async (check: () => boolean) => {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 10))
@@ -211,6 +215,31 @@ describe('ApprovalServer', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 
+  it('caps open requests per session and in all: one over a cap goes to its app prompt, never allowed, and the open ones stand', async () => {
+    // Orbit would allow a `git status` unseen; over a cap, not even that.
+    const autoAllow = vi.fn((r: { input: Record<string, unknown> }) => r.input['command'] === 'git status')
+    const { server } = await start({ autoAllow, maxOpen: { perSession: 2, total: 3 } })
+    const asked = () => autoAllow.mock.calls.map(([r]) => r.input['command'])
+    const ask = (session: string, command: string) => fakeClient(envelope('claude', request({ session_id: session, tool_input: { command } }), 1800))
+    const first = ask('sess-1', 'npm test')
+    ask('sess-1', 'npm run lint')
+    await until(() => server.forSession('claude', 'sess-1').length === 2)
+    // A third for the same session: closed with nothing written, so the app's own prompt decides.
+    await expect(ask('sess-1', 'git status').done).resolves.toBe('')
+    await expect(ask('sess-1', 'npm run build').done).resolves.toBe('')
+    expect(asked()).toEqual(['npm test', 'npm run lint'])
+    // Another session has room until the total is reached.
+    ask('sess-2', 'npm test')
+    await until(() => server.list().length === 3)
+    await expect(ask('sess-3', 'git status').done).resolves.toBe('')
+    expect(asked()).toEqual(['npm test', 'npm run lint', 'npm test'])
+    expect(server.forSession('claude', 'sess-1').map((v) => v.details)).toEqual([['npm test'], ['npm run lint']])
+    // The open ones are answered as ever, and an answer makes room again.
+    expect(server.answer(server.forSession('claude', 'sess-1')[0]!.id, 'deny')).toEqual({ ok: true })
+    expect(JSON.parse(await first.done)).toMatchObject({ hookSpecificOutput: { decision: { behavior: 'deny' } } })
+    await expect(ask('sess-1', 'git status').done).resolves.toContain('"behavior":"allow"')
+  })
+
   it('never asks autoAllow about a session Orbit drives, a question, or a Codex thread it may not hold', async () => {
     const autoAllow = vi.fn(() => true)
     await start({ autoAllow, drivenByOrbit: (_p, sid) => sid === 'mine', holdsCodex: () => false })
@@ -338,21 +367,19 @@ describe('ApprovalServer', () => {
 })
 
 describe('the forwarder script with the server', () => {
-  it('runs from Codex\'s hook command line through the shell, a trust epoch after the tag ignored, and prints Orbit\'s answer', async () => {
+  // Codex runs its hook commands in the user's own shell ($SHELL -lc), here with the user's startup files left out.
+  it.each([
+    ['zsh', ['/bin/zsh', '-f', '-l', '-c']],
+    ['tcsh', ['/bin/tcsh', '-f', '-c']],
+  ])('runs from Codex\'s hook command line in %s, a trust epoch after the tag ignored, and prints Orbit\'s answer', async (_name, shell) => {
     const { server, onChange } = await start()
-    const command = `${forwarderCommand(FORWARDER, socketPath, 'codex', { approve: 20 })} trust-0123abcd`
-    const run = new Promise<{ code: number | null; stdout: string }>((r) => {
-      const child = spawn('/bin/sh', ['-c', command])
-      let stdout = ''
-      child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
-      child.on('close', (code) => r({ code, stdout }))
-      child.stdin.end(JSON.stringify(request()))
-    })
-    await heldFrom(onChange, run)
+    const command = `${forwarderCommand(socketPath, 'codex', { approve: 20 })} trust-0123abcd`
+    const ran = viaShell(command, JSON.stringify(request()), shell)
+    await heldFrom(onChange, ran)
     expect(server.list()).toHaveLength(1)
     expect(server.list()[0]).toMatchObject({ provider: 'codex' })
     server.answer(server.list()[0]!.id, 'deny')
-    const { code, stdout } = await run
+    const { code, stdout } = await ran
     expect(code).toBe(0)
     expect(JSON.parse(stdout)).toMatchObject({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny' } } })
   })
@@ -449,6 +476,12 @@ describe('the forwarder\'s notify mode', () => {
     expect(marker).toEqual({ session_id: '00000003-2160', transcript_path: NOTIFY.transcript_path, at: expect.any(Number) })
     expect(marker.at).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000)
     expect(marker.at).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('with Orbit closed, leaves the marker in a folder whose path needs quoting', async () => {
+    const dir = join(root, "it's signals", 'claude')
+    expect(await forward('claude', dir, JSON.stringify(NOTIFY), socketPath, 'notify')).toMatchObject({ code: 0, stdout: '' })
+    expect(readdirSync(dir)).toEqual(['00000003-2160.json'])
   })
 
   it.each([

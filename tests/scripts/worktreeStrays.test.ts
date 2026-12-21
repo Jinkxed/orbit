@@ -64,10 +64,38 @@ const PARENT = `import { spawn } from 'node:child_process'\nimport { writeFileSy
 const written = (...files: string[]) => vi.waitFor(() => expect(files.filter((f) => !existsSync(f))).toEqual([]), { timeout: 30_000, interval: 100 })
 
 describe('worktree clean', () => {
+  it('spares a reused pid and a tree running a worker from a surviving sibling', async () => {
+    const { root, repo } = await checkout()
+    const gone = join(repo, '.claude', 'worktrees', 'foo')
+    const kept = gone + '-bar'
+    mkdirSync(kept, { recursive: true })
+    // Only our disposable sleepers are ever listed. The second reading gives the first pid to a worker.
+    const sleeper = () => orphan('/', '/bin/sleep', '600')
+    const reused = sleeper()
+    const parent = sleeper()
+    const worker = sleeper()
+    writeFileSync(join(root, 'ps'), `#!/bin/sh
+if [ -f seen ]; then touch rechecked; echo "${reused} 1 ${kept}/worker"
+else echo "${reused} 1 ${gone}/old"; touch seen; fi
+echo "${parent} 1 ${gone}/runner"
+echo "${worker} ${parent} ${kept}/worker"
+`, { mode: 0o755 })
+    vi.stubEnv('PATH', root + ':' + process.env.PATH)
+    try {
+      const result = await script(repo, 'clean')
+      expect(result.code).toBe(0)
+      expect(result.out).not.toContain('could not')
+      expect(existsSync(join(repo, 'rechecked'))).toBe(true)
+      expect([reused, parent, worker].map(alive)).toEqual([true, true, true])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('stops the parentless processes a removed worktree left, each with what it started, and leaves every other one', async () => {
     const { root, repo } = await checkout()
     const gone = join(repo, '.claude', 'worktrees', 'gone')
-    const kept = join(repo, '.claude', 'worktrees', 'kept')
+    const kept = join(repo, '.claude', 'worktrees', 'gone-bar')
     // An app that lives outside the repository and was opened on the folder (an editor), and one the worktree built.
     const editor = runtimeAt(join(root, 'Editor.app', 'Contents', 'MacOS', 'editor'))
     const devBuild = runtimeAt(join(gone, 'node_modules', 'Dev.app', 'Contents', 'MacOS', 'dev'))

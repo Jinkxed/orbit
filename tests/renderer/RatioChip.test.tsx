@@ -62,7 +62,7 @@ describe('RatioChip', () => {
       await pollUntil(() => expect(chip()).toHaveTextContent('3.42×'))
       act(() => bridge.setUsage({}))
       expect(get).not.toHaveBeenCalled()
-      await act(() => bridge.settings.set('hours.capacity.0', '{}'))
+      await act(() => bridge.settings.set('ui.layout', 'left'))
       expect(get).not.toHaveBeenCalled()
       await act(async () => vi.advanceTimersByTime(60_000))
       await pollUntil(() => expect(get).toHaveBeenCalledTimes(1))

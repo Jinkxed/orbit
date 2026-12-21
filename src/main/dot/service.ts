@@ -8,6 +8,7 @@ import type { DotSyncEvents, DotSyncHealth } from '../providers/dot/sync'
 import { type DotApi, type DotPrimary, type DotRoom, type DotStopReason, isTransientDotError } from '../providers/dot/types'
 import type { DotConnection } from './connection'
 import type { DotDestination } from './updates'
+import type { SettingKey } from '../../shared/settingKeys'
 
 /**
  * How a call over Orbit's Codex app-server connection fails when the connection went: "codex app-server connection
@@ -58,7 +59,7 @@ export type DotRefreshReason = 'look' | 'sign-in'
 
 export interface DotServiceDeps {
   /** A stored setting's value; null when unset. */
-  getSetting(key: string): string | null
+  getSetting(key: SettingKey): string | null
   /** Who Codex is signed in as now, read past any kept token. Rejects when it cannot tell. */
   codexAccount(): Promise<CodexAccount>
   /** The lookups, each made as `account` (CodexAccount's, read just before) alone. */

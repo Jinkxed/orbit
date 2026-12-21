@@ -117,19 +117,48 @@ async function readPs(pid: number): Promise<ProcessInfo | null> {
   }
 }
 
+/**
+ * How `ps` runs when its start times are read: the C locale, so each reads as Date.parse understands, and UTC, so none
+ * is ambiguous (in the hour a clock change repeats, a local time names two moments).
+ */
+const PS_START_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C', TZ: 'UTC' })
+
+/** One line of `ps -o lstart= -o command=` run with PS_START_ENV; null when its start does not read. */
+function startLine(line: string): ProcessInfo | null {
+  const startedAt = Date.parse(`${line.slice(0, LSTART_WIDTH)} UTC`)
+  return Number.isNaN(startedAt) ? null : { startedAt, command: line.slice(LSTART_WIDTH).trim() }
+}
+
 function readPsOnce(pid: number): Promise<ProcessInfo | null> {
   return new Promise((resolve) =>
     execFile(
       'ps',
       ['-ww', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)],
-      // The C locale, so the start time reads as one Date.parse understands.
-      { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } },
-      (err, out) => {
-        const startedAt = Date.parse(out.slice(0, LSTART_WIDTH))
-        resolve(err || Number.isNaN(startedAt) ? null : { startedAt, command: out.slice(LSTART_WIDTH).trim() })
-      },
+      { encoding: 'utf8', env: PS_START_ENV() },
+      (err, out) => resolve(err ? null : startLine(out)),
     ),
   )
+}
+
+/**
+ * When each of this user's processes started and its command line, from one `ps`. A command line `ps` cannot read yet
+ * (an exec replacing the process) is read again until it can (readPs), as processesMatching does. Throws when `ps`
+ * fails, prints a line it cannot read, or leaves out this process, so a failed or partial listing never reads as
+ * nothing running.
+ */
+export async function userProcesses(): Promise<ProcessInfo[]> {
+  const out = await ps(['-ww', '-U', String(currentUid()), '-o', 'pid=,lstart=,command='], PS_START_ENV())
+  const lines = (out ?? '').split('\n').filter((line) => line.trim())
+  const parsed = lines.map((line) => {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line)
+    const info = m && startLine(m[2]!)
+    return info && { pid: Number(m[1]), info }
+  })
+  if (!parsed.some((p) => p?.pid === process.pid) || parsed.includes(null)) {
+    throw new Error(out === null ? 'ps could not list this user\'s processes' : `ps listed this user's processes in a form Orbit cannot read: ${lines.slice(0, 3).join(' | ')}`)
+  }
+  const listed = await Promise.all(parsed.map((p) => (UNREADABLE_COMMAND.test(p!.info.command) ? readPs(p!.pid) : p!.info)))
+  return listed.filter((p) => p !== null)
 }
 
 /**

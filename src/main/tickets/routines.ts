@@ -172,7 +172,7 @@ export function addRoutineResult(call: RoutineCall, texts: string[], at: number,
   for (const routine of routines) finds.routines.push({ routine, at })
   // Only a first page with no page after it is every routine: a later page (asked with a cursor) holds only its own,
   // and taken as the whole list it would mark the earlier pages' routines deleted.
-  if (call.action === 'list' && call.firstPage && Array.isArray(body.data) && body.has_more === false) {
+  if (call.action === 'list' && call.firstPage && Array.isArray(body.data) && routines.length === items.length && body.has_more === false) {
     finds.lists.push({ ids: routines.map((r) => r.id), at })
   }
 }

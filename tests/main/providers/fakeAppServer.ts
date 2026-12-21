@@ -196,6 +196,7 @@ type Turn = Json & { items: Json[] }
 
 /** A page of `all` by `limit`, from the offset its `cursor` names, as the app-server pages a list. */
 function page<T>(all: T[], p: Json) {
+  if (p['sortDirection'] === 'desc') all.reverse()
   const from = p['cursor'] ? Number(p['cursor']) : 0
   const to = from + Number(p['limit'])
   return { data: all.slice(from, to), nextCursor: to < all.length ? String(to) : null, backwardsCursor: null }

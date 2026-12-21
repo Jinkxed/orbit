@@ -21,7 +21,7 @@ export const codexConfigPath = (env: NodeJS.ProcessEnv = process.env): string =>
 export interface CodexHookOpts {
   hooksPath: string
   configPath: string
-  /** Orbit's own note of which entry Codex's trust was given for (TrustSeen), beside the forwarder script. */
+  /** Orbit's own note of which entry Codex's trust was given for (TrustSeen), in Orbit's hooks folder. */
   trustPath: string
 }
 
@@ -59,9 +59,10 @@ function orbitEntry(file: Parameters<typeof entriesOf>[0]): { index: number; ent
 /**
  * Installs Orbit's forwarder as exactly one `hooks.PermissionRequest` entry for every tool, after every other entry.
  * Idempotent: an unchanged file is not written, so the definition Codex trusted keeps its hash. A changed entry (the
- * forwarder moved with the data root) is one Codex no longer runs until Chad trusts it again, and the status says so
- * (trust). The command carries the trust epoch Orbit noted, or a fresh one when it has no note (newTrustEpoch). Every
- * other key and entry is kept as it was; a missing file is created; a file that cannot be read is left untouched.
+ * socket moved with the data root, or a build with a changed forwarder, which the command carries whole) is one Codex
+ * no longer runs until Chad trusts it again, and the status says so (trust). The command carries the trust epoch Orbit
+ * noted, or a fresh one when it has no note (newTrustEpoch). Every other key and entry is kept as it was; a missing
+ * file is created; a file that cannot be read is left untouched.
  */
 export async function ensureCodexHook(opts: CodexHookOpts & { command: string; timeout: number }): Promise<ApprovalHookState> {
   const file = await read(opts)

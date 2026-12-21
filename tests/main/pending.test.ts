@@ -68,6 +68,19 @@ describe('pending requests', () => {
     expect(createdAt(first!.id)).toBe(at)
   })
 
+  it('does not let a stale session decision claim a changed approval under the same provider ID', async () => {
+    const run = await sup.startRun('claude', msg('Edit it'), { folder: root })
+    const ask = (command: string) => claude.emit(run.id, {
+      type: 'request.opened', providerRequestId: 'r1', kind: 'approval', prompt: { tool_name: 'Bash', input: { command } },
+    })
+    ask('pwd')
+    const stale = pendingOf(run.id)[0]!
+    ask('ls')
+    expect(await sup.answer(stale.id, { kind: 'approval', decision: 'acceptForSession' })).toEqual({ ok: false, reason: 'not_found' })
+    expect(claude.callsOf('answer')).toEqual([])
+    expect(state(run.id).open).toBe(1)
+  })
+
   it('expires persisted connector cards on a new attachment without touching unrelated pending requests', async () => {
     const run = await sup.startRun('codex', msg('Update a sample ticket'), { folder: root })
     const connector = { kind: 'approval', prompt: { connector: { tool: 'Update ticket' } } } as const

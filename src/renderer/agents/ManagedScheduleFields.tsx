@@ -1,11 +1,16 @@
-import { DropdownSelect, Text } from '@orbit/design-system'
-import { isManagedCadence, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
+import { Button, DropdownSelect, Input, Text, Textarea } from '@orbit/design-system'
+import { validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
 import { effortLabel } from '../../shared/models'
+import { nextCronFire, scheduleInWords } from '../../shared/standing'
 import { DAY_SHORT } from '../../shared/schedule'
 import { DayToggles } from '../DayToggles'
 
+type Repeat = ManagedCadence | 'half-hour'
+const HALF_HOUR = '*/30 * * * *'
 const CADENCES = [
+  { value: 'half-hour', label: 'Every 30 minutes' },
   { value: 'daily', label: 'Every day' }, { value: 'weekdays', label: 'Weekdays' }, { value: 'custom', label: 'Specific days' },
+  { value: 'cron', label: 'Cron' },
 ]
 
 export function managedDaysLabel({ cadence, days }: Pick<ManagedTiming, 'cadence' | 'days'>) {
@@ -18,12 +23,12 @@ export function managedDate(at: number, timeZone: string) {
 }
 
 export function ManagedRepeat({ cadence, disabled, onChange }: {
-  cadence: ManagedCadence
+  cadence: Repeat
   disabled: boolean
-  onChange(cadence: ManagedCadence): void
+  onChange(cadence: Repeat): void
 }) {
   return <DropdownSelect name="Repeat" options={CADENCES} hierarchy="secondary" value={cadence} disabled={disabled}
-    onValueChange={(value) => { if (isManagedCadence(value)) onChange(value) }} />
+    onValueChange={(value) => { if (value === 'half-hour' || isManagedCadence(value)) onChange(value) }} />
 }
 
 export const MANAGED_DEFAULT_EFFORT = 'Provider default'
@@ -50,5 +55,78 @@ export function ManagedDays({ days, disabled, onChange }: {
   return <>
     <DayToggles label="Schedule days" days={days} disabled={disabled} onChange={onChange} />
     {!days.length && <Text variant="body-sm" tone="secondary">Choose one or more days.</Text>}
+  </>
+}
+
+export function cronLabel(cron: string) {
+  const words = scheduleInWords(cron)
+  return words === cron ? cron : words + ' · ' + cron
+}
+
+type Settings = ManagedTiming & { slackCheck?: SlackCheck }
+
+export function timingForm(saved?: Settings | null) {
+  const cadence: Repeat = saved?.cron === HALF_HOUR ? 'half-hour' : saved?.cadence ?? 'daily'
+  return { time: saved?.time ?? '', cadence, days: saved?.days ?? [], cron: saved?.cron ?? '', slackCheck: saved?.slackCheck }
+}
+
+export function scheduleEdit(form: ReturnType<typeof timingForm>, saved?: Settings | null) {
+  const { time, cadence, days, cron, slackCheck } = form
+  const prior = timingForm(saved)
+  const timing: Settings = cadence === 'half-hour' ? { time: null, cadence: 'cron', cron: HALF_HOUR }
+    : cadence === 'cron' ? { time: null, cadence, cron: cron.trim() }
+    : { time: time || null, cadence, ...(cadence === 'custom' && { days }) }
+  if (slackCheck) timing.slackCheck = slackCheck
+  const dirty = slackCheck?.channelId !== prior.slackCheck?.channelId || slackCheck?.match !== prior.slackCheck?.match ||
+    cadence !== prior.cadence || (cadence === 'cron' ? cron.trim() !== prior.cron
+    : time !== prior.time || (cadence === 'custom' && days.join() !== prior.days.join()))
+  const invalid = cadence === 'cron' ? !!managedCronError(cron) : cadence === 'custom' && !days.length
+  return { timing, dirty, invalid: invalid || (!!slackCheck && (!validSlackCheck(slackCheck) || !(timing.time || timing.cron))) }
+}
+
+export function ManagedCron({ value, disabled, onChange }: {
+  value: string
+  disabled: boolean
+  onChange(value: string): void
+}) {
+  const error = managedCronError(value)
+  const next = error ? null : nextCronFire(value, new Date())
+  const label = scheduleInWords(value)
+  const hint = next && label === value
+    ? 'Next local time ' + next.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : label
+  return <>
+    <label>
+      Cron expression
+      <Input value={value} placeholder="*/15 * * * *" disabled={disabled} maxLength={256}
+        onChange={(event) => onChange(event.target.value)} />
+    </label>
+    <Text variant="body-sm" tone={error && value ? 'system-destructive' : 'secondary'}>
+      {value ? error ?? hint : 'Minute, hour, day of month, month, weekday. Use */15 * * * * for every 15 minutes.'}
+    </Text>
+  </>
+}
+
+export function SlackFields({ value, disabled, onChange }: {
+  value?: SlackCheck
+  disabled: boolean
+  onChange(value?: SlackCheck): void
+}) {
+  if (!value) return <div><Button hierarchy="ghost" disabled={disabled}
+    onClick={() => onChange({ channelId: '', match: '' })}>Add Slack check</Button></div>
+  return <>
+    <label>Public Slack channel ID
+      <Input value={value.channelId} disabled={disabled} maxLength={16} placeholder="C0123456789"
+        onChange={event => onChange({ ...value, channelId: event.target.value.trim() })} />
+    </label>
+    <label>When should the agent run?
+      <Textarea value={value.match} disabled={disabled} maxLength={500} rows={2} placeholder="Requests for a release review"
+        onChange={event => onChange({ ...value, match: event.target.value })} />
+    </label>
+    <Text variant="body-sm" tone="secondary">
+      On schedule, Codex checks Slack. Housekeeping screens new excerpts. Quiet checks use no model.
+      Files and large batches go straight to the agent. Run now skips this filter.
+    </Text>
+    <div><Button hierarchy="ghost" disabled={disabled} onClick={() => onChange()}>Remove Slack check</Button></div>
   </>
 }

@@ -1,12 +1,12 @@
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, FolderOpen } from 'lucide-react'
 import { useState } from 'react'
-import { managedModelError, type ManagedBridge, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../../shared/managedRuns'
+import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../../shared/managedRuns'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { folderName } from '../board/folders'
 import type { useAction } from '../state/useAction'
 import { ManagedRunHistory } from '../agents/ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, ManagedDays, ManagedEffort, ManagedRepeat } from '../agents/ManagedScheduleFields'
+import { MANAGED_SESSION_CHANGE, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat } from '../agents/ManagedScheduleFields'
 import { ManagedInstructions, ManagedScheduleReview } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
 
@@ -29,15 +29,14 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
   const savedEffort = saved?.effort ?? null
   const [form, setForm] = useState(() => ({
     token, folder: saved?.folder ?? '', model: savedModel, effort: savedEffort,
-    time: saved?.time ?? '', cadence: saved?.cadence ?? 'daily', days: saved?.days ?? [],
+    ...timingForm(saved),
   }))
   const [review, setReview] = useState<{ config: ManagedConfig; project: ManagedProject } | null>(null)
   const [reset, setReset] = useState(false)
   const stale = token !== form.token
-  const custom = form.cadence === 'custom'
+  const schedule = scheduleEdit(form, saved)
   const newSession = form.folder !== (saved?.folder ?? '') || form.model !== savedModel || form.effort !== savedEffort
-  const dirty = newSession || form.time !== (saved?.time ?? '') || form.cadence !== (saved?.cadence ?? 'daily') ||
-    (custom && form.days.join() !== saved?.days?.join())
+  const dirty = newSession || schedule.dirty
   const selected = state.models.find((m) => modelKey(m) === form.model)
   const options = [{ value: '', label: 'Choose a model' }, ...state.models.map((m) => ({
     value: modelKey(m), label: `${PROVIDER_NAME[m.provider]} · ${m.label}`,
@@ -117,17 +116,21 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
             <ManagedRepeat cadence={form.cadence} disabled={unavailable}
               onChange={(cadence) => setForm((prev) => ({ ...prev, cadence }))} />
           </div>
-          <label className={styles.field}>
+          {form.cadence !== 'cron' && form.cadence !== 'half-hour' && <label className={styles.field}>
             <Text variant="body-emphasis-sm" as="span">Local time</Text>
             <Input type="time" value={form.time} disabled={unavailable}
               onChange={(event) => setForm({ ...form, time: event.target.value })} />
-          </label>
+          </label>}
         </div>
-        {custom && <ManagedDays days={form.days} disabled={unavailable}
+        {form.cadence === 'cron' && <ManagedCron value={form.cron} disabled={unavailable}
+          onChange={(cron) => setForm((prev) => ({ ...prev, cron }))} />}
+        {form.cadence === 'custom' && <ManagedDays days={form.days} disabled={unavailable}
           onChange={(days) => setForm((prev) => ({ ...prev, days }))} />}
+        <SlackFields value={form.slackCheck} disabled={unavailable}
+          onChange={slackCheck => setForm(prev => ({ ...prev, slackCheck }))} />
       </div>
       <Text variant="body-sm" tone="tertiary">
-        Leave time blank for manual runs. Orbit uses Auto permissions and runs the schedule while open, with one catch-up per scheduled day.
+        {form.cadence !== 'cron' && form.cadence !== 'half-hour' && 'Leave time blank for manual runs. '}Orbit uses Auto permissions while open and catches up only the latest missed time today.
       </Text>
       <ManagedInstructions draft={draft} />
       {state.runId && (
@@ -145,17 +148,17 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
       {(error ?? state.error) && <Text variant="body-sm" tone="system-destructive" role="alert">{error ?? state.error}</Text>}
       <div className={styles.footer}>
         <Button hierarchy="ghost" disabled={action.busy} onClick={close}>{dirty ? 'Cancel' : 'Close'}</Button>
-        {saved?.time && !dirty && (saved.enabled || saved.approved) &&
+        {saved && hasManagedSchedule(saved) && !dirty && (saved.enabled || saved.approved) &&
           <Button hierarchy={saved.enabled ? 'secondary' : 'primary'} disabled={unavailable || (!saved.enabled && (!selected || !!modelError))}
             onClick={() => apply(() => api.schedule(draft, saved.token, !saved.enabled))}>
             {saved.enabled ? 'Pause schedule' : 'Enable schedule'}
           </Button>}
         {(!saved?.approved || dirty) && (
-          <Button hierarchy="primary" disabled={unavailable || !selected || !!modelError || !form.folder || (custom && !form.days.length)}
+          <Button hierarchy="primary" disabled={unavailable || !selected || !!modelError || !form.folder || schedule.invalid}
             onClick={() => selected && void action.run(async () => {
               const config = {
                 folder: form.folder, provider: selected.provider, model: selected.id, effort: form.effort,
-                time: form.time || null, cadence: form.cadence, ...(custom && { days: form.days }),
+                ...schedule.timing,
               }
               const project = await api.reviewFolder(config.folder)
               setReview({ config, project })

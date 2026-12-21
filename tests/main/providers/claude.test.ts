@@ -1981,6 +1981,22 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(second.prompt.input['file_path']).not.toBe(path)
   })
 
+  it('remembers only the displayed project rule, excluding mode changes and directory suggestions', async () => {
+    const { adapter, child, events, waitFor } = setup('approval-session-bash', {}, { ORBIT_FORCE_PROMPTS: '1' })
+    await adapter.start(cfg(), msg('touch one.txt'))
+    const opened = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])[0]
+    await waitFor(() => !!opened())
+    const { always } = opened()!.prompt as { always: { scope: string; generation: string } }
+    expect(always.scope).toEqual('Bash(touch one.txt) in this project (local settings)')
+    const { id } = fixtureRequest('approval-session-bash')
+    await expect(adapter.answer('run-1', id, { kind: 'approval', decision: 'acceptAlways', generation: 'old' })).rejects.toThrow('changed')
+    await adapter.answer('run-1', id, { kind: 'approval', decision: 'acceptAlways', generation: always.generation })
+    const body = (child().controlResponses(id)[0]!['response'] as Json)['response'] as Json
+    expect(body.updatedPermissions).toEqual([
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'touch one.txt' }], behavior: 'allow', destination: 'localSettings' },
+    ])
+  })
+
   it('acceptForSession on Bash pins the exact command; a different command is asked again', async () => {
     const { adapter, child, events, types, waitFor } = setup('approval-session-bash', {}, { ORBIT_FORCE_PROMPTS: '1' })
     await adapter.start(cfg(), msg('touch one.txt'))

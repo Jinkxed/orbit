@@ -27,7 +27,7 @@
   justify-content: flex-end;
   align-items: center;
   gap: var(--gap-sm) var(--padding-lg);
-  padding: var(--gap-sm) var(--padding-xl) var(--padding-xl);
+  padding: var(--padding-md) var(--padding-xl);
 }
 
 .corner {
@@ -39,9 +39,14 @@
   .corner {
     position: absolute;
     right: var(--padding-xl);
-    bottom: calc(var(--padding-xl) + var(--terminal-panel-height, 0px));
+    bottom: var(--terminal-panel-height, 0px);
     max-width: calc(50% - 400px);
-    padding: 0;
+    padding-inline: 0;
+  }
+
+  /* At short heights the terminal can push the figures above the footer beside the session icons. */
+  :global(main:has([data-panel='closed'])) .corner {
+    right: calc(var(--size-height-standard-xs) + 3 * var(--padding-xs));
   }
 
   /* Leave the gap between items, but give three-digit percentages the full gutter. */
@@ -56,6 +61,13 @@
     column-gap: var(--padding-sm);
     max-width: min(180px, 50% - 400px);
   }
+}
+
+/* A read-only subagent or a prompt shared with the terminal leaves no composer gutter. */
+:global(main:has([data-subagent-open], [data-no-prompt])) .corner {
+  position: static;
+  max-width: none;
+  padding-inline: var(--padding-xl);
 }
 
 /* The figure's type and tone come from its Text (UsageCorner.tsx). */

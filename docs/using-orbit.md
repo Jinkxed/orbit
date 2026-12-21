@@ -8,12 +8,15 @@ See the [README](../README.md#install) for installation and the [feature table](
 - Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › Providers › Default model**.
 - To give a session access to more than one project folder, use **+ › Add folder** or type `@` followed by the folder path. Use `@` to find files across the session's folders. Added folders appear as chips in the prompt box and can be removed from there.
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.
-- Press **⌘K** or use Search in the top bar to find sessions, tasks, sites and agents. Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
+- Press **⌘K** or click the magnifying glass in the top bar to find sessions, tasks, sites and agents. Click a result heading to search just that category, or start with the search icon on Tasks, Sites or Agents. Use the arrow keys and Return to open a result. Press Escape to close search.
+- Search from the session panel to find the parent, its side sessions and the subagents listed there. Click the folder name under a session title to find sessions with the same primary folder. Remove the scope with **×** or choose **Search all of Orbit** to keep your query and look everywhere.
+- On a session card, use **•••** to rename it or open it in its provider’s app when available. The provider mark before the folder shows the estimated cost on hover when usage is available.
+- Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
 Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag pins to reorder them or right-click one to move or unpin it.
 
-The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. You can hide and reopen the panel.
+The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. When you collapse the panel, the parent session’s status icon stays first, followed by its side sessions. Hover over an icon or focus it with Tab to see the task and its status. Click it or press Return to switch without expanding the panel.
 
 Use **←** and **→** beside Pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
@@ -53,6 +56,10 @@ The bell lists session alerts, available updates and release notes newest first.
 
 In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
 
+## Manage an agent in another project
+
+You can ask the current session to create, update or move a managed agent for another project. Orbit can use the folder implied by the task. If several projects match, give the folder path. Check the full project path in **Review request** before confirming. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The session making the request keeps its own folder permissions and only sees run history from its own project.
+
 ## Archive a managed agent
 
 Open the agent in **Agents › Orbit Managed**, choose **Archive**, then confirm **Archive agent**. Orbit deletes the schedule and removes the agent from the list. Saved revisions stay on your Mac, and existing conversations stay in Orbit. To stop scheduled runs and keep the agent available, choose **Pause schedule** instead.
@@ -79,6 +86,8 @@ The lead decides when to delegate. Sharing context and checking results uses tok
 You can ask an Orbit session on your Mac to open a child on another provider in a different folder, including a subfolder of the current project. For example, “Have an Astra child review the export tests in Field Notes.” Start a new turn with the request. Use a folder name from your session history or give its path if the name is ambiguous. In Auto, Orbit uses your selected housekeeping provider to identify the agent and project named in the composer request, then checks them against the proposed launch. Once verified, the child opens without an extra click, inherits the parent’s permission profile and can receive follow-ups from that parent in the approved folder. If housekeeping is off or Orbit cannot verify the request, use **+** in the parent thread to start the child in the chosen project.
 
 For a standalone site, document or analysis, the agent can start a **Scratch** side session on any provider. Orbit copies selected files from the starting folder into a fresh workspace and returns a copy of the files in `output/` when the agent collects the reply. Revisions can use the same workspace. Earlier copies stay available. Once a collected session has been marked done and inactive for 90 days, Orbit can remove its working folder. Project work still defaults to the starting folder.
+
+On the parent card, click the stack count to see all side sessions. Click the spinning count to see working sessions or the green dot count to see recent sessions with new output. **Review** opens the side session that needs you. When several side sessions need you, the warning count opens their list.
 
 Side sessions stay under their parent card and have their own done checks. Use the parent's check and choose **Mark all done** to finish the parent and its side sessions together. If the parent is already done, click its check again to finish any remaining side sessions. Marking a session done leaves a running turn working.
 

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, runRows, outsideRows } from '../../../src/main/outside/file'
 import { searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
@@ -11,7 +11,7 @@ import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
-import { appendEvent, createRun, setGeneratedTitle, setNativeRef, setRunStatus } from '../../../src/main/store/runs'
+import { appendEvent, createRun, setGeneratedTitle, setNativeRef, setRunExtraFolders, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
@@ -57,6 +57,25 @@ const written = (fn: () => void): number => {
   return count() - from
 }
 
+it('builds the full text index once on refill and resumes incremental updates', () => {
+  for (let i = 0; i < 100; i++) add({ nativeRef: 'sample-' + i, title: 'searchable' })
+  let incremental = 0
+  db.function('countWrite', () => ++incremental)
+  for (const name of ['session_search_fts_ins', 'session_search_fts_del']) {
+    const sql = db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(name)!.sql as string
+    db.exec(`DROP TRIGGER ${name}; ${sql.replace('BEGIN', 'BEGIN SELECT countWrite();')}`)
+  }
+  const exec = vi.spyOn(db, 'exec')
+  ensureSessionIndex(db, '/new-home')
+  expect(exec.mock.calls.filter(([sql]) => sql.includes("'rebuild'"))).toHaveLength(1)
+  exec.mockRestore()
+  expect(matchSessions(db, [['searchable']], 10)).toHaveLength(100)
+  expect(incremental).toBe(0)
+  add({ nativeRef: 'extra', title: 'searchable' })
+  expect(incremental).toBe(1)
+  expect(matchSessions(db, [['searchable']], 10)).toHaveLength(101)
+})
+
 describe('searchSessions', () => {
   it("a run on OpenRouter's model carries its route, so its hit shows OpenRouter's mark as its card does", () => {
     const run = (model: string, instruction: string) =>
@@ -89,6 +108,27 @@ describe('searchSessions', () => {
     expect(ids('login app')).toEqual([login])
     expect(ids('render code')).toEqual([deploy])
     expect(ids('login pricing')).toEqual([])
+  })
+
+  it('scopes by exact primary folder before ranking and limiting, including an empty query', () => {
+    const folder = `${HOME}/code/app`
+    const older = add({ title: 'Older session', firstMessage: 'zebracorn ab', folder: `${folder}/`, lastActivityAt: NOW - 2_000 })
+    const newer = add({ title: 'Newer session', firstMessage: 'draft cc', folder, lastActivityAt: NOW - 1_000 })
+    const root = add({ title: 'Zebracorn ab in the root', folder: '/', lastActivityAt: NOW })
+    add({ title: 'Zebracorn ab in a child', folder: `${folder}/child`, lastActivityAt: NOW })
+    add({ title: 'Zebracorn ab in a sibling', folder: `${folder}-next`, lastActivityAt: NOW })
+    add({ title: 'Zebracorn ab with a different case', folder: `${HOME}/code/App`, lastActivityAt: NOW })
+    add({ title: 'Zebracorn ab with no folder', folder: null, lastActivityAt: NOW })
+    const run = newRun({ instruction: 'Zebracorn ab with a secondary folder', folder: `${HOME}/code/other` })
+    setRunExtraFolders(db, run.id, [folder])
+
+    const scoped = (query: string, limit?: number, scope = folder) => searchSessions(db, HOME, query, limit, scope).map((h) => h.id)
+    expect(scoped('zebracorn', 1)).toEqual([older])
+    expect(scoped('zebracorn ab')).toEqual([older])
+    expect(scoped('ab')).toEqual([older])
+    expect(scoped('')).toEqual([newer, older])
+    expect(scoped('', 1)).toEqual([newer])
+    expect(scoped('', undefined, '/')).toEqual([root])
   })
 
   it('a hit is its board row as a result: the same name, folder and activity', () => {

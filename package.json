@@ -16,13 +16,13 @@
     "build": "node scripts/build-speech.mjs && electron-vite build",
     "build:mobile": "bash scripts/build-mobile.sh",
     "build:speech": "node scripts/build-speech.mjs",
-    "build:icon": "node scripts/build-icon.mjs",
     "package:local": "pnpm build && electron-builder --mac --dir -c.mac.identity=- -c.forceCodeSigning=false -c.mac.hardenedRuntime=false -c.mac.notarize=false --publish never",
     "release": "node scripts/release.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.scripts.json",
     "smoke": "ORBIT_SMOKE=1 electron .",
     "test": "ELECTRON_RUN_AS_NODE=1 \"node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper\" node_modules/vitest/vitest.mjs run",
     "test:live": "ORBIT_LIVE=1 vitest run --passWithNoTests --config vitest.live.config.ts",
+    "bench:board": "node --run test -- --config vitest.bench.config.ts",
     "acceptance": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/acceptance.ts",
     "keeper:packaged-check": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/keeper-packaged-check.ts",
     "acceptance:voice": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/voice-acceptance.ts",
@@ -32,21 +32,15 @@
     "bakeoff:tally": "node --experimental-transform-types --import ./scripts/ts-resolve.mjs scripts/bakeoff-tally.ts"
   },
   "dependencies": {
-    "@radix-ui/react-dialog": "^1.1.14",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/addon-web-links": "^0.12.0",
-    "@xterm/xterm": "^6.0.0",
     "electron-updater": "6.8.11",
-    "lucide-react": "^0.563.0",
     "node-pty": "1.2.0-beta.19",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-router-dom": "^6.27.0",
-    "semver": "7.7.4",
+    "semver": "7.8.6",
     "ws": "^8.23.1",
     "yauzl": "3.3.0"
   },
   "devDependencies": {
+    "@electron/fuses": "^1.8.0",
+    "@radix-ui/react-dialog": "^1.1.14",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^24.19.5",
@@ -56,11 +50,18 @@
     "@types/ws": "^8.18.2",
     "@types/yauzl": "2.10.3",
     "@vitejs/plugin-react": "^5.0.0",
-    "electron": "^45.7.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "electron": "^45.8.2",
     "electron-builder": "26.18.0",
     "electron-vite": "^6.0.0",
+    "js-yaml": "^4.3.2",
     "jsdom": "^26.0.0",
+    "lucide-react": "^0.563.0",
     "playwright": "^1.65.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "typescript": "^5.9.3",
     "vite": "^7.0.0",
     "vitest": "^3.2.0"
@@ -74,7 +75,8 @@
       "node-pty"
     ],
     "overrides": {
-      "csstype": "3.2.3"
+      "csstype": "3.2.3",
+      "semver@>=7.0.0 <7.8.6": "7.8.6"
     }
   }
 }

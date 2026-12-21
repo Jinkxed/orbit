@@ -1,5 +1,6 @@
 import { HoverTooltip, VisuallyHidden } from '@orbit/design-system'
 import { GitBranch } from 'lucide-react'
+import { COMPANY_OF } from '../../shared/agents'
 import { type ModelRoute, OPENROUTER_NAME } from '../../shared/openrouter'
 import type { Provider, Worktree } from '../../shared/types'
 
@@ -26,7 +27,7 @@ export const PATHS: Record<HostKey, string> = {
 }
 
 /** Who hosts each provider's model, or bills a route's, as the mark's tooltip says it. */
-export const HOST: Record<HostKey, string> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', dot: 'OpenAI', openrouter: OPENROUTER_NAME }
+export const HOST: Record<HostKey, string> = { ...COMPANY_OF, dot: COMPANY_OF.codex, openrouter: OPENROUTER_NAME }
 
 /** Each host's hue, from the color theme's --host-* tokens (theme.css). */
 export const HOST_COLOR: Record<HostKey, string> = {

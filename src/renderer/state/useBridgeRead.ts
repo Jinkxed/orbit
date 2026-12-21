@@ -1,5 +1,41 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
+
+/** Keep the newest read. A broadcast can overtake a click, so the winning result also settles
+ * the toolbar, even if the original request is still pending. */
+export function latestRead<T, A = void>(read: (arg?: A) => Promise<T>, accept: (next: T) => void, failed?: (err: unknown) => void) {
+  let latest = 0
+  let manual: { resolve(): void; reject(err: unknown): void } | undefined
+  const reread = async (arg?: A) => {
+    const seq = ++latest
+    try {
+      const next = await read(arg)
+      if (seq !== latest) return
+      accept(next)
+      manual?.resolve()
+    } catch (err) {
+      if (seq !== latest) return
+      if (failed) {
+        failed(err)
+        manual?.resolve()
+      } else manual?.reject(err)
+    }
+    manual = undefined
+  }
+  return {
+    reread,
+    refresh: () => new Promise<void>((resolve, reject) => {
+      manual?.resolve()
+      manual = { resolve, reject }
+      void reread()
+    }),
+    dispose() {
+      latest++
+      manual?.resolve()
+      manual = undefined
+    },
+  }
+}
 
 /**
  * A value main holds, read at once and again on every change event `rereads` picks out, and every `intervalMs` when
@@ -11,37 +47,45 @@ export function useBridgeRead<T>(
   onChange: OrbitBridge['onChange'],
   read: () => Promise<T>,
   rereads: (e: ChangeEvent) => boolean,
-  { intervalMs, same }: { intervalMs?: number; same?: (a: T, b: T) => boolean } = {},
+  { intervalMs, same, refreshRef }: {
+    intervalMs?: number
+    same?: (a: T, b: T) => boolean
+    refreshRef?: Ref<() => Promise<void>>
+  } = {},
 ): T | null {
   const [value, setValue] = useState<T | null>(null)
+  const manualRead = useRef<() => Promise<void>>()
+  useImperativeHandle(refreshRef, () => async () => { await manualRead.current?.() }, [])
   useEffect(() => {
-    let live = true
-    let latest = 0
-    const reread = () => {
-      const seq = ++latest
-      read().then(
-        (next) => live && seq === latest && setValue((prev) => (prev !== null && same?.(prev, next) ? prev : next)),
-        () => {},
-      )
-    }
+    const { reread, refresh, dispose } = latestRead(() => read(), (next) => {
+      setValue((prev) => (prev !== null && same?.(prev, next) ? prev : next))
+    })
+    manualRead.current = refresh
     // Subscribed first, so a change while the first read is on its way is read too.
+    let dirty = false
     const off = onChange((e) => {
-      if (rereads(e)) reread()
+      if (!rereads(e)) return
+      if (document.hidden) dirty = true
+      else void reread()
     })
     let timer: ReturnType<typeof setInterval> | undefined
     const tick = () => {
       clearInterval(timer)
-      timer = intervalMs === undefined || document.hidden ? undefined : setInterval(reread, intervalMs)
+      timer = intervalMs === undefined || document.hidden ? undefined : setInterval(() => void reread(), intervalMs)
     }
     const onVisibility = () => {
-      if (!document.hidden) reread()
+      if (!document.hidden && (dirty || intervalMs !== undefined)) {
+        dirty = false
+        void reread()
+      }
       tick()
     }
-    if (intervalMs !== undefined) document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener('visibilitychange', onVisibility)
     tick()
-    reread()
+    void reread()
     return () => {
-      live = false
+      dispose()
+      manualRead.current = undefined
       off()
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)

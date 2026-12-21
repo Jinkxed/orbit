@@ -1,9 +1,10 @@
-import { execFile, spawn } from 'node:child_process'
+import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { promisify } from 'node:util'
-import { collectStderr } from '../providers/common'
+import { collectStderr, findOnPath, isExecutable } from '../providers/common'
 
 const execFileAsync = promisify(execFile)
 
@@ -15,7 +16,77 @@ const GIT_TIMEOUT_MS = 10_000
  * partial clone never fetches a missing object on its own (a read that needs one fails instead of reaching the network,
  * through a remote and ssh command the repository's config chose).
  */
-export const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
+const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' }
+
+/**
+ * Config every git start Orbit makes on its own runs with, as `-c` (command-line scope, over every config file the
+ * repository or anyone else wrote, and passed down to the git processes it starts itself, a submodule's among them). Each
+ * switches off a command the repository's config can name and git would run, so a folder Orbit reads (a cloned or
+ * downloaded repository) never runs its code through Orbit, with no agent and no approval involved. Commands a person
+ * runs (in a terminal, or an agent's shell) start no git through here and keep their own config. Not here: filter
+ * drivers, named after the repository's own drivers (a read that must not run them reads with filtersOff, as
+ * probeGitAt does), diff programs (NO_DIFF_DRIVERS, per command), and how a push reaches its remote (its ssh command,
+ * credential helper and receive-pack), which a push needs from the person's config: Orbit pushes on its own only where
+ * the repository's own config names none of those (deleteRemoteBranch, in ./push).
+ */
+export const OWN_CALL_CONFIG: readonly string[] = [
+  // status, ls-files, diff, add, commit and the rest ask the program core.fsmonitor names which files changed, on every
+  // read (and a monitor daemon may start with the first).
+  'core.fsmonitor=false',
+  // Hooks: worktree add runs post-checkout, commit pre-commit, commit-msg and post-commit, push pre-push, branch -D and
+  // every other ref update reference-transaction, an automatic gc pre-auto-gc. /dev/null is no folder, so none is found.
+  'core.hooksPath=/dev/null',
+  // commit signs with the program gpg.program names when commit.gpgSign is set.
+  'commit.gpgSign=false',
+  // log checks each commit's signature with that program when log.showSignature is set.
+  'log.showSignature=false',
+  // push signs what it sends with that program (or gpg.ssh.program) when push.gpgSign is set.
+  'push.gpgSign=false',
+  // What a receive-pack Orbit starts in a repository on this Mac (deleteRemoteBranch) reads from that repository: the
+  // command listing its alternates' refs (none run; the shell runs an empty one), and an automatic gc after the push.
+  'core.alternateRefsCommand=',
+  'receive.autogc=false',
+  // A remote URL of the ext transport (`ext::<command>`) is a command git runs to reach the remote; git refuses it unless
+  // config allows it, which the repository's own config can.
+  'protocol.ext.allow=never',
+].flatMap((pair) => ['-c', pair])
+
+/** The git gitBinary last found and the PATH it was found on. */
+let found: { path: string; bin: string } | null = null
+
+/**
+ * The git Orbit runs: the first executable `git` in a folder of Orbit's PATH named by an absolute path (findOnPath),
+ * found once, and again only when PATH changes (the terminal's environment adopted at launch) or that git is gone. A
+ * relative entry (`.`, an empty one, `node_modules/.bin`) names a folder relative to wherever git starts, a session's
+ * folder among them, so it is never searched. macOS's own /usr/bin/git (which starts the developer tools' git) when
+ * PATH holds none.
+ */
+export function gitBinary(): string {
+  const path = process.env['PATH'] ?? ''
+  if (found?.path !== path || !isExecutable(found.bin)) found = { path, bin: findOnPath('git', path) ?? '/usr/bin/git' }
+  return found.bin
+}
+
+/**
+ * How git starts for `args`, as every git start Orbit makes on its own does: gitBinary, OWN_CALL_CONFIG before the
+ * caller's arguments, and GIT_ENV over `env` over Orbit's environment, its PATH kept to absolute folders: git finds the
+ * programs it starts itself there (a filter's git-lfs, ssh), and a relative entry would find them in the folder git
+ * runs in. startGit and git both start what this gives.
+ */
+function ownStart(args: readonly string[], env: Record<string, string> | undefined) {
+  const full: NodeJS.ProcessEnv = { ...process.env, ...env, ...GIT_ENV }
+  if (full['PATH'] !== undefined) full['PATH'] = full['PATH'].split(delimiter).filter(isAbsolute).join(delimiter)
+  return [gitBinary(), [...OWN_CALL_CONFIG, ...args], full] as const
+}
+
+/**
+ * Starts git in `cwd` (ownStart), its stdout and stderr piped: for a reader that streams git's output itself
+ * (gitRecords, the `@` menu's file listing). git starts what it holds whole.
+ */
+export function startGit(cwd: string, args: readonly string[], { env, timeout }: Pick<GitOptions, 'env' | 'timeout'> = {}): ChildProcessByStdio<null, Readable, Readable> {
+  const [bin, argv, fullEnv] = ownStart(args, env)
+  return spawn(bin, argv, { cwd, env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'], timeout })
+}
 
 /**
  * Orbit as the author and committer of a commit it makes itself, so a commit never fails on a missing identity. As
@@ -95,10 +166,10 @@ const GIT_MAX_BUFFER = 16 * 1024 * 1024
 export const WHOLE_OUTPUT = { raw: true, maxBuffer: Infinity, timeout: 0 } as const satisfies GitOptions
 
 /** git's stdout, trimmed; a failure rejects with git's own message, and git's exit code as `code`. */
-export async function git(cwd: string, args: string[], { timeout = GIT_TIMEOUT_MS, env: extra, raw = false, maxBuffer = GIT_MAX_BUFFER }: GitOptions = {}): Promise<string> {
+export async function git(cwd: string, args: string[], { timeout = GIT_TIMEOUT_MS, env, raw = false, maxBuffer = GIT_MAX_BUFFER }: GitOptions = {}): Promise<string> {
   try {
-    const env = { ...process.env, ...extra, ...GIT_ENV }
-    const { stdout } = await execFileAsync('git', args, { cwd, env, encoding: 'utf8', timeout, maxBuffer })
+    const [bin, argv, fullEnv] = ownStart(args, env)
+    const { stdout } = await execFileAsync(bin, argv, { cwd, env: fullEnv, encoding: 'utf8', timeout, maxBuffer })
     return raw ? stdout : stdout.trim()
   } catch (err) {
     const e = err as { stderr?: unknown; message: string }
@@ -116,9 +187,9 @@ const subcommand = (args: readonly string[]): string | undefined => args.find((a
  * on, not ended on a clock (unless `timeout` names one): what it streams is as long as what it reads. git is ended
  * once `take` returns true, or throws (which rejects). Fails as `git` does, with no cap on what it prints.
  */
-export function gitRecords(cwd: string, args: string[], { timeout = 0, env: extra }: GitOptions, take: (record: string) => boolean): Promise<void> {
+export function gitRecords(cwd: string, args: string[], { timeout = 0, env }: GitOptions, take: (record: string) => boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', args, { cwd, env: { ...process.env, ...extra, ...GIT_ENV }, stdio: ['ignore', 'pipe', 'pipe'], timeout })
+    const child = startGit(cwd, args, { env, timeout })
     const stderr = collectStderr(child.stderr)
     /** The record read so far, up to the next NUL. */
     let record = ''
@@ -219,6 +290,12 @@ export async function squashMerged(
 }
 
 /**
+ * No diff program the repository's config names (diff.external, a driver's command or textconv): per command, as a
+ * driver's settings are named after it and diff.external has no value meaning none, so OWN_CALL_CONFIG cannot hold them.
+ */
+export const NO_DIFF_DRIVERS: readonly string[] = ['--no-ext-diff', '--no-textconv']
+
+/**
  * How a change is printed to be compared byte for byte: binary files whole, never an external or text-converting diff
  * the repository's config names, no colour, and the same path prefixes whatever diff.noprefix says. git log honours the
  * diff config a person sets for reading (diff.context, diff.algorithm, diff.orderFile and the rest) where diff-tree does
@@ -228,8 +305,7 @@ export const PATCH: readonly string[] = [
   '-p',
   '--binary',
   '--no-color',
-  '--no-ext-diff',
-  '--no-textconv',
+  ...NO_DIFF_DRIVERS,
   '--no-renames',
   '--src-prefix=a/',
   '--dst-prefix=b/',
@@ -273,7 +349,7 @@ export async function landedExactly(cwd: string, ref: string, since: string, cha
   await gitRecords(
     cwd,
     // --no-follow: log.follow follows one path's renames, and with --full-diff refuses to run at all.
-    ['--literal-pathspecs', 'log', ...PATCH, '--full-diff', '--no-follow', '--no-merges', '--no-show-signature', '--format=%x00', `${since}..${ref}`, ...pathspec],
+    ['--literal-pathspecs', 'log', ...PATCH, '--full-diff', '--no-follow', '--no-merges', '--format=%x00', `${since}..${ref}`, ...pathspec],
     options,
     (record) => left.delete(changeText(record)) && left.size === 0,
   )

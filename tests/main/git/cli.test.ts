@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { git, gitRecords } from '../../../src/main/git/cli'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { git, gitBinary, gitRecords } from '../../../src/main/git/cli'
 
 describe('git', { timeout: 30_000 }, () => {
   let plain: string
@@ -16,6 +16,36 @@ describe('git', { timeout: 30_000 }, () => {
       code: 128,
     })
     await expect(git(plain, ['rev-parse', '--git-common-dir'])).rejects.toThrow(/^git rev-parse failed: /)
+  })
+
+  it("is the git on PATH, found again once PATH changes or that git is gone, and macOS's own when PATH holds none", () => {
+    const first = join(plain, 'first')
+    mkdirSync(first)
+    writeFileSync(join(first, 'git'), '#!/bin/sh\n')
+    chmodSync(join(first, 'git'), 0o755)
+    try {
+      // A relative entry is a folder wherever git starts (a session's), never searched (findOnPath).
+      vi.stubEnv('PATH', `.:${first}`)
+      expect(gitBinary()).toBe(join(first, 'git'))
+      rmSync(join(first, 'git'))
+      expect(gitBinary()).toBe('/usr/bin/git')
+      vi.stubEnv('PATH', join(plain, 'none'))
+      expect(gitBinary()).toBe('/usr/bin/git')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('gives git a PATH of absolute folders only, so what git starts by name is never found in the folder it runs in', async () => {
+    try {
+      vi.stubEnv('PATH', `.:node_modules/.bin::${process.env['PATH'] ?? ''}`)
+      // An alias starting with `!` is a shell command git runs with the PATH it was given (its own exec path first).
+      const path = await git(plain, ['-c', 'alias.path=!printf %s "$PATH"', 'path'])
+      expect(path.split(':').filter((dir) => !dir.startsWith('/'))).toEqual([])
+      expect(path).toContain(process.env['PATH']!.split(':').filter((dir) => dir.startsWith('/')).join(':'))
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   describe('gitRecords', () => {

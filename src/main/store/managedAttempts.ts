@@ -26,7 +26,7 @@ export function dispatchManagedAttempt(db: DatabaseSync, id: string, runId: stri
     .run(runId, seq, afterSeq, id)
 }
 
-export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'handed_off' | 'failed') {
+export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'handed_off' | 'failed' | 'quiet' | 'filtered') {
   // A fast provider can end the turn before its send call returns.
   stmt(db, `UPDATE managed_attempts SET outcome = ?, message_seq = CASE WHEN ? = 'failed' THEN NULL ELSE message_seq END
     WHERE id = ? AND outcome = 'starting'`).run(outcome, outcome, id)

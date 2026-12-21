@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { expect } from 'vitest'
 import { executable } from '../fixtures/nodeLauncher'
 
 /**
@@ -40,4 +41,11 @@ export function releaseScripts(dir: string, rewrites: Record<string, string | nu
   for (const file of RELEASE_SCRIPTS) copyFileSync(resolve(__dirname, '../../scripts', file), join(scripts, file))
   writeFileSync(join(scripts, 'release-note-rewrites.json'), JSON.stringify(rewrites))
   return scripts
+}
+
+/** The `run: |` script of the step named `name` in the workflow text `workflow`, unindented. */
+export function workflowStep(workflow: string, name: string): string {
+  const block = new RegExp(`\\n( +)- name: ${name}\\n[\\s\\S]*?\\n +run: \\|\\n((?:\\1    .*\\n|\\n)+)`).exec(workflow)
+  expect(block, name).not.toBeNull()
+  return block![2]!.replace(new RegExp(`^${block![1]}    `, 'gm'), '')
 }

@@ -19,6 +19,7 @@ export interface TicketRefresherDeps {
   apply: (asked: string[], states: TicketState[], at: number) => boolean
   /** Runs the model call in a shared housekeeping slot. Default: at once. */
   limit?: <T>(fn: () => Promise<T>) => Promise<T>
+  active?: () => boolean
   now?: () => number
   log?: (message: string) => void
   setInterval?: (fn: () => void, ms: number) => NodeJS.Timeout
@@ -36,6 +37,7 @@ export class TicketRefresher {
   private timer: NodeJS.Timeout | null = null
   private inFlight: Promise<boolean> | null = null
   private used = new Set<Housekeeper>()
+  private due = false
   private disposed = false
   private log: (message: string) => void
 
@@ -51,13 +53,22 @@ export class TicketRefresher {
   start(): void {
     if (this.timer || this.disposed) return
     const tick = () => {
-      this.refreshNow().catch((err: unknown) => this.log(`[orbit] ticket state refresh failed: ${errorMessage(err)}`))
+      this.due = true
+      this.resume()
     }
     this.timer = (this.deps.setInterval ?? setInterval)(tick, TICKET_REFRESH_MS)
     this.timer.unref?.()
   }
 
+  /** Many missed intervals still cost just one lookup when the window returns. */
+  resume(): void {
+    if (!this.due || this.deps.active?.() === false) return
+    this.due = false
+    this.refreshNow().catch((err: unknown) => this.log(`[orbit] ticket state refresh failed: ${errorMessage(err)}`))
+  }
+
   stop(): void {
+    this.due = false
     if (this.timer) (this.deps.clearInterval ?? clearInterval)(this.timer)
     this.timer = null
   }
@@ -93,6 +104,11 @@ export class TicketRefresher {
         // Resolved once the slot is ours: housekeeping turned off while this waited runs nothing.
         const hk = this.disposed ? null : this.housekeeper()
         if (!hk) return []
+        // The window may have closed while waiting for a housekeeping slot.
+        if (this.deps.active?.() === false) {
+          this.due = !!this.timer
+          return []
+        }
         this.used.add(hk)
         lookup.at = (this.deps.now ?? Date.now)()
         const input = tickets.map(({ id, uuid }) => uuid ? `${id} ${uuid}` : id).join('\n')

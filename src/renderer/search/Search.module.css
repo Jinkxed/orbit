@@ -1,30 +1,101 @@
-/* The field at the end of the tab row; the design system's dropdown opens from it and keeps itself in the window. */
-.bar {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 0 1 auto;
-  min-width: var(--size-height-standard-sm);
+.palette {
+  position: fixed;
+  top: 21vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(620px, calc(100vw - 2 * var(--padding-2xl)));
+  overflow: hidden;
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-component-cards);
+  background: var(--bg-elevation-1);
+  box-shadow: var(--shadow-raised);
+  outline: none;
 }
 
-/* The field can shrink in either navigation layout while its menu keeps its own measure. */
-.field {
-  width: 220px;
-  max-width: 100%;
+.bar,
+.menu {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.bar {
+  max-height: 72vh;
 }
 
 .menu {
-  width: min(560px, calc(100vw - 2 * var(--padding-2xl)));
-  max-height: 70vh;
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.groupHead,
+.widen,
+.folder {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  border: none;
+  padding: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.folder:hover {
+  text-decoration: underline;
+}
+
+.widen {
+  color: var(--fg-secondary);
+  font-size: var(--type-body-sm-size);
+}
+
+.widen:hover {
+  color: var(--fg-primary);
+}
+
+.group {
+  padding: 0 var(--padding-sm);
 }
 
 .group + .group {
-  margin-top: var(--padding-sm);
+  margin-top: var(--padding-md);
+  padding-top: var(--padding-sm);
+  border-top: var(--border-width-thin) solid var(--border-primary);
 }
 
-/* A section's head over its results: Sessions, Tasks, Sites or Agents. */
 .groupHead {
-  padding: var(--padding-sm) var(--padding-lg) var(--padding-xs);
+  display: flex;
+  width: 100%;
+  gap: var(--gap-lg);
+  padding: var(--padding-sm) var(--padding-md);
+  border-radius: var(--border-radius-xs);
+  color: var(--fg-primary);
+  font-size: var(--type-body-title-sm-size);
+  font-weight: var(--type-body-title-sm-weight);
+  line-height: var(--type-body-title-sm-line-height);
+}
+
+.category {
+  color: var(--fg-accent-blue);
+}
+
+.groupHead > :last-child {
+  margin-left: auto;
+  color: var(--fg-tertiary);
+}
+
+.groupHead:hover {
+  background: var(--bg-interactive-ghost-light-hover);
+}
+
+.groupHead:hover > :last-child {
+  color: var(--fg-primary);
+}
+
+.group [role='option'] {
+  padding-inline: var(--padding-md);
+  border-radius: var(--border-radius-xs);
 }
 
 /* The design system's option, its label a row: a mark (a host, or a task's state) then the text, ellipsized. */

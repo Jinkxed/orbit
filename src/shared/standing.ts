@@ -174,6 +174,54 @@ export function parseCron(expr: string): Cron | null {
   return { minutes: minutes!, hours: hours!, days: days!, months: months!, weekdays: weekdays!, dayOrWeekday }
 }
 
+function cronDay(cron: Cron, d: Date): boolean {
+  const byDate = cron.days.has(d.getDate())
+  const byWeekday = cron.weekdays.has(d.getDay())
+  return cron.months.has(d.getMonth() + 1) && (cron.dayOrWeekday ? byDate || byWeekday : byDate && byWeekday)
+}
+
+/** One occurrence per wall minute. Skip missing spring minutes and take the first occurrence in a fall fold. */
+function occurrence(day: Date, hour: number, minute: number): Date | null {
+  const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute)
+  return at.getHours() === hour && at.getMinutes() === minute ? at : null
+}
+
+/** First local match strictly after the supplied instant. Eight years covers leap days across a skipped century. */
+export function nextCronFire(expression: string, after: Date): Date | null {
+  const cron = parseCron(expression)
+  if (!cron) return null
+  const hours = [...cron.hours].sort((a, b) => a - b)
+  const minutes = [...cron.minutes].sort((a, b) => a - b)
+  for (let i = 0; i <= 8 * 366; i++) {
+    const day = new Date(after.getFullYear(), after.getMonth(), after.getDate() + i)
+    if (!cronDay(cron, day)) continue
+    for (const h of hours) {
+      if (!i && h < after.getHours()) continue
+      for (const m of minutes) {
+        if (!i && h === after.getHours() && m <= after.getMinutes()) continue
+        const at = occurrence(day, h, m)
+        if (at && at > after) return at
+      }
+    }
+  }
+  return null
+}
+
+/** Only today's newest due slot can catch up. Do not walk missed minutes or previous dates on a timer. */
+export function latestCronToday(expression: string, now: Date): Date | null {
+  const cron = parseCron(expression)
+  if (!cron || !cronDay(cron, now)) return null
+  for (let h = now.getHours(); h >= 0; h--) {
+    if (!cron.hours.has(h)) continue
+    for (let m = h === now.getHours() ? now.getMinutes() : 59; m >= 0; m--) {
+      if (!cron.minutes.has(m)) continue
+      const at = occurrence(now, h, m)
+      if (at && at <= now) return at
+    }
+  }
+  return null
+}
+
 /** A 5-field cron in words, or null when it is not one of the shapes said in words. */
 function cronInWords(expr: string): string | null {
   const cron = parseCron(expr)
@@ -183,13 +231,14 @@ function cronInWords(expr: string): string | null {
   const every = (field: string) => /^\*\/(\d+)$/.exec(field)?.[1]
   if (hour === '*' && dow === '*') {
     const n = every(minute)
-    if (n) return Number(n) === 1 ? 'Every minute' : `Every ${Number(n)} minutes`
+    if (n && 60 % Number(n) === 0) return Number(n) === 1 ? 'Every minute' : `Every ${Number(n)} minutes`
     if (minute === '*') return 'Every minute'
     if (minute === '0') return 'Hourly'
     return null
   }
   if (minute === '0' && dow === '*' && every(hour)) {
     const n = Number(every(hour))
+    if (24 % n) return null
     return n === 1 ? 'Hourly' : `Every ${n} hours`
   }
   if (!isWhole(minute) || !isWhole(hour)) return null

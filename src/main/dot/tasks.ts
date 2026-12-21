@@ -94,11 +94,15 @@ export class DotTasks {
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
   }
 
+  /** A manual refresh also rechecks live tasks whose poll is not due yet. */
+  private forceNext = false
+
   /**
    * Reads the mirror for tasks (new ones, and what is recorded of each), then reads each task due (scanOnce). One scan
    * at a time; one asked for meanwhile runs after it. Never rejects.
    */
-  scan(): Promise<void> {
+  scan(force = false): Promise<void> {
+    if (force) this.forceNext = true
     if (this.stopped) return Promise.resolve()
     this.cancel()
     return this.scans()
@@ -113,6 +117,8 @@ export class DotTasks {
   private readonly scans = coalesced(() => this.scanOnce(), { stopped: () => this.stopped, settled: () => this.schedule() })
 
   private async scanOnce(): Promise<void> {
+    const force = this.forceNext
+    this.forceNext = false
     let changed = false
     try {
       const [messages, recorded] = await Promise.all([this.deps.mirror.read(), this.deps.mirror.tasks()])
@@ -138,7 +144,7 @@ export class DotTasks {
     if (this.stopped) return
     // A task refused for good was said once, and is not failing any more: it is not read again.
     for (const id of this.refused) this.failed.delete(id)
-    for (const id of this.due(this.clock.now())) {
+    for (const id of this.due(force ? Infinity : this.clock.now())) {
       if (this.stopped) return
       if (await this.readTask(id)) changed = true
     }

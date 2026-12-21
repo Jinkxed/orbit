@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NO_NOTES, releaseEntries } from '../../scripts/changeNotes.mjs'
-import { releaseScripts, releasesGh } from './releaseFixtures'
+import { releaseScripts, releasesGh, workflowStep } from './releaseFixtures'
 import { git as gitIn, run } from './run'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-history.mjs')
@@ -233,13 +233,7 @@ describe('release history', () => {
 })
 
 describe("the release workflow's history step", () => {
-  /** The `run:` script of the step named `name`, its indentation removed. */
-  const step = (name: string) => {
-    const block = new RegExp(`\\n( +)- name: ${name}\\n[\\s\\S]*?\\n +run: \\|\\n((?:\\1    .*\\n|\\n)+)`).exec(WORKFLOW)
-    expect(block).not.toBeNull()
-    return block![2]!.replace(new RegExp(`^${block![1]}    `, 'gm'), '')
-  }
-  const WRITE = step('Write the release history')
+  const WRITE = workflowStep(WORKFLOW, 'Write the release history')
 
   it('comes after the build and before either packaging step, with a token to list the releases', () => {
     const at = (text: string) => {

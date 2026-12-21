@@ -76,6 +76,44 @@ describe('collectStderr', () => {
     expect(tail).toEqual(['first line', 'second', 'last without newline'])
   })
 
+  it('bounds a growing UTF-8 line and all collected lines including separators', async () => {
+    const stream = new PassThrough()
+    const tail = collectStderr(stream)
+    stream.write('old\n')
+    const chunk = Buffer.from('猫'.repeat(1000))
+    for (let i = 0; i < 200; i++) stream.write(chunk)
+    stream.write(' failed\n')
+    expect(tail).toEqual(['猫'.repeat(Math.floor((TAIL_MAX_BYTES - 7) / 3)) + ' failed'])
+    stream.end('a'.repeat(TAIL_MAX_BYTES / 2) + '\n' + 'b'.repeat(TAIL_MAX_BYTES / 2) + '\nlast error')
+    await flush()
+    expect(Buffer.byteLength(tail.join('\n'))).toBeLessThanOrEqual(TAIL_MAX_BYTES)
+    expect(tail.at(-1)).toBe('last error')
+  })
+
+  it('joins a long unfinished line in linear total work', async () => {
+    const stream = new PassThrough()
+    const tail = collectStderr(stream)
+    const chunk = 'z'.repeat(256)
+    const count = 4096
+    const join = Array.prototype.join
+    let joined = 0
+    const spy = vi.spyOn(Array.prototype, 'join').mockImplementation(function (this: string[], separator) {
+      const result = join.call(this, separator)
+      if (separator === '' && result.startsWith(chunk)) joined += result.length
+      return result
+    })
+    try {
+      for (let i = 0; i < count; i++) stream.write(chunk)
+      stream.end('end')
+      await flush()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(joined).toBeGreaterThanOrEqual(chunk.length * count)
+    expect(joined).toBeLessThanOrEqual(3 * chunk.length * count)
+    expect(tail).toEqual(['z'.repeat(TAIL_MAX_BYTES - 3) + 'end'])
+  })
+
   it('keeps only the last max lines', async () => {
     const stream = new PassThrough()
     const tail = collectStderr(stream, 3)

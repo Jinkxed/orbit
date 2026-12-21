@@ -13,10 +13,11 @@ import {
   type ContextMenuDeps,
   type MenuContents,
 } from '../../src/main/contextMenu'
+import { APP_PAGE_URL } from '../../src/main/appScheme'
 import { deferred } from '../deferred'
 import { clickMenuItem, menuItem, menuShape } from './helpers'
 
-const PACKAGED_APP = 'file:///Applications/Orbit.app/Contents/Resources/app.asar/out/renderer/index.html'
+const PACKAGED_APP = APP_PAGE_URL
 const DEV_APP = 'http://localhost:5173/'
 
 function flags(over: Partial<EditFlags> = {}): EditFlags {
@@ -180,7 +181,8 @@ describe('contextMenuTemplate on read-only session content', () => {
 
     expect(copyableLink('http://localhost:3000/api/health', DEV_APP)).toBe('http://localhost:3000/api/health')
     expect(copyableLink('http://localhost:5173/src/a.ts', DEV_APP)).toBeNull()
-    // Parent-relative and explicit file: URLs are both omitted so bundle-resolved relative hrefs never leak as Copy Link.
+    // Relative hrefs (resolved against Orbit's page) and explicit file: URLs are both omitted from Copy Link.
+    expect(copyableLink('orbit-app://orbit/shared/types.ts', PACKAGED_APP)).toBeNull()
     expect(copyableLink('file:///Applications/Orbit.app/Contents/Resources/app.asar/out/shared/types.ts', PACKAGED_APP)).toBeNull()
     expect(copyableLink('file:///Users/example/notes.md', PACKAGED_APP)).toBeNull()
     expect(copyableLink('javascript:alert(1)', PACKAGED_APP)).toBeNull()

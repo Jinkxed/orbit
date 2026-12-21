@@ -5,10 +5,10 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
-import { openDb } from '../../../src/main/store/db'
+import { openDb, transaction } from '../../../src/main/store/db'
 import {
   appendEvent, createRun, getRun, listBoardRuns, listEventsForRun, openPending, setRunExtraFolders, setRunStatus,
-  storedItemIds, touch, TOUCH_EVERY_MS,
+  runClockCounts, storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
 import { RUN_FOLDERS_DAMAGED } from '../../../src/shared/extraFolders'
 import type { RunStatus } from '../../../src/shared/types'
@@ -49,6 +49,18 @@ it.each([
   const [board] = listBoardRuns(db)
   expect(board?.waitingReason).toBe('approval')
   expect(!!board?.approvalId).toBe(quick)
+})
+
+it('replaces a redelivered grant token without leaving the stale card answerable', () => {
+  const id = newRun()
+  const deliver = (generation: string) => openPending(db, id, {
+    providerRequestId: 'r1', kind: 'approval', prompt: { always: { scope: 'Demo', generation } },
+  })
+  const first = deliver('first')
+  const next = deliver('second')
+  expect(next.id).not.toBe(first.id)
+  expect(next).toMatchObject({ state: 'open', prompt: { always: { generation: 'second' } } })
+  expect(states()).toEqual(['open'])
 })
 
 describe('setRunStatus transition guard', () => {
@@ -100,6 +112,40 @@ describe('setRunStatus transition guard', () => {
 
 describe('event sequence and last_event_at', () => {
   afterEach(() => vi.useRealTimers())
+
+  it('throttles an idle heartbeat without retaining a clock and reseeds on continuation', () => {
+    vi.useFakeTimers({ now: 1_000_000 })
+    const id = newRun()
+    appendEvent(db, id, { type: 'turn.completed' })
+    setRunStatus(db, id, 'idle')
+    expect(touch(db, id)).toBe(false)
+    vi.advanceTimersByTime(TOUCH_EVERY_MS)
+    expect(touch(db, id)).toBe(true)
+    expect(touch(db, id)).toBe(false)
+    expect(runClockCounts(db)).toEqual({ nextSeq: 0, touchedAt: 0 })
+    setRunStatus(db, id, 'running')
+    expect(appendEvent(db, id, { type: 'turn.started' })).toBe(2)
+  })
+
+  it('releases both clocks on completion, including after late events, and resumes from storage', () => {
+    const id = newRun()
+    appendEvent(db, id, { type: 'turn.started' })
+    expect(runClockCounts(db)).toEqual({ nextSeq: 1, touchedAt: 1 })
+    setRunStatus(db, id, 'completed')
+    transaction(db, () => {
+      for (let n = 0; n < 2000; n++) {
+        const other = newRun()
+        appendEvent(db, other, { type: 'turn.completed' })
+        setRunStatus(db, other, 'completed')
+      }
+    })
+    expect(runClockCounts(db)).toEqual({ nextSeq: 0, touchedAt: 0 })
+    expect(appendEvent(db, id, { type: 'turn.completed' })).toBe(2)
+    touch(db, id)
+    expect(runClockCounts(db)).toEqual({ nextSeq: 0, touchedAt: 0 })
+    setRunStatus(db, id, 'running', { allowTerminal: true })
+    expect(appendEvent(db, id, { type: 'turn.started' })).toBe(3)
+  })
 
   it('numbers events per run from 1, and a reopened database continues from the stored maximum', () => {
     const a = newRun()

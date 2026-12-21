@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import { Agents } from '../../src/renderer/agents/Agents'
 import { ManagedAgents } from '../../src/renderer/agents/ManagedAgents'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
 import type { ChangeEvent } from '../../src/shared/types'
+import { deferred } from '../deferred'
 
-function mount(managed?: ManagedBridge) {
+function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>) {
   const listeners = new Set<(event: ChangeEvent) => void>()
   const change = (event: ChangeEvent) => listeners.forEach((listener) => listener(event))
   const drafts: AgentDraft[] = []
@@ -31,17 +33,15 @@ function mount(managed?: ManagedBridge) {
     ]),
   }
   const openRun = vi.fn()
-  render(
-    <ManagedAgents
-      api={api}
-      onNew={vi.fn()}
-      openRun={openRun}
-      onChange={(cb) => {
-        listeners.add(cb)
-        return () => void listeners.delete(cb)
-      }}
-    />,
-  )
+  const onNew = vi.fn()
+  const onChange = (cb: (event: ChangeEvent) => void) => {
+    listeners.add(cb)
+    return () => void listeners.delete(cb)
+  }
+  render(onRefresh ? (
+    <Agents bridge={{ portable: api, onChange }} onNew={onNew} standing={null} errors={[]} running={[]} now={0}
+      onRefresh={onRefresh} onOpen={vi.fn()} onGoTo={vi.fn()} />
+  ) : <ManagedAgents api={api} onNew={onNew} openRun={openRun} onChange={onChange} />)
   return {
     api,
     openRun,
@@ -176,7 +176,7 @@ it('keeps the draft open if archive fails', async () => {
 
 const CONFIG = { folder: '/fixture/project', provider: 'codex' as const, model: 'fixture-model', time: '09:30' }
 
-function localExecution() {
+function localExecution(onRefresh?: () => Promise<void>) {
   const state: ManagedState = {
     binding: null, models: [{ provider: CONFIG.provider, id: CONFIG.model, label: 'Fixture Model', efforts: ['medium', 'high'] }],
     nextAt: null, timeZone: 'America/New_York', runId: null, busy: false, canRun: false,
@@ -193,8 +193,109 @@ function localExecution() {
     runNow: vi.fn(async () => {}),
     resetSession: vi.fn(async () => {}),
   }
-  return { state, managed, ...mount(managed) }
+  return { state, managed, ...mount(managed, onRefresh) }
 }
+
+it('refreshes the managed list and schedule labels even when nothing broadcasts, and keeps the last list on failure', async () => {
+  const standing = vi.fn(async () => {})
+  const { api, chatDraft } = mount(undefined, standing)
+  await chatDraft(PLAN)
+  const saved = await api.list()
+  const button = screen.getByRole('button', { name: 'Refresh agents' })
+  const stale = deferred<DraftList>()
+  vi.mocked(api.list).mockReturnValueOnce(stale.promise).mockResolvedValueOnce({
+    ...saved,
+    localSchedules: { a: { time: '10:15', cadence: 'daily' } },
+  })
+  fireEvent.click(button)
+  expect(button).toHaveAttribute('aria-busy', 'true')
+  fireEvent.click(button)
+  await screen.findByText(/Daily at 10:15/)
+  expect(standing).toHaveBeenCalledTimes(2)
+  expect(button).toHaveAttribute('aria-busy', 'false')
+  await act(async () => stale.resolve(saved))
+  expect(screen.getByText(/Daily at 10:15/)).toBeInTheDocument()
+
+  vi.mocked(api.list).mockRejectedValueOnce(new Error('agent store unavailable'))
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent('agent store unavailable')
+  expect(screen.getByText(/Daily at 10:15/)).toBeInTheDocument()
+  fireEvent.click(button)
+  await screen.findByText(/Local draft/)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('settles Refresh when a newer managed broadcast wins the list read', async () => {
+  const { api, chatDraft, scheduleRow } = mount(undefined, async () => {})
+  await chatDraft(PLAN)
+  const stale = deferred<DraftList>()
+  vi.mocked(api.list).mockReturnValueOnce(stale.promise)
+  const button = screen.getByRole('button', { name: 'Refresh agents' })
+  fireEvent.click(button)
+  expect(button).toHaveAttribute('aria-busy', 'true')
+  await scheduleRow('10:15')
+  expect(button).toHaveAttribute('aria-busy', 'false')
+  await act(async () => stale.reject(new Error('old error')))
+  expect(screen.getByText(/Daily at 10:15/)).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('warns about another revision without replacing the open draft', async () => {
+  const { api, chatDraft } = mount(undefined, async () => {})
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  const next = await api.list()
+  next.drafts[0] = { ...next.drafts[0]!, revision: 2, definition: { ...PLAN, name: 'Other revision' } }
+  vi.mocked(api.list).mockResolvedValueOnce(next)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh agents' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Revision 2 is available')
+  expect(screen.getByLabelText('Name')).toHaveValue('Unsaved')
+})
+
+it('keeps a schedule-only edit through refresh and asks before discarding it', async () => {
+  const { state, chatDraft } = localExecution(async () => {})
+  state.binding = { ...CONFIG, token: 'approved', revision: 1, approved: true, enabled: false }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await screen.findByText(/Schedule paused/)
+  fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '07:15' } })
+  const button = screen.getByRole('button', { name: 'Refresh agents' })
+  fireEvent.click(button)
+  await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'false'))
+  await click('Cancel')
+  expect(screen.getByLabelText('Schedule time')).toHaveValue('07:15')
+  expect(screen.getByText('Discard changes')).toBeInTheDocument()
+})
+
+it('refreshes an open managed schedule, keeps unsaved edits, and waits for the schedule read', async () => {
+  const { state, managed, chatDraft } = localExecution(async () => {})
+  state.binding = { ...CONFIG, token: 'approved', revision: 1, approved: true, enabled: false }
+  await chatDraft(PLAN)
+  expect(managed.state).not.toHaveBeenCalled()
+  await click(PLAN.name)
+  await screen.findByText(/Schedule paused/)
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved title' } })
+
+  const refreshed = deferred<ManagedState>()
+  vi.mocked(managed.state).mockReturnValueOnce(refreshed.promise)
+  const button = screen.getByRole('button', { name: 'Refresh agents' })
+  fireEvent.click(button)
+  expect(button).toHaveAttribute('aria-busy', 'true')
+  await act(async () => refreshed.resolve({
+    ...state,
+    binding: { ...state.binding!, enabled: true },
+    nextAt: Date.parse('2026-12-19T14:30:00Z'),
+  }))
+  expect(await screen.findByText(/Next run/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Name')).toHaveValue('Unsaved title')
+  expect(button).toHaveAttribute('aria-busy', 'false')
+
+  vi.mocked(managed.state).mockRejectedValueOnce(new Error('schedule unavailable'))
+  fireEvent.click(button)
+  expect(await screen.findByRole('alert')).toHaveTextContent('schedule unavailable')
+  expect(screen.getByText(/Next run/)).toBeInTheDocument()
+})
 
 it('keeps local execution actions and pickers at the schedule field size', async () => {
   const { state, chatDraft } = localExecution()
@@ -349,4 +450,24 @@ it('shows the saved legacy handoff when recent runs are empty', async () => {
   const last = within(await screen.findByRole('region', { name: 'Last attempt' }))
   expect(last.getByText(/Sent to session/)).toBeVisible()
   expect(last.queryByText(/completed|manual|scheduled/i)).toBeNull()
+})
+
+it('validates a recurring schedule and clears the previous local time', async () => {
+  const { state, managed, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, token: 'scheduled', revision: 1, approved: true, enabled: true }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  fireEvent.click(await screen.findByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Cron' }))
+  const field = screen.getByLabelText('Cron expression')
+  const approve = screen.getByRole('button', { name: 'Approve revision 1' })
+  fireEvent.change(field, { target: { value: '0 9 31 2 *' } })
+  expect(approve).toBeDisabled()
+  expect(screen.getByText(/never occurs/)).toBeVisible()
+  const cron = '0 8,16 * * MON-FRI'
+  fireEvent.change(field, { target: { value: cron } })
+  fireEvent.click(approve)
+  await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
+    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, time: null, effort: null, cadence: 'cron', cron },
+  ))
 })

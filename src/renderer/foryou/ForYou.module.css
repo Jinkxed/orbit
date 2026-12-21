@@ -135,12 +135,6 @@
   cursor: pointer;
 }
 
-.menu {
-  left: auto;
-  right: 0;
-  min-width: 220px;
-}
-
 /* Sections: the board's column head (ColumnHead: icon, name, count over a hairline), then the rows. No fills. */
 .section {
   display: flex;

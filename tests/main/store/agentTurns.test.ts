@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import {
   execution,
@@ -63,6 +63,56 @@ function outside(nativeRef: string, runId: string | null = null, provider: Run['
 }
 
 const ledger = () => db.prepare('SELECT provider, native_ref, started_at, ended_at FROM agent_turns ORDER BY started_at').all()
+
+it('matches the original wait calculation on randomized overlapping turns and sorts shared waits once', () => {
+  let seed = 17
+  const random = (n: number) => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n
+  const groups = new Map<string, { start: number; end: number }[]>()
+  for (let i = 0; i < 10; i++) {
+    const worker = 'codex:w' + i
+    const spans: { start: number; end: number }[] = []
+    groups.set(worker, spans)
+    const waits = Array.from({ length: 100 }, (_, j) => {
+      const start = random(10000)
+      const end = j % 23 ? start + random(100) : null
+      db.prepare('INSERT INTO agent_waits VALUES (?,?,?,?)').run(worker, 'wait' + j, start, end)
+      return { start, end }
+    })
+    for (let j = 0; j < 100; j++) {
+      const startedAt = random(10000)
+      const endedAt = startedAt + random(600)
+      const pauses = [{ start: startedAt + 10, end: startedAt + 25 }]
+      upsertOutsideTurns(db, 'codex', 'w' + i, [{ startedAt, endedAt, turnKey: worker + '-' + j, timing: { pauses } }])
+      // Original calculation: copy each worker's eligible waits into each turn, then split.
+      let start = Math.max(1000, startedAt)
+      const end = Math.min(9000, endedAt)
+      const all = [...pauses, ...waits.filter((w) => w.start < 9000 && (w.end ?? 10000) > 1000 && (w.end !== null || w.start >= startedAt))]
+      for (const pause of all.sort((a, b) => a.start - b.start)) {
+        if (pause.start >= end) break
+        if (pause.start > start) spans.push({ start, end: pause.start })
+        start = Math.max(start, pause.end ?? end)
+      }
+      if (start < end) spans.push({ start, end })
+    }
+  }
+  let total = 0
+  for (const spans of groups.values()) {
+    let through = -Infinity
+    for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
+      total += Math.max(0, end - Math.max(start, through))
+      through = Math.max(through, end)
+    }
+  }
+  const sort = vi.spyOn(Array.prototype, 'sort')
+  let sorted: number
+  try {
+    expect(executionMs(db, 1000, 9000, 10000)).toBe(total)
+    sorted = sort.mock.contexts.filter((list) => Array.isArray(list) && list.some((p) => p?.worker?.startsWith('codex:w'))).length
+  } finally {
+    sort.mockRestore()
+  }
+  expect(sorted).toBeLessThanOrEqual(10)
+})
 
 describe('upsertOutsideTurns', () => {
   it('stores each turn once by its start, and a later read moves its end', () => {

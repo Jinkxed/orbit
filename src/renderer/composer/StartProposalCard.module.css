@@ -1,0 +1,8 @@
+/* The task the side session would start with, whole: the user approves all of it. Long ones scroll. */
+.task {
+  position: relative;
+  max-height: 10lh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite'
 import type { MenuItemConstructorOptions } from 'electron'
 import type { UserMessage } from '../../src/shared/attachments'
 import { commandCall, type SlashCommand } from '../../src/shared/commands'
@@ -25,4 +26,12 @@ export const menuItem = (items: readonly MenuItemConstructorOptions[], label: st
 /** Invokes the click handler of the menu item matching `label`. */
 export const clickMenuItem = (items: readonly MenuItemConstructorOptions[], label: string): void => {
   ;(menuItem(items, label).click as (() => void) | undefined)?.()
+}
+
+/**
+ * A settings row under a key Orbit no longer names (an older version's), as a database from then holds it: written
+ * around setSetting, which takes only the keys Orbit knows.
+ */
+export const writeStaleSetting = (db: DatabaseSync, key: string, value: string): void => {
+  db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
 }

@@ -19,6 +19,10 @@ const kept = (over: Partial<KeptWorktree> = {}): WorktreeCleanup => ({
   ...over,
 })
 
+/** Why a removal left the merged branch on its remote: the window says main's words as they are. */
+const LEFT = 'The merged branch claude/foo is still on origin, for a reason main gives.'
+const removed = (remoteLeft?: string): WorktreeCleanup => ({ status: 'removed', name: 'fix-login', branch: 'claude/foo', ...(remoteLeft && { remoteLeft }) })
+
 /** The finished session most tests mark done, in the worktree. */
 const treeRow = outsideRow({ id: 't', firstMessage: 'Tree ask', folder: tree.path, worktree: tree })
 
@@ -43,12 +47,58 @@ const doneCard = () => waitFor(() => within(screen.getByRole('region', { name: '
 
 describe('Done cleans up the worktree a session ran in', () => {
   it('a worktree removed cleanly asks nothing', async () => {
-    const { cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } } })
+    const { cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: removed() } } })
     fireEvent.click(check())
     await doneCard()
     await waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(1))
     expect(cleanUp).toHaveBeenCalledWith({ kind: 'outside', id: 't' }, false)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('a removal that left the merged branch on its remote says why, as news on the line under the navigation', async () => {
+    const { cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: removed(LEFT) } } })
+    fireEvent.click(check())
+    await doneCard()
+    const line = await screen.findByText(LEFT)
+    expect(line).toHaveAttribute('role', 'status')
+    expect(cleanUp).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('a removal with no branch left on the remote shows nothing more', async () => {
+    const { cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: removed() } } })
+    fireEvent.click(check())
+    await doneCard()
+    await waitFor(() => expect(cleanUp).toHaveBeenCalledTimes(1))
+    // The cleanup's answer is applied once its call settles: let it, then look.
+    await act(() => cleanUp.mock.results[0]!.value)
+    expect(screen.queryByText(/is still on/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('the reason goes once the next action starts: reopening the card ends it', async () => {
+    const { check } = await setup({ seed: { worktreeCleanup: { t: removed(LEFT) } } })
+    fireEvent.click(check())
+    const card = await doneCard()
+    await screen.findByText(LEFT)
+    fireEvent.click(within(card).getByRole('button', { name: 'Mark Tree ask done' }))
+    await waitFor(() => expect(screen.queryByText(LEFT)).not.toBeInTheDocument())
+  })
+
+  it('Remove anyway says why too when its removal left the branch on the remote', async () => {
+    const { real, cleanUp, check } = await setup({ seed: { worktreeCleanup: { t: kept({ uncommitted: 1 }) } } })
+    cleanUp.mockImplementation(async (row, force) => {
+      const answer = await real(row, force)
+      return answer.status === 'removed' ? { ...answer, remoteLeft: LEFT } : answer
+    })
+    fireEvent.click(check())
+    const dialog = await screen.findByRole('dialog', { name: 'Remove worktree fix-login?' })
+    expect(screen.queryByText(LEFT)).not.toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove anyway' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findByText(LEFT)).toHaveAttribute('role', 'status')
+    expect(cleanUp).toHaveBeenLastCalledWith({ kind: 'outside', id: 't' }, true)
   })
 
   it('a session in no worktree never cleans up', async () => {
@@ -183,7 +233,7 @@ describe('Done cleans up the worktree a session ran in', () => {
     const { cleanUp, check } = await setup({
       seed: {
         outside: [treeRow, outsideRow({ id: 'u', firstMessage: 'Other ask', folder: tree.path, worktree: tree })],
-        worktreeCleanup: { u: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } },
+        worktreeCleanup: { u: removed() },
       },
     })
     fireEvent.click(check())
@@ -196,7 +246,7 @@ describe('Done cleans up the worktree a session ran in', () => {
   it('a card whose folder the lists could not read asks main for its worktree with Chad\'s access, then cleans up', async () => {
     const { bridge, cleanUp, check } = await setup({
       row: { worktree: undefined, worktreeUnchecked: true, folder: `${tree.path}/src` },
-      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } },
+      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: removed() } },
     })
     const read = vi.spyOn(bridge.board, 'worktreeOf')
     fireEvent.click(check())
@@ -208,7 +258,7 @@ describe('Done cleans up the worktree a session ran in', () => {
   it('a Claude card with no worktree known asks main where its session works now, then cleans up there', async () => {
     const { bridge, cleanUp, check } = await setup({
       row: { worktree: undefined, folder: '~/work/harbor' },
-      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } } },
+      seed: { worktreeOf: { t: tree }, worktreeCleanup: { t: removed() } },
     })
     const read = vi.spyOn(bridge.board, 'worktreeOf')
     fireEvent.click(check())
@@ -251,7 +301,7 @@ describe('Done cleans up the worktree a session ran in', () => {
           outsideRow({ id: 'u', firstMessage: 'Other ask', folder: `${tree.path}/docs`, ...unread }),
         ],
         worktreeOf: { t: tree, u: tree },
-        worktreeCleanup: { u: { status: 'removed', name: 'fix-login', branch: 'claude/foo' } },
+        worktreeCleanup: { u: removed() },
       },
     })
     fireEvent.click(check())

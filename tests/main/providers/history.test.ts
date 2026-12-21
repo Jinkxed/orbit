@@ -725,6 +725,39 @@ describe('Codex history', () => {
     return HOLD
   }
 
+  it('reads one new turn through the stored turn in a 500 turn thread with bounded requests', async () => {
+    const thread = codexFixture('history-read')['thread'] as Json & { turns: Json[] }
+    const turns = Array.from({ length: 500 }, (_, i) => ({
+      ...thread.turns[0], id: 'turn-' + i,
+      items: Array.from({ length: 20 }, (_, j) => ({ id: i + '-' + j, type: 'agentMessage', text: i + '-' + j, phase: 'final_answer' })),
+    }))
+    const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
+    const history = await adapter.readHistory(String(thread['id']), undefined, 'turn-498')
+    const requests = ['thread/read', 'thread/turns/list', 'thread/items/list'].flatMap((method) => server().sent(method))
+    expect(requests).toHaveLength(4)
+    expect(history?.turns.map((t) => t.assistantFinal)).toEqual(['498-19', '499-19'])
+    await adapter.dispose()
+  })
+
+  it('keeps the whole boundary second and cancels between recent item pages', async () => {
+    const thread = codexFixture('history-read')['thread'] as Json & { turns: Json[] }
+    const turns = Array.from({ length: 60 }, (_, i) => ({
+      ...thread.turns[0], id: String(i), completedAt: Math.floor(i / 2),
+    }))
+    const cancel = new AbortController()
+    const { adapter, server } = setup(() => ({ thread: { ...thread, turns } }))
+    const history = await adapter.readHistory(String(thread['id']), undefined, 16000)
+    expect(history?.turns.map((t) => t.turnId)).toEqual(turns.slice(31).map((t) => t.id))
+    const count = server().sent('thread/items/list').length
+    server().handlers.set('thread/items/list', () => {
+      cancel.abort(new Error('stopped'))
+      return { data: [], nextCursor: 'more' }
+    })
+    await expect(adapter.readHistory(String(thread['id']), cancel.signal, '2')).rejects.toThrow('stopped')
+    expect(server().sent('thread/items/list')).toHaveLength(count + 1)
+    await adapter.dispose()
+  })
+
   it('tracks timed sleep, child waits and blocking input independently of output', async () => {
     const thread = codexFixture('history-read')['thread'] as Json & { turns: Json[] }
     const items = [

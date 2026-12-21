@@ -239,4 +239,23 @@ describe('liveTerminals context menu wiring', () => {
     onChange!({ kind: 'terminals', key: 'run:r1', terminals: [] })
     container.remove()
   })
+
+  it('opens an http or https hyperlink a program prints through Orbit, and ignores any other scheme', () => {
+    const bridge = {
+      terminals: { replay: vi.fn(async () => ''), input: vi.fn(), resize: vi.fn(), flow: vi.fn(), menu: vi.fn(), copyText: vi.fn(), onData: () => () => {}, onAction: () => () => {} },
+      onChange: () => () => {},
+    } as unknown as OrbitBridge
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const openUrl = vi.fn()
+    showTerminal(bridge, 'term-links', 'run:r2', container, openUrl)
+    const { activate } = terms[0]!.options.linkHandler as { activate(e: MouseEvent, uri: string): void }
+    activate(new MouseEvent('click'), 'https://example.com/docs')
+    activate(new MouseEvent('click'), 'file:///etc/passwd')
+    activate(new MouseEvent('click'), 'javascript:alert(1)')
+    activate(new MouseEvent('click'), 'x-custom://open')
+    expect(openUrl.mock.calls).toEqual([['https://example.com/docs']])
+    hideTerminal('term-links', container)
+    container.remove()
+  })
 })

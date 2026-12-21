@@ -205,7 +205,7 @@ export function Board({
   }, [fold?.error]) // eslint-disable-line react-hooks/exhaustive-deps
   useFocusFlash(pageRef, cardSelector, focusShown ? focus : null, onFocused)
   return (
-    <div ref={pageRef} className={styles.page}>
+    <div ref={pageRef} className={styles.page} data-home-board="">
       {fold?.error && <SettingsError error={fold.error} />}
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">

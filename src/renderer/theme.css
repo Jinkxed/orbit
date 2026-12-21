@@ -44,10 +44,10 @@
   /* A sidebar's own surface (Settings): the base tinted toward the text color, so it stands apart in every color
      theme, light or dark, where the raised surface can equal the base (Light's does). Orbit's own, like the tooltip's. */
   --sidebar-bg: color-mix(in srgb, var(--bg-base) 94%, var(--fg-primary));
-  /* A solid color where the dock and the usage row join, including their overlapping curves. */
-  --footer-light: color-mix(in srgb, var(--bg-base) 94%, #000000);
-  --footer-dark: color-mix(in srgb, var(--bg-base) 58%, #000000);
-  --footer-bg: light-dark(var(--footer-light), var(--footer-dark));
+  /* Keep the page's hue and chroma, one small step darker. Lift black grounds just off black.
+     An opaque fill keeps the overlapping curves and the usage row the same color. */
+  --footer-base: var(--bg-base);
+  --footer-bg: oklab(from var(--footer-base) max(0.14, l - 0.03) a b / 1);
   --footer-warning: color-mix(in srgb, var(--fg-system-warning) 90%, #000000);
   --footer-error: color-mix(in srgb, var(--fg-system-destructive) 90%, #000000);
   --tooltip-bg: var(--cx-gray-750);

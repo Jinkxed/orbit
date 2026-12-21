@@ -72,12 +72,13 @@ export function setTagged(file: HooksFile, event: string, tag: string, entry: un
 }
 
 /**
- * Writes the file atomically in 2-space JSON, keeping its mode (0644 for a new file). A symlinked file (a dotfiles
- * repo) is written at its target, so the link stays a link.
+ * Writes the file atomically in 2-space JSON, keeping the mode its owner gave it; a file Orbit creates is owner-only
+ * (0600), since it holds the commands every session of the provider runs. A symlinked file (a dotfiles repo) is written
+ * at its target, so the link stays a link.
  */
 export async function writeHooksFile(path: string, file: HooksFile): Promise<void> {
   let target = path
-  let mode = 0o644
+  let mode = 0o600
   try {
     target = await realpath(path)
     mode = (await stat(target)).mode & 0o777

@@ -337,9 +337,11 @@ export interface ProviderAdapter {
   onEvent(cb: (runId: string, e: NormalizedEvent) => void): () => void
   /**
    * Read-only: the provider's own record of the session nativeRef, for recovery after a restart. Null when no
-   * record exists; throws when a record may exist but cannot be read.
+   * record exists; throws when a record may exist but cannot be read. Cancellation stops further pages.
+   * Incremental readers can request recent history through a turn id or end time (epoch ms).
+   * Providers without backward paging may return more.
    */
-  readHistory(nativeRef: string): Promise<ProviderHistory | null>
+  readHistory(nativeRef: string, signal?: AbortSignal, through?: string | number): Promise<ProviderHistory | null>
   /**
    * Whether the provider ever created the session nativeRef (its record exists), for a provider whose session id Orbit
    * picks before the CLI has it: a start that failed first leaves an id nothing can resume. Absent: the provider made the
@@ -407,6 +409,13 @@ export interface ProviderAdapter {
    * elsewhere gets its own app's prompt instead of Orbit's outside approval box. Absent: only a running turn counts.
    */
   holdsLive?(runId: string): boolean
+  /**
+   * Whether a process of the adapter's runs the run's agent now (Claude: its child, or a keeper out of reach; Codex: the
+   * thread loaded in Orbit's app-server; Gemini: the session in Orbit's agy child), idle or mid-turn. The run's
+   * session tools relay is a child of that process, so Orbit's session tools take calls only from a run for which this
+   * holds (RunSupervisor.agentLive). Absent: none does.
+   */
+  runsAgent?(runId: string): boolean
   /**
    * Chad changed the run's speed mid-session: the session's next messages run at it as soon as the CLI can (Codex: the
    * next turn; Claude: once its child can be relaunched without cutting a turn or job short). A no-op when no session

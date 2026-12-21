@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
-import { RELEASE_NOTES_PLACE } from '../../src/shared/navigate'
+import { settingsPlace } from '../../src/shared/navigate'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -76,13 +76,13 @@ describe('orbit:// links in the renderer', () => {
     await screen.findByRole('region', { name: 'Working' })
     await waitFor(() => expect(bridge.onNavigate).toHaveBeenCalled())
     expect(screen.queryByRole('tab', { name: 'Release notes' })).toBeNull()
-    await fire(RELEASE_NOTES_PLACE)
+    await fire(settingsPlace('releases'))
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true'))
     expect(await bridge.settings.get('ui.selected')).toBe('board')
     // Another section chosen, then asked again: Release notes again.
     fireEvent.click(screen.getByRole('tab', { name: 'General' }))
     expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'false')
-    await fire(RELEASE_NOTES_PLACE)
+    await fire(settingsPlace('releases'))
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true'))
   })
 
@@ -91,15 +91,35 @@ describe('orbit:// links in the renderer', () => {
     render(<App bridge={bridge} />)
     expect(await screen.findByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
     await waitFor(() => expect(bridge.onNavigate).toHaveBeenCalled())
-    await fire(RELEASE_NOTES_PLACE)
+    await fire(settingsPlace('releases'))
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true'))
     await fire('run:l1')
     await waitFor(() => expect(screen.queryByRole('tab', { name: 'Release notes' })).toBeNull())
     expect(screen.getByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
   })
 
+  it("a sending notice's place opens Settings on the page that turns it off; one naming no page opens nothing", async () => {
+    const { bridge, fire } = setup('board')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Working' })
+    await waitFor(() => expect(bridge.onNavigate).toHaveBeenCalled())
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await fire(settingsPlace('no-such-page'))
+    expect(screen.queryByRole('tab', { name: 'Providers' })).toBeNull()
+    expect(warn).toHaveBeenCalledWith('[orbit] ignored a link to Settings > no-such-page: no such page')
+    await fire(settingsPlace('providers'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Providers' })).toHaveAttribute('aria-selected', 'true'))
+    await fire(settingsPlace('experimental'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Experimental' })).toHaveAttribute('aria-selected', 'true'))
+    // Housekeeping's and Tasks' pages, by every section a sending notice can name.
+    await fire(settingsPlace('for-you'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Tasks' })).toHaveAttribute('aria-selected', 'true'))
+    await fire(settingsPlace('general'))
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true'))
+  })
+
   it('Release notes held from before the page loaded open once it has', async () => {
-    const { bridge } = setup('board', RELEASE_NOTES_PLACE)
+    const { bridge } = setup('board', settingsPlace('releases'))
     render(<App bridge={bridge} />)
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Release notes' })).toHaveAttribute('aria-selected', 'true'))
   })

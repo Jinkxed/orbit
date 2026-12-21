@@ -89,6 +89,9 @@ const SECTIONS = [
 
 export type SettingsSection = (typeof SECTIONS)[number]['value']
 
+/** Whether `value` names a Settings section (a pending place from main names one as text). */
+export const isSettingsSection = (value: string): value is SettingsSection => SECTIONS.some((s) => s.value === value)
+
 const fills = (s: (typeof SECTIONS)[number]): boolean => 'fill' in s && s.fill
 const onlyShown = (s: (typeof SECTIONS)[number]): boolean => 'onlyShown' in s && s.onlyShown
 

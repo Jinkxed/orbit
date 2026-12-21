@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { type ChildProcess, spawn } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,18 +8,7 @@ import { inWorktreeTurn } from '../../../src/main/git/worktreeTurn'
 import { cleanUpWorktree } from '../../../src/main/outside/worktreeCleanup'
 import type { WorktreeCleanup } from '../../../src/shared/types'
 import { waitUntil } from '../../processes'
-import { commitIn, git } from '../git/repo'
-
-/**
- * Copies a fixture made in `from` to `to`, then points the paths git wrote into it there: the worktree's link to the
- * repository and back, and origin's URL.
- */
-function copyFixture(from: string, to: string): void {
-  cpSync(from, to, { recursive: true })
-  for (const file of [join(to, 'wt', '.git'), join(to, 'repo', '.git', 'worktrees', 'wt', 'gitdir'), join(to, 'repo', '.git', 'config')]) {
-    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(from, to))
-  }
-}
+import { commitIn, copyFixture, git } from '../git/repo'
 
 /**
  * Cleans up the worktree at `path`, named by its folder as worktreeOf names one. Nothing runs in it unless `real`:
@@ -404,11 +393,12 @@ describe('cleanUpWorktree', { timeout: 60_000 }, () => {
   })
 
   it("reports none for a worktree removed while it waited for the repository's turn, its branch untouched", async () => {
-    // A git that leaves a mark once the cleanup's first read of the worktree has run, so it goes right after that read.
+    // A git that leaves a mark once the cleanup's first read of the worktree has run, so it goes right after that read
+    // (found past the `-c name=value` pairs Orbit puts first).
     const bin = join(root, 'bin')
     const read = join(root, 'read')
     mkdirSync(bin)
-    writeFileSync(join(bin, 'git'), ['#!/bin/sh', 'PATH="$ORBIT_TEST_REAL_PATH"', 'git "$@"', 'code=$?', `[ "$1" = rev-parse ] && : > '${read}'`, 'exit $code', ''].join('\n'))
+    writeFileSync(join(bin, 'git'), ['#!/bin/sh', 'PATH="$ORBIT_TEST_REAL_PATH"', 'git "$@"', 'code=$?', `case " $* " in *" rev-parse "*) : > '${read}' ;; esac`, 'exit $code', ''].join('\n'))
     chmodSync(join(bin, 'git'), 0o755)
     vi.stubEnv('ORBIT_TEST_REAL_PATH', process.env.PATH ?? '')
     vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`)

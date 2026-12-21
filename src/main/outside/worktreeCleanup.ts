@@ -3,18 +3,17 @@ import { join } from 'node:path'
 import type { Worktree, WorktreeCleanup } from '../../shared/types'
 import { deleteBranchAt, hiddenFromStatus, readBranch, remoteDefault, SHOW_UNTRACKED, type Upstream, unsavedCommits } from '../git/branches'
 import { configEnv, git } from '../git/cli'
+import { deleteRemoteBranch } from '../git/push'
 import { inWorktreeTurn } from '../git/worktreeTurn'
 import { processesIn } from './liveness'
-
-/** How long a remote branch delete may take before it counts as failed. */
-const PUSH_TIMEOUT_MS = 20_000
 
 /**
  * Deletes the branch on its remote only when that is safe to do unasked: the upstream still exists, carries the same
  * name as the local branch (never someone else's branch, or the default branch a worktree was cut from), and is
- * already in the remote's default branch, so no open PR can be on it. Returns git's error when the delete fails.
+ * already in the remote's default branch, so no open PR can be on it. Returns why, in plain words, when the branch was
+ * left there all the same (deleteRemoteBranch), and rejects with git's error when the delete fails.
  */
-async function deleteMergedRemote(common: string, branch: string, upstream: Upstream | null): Promise<void> {
+async function deleteMergedRemote(common: string, branch: string, upstream: Upstream | null): Promise<string | undefined> {
   if (!upstream || upstream.gone || upstream.remoteRef !== `refs/heads/${branch}`) return
   const defaultRef = await remoteDefault(common, upstream.remote)
   // The remote's default branch unknown here, nothing can be shown merged.
@@ -25,14 +24,8 @@ async function deleteMergedRemote(common: string, branch: string, upstream: Upst
     if ((err as { code?: unknown }).code === 1) return // not merged
     throw err
   }
-  // The lease pins the delete to the tip checked above: if someone pushed to the branch since the last fetch, the
-  // remote refuses rather than dropping commits this clone has never seen.
-  const checked = await git(common, ['rev-parse', upstream.ref])
-  await git(
-    common,
-    ['push', `--force-with-lease=${upstream.remoteRef}:${checked}`, upstream.remote, '--delete', upstream.remoteRef],
-    { timeout: PUSH_TIMEOUT_MS },
-  )
+  // The delete is pinned to the tip checked above.
+  return deleteRemoteBranch(common, upstream.remote, branch, await git(common, ['rev-parse', upstream.ref]))
 }
 
 /**
@@ -109,7 +102,8 @@ export async function cleanUpWorktree(
   })
   if (done.status === 'removed' && done.branch) {
     try {
-      await deleteMergedRemote(common, done.branch, upstream)
+      const remoteLeft = await deleteMergedRemote(common, done.branch, upstream)
+      if (remoteLeft) return { ...done, remoteLeft }
     } catch (err) {
       throw new Error(
         `Removed the worktree ${name} and its branch ${done.branch}, but deleting the branch on ${upstream?.remote} failed: ${(err as Error).message}`,

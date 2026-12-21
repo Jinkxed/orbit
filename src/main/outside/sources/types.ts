@@ -78,6 +78,8 @@ export interface AppTitles {
 
 /** What a listing needs from the scan around it: today, the app state read once per scan. */
 export interface ScanContext {
+  /** Absolute paths in a debounced watch event. Absent for a full listing. */
+  changed?: ReadonlySet<string>
   appState?: Map<string, AppState>
 }
 
@@ -124,9 +126,9 @@ export interface SessionSource {
    */
   archived?(refs: string[], appState?: Map<string, AppState>): Promise<Set<string>>
   /** App-side per-session state (focus time, waiting on Chad, open link id, latest turn summary), read once per scan. Optional. */
-  appState?(): Promise<Map<string, AppState>>
+  appState?(changed?: ReadonlySet<string>): Promise<Map<string, AppState>>
   /** The provider's record of one session, read only. */
-  readHistory(nativeRef: string): Promise<ProviderHistory | null>
+  readHistory(nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
   /**
    * The background jobs last read from a session's record, read again from their own records (a running agent's latest
    * step), without reading the session's record; read only. Optional: a provider without it keeps them as read.

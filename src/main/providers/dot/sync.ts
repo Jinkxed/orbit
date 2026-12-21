@@ -260,8 +260,8 @@ export class DotSync {
     }
   }
 
-  /** Polls while the socket is down: a round that reads the newest page too, for changes to recent messages. */
-  private async poll(): Promise<void> {
+  /** A manual refresh or a poll while the socket is down also checks recent messages for changes. */
+  async poll(): Promise<void> {
     this.newestDue = true
     await this.wake()
   }
@@ -306,13 +306,13 @@ export class DotSync {
     const room = this.room!
     for (;;) {
       const from = this.forward
+      if (!from) this.newestDue = false
       // A room with no message read yet has nothing to follow: the newest page is everything there is.
       const page = await this.o.api.messages(room.id, from ? { limit: this.pageSize, after: from } : { limit: this.pageSize })
       if (this.stopped) return
       await this.keep(page)
       const next = newest(page)?.id
       if (next) this.forward = next
-      if (!from) this.newestDue = false
       if (!from || page.length < this.pageSize || next === undefined || next === from) return
     }
   }
@@ -320,15 +320,17 @@ export class DotSync {
   /** Reads the newest page again (changes to recent messages), in a round where it is due. */
   private async readNewest(): Promise<void> {
     if (this.stopped || !this.room) return
+    // Consume this request before yielding, so a click during the read queues another.
+    this.newestDue = false
     try {
       const page = await this.o.api.messages(this.room.id, { limit: this.pageSize })
       if (this.stopped) return
       await this.keep(page)
-      this.newestDue = false
       // The newest page follows on from the cursor when it holds it: what came after it is read too. One that does not
       // hold it leaves a gap only the catch-up reads.
       if (this.forward === undefined || page.some((m) => m.id === this.forward)) this.forward = newest(page)?.id ?? this.forward
     } catch (err) {
+      this.newestDue = true
       this.failNew(err)
     }
   }

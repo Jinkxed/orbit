@@ -1,10 +1,11 @@
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron'
-import { isAppUrl } from './navigation'
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
+import { handleFromOrbit, onFromOrbit } from './ipcGate'
+import { isOrbitPage } from './navigation'
 
-const renderers = new Map<WebContents, { url: string; generation: number; loading: boolean }>()
+const renderers = new Map<WebContents, { generation: number; loading: boolean }>()
 
-export function registerTrustedRenderer(contents: WebContents, url: string): void {
-  const renderer = { url, generation: 0, loading: true }
+export function registerTrustedRenderer(contents: WebContents): void {
+  const renderer = { generation: 0, loading: true }
   renderers.set(contents, renderer)
   contents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
@@ -24,7 +25,7 @@ function trustedFrame(contents: WebContents) {
   const renderer = renderers.get(contents)
   if (!renderer || renderer.loading || contents.isDestroyed()) return null
   const frame = contents.mainFrame
-  return frame && !frame.detached && isAppUrl(frame.url, renderer.url) ? frame : null
+  return frame && !frame.detached && isOrbitPage(frame.url) ? frame : null
 }
 
 /** Holds the exact committed document across a wait, including same-URL reloads. */
@@ -36,12 +37,12 @@ export function captureTrustedRenderer({ sender, senderFrame }: IpcMainEvent | I
     renderer?.generation === generation && trustedFrame(sender) === frame
 }
 
-export function trustedHandle<Args extends unknown[]>(
+export function trustedHandle(
   channel: string,
-  handler: (event: IpcMainInvokeEvent, ...args: Args) => unknown,
+  handler: (event: IpcMainInvokeEvent, ...args: never[]) => unknown,
   ready?: Promise<unknown>,
 ): void {
-  ipcMain.handle(channel, (event, ...args: Args) => {
+  handleFromOrbit(channel, (event, ...args: never[]) => {
     const current = captureTrustedRenderer(event)
     const invoke = () => {
       if (!current()) throw new Error('Untrusted Orbit renderer')
@@ -59,11 +60,11 @@ export function trustedHandle<Args extends unknown[]>(
   })
 }
 
-export function trustedOn<Args extends unknown[]>(
+export function trustedOn(
   channel: string,
-  handler: (event: IpcMainEvent, ...args: Args) => void,
+  handler: (event: IpcMainEvent, ...args: never[]) => void,
 ): void {
-  ipcMain.on(channel, (event, ...args: Args) => {
+  onFromOrbit(channel, (event, ...args: never[]) => {
     if (captureTrustedRenderer(event)()) handler(event, ...args)
   })
 }

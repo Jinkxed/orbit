@@ -57,16 +57,16 @@ export interface PermissionRule {
   ruleContent?: string
 }
 
-/** A session-scoped allow rule, verified against Claude Code 2.1.319 (approval-session fixtures). */
-export interface SessionAllowRule {
+/** A scoped allow rule, verified against Claude Code (approval-session fixtures). */
+export type AllowRule = {
   type: 'addRules'
   rules: PermissionRule[]
   behavior: 'allow'
-  destination: 'session'
+  destination: 'session' | 'localSettings' | 'projectSettings'
 }
 
 export type PermissionResult =
-  | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: SessionAllowRule[] }
+  | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: AllowRule[] }
   | { behavior: 'deny'; message: string }
 
 /** An image as a content block of a user message: its bytes inline as base64. */

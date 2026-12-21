@@ -537,7 +537,7 @@ export class DotAdapter implements ProviderAdapter {
    */
   async answer(runId: string, requestId: string, answer: RequestAnswer): Promise<void> {
     const conn = await this.need()
-    if (answer.kind !== 'approval' || answer.decision === 'acceptForSession') throw new Error('A dot confirmation is answered with Approve or Decline')
+    if (answer.kind !== 'approval' || (answer.decision !== 'accept' && answer.decision !== 'decline')) throw new Error('A dot confirmation is answered with Approve or Decline')
     const run = conn.run
     if (run?.id !== runId) throw new RequestGoneError(DOT_OTHER_ROOM)
     const { api, room } = conn.link

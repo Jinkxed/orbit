@@ -1,9 +1,11 @@
+import type { AllowRule } from '../providers/claude/stream'
 import { posix } from 'node:path'
 import type { OutsideApproval, OutsideApprovalAnswer } from '../../shared/outsideApproval'
-import { isRecord } from '../../shared/guards'
+import { isRecord, isStrings } from '../../shared/guards'
 import { expandHome, homeRelative } from '../../shared/outside'
 import { plural } from '../../shared/text'
-import { TOOL_TARGET_KEYS } from '../../shared/toolTarget'
+import { inputParts } from '../../shared/toolTarget'
+import { hasHidden, visible } from '../../shared/visibleText'
 import { type HookProvider, isHookProvider } from '../../shared/approvalHook'
 import { SESSION_ID } from '../../shared/orbitLinks'
 
@@ -112,7 +114,6 @@ const DESTINATION: Record<string, string> = {
   projectSettings: 'in this project',
 }
 
-const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string')
 
 /**
  * A folder too broad, or too unclear, to grant from a box: anything not absolute once a leading ~ is expanded, any
@@ -144,7 +145,7 @@ function fits(s: unknown, home: string): s is PermissionSuggestion {
   if (s['type'] === 'setMode') return typeof s['mode'] === 'string' && s['mode'] !== 'bypassPermissions'
   if (s['type'] === 'addDirectories') {
     const dirs = s['directories']
-    return strings(dirs) && dirs.length > 0 && dirs.length <= MAX_RULES && dirs.every((d) => d !== '' && !tooBroad(d, home))
+    return isStrings(dirs) && dirs.length > 0 && dirs.length <= MAX_RULES && dirs.every((d) => d !== '' && !tooBroad(d, home))
   }
   return false
 }
@@ -157,7 +158,17 @@ function fits(s: unknown, home: string): s is PermissionSuggestion {
 function alwaysSuggestions(raw: unknown, home: string): PermissionSuggestion[] {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_SUGGESTIONS || !raw.every((s) => fits(s, home))) return []
   const text = grantText(raw as PermissionSuggestion[])
-  return text.length <= MAX_GRANT_CHARS && visible(text) === text && !/[\n\t]/.test(text) ? (raw as PermissionSuggestion[]) : []
+  return text.length <= MAX_GRANT_CHARS && !hasHidden(text) && !/[\n\t]/.test(text) ? (raw as PermissionSuggestion[]) : []
+}
+
+// A native Claude prompt may bundle a project rule with directory access or a change of mode.
+// Offer only the project rules and keep their validated scope with this delivery.
+export function projectGrant(raw: unknown, home: string) {
+  if (!Array.isArray(raw)) return
+  const updates = alwaysSuggestions(raw.filter(s => s?.type === 'addRules' &&
+    (s.destination === 'localSettings' || s.destination === 'projectSettings')), home)
+  if (!updates.length) return
+  return { scope: grantText(updates), rules: updates as AllowRule[] }
 }
 
 /** What one suggestion grants, in words: "Bash(npm test) in this project", "Mode acceptEdits for this session". */
@@ -173,21 +184,6 @@ function grant(s: PermissionSuggestion): string {
 
 const grantText = (suggestions: PermissionSuggestion[]): string => suggestions.map(grant).join('; ')
 
-/**
- * Characters that show nothing, or change how the rest shows: every control and format character (direction marks,
- * zero-width characters, astral tag characters), line and paragraph separators, and the Hangul fillers that render
- * blank. Newline and tab are kept as they are.
- */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu
-
-/**
- * Untrusted text shown exactly as it would run: every character kept, except that invisible ones are written out as
- * \u{…} so none can hide or reorder what is shown. Rendered as text, never as markup.
- */
-export function visible(text: string): string {
-  return text.replace(INVISIBLE, (c) => (c === '\n' || c === '\t' ? c : `\\u{${c.codePointAt(0)!.toString(16)}}`))
-}
-
 /** The call's description when it is shown as the reason: a non-blank string. */
 const reasonOf = (input: Record<string, unknown>): string | null => {
   const d = input['description']
@@ -198,31 +194,17 @@ const reasonOf = (input: Record<string, unknown>): string | null => {
  * Every part of a tool call's input the box shows: what it acts on (its command, paths or URL), then every other
  * argument as JSON. Nothing is left out: a description is left out of the JSON only when it shows as the reason.
  */
-function inputParts(input: Record<string, unknown>): string[] {
-  const command = input['command']
-  const parts: string[] = []
-  const used = new Set<string>(reasonOf(input) === null ? [] : ['description'])
-  // An empty command is not a command: it stays in the raw arguments below rather than showing as a blank line.
-  if (Array.isArray(command) && command.length > 0 && strings(command)) {
-    parts.push(command.join(' '))
-    used.add('command')
-  }
-  for (const k of TOOL_TARGET_KEYS) {
-    const v = input[k]
-    if (!used.has(k) && typeof v === 'string' && v !== '') {
-      parts.push(v)
-      used.add(k)
-    }
-  }
-  const rest = Object.fromEntries(Object.entries(input).filter(([k]) => !used.has(k)))
-  if (Object.keys(rest).length > 0) parts.push(JSON.stringify(rest, null, 2))
+function boxParts(input: Record<string, unknown>): string[] {
+  const { targets, rest } = inputParts(input, reasonOf(input) === null ? [] : ['description'])
+  const parts = targets.map(([, v]) => v)
+  if (rest.length > 0) parts.push(JSON.stringify(Object.fromEntries(rest), null, 2))
   return parts.map(visible)
 }
 
 /** The request as the box shows it (the caller adds id and times), and the whole input when the preview cuts it. */
 export function describeRequest(r: ForwardedRequest, home: string): { view: Omit<OutsideApproval, 'id' | 'at' | 'expiresAt'>; full: string | null } {
   const reasonText = reasonOf(r.input)
-  const parts = inputParts(r.input)
+  const parts = boxParts(r.input)
   const all = reasonText === null ? parts : [...parts, visible(reasonText)]
   // Each part's code points, counted once: the preview, what it cuts, and the whole input's length come from these.
   const chars = all.map((p) => Array.from(p))
@@ -240,6 +222,7 @@ export function describeRequest(r: ForwardedRequest, home: string): { view: Omit
       reason: reasonText === null ? null : previews[parts.length]!,
       cwd: r.cwd ? visible(homeRelative(r.cwd, home)) : null,
       always: r.suggestions.length > 0 ? grantText(r.suggestions) : null,
+      ...(r.suggestions.length && r.suggestions.every(s => s.destination === 'session') ? { sessionOnly: true } : {}),
       cut: cutChars === 0 ? null : full === null ? `Input too long to show in full (${more})` : `Input truncated, ${more}`,
       expandable: full !== null,
     },

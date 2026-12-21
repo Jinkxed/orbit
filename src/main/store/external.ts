@@ -199,8 +199,10 @@ export function externalSessionOfRun(db: DatabaseSync, runId: string): ExternalS
 }
 
 /** Sessions in `state` (default: new, the ones awaiting Chad), newest activity first. */
-export function listExternalSessions(db: DatabaseSync, state: ExternalState = 'new'): ExternalSession[] {
-  const rows = stmt(db, `${SESSION_SELECT} WHERE es.state = ? ORDER BY es.last_activity_at DESC, es.id`).all(state) as unknown as Row[]
+export function listExternalSessions(db: DatabaseSync, state: ExternalState = 'new', ids?: string[]): ExternalSession[] {
+  const filter = ids ? 'AND es.id IN (SELECT value FROM json_each(?))' : ''
+  const rows = stmt(db, `${SESSION_SELECT} WHERE es.state = ? ${filter} ORDER BY es.last_activity_at DESC, es.id`)
+    .all(state, ...(ids ? [JSON.stringify(ids)] : [])) as unknown as Row[]
   return rows.map(fromRow)
 }
 
@@ -503,12 +505,12 @@ export function jobsSessions(db: DatabaseSync, limit: number, now: number): Jobs
 }
 
 /**
- * A session's job list as just read again from `was` (the stored text it was read from; null: none was); true when it
- * changed. A list stored meanwhile (its record read again) stands.
+ * A session's job list as just read again from `was` (the stored text it was read from; null: none was); return the current
+ * filing on success. A list stored meanwhile (its record read again) stands.
  */
-export function setJobs(db: DatabaseSync, id: string, was: string | null, text: string | null): boolean {
+export function setJobs(db: DatabaseSync, id: string, was: string | null, text: string | null): { runId: string | null } | undefined {
   const sql = 'UPDATE external_sessions SET background_job_list = ?1 WHERE id = ?2 AND background_job_list IS ?3 AND background_job_list IS NOT ?1'
-  return Number(stmt(db, sql).run(text, id, was).changes) === 1
+  return stmt(db, `${sql} RETURNING run_id AS runId`).get(text, id, was) as { runId: string | null } | undefined
 }
 
 /**
@@ -559,7 +561,7 @@ export type BoardAppState = Pick<AppState, 'desktopSessionId' | 'lastFocusedAt' 
  * since a quit, a focus there as a look (seen_at only moves forward), and the session that started it (a known parent is
  * kept when the app names none). True when any row changed.
  */
-export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<string, BoardAppState>): boolean {
+export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<string, BoardAppState>, updated?: string[]): boolean {
   const update = stmt(
     db,
     `UPDATE external_sessions
@@ -573,7 +575,10 @@ export function setAppStates(db: DatabaseSync, provider: Provider, states: Map<s
   for (const [nativeRef, s] of states) {
     const running = s.hostRunning == null ? null : s.hostRunning ? 1 : 0
     const spawned = s.spawned || s.parentRef ? 1 : 0
-    if (Number(update.run(s.desktopSessionId, s.awaitingPerson ? 1 : 0, s.lastFocusedAt, nativeRef, provider, s.parentRef, running, spawned).changes) > 0) changed = true
+    if (Number(update.run(s.desktopSessionId, s.awaitingPerson ? 1 : 0, s.lastFocusedAt, nativeRef, provider, s.parentRef, running, spawned).changes) > 0) {
+      changed = true
+      updated?.push(nativeRef)
+    }
   }
   return changed
 }
@@ -729,8 +734,10 @@ export function clearDrivenJobs(db: DatabaseSync, runId: string): void {
  * its process), whatever an earlier launch stored (one that counted Orbit's own children as holders included). A session
  * Orbit drives ignores the reading for its jobs (liveJobs). Returns how many rows changed.
  */
-export function claudeHeldOnly(db: DatabaseSync, held: ReadonlySet<string>): number {
+export function claudeHeldOnly(db: DatabaseSync, held: ReadonlySet<string>, gone?: string[]): number {
   const sql = `UPDATE external_sessions SET desktop_running = 0
      WHERE provider = 'claude' AND native_ref NOT IN (SELECT value FROM json_each(?)) AND desktop_running IS NOT 0`
-  return transaction(db, () => Number(stmt(db, sql).run(JSON.stringify([...held])).changes))
+  const rows = transaction(db, () => stmt(db, `${sql} RETURNING native_ref`).all(JSON.stringify([...held])))
+  for (const row of rows) gone?.push(String(row.native_ref))
+  return rows.length
 }

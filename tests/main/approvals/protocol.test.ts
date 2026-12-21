@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { decisionOutput, describeRequest, DENY_MESSAGE, MAX_FULL_CHARS, parseForwarded, parseNotify, passesThrough, tooBroad, visible } from '../../../src/main/approvals/protocol'
+import { decisionOutput, describeRequest, DENY_MESSAGE, MAX_FULL_CHARS, parseForwarded, parseNotify, passesThrough, tooBroad } from '../../../src/main/approvals/protocol'
+import { visible } from '../../../src/shared/visibleText'
 
 const HOME = '/Users/me'
 const parse = (l: string) => parseForwarded(l, HOME)
@@ -87,6 +88,13 @@ describe('Always allow', () => {
   const grantOf = (suggestions: unknown[]) => describe_(claudeRequest({ permission_suggestions: suggestions })).always
   const rule = (toolName: string, ruleContent?: string) => ({ toolName, ...(ruleContent === undefined ? {} : { ruleContent }) })
   const rules = (destination: string, ...r: unknown[]) => ({ type: 'addRules', rules: r, behavior: 'allow', destination })
+
+  it('labels only session suggestions as temporary', () => {
+    const temporary = rules('session', rule('Read'))
+    const view = (...permission_suggestions: unknown[]) => describe_(claudeRequest({ permission_suggestions }))
+    expect(view(temporary).sessionOnly).toBe(true)
+    expect(view(temporary, SUGGESTION).sessionOnly).toBeUndefined()
+  })
 
   it('spells out every grant it offers, exactly and in full', () => {
     expect(
@@ -192,14 +200,6 @@ describe('describeRequest', () => {
     const tricky = claudeRequest({ tool_input: { command: 'echo <script>ok\u202e\u200b\u001b[31m' } })
     expect(describe_(tricky).details).toEqual(['echo <script>ok\\u{202e}\\u{200b}\\u{1b}[31m'])
     expect(visible('tab\tand\nnewline stay')).toBe('tab\tand\nnewline stay')
-  })
-
-  it('writes out every invisible character by category: astral tags, isolates, Hangul fillers, separators', () => {
-    expect(visible('a\u{E0041}b')).toBe('a\\u{e0041}b')
-    expect(visible('a\u2066b\u2069')).toBe('a\\u{2066}b\\u{2069}')
-    expect(visible('a\u115Fb\u1160\u3164\uFFA0')).toBe('a\\u{115f}b\\u{1160}\\u{3164}\\u{ffa0}')
-    expect(visible('a\u2028b\u2029\u00ad\ufeff')).toBe('a\\u{2028}b\\u{2029}\\u{ad}\\u{feff}')
-    expect(visible('café 日本 ✓')).toBe('café 日本 ✓')
   })
 
   it('says when the preview cuts the input, and how much, with the whole input to open', () => {

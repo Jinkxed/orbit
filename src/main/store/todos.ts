@@ -423,13 +423,14 @@ export function closeTodo(db: DatabaseSync, id: string, by: TodoActor, kind: 'cl
 }
 
 /** The open (not deleted) checks that have a source session, keyed by sessionRefKey, oldest first. */
-export function openChecks(db: DatabaseSync): Map<string, CheckRef[]> {
+export function openChecks(db: DatabaseSync, sessions?: { provider: Provider; nativeRef: string | null }[]): Map<string, CheckRef[]> {
+  const filter = sessions ? 'AND (source_provider, source_ref) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))' : ''
   const rows = stmt(
     db,
     `SELECT id, text, source_provider, source_ref FROM todos
-     WHERE kind = 'check' AND state = 'open' AND deleted_at IS NULL AND source_provider IS NOT NULL AND source_ref IS NOT NULL
+     WHERE kind = 'check' AND state = 'open' AND deleted_at IS NULL AND source_provider IS NOT NULL AND source_ref IS NOT NULL ${filter}
      ORDER BY created_at, rowid`,
-  ).all() as { id: string; text: string; source_provider: Provider; source_ref: string }[]
+  ).all(...(sessions ? [JSON.stringify(sessions.map(s => [s.provider, s.nativeRef]))] : [])) as { id: string; text: string; source_provider: Provider; source_ref: string }[]
   const bySession = groupBy(rows, (r) => sessionRefKey(r.source_provider, r.source_ref))
   return new Map([...bySession].map(([key, checks]) => [key, checks.map(({ id, text }) => ({ id, text }))]))
 }

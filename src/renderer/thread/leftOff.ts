@@ -54,6 +54,24 @@ export function saveLeftOff(key: string, place: LeftOff): void {
   }
 }
 
+/** Write once per new item while streaming. On leaving, persist the last size seen under that id. */
+export function leftOffWriter(key: string) {
+  let saved: LeftOff | null = null
+  let latest: LeftOff | null = null
+  const flush = () => {
+    if (!latest || latest === saved) return
+    saveLeftOff(key, latest)
+    saved = latest
+  }
+  return {
+    note(place: LeftOff) {
+      latest = place
+      if (place.item !== saved?.item) flush()
+    },
+    flush,
+  }
+}
+
 /**
  * The item the marker sits above: the one after the place, or the place itself when it grew since; none when nothing
  * came after it, or the place is no longer in the thread.

@@ -30,6 +30,7 @@ import type { DiscoveredModels } from './models'
 import type { WeekHours } from './schedule'
 import type { SessionCost } from './cost'
 import type { OrbitNotification, ReleaseNotes, ShownThrough } from './notifications'
+import type { SettingKey, WindowSettingKey } from './settingKeys'
 
 /** The states a status icon and label show (STATUS_LOOK): a card's, an agent's, a task's. */
 export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' | 'done'
@@ -71,7 +72,8 @@ export type RenameReach = { orbitOnly: false } | { orbitOnly: true; why: string 
 
 // Pairing material stays in the Mac helper. The renderer only sees the grant's state.
 export type MobileState = 'unavailable' | 'off' | 'pairing' | 'restoring' | 'offline' | 'home' | 'session'
-export interface MobileStatus { state: MobileState; revision: number; interactive?: boolean; workEnabled?: boolean }
+// retrying: a restoring connection waiting to try again by itself after the phone helper stopped; Reconnect tries now.
+export interface MobileStatus { state: MobileState; revision: number; interactive?: boolean; workEnabled?: boolean; retrying?: boolean }
 export type MobileAction = 'enableControls' | 'disableControls' | 'pair' | 'cancel' | 'reconnect' | 'revoke'
 
 export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'interrupted'
@@ -83,7 +85,9 @@ export type RunStatus = 'starting' | 'running' | 'idle' | 'completed' | 'failed'
 export type ChangeEvent =
   | { kind: 'mobile' }
   | { kind: 'settings'; key: string }
-  | { kind: 'outside' }
+  /** Named outside rows stay on that list. Structural changes refresh both unless paired with a sessions event.
+   * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
+  | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true }
   | { kind: 'todos' }
   | { kind: 'foryou' }
   /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */
@@ -113,6 +117,7 @@ export type ChangeEvent =
   | { kind: 'standing' }
   | { kind: 'portable'; archivedId?: string }
   | { kind: 'managed' }
+  /** The run's composer requests changed: its managed agent request or the side session starts it proposed. */
   | { kind: 'managed-request'; runId: string }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
@@ -382,7 +387,11 @@ export interface Worktree {
  */
 export type WorktreeCleanup =
   | { status: 'none' }
-  | { status: 'removed'; name: string; branch: string | null }
+  /**
+   * `remoteLeft`: why the branch's copy on its remote was left there though it is merged, in plain words; absent when it
+   * was deleted, or was never to be.
+   */
+  | { status: 'removed'; name: string; branch: string | null; remoteLeft?: string }
   | { status: 'kept'; name: string; branch: string | null; uncommitted: number; unsaved: number; running: number }
 
 /** A cleanup that kept the worktree because removing it would lose work. */
@@ -446,6 +455,8 @@ export interface OutsideRow {
   needsYou: boolean
   /** Why it waits, while needsYou and the reason is known; absent otherwise (Claude desktop's own flag names none). */
   waitingReason?: NeedsYouReason
+  /** A managed agent proposal awaiting review in the native composer. */
+  managedReview?: true
   /** The approval this card can answer directly, when one is available. */
   approval?: BoardApproval
   /** ISO time Chad last looked at it: focused in Claude desktop or opened from Orbit; null when never. */
@@ -578,10 +589,15 @@ export interface OrbitBridge {
     resolveDelivery(runId: string, action: DeliveryAction, deliverySeq?: number): Promise<{ ok: boolean }>
     /** Records that the run's final output was seen. No-op without unseen output. */
     markSeen(runId: string): Promise<void>
+    /** The side session starts run `runId`'s agent proposed and the user has yet to approve, oldest first. */
+    proposals(runId: string): Promise<StartProposal[]>
+    /** Approves or dismisses one; false when it already ended (answered, cancelled with its turn, or expired). */
+    answerProposal(runId: string, id: string, accept: boolean): Promise<boolean>
   }
+  /** Orbit's settings by key (settingKeys.ts): any key Orbit knows reads; only a window key writes. */
   settings: {
-    get(key: string): Promise<string | null>
-    set(key: string, value: string): Promise<void>
+    get(key: SettingKey): Promise<string | null>
+    set(key: WindowSettingKey, value: string): Promise<void>
   }
   agents: {
     /**
@@ -718,7 +734,7 @@ export interface OrbitBridge {
   }
   outside: {
     /** Sessions started outside Orbit awaiting Chad (not filed, not dismissed), newest activity first. */
-    list(): Promise<OutsideRow[]>
+    list(outsideIds?: string[]): Promise<OutsideRow[]>
     /** Hides the session for good: a rescan never shows it again. */
     dismiss(id: string): Promise<void>
     /** Marks a tracked session done (to Previous work), or not done. */
@@ -960,8 +976,10 @@ export interface OrbitBridge {
   voice: VoiceBridge
   /**
    * The tracked sessions matching every word of the query, by title, first message and folder, best first.
+   * With a folder scope (absolute or home-relative), only sessions whose primary folder matches are searched.
+   * An empty scoped query returns the most recently active sessions in that folder.
    */
-  search(query: string): Promise<SearchResults>
+  search(query: string, folder?: string): Promise<SearchResults>
   /** Opens an http(s) URL in the default browser; any other URL is rejected. */
   openExternal(url: string): Promise<void>
   /**
@@ -1046,6 +1064,7 @@ export interface OrbitBridge {
     close(id: string): Promise<void>
     input(id: string, data: string): void
     resize(id: string, cols: number, rows: number): void
+    visible(id: string, visible: boolean): void
     /** This window fell behind drawing the terminal's output (`paused`), or caught up: main stops or resumes reading it. */
     flow(id: string, paused: boolean): void
     /** Opens the terminal's native context menu (at `anchor` when opened from the keyboard, else at the pointer). */
@@ -1061,7 +1080,7 @@ export interface OrbitBridge {
   onChange(cb: (event: ChangeEvent) => void): () => void
   /**
    * What waits to be shown, cleared as it is taken: the session key (`outside:<id>` or `run:<id>`) of an orbit:// link, or
-   * RELEASE_NOTES_PLACE (Settings > Release notes, from the menu bar); null when nothing waits. Main holds the newest link until the page takes it, so one that arrives before the page is ready waits.
+   * a Settings page's place (settingsPlace: Release notes from the menu bar, or the page a sending notice names); null when nothing waits. Main holds the newest link until the page takes it, so one that arrives before the page is ready waits.
    */
   pendingNavigate(): Promise<string | null>
   /** Subscribe to orbit:// link arrivals; cb then takes the link with pendingNavigate(). Returns an unsubscribe function. */
@@ -1162,13 +1181,28 @@ export interface RunOutside {
   step?: SessionStep
 }
 
-/** Every decision an approval answer can carry. */
+/** Decisions that do not require a persistent grant token. */
 export const APPROVAL_DECISIONS = ['accept', 'acceptForSession', 'decline'] as const
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number]
+
+/**
+ * A side session an agent asked to start outside its session's folder, in a project the user did not name: it starts
+ * once the user approves it in the composer (a click, or a typed "yes"). Shown as Orbit will start it.
+ */
+export interface StartProposal {
+  id: string
+  provider: CliProvider
+  /** The model as Orbit names it, such as "GPT-6.2 Astra". */
+  model: string
+  folder: string
+  /** The start of the task the side session would get. */
+  task: string
+}
 
 /** The user's answer to a pending request: a decision for an approval, chosen option labels for a question. */
 export type RequestAnswer =
   | { kind: 'approval'; decision: ApprovalDecision }
+  | { kind: 'approval'; decision: 'acceptAlways'; generation: string }
   | { kind: 'question'; answers: Record<string, string> }
 
 /** What a pending-request answer did. Only the first answer to a request is delivered. */

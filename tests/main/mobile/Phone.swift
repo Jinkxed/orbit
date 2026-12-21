@@ -107,11 +107,25 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     let sideSession: Bool?
     let differentFolder: Bool?
     var pin: HomePin?
+    var provider: String?
+    var priorityRequest: Bool?
+    var unseen: Bool?
+    var workingSince: Double?
+
+    var hostName: String? {
+        switch provider {
+        case "codex": "Codex"
+        case "claude": "Claude"
+        case "gemini": "Gemini"
+        case "openrouter": "OpenRouter"
+        default: nil
+        }
+    }
 
     var id: Data { Data(session.utf8) }
 
     func matches(_ query: String, parentTitle: String?, draftStatus: HomeDraftStatus?) -> Bool {
-        [title, folder, group ?? "", parentTitle ?? "", detail, section, draftStatus?.rawValue ?? "", pinned ? "Pinned" : ""]
+        [title, folder, hostName ?? "", group ?? "", parentTitle ?? "", detail, section, draftStatus?.rawValue ?? "", pinned ? "Pinned" : ""]
             .contains { $0.localizedStandardContains(query) }
     }
 
@@ -121,22 +135,51 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum SideFilter: String, CaseIterable {
+    case all, needsYou, working, recent
+
+    func includes(_ card: HomeCard) -> Bool {
+        switch self {
+        case .all: true
+        case .needsYou: card.section == "Needs you"
+        case .working: card.section == "Working"
+        case .recent: card.section == "Recent · Idle" && card.unseen == true
+        }
+    }
+}
+
 struct HomeStack: Identifiable {
     let id: Data
     let primary: HomeCard?
     let children: [HomeCard]
     let section: String
 
-    var needsYouSummary: String? {
-        switch children.count(where: { $0.section == "Needs you" }) {
-        case 0: nil
-        case 1: "1 needs you"
-        case let count: "\(count) need you"
+    // Updated Macs select the request before sorting pins. Older Macs send only display labels.
+    var review: HomeCard? {
+        guard let primary else { return nil }
+        let waiting = ([primary] + children).filter { $0.section == "Needs you" }
+        if waiting.contains(where: { $0.priorityRequest != nil }) {
+            return waiting.first { $0.priorityRequest == true }
         }
+        return waiting.first { $0.detail == "Approval" || $0.detail == "Review on Mac" }
+            ?? waiting.first { $0.detail == "Question" } ?? waiting.first
     }
 
-    func childDraftStatuses(_ status: (HomeCard) -> HomeDraftStatus?) -> [HomeDraftStatus] {
-        let present = Set(children.compactMap(status))
+    func rows(_ filter: SideFilter) -> [HomeCard] {
+        filter == .all ? children : children.filter(filter.includes)
+    }
+
+    func count(_ filter: SideFilter) -> Int {
+        if filter == .all { return children.count }
+        let n = children.count(where: filter.includes)
+        // A single waiting child already has a direct Review button.
+        if filter == .needsYou && n == 1, let review, review.id != primary?.id { return 0 }
+        return n
+    }
+
+    func childDraftStatuses(_ status: (HomeCard) -> HomeDraftStatus?, excluding filter: SideFilter? = nil) -> [HomeDraftStatus] {
+        if filter == .all { return [] }
+        let present = Set(children.compactMap { filter?.includes($0) == true ? nil : status($0) })
         return HomeDraftStatus.allCases.filter(present.contains)
     }
 }

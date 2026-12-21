@@ -66,6 +66,25 @@ it('shows the live schedule and sends native changes only after a separate revie
   await waitFor(() => expect(edit).toHaveFocus())
 })
 
+it('defers the schedule read when a request expires while hidden and catches up once', async () => {
+  const { api, conversation, update } = mount()
+  await screen.findByText('Active')
+  conversation.request = { id: 'proposal', action: 'enable', draft, config, timeZone: 'America/New_York' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    conversation.request = null
+    await update({ kind: 'managed-request', runId: 'run' })
+    await update({ kind: 'managed' })
+    expect(api.state).toHaveBeenCalledTimes(1)
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.state).toHaveBeenCalledTimes(2)
+  } finally {
+    hidden.mockRestore()
+  }
+})
+
 it('keeps approval scoped to the exact pending request and dismisses explicitly', async () => {
   const { api, conversation, update } = mount()
   conversation.request = { id: 'proposal', action: 'enable', draft, config: { ...config, effort: 'high' }, timeZone: 'America/New_York' }
@@ -151,6 +170,31 @@ it('keeps the edited agent selected through reordering and closes when that agen
   expect(api.configure).not.toHaveBeenCalled()
 })
 
+it('moves focus from schedule settings to a new request only when the focused control disappears', async () => {
+  const { conversation, update } = mount()
+  const edit = await screen.findByRole('button', { name: 'Edit schedule' })
+  edit.focus()
+  conversation.request = { id: 'proposal', action: 'pause', draft, config, timeZone: 'America/New_York' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(screen.getByRole('button', { name: 'Review request' })).toHaveFocus()
+})
+
+it('keeps edits when a request arrives and returns focus to review when the editor closes', async () => {
+  const { api, conversation, update } = mount()
+  const edit = await screen.findByRole('button', { name: 'Edit schedule' })
+  edit.focus()
+  fireEvent.click(edit)
+  const dialog = within(await screen.findByRole('dialog'))
+  fireEvent.change(dialog.getByLabelText('Local time'), { target: { value: '10:45' } })
+  conversation.request = { id: 'proposal', action: 'pause', draft, config, timeZone: 'America/New_York' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  expect(dialog.getByLabelText('Local time')).toHaveValue('10:45')
+  fireEvent.click(dialog.getByRole('button', { name: 'Close dialog' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Review request' })).toHaveFocus())
+  expect(api.answer).not.toHaveBeenCalled()
+  expect(api.configure).not.toHaveBeenCalled()
+})
+
 it('closes an expired request on the change event and restores Run now', async () => {
   const { api, conversation, update } = mount()
   conversation.request = { id: 'proposal', action: 'pause', draft, config, timeZone: 'America/New_York' }
@@ -204,7 +248,9 @@ it('makes the two schedules and the single replacement click explicit', async ()
   conversation.request = { id: 'swap', action: 'configure', draft, config, enable: true, timeZone: 'UTC',
     replace: { draft: old, config: { ...config, time: '08:00' } } }
   await update({ kind: 'managed-request', runId: 'run' })
-  expect(await screen.findByText(/Click Review request/)).toBeVisible()
+  expect(await screen.findByText('Needs you')).toBeVisible()
+  expect(screen.getByText(/Replace schedule ·/)).toHaveTextContent('Replace schedule · Release check')
+  expect(screen.queryByRole('button', { name: 'Edit schedule' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Review request' }))
   const dialog = within(screen.getByRole('dialog'))
   expect(dialog.getByText(/Approve the first agent’s instructions/)).toBeVisible()
@@ -226,4 +272,55 @@ it('shows proposed instructions and continued scheduling before accepting a revi
   expect(dialog.getByText('Compare release dates.')).toBeVisible()
   expect(dialog.getByText(/schedule will stay active/)).toBeVisible()
   expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('identifies both projects and the session change before approving a move from a different project', async () => {
+  const { api, conversation, update } = mount([])
+  conversation.request = { id: 'move', action: 'configure', draft, config, enable: true, timeZone: 'UTC', moveFrom: '/original/project' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.getByText('/original/project')).toBeVisible()
+  expect(dialog.getByText(config.folder)).toBeVisible()
+  expect(dialog.getByText(/next run starts a new session/)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+})
+
+it('reviews the exact expression, human cadence and local zone before approving cron', async () => {
+  const { api } = mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit schedule' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Schedule settings' }))
+  fireEvent.click(dialog.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Cron' }))
+  expect(dialog.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  const cron = '*/15 * * * *'
+  fireEvent.change(dialog.getByLabelText('Cron expression'), { target: { value: cron } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
+  expect(await dialog.findByText('Every 15 minutes · ' + cron)).toBeVisible()
+  expect(dialog.getByText(/America\/New_York/)).toBeVisible()
+  expect(api.configure).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
+    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron }, project,
+  ))
+})
+
+it('reviews a half-hour Slack check before saving the schedule', async () => {
+  const { api } = mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit schedule' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Schedule settings' }))
+  fireEvent.click(dialog.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Every 30 minutes' }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Add Slack check' }))
+  expect(dialog.getByRole('button', { name: 'Review changes' })).toBeDisabled()
+  const slackCheck = { channelId: 'C0123456789', match: 'Review requests' }
+  fireEvent.change(dialog.getByLabelText('Public Slack channel ID'), { target: { value: slackCheck.channelId } })
+  fireEvent.change(dialog.getByLabelText('When should the agent run?'), { target: { value: slackCheck.match } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
+  expect(await dialog.findByText(slackCheck.match, { selector: 'dd' })).toBeVisible()
+  expect(api.configure).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
+    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron: '*/30 * * * *', slackCheck }, project,
+  ))
 })

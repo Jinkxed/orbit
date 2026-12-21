@@ -59,15 +59,18 @@ interface DesktopEntry {
  * removed files drop out. Unreadable or malformed files are skipped. A side session's parent (`spawnedFrom.sessionId`,
  * a desktop id) reads as the CLI session id its own file names; null when no file names it.
  */
-export async function readDesktopMetadata(env: NodeJS.ProcessEnv = process.env): Promise<Map<string, AppState>> {
+export async function readDesktopMetadata(env: NodeJS.ProcessEnv = process.env, changed?: ReadonlySet<string>): Promise<Map<string, AppState>> {
   const dir = claudeDesktopSessionsDir(env)
+  const prefix = join(dir, sep)
   const byCliSession = new Map<string, AppState>()
   let names: string[]
   try {
-    names = await readdir(dir, { recursive: true })
+    names = changed
+      ? [...changed].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))
+      : await readdir(dir, { recursive: true })
   } catch (err) {
-    if (isMissing(err)) return byCliSession
-    throw err
+    if (!isMissing(err)) throw err
+    names = []
   }
   const seen = new Set<string>()
   const entries: DesktopEntry[] = []
@@ -80,20 +83,23 @@ export async function readDesktopMetadata(env: NodeJS.ProcessEnv = process.env):
     try {
       mtimeMs = (await stat(path)).mtimeMs
     } catch {
+      desktopCache.delete(path)
       continue
     }
     const cached = desktopCache.get(path)
-    const entry = cached?.mtimeMs === mtimeMs ? cached.entry : await readDesktopFile(path)
+    const entry = !changed && cached?.mtimeMs === mtimeMs ? cached.entry : await readDesktopFile(path)
     desktopCache.set(path, { mtimeMs, entry })
-    if (entry) entries.push(entry)
+  }
+  // Rebuild parent links from all known entries even on a single metadata change.
+  for (const [path, { entry }] of desktopCache) {
+    if (!path.startsWith(prefix)) continue
+    if (!changed && !seen.has(path)) desktopCache.delete(path)
+    else if (entry) entries.push(entry)
   }
   const cliByDesktop = new Map(entries.flatMap((e) => (e.meta.desktopSessionId ? [[e.meta.desktopSessionId, e.cliSessionId] as const] : [])))
   for (const e of entries) {
     const parentRef = (e.parentDesktopId && cliByDesktop.get(e.parentDesktopId)) || null
     byCliSession.set(e.cliSessionId, { ...e.meta, parentRef })
-  }
-  for (const path of desktopCache.keys()) {
-    if (path.startsWith(dir + sep) && !seen.has(path)) desktopCache.delete(path)
   }
   return byCliSession
 }
@@ -178,6 +184,31 @@ async function readDesktopFile(path: string): Promise<DesktopEntry | null> {
   }
 }
 
+type Transcript = { nativeRef: string; mtimeMs: number; size: number }
+
+/** Only a full listing walks project folders. Subagent records below the session
+ * directory never count as top-level transcripts. */
+async function transcriptPaths(dir: string, changed?: ReadonlySet<string>) {
+  if (changed) {
+    const prefix = join(dir, sep)
+    return [...changed].filter((path) => path.startsWith(prefix) && path.slice(prefix.length).split(sep).length === 2)
+  }
+  const paths: string[] = []
+  try {
+    for (const project of await readdir(dir)) {
+      const folder = join(dir, project)
+      try {
+        for (const name of await readdir(folder)) if (TRANSCRIPT_RE.test(name)) paths.push(join(folder, name))
+      } catch (err) {
+        if (!isMissing(err)) throw err
+      }
+    }
+  } catch (err) {
+    if (!isMissing(err)) throw err
+  }
+  return paths
+}
+
 /**
  * Read-only: Claude Code sessions whose transcript (`<projects>/<encoded cwd>/<sessionId>.jsonl`) changed at or after
  * `since`. The folder and first prompt come from the transcript's first 256 KB; a session with no prompt there is not
@@ -197,51 +228,47 @@ export async function listClaudeSessions(
     env?: NodeJS.ProcessEnv
     onFile?: (path: string) => void
     desktop?: Map<string, AppState>
+    files?: ReadonlySet<string>
+    transcripts?: Map<string, Transcript>
     log?: (message: string) => void
   } = {},
 ): Promise<OutsideSession[]> {
   const { env = process.env, onFile, desktop, log = console.warn } = opts
   const skip = (path: string, err: unknown): void => log(`[orbit] skipping unreadable Claude transcript ${path}: ${errorMessage(err)}`)
   const projectsDir = claudeProjectsDir(env)
-  let dirs: string[]
-  try {
-    dirs = await readdir(projectsDir)
-  } catch (err) {
-    if (isMissing(err)) return []
-    throw err
-  }
+  const prefix = join(projectsDir, sep)
+  const { files, transcripts = new Map() } = opts
+  const paths = await transcriptPaths(projectsDir, files)
   const meta = desktop ?? (await readDesktopMetadata(env))
-  const waitingRuns = new Set([...meta].flatMap(([ref, s]) => (s.scheduled && s.awaitingPerson ? [ref] : [])))
-  const changed: { path: string; nativeRef: string; mtimeMs: number; size: number }[] = []
-  const present = new Set<string>()
-  for (const dir of dirs) {
-    let files: string[]
+  if (!files) transcripts.clear()
+  for (const path of paths) {
+    const file = basename(path)
+    if (!TRANSCRIPT_RE.test(file)) continue
+    const nativeRef = file.replace(TRANSCRIPT_RE, '')
+    if (!SESSION_ID_RE.test(nativeRef)) continue
+    transcripts.delete(path)
     try {
-      files = await readdir(join(projectsDir, dir))
+      const s = await stat(path)
+      if (s.isFile()) transcripts.set(path, { nativeRef, mtimeMs: s.mtimeMs, size: s.size })
     } catch (err) {
-      if (isMissing(err)) continue
-      throw err
+      if (isUnreadable(err)) skip(path, err)
+      else if (!isMissing(err)) throw err
     }
-    for (const file of files) {
-      if (!TRANSCRIPT_RE.test(file)) continue
-      const nativeRef = file.replace(TRANSCRIPT_RE, '')
-      if (!SESSION_ID_RE.test(nativeRef)) continue
-      const path = join(projectsDir, dir, file)
-      present.add(path)
-      try {
-        const s = await stat(path)
-        if (s.isFile() && (s.mtimeMs >= since || waitingRuns.has(nativeRef))) changed.push({ path, nativeRef, mtimeMs: s.mtimeMs, size: s.size })
-      } catch (err) {
-        if (isUnreadable(err)) skip(path, err)
-        else if (!isMissing(err)) throw err
-      }
-    }
+    if (!transcripts.has(path)) headCache.delete(path)
   }
-  // A transcript gone from disk drops its cached head.
-  for (const path of headCache.keys()) if (path.startsWith(projectsDir + sep) && !present.has(path)) headCache.delete(path)
-  if (!changed.length) return []
+  if (!files) {
+    for (const path of headCache.keys()) if (path.startsWith(prefix) && !transcripts.has(path)) headCache.delete(path)
+  }
+  // A metadata change or approval can surface a quiet scheduled run without a
+  // transcript write. Otherwise only the named paths need their heads read.
+  const onlyProjects = files && [...files].every((path) => path.startsWith(prefix))
   const sessions: OutsideSession[] = []
-  for (const { path, nativeRef, mtimeMs, size } of changed) {
+  for (const path of onlyProjects ? paths : transcripts.keys()) {
+    const transcript = transcripts.get(path)
+    if (!transcript) continue
+    const { nativeRef, mtimeMs, size } = transcript
+    const known = meta.get(nativeRef)
+    if (mtimeMs < since && !(known?.scheduled && known.awaitingPerson)) continue
     let head: ClaudeHead
     const cached = headCache.get(path)
     try {
@@ -258,7 +285,6 @@ export async function listClaudeSessions(
     }
     if (head.final) headCache.set(path, { size, head })
     if (head.firstMessage === null) continue
-    const known = meta.get(nativeRef)
     sessions.push({
       provider: 'claude',
       nativeRef,
@@ -281,6 +307,7 @@ const isQuietRun = (s: AppState | undefined): boolean => !!s?.scheduled && !s.aw
 
 /** A marker older than this is deleted: an approval prompt is not left waiting for a day. */
 const SIGNAL_MAX_AGE_MS = 24 * 3_600_000
+type SignalCache = Map<string, Marker & { waiting: boolean }>
 
 /**
  * Which sessions wait on a tool approval now, from the markers Orbit's approval hook leaves in `dir`
@@ -289,16 +316,26 @@ const SIGNAL_MAX_AGE_MS = 24 * 3_600_000
  * this is the only place it deletes files there: a marker over 24 h old (reported as not waiting, so a wait it set is
  * cleared), one whose transcript is gone, and one that is not a marker. A missing dir is no markers.
  */
-export async function readApprovalSignals(dir: string, now = Date.now()): Promise<Map<string, boolean>> {
+export async function readApprovalSignals(
+  dir: string, now = Date.now(), changed?: ReadonlySet<string>, cache: SignalCache = new Map(),
+): Promise<Map<string, boolean>> {
   let names: string[]
   try {
     names = await readdir(dir)
   } catch (err) {
-    if (isMissing(err)) return new Map()
-    throw err
+    if (!isMissing(err)) throw err
+    names = []
   }
+  const present = new Set(names)
+  for (const name of cache.keys()) if (!present.has(name)) cache.delete(name)
   const read = async (name: string): Promise<[string, boolean] | null> => {
     const path = join(dir, name)
+    // A marker can change on either write: the approval file or its transcript.
+    const old = cache.get(name)
+    if (old && changed && !changed.has(path) && !changed.has(old.transcriptPath) && now - old.at <= SIGNAL_MAX_AGE_MS) {
+      return [old.sessionId, old.waiting]
+    }
+    cache.delete(name)
     // A marker that cannot be removed now is tried again at the next scan; the scan goes on.
     const drop = () => rm(path, { force: true }).catch(() => {})
     let text: string
@@ -316,7 +353,9 @@ export async function readApprovalSignals(dir: string, now = Date.now()): Promis
       return isMissing(err) ? drop().then(() => null) : null
     }
     if (now - marker.at > SIGNAL_MAX_AGE_MS) return drop().then(() => [marker.sessionId, false])
-    return [marker.sessionId, marker.at >= transcriptMtime]
+    const waiting = marker.at >= transcriptMtime
+    cache.set(name, { ...marker, waiting })
+    return [marker.sessionId, waiting]
   }
   const markers = names.filter((name) => !name.startsWith('.') && name.endsWith('.json'))
   return new Map((await Promise.all(markers.map(read))).filter((entry) => entry !== null))
@@ -408,9 +447,10 @@ export function claudeSource(deps: {
 }): SessionSource {
   const env = deps.env ?? process.env
   const { signalsDir } = deps
-  /** The desktop metadata with the approval waits folded in: who waits on Chad, before liveness. */
-  const desktopWaits = async () =>
-    withApprovalWaits(...(await Promise.all([readDesktopMetadata(env), signalsDir ? readApprovalSignals(signalsDir) : new Map<string, boolean>()])))
+  const transcripts = new Map<string, Transcript>()
+  const signals: SignalCache = new Map()
+  const desktopWaits = async (files?: ReadonlySet<string>) =>
+    withApprovalWaits(...(await Promise.all([readDesktopMetadata(env, files), signalsDir ? readApprovalSignals(signalsDir, Date.now(), files, signals) : new Map<string, boolean>()])))
   return {
     provider: 'claude',
     // 2: a first prompt carrying pasted images, or of images only, is found (it was missed before). 3 and 4 also listed
@@ -418,13 +458,13 @@ export function claudeSource(deps: {
     // cursor. 5: the app's archive no longer excludes, so the first-scan window is listed again to bring back the
     // sessions it had dropped.
     listingVersion: 5,
-    list: (since, ctx) => listClaudeSessions(since, { env, desktop: ctx.appState, log: deps.log }),
+    list: (since, ctx) => listClaudeSessions(since, { env, desktop: ctx.appState, log: deps.log, files: ctx.changed, transcripts }),
     // A transcript is stamped by mtime and listed with a 1s margin, so a cursor stays this far behind the listing start.
     cursorCap: (listStart) => listStart - 1000,
     // The signals dir is created at launch, so the folder watch can start on it.
     folders: () => [claudeProjectsDir(env), claudeDesktopSessionsDir(env), ...(signalsDir ? [signalsDir] : [])],
-    appState: async () => {
-      const state = await desktopWaits()
+    appState: async (files) => {
+      const state = await desktopWaits(files)
       const live = await deps.live([...state.values()].flatMap((s) => (s.desktopSessionId ? [s.desktopSessionId] : [])))
       // Liveness last, so a terminal session the approval hook saw gets it too.
       return withHostRunning(state, live)

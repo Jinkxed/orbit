@@ -1,6 +1,6 @@
 # Orbit updates on iPhone
 
-Pair with Orbit Home and open **Settings → Notifications & Live Activity** on your iPhone. Both switches start off. Leave Orbit open on an awake, reachable Mac. Open Orbit on your iPhone to renew background access after a Mac app restart or 24 hours without a foreground check.
+Pair with Orbit Home, choose **Enable controls** in **Settings → Mobile** on your Mac, then open **Settings → Notifications & Live Activity** on your iPhone. Both switches start off. Leave Orbit open on an awake, reachable Mac. Open Orbit on your iPhone to renew background access after a Mac app restart or 24 hours without a foreground check.
 
 ## Smart Notifications
 
@@ -21,7 +21,7 @@ Either switch enables background refresh when available. Keep Orbit open on your
 
 The phone generates alerts locally. No push credentials, account or notification server are needed. The Mac gives the phone a separate encrypted connection for summaries only. Its device-only key can be used after the first unlock following a restart. The interactive pairing keeps its existing unlock requirement. Background checks return counts, opaque card and event identifiers, states and completion or failure times when available. They cannot read transcripts, resolve a card, submit input or approve a request.
 
-Turn off both switches or forget the Mac to cancel scheduled checks and clear local background access. Revoking access on the Mac stops its summary connection.
+Turn off both switches or forget the Mac to cancel scheduled checks and clear local background access. Disabling controls or revoking access on the Mac stops updates and its summary connection. While controls are off, the Mac answers summary requests with `locked`.
 
 ## Verification
 

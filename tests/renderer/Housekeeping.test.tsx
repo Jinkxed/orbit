@@ -5,6 +5,7 @@ import { HousekeepingPicker } from '../../src/renderer/HousekeepingPicker'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { openSettingsSection } from './settingsPage'
 import { everyAgent } from '../../src/shared/agents'
+import type { WindowSettingKey } from '../../src/shared/settingKeys'
 
 const ALL = everyAgent('installed')
 const OFF_NOTE = 'Suggested replies are off. New follow-ups in plain text stay in Recent. Question cards and approvals still show in Needs you.'
@@ -111,7 +112,7 @@ describe('Housekeeping control', () => {
   it('a failed write shows the backend as it still is, and why; the next pick clears it', async () => {
     const bridge = createFixtureBridge({ settings: { 'housekeeping.backend': 'claude' } })
     let fail = true
-    const settings = { get: bridge.settings.get, set: async (key: string, value: string) => (fail ? Promise.reject(new Error('disk full')) : bridge.settings.set(key, value)) }
+    const settings = { get: bridge.settings.get, set: async (key: WindowSettingKey, value: string) => (fail ? Promise.reject(new Error('disk full')) : bridge.settings.set(key, value)) }
     render(<HousekeepingPicker settings={settings} />)
     const select = () => screen.getByRole('button', { name: /^Housekeeping:/ })
     await waitFor(() => expect(select()).toHaveAccessibleName('Housekeeping: Haiku'))

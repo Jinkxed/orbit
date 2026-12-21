@@ -144,9 +144,9 @@ import SwiftUI
 
         func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool) -> some View {
             let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)
-            return HomeFamilyCard(stack: stack, theme: theme, expanded: expanded, showToggle: true,
+            return HomeFamilyCard(stack: stack, theme: theme, selection: expanded ? .all : nil, showToggle: true,
                                   openDisabled: false, draftStatus: { _ in nil },
-                                  open: { _ in }, toggle: {}, setPin: { _ in })
+                                  open: { _ in }, toggle: { _ in }, setPin: { _ in })
                 .frame(width: 340)
                 .environment(\.orbitTheme, wrongTheme)
                 .environment(\.colorScheme, wrongTheme.scheme)
@@ -220,8 +220,10 @@ import SwiftUI
         let primary = (80, 0, 128)
         let secondary = (0, 112, 64)
         let summary = (afterEdit.pixelsHigh - 84)..<(afterEdit.pixelsHigh - 4)
-        precondition(contains(afterEdit, primary, x: 66..<250, y: summary), "The side-session count uses the new primary color")
-        precondition(contains(afterEdit, primary, x: 28..<64, y: summary), "The stack icon uses the new primary color")
+        // The compact activity controls now share the footer with the folder, at its trailing edge.
+        precondition(contains(afterEdit, secondary, x: 28..<120, y: summary), "The folder uses the new secondary color")
+        precondition(contains(afterEdit, primary, x: 584..<616, y: summary), "The side-session count uses the new primary color")
+        precondition(contains(afterEdit, primary, x: 530..<574, y: summary), "The stack icon uses the new primary color")
         precondition(contains(afterEdit, secondary, x: 620..<656, y: summary), "The collapsed chevron uses the new secondary color")
 
         let expanded = render(idle, editedTheme, expanded: true)
@@ -255,7 +257,39 @@ import SwiftUI
         let stacks = page.stacks()
         precondition(stacks.map(\.primary?.session) == ["parent", "named", "unavailable", nil])
         let family = stacks[0]
-        precondition(family.section == "Needs you" && family.needsYouSummary == "1 needs you")
+        precondition(family.section == "Needs you" && family.review?.session == "review")
+        precondition(family.count(.all) == 2 && family.count(.needsYou) == 0, "A lone request has a direct shortcut")
+        precondition(family.rows(.working).map(\.session) == ["working"])
+        precondition(family.childDraftStatuses({ _ in .draft }, excluding: .all).isEmpty)
+        precondition(family.childDraftStatuses({ $0.session == "working" ? .draft : .checkDelivery }, excluding: .working) == [.checkDelivery])
+        var recent = HomeCard(session: "recent", title: "Recent output", folder: "Orbit", section: "Recent · Idle",
+                              detail: "", pinned: false, group: nil, parent: "parent", parentTitle: nil,
+                              sideSession: true, differentFolder: nil)
+        precondition(family.count(.recent) == 0 && recent.unseen == nil && recent.hostName == nil)
+        recent.unseen = true
+        recent.provider = "codex"
+        let mixed = HomeStack(id: family.id, primary: family.primary, children: family.children + [recent], section: family.section)
+        precondition(mixed.rows(.recent).map(\.id) == [recent.id] && recent.hostName == "Codex")
+        let waitingParent = HomeCard(session: "parent", title: "Parent", folder: "Orbit", section: "Needs you",
+                                     detail: "Approval", pinned: false, group: nil, parent: nil, parentTitle: nil,
+                                     sideSession: nil, differentFolder: nil)
+        let tied = HomeStack(id: family.id, primary: waitingParent, children: family.children, section: "Needs you")
+        precondition(tied.review?.id == waitingParent.id && tied.count(.needsYou) == 1)
+        let question = HomeCard(session: "question", title: "Question", folder: "Orbit", section: "Needs you",
+                                detail: "Question", pinned: false, group: nil, parent: "parent", parentTitle: nil,
+                                sideSession: true, differentFolder: nil)
+        let several = HomeStack(id: family.id, primary: family.primary, children: [question] + family.children, section: "Needs you")
+        precondition(several.review?.session == "review" && several.count(.needsYou) == 2)
+        precondition(several.rows(.needsYou).map(\.session) == ["question", "review"])
+        var lower = waitingParent
+        var priority = family.children[0]
+        lower.priorityRequest = false
+        priority.priorityRequest = true
+        let reordered = HomeStack(id: family.id, primary: lower, children: [priority], section: "Needs you")
+        precondition(reordered.review?.id == priority.id, "Keep the Mac's priority across reordered rows")
+        priority.priorityRequest = false
+        let partial = HomeStack(id: family.id, primary: lower, children: [priority], section: "Needs you")
+        precondition(partial.review == nil && partial.count(.needsYou) == 1, "Keep the filter if the priority row has not loaded")
         precondition(family.children.map(\.section) == ["Needs you", "Working"])
         precondition(stacks[1].children.isEmpty, "A named group and a matching title do not make a side session")
         precondition(stacks[2].primary?.sideSession == true && stacks[2].children.isEmpty)

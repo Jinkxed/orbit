@@ -1,7 +1,7 @@
 import { Button, InputControlItem, RadioGroup, Text } from '@orbit/design-system'
 import { Check, CircleCheck } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import orbitIcon from '../../../build/icon.png'
+import orbitIcon from '../../../build/AppIcon.icon/Assets/Vortex.svg'
 import { HOST_COLOR, HostMark } from '../board/brands'
 import { effectiveHidden, installedAgents, ONBOARDING_PENDING_KEY } from '../../shared/agents'
 import type { AgentPresence, SetupAsking } from '../../shared/agents'

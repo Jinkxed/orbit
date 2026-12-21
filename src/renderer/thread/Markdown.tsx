@@ -6,6 +6,7 @@ import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
 import { parseOrbitUrl, type OrbitLink } from '../../shared/orbitLinks'
 import { basename } from '../../shared/text'
+import { hasHidden } from '../../shared/visibleText'
 import { highlight } from './highlight'
 import { LocalImageRow } from './LocalImages'
 import { isOpenableHref, parseMarkdown } from '../../shared/parseMarkdown'
@@ -52,19 +53,17 @@ interface Ctx {
 
 /** Fenced languages whose block is a command to run; `console` holds prompts and output, so it only copies. */
 const RUNNABLE = new Set(['bash', 'sh', 'shell', 'zsh'])
-/**
- * Characters that make a command run other than it reads (controls, zero-width and direction marks): a block holding
- * one only copies, so Run never executes text that differs from what shows.
- */
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/
-
 /** A line that starts with a `$ ` prompt: the block shows a session (prompts and output), not a command to run. */
 const PROMPT = /^\s*\$ /m
 
-/** The command a shell block runs, or null when it is not one Run should offer. */
+/**
+ * The command a shell block runs, or null when it is not one Run should offer. A block holding a character that makes
+ * text run other than it reads (hasHidden, the rule approvals show such characters by) only copies, so Run never
+ * executes text that differs from what shows.
+ */
 function runnable(lang: string, code: string): string | null {
   const command = code.trim()
-  return RUNNABLE.has(lang.toLowerCase()) && command && !HIDDEN.test(command) && !PROMPT.test(command) ? command : null
+  return RUNNABLE.has(lang.toLowerCase()) && command && !hasHidden(command) && !PROMPT.test(command) ? command : null
 }
 
 function renderBlocks(blocks: Block[], ctx: Ctx): ReactNode[] {
@@ -161,7 +160,8 @@ function CodeBlock({ code, lang, onRun }: { code: string; lang: string; onRun: (
   const { copied, copy } = useCopy(code)
   return (
     <div className={styles.codeBlock} data-runnable={onRun ? true : undefined}>
-      <pre className={styles.pre} tabIndex={0} aria-label={lang ? `${lang} code` : 'Code'}>
+      {/* A block that offers Run wraps, so every character of what Run executes is on screen. */}
+      <pre className={onRun ? `${styles.pre} ${shared.wrapped}` : styles.pre} tabIndex={0} aria-label={lang ? `${lang} code` : 'Code'}>
         <code>
           <Highlighted code={code} lang={lang} />
         </code>

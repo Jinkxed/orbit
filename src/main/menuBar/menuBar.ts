@@ -8,6 +8,7 @@ import { NEEDS_YOU_LABEL } from '../../shared/status'
 import { oneLine, plural } from '../../shared/text'
 import { sessionKey } from '../../shared/thread'
 import type { BoardLayout, ChangeEvent, NeedsYouReason, OutsideRow } from '../../shared/types'
+import type { BoardProjection } from '../boardProjection'
 import { throttle } from '../throttle'
 
 /** A card in the board's Needs you column, as the menu lists it. */
@@ -37,8 +38,8 @@ export interface MenuBarActions {
   session(key: string): void
   /** Shows the session an orbit:// link names (a notification's). */
   link(href: string): void
-  /** Shows Settings > Release notes. */
-  releaseNotes(): void
+  /** Shows Settings at a page: Release notes (`releases`), or the page that turns a sending setting off. */
+  settings(section: string): void
   /** Restarts Orbit into the downloaded update. */
   installUpdate(): void
   /** Brings Orbit's window forward, opening one when none is. */
@@ -175,7 +176,8 @@ export function menuBarTemplate(state: MenuBarState | null, actions: MenuBarActi
 function noticeItem(n: OrbitNotification, actions: MenuBarActions): MenuItemConstructorOptions {
   const label = oneLine(n.title, LABEL_MAX)
   if (n.kind === 'update') return { label, sublabel: 'Restart to update', click: () => actions.installUpdate() }
-  if (n.kind === 'release') return { label, click: () => actions.releaseNotes() }
+  if (n.kind === 'release') return { label, click: () => actions.settings('releases') }
+  if (n.kind === 'sending') return { label, sublabel: oneLine(n.body, LABEL_MAX), click: () => actions.settings(n.section) }
   // What it said and the session it is about, so two alike (Needs you, Approval) tell their sessions apart.
   return { label, sublabel: oneLine([n.body, n.session].filter(Boolean).join(' · '), LABEL_MAX), click: () => actions.link(n.link) }
 }
@@ -192,10 +194,20 @@ export interface MenuBarTray {
   destroy(): void
 }
 
+// A clock tick ages the last settled snapshot. Changes and clicks pick up new rows, layout and bell.
+export function menuState(board: BoardProjection, notifications: () => OrbitNotification[]) {
+  let last: { rows: OutsideRow[]; layout: BoardLayout; notifications: OrbitNotification[] } | undefined
+  return (tick: boolean): MenuBarState => {
+    if (!tick) last = { rows: board.read(), layout: board.layout(), notifications: notifications() }
+    if (!last) throw new Error('No menu snapshot yet')
+    return { needsYou: needsYouItems(last.rows, last.layout, Date.now()), notifications: last.notifications }
+  }
+}
+
 export interface MenuBarDeps {
   tray: MenuBarTray
   /** Reads what the menu shows now; it may throw (the database), which is logged and leaves the icon as it was. */
-  state(): MenuBarState
+  state(tick: boolean): MenuBarState
   /** Hears each read that succeeded, after the icon shows it (the Needs you notices follow the column through it). */
   onRead?(state: MenuBarState): void
   /** The dots marking the menu's items by tone. */
@@ -214,6 +226,7 @@ export interface MenuBarDeps {
  * when it lists every unread one (the rest wait for the bell).
  */
 export class MenuBar {
+  private pending = false
   private readonly settled = throttle(() => this.refresh(), SETTLE_MS)
   private tick: ReturnType<typeof setInterval> | null = null
   private disposed = false
@@ -225,22 +238,32 @@ export class MenuBar {
   /** Reads what waits now and from then on every TICK_MS. */
   start(): void {
     if (this.disposed || this.tick) return
-    this.tick = setInterval(() => this.refresh(), TICK_MS)
+    this.tick = setInterval(() => {
+      if (!this.pending) this.refresh(true)
+    }, TICK_MS)
     this.refresh()
   }
 
   /** Orbit broadcast a change: one that can change what waits is read once the burst settles; none before start(). */
   changed(event: ChangeEvent): void {
-    if (this.tick && !this.disposed && CHANGES.has(event.kind)) this.settled()
+    if (this.tick && !this.disposed && CHANGES.has(event.kind)) {
+      this.pending = true
+      this.settled()
+    }
   }
 
   /** Reads the board and the bell and updates the icon's dot and tooltip; what it read, or null when the read failed. */
-  refresh(): MenuBarState | null {
+  refresh(tick = false): MenuBarState | null {
     if (this.disposed) return null
     let state: MenuBarState
     try {
-      state = this.deps.state()
+      state = this.deps.state(tick)
+      this.pending = false
     } catch (err) {
+      if (this.tick) {
+        this.pending = true
+        this.settled()
+      }
       this.deps.log(`[orbit] the menu bar could not read what waits on you: ${errorMessage(err)}`)
       return null
     }

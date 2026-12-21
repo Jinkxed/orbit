@@ -5,7 +5,7 @@ import type { Provider } from '../../shared/types'
 import type { ReaderState } from '../cost/parse'
 import { parseJsonObject } from '../jsonl'
 import { usageChanged } from './costs'
-import { iso, stmt } from './db'
+import { hasTable, iso, stmt, transaction } from './db'
 import { liveJobs } from './external'
 
 /**
@@ -154,17 +154,87 @@ export function pruneScans(db: DatabaseSync, table: ScanTable, cutoff: number): 
 
 export type SessionRef = { provider: Provider; nativeRef: string }
 
-/**
- * Each session's newest activity (epoch ms), as a scan judges it: external_sessions not dismissed (its own or its
- * record's), and runs with a native_ref, a session in both counted once at its newest.
- */
-const SESSION_ACTIVITY = `
-  SELECT provider, native_ref, max(activity) AS activity FROM (
-    SELECT provider, native_ref, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity
-    FROM external_sessions WHERE state != 'dismissed'
-    UNION ALL
-    SELECT provider, native_ref, coalesce(last_event_at, started_at, 0) FROM runs WHERE native_ref IS NOT NULL
-  ) GROUP BY provider, native_ref`
+/** One provider on the initial pass, one changed key thereafter. Keep the filters inside both source queries. */
+const activityRows = (where: string) => `
+  SELECT provider, native_ref, max(last_activity_at, coalesce(record_activity_at, 0)) AS activity
+    FROM external_sessions WHERE ${where} AND state!='dismissed'
+  UNION ALL SELECT provider, native_ref, coalesce(last_event_at, started_at, 0)
+    FROM runs WHERE ${where} AND native_ref IS NOT NULL`
+
+// Both readers use the same per-connection activity and independent oldest scan times.
+// Queue keys in SQLite so even direct writes, key changes and transaction rollbacks are covered.
+function installActivity(db: DatabaseSync) {
+  db.exec(`CREATE TEMP TABLE scan_sources(provider TEXT PRIMARY KEY, version INTEGER, ticket_scans INTEGER, usage_scans INTEGER);
+    CREATE TEMP TABLE scan_dirty(provider TEXT, kind TEXT, native_ref TEXT, PRIMARY KEY(provider, kind, native_ref)) WITHOUT ROWID;
+    CREATE TEMP TABLE scan_activity(provider TEXT, native_ref TEXT, activity INTEGER,
+      ticket_scans INTEGER, usage_scans INTEGER, PRIMARY KEY(provider, native_ref)) WITHOUT ROWID;
+    CREATE TEMP TRIGGER scan_first AFTER INSERT ON scan_activity
+      WHEN new.provider IN (SELECT provider FROM scan_sources) BEGIN
+      INSERT INTO scan_dirty VALUES (new.provider, 'ticket_scans', new.native_ref), (new.provider, 'usage_scans', new.native_ref)
+        ON CONFLICT DO NOTHING;
+    END;
+    CREATE INDEX temp.ticket_due ON scan_activity(provider, activity DESC) WHERE (ticket_scans IS NULL OR activity > ticket_scans) = 1;
+    CREATE INDEX temp.usage_due ON scan_activity(provider, activity DESC) WHERE (usage_scans IS NULL OR activity > usage_scans) = 1;`)
+  for (const [table, fields] of Object.entries({
+    runs: ['started_at', 'last_event_at'],
+    external_sessions: ['last_activity_at', 'record_activity_at', 'state'],
+    ticket_scans: ['scanned_at'],
+    usage_scans: ['scanned_at'],
+  })) {
+    const columns = ['provider', 'native_ref', ...fields]
+    const changed = columns.map((c) => `old.${c} IS NOT new.${c}`).join(' OR ')
+    // A broken scanner must leave the other reader usable.
+    if (!hasTable(db, table)) continue
+    const kind = table === 'runs' || table === 'external_sessions' ? 'activity' : table
+    const queue = (row: string) => `INSERT INTO scan_dirty SELECT ${row}.provider, '${kind}', ${row}.native_ref
+      WHERE ${row}.native_ref IS NOT NULL AND ${row}.provider IN (SELECT provider FROM scan_sources)
+      ON CONFLICT DO NOTHING;`
+    db.exec(`CREATE TEMP TRIGGER ${table}_scan_insert AFTER INSERT ON main.${table} BEGIN ${queue('new')} END;
+      CREATE TEMP TRIGGER ${table}_scan_delete AFTER DELETE ON main.${table} BEGIN ${queue('old')} END;
+      CREATE TEMP TRIGGER ${table}_scan_update AFTER UPDATE OF ${columns.join(',')} ON main.${table}
+        WHEN ${changed} BEGIN ${queue('old')} ${queue('new')} END;`)
+  }
+}
+
+function refreshActivity(db: DatabaseSync, providers: readonly Provider[], table?: ScanTable) {
+  transaction(db, () => {
+    if (!stmt(db, "SELECT 1 FROM sqlite_temp_master WHERE name='scan_sources'").get()) installActivity(db)
+    // Another connection's writes bypass our temporary triggers.
+    const version = stmt(db, 'PRAGMA data_version').get()!['data_version']!
+    for (const provider of providers) {
+      // Bulk seed once, before enabling the per-key triggers for this provider.
+      if (!stmt(db, 'SELECT 1 FROM scan_sources WHERE provider=? AND version=?').get(provider, version)) {
+        stmt(db, 'DELETE FROM scan_sources WHERE provider=?').run(provider)
+        stmt(db, 'DELETE FROM scan_dirty WHERE provider=?').run(provider)
+        stmt(db, 'DELETE FROM scan_activity WHERE provider=?').run(provider)
+        stmt(db, `INSERT INTO scan_activity(provider, native_ref, activity)
+          SELECT provider, native_ref, max(activity) FROM (${activityRows('provider=?1')}) GROUP BY provider, native_ref`).run(provider)
+        stmt(db, 'INSERT INTO scan_sources(provider, version) VALUES (?,?)').run(provider, version)
+      }
+      const dirty = (kind: string) => stmt(db, 'SELECT 1 FROM scan_dirty WHERE provider=? AND kind=? LIMIT 1').get(provider, kind)
+      const clear = (kind: string) => stmt(db, 'DELETE FROM scan_dirty WHERE provider=? AND kind=?').run(provider, kind)
+      if (dirty('activity')) {
+        stmt(db, `INSERT INTO scan_activity(provider, native_ref, activity)
+          SELECT d.provider, d.native_ref, (SELECT max(activity) FROM (${activityRows('provider=d.provider AND native_ref=d.native_ref')}))
+          FROM scan_dirty d WHERE d.provider=? AND d.kind='activity'
+          ON CONFLICT DO UPDATE SET activity=excluded.activity`).run(provider)
+        stmt(db, `DELETE FROM scan_activity WHERE provider=?1 AND activity IS NULL
+          AND native_ref IN (SELECT native_ref FROM scan_dirty WHERE provider=?1 AND kind='activity')`).run(provider)
+        clear('activity')
+      }
+      if (!table) continue
+      const seeded = stmt(db, `SELECT 1 FROM scan_sources WHERE provider=? AND ${table}=1`).get(provider)
+      if (!seeded || dirty(table)) {
+        const filter = seeded ? 'AND native_ref IN (SELECT native_ref FROM scan_dirty WHERE provider=?1 AND kind=?2)' : ''
+        stmt(db, `UPDATE scan_activity AS a SET ${table} = (
+            SELECT min(scanned_at) FROM ${table} s WHERE s.provider=a.provider AND s.native_ref=a.native_ref)
+          WHERE provider=?1 ${filter}`).run(provider, ...(seeded ? [table] : []))
+        if (!seeded) stmt(db, `UPDATE scan_sources SET ${table}=1 WHERE provider=?`).run(provider)
+        clear(table)
+      }
+    }
+  })
+}
 
 /**
  * Sets the ticket scan's reads of `providers`' sessions active since `since` (epoch ms) back to their records' start,
@@ -173,11 +243,12 @@ const SESSION_ACTIVITY = `
  * the usage read so far dropped with it.
  */
 export function rewindTicketScans(db: DatabaseSync, providers: readonly Provider[], since: number): number {
+  refreshActivity(db, providers)
   const { changes } = stmt(
     db,
     `UPDATE ticket_scans SET scanned_to = 0, scanned_at = 0
      WHERE provider IN (SELECT value FROM json_each(?))
-       AND EXISTS (SELECT 1 FROM (${SESSION_ACTIVITY}) a
+       AND EXISTS (SELECT 1 FROM scan_activity a
                    WHERE a.provider = ticket_scans.provider AND a.native_ref = ticket_scans.native_ref AND a.activity >= ?)`,
   ).run(JSON.stringify(providers), since)
   return Number(changes)
@@ -195,19 +266,18 @@ export function rewindTicketScans(db: DatabaseSync, providers: readonly Provider
  */
 export function scanCandidates(db: DatabaseSync, table: ScanTable, limit: number, providers: Provider[], now: number): SessionRef[] {
   const wanted = JSON.stringify(providers)
+  refreshActivity(db, providers, table)
   const moved = stmt(
     db,
-    `SELECT a.provider, a.native_ref AS nativeRef FROM (${SESSION_ACTIVITY}) a
-     LEFT JOIN (SELECT provider, native_ref, min(scanned_at) AS scanned_at FROM ${table} GROUP BY provider, native_ref) s
-       ON s.provider = a.provider AND s.native_ref = a.native_ref
-     WHERE a.provider IN (SELECT value FROM json_each(?)) AND (s.scanned_at IS NULL OR a.activity > s.scanned_at)
-     ORDER BY a.activity DESC LIMIT ?`,
+    `SELECT provider, native_ref AS nativeRef FROM scan_activity INDEXED BY ${table === 'ticket_scans' ? 'ticket_due' : 'usage_due'}
+     WHERE provider IN (SELECT value FROM json_each(?)) AND (${table} IS NULL OR activity > ${table}) = 1
+     ORDER BY activity DESC, provider, native_ref LIMIT ?`,
   ).all(wanted, limit) as SessionRef[]
   if (moved.length >= limit) return moved
   const taken = new Set(moved.map((c) => sessionRefKey(c.provider, c.nativeRef)))
   const withJobs = stmt(
     db,
-    `SELECT provider, native_ref, background_job_list, desktop_running, driven_at, record_activity_at FROM external_sessions
+    `SELECT provider, native_ref, background_job_list, desktop_running, driven_at, record_activity_at FROM external_sessions INDEXED BY idx_external_jobs
      WHERE state != 'dismissed' AND background_job_list IS NOT NULL AND provider IN (SELECT value FROM json_each(?))
      ORDER BY max(last_activity_at, coalesce(record_activity_at, 0)) DESC`,
   ).all(wanted) as {

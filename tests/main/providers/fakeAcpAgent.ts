@@ -71,7 +71,7 @@ export class FakeAcpAgent extends EventEmitter implements ChildLike {
 
   constructor(
     private fixture: Json[],
-    private opts: { holdAfter?: (m: Json) => boolean } = {},
+    private opts: { holdSpawn?: boolean; holdAfter?: (m: Json) => boolean } = {},
   ) {
     super()
     this.recordedMethods = new Set(fixture.filter(isMarker).map((m) => String(m['client'])))
@@ -79,6 +79,11 @@ export class FakeAcpAgent extends EventEmitter implements ChildLike {
     this.handlers.set('session/set_config_option', () => ({ configOptions: options }))
     this.handlers.set('session/resume', () => ({ configOptions: options }))
     readLines(this.stdin, (line) => this.onClientLine(JSON.parse(line) as Json))
+  }
+
+  spawn(): this {
+    if (!this.opts.holdSpawn) queueMicrotask(() => this.emit('spawn'))
+    return this
   }
 
   sent(method: string): Json[] {

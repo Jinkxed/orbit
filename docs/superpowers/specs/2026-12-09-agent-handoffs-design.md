@@ -13,9 +13,16 @@ write a proposal, Codex build it, Claude review, Codex revise. Four additions to
 - **`wait_for_session {session}`** waits on one of the caller's side sessions, or on its starter: after a start or
   send without `wait` (to run several at once and collect each), or to keep waiting after a wait returned early.
 - **`list_side_sessions`** names the caller's starter first, with its link, when the caller is a side session.
-- **`read_session {session | query, part?, before?}`** reads any session Orbit tracks on this Mac: its
+- **`read_session {session | query, part?, before?}`** reads a session Orbit tracks on this Mac: its
   latest answer, or its transcript in numbered pages. By orbit:// link or by words from its title (the
-  same search as ⌘K). Local only. Claude Cowork isn't supported (removed 2026-12-09).
+  same search as ⌘K). Local only. Claude Cowork isn't supported (removed 2026-12-09). On its own (changed
+  2026-12-20; no prompt) it reads only the sessions on the caller's card (its starter, its side sessions and the
+  rest of that tree), a shift item's source thread, and sessions whose folder is one of the caller's folders or
+  below one (a home-folder or broader caller: only sessions in exactly that folder; a side session: only those of
+  its folders its card's top session holds, since the agent chose them). Any other it reads only when the user's own
+  composer message that began the turn (typed, pasted, or a suggested reply sent) names it, by its orbit:// link or
+  its title (the whole title or two or more of its words, in order, holding 10 letters in words of four or more; a
+  shorter title only by link). A refusal names nothing of the session, and a search lists only sessions it may read.
 
 ## How a wait ends
 

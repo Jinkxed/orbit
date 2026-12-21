@@ -8,6 +8,7 @@ import { DotMirror } from '../../../../src/main/providers/dot/mirror'
 import { DOT_TOPIC, DotRealtime } from '../../../../src/main/providers/dot/realtime'
 import { type DotConnect, DotSync, type DotSyncHealth, type DotSyncOptions } from '../../../../src/main/providers/dot/sync'
 import type { DotRoom } from '../../../../src/main/providers/dot/types'
+import { deferred } from '../../../deferred'
 import { waitUntil } from '../../../processes'
 import { handClock } from '../../dot/handClock'
 import { DOT_MEMBER, FakeChatgpt, fakeTokens, OWNER_MEMBER, rawMessage, ROOM } from './fakes'
@@ -364,6 +365,29 @@ describe('DotSync: recovery and polling', () => {
     await advance(1000)
     await waitUntil(async () => expect((await mirror.read()).find((m) => m.id === 'm-0069')?.text).toBe('edited late'))
     expect(cursors()).toEqual(['after:m-0069', 'newest'])
+  })
+
+  it('rechecks the newest page when a manual poll arrives during the previous request', async () => {
+    const { s } = sync({ backfillPauseMs: 0 })
+    await s.start(room)
+    await s.backfill()
+    const held = deferred()
+    const requested = deferred()
+    const messages = client.messages.bind(client)
+    client.messages = async (id, query) => {
+      if (!query.after) {
+        requested.resolve()
+        await held.promise
+      }
+      return messages(id, query)
+    }
+    server.requests = []
+    const first = s.poll()
+    await requested.promise
+    const second = s.poll()
+    held.resolve()
+    await Promise.all([first, second])
+    expect(cursors()).toEqual(['after:m-0069', 'newest', 'after:m-0069', 'newest'])
   })
 
   it('stops polling once the socket is back, and polls again when it drops', async () => {

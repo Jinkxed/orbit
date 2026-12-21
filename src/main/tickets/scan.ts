@@ -115,7 +115,7 @@ export async function scanSessionTickets(db: DatabaseSync, sources: SessionSourc
       let routines = false
       let artifacts = false
       for (const { found } of finds) {
-        if (recordTickets(db, provider, nativeRef, found.tickets, at)) tickets = true
+        if (recordTickets(db, provider, nativeRef, found.tickets, at, opts.updated)) tickets = true
         if (recordRoutines(db, found.routines)) routines = true
         if (recordArtifacts(db, found.artifacts)) artifacts = true
       }

@@ -126,3 +126,25 @@ describe('Markdown session links', () => {
     expect(screen.getByRole('link', { name: 'the fork' }).getAttribute('title')).toBe(url)
   })
 })
+
+describe('Markdown runnable blocks', () => {
+  const runnable = (text: string) => render(<Markdown text={text} onOpenLink={() => {}} onRunCommand={() => {}} />)
+  const block = (code: string, lang = 'sh') => `\`\`\`${lang}\n${code}\n\`\`\``
+
+  it('offers no Run for a shell block holding a tag character or a direction mark: it only copies', () => {
+    for (const code of ['ls -la\u{E0041}', 'echo \u200fhi', 'rm -rf ./out\u2067', 'git push\u3164']) {
+      const { unmount } = runnable(block(code))
+      expect(screen.getByRole('button', { name: 'Copy code' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Run command' })).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('wraps a block that offers Run, so every character of a long command is on screen; a block that only copies keeps its lines', () => {
+    const long = `pnpm ttv --flows "$FLOWS" --out results.json --baseline results/2026-11-baseline.json --runs 5 --report docs/time-to-value.md`
+    runnable(`${block(long, 'bash')}\n\n${block('const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0)', 'ts')}`)
+    expect(screen.getByRole('button', { name: 'Run command' })).toBeInTheDocument()
+    expect(screen.getByLabelText('bash code').className).toMatch(/wrapped/)
+    expect(screen.getByLabelText('ts code').className).not.toMatch(/wrapped/)
+  })
+})

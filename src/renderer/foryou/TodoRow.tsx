@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Input, Tag, Text, useDropdown } from '@orbit/design-system'
-import { CalendarPlus, Circle, CircleCheck, MoreHorizontal, Play, X } from 'lucide-react'
+import { CalendarPlus, Circle, CircleCheck, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HTMLAttributes, MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
@@ -9,9 +9,7 @@ import boardStyles from '../board/Board.module.css'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
 import { PROVIDER_LABEL } from '../composer/send'
-import dialogStyles from '../dialog.module.css'
-import { MenuList } from '../MenuList'
-import type { MenuItem } from '../MenuList'
+import { MoreMenu, type MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
@@ -260,47 +258,6 @@ export function TodoRow({
         </Text>
       )}
     </li>
-  )
-}
-
-/**
- * A quiet "..." button and its menu, named for `text`; a pick or a click outside closes it. A row passes styles.more so
- * it shows on the row's hover or focus (and while its menu is open), always in the tab order and the accessibility tree.
- */
-export function MoreMenu({
-  text,
-  label,
-  items,
-  dropdown,
-  className,
-}: {
-  text: string
-  label: string
-  items: MenuItem[]
-  dropdown: ReturnType<typeof useDropdown<HTMLButtonElement>>
-  className?: string
-}) {
-  const { open, setOpen, close, rootRef, triggerRef } = dropdown
-  return (
-    <div ref={rootRef} className={className ? `${dialogStyles.menuRoot} ${className}` : dialogStyles.menuRoot} data-open={open || undefined}>
-      {/* The button names itself to keyboard and screen-reader users; the tooltip is for the pointer. */}
-      <HoverTooltip content="More" focusable={false}>
-        <Button
-          ref={triggerRef}
-          hierarchy="ghost"
-          size="xs"
-          iconOnly
-          startIcon={<MoreHorizontal />}
-          className={styles.moreButton}
-          aria-label={`More actions for ${text}`}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        />
-      </HoverTooltip>
-      {/* Keyed by its label, so Move to's choices mount as a new menu that takes focus. */}
-      {open && <MenuList key={label} label={label} items={items} onClose={close} className={styles.menu} />}
-    </div>
   )
 }
 

@@ -1,6 +1,18 @@
 import CoreGraphics
 import Foundation
 
+struct SessionDrag {
+    private let reserved: Bool
+
+    init(start: CGPoint, excluding regions: [CGRect]) {
+        reserved = regions.contains { $0.contains(start) }
+    }
+
+    func returnsToBoard(_ translation: CGSize) -> Bool {
+        !reserved && abs(translation.width) >= 60 && abs(translation.width) > 2 * abs(translation.height)
+    }
+}
+
 struct TranscriptHistory<Row: Equatable>: Equatable {
     let rows: [Row]
     let revision: Data?

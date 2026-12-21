@@ -1,4 +1,5 @@
 import { onUnlessOff } from './onOff'
+import type { SettingKey } from './settingKeys'
 
 /**
  * The providers with an approval hook for sessions Orbit does not drive. Gemini has none: its outside sessions are
@@ -11,7 +12,7 @@ export type HookProvider = (typeof HOOK_PROVIDERS)[number]
 export const isHookProvider = (value: unknown): value is HookProvider => HOOK_PROVIDERS.includes(value as HookProvider)
 
 /** The setting for each provider's approval hook in its user settings: 'on' or 'off'. Unset means on. */
-export const APPROVAL_HOOK_KEYS: Record<HookProvider, string> = { claude: 'claude.approval_hook', codex: 'codex.approval_hook' }
+export const APPROVAL_HOOK_KEYS: Record<HookProvider, SettingKey> = { claude: 'claude.approval_hook', codex: 'codex.approval_hook' }
 
 /** Whether the approval hook should be installed for this stored value: anything but 'off' is on. */
 export const approvalHookOn = onUnlessOff

@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { activeRelease, BUMPS, docsOnly, failedInAStep, failedReleases, highestVersion, isVersionTag, raise, releasedAt } from '../../scripts/versioning.mjs'
+import { workflowStep } from './releaseFixtures'
 import { standIns } from './standIns'
 
 const SCRIPT = resolve(__dirname, '../../scripts/release-version.mjs')
@@ -181,12 +182,7 @@ describe('the release tick workflow', () => {
     })
     afterEach(() => cli.remove())
 
-    /** The `run: |` script of the step named `name` in `workflow`, unindented. */
-    const script = (workflow: string, name: string) => {
-      const block = new RegExp(`\\n( +)- name: ${name}\\n[\\s\\S]*?\\n +run: \\|\\n((?:\\1    .*\\n|\\n)+)`).exec(workflow)
-      expect(block).not.toBeNull()
-      return block![2].replace(new RegExp(`^${block![1]}    `, 'gm'), '')
-    }
+    const script = workflowStep
     const WAIT = script(TICK, 'Wait for the release run that started this tick to end')
     const DECIDE = script(TICK, 'Start a patch release when one is due')
     const START = script(WORKFLOW, 'Start the release tick')

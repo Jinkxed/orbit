@@ -7,10 +7,14 @@ import { mobileMenu } from '../../../src/main/mobile/menu'
 import { deferred } from '../../deferred'
 import { pilot } from './host'
 
-const { show, encryption, decrypt } = vi.hoisted(() => ({ show: vi.fn(), encryption: vi.fn(), decrypt: vi.fn() }))
+const { show, encryption, decrypt, power } = vi.hoisted(() => ({
+  show: vi.fn(), encryption: vi.fn(), decrypt: vi.fn(), power: { on: vi.fn(), off: vi.fn() },
+}))
 vi.mock('electron', () => ({
   app: { getAppPath: () => process.env.ORBIT_HOME },
   dialog: { showMessageBox: show },
+  net: { isOnline: () => true },
+  powerMonitor: power,
   safeStorage: { isAsyncEncryptionAvailable: encryption, decryptStringAsync: decrypt },
 }))
 
@@ -114,4 +118,36 @@ it('requires explicit native confirmation before adding controls to a paired Hom
     state.mockRestore()
     launch.mockRestore()
   }
+})
+
+it('shows a pending retry as reconnecting, lets Reconnect try now and stops listening for wakes on quit', async () => {
+  const h = await pilot()
+  onTestFinished(h.dispose)
+  const bin = join(h.root, 'resources', 'bin')
+  mkdirSync(bin, { recursive: true })
+  for (const file of ['orbit-mobile', 'orbit-pairing']) writeFileSync(join(bin, file), '')
+  // A retry only ever follows a saved pairing.
+  h.deps.db.exec("INSERT INTO mobile_grant(id, sealed) VALUES (1, X'01')")
+  const start = vi.spyOn(MobileHost.prototype, 'start').mockImplementation(() => {})
+  const wake = vi.spyOn(MobileHost.prototype, 'wake').mockImplementation(() => {})
+  const stop = vi.spyOn(MobileHost.prototype, 'stop').mockImplementation(() => {})
+  const state = vi.spyOn(MobileHost.prototype, 'state', 'get').mockReturnValue('connecting')
+  const retrying = vi.spyOn(MobileHost.prototype, 'retrying', 'get').mockReturnValue(true)
+  onTestFinished(() => { for (const spy of [start, wake, stop, state, retrying]) spy.mockRestore() })
+  power.on.mockClear()
+  const menu = mobileMenu({ ...h.deps, claude: { currentRequest: () => undefined } }, vi.fn())!
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(menu.status()).toEqual({ state: 'restoring', revision: 0, retrying: true })
+  const items = menu.item().submenu
+  if (!Array.isArray(items)) throw new Error('Expected mobile submenu')
+  expect(items.map(item => item.label)).toEqual(['Connecting…', 'Reconnect', 'Cancel connection'])
+  await menu.act('reconnect', 0)
+  expect(start).toHaveBeenCalledTimes(2)
+  const [[event, listener]] = power.on.mock.calls
+  expect(event).toBe('resume')
+  listener()
+  expect(wake).toHaveBeenCalledTimes(1)
+  menu.stop()
+  expect(power.off).toHaveBeenCalledWith('resume', listener)
+  expect(stop).toHaveBeenCalledTimes(1)
 })

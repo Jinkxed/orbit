@@ -13,6 +13,7 @@ import { assertCommandsOnPath } from '../../../src/main/providers/common'
 import { type SessionsDeps, startSession } from '../../../src/main/sessions'
 import { listSideSessions, MAX_LIVE_SIDE_SESSIONS, REPLY_CHARS, liveUnder, orbitUpdateHandler, sessionCostText, sessionToolHandlers, topOf } from '../../../src/main/sessionTools/tools'
 import { TurnWaits } from '../../../src/main/sessionTools/waits'
+import { answerStartProposal, startProposals } from '../../../src/main/managedRequests'
 import { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL } from '../../../src/main/sessionTools/mcp'
 import type { NoticeOutcome, SessionNotice, ShowNotice } from '../../../src/main/notices'
 import { scanSessionUsage } from '../../../src/main/cost/scan'
@@ -51,7 +52,8 @@ const NOTHING_ON_ITS_WAY = () => false
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'orbit-tools-'))
-  process.env['ORBIT_HOME'] = root
+  // Orbit's data root beside the projects the sessions work in, as in a real install: never around them.
+  process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
@@ -326,16 +328,41 @@ describe('the folder a side session works in', () => {
     expect(runCount()).toBe(before)
   })
 
-  it.each(['codex', 'gemini'] as const)('a Claude auto parent may not start a %s side session outside its folder (it would write there unchecked), and says how the user does', async (provider) => {
+  /** Answers the one start proposal waiting in run `runId` as the user would, once a start call has made it. */
+  const answerProposal = async (runId: string, accept: boolean) => {
+    const [proposal] = await vi.waitFor(() => {
+      const open = startProposals(db, runId)
+      expect(open).toHaveLength(1)
+      return open
+    })
+    answerStartProposal(db, runId, proposal!.id, accept)
+    return proposal!
+  }
+
+  it.each(['codex', 'gemini'] as const)('a Claude auto parent proposes a %s side session outside its folder (it would write there unchecked) and starts it only once the user approves', async (provider) => {
     const parent = await session()
     const outside = outsideWithLink()
     const before = runCount()
-    const message = await start(parent.id, { prompt: 'x', folder: outside, provider }).then(() => 'started', (err: Error) => err.message)
-    // Nothing the user typed began this turn, so the one sentence says what would make it work.
-    expect(message).toMatch(/side session can start outside this session's folder only in a turn the user began from Orbit's composer, so ask the user to reply there\.$/)
-    expect(runCount()).toBe(before)
-    // Inside its folder, a Codex or Antigravity side session still goes.
+    // Inside its folder, a Codex or Antigravity side session goes without asking.
     await expect(start(parent.id, { prompt: 'x', folder, provider })).resolves.toMatch(/^Started side session/)
+    expect(startProposals(db, parent.id)).toEqual([])
+    // Nothing the user typed named the folder outside it: the call waits on the user, and a decline refuses it.
+    const refused = start(parent.id, { prompt: 'Check the outside notes.', folder: outside, provider })
+    expect(await answerProposal(parent.id, false)).toMatchObject({ provider, folder: realpathSync(outside), task: 'Check the outside notes.' })
+    const message = await refused.then(() => 'started', (err: Error) => err.message)
+    expect(message).toMatch(/^The user declined starting a .* side session in /)
+    expect(message).not.toContain('click +')
+    expect(runCount()).toBe(before + 1)
+    const approved = start(parent.id, { prompt: 'Check the outside notes.', folder: outside, provider })
+    await answerProposal(parent.id, true)
+    await expect(approved).resolves.toMatch(/^Started side session/)
+    expect(newestRun()).toMatchObject({ provider, folder: realpathSync(outside) })
+    // The home folder, above it, and protected locations are refused outright: never put to the user.
+    const ssh = join(root, '.ssh')
+    mkdirSync(ssh)
+    await expect(start(parent.id, { prompt: 'x', folder: root, provider })).rejects.toThrow(/is the home folder or above it/)
+    await expect(start(parent.id, { prompt: 'x', folder: ssh, provider })).rejects.toThrow(/protected location/)
+    expect(startProposals(db, parent.id)).toEqual([])
   })
 
   it('an auto parent can delegate into a named worktree in its repo, but not protected folders around or inside it', async () => {
@@ -383,23 +410,21 @@ describe('the folder a side session works in', () => {
     expect(newestRun().folder).toBe(realpathSync(join(worktree, 'packages', 'api')))
   })
 
-  it.each([
-    ['codex', /Codex's sandbox writes anywhere in its folder unchecked/],
-    ['gemini', /Antigravity edits anywhere in its folder unchecked/],
-  ] as const)('a %s auto parent may not name a folder outside its own, even through a symlink inside it, starting nothing, and says how the user starts one there', async (provider, why) => {
+  it.each(['codex', 'gemini'] as const)('a %s auto parent asks the user before a folder outside its own, even through a symlink inside it, starting nothing they decline', async (provider) => {
     const parent = await session({ provider, model: DEFAULT_MODEL[provider].model })
     const outside = outsideWithLink()
     const before = runCount()
-    const message = await start(parent.id, { prompt: 'x', folder: outside }).then(() => 'started', (err: Error) => err.message)
-    expect(message).toMatch(/works only in this session's folder/)
-    expect(message).toMatch(why)
-    // The next step the agent relays: the parent's thread, its +, and the folder to pick.
-    expect(message).toContain(sessionLink(provider, getRun(db, parent.id)!.nativeRef!))
-    expect(message).toContain(`click + (New child session) at the top of its thread, choose ${outside} as the child's folder, and send it the task`)
-    await expect(start(parent.id, { prompt: 'x', folder: join(folder, 'link') })).rejects.toThrow(/works only in this session's folder/)
+    for (const target of [outside, join(folder, 'link')]) {
+      const refused = start(parent.id, { prompt: 'x', folder: target })
+      // The proposal names the folder as Orbit would start it there: the symlink's real target.
+      expect(await answerProposal(parent.id, false)).toMatchObject({ folder: realpathSync(outside) })
+      await expect(refused).rejects.toThrow('The user declined')
+    }
     // A sibling whose name starts with the parent folder's is outside it, not a prefix match.
     mkdirSync(`${folder}-sibling`)
-    await expect(start(parent.id, { prompt: 'x', folder: `${folder}-sibling` })).rejects.toThrow(/works only in this session's folder/)
+    const sibling = start(parent.id, { prompt: 'x', folder: `${folder}-sibling` })
+    expect(await answerProposal(parent.id, false)).toMatchObject({ folder: realpathSync(`${folder}-sibling`) })
+    await expect(sibling).rejects.toThrow('The user declined')
     expect(runCount()).toBe(before)
   })
 

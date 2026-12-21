@@ -1,3 +1,5 @@
+import type { SettingKey } from './settingKeys'
+
 /** A stored on/off setting that is on unless turned off: unset, or anything but 'off', is on. */
 export const onUnlessOff = (value: string | null | undefined): boolean => value !== 'off'
 
@@ -9,8 +11,8 @@ export const offUnlessOn = (value: string | null | undefined): boolean => value 
  * offUnlessOn for an opt-in). A settings choice's read (useSettingsChoice).
  */
 export const readOnOff =
-  (key: string, isOn: (value: string | null) => boolean = onUnlessOff) =>
-  async (settings: { get(key: string): Promise<string | null> }): Promise<string> =>
+  (key: SettingKey, isOn: (value: string | null) => boolean = onUnlessOff) =>
+  async (settings: { get(key: SettingKey): Promise<string | null> }): Promise<string> =>
     isOn(await settings.get(key)) ? 'on' : 'off'
 
 /** The choices of an on/off settings row, as stored. */

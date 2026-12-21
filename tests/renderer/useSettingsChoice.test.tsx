@@ -5,7 +5,7 @@ import type { OrbitBridge } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { memorySettings } from './helpers'
 
-const KEY = 'choice'
+const KEY = 'ui.layout'
 
 const read = async (settings: OrbitBridge['settings']) => (await settings.get(KEY)) ?? 'a'
 
@@ -35,7 +35,7 @@ describe('useSettingsChoice', () => {
     settings.set.mockRejectedValueOnce(new Error('disk full')).mockReturnValueOnce(other.promise)
     const { result } = renderHook(() => useSettingsChoice(settings, 'a', read))
     await waitFor(() => expect(result.current.loaded).toBe(true))
-    await act(async () => result.current.write('b', [[KEY, 'b'], ['related', 'b']]))
+    await act(async () => result.current.write('b', [[KEY, 'b'], ['ui.topLabels', 'b']]))
     expect(result.current.saving).toBe(true)
     await act(async () => other.resolve())
     expect(result.current.saving).toBe(false)

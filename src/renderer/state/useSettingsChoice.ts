@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import type { OrbitBridge } from '../../shared/types'
+import type { WindowSettingKey } from '../../shared/settingKeys'
 
 type Settings = OrbitBridge['settings']
 
@@ -53,7 +54,7 @@ export function useSettingsChoice<T>(
     }
   }, [settings, read])
 
-  const write = (next: T, writes: [key: string, value: string][]) => {
+  const write = (next: T, writes: [key: WindowSettingKey, value: string][]) => {
     const previous = value
     const pick = ++picks.current
     setValue(next)
