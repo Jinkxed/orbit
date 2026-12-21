@@ -42,6 +42,7 @@ describe('Settings → Plugins', () => {
   it('opens without fetching releases and requires consent showing publisher, version and access', async () => {
     const { plugins } = setup()
     await screen.findByText('No plugins installed.')
+    expect(screen.getByText(/Plugin API 0\.0\.1 is experimental/)).toBeVisible()
     expect(plugins.inspectRelease).not.toHaveBeenCalled()
     const field = screen.getByRole('textbox', { name: 'GitHub release URL' })
     fireEvent.change(field, { target: { value: initial.url } })

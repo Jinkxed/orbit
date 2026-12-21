@@ -2,6 +2,7 @@ import { Button, HStack, Input, Text, VStack } from '@orbit/design-system'
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { keychainUnavailable, pluginKey, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
+import { ORBIT_PLUGIN_API_VERSION } from '../../shared/plugins/manifest'
 import type { OrbitBridge } from '../../shared/types'
 import { SettingsError } from '../HousekeepingPicker'
 import styles from '../Settings.module.css'
@@ -88,6 +89,9 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
 
   return (
     <div className={styles.group}>
+      <Text as="p" variant="body-sm" tone="secondary">
+        Plugin API {ORBIT_PLUGIN_API_VERSION} is experimental. Plugins may need updates as Orbit changes before API 1.0.
+      </Text>
       {installed?.map((plugin) => (
         <section key={pluginKey(plugin.source)} aria-label={plugin.manifest.name} className={styles.pluginRow}>
           <div className={styles.label}>

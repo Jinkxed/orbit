@@ -1,4 +1,4 @@
-import { createPublicKey, verify } from 'node:crypto'
+import { createHash, createPublicKey, verify } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -27,7 +27,9 @@ export function verifyProfileTrust(directory: string, profilePayload: string): v
     if (key.asymmetricKeyType !== 'ed25519' || !pem.equals(Buffer.from(key.export({ type: 'spki', format: 'pem' })))) {
       throw new Error()
     }
-    const signature = read(join(directory, 'profile.sig'), 64)
+    // The signed payload binds the source, grants, connector and host policy.
+    const digest = createHash('sha256').update(profilePayload).digest('hex')
+    const signature = read(join(directory, digest + '.sig'), 64)
     if (signature.length !== 64 || !verify(null, Buffer.from(profilePayload), key, signature)) throw new Error()
   } catch {
     throw new Error('denied')

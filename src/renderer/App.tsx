@@ -376,7 +376,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     read()
     return () => { active = false; unsubscribe() }
   }, [bridge, clearReferences])
-  const selectedPlugin = view.kind === 'plugin' ? plugins?.find((plugin) => pluginKey(plugin.source) === view.plugin) : undefined
+  const findPlugin = (key: string) => plugins?.find(plugin => pluginKey(plugin.source) === key)
+  const selectedPlugin = view.kind === 'plugin' ? findPlugin(view.plugin) : undefined
+  const pluginAvailable = (key: string) => !!findPlugin(key)
   const returnHome = useCallback(() => {
     void orbit.select(BOARD).then(() => requestAnimationFrame(() => {
       document.querySelector<HTMLElement>('[aria-label="Navigation"] [role="tab"][aria-selected="true"]')?.focus()
@@ -620,8 +622,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               <PinnedRow
                 start={
                   <HistoryButtons
-                    back={settingsOpen ? dismissSettings : orbit.navigate(-1)}
-                    forward={settingsOpen ? null : orbit.navigate(1)}
+                    back={settingsOpen ? dismissSettings : orbit.navigate(-1, pluginAvailable)}
+                    forward={settingsOpen ? null : orbit.navigate(1, pluginAvailable)}
                     blocked={asking}
                   />
                 }

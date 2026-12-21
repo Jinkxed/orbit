@@ -114,6 +114,13 @@ export type Connector = {
   connect(): Promise<Account>
   verify(): Promise<void>
   read(input: unknown): Promise<unknown>
+  contextReader(): (input: unknown) => Promise<unknown>
+}
+
+export class ContextReadError extends Error {
+  constructor() {
+    super('Check the request and repeat prerequisite reads with contextRead after beginContext, including earlier pages.')
+  }
 }
 
 class MissingItem extends Error {}
@@ -166,6 +173,7 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
       return result
     } catch (error) {
       if (stop.aborted) throw new ReadDenied()
+      if (error instanceof ContextReadError) throw error
       if (error instanceof MissingItem) throw new Error('missing')
       const failure = error instanceof AccessError ? error : readError(error instanceof Error ? error.message : '')
       if (error instanceof ReadDenied || failure instanceof AccessError) {
@@ -190,6 +198,33 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
     return { session, expected }
   }
 
+  function reader(rules: ReturnType<typeof compileProfile>) {
+    return (input: unknown) => guard(async () => {
+      let request
+      try {
+        request = rules.request(input)
+      } catch (error) {
+        if (rules !== profile && error instanceof ReadDenied) throw new ContextReadError()
+        throw error
+      }
+      const { operation, args } = request
+      const { session, expected } = await check()
+      allowed()
+      // The verified account already contains the only approved workspace and self fields.
+      if (operation === config.user || operation === config.workspace) return rules.projectResponse(request, {}, expected)
+      const data = await session.call(`${config.name}.${operation}`, args).catch(error => {
+        if (error instanceof AccessError && error.itemOnly) {
+          return null
+        }
+        throw error
+      })
+      // An inaccessible item is local only if the account and link remain valid.
+      await check()
+      if (!data) throw new MissingItem()
+      return rules.projectResponse(request, data, expected)
+    })
+  }
+
   return {
     connect: () => guard(async () => {
       if (opening) return { ...(await check()).expected }
@@ -200,23 +235,8 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
       return { ...(await opening).expected }
     }),
     verify: () => guard(async () => { await check() }),
-    read: (input: unknown) => guard(async () => {
-      const request = profile.request(input)
-      const { operation, args } = request
-      const { session, expected } = await check()
-      allowed()
-      // The verified account already contains the only approved workspace and self fields.
-      if (operation === config.user || operation === config.workspace) return profile.projectResponse(request, {}, expected)
-      const data = await session.call(`${config.name}.${operation}`, args).catch(error => {
-        if (error instanceof AccessError && error.itemOnly) {
-          return null
-        }
-        throw error
-      })
-      // An inaccessible item is local only if the account and link remain valid.
-      await check()
-      if (!data) throw new MissingItem()
-      return profile.projectResponse(request, data, expected)
-    }),
+    read: reader(profile),
+    // Share the verified connection, but start with the same empty selector and cursor state as Send.
+    contextReader: () => reader(compileProfile(config)),
   }
 }

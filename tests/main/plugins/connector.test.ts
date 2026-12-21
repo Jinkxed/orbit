@@ -50,7 +50,7 @@ function fixture() {
   const db = openDb(':memory:')
   const read = vi.fn(async (_input: unknown) => item)
   const connect = vi.fn(async () => account)
-  const host = { db, rows: () => [], binary: async () => null, connector: () => ({read,connect,verify:async () => {}}) }
+  const host = { db, rows: () => [], binary: async () => null, connector: () => ({read,connect,contextReader: () => read,verify:async () => {}}) }
   return { db, host, connect, read }
 }
 
@@ -76,8 +76,8 @@ it.each(['success','data','account','permission','renderer'])('checks draft repl
     const drafts = draftBuilder(owner,()=>current,host,connector,'1:2:fixture','original',account)
     const proposal = { title:'Example', context:'User-visible text', primary:id, directProjectId:null }
     expect(() => drafts.finish(proposal)).toThrow()
-    drafts.begin()
-    drafts.remember(request,item)
+    drafts.begin(async () => item)
+    await drafts.read(request)
     expect(() => drafts.finish({ ...proposal, primary: randomUUID() })).toThrow()
     const draft = drafts.finish(proposal)
     if (change === 'permission') revision.mockReturnValue('revoked')
@@ -94,4 +94,13 @@ it.each(['success','data','account','permission','renderer'])('checks draft repl
     }
     await expect(redeemDraft(owner,draft.id)).rejects.toThrow()
   } finally { db.close() }
+})
+
+it.each([null, {}, { name: 'missing ID' }, { id: 'invalid' }])('omits malformed self-only fields even if selected (%j)', bad => {
+  const profile = compileProfile(parseConnector({ ...connector, operations: [...connector.operations,
+    { name: 'get_team', variants: [{ args: {}, fields: ['title', 'people.id', 'people.name', 'lead.name'], self: ['people', 'lead'] }] }] }))
+  const request = profile.request({ operation: 'get_team', args: {} })
+  const other = { id, name: 'Other user' }
+  const response = profile.projectResponse(request, { title: 'Team', people: [other, bad], lead: bad }, account)
+  expect(response).toEqual({ title: 'Team', ...(bad === null && { lead: null }) })
 })

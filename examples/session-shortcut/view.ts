@@ -1,4 +1,4 @@
-/// <reference path="./orbit-plugin-v1.d.ts" />
+/// <reference path="./orbit-plugin-v0.0.1.d.ts" />
 
 declare const layout: 'original' | 'revised'
 

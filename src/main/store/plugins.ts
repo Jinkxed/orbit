@@ -124,13 +124,20 @@ export class PluginStore {
   }
 
   hasSavedConnectorData(source: PluginSource): boolean {
-    const key = pluginKey(source)
+    return this.hasDataForKey(pluginKey(source))
+  }
+
+  private hasDataForKey(key: string): boolean {
     return !!this.db.prepare(`
       SELECT 1 FROM plugin_records WHERE source=?
       UNION ALL
       SELECT 1 FROM plugin_launches WHERE source=?
+      UNION ALL
+      SELECT 1 FROM plugin_retained_records WHERE source=?
+      UNION ALL
+      SELECT 1 FROM plugin_retained_launches WHERE source=?
       LIMIT 1
-    `).get(key, key)
+    `).get(key, key, key, key)
   }
 
   private transaction(write: () => void) {
@@ -163,10 +170,17 @@ export class PluginStore {
 
   remove(id: string, retain = false): void {
     this.transaction(() => {
-      for (const table of ['records', 'launches']) {
-        const target = retain ? `INSERT INTO plugin_retained_${table} SELECT *` : 'INSERT OR IGNORE INTO plugin_erased SELECT DISTINCT source'
-        this.db.prepare(`${target} FROM plugin_${table} WHERE plugin_id=?`).run(id)
+      if (!retain && this.hasDataForKey(id)) {
+        this.db.prepare('INSERT OR IGNORE INTO plugin_erased(source) VALUES(?)').run(id)
       }
+      for (const table of ['records', 'launches']) {
+        if (retain) {
+          this.db.prepare(`INSERT INTO plugin_retained_${table} SELECT * FROM plugin_${table} WHERE source=?`).run(id)
+        } else {
+          this.db.prepare(`DELETE FROM plugin_retained_${table} WHERE source=?`).run(id)
+        }
+      }
+      // Active records and launches cascade from the installation. Conversations belong to Orbit.
       this.db.prepare('DELETE FROM plugin_installations WHERE plugin_id = ?').run(id)
     })
     invalidate(this.db, id)

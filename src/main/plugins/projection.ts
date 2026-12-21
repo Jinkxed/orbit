@@ -39,6 +39,8 @@ export function compileProfile(config: ConnectorProfile) {
       if (!isRecord(value)) throw new Error('Invalid connector row')
       const out = project(value, variant.fields) as Record<string, unknown>
       for (const key of variant.self ?? []) {
+        // A malformed membership must never fall back to the broader fields projection.
+        delete out[key]
         const item = value[key]
         const me = (v: unknown) => isRecord(v) && isUuid(v.id) && v.id.toLowerCase() === account.userId
         if (Array.isArray(item) && item.every(v => isRecord(v) && isUuid(v.id))) {

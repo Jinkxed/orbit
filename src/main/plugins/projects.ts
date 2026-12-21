@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { shell } from 'electron'
 import { isRecord } from '../../shared/guards'
-import type { HomeDestination, ProjectNotice } from '../../shared/plugins/projects'
+import type { HomeDestination, ProjectNotice, Scope } from '../../shared/plugins/projects'
 import type { SessionRef } from '../../shared/thread'
 import type { OutsideRow } from '../../shared/types'
 import { projectCards, type Identity } from './cards'
-import { createConnector } from './connector'
+import { ContextReadError, createConnector } from './connector'
 import { referenceEvidence, type HomePublisher, type ReferenceAdapter } from './homeReferences'
 import { draftBuilder } from './drafts'
 import type { WebContents } from 'electron'
@@ -21,7 +21,7 @@ export type ProjectHost = {
   references?: ReferenceAdapter
 }
 
-export type ProjectNavigation = Map<string, { approvalRevision: string; key: string }>
+export type ProjectNavigation = Map<string, Scope & { approvalRevision: string; key: string }>
 
 export function projectActivation(host: ProjectHost, source: string, action: SessionRef | null,
   notify: (notice: ProjectNotice) => void, navigation: ProjectNavigation, home: HomePublisher,
@@ -87,7 +87,8 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
       home.connect({ source, approvalRevision }, { workspaceId: identity.workspaceId, userId: identity.userId }, !!action)
       lastCheck = Date.now()
       const prior = navigation.get(source)
-      const returnKey = prior?.approvalRevision === approvalRevision ? prior.key : undefined
+      const returnKey = prior?.approvalRevision === approvalRevision &&
+        prior.workspaceId === identity.workspaceId && prior.userId === identity.userId ? prior.key : undefined
       navigation.delete(source)
       return { identity, sessions: state.cards.snapshot, sessionRef: state.sessionRef, returnKey,
         ...state.records.current(), capabilities: home.adapter ? ['home.sessionReferences'] : [] }
@@ -96,13 +97,12 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
     const activation = state
     const { records, drafts, evidence, identity, sessionRef } = activation
     const scope = { workspaceId:identity.workspaceId, userId:identity.userId }
-    if (method === 'beginContext') return drafts.begin()
+    if (method === 'beginContext') return drafts.begin(connector.contextReader())
     if (method === 'read' || method === 'contextRead') {
       const sequence = ++readSequence
-      const answer = await connector.read(input)
+      const answer = await (method === 'contextRead' ? drafts.read(input) : connector.read(input))
       check()
       if (activation !== state) throw new Error('missing')
-      if (method === 'contextRead') drafts.remember(input, answer)
       evidence.remember(home.adapter?.fromRead?.(answer, identity) ?? [], sequence)
       lastCheck = Date.now()
       return answer
@@ -156,7 +156,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
         const family = target && snapshot.families.find(f => f.root === target.root)
         if (!target || !family) throw new Error('missing')
         if (typeof input.returnKey === 'string' && input.returnKey.length <= 256) {
-          navigation.set(source, { approvalRevision, key: input.returnKey })
+          navigation.set(source, { ...scope, approvalRevision, key: input.returnKey })
         }
         const selected = target.cardKey === targets.get(family.root)?.cardKey ? targets.get(family.openTarget) : target
         if (!selected) throw new Error('missing')
@@ -190,6 +190,7 @@ export function projectActivation(host: ProjectHost, source: string, action: Ses
         check()
         return answer
       } catch (err) {
+        if (err instanceof ContextReadError) throw err
         const reason = err instanceof Error ? err.message : ''
         if (reason === 'denied' || reason === 'unavailable') {
           if (!signal.aborted) {

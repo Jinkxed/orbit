@@ -1,3 +1,4 @@
+// Experimental Orbit plugin API 0.0.1 for basic views.
 type OrbitPluginTheme = Readonly<Record<string, string>>
 
 type OrbitPluginViewEntry =

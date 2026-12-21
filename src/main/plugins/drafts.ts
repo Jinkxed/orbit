@@ -63,19 +63,24 @@ function prepare(owner: WebContents, current: () => boolean, host: ProjectHost, 
 // A trusted click starts collection. Only Orbit's renderer can redeem the resulting draft.
 export function draftBuilder(owner: WebContents, current: () => boolean, host: ProjectHost,
   profile: ConnectorProfile, source: string, revision: string, account: Identity) {
-  let trace: Read[] | undefined
-  let deadline = 0
+  let collection: { read(input: unknown): Promise<unknown>; trace: Read[]; deadline: number } | undefined
   return {
-    begin() { trace = []; deadline = Date.now() + 90_000 },
-    remember(request: unknown, result: unknown) {
-      if (!trace || trace.length >= 256 || Date.now() >= deadline) throw expired()
+    begin(read: (input: unknown) => Promise<unknown>) {
+      collection = { read, trace: [], deadline: Date.now() + 90_000 }
+    },
+    async read(request: unknown) {
+      const active = collection
+      if (!active || active.trace.length >= 256 || Date.now() >= active.deadline) throw expired()
+      const result = await active.read(request)
+      if (collection !== active || active.trace.length >= 256 || Date.now() >= active.deadline) throw expired()
       const entity = isRecord(result) && isUuid(result.uuid) ? result.uuid.toLowerCase() : undefined
-      trace.push({ request, entity, ...fingerprint(result) })
+      active.trace.push({ request, entity, ...fingerprint(result) })
+      return result
     },
     finish(input: Record<string, unknown>) {
-      if (!trace || Date.now() >= deadline) throw expired()
-      const draft = prepare(owner, current, host, profile, source, revision, account, trace, input)
-      trace = undefined
+      if (!collection || Date.now() >= collection.deadline) throw expired()
+      const draft = prepare(owner, current, host, profile, source, revision, account, collection.trace, input)
+      collection = undefined
       pending.set(owner, draft)
       return { id: draft.id, target: draft.target, title: draft.title, context: draft.context }
     },

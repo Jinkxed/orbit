@@ -3,7 +3,7 @@ import { satisfies, valid, validRange } from 'semver'
 import { isRecord } from '../guards'
 import type { SessionLabel } from './projects'
 
-export const ORBIT_PLUGIN_API_VERSION = '1.0.0'
+export const ORBIT_PLUGIN_API_VERSION = '0.0.1'
 export const PROJECT_GRANTS = ['sessions.cardData', 'sessions.interactive', 'connectors.read:codex-reads'] as const
 
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/

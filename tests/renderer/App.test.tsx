@@ -2,6 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { fakeDeps } from './voiceFakes'
+import sample from '../../examples/session-shortcut/manifest.json'
+import type { InstalledPlugin } from '../../src/shared/plugins/install'
+import type { ChangeEvent } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
@@ -575,4 +578,41 @@ it('clears a saved unread reminder made before the run gained its native session
   await waitFor(async () => expect(await bridge.settings.get('ui.markedUnread')).toBe('[]'))
   await backHome()
   expect(screen.queryByText('Unread')).not.toBeInTheDocument()
+})
+
+it('skips a disabled plugin in both directions after Settings returns to Home', async () => {
+  const bridge = homeBridge()
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const subscribe = bridge.onChange
+  bridge.onChange = receive => {
+    const off = subscribe(receive)
+    listeners.add(receive)
+    return () => { listeners.delete(receive); off() }
+  }
+  const plugin: InstalledPlugin = {
+    source: { repositoryId: '31', ownerId: '73', pluginId: sample.id },
+    publisher: 'fixture', repository: 'fixture/shortcut', url: 'https://github.com/fixture/shortcut',
+    enabled: true, hasSavedConnectorData: false, rollbackVersion: null, manifest: sample as InstalledPlugin['manifest'],
+  }
+  bridge.plugins.list = async () => [{ ...plugin }]
+  bridge.plugins.setEnabled = async (source, enabled) => {
+    plugin.enabled = enabled
+    for (const receive of listeners) receive({ kind: 'plugins', source })
+    return bridge.plugins.list()
+  }
+  await renderHome(bridge)
+  fireEvent.click(screen.getByRole('tab', { name: /Tasks/ }))
+  await screen.findByRole('heading', { name: 'Tasks' })
+  fireEvent.click(screen.getByRole('tab', { name: 'Shortcut' }))
+  await screen.findByRole('region', { name: sample.name })
+  const panel = within(await openSettingsSection('Plugins'))
+  fireEvent.click(await panel.findByRole('button', { name: 'Disable' }))
+  await panel.findByRole('button', { name: 'Enable' })
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  await screen.findByRole('region', { name: 'Needs you' })
+  fireEvent.click(screen.getByRole('button', { name: 'Navigate back' }))
+  await screen.findByRole('heading', { name: 'Tasks' })
+  fireEvent.click(screen.getByRole('button', { name: 'Navigate forward' }))
+  await screen.findByRole('region', { name: 'Needs you' })
+  expect(screen.getByRole('button', { name: 'Navigate forward' })).toBeDisabled()
 })

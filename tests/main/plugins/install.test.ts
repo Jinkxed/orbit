@@ -53,7 +53,7 @@ function verifySignedApproval() {
 }
 
 function connectorRelease(version: string, overrides: Record<string, unknown> = {}) {
-  return fixture.put(version, zipFiles(sampleFiles(version, { orbitApi: '^1.0.0', connector, grants: PROJECT_GRANTS, ...overrides })))
+  return fixture.put(version, zipFiles(sampleFiles(version, { connector, grants: PROJECT_GRANTS, ...overrides })))
 }
 
 function row() {
@@ -535,6 +535,29 @@ describe('connector repository trust in Settings', () => {
     const [reinstalled] = await local(connectorVersion)
     expect(reinstalled?.hasSavedConnectorData).toBe(retain)
     for (const { records, ref } of accounts) expect(records.current().book.entries[ref]).toEqual(retain ? link : undefined)
+  })
+
+  it.each(['records', 'launches'])('offers and honors erase after reinstall without grants (%s)', async kind => {
+    await local()
+    const records = projectRecords(db!, ID, { workspaceId: 'team', userId: 'me' })
+    db!.exec("INSERT INTO runs(id,instruction,provider,status) VALUES('run','keep this conversation','codex','idle')")
+    if (kind === 'records') {
+      records.save({ revision: 0, book: { entries: {} }, preferences: { pinned: true } }, new Set(), new Map())
+    } else {
+      db!.prepare("INSERT INTO plugin_launches(plugin_id,source,run_id,workspace,account,started_at) VALUES(?,?,'run','team','me',1)").run(ID, ID)
+    }
+    await installer.remove(ID, current, true)
+    fixture.put('1.1.0')
+    const [basic] = await apply('1.1.0')
+    expect(basic?.manifest.grants).toBeUndefined()
+    expect(basic?.hasSavedConnectorData).toBe(true)
+    await expect(installer.remove(ID, current)).rejects.toThrow('Choose whether to keep or erase')
+    await installer.remove(ID, current, false)
+    expect((await local())[0]?.hasSavedConnectorData).toBe(false)
+    expect(records.current().revision).toBe(0)
+    expect(db!.prepare('SELECT 1 FROM plugin_launches WHERE source=?').get(ID)).toBeUndefined()
+    expect(db!.prepare('SELECT source FROM plugin_erased WHERE source=?').get(ID)?.source).toBe(ID)
+    expect(db!.prepare("SELECT instruction FROM runs WHERE id='run'").get()?.instruction).toBe('keep this conversation')
   })
 
   it.each([false, true])('forgets approval on removal with retain=%s', async retain => {

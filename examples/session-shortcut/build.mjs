@@ -19,7 +19,7 @@ try {
   const compiled = join(stage, 'compiled.js')
   execFileSync(process.execPath, [
     require.resolve('typescript/bin/tsc'), '--strict', '--target', 'ES2022',
-    '--module', 'none', '--lib', 'ES2022,DOM', '--types', './orbit-plugin-v1',
+    '--module', 'none', '--lib', 'ES2022,DOM', '--types', './orbit-plugin-v0.0.1',
     '--outFile', compiled, 'view.ts'
   ], { cwd: directory, stdio: 'inherit' })
   const source = readFileSync(compiled, 'utf8')

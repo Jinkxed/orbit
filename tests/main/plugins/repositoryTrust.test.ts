@@ -1,11 +1,15 @@
 // @vitest-environment node
 import { connector } from './sampleConnector'
-import { randomBytes } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { profilePayload } from '../../../src/main/plugins/profilePayload'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import sample from '../../../examples/session-shortcut/manifest.json'
 import { deferred } from '../../deferred'
-import { createRepositoryTrust } from '../../../src/main/plugins/repositoryTrust'
+import { createRepositoryTrust, requireApproval } from '../../../src/main/plugins/repositoryTrust'
 import { openDb } from '../../../src/main/store/db'
 import { installationRevision, PluginStore, type PluginInstallation, type VerifiedBundle } from '../../../src/main/store/plugins'
 import { pluginKey } from '../../../src/shared/plugins/install'
@@ -16,7 +20,7 @@ const bundle: VerifiedBundle = {
   repository: 'owner/connector',
   publisher: 'owner',
   url: 'https://github.com/owner/connector',
-  manifest: parseManifest({ ...sample, id: 'connector', orbitApi: '^1.0.0', connector, grants: PROJECT_GRANTS }, '1.0.0'),
+  manifest: parseManifest({ ...sample, id: 'connector', connector, grants: PROJECT_GRANTS }, '0.0.1'),
   tag: 'v1.0.0',
   digest: 'a'.repeat(64),
 }
@@ -211,4 +215,41 @@ describe('locally sealed repository approval', () => {
     expect(() => trust.requireApproval(db, source)).toThrow(/^denied$/)
     expect(verifySigned).toHaveBeenCalledTimes(2)
   })
+})
+
+it('checks real signatures independently for sibling sources and changed policies', () => {
+  const home = mkdtempSync(join(tmpdir(), 'orbit-signed-'))
+  vi.stubEnv('ORBIT_HOME', home)
+  try {
+    const directory = join(home, 'connector-trust')
+    mkdirSync(directory, { mode: 0o700 })
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    writeFileSync(join(directory, 'reviewer.pem'), publicKey.export({ type: 'spki', format: 'pem' }))
+    const { db, store } = database()
+    function approve(id: string) {
+      const active = { ...bundle, source: { ...bundle.source, pluginId: id }, manifest: { ...bundle.manifest, id } }
+      const key = pluginKey(active.source)
+      const payload = JSON.stringify([profilePayload, key, active.manifest.grants, active.manifest.connector])
+      const file = join(directory, createHash('sha256').update(payload).digest('hex') + '.sig')
+      writeFileSync(file, sign(null, Buffer.from(payload), privateKey))
+      const installation = { ...row, active, approval: { kind: 'signed' as const } }
+      store.save(installation)
+      return { key, file, installation }
+    }
+    const first = approve('first')
+    const second = approve('second')
+    expect(requireApproval(db, first.key)).toBeTruthy()
+    expect(requireApproval(db, second.key)).toBeTruthy()
+    unlinkSync(first.file)
+    expect(() => requireApproval(db, first.key)).toThrow('denied')
+    expect(requireApproval(db, second.key)).toBeTruthy()
+    const { active } = second.installation
+    store.save({ ...second.installation, active: { ...active, manifest: {
+      ...active.manifest, connector: { ...connector, origin: 'https://changed.example.org' },
+    } } })
+    expect(() => requireApproval(db, second.key)).toThrow('denied')
+  } finally {
+    vi.unstubAllEnvs()
+    rmSync(home, { recursive: true, force: true })
+  }
 })

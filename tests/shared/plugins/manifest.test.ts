@@ -12,7 +12,7 @@ describe('plugin manifests', () => {
   })
 
   it('accepts a compatible range and a nested local view', () => {
-    const manifest = { ...sample, orbitApi: '>=1.0.0 <2.0.0', view: 'assets/views/main.js' }
+    const manifest = { ...sample, orbitApi: '>=0.0.1 <0.1.0', view: 'assets/views/main.js' }
     expect(parse(manifest)).toEqual(manifest)
   })
 
@@ -22,6 +22,7 @@ describe('plugin manifests', () => {
     ['missing view', { ...sample, view: undefined }],
     ['invalid source ID', { ...sample, id: 'Session Shortcut' }],
     ['control in display name', { ...sample, name: 'Session\u202eshortcut' }],
+    ['unreleased stable API', { ...sample, orbitApi: '^1.0.0' }],
     ['incompatible range', { ...sample, orbitApi: '^2.0.0' }],
     ['invalid range', { ...sample, orbitApi: 'version one' }],
     ['blank range', { ...sample, orbitApi: ' ' }],

@@ -1699,12 +1699,12 @@ describe('session channels', () => {
       db.exec("INSERT INTO plugin_installations VALUES ('1:2:sample', '{}')")
       const host = {
         db, rows: () => [], binary: async () => null,
-        connector: () => ({ connect: async () => account, read: async () => item, verify: async () => {} }),
+        connector: () => ({ connect: async () => account, read: async () => item, contextReader: () => async () => item, verify: async () => {} }),
       }
       const drafts = draftBuilder(renderer.sender as unknown as Electron.WebContents, () => true,
         host, connector, '1:2:sample', 'approved', account)
-      drafts.begin()
-      drafts.remember({ operation: 'get_item', args: { id: item.uuid } }, item)
+      drafts.begin(host.connector().contextReader())
+      await drafts.read({ operation: 'get_item', args: { id: item.uuid } })
       const draft = drafts.finish({ title: item.id, context: item.title, primary: item.uuid, directProjectId: null })
       expect(claude.calls).toEqual([])
       const input = { ...VALID(root), pluginDraftId: draft.id }

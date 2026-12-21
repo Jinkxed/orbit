@@ -597,9 +597,11 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     openedVisit,
     opened: openedVisit?.key === viewKey(view),
     currentVisit,
-    navigate(delta: 1 | -1) {
-      const target = destination(history, delta, (v) => v.kind !== 'session' ||
-        (v.ref.type === 'run' ? sessionRows : outside).some((row) => row.id === v.ref.id))
+    navigate(delta: 1 | -1, pluginAvailable: (key: string) => boolean) {
+      const target = destination(history, delta, (v) => {
+        if (v.kind === 'plugin') return pluginAvailable(v.plugin)
+        return v.kind !== 'session' || (v.ref.type === 'run' ? sessionRows : outside).some((row) => row.id === v.ref.id)
+      })
       return target ? () => void act(() => select(target.view, null, target.index)) : null
     },
     select,
