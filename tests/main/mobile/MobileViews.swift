@@ -129,7 +129,7 @@ struct MobileRoot: View {
             ScrollView {
                 VStack(spacing: 20) {
                     Spacer(minLength: 30)
-                    Image("Vortex").resizable().scaledToFit().frame(width: 102).accessibilityHidden(true)
+                    Image("Vortex").resizable().scaledToFit().frame(width: 80).accessibilityHidden(true)
                     if !device.code.isEmpty {
                         Text("Confirm on your Mac").font(.title.bold())
                         Text(verbatim: device.code).font(.system(size: 42, weight: .semibold, design: .monospaced))
@@ -143,6 +143,7 @@ struct MobileRoot: View {
                     }
                     Spacer(minLength: 50)
                 }.multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
                     .padding(.horizontal, 28)
                     .frame(maxWidth: .infinity, minHeight: bounds.size.height)
             }
@@ -161,20 +162,23 @@ struct MobileRoot: View {
         } else if device.mode.isLive {
             Text("Connect to your Mac").font(.title.bold())
         } else {
-            Text(test ? "Pair with Orbit Home" : "Pair with your Mac").font(.title.bold())
+            Text(test ? "Pair with Orbit Home" : "Pair with your Mac")
+                .font(.title.bold()).accessibilityAddTraits(.isHeader)
             if test {
                 Text("Your iPhone is paired with a test session. Scan a new code to switch to your Orbit cards.")
                     .foregroundStyle(theme.secondary)
             }
-            Text("On your Mac, open Orbit → **Settings** → **Mobile**. Choose **Pair iPhone**, then **Show QR code**.")
-                .foregroundStyle(theme.secondary)
-            if !test {
-                DisclosureGroup("Mac still shows a paired iPhone?") {
-                    Text("If you want to replace that connection, choose **Revoke access** on your Mac. This disconnects the paired iPhone. Then choose **Pair iPhone** to get a new code.")
-                        .foregroundStyle(theme.secondary).padding(.top, 8)
-                }
-                .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: 22) {
+                pairingStep(1, "Open Orbit on your Mac", "Go to **Settings → Mobile**.")
+                pairingStep(2, "Click Pair iPhone", "Review access. Click **Show QR code**.")
+                pairingStep(3, "Scan with this iPhone", "Aim at the code on your Mac.")
             }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(theme.border) }
         }
         if !device.error.isEmpty { Text(verbatim: device.error).foregroundStyle(theme.warning) }
         if !device.startNotice.isEmpty {
@@ -200,11 +204,35 @@ struct MobileRoot: View {
                let url = URL(string: UIApplication.openSettingsURLString) {
                 Link("Open Settings", destination: url)
             }
+            if !pending && !test {
+                DisclosureGroup {
+                    Text("To replace the connection, choose **Revoke access** in **Settings → Mobile** on your Mac. This disconnects the paired iPhone. Then click **Pair iPhone**.")
+                        .foregroundStyle(theme.secondary).padding(.top, 6)
+                } label: {
+                    Text("Mac says “iPhone paired”?").fontWeight(.medium).frame(minHeight: 44)
+                }
+                .font(.subheadline)
+                .multilineTextAlignment(.leading)
+            }
         }
         if test && !pending {
             Button("Reconnect to test session") { Task { await device.reconnect() } }
                 .disabled(device.navigating).frame(minHeight: 44)
         }
+    }
+
+    private func pairingStep(_ number: Int, _ title: String, _ detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(verbatim: String(number))
+                .font(.subheadline.bold()).foregroundStyle(theme.accent)
+                .padding(6).frame(minWidth: 30, minHeight: 30)
+                .background(theme.accent.opacity(0.14), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(theme.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

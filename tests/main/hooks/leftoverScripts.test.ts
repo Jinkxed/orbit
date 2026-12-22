@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,10 +26,15 @@ const HOUR = 3_600_000
 const script = (name: (typeof LEFTOVER_SCRIPTS)[number]) => join(hooksDir, name)
 const [SIGNAL, FORWARDER, RELAY] = LEFTOVER_SCRIPTS
 
+function writeOldScript(path: string): void {
+  writeFileSync(path, '#!/usr/bin/perl\n')
+  chmodSync(path, 0o755) // A restrictive umask would otherwise create an already marked script.
+}
+
 /** The three scripts as an older build left them: 0755, written long before. */
 function leaveOldScripts(): void {
   mkdirSync(hooksDir, { recursive: true })
-  for (const name of LEFTOVER_SCRIPTS) writeFileSync(script(name), '#!/usr/bin/perl\n', { mode: 0o755 })
+  for (const name of LEFTOVER_SCRIPTS) writeOldScript(script(name))
 }
 
 /** A hook entry as older builds wrote it: the forwarder's path shell-quoted in the command. */
@@ -134,7 +139,7 @@ describe('removeLeftoverScripts', () => {
     expect(await run([proc('claude', T0 - HOUR)]).done).toEqual([])
     // A downgraded build rewrote the forwarder (its mode was not 0755) and started a Claude session after the first mark.
     rmSync(script(FORWARDER))
-    writeFileSync(script(FORWARDER), '#!/usr/bin/perl\n', { mode: 0o755 })
+    writeOldScript(script(FORWARDER))
     const sinceDowngrade = proc('claude', T0 + 2 * HOUR)
     expect((await run([sinceDowngrade], T0 + 3 * HOUR).done).sort()).toEqual([script(SIGNAL), script(RELAY)].sort())
     expect(left()).toEqual([FORWARDER])

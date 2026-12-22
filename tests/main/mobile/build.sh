@@ -62,6 +62,10 @@ xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$here/Devi
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION -D EXPLORE_TESTS "$here/Device.swift" "$here/ExploreRead.swift" "$here/ExploreReadTests.swift" "$out/mac.a" -o "$out/explore-tests"
 "$out/explore-tests"
 xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Device.swift" "$out/mac.a" -o "$out/device"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library -D PAIRING_TESTS \
+  "$here/../../../native/mobile/Pairing.swift" "$here/PairingTests.swift" -o "$out/pairing-tests"
+"$out/pairing-tests"
+install -m 644 "$here/../../../build/AppIcon.icon/Assets/Vortex.svg" "$out/Vortex.svg"
 xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/../../../native/mobile/Pairing.swift" -o "$out/pairing"
 xcodebuild -project "$app/OrbitMobile.xcodeproj" -scheme OrbitMobile -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$out/DerivedData" CODE_SIGNING_ALLOWED=NO build
