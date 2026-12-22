@@ -9,13 +9,13 @@ import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
 import { isRecord } from '../../shared/guards'
 import { CLI_PROVIDERS } from '../../shared/types'
+import { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS } from '../notices'
 import type { RequestId } from '../providers/jsonrpc'
 import { SESSION_TOOLS_SERVER } from './launch'
 import { FENCED_PROVIDERS } from './fence'
 
-/** The longest title and body a notify call may pass (longer is refused): a notification shows a line or two. */
-export const NOTICE_TITLE_CHARS = 100
-export const NOTICE_BODY_CHARS = 500
+export { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS }
+
 /** Why a call from a run whose agent no longer runs under Orbit is refused (SessionToolHandlers.live). */
 export const NOT_LIVE = 'This session is not running under Orbit now, so it cannot use Orbit\'s session tools'
 
@@ -33,6 +33,7 @@ export interface SessionToolHandlers {
   trackerWrite?(runId: string, action: 'create' | 'close', args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
+  reminder?(runId: string, args: Record<string, unknown>): Promise<string>
   notify(runId: string, args: Record<string, unknown>): Promise<string>
   update?(runId: string, tool: OrbitUpdateTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   /**
@@ -62,6 +63,7 @@ export const READ_TOOL = 'read_session'
 export const PLAN_TOOL = 'draft_agent'
 export const DRAFT_TOOL = 'draft_pr_reviewer'
 export const NOTIFY_TOOL = 'notify'
+export const REMINDER_TOOL = 'set_reminder'
 export const UPDATE_STATUS_TOOL = 'orbit_update_status'
 export const UPDATE_CHECK_TOOL = 'check_orbit_update'
 export const UPDATE_RESTART_TOOL = 'request_orbit_restart'
@@ -118,6 +120,8 @@ export const INSTRUCTIONS =
   'in their message this turn, by its link or its title. ' +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
   `as a Markdown link to its absolute path: Orbit shows linked images in the thread. Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
+  `Use ${REMINDER_TOOL} for a one-time reminder like “remind me on Monday to look at this”. List first for the local date, pending reminders and related tasks. ` +
+  'Resolve relative dates, reuse a relevant task and report the saved local date, time and zone. Use reschedule to move a reminder. ' +
   `Call ${NOTIFY_TOOL} when the user asks to be notified, pinged or told when something happens, or when work running ` +
   'without them (a loop, a background job) finishes, fails or needs them; not at the end of an ordinary turn. ' +
   'When the managed agent tools are available and the user asks to manage an Orbit Managed agent or schedule, ' +
@@ -127,7 +131,7 @@ export const INSTRUCTIONS =
   'Verify saved state when asked for the result. ' +
   // agy keeps a session's first system-prompt append for good, so a session resumed while Orbit cannot serve its tools
   // still reads this text (providers/gemini/adapter.ts).
-  `Skip any step here that calls ${START_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL} or ${NOTIFY_TOOL} ` +
+  `Skip any step here that calls ${START_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL}, ${NOTIFY_TOOL} or ${REMINDER_TOOL} ` +
   'when that tool is not in your tool list.'
 
 /** The `session` argument of send and wait: a link to a session either may reach. */
@@ -279,6 +283,30 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: REMINDER_TOOL,
+    title: 'Manage one-time reminders',
+    description:
+      'Set a one-time Orbit bell and desktop notification that opens this conversation, or list, reschedule or cancel its pending reminders. ' +
+      'Only make changes the user requested. No agent runs. Missed reminders arrive on wake or launch. ' +
+      'List first to check the current local time and find related open tasks. Never create or edit a task for a reminder. ' +
+      'Confirm the returned date, time and zone. If the user gives only a date, the default is 09:00.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['set', 'list', 'reschedule', 'cancel'] },
+        message: { type: 'string', description: `Required for set. What to remember, up to ${NOTICE_BODY_CHARS} characters.` },
+        taskId: { type: 'string', description: 'For set, the relevant task id from list. Omit for a session reminder.' },
+        id: { type: 'string', description: 'Reminder id from list for reschedule or cancel.' },
+        date: { type: 'string', description: 'Required for set and reschedule. YYYY-MM-DD in the chosen zone.' },
+        time: { type: 'string', description: '24-hour HH:MM. Defaults to 09:00 for set, original time for reschedule.' },
+        timeZone: { type: 'string', description: 'IANA zone. Defaults to this Mac’s zone for set, original zone for reschedule.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   {
     name: DRAFT_TOOL,
@@ -482,6 +510,7 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome
     if (name === LINEAR_CREATE_TOOL || name === LINEAR_COMPLETE_TOOL) {
       return tools.trackerWrite?.(runId, name === LINEAR_CREATE_TOOL ? 'create' : 'close', args, signal) ?? null
     }
+    if (name === REMINDER_TOOL) return tools.reminder?.(runId, args) ?? Promise.reject(new Error('Reminders are unavailable in this launch'))
     if (name === NOTIFY_TOOL) return tools.notify(runId, args)
     if (name === UPDATE_STATUS_TOOL || name === UPDATE_CHECK_TOOL || name === UPDATE_RESTART_TOOL) {
       return tools.update?.(runId, name, args, signal) ?? Promise.reject(new Error('Orbit update tools are unavailable in this launch'))

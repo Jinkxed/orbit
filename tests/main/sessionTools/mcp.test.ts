@@ -27,7 +27,7 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toContain('Never copy session cost into a tracker.')
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
-      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost or notify when that tool is not in your tool list\.$/,
+      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost, notify or set_reminder when that tool is not in your tool list\.$/,
     )
     // The loop: start with wait, then continue the same session with send_to_session; read a session in scope, or one the user names.
     expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
@@ -42,7 +42,7 @@ describe('the orbit MCP server', () => {
     const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'draft_pr_reviewer', 'draft_agent',
+    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'set_reminder', 'draft_pr_reviewer', 'draft_agent',
       'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL])
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))

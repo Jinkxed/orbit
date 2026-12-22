@@ -658,6 +658,19 @@ CREATE TABLE IF NOT EXISTS outbox (
 );
 CREATE INDEX IF NOT EXISTS outbox_by_key ON outbox(kind, key, id);
 
+-- Pending only. Delivery moves a reminder into session_notices in one transaction.
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY,
+  link TEXT NOT NULL,
+  session TEXT NOT NULL,
+  task_id TEXT,
+  message TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  time_zone TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reminders_request ON reminders(link, due_at, message, coalesce(task_id, ''));
+
 -- Notifications sessions sent (the orbit server's notify tool), as the bell lists them beside release notes: kept from the
 -- notify call, whether or not macOS showed it, the newest MAX_NOTIFICATIONS of them (notifications.ts). `session` is the
 -- sending session's title then, `link` the orbit:// link that opens it.

@@ -1,3 +1,4 @@
+import { trimmedText } from '../shared/guards'
 import { errorMessage } from '../shared/errors'
 
 /**
@@ -47,6 +48,22 @@ export function listedNotices(keep: (notice: SessionNotice) => void, show?: Show
       throw new Error(`${errorMessage(err)} It is listed in Orbit's notifications (the bell) all the same, so do not send it again.`)
     }
   }
+}
+
+const GRAPHEMES = new Intl.Segmenter()
+export const NOTICE_TITLE_CHARS = 100
+export const NOTICE_BODY_CHARS = 500
+
+/** A notification field as text: trimmed, '' when absent (or null) or blank, refused when not text or past `max` characters (graphemes, as the user sees them). */
+export function noticeText(value: unknown, name: string, max: number): string {
+  if (value != null && typeof value !== 'string') throw new Error(`${name} must be text`)
+  const text = trimmedText(value) ?? ''
+  // Text never has more graphemes than UTF-16 units, so only longer text is counted, and only up to one past `max`.
+  if (text.length > max) {
+    let count = 0
+    for (const _ of GRAPHEMES.segment(text)) if (++count > max) throw new Error(`${name} is longer than ${max} characters; shorten it`)
+  }
+  return text
 }
 
 /** The part of Electron's Notification Orbit uses, so tests can pass a fake. */

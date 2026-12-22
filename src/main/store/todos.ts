@@ -721,6 +721,14 @@ export function deleteTodo(db: DatabaseSync, id: string): string {
   })
 }
 
+// Only tasks sourced from this conversation or sent to it. Each arm uses its own index.
+export function reminderTasks(db: DatabaseSync, provider: Provider, ref: string) {
+  return stmt(db, `SELECT id, text FROM todos WHERE source_provider = ? AND source_ref = ? AND state = 'open' AND deleted_at IS NULL
+    UNION SELECT t.id, t.text FROM runs r CROSS JOIN todos t ON t.run_id = r.id
+    WHERE r.provider = ? AND r.native_ref = ? AND t.state = 'open' AND t.deleted_at IS NULL`
+  ).all(provider, ref, provider, ref) as { id: string; text: string }[]
+}
+
 /** The session a todo came from, for opening it in its app: provider, native ref and the desktop id; null when it has none. */
 export function todoSource(db: DatabaseSync, id: string): { provider: Provider; nativeRef: string; desktopSessionId: string | null } | null {
   const row = sourcedRow(db, id)

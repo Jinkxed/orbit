@@ -117,6 +117,31 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  it('binds set_reminder through the live session tool server and validates notification text', async () => {
+    const { answerMcp } = await import('../../src/main/sessionTools/mcp')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const { Reminders } = await import('../../src/main/reminders')
+    const reminders = new Reminders(db, vi.fn())
+    const waits = new TurnWaits(db, () => false)
+    const sup = supervisor(new FakeAdapter('claude'))
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sessionTools: { reminders, waits, server: { bind: tools => { bound = tools } } } })
+    try {
+      const folder = join(root, 'work')
+      mkdirSync(folder)
+      const run = await call('orbit:sessions:start', {
+        provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto', text: 'Demo', folder,
+      }) as { id: string }
+      const set = (message: string) => answerMcp(run.id, { jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'set_reminder', arguments: { action: 'set', date: '2099-01-01', message } } }, bound, 'dev')
+      expect(await set('x'.repeat(501))).toMatchObject({ result: { isError: true } })
+      expect(await set('Review sample')).toMatchObject({ result: { content: [{ text: expect.stringContaining('scheduled') }] } })
+    } finally {
+      reminders.stop()
+      waits.close()
+    }
+  })
+
   it('waits for launch before reading Orbit update status from the bound connector', async () => {
     const { createRun } = await import('../../src/main/store/runs')
     const { TurnWaits } = await import('../../src/main/sessionTools/waits')

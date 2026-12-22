@@ -81,6 +81,7 @@ import { answerTyped } from './typedAnswers'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type OrbitUpdateTools, type ReadUsage, orbitUpdateHandler, sessionToolHandlers } from './sessionTools/tools'
 import type { TurnWaits } from './sessionTools/waits'
+import type { Reminders } from './reminders'
 import type { ShowNotice } from './notices'
 import { warmTerminalEnv, type ShellRuns } from './shell'
 import { appInstallDeps, appRunCli, type ClaudeAuth, createClaudeAuth, installAgent, runClaude, updateAgent } from './install/agents'
@@ -345,7 +346,7 @@ export interface IpcOptions {
    * The `orbit` MCP server's socket end, whose tools are bound here once the sessions are, and the side session waits
    * they block in, told of run changes by the supervisor's owner.
    */
-  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits; updates?: OrbitUpdateTools }
+  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits; reminders?: Reminders; updates?: OrbitUpdateTools }
   /** Tickets confirmed by the native writer refresh just their owning sessions. */
   onTrackerTickets?(refs: import('./store/scans').SessionRef[]): void
   /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
@@ -1132,7 +1133,7 @@ export function registerIpc(
   // before its runs are reconciled). The tools make a start or send one action for skill discovery themselves, so a
   // wait after it is not part of it.
   if (sessionTools) {
-    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice)
+    const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice, sessionTools.reminders)
     const update = sessionTools.updates && orbitUpdateHandler(db, sessionTools.updates)
     const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), async (detail, signal) => {
       // macOS needs a parent for AbortSignal to dismiss a pending sheet.
@@ -1168,6 +1169,7 @@ export function registerIpc(
             : saved
         }),
       managed: (runId, tool, args, signal) => ready.then(() => managedConversation.call(runId, tool, args, signal)),
+      reminder: tools.reminder && ((runId, args) => ready.then(() => tools.reminder!(runId, args))),
       notify: (runId, args) => ready.then(() => tools.notify(runId, args)),
       update: update && ((runId, tool, args, signal) => ready.then(() => update(runId, tool, args, signal))),
       // Judged once the launch has taken back the runs it can (reconcileAfterRestart), so a reattached run's calls work.

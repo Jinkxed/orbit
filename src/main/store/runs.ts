@@ -4,6 +4,7 @@ import { fileNames, type StoredAttachment } from '../../shared/attachments'
 import { NOTICE_EVENT_TYPES, withFiles, type ThreadItem } from '../../shared/thread'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionCardKey, sessionRefKey } from '../../shared/board'
+import { sessionLink } from '../../shared/orbitLinks'
 import { DOT_PARENT_REF } from '../../shared/dot'
 import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../shared/extraFolders'
 import { isObserved, startedIn } from '../../shared/outside'
@@ -569,6 +570,14 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
     if (run.native_ref === nativeRef) return false
     const from = sessionCardKey(run.provider, run.native_ref, runId)
     const to = sessionCardKey(run.provider, nativeRef)
+    // Follow a replacement only if the old conversation no longer opens. Coalesce identical
+    // pending requests if the destination already has one for the same time.
+    if (run.native_ref) {
+      stmt(db, `UPDATE OR REPLACE reminders SET link = ? WHERE link = ?
+        AND NOT EXISTS (SELECT 1 FROM runs WHERE provider = ? AND native_ref = ?)
+        AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE provider = ? AND native_ref = ?)`)
+        .run(sessionLink(run.provider, nativeRef), sessionLink(run.provider, run.native_ref), run.provider, run.native_ref, run.provider, run.native_ref)
+    }
     rekeyRecords(db, from, to)
     return rekeyCard(db, from, to)
   })

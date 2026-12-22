@@ -43,8 +43,8 @@ import { assertNotWorker, authorizeWorker, isDelegatedWorker } from './delegatio
 import { namedHandoff, requestedSession } from './handoff'
 import { currentComposerRequest, directedChildGuard, directedStart, resolveChildProject, userChosenModel, userNamedModel, type UserWords, userWords } from './directedChild'
 import { waitBudgetMs } from './launch'
-import type { ShowNotice } from '../notices'
-import { trimmedText } from '../../shared/guards'
+import type { Reminders } from '../reminders'
+import { noticeText, type ShowNotice } from '../notices'
 import { assertNotStopped } from '../providers/types'
 import { assertFolder } from '../supervisor'
 import { type ScratchResult, inputPaths, prepareScratch, revision, scratchResult, verifyWorkspace, workspaceFor } from './scratch'
@@ -860,23 +860,9 @@ export async function sessionCostSnapshot(
 
 const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()
 
-const GRAPHEMES = new Intl.Segmenter()
-
 const NOTIFY_REFUSALS: Refusals = {
   unknown: 'Orbit has no record of this session, so it cannot notify the user for it',
   starting: 'This session is still starting, so Orbit cannot notify the user for it yet',
-}
-
-/** A notify argument as text: trimmed, '' when absent (or null) or blank, refused when not text or past `max` characters (graphemes, as the user sees them). */
-function noticeText(value: unknown, name: string, max: number): string {
-  if (value != null && typeof value !== 'string') throw new Error(`${name} must be text`)
-  const text = trimmedText(value) ?? ''
-  // Text never has more graphemes than UTF-16 units, so only longer text is counted, and only up to one past `max`.
-  if (text.length > max) {
-    let count = 0
-    for (const _ of GRAPHEMES.segment(text)) if (++count > max) throw new Error(`${name} is longer than ${max} characters; shorten it`)
-  }
-  return text
 }
 
 /** Notifies the user for run `runId`'s session (the notify tool): a notification that opens the session when clicked. */
@@ -949,7 +935,7 @@ export function orbitUpdateHandler(db: DatabaseSync, updates: OrbitUpdateTools):
  * shows its notification through `show`.
  */
 export function sessionToolHandlers(
-  deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES,
+  deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES, reminders?: Reminders,
 ): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
   // Remember the latest failure for a caller and launch target. A later successful start clears it.
@@ -976,6 +962,7 @@ export function sessionToolHandlers(
       return listSideSessions(deps.db, runId, deps.approvals, results)
     },
     cost: (runId) => sessionCostText(deps.db, runId, readUsage),
+    reminder: reminders && (async (runId, args) => reminders.call(callingRun(deps.db, runId, NOTIFY_REFUSALS), args)),
     notify: (runId, args) => notifyFromSession(deps.db, runId, args, show),
   }
 }

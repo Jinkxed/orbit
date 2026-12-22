@@ -175,7 +175,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/sessionTools/handoffs.test.ts`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **A process start is counted.** Each one costs most of a second on Chad's Mac (see Commands), so work on a timer
-  or on every change event shares a start already made or skips it. Scheduled Slack checks share one reader per slot
+  or on every change event shares a start already made or skips it. One alarm covers all pending reminders and idles
+  with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot
   and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
 - **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the

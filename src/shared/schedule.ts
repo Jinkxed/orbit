@@ -128,6 +128,30 @@ function wallAsUtc(ms: number, timeZone: string): number {
   return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour! % 24, parts.minute!, parts.second!)
 }
 
+/**
+ * A one-time wall clock request must name exactly one instant. Try the offsets on both
+ * sides of a possible transition and round-trip each candidate (including the calendar date).
+ */
+export function uniqueInstant(date: unknown, time: unknown, timeZone: unknown): number {
+  if (!isTimeZone(timeZone)) throw new Error('Use a valid time zone, such as America/New_York')
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !isTime(time))
+    throw new Error('Use YYYY-MM-DD and 24-hour HH:MM')
+  const wall = Date.parse(`${date}T${time}:00Z`)
+  if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 10) !== date) throw new Error('Invalid calendar date')
+  const matches = new Set<number>()
+  for (const sample of [wall - DAY_MS, wall + DAY_MS]) {
+    const instant = wall - (wallAsUtc(sample, timeZone) - sample)
+    if (wallAsUtc(instant, timeZone) === wall) matches.add(instant)
+  }
+  if (!matches.size) throw new Error('That time does not exist in this zone. Choose another time')
+  if (matches.size > 1) throw new Error('That time occurs twice. Specify the intended instant in UTC')
+  return [...matches][0]!
+}
+
+export function localMinute(ms: number, timeZone: string): string {
+  return new Date(wallAsUtc(ms, timeZone)).toISOString().slice(0, 16)
+}
+
 /** The local calendar day of instant `ms` in `timeZone`, as whole days since the epoch (UTC midnight of that date). */
 const localDay = (ms: number, timeZone: string) => Math.floor(wallAsUtc(ms, timeZone) / DAY_MS)
 

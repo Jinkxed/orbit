@@ -87,6 +87,7 @@ import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
 import { NeedsYouNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
+import { Reminders } from './reminders'
 import { listedNotices, nativeNotices } from './notices'
 import { ORBIT_SCHEME, parseOrbitUrl } from '../shared/orbitLinks'
 import { Updater } from './updater'
@@ -287,6 +288,7 @@ let stopDotListening: (() => void) | undefined
 /** Reloads the board's rows on a todos change, and the six-hourly sweep of stale checks: both end with Orbit. */
 let stopTodoRows: (() => void) | undefined
 let stopCheckSweep: (() => void) | undefined
+let stopReminders: (() => void) | undefined
 let stopManagedRuns: (() => void) | undefined
 
 /**
@@ -1180,6 +1182,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     shown: () => getSetting(db, UPDATE_SHOWN_KEY),
     markShown: (version) => setSetting(db, UPDATE_SHOWN_KEY, version),
   })
+  const reminders = new Reminders(db, () => broadcast({ kind: 'notifications' }), sessionDesktop)
+  stopReminders = () => {
+    powerMonitor.off('resume', reminders.wake)
+    reminders.stop()
+  }
   const { managed, saveSessionDone } = registerIpc(db, supervisor, jobs, {
     onTrackerTickets: (refs) => { rowData.send(refs) },
     quitting: () => quitGuard.quitting,
@@ -1212,7 +1219,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     held: heldReplies,
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
-    sessionTools: { server: tools, waits: turnWaits, updates: { runningVersion: app.getVersion(), load: () => updaterLoad } },
+    sessionTools: { reminders, server: tools, waits: turnWaits, updates: { runningVersion: app.getVersion(), load: () => updaterLoad } },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
     showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
     pushRename: (provider, ref) => renamePush.push(provider, ref),
@@ -1292,6 +1299,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   createWindow()
   // After the window is on its way, so reading the history never holds it up.
   const release = notifications.noteLaunch()
+  if (!SMOKE) {
+    powerMonitor.on('resume', reminders.wake)
+    reminders.wake()
+  }
   if (release && process.platform === 'darwin' && app.isPackaged && !SMOKE) void refreshVortexIcon(db, release)
   // The menu bar icon: what waits on Chad, reachable without the window. Not in smoke, which checks a headless launch.
   // It reads the board once the launch is ready, after the window's first reads.
@@ -1635,6 +1646,7 @@ app.on('before-quit', (event) => {
   stopDotListening?.()
   stopTodoRows?.()
   stopCheckSweep?.()
+  stopReminders?.()
   stopManagedRuns?.()
   dotWiring?.dispose()
   // Stops following Orbit's Codex server; the server keeps its phone connection while it runs turns past the quit.
