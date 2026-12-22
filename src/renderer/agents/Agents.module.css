@@ -130,7 +130,6 @@
 .page { max-width: 1280px; margin-inline: auto; }
 .head, .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-lg); }
 .filters { margin-left: auto; }
-.row .move { color: var(--fg-accent-lilac); }
 .filters [aria-pressed='true'] { background: var(--bg-interactive-ghost-focus); }
 .page { gap: var(--padding-lg); }
 .section .rows {
@@ -178,7 +177,7 @@
 .inspect::after { content: ''; position: absolute; inset: 0; }
 .inspect { min-width: 0; display: flex; }
 /* Home tooltips wrap the host button. Keep the wrapper above the card's click target. */
-.inspect ~ :not(.spacer), .move { position: relative; }
+.inspect ~ :not(.spacer) { position: relative; }
 .spacer { flex: 1; }
 .goal, .tile .details, .tile .session {
   height: 2em;
@@ -244,7 +243,7 @@
 .metric > button > span:first-child { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .footer { margin-top: auto; min-height: var(--size-height-standard-xs); gap: var(--gap-sm); }
 .footer > svg:not(:first-child), .context > svg:not(:first-child) { margin-left: var(--gap-md); }
-.row .move { margin-left: auto; flex-shrink: 0; margin-right: calc(-1 * var(--padding-sm)); }
+.migrate { flex-shrink: 0; min-height: 20px; }
 .tile .details { color: var(--fg-primary); }
 .runs { padding-inline: var(--padding-md); }
 .returns, .providerActivity { font-variant-numeric: tabular-nums; }

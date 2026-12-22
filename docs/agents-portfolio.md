@@ -10,7 +10,7 @@ Keep equal-height cards, one line of intent, weekly metrics and the folder and s
 
 Lead each Orbit Managed card, including drafts, with the Orbit icon. Use the same mark on Home session cards started by a managed agent. A calendar or cloud identifies other sources. Keep the host in the Home tooltip and the agent's provider on its Overview card. The Orbit filter combines with a host filter. The existing search icon scopes to Agents and can reveal a filtered provider result. A card’s headline menu offers only metrics supported by its evidence. Retain refresh, import, source errors, cloud tasks, running jobs and links to their sessions. No duplicate search, date picker, project filter or creation button.
 
-Keep the regular prompt dock available. An agent interview has its own draft, tools and folder choice. A move from an external schedule starts a review in that composer. The user verifies the original instructions, schedule and project and handles any external cutover. No automatic activation or disabling.
+Keep the regular prompt dock available. An agent interview has its own draft, tools and folder choice. On external agents and background jobs, **Migrate to Orbit** fills that composer with a request for a paused agent. Background jobs contribute their provider, kind and start time. Job labels can contain commands or prompts, so the interview asks what to reproduce. The interview starts when you send. Cloud and one-time tasks can have no schedule, so confirm the trigger during review. The user verifies the original instructions, schedule and project and handles any external cutover. No automatic activation or disabling.
 
 ## ROI
 

@@ -98,6 +98,58 @@ describe('Agents', () => {
     expect(within(region('Ran this week')).getByText('2')).toBeInTheDocument()
   })
 
+  it('offers a paused migration for scheduled and unscheduled sources on cards and in details', () => {
+    const onDraft = vi.fn()
+    const agents = [
+      agent({ key: 'weekly', name: 'Report', state: 'paused', enabled: false }),
+      agent({ key: 'once', name: 'One-time task', schedule: null }),
+      agent({ key: 'cloud', name: 'Cloud task', source: 'codex-cloud', schedule: null, enabled: null }),
+      agent({ key: 'dot', name: 'Helper', source: 'dot', provider: 'dot', schedule: null, enabled: null,
+        session: { type: 'run', id: 'my-session' } }),
+    ]
+    const { onOpen, onGoTo } = renderAgents({ standing: { agents, problems: [] }, onDraft })
+    for (const { name, schedule } of agents) {
+      const card = within(screen.getByRole('listitem', { name }))
+      fireEvent.click(card.getByRole('button', { name: 'Migrate to Orbit' }))
+      const text = onDraft.mock.lastCall![0]
+      expect(text).toContain(name)
+      expect(text).toContain('paused Orbit Managed agent')
+      expect(text).toContain('Leave the original unchanged')
+      if (schedule) expect(text).toContain(schedule)
+      else expect(text).not.toContain('recorded schedule')
+    }
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(onGoTo).not.toHaveBeenCalled()
+    const fromCard = onDraft.mock.lastCall![0]
+    fireEvent.click(screen.getByText('Helper'))
+    const panel = within(screen.getByRole('complementary', { name: 'Helper' }))
+    fireEvent.click(panel.getByRole('button', { name: 'Migrate to Orbit' }))
+    expect(onDraft).toHaveBeenCalledTimes(5)
+    expect(onDraft).toHaveBeenLastCalledWith(fromCard, 'dot')
+  })
+
+  it('offers migration on external jobs without copying commands or loop prompts or duplicating managed work', () => {
+    const onDraft = vi.fn()
+    const managed = outsideRow({ kind: 'run', id: 'parent', startedByManagedAgent: true })
+    renderAgents({ onDraft, byRun: new Map([[managed.id, managed]]), running: [
+      job({ key: 'agent', label: 'Review changes' }),
+      job({ key: 'workflow', kind: 'workflow', label: 'Collect results' }),
+      job({ key: 'shell', kind: 'shell', label: 'Command text' }),
+      job({ key: 'loop', kind: 'loop', label: 'Prompt text' }),
+      job({ key: 'child', label: 'Managed work', ref: { type: 'run', id: managed.id } }),
+      job({ key: 'shift', kind: 'shift', label: 'Night shift', shift: { shiftRunId: 's', state: 'Working' } }),
+    ] })
+    const actions = screen.getAllByRole('button', { name: 'Migrate to Orbit' })
+    expect(actions).toHaveLength(4)
+    for (const button of actions) fireEvent.click(button)
+    expect(onDraft.mock.calls.map(([, key]) => key)).toEqual(['agent', 'workflow', 'shell', 'loop'])
+    for (const [text, kind] of onDraft.mock.calls) {
+      expect(text).toContain(kind)
+      expect(text).not.toMatch(/Review changes|Collect results|Command text|Prompt text|agents tab gate/)
+    }
+  })
+
   it('keeps the full title and a text status on narrow cards, with an independent action to open the agent', () => {
     const name = 'Daily review of outstanding requests across all workspaces'
     const paused = agent({ key: 'a', name, state: 'paused', enabled: false })
@@ -656,6 +708,45 @@ describe('the Agents tab in the app', () => {
     await agents()
     expect(await screen.findByPlaceholderText(question)).toHaveValue('')
     expect(screen.queryByText('New agent')).toBeNull()
+  })
+
+  it('keeps distinct background jobs separate even when their safe descriptions match', async () => {
+    const seed = sampleSeed()
+    const recent = new Date(Date.now() - 60_000).toISOString()
+    const shells: BackgroundJob[] = ['alpha', 'beta'].map(id => ({
+      id, name: 'Command ' + id, kind: 'shell', startedAt: recent, activity: null,
+    }))
+    seed.runs = [run({ id: 'test-run', nativeRef: 'job-migration', provider: 'claude', title: 'Project', status: 'running', startedAt: recent, lastEventAt: recent })]
+    seed.runJobs = { 'test-run': shells }
+    render(<App bridge={createFixtureBridge(seed)} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    const box = await screen.findByPlaceholderText<HTMLTextAreaElement>('Describe the work you want to hand off')
+    for (const name of ['Command alpha in Project', 'Command beta in Project']) {
+      const card = within(await screen.findByRole('listitem', { name }))
+      fireEvent.click(card.getByRole('button', { name: 'Migrate to Orbit' }))
+    }
+    expect(box.value.match(/Help me migrate/g)).toHaveLength(2)
+    expect(box.value).not.toMatch(/alpha|beta|test-run|Project/)
+  })
+
+  it('prefills the Agents composer once from a cloud card and waits for Send', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    const box = await screen.findByPlaceholderText<HTMLTextAreaElement>('Describe the work you want to hand off')
+    fireEvent.change(box, { target: { value: 'Keep this instruction.' } })
+    const card = within(await screen.findByRole('listitem', { name: 'Bump the lint config' }))
+    const migrate = card.getByRole('button', { name: 'Migrate to Orbit' })
+    fireEvent.click(migrate)
+    await waitFor(() => expect(box).toHaveFocus())
+    const text = box.value
+    expect(text).toMatch(/^Keep this instruction\.\n\nHelp me migrate/)
+    expect(text).toContain('Bump the lint config')
+    expect(text).toContain('Codex Cloud')
+    fireEvent.click(migrate)
+    expect(box).toHaveValue(text)
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('opens from its tab with the sample: every section, and Go to session shows that session', async () => {

@@ -22,13 +22,13 @@ import { ColumnHead, ColumnIcon } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import type { RunningJob, managedActivity } from './running'
-import { AgentRow, RunningRow, SourceIcon } from './AgentRow'
+import { AgentRow, RunningRow, SourceIcon, type DraftMigration } from './AgentRow'
 import styles from './Agents.module.css'
 
 const orbitMark = <OrbitManagedMark size={20} />
 
 export interface AgentsProps {
-  onDraft?: (text: string) => void
+  onDraft?: DraftMigration
   timeZone?: string
   bridge?: Pick<OrbitBridge, 'portable' | 'onChange'>
   /** Standing agents and unreadable sources, in main's order; null until the first read. */
@@ -171,19 +171,22 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
           schedule={scheduleLabel(list.localSchedules?.[row.id])} />,
       )
     }
-    for (const { items, cloud } of sources) {
+    for (const { items } of sources) {
       for (const agent of items) {
         const row = byAgent.get(agent)!
         cards[groupOf(row)].push(
           <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
-            onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={cloud ? undefined : onDraft} />,
+            onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={onDraft} />,
         )
       }
     }
     const addJob = (job: RunningJob, managed = false) => cards.running.push(
-      <RunningRow key={job.key} job={job} managed={managed} now={cardNow} onGoTo={actions.onGoTo} onViewShift={onViewShift && actions.onViewShift} />,
+      <RunningRow key={job.key} job={job} managed={managed} now={cardNow} onGoTo={actions.onGoTo}
+        onDraft={onDraft} onViewShift={onViewShift && actions.onViewShift} />,
     )
-    for (const job of running) if (visible(job.provider)) addJob(job)
+    for (const job of running) {
+      if (visible(job.provider)) addJob(job, job.ref.type === 'run' && byRun?.get(job.ref.id)?.startedByManagedAgent)
+    }
     // A live conversation survives archive. Keep it reachable without duplicating agent cards.
     for (const job of managedWork?.running ?? []) {
       if (!linked?.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) addJob(job, true)

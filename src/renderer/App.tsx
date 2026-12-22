@@ -242,8 +242,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [homeDraft] = useState(newDraft)
   const [agentDraft] = useState(newDraft)
   const agentDock = useRef<HTMLDivElement>(null)
-  const draftAgent = useCallback((text: string) => {
-    updateDraft(agentDraft, { text: joinParagraphs(agentDraft.text, text) })
+  // Distinct jobs can have identical safe descriptions. Keep their keys out of the prompt.
+  const lastMigration = useRef<string | null>(null)
+  const draftAgent = useCallback((text: string, sourceKey: string) => {
+    if (lastMigration.current !== sourceKey || !agentDraft.text.split(/\n\s*\n/).includes(text)) {
+      lastMigration.current = sourceKey
+      updateDraft(agentDraft, { text: joinParagraphs(agentDraft.text, text) })
+    }
     focusDock(agentDock)
   }, [agentDraft])
   // The Tasks tab's prompt box's, likewise; a task's play button puts its text here.
