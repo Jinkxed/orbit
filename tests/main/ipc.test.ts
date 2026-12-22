@@ -1629,6 +1629,14 @@ describe('orbit:search', () => {
     expect(await call('orbit:search', 'zebracorn', '/opt/fixture/plain/')).toEqual({ ...NO_LISTS, sessions: [found.sessions[0]] })
     expect(await call('orbit:search', 'zebracorn', '~/fixture/outside///')).toEqual({ ...NO_LISTS, sessions: [found.sessions[1]] })
     expect(await call('orbit:search', '   ', `${homedir()}/fixture/outside`)).toEqual({ ...NO_LISTS, sessions: [found.sessions[1]] })
+    const { appendEvent } = await import('../../src/main/store/runs')
+    const reply = { role: 'assistant', text: 'The platen needs two shims.' } as const
+    appendEvent(db, plain.id, { type: 'message', ...reply, final: true })
+    for (const folder of [undefined, '/opt/fixture/plain']) {
+      expect(await call('orbit:search', 'platen', folder)).toMatchObject({
+        sessions: [{ id: plain.id, message: { role: reply.role, snippet: reply.text } }],
+      })
+    }
     for (const folder of [null, 42, '', 'fixture/outside', '~other/folder', '/bad\0path']) {
       await expect(call('orbit:search', 'zebracorn', folder)).rejects.toThrow('Invalid folder')
     }

@@ -272,6 +272,7 @@ const orbit: OrbitBridge = {
       }
     },
   },
+  cancelSearch: () => ipcRenderer.invoke('orbit:search:cancel'),
   search: (query, folder) => ipcRenderer.invoke('orbit:search', query, folder),
   openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
   openLink: (href, folder) => ipcRenderer.invoke('orbit:openLink', href, folder),

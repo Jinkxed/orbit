@@ -27,12 +27,13 @@ export function useThreadHistory(
   }, [items, start, from])
 
   const showAll = useCallback(() => setStart(null), [])
-  const loadEarlier = useCallback(() => {
+  const reveal = useCallback((target?: number) => {
     const current = committed.current
-    if (!current?.from) return
-    const index = current.from - PAGE_SIZE
+    if (!current?.from || (target !== undefined && target >= current.from)) return
+    const index = (target ?? current.from) - PAGE_SIZE
     setStart(index > 0 ? { id: current.items[index]!.id, index } : null)
   }, [])
+  const loadEarlier = useCallback(() => reveal(), [reveal])
 
   // Resize keeps filling an underfilled viewport even if the observer never leaves the top.
   const fillViewport = useCallback(() => {
@@ -65,7 +66,7 @@ export function useThreadHistory(
     }
   }, [scrollRef, partial, loadEarlier, visit])
 
-  return { from, historyRef, controlsRef, showAll, loadEarlier, fillViewport }
+  return { from, historyRef, controlsRef, showAll, loadEarlier, reveal, fillViewport }
 }
 
 function historyStart(

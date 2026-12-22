@@ -9,7 +9,32 @@ import { STANDING_SOURCES } from './standing'
 import type { StandingList } from './standing'
 import { searchTerms } from './text'
 import { sectionTodos } from './todos'
-import type { Provider, Todo } from './types'
+import type { NormalizedEvent, Provider, SessionHit, Todo } from './types'
+import { PLUGIN_CONTEXT, withoutOrbitContext } from './orbitContext'
+
+export const hasTrigram = (term: string): boolean => [...term].length >= 3
+
+/** Match the composer's words, excluding context Orbit attached before sending. */
+export function recordedMessageText(event: Extract<NormalizedEvent, { type: 'message' }>): string {
+  if (event.role === 'assistant') return event.text.trim()
+  const prompt = event.composerRequest ?? (event.requiresFreshInputs ? event.text.split(PLUGIN_CONTEXT, 1)[0]! : event.text)
+  return withoutOrbitContext(prompt)
+}
+
+// Keep a verbatim anchor for the thread, including markdown and line breaks.
+export function messageExcerpt(role: 'user' | 'assistant', text: string, terms: string[]): NonNullable<SessionHit['message']> {
+  const term = terms.find(hasTrigram)!
+  const at = Math.max(0, text.toLowerCase().indexOf(term.toLowerCase()))
+  let start = Math.max(0, at - 24)
+  let end = at + term.length + 96
+  if (/[\uDC00-\uDFFF]/.test(text[start] ?? '')) start--
+  if (/[\uDC00-\uDFFF]/.test(text[end] ?? '')) end++
+  const snippet = text.slice(start, end)
+  // Repeated boilerplate can have the same excerpt but only one message holds the whole query.
+  const lower = snippet.toLowerCase()
+  const remaining = terms.filter(t => !lower.includes(t.toLowerCase()))
+  return remaining.length ? { role, snippet, remaining } : { role, snippet }
+}
 
 /** An absolute or home-relative search folder as an absolute path, without trailing slashes except at root. */
 export function searchFolderPath(folder: unknown, home: string): string {

@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, runRows, outsideRows } from '../../../src/main/outside/file'
-import { searchSessions } from '../../../src/main/outside/sessionSearch'
+import { PLUGIN_CONTEXT } from '../../../src/shared/orbitContext'
+import { fillMessageBatch, prepareMessageIndex, resumeMessageIndex } from '../../../src/main/store/messageIndex'
+import { searchPaletteSessions, searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
@@ -620,5 +622,127 @@ describe('ensureSessionIndex', () => {
     expect(sqlOf('session_search_outside_upd')).toBe(current)
     upsertExternalSession(db, { ...s, title: 'Retitled narwhalbat' })
     expect(ids('narwhalbat')).toEqual([id])
+  })
+})
+
+describe('desktop conversation search', () => {
+  const palette = (query: string, folder?: string) => searchPaletteSessions(db, HOME, query, folder)
+  const say = (id: string, text: string, role: 'assistant' | 'user' = 'assistant') =>
+    appendEvent(db, id, { type: 'message', role, text, final: true })
+
+  it('ranks titles first, returns the newest matching excerpt once per run and leaves agent searches alone', async () => {
+    const title = newRun({ instruction: 'Copper press' })
+    const body = newRun()
+    say(body.id, 'An older copper press')
+    say(body.id, 'The PRESS uses copper plates.', 'user')
+    say(body.id, 'A newer press')
+    expect(await palette('copp press')).toMatchObject([
+      { id: title.id }, { id: body.id, message: { role: 'user', snippet: 'The PRESS uses copper plates.' } },
+    ])
+    expect(ids('copp press')).toEqual([title.id])
+    say(title.id, 'Copper press with a flywheel')
+    expect((await palette('copper press')).map(hit => hit.id)).toEqual([title.id, body.id])
+    expect((await palette('copper press'))[0]?.message?.snippet).toBe('Copper press with a flywheel')
+  })
+
+  it('keeps the excerpt on a title match outside the newest message results', async () => {
+    const { id } = newRun({ instruction: 'Copper press' })
+    say(id, '\nCopper plate.\n')
+    for (let i = 0; i < 260; i++) say(id, 'Later unrelated reply')
+    for (let i = 0; i < SESSION_HITS_MAX; i++) say(newRun().id, 'Copper')
+    for (const folder of [undefined, HOME + '/projects/app']) {
+      expect((await palette('copper', folder))[0]).toMatchObject({ id, message: { snippet: 'Copper plate.' } })
+    }
+  })
+
+  it('matches literal and short terms within one message, without indexing injected context', async () => {
+    const { id } = newRun()
+    say(id, 'word '.repeat(5000) + 'Try x "wild*card" instead.')
+    say(id, 'No other option.<orbit_context>secretphrase</orbit_context>', 'user')
+    expect((await palette('x "wild*card"'))[0]?.message?.snippet).toMatch(/Try x "wild\*card" instead\.$/)
+    expect(await palette('wild*card no')).toEqual([])
+    appendEvent(db, id, { type: 'message', role: 'user', final: true, requiresFreshInputs: true,
+      text: 'Check the design.\n\n' + PLUGIN_CONTEXT + 'secretphrase' })
+    expect(await palette('secretphrase')).toEqual([])
+    expect((await palette('design'))[0]?.message?.snippet).toBe('Check the design.')
+    expect((await palette('other'))[0]?.message?.snippet).toBe('No other option.')
+    expect(await palette('xy')).toEqual([])
+    say(id, 'Cobalt ' + 'other '.repeat(30) + 'Zircon')
+    expect((await palette('cobalt zircon'))[0]?.message?.remaining).toEqual(['zircon'])
+  })
+
+  it('limits after exact folder filtering and reads just the newest matching payload per displayed run', async () => {
+    const { id } = newRun({ folder: '/one' })
+    for (let i = 0; i < 30; i++) say(id, 'Pangolin ' + i)
+    for (let i = 0; i < 22; i++) say(newRun({ folder: '/one/sub' }).id, 'Pangolin')
+    const prepare = db.prepare.bind(db)
+    let bodies = 0
+    vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+      const statement = prepare(sql)
+      if (sql.startsWith('SELECT payload FROM events WHERE rowid')) {
+        const get = statement.get.bind(statement)
+        vi.spyOn(statement, 'get').mockImplementation((...args) => { bodies++; return get(...args) })
+      }
+      return statement
+    })
+    expect(await palette('pangolin', '/one/')).toMatchObject([{ id, message: { snippet: 'Pangolin 29' } }])
+    expect(bodies).toBe(1)
+    expect(await palette('pangolin')).toHaveLength(SESSION_HITS_MAX)
+    expect(bodies).toBe(1 + SESSION_HITS_MAX)
+    for (let i = 0; i < SESSION_HITS_MAX; i++) newRun({ instruction: 'Pangolin ' + i })
+    expect((await palette('pangolin')).every(hit => hit.title.startsWith('Pangolin'))).toBe(true)
+    expect(bodies).toBe(1 + SESSION_HITS_MAX)
+  })
+
+  it('uses the original instruction even if a plugin prompt quotes the reference banner', async () => {
+    const instruction = 'Explain this banner.\n' + PLUGIN_CONTEXT + 'Check the flywheel.'
+    const { id } = newRun({ instruction })
+    appendEvent(db, id, { type: 'message', role: 'user', final: true, requiresFreshInputs: true,
+      text: instruction + '\n\n' + PLUGIN_CONTEXT + 'privatefixture' })
+    expect((await palette('flywheel'))[0]?.message?.snippet).toContain('Check the flywheel.')
+    expect(await palette('privatefixture')).toEqual([])
+  })
+
+  it('yields between batches and stops checking candidates when a newer search takes over', async () => {
+    const { id } = newRun()
+    say(id, 'Copper XY')
+    for (let i = 0; i < 300; i++) say(id, 'Copper')
+    const controller = new AbortController()
+    const pending = searchPaletteSessions(db, HOME, 'copper xy', undefined, controller.signal)
+    controller.abort()
+    expect(await pending).toEqual([])
+    expect(await palette('copper xy')).toMatchObject([{ id, message: { snippet: 'Copper XY' } }])
+  })
+
+  it('pauses a backfill while hidden, resumes newest first and writes nothing once caught up', async () => {
+    const { id } = newRun()
+    const insert = db.prepare("INSERT INTO events(run_id,seq,type,payload,at) VALUES(?,?,'message',?,?)")
+    for (let i = 1; i <= 257; i++) {
+      insert.run(id, i, JSON.stringify({ type: 'message', role: 'assistant', text: 'legacy' + i + '.', final: true }), i)
+    }
+    prepareMessageIndex(db)
+    say(id, 'Recovered after launch')
+    expect(await palette('recovered')).toHaveLength(1)
+    let visible = false
+    const resume = resumeMessageIndex(db, () => visible)
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    resume()
+    await tick()
+    expect(getSetting(db, 'search.messagesThrough')).toBe('258')
+    visible = true
+    resume()
+    resume()
+    await tick()
+    visible = false
+    await tick()
+    expect(await palette('legacy257.')).toHaveLength(1)
+    expect(await palette('legacy1.')).toHaveLength(0)
+    say(id, 'Brand new')
+    expect(await palette('brand new')).toHaveLength(1)
+    visible = true
+    resumeMessageIndex(db, () => visible)()
+    await tick()
+    expect(await palette('legacy1.')).toHaveLength(1)
+    expect(written(() => fillMessageBatch(db))).toBe(0)
   })
 })

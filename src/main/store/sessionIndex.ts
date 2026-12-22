@@ -1,14 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { hasTrigram } from '../../shared/search'
 import type { Provider, RunStatus } from '../../shared/types'
 import { stmt, transaction } from './db'
 import { RUN_SESSION_JOIN } from './external'
 import { getSetting, setSetting } from './settings'
 
-/** The trigram tokenizer indexes 3-character substrings, so a shorter term can only be matched with LIKE. */
-const MIN_TRIGRAM = 3
-
 /** Each term as an FTS5 phrase, quotes doubled, so MATCH syntax typed by the user is only ever text. */
-const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
+export const phrase = (term: string): string => `"${term.replace(/"/g, '""')}"`
 const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, '\\$&')}%`
 
 /** The home folder the index's folders read from (~): session_search_rows reads this setting. */
@@ -92,11 +90,11 @@ export interface SessionMatch {
  */
 export function matchSessions(db: DatabaseSync, words: readonly Word[], messageChars: number, folder?: string): SessionMatch[] {
   if (words.length === 0 && folder === undefined) return []
-  const indexed = words.every((w) => w.every((t) => [...t].length >= MIN_TRIGRAM))
+  const indexed = words.every((w) => w.every(hasTrigram))
   const any = (w: Word, one: string): string => (w.length === 1 ? one : `(${w.map(() => one).join(' OR ')})`)
   // With a short word, LIKE still decides every match (including case and path aliases). A required ASCII
   // term can narrow the candidates first without relying on FTS and LIKE folding non-ASCII text alike.
-  const terms = indexed ? words : words.filter((w) => w.length === 1 && w[0]!.length >= MIN_TRIGRAM && /^[a-zA-Z0-9]+$/.test(w[0]!))
+  const terms = indexed ? words : words.filter((w) => w.length === 1 && hasTrigram(w[0]!) && /^[a-zA-Z0-9]+$/.test(w[0]!))
   const from = terms.length
     ? 'FROM session_search_fts f JOIN session_search_index s ON s.id = f.rowid'
     : 'FROM session_search_index s'
@@ -116,6 +114,15 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
     where.push("rtrim(nullif(coalesce(os.folder, r.folder), ''), '/') = rtrim(?, '/')")
     params.push(folder)
   }
+  return sessionMatches(db, messageChars, from, where.join(' AND '), params)
+}
+
+export function runsForMessages(db: DatabaseSync, ids: string[], messageChars: number): SessionMatch[] {
+  return sessionMatches(db, messageChars, 'FROM session_search_index s',
+    "s.kind = 'run' AND s.ref_id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)])
+}
+
+function sessionMatches(db: DatabaseSync, messageChars: number, from: string, where: string, params: string[]): SessionMatch[] {
   return stmt(
     db,
     `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
@@ -131,7 +138,7 @@ export function matchSessions(db: DatabaseSync, words: readonly Word[], messageC
      LEFT JOIN runs r ON s.kind = 'run' AND r.id = s.ref_id
      LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
      LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
-     WHERE ${where.join(' AND ')}
+     WHERE ${where}
        AND (r.id IS NOT NULL
          OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref))`,
   ).all(...params) as unknown as SessionMatch[]

@@ -131,6 +131,7 @@ import { looksForDot, wireDot } from './dot/wiring'
 import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
 import { openOrbitDb } from './store/db'
+import { prepareMessageIndex, resumeMessageIndex } from './store/messageIndex'
 import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
@@ -365,7 +366,9 @@ let pluginUpdates: PluginUpdates | undefined
 
 const pendingPluginReads = new Set<() => void>()
 
+let resumeMessages: (() => void) | undefined
 function resumeReads(): void {
+  resumeMessages?.()
   for (const wake of pendingPluginReads) wake()
   if (!SMOKE && !pluginAcceptance) pluginUpdates?.resume()
   usage?.resume()
@@ -615,6 +618,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     console.warn(`[themes] ${themesDir()} not watched, theme file edits need a restart: ${errorMessage(err)}`)
   }
   ensureSessionIndex(db, homedir())
+  prepareMessageIndex(db)
   // Where the approval hooks live (CLAUDE_CONFIG_DIR, CODEX_HOME): set by the start, from the terminal's environment.
   let hookPaths: ApprovalHookPaths | null = null
   // Only a launch on the real data root manages the approval hooks; every test, smoke and acceptance launch overrides
@@ -1529,6 +1533,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     }
     void removeStaleScratchFolders().then((n) => n > 0 && console.log(`[orbit] removed ${n} stale housekeeping folders`))
     void removeEmptyScratchProjects().then((n) => n > 0 && console.log(`[orbit] removed ${n} empty Claude project folders left by housekeeping`))
+    resumeMessages = resumeMessageIndex(db, () => !quitGuard.quitting && inView())
+    resumeMessages()
     // Not awaited, so `ready` never waits on the retention pass (./retention).
     void runRetention(db, { stopped: () => quitGuard.quitting })
     // Gemini housekeeping conversations an earlier Orbit's quit or crash left behind (agy is looked up only if any).

@@ -1,7 +1,7 @@
 import { latestRead } from './useBridgeRead'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef, WorktreeCleanup,
+  BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, SessionHit, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef, WorktreeCleanup,
 } from '../../shared/types'
 import { compareBoardRows, EMPTY_LAYOUT, pinnedOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
@@ -26,6 +26,7 @@ import type { SettingKey } from '../../shared/settingKeys'
 
 /** Something to do once on arriving at a view. */
 interface ViewIntent {
+  searchMessage?: SessionHit['message']
   voice?: VoiceStart
   victoryLap?: VictoryLap
 }
@@ -534,7 +535,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setActionError(errorMessage(err))
     }
   }, [])
-  const viewSession = useCallback((ref: SessionRef) => act(() => select(sessionView(ref))), [act, select])
+  const viewSession = useCallback((ref: SessionRef, message?: SessionHit['message']) =>
+    act(() => select(sessionView(ref), message ? { searchMessage: { ...message } } : null)), [act, select])
   // These go through context to every Markdown message. Board activity must not invalidate the thread.
   const openExternal = useCallback((url: string) => act(() => bridge.openExternal(url)), [act, bridge])
   const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])

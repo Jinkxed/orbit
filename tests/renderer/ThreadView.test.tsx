@@ -1204,6 +1204,56 @@ describe('ThreadView', () => {
     expect(await screen.findByText("Orbit cannot read this session's record")).toBeInTheDocument()
   })
 
+  it('waits for a reply still arriving in an open thread', async () => {
+    vi.stubGlobal('CSS', { escape: (key: string) => key })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const f = fakeBridge(thread())
+    const props = { bridge: f.bridge, sessionRef: RUN_REF, onShow: vi.fn() }
+    const view = render(<ThreadView {...props} />)
+    await screen.findByText('Done: the script now checks the tag first.')
+    f.fake.sessions.thread.mockRejectedValueOnce(new Error('Retry this read'))
+    act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+    await screen.findByText('Retry this read')
+    const reply = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(reply.promise)
+    act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+    await waitFor(() => expect(f.fake.sessions.thread).toHaveBeenCalledTimes(3))
+    view.rerender(<ThreadView {...props} searchMessage={{ role: 'assistant', snippet: 'Just arrived' }} />)
+    expect(screen.queryByText(/matching message is unavailable/)).toBeNull()
+    // Another broadcast queues a fourth read. The third already has the match.
+    const next = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(next.promise)
+    act(() => f.emit({ kind: 'thread', key: 'run:r1' }))
+    const arrived = thread({ thread: { items: [{ id: 'late', kind: 'assistant', text: 'Just arrived', at: null }] } })
+    await act(async () => reply.resolve(arrived))
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(4)
+    expect(screen.getByText('Just arrived').closest('li')).toHaveAttribute('data-search-match')
+    await act(async () => next.resolve(arrived))
+  })
+
+  it('can land on a recorded prompt still in the queue', async () => {
+    vi.stubGlobal('CSS', { escape: (key: string) => key })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const f = fakeBridge(thread({ queued: [{ id: 'q', text: 'Also check logout', at: null }] }))
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()}
+      searchMessage={{ role: 'user', snippet: 'check logout' }} />)
+    expect(await screen.findByRole('region', { name: 'Queued message' })).toHaveAttribute('data-search-match')
+  })
+
+  it.each(['missing', 'unreadable', 'failed'])('reports when the matching message is %s', async (reason) => {
+    const f = fakeBridge(thread(reason === 'unreadable' ? { thread: null } : {}))
+    if (reason === 'failed') f.fake.sessions.thread.mockRejectedValueOnce(new Error('Record is unavailable'))
+    const searchMessage = { role: 'user', snippet: 'A message that is no longer there' } as const
+    const handled = vi.fn()
+    render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()}
+      searchMessage={searchMessage} onSearchMessageHandled={handled} />)
+
+    expect(await screen.findByText('The matching message is unavailable in this transcript.')).toBeVisible()
+    expect(handled).toHaveBeenCalledExactlyOnceWith(searchMessage)
+    expect(document.querySelector('[data-search-match]')).toBeNull()
+    if (reason === 'missing') expect(screen.getByText('Done: the script now checks the tag first.')).toBeVisible()
+  })
+
   it('shows an open approval and answers it', async () => {
     const { fake } = show(thread({ pending: [approval('p1', 'rm -rf build')], status: { text: 'Waiting for you', tone: 'tertiary' } }))
     const card = await screen.findByRole('group', { name: 'Needs you' })
@@ -1259,6 +1309,54 @@ describe('ThreadView', () => {
       act(() => emit({ kind: 'thread', key: 'run:r1' }))
       return screen.findByText(text)
     }
+
+    it('reveals the newest exact hit of the requested role and leaves later reading and focus alone', async () => {
+      vi.stubGlobal('CSS', { escape: (key: string) => key })
+      const items: ThreadItem[] = Array.from({ length: 500 }, (_, i) => ({
+        id: `search-${i}`, kind: 'assistant', text: `Message ${i}`, at: null,
+      }))
+      const snippet = '**Matching text**\n\nNext line'
+      const match = (index: number, kind: 'user' | 'assistant', text: string) => {
+        items[index] = { id: `search-${index}`, kind, text, at: null }
+      }
+      match(90, 'assistant', `Earlier hit ${snippet}`)
+      match(180, 'assistant', `Newest hit ${snippet}. Repeated ${snippet}`)
+      match(380, 'assistant', `Only a partial hit ${snippet}`)
+      match(470, 'user', `Other role ${snippet}`)
+      const t = thread({ thread: { items } })
+      const f = fakeBridge(t)
+      const visit: Visit = { key: 'session:run:r1' }
+      const props = { bridge: f.bridge, sessionRef: RUN_REF, visit, onShow: vi.fn() }
+      const view = render(<ThreadView {...props} />)
+      const { scroller, size, into, scrollTo, grow } = layout(view)
+      const tail = await screen.findByText('Message 499')
+      expect(screen.queryByText(/Newest hit/)).toBeNull()
+
+      const searchMessage = { role: 'assistant' as const, snippet, remaining: ['newest'] }
+      view.rerender(<ThreadView {...props} searchMessage={searchMessage} />)
+      const highlighted = screen.getByText(/Newest hit/).closest('li')
+      expect(highlighted).toHaveAttribute('data-search-match')
+      expect(into.mock.contexts).toEqual([highlighted])
+      expect(into).toHaveBeenCalledWith({ block: 'start', container: 'nearest' })
+      expect(screen.queryByText(/Earlier hit/)).toBeNull()
+      expect(screen.getByText('Message 499')).toBe(tail)
+      expect(scroller).toHaveFocus()
+      expect(visit).toMatchObject({ scroll: 2000, threadStart: { id: 'search-100', index: 100 } })
+
+      const composer = screen.getByRole('combobox', { name: 'Message' })
+      composer.focus()
+      scrollTo(900)
+      await addItem(t, 'New live output', f.set, f.emit)
+      grow(80)
+      expect(into).toHaveBeenCalledTimes(1)
+      expect(size.scrollTop).toBe(900)
+      expect(composer).toHaveFocus()
+      expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+
+      view.rerender(<ThreadView {...props} searchMessage={{ ...searchMessage }} />)
+      expect(into.mock.contexts).toEqual([highlighted, highlighted])
+      expect(scroller).toHaveFocus()
+    })
 
     it('leaves bottom following to resize when a streaming snapshot needs no new placement', async () => {
       const t = thread()

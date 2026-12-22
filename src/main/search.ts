@@ -8,7 +8,7 @@ import type { SearchResults, SessionHit, Todo } from '../shared/types'
 /** Where a search reads each kind from; a hub not made (no sites or standing reader at this launch) is undefined. */
 export interface SearchSources {
   /** The tracked sessions matching (searchSessions). */
-  sessions(): SessionHit[]
+  sessions(): SessionHit[] | Promise<SessionHit[]>
   /** The tasks as todos.list answers. */
   todos(): Todo[]
   /** The Sites tab's last read (SitesHub.lastList). */

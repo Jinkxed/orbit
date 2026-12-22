@@ -15,6 +15,7 @@ import { parseJsonObject } from '../jsonl'
 import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/codex/requests'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
+import { indexMessage } from './messageIndex'
 import { iso, onRollback, sqlList, stmt, transaction } from './db'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
@@ -608,7 +609,8 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
           .get(runId) as { status: RunStatus; n: number } | undefined
       : undefined
     const seq = cached ?? seed?.n ?? 1
-    stmt(db, 'INSERT INTO events(run_id, seq, type, payload, at) VALUES(?,?,?,?,?)').run(runId, seq, e.type, JSON.stringify(e), now)
+    const inserted = stmt(db, 'INSERT INTO events(run_id, seq, type, payload, at) VALUES(?,?,?,?,?)').run(runId, seq, e.type, JSON.stringify(e), now)
+    if (e.type === 'message') indexMessage(db, inserted.lastInsertRowid, e)
     stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
     if (seed && !isActive(seed.status)) return seq
     nextSeq.set(runId, seq + 1)

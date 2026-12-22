@@ -78,6 +78,7 @@ export const supportedFeatures = (claudeVersion: string | null = null): Feature[
   { name: 'Multiple folders in a session', support: all },
   { name: 'Rename synced with the provider', support: { claude: 'Claude desktop, while running', codex: 'Yes', gemini: 'Orbit only' } },
   { name: 'Housekeeping (titles, waiting checks)', support: { claude: 'Yes', codex: 'Yes; Linear ticket checks run on Claude', gemini: 'Yes; Linear ticket checks run on Claude' } },
+  { name: 'Search recorded prompts and replies with ⌘K', support: all },
   { name: 'Tasks', support: all },
   { name: 'Shifts: work run while you are away, on a schedule or by hand', support: all },
   { name: 'Recovery after a restart', support: all },
@@ -99,7 +100,6 @@ export const NOT_SUPPORTED: string[] = [
   'Creating worktrees or branches for the sessions you start (only shifts make their own)',
   'Subagent threads as their own cards',
   'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
-  'Search inside transcripts: search covers session titles, first messages and folders',
   'Gemini sessions started outside Orbit',
 ]
 

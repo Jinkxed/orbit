@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { fakeDeps } from './voiceFakes'
 import sample from '../../examples/session-shortcut/manifest.json'
@@ -49,6 +49,46 @@ describe('App', () => {
     expect(await screen.findByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('Fixture data')).toBeInTheDocument()
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
+  })
+
+  it('opens message hits from Search, jumps again in the same session, and consumes the jump', async () => {
+    vi.stubGlobal('CSS', { escape: (key: string) => key })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const bridge = homeBridge()
+    const title = 'Rename the billing webhook handlers'
+    const search = vi.spyOn(bridge, 'search')
+    const thread = vi.spyOn(bridge.sessions, 'thread')
+    const pick = async (snippet: string | null, role: 'user' | 'assistant' = 'user') => {
+      search.mockResolvedValueOnce({
+        sessions: [{ id: 'l1', kind: 'run', provider: 'claude', title, folder: null, activityAt: new Date().toISOString(),
+          message: snippet ? { role, snippet } : undefined }],
+        tasks: [], agents: [], sites: [],
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Search' }), { target: { value: snippet ?? title } })
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(title) }))
+    }
+    const transcript = () => screen.getByRole('region', { name: 'Session transcript' })
+    const first = 'to match the event names, then push the branch.'
+    await renderHome(bridge)
+    await pick(first)
+    const userMessage = await screen.findByText(new RegExp(first))
+    expect(userMessage.closest('li')).toHaveAttribute('data-search-match')
+    const originalTranscript = transcript()
+    expect(originalTranscript).toHaveFocus()
+
+    const second = 'and the 31 billing tests pass'
+    await pick(second, 'assistant')
+    expect(screen.getByText(new RegExp(second)).closest('li')).toHaveAttribute('data-search-match')
+    expect(userMessage.closest('li')).not.toHaveAttribute('data-search-match')
+    expect(transcript()).toBe(originalTranscript)
+    expect(originalTranscript).toHaveFocus()
+    expect(thread).toHaveBeenCalledTimes(1)
+
+    await backHome()
+    await pick(null)
+    await screen.findByText(new RegExp(first))
+    expect(transcript().querySelector('[data-search-match]')).toBeNull()
   })
 
   it('keeps one decorative sky on Home and pauses it behind Settings or a hidden window', async () => {

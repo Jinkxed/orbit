@@ -89,6 +89,7 @@ const KEYS = {
   'tasks.extraFolders': main(),
   'outside.orbitPosters': main(),
   'retention.attachmentRefsSince': main(),
+  'search.messagesThrough': main(),
   'search.sessionRows': main(),
   'search.home': main(),
   'scan.records.version': main(),

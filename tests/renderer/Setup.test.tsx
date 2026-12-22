@@ -518,6 +518,8 @@ describe('First-run setup', () => {
     fireEvent.click(within(await colorList()).getByRole('radio', { name: 'Slate' }))
     await waitFor(() => expect(activeTheme('color')?.id).toBe('slate'))
     expect(JSON.parse((await bridge.settings.get('appearance'))!)).toEqual({ color: 'slate' })
+    // The settings broadcast can apply Slate before the write unlocks navigation.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled())
     back()
     await workSchedule()
     back()

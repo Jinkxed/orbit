@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { sessionHit } from '../../src/shared/outside'
 import type { SearchResults, SessionHit } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
@@ -248,6 +248,37 @@ describe('Search: sessions', () => {
       s.outside = sessions()
     })
 
+  it('cancels on hide, resumes once and stops the outstanding search on close', async () => {
+    const bridge = createFixtureBridge(seed())
+    const cancel = vi.fn(async () => true)
+    bridge.cancelSearch = cancel
+    const search = vi.fn(() => new Promise<SearchResults>(() => {}))
+    bridge.search = search
+    render(<App bridge={bridge} />)
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'copper' } })
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1))
+    const state = vi.spyOn(document, 'visibilityState', 'get')
+    onTestFinished(() => { state.mockRestore() })
+    state.mockReturnValue('hidden')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(search).toHaveBeenCalledTimes(1)
+    state.mockReturnValue('visible')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(2))
+    fireEvent.keyDown(input, { key: 'Escape' })
+    await waitFor(() => expect(cancel).toHaveBeenCalledTimes(2))
+  })
+
+  it('explains partial coverage instead of reporting no matches during the first index fill', async () => {
+    const { search } = withSessions()
+    search.mockResolvedValue({ ...found(), indexingMessages: true })
+    fireEvent.change(await openSearch(), { target: { value: 'press' } })
+    expect(await screen.findByText(/Older messages are still being indexed/)).toBeVisible()
+    expect(screen.queryByText('No matches')).toBeNull()
+  })
+
   it('lists the sessions the search returns first, in its order, with folder and age', async () => {
     const [login, untitled, old] = sessions()
     const { search } = withSessions()
@@ -424,6 +455,22 @@ describe('Search: sessions', () => {
     expect(await screen.findAllByRole('option')).toHaveLength(1)
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(openThread()).toHaveTextContent('Twice-listed zebracorn'))
+  })
+
+  it('opens the recorded reply behind an excerpt, even when the title and folder did not match', async () => {
+    vi.stubGlobal('CSS', { escape: (key: string) => key })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    setup(s => {
+      s.runs = [run({ id: 'r-book', provider: 'claude', title: 'Check the draft' })]
+      s.events = [{ runId: 'r-book', seq: 1, at: '2026-11-01T14:00:00Z',
+        event: { type: 'message', role: 'assistant', final: true, text: 'Chapter four uses a **copper** plate.' } }]
+    })
+    const input = await openSearch()
+    fireEvent.change(input, { target: { value: 'copper' } })
+    const option = await screen.findByRole('option', { name: /Check the draft/ })
+    expect(option).toHaveTextContent('Assistant · Chapter four uses a **copper** plate.')
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(document.querySelector('[data-search-match]')).toHaveTextContent('Chapter four uses a copper plate.'))
   })
 
   it('a run found by search opens its own thread', async () => {

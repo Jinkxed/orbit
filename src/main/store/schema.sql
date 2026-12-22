@@ -678,6 +678,12 @@ CREATE TABLE IF NOT EXISTS session_notices (
   shown INTEGER NOT NULL DEFAULT 1
 );
 
+-- Like mobile history, the message index keys the append-only event log by rowid.
+-- Older events are indexed in resumable batches. The first message remains in the session index too.
+CREATE VIRTUAL TABLE IF NOT EXISTS message_search_fts USING fts5(
+  text, content = '', contentless_delete = 1, tokenize = 'trigram'
+);
+
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.
 -- session_search_index is the keyed content table the triggers keep in step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
 -- it at launch whenever the stored copy of the view's definition differs from the view (so a change to what is indexed

@@ -18,6 +18,7 @@ import type { OutsideRow, Provider, SearchResults, SessionHit } from '../../shar
 import { HostBadge, type HostKey } from '../board/brands'
 import { activityAt, sessionHit } from '../../shared/outside'
 import { searchTerms } from '../../shared/text'
+import { useDocumentVisible } from '../state/attended'
 import { StatusIcon } from '../board/status'
 import type { PanelRow } from '../thread/ConversationPanel'
 import { folderName } from '../board/folders'
@@ -37,6 +38,7 @@ export interface SearchTarget {
 export interface SearchBarProps extends Partial<SearchLists> {
   /** Every tracked session (on the board or gone quiet off it), task, site and agent, searched in main. */
   search(query: string, folder?: string): Promise<SearchResults>
+  cancelSearch?(): Promise<boolean>
   boardRows?: readonly OutsideRow[]
   initialScope?: SearchScope
   onDismiss?(picked: boolean): void
@@ -159,8 +161,9 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
       const { session } = item
       return {
         label: named(host(session.route ?? session.provider), session.title),
-        // The folder's name, as the session's card shows it; the whole path on hover.
-        description: session.folder ? under(folderName(session.folder), session.folder) : undefined,
+        description: session.message
+          ? under(`${session.message.role === 'user' ? 'You' : 'Assistant'} · ${session.message.snippet.replace(/\s+/g, ' ')}`, session.folder ?? undefined)
+          : session.folder ? under(folderName(session.folder), session.folder) : undefined,
         count: formatAgo(session.activityAt, now),
       }
     }
@@ -246,7 +249,7 @@ function useRecentSessions(rows: readonly OutsideRow[] | undefined) {
 }
 
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, today, onOpenSession, onLand, boardRows, todos, sites, standing, initialScope, onDismiss },
+  { search, cancelSearch, today, onOpenSession, onLand, boardRows, todos, sites, standing, initialScope, onDismiss },
   ref,
 ) {
   // undefined follows the opener's live scope, null explicitly widens to all of Orbit.
@@ -274,7 +277,9 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   }
   const clear = () => changeScope(null)
 
+  const visible = useDocumentVisible()
   useEffect(() => {
+    if (!visible) return
     const text = query.trim()
     if (family || (!text && !folder)) {
       setAnswer(null)
@@ -282,18 +287,22 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     }
     // A later keystroke cancels this one, and an answer that arrives after it is dropped.
     let current = true
+    let pending = false
     const timer = setTimeout(() => {
       const settle = (results: SearchResults) => {
+        pending = false
         if (current) setAnswer({ query: text, asked, folder, ...results })
       }
+      pending = true
       const request = folder ? search(text, folder) : search(text)
       request.then(settle, (err: unknown) => settle({ ...NO_RESULTS, error: errorMessage(err) }))
     }, DEBOUNCE_MS)
     return () => {
       current = false
       clearTimeout(timer)
+      if (pending) void cancelSearch?.().catch(() => {})
     }
-  }, [query, search, asked, folder, family])
+  }, [query, search, cancelSearch, asked, folder, family, visible])
 
   const text = query.trim()
   // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
@@ -448,6 +457,11 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
               </div>
             ))}
           </DropdownMenuList>
+          {answered?.indexingMessages && (
+            <Text role="status" variant="body-sm" tone="secondary" className={styles.status}>
+              Older messages are still being indexed. Reopen search to refresh.
+            </Text>
+          )}
           {answered?.error ? (
             <DropdownMenuFooter>
               <Text variant="body-sm" tone="system-destructive" role="alert">
@@ -455,7 +469,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
               </Text>
             </DropdownMenuFooter>
           ) : (
-            items.length === 0 &&
+            !answered?.indexingMessages && items.length === 0 &&
             (answered || family) && (
               <Text variant="body-sm" tone="secondary" className={styles.status}>
                 No matches

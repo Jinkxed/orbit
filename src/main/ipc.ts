@@ -62,7 +62,8 @@ import { clearSessionNotices, type Notifications } from './notifications'
 import { runLink } from '../shared/orbitLinks'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
-import { MAX_QUERY, searchSessions } from './outside/sessionSearch'
+import { indexingMessages } from './store/messageIndex'
+import { MAX_QUERY, searchPaletteSessions } from './outside/sessionSearch'
 import { searchEverything } from './search'
 import { worktreeOf } from './outside/worktree'
 import { forgetGitPointersIn } from './git/pointer'
@@ -411,10 +412,12 @@ export interface IpcOptions {
   onClaudeVersion?: (version: string | null) => void
 }
 
+const paletteSearches = stoppableByKey<Electron.WebContents>()
 const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
 
 /** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
 export function forgetThreadUpdates(contents: Electron.WebContents) {
+  paletteSearches.stop(contents)
   threadUpdates.get(contents)?.clear()
   threadUpdates.delete(contents)
 }
@@ -1518,19 +1521,25 @@ export function registerIpc(
   mutate('orbit:sites:leave', (key: unknown) => leaveSiteGroup(db, siteKey(key)), sitesChanged)
   mutate('orbit:sites:renameGroup', (groupId: unknown, label: unknown) => renameSiteGroup(db, id(groupId, 'group', 512), checkGroupLabel(label)), sitesChanged)
   mutate('orbit:sites:ungroup', (groupId: unknown) => ungroupSites(db, id(groupId, 'group', 512)), sitesChanged)
-  handle('orbit:search', (_e, query: unknown, folder: unknown) => {
+  handle('orbit:search:cancel', ({ sender }) => paletteSearches.stop(sender))
+  handle('orbit:search', ({ sender }, query: unknown, folder: unknown) => {
+    paletteSearches.stop(sender)
     if (typeof query !== 'string') throw new Error('Invalid query')
     const text = query.trim().slice(0, MAX_QUERY)
     const home = homedir()
-    if (folder !== undefined) {
-      const sessions = searchSessions(db, home, text, undefined, searchFolderPath(folder, home))
-      return { sessions, tasks: [], sites: [], agents: [] }
-    }
-    return searchEverything(text, {
-      sessions: () => searchSessions(db, home, text),
-      todos: () => listTodos(db, Date.now(), outside.sources).todos,
-      sites: () => sites()?.lastList(),
-      standing: () => standing()?.list(),
+    const partial = indexingMessages(db, text) ? { indexingMessages: true } : {}
+    return paletteSearches.run(sender, async signal => {
+      if (folder !== undefined) {
+        const sessions = await searchPaletteSessions(db, home, text, searchFolderPath(folder, home), signal)
+        return { sessions, tasks: [], sites: [], agents: [], ...partial }
+      }
+      const results = await searchEverything(text, {
+        sessions: () => searchPaletteSessions(db, home, text, undefined, signal),
+        todos: () => listTodos(db, Date.now(), outside.sources).todos,
+        sites: () => sites()?.lastList(),
+        standing: () => standing()?.list(),
+      })
+      return { ...results, ...partial }
     })
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))

@@ -20,7 +20,7 @@ import { TerminalPanel } from '../terminal/TerminalPanel'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem } from '../../shared/thread'
 import { applyThreadChanges, threadChanges } from '../../shared/threadChanges'
 import { isCliProvider } from '../../shared/types'
-import type { ChangeEvent, OrbitBridge, Provider } from '../../shared/types'
+import type { ChangeEvent, OrbitBridge, Provider, SessionHit } from '../../shared/types'
 import { HOST_COLOR, HostBadge, WorktreeBadge } from '../board/brands'
 import { DoneCheck, PinButton, StatusLabel } from '../board/status'
 import { folderSummary } from '../board/folders'
@@ -81,10 +81,15 @@ export const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.
 const tailSeen = (place: LeftOff | null, tail: ThreadItem | null | undefined) =>
   !tail || (place?.item === tail.id && place.size === itemSize(tail))
 
+type ThreadSearchMessage = NonNullable<SessionHit['message']>
+
 export interface ThreadViewProps {
   bridge: OrbitBridge
   visit?: Visit
   sessionRef: SessionRef
+  /** One Search selection. A new object can jump again in the same session. */
+  searchMessage?: ThreadSearchMessage
+  onSearchMessageHandled?(message: ThreadSearchMessage): void
   onOpenJob?: JobOpener | undefined
   /** Shows another session: the run a reply continues in (an outside session Orbit now drives). */
   onShow(ref: SessionRef): void
@@ -152,12 +157,15 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
   const data = snapshot?.data ?? null
   const refreshRevision = useRef(0)
+  const readingThread = useRef(false)
+  const waitingForSearch = useRef(false)
+  const [searchRead, setSearchRead] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const atBottom = useRef(true)
@@ -192,6 +200,7 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
       if (reading) return
       const during = new Map<string, ShellChange>()
       reading = during
+      readingThread.current = true
       // Combine broadcasts in the same turn and let a discarded effect clean up before starting its first read.
       await Promise.resolve()
       while (active && pending) {
@@ -241,6 +250,10 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
         during.clear()
       }
       reading = null
+      if (active) {
+        readingThread.current = false
+        if (waitingForSearch.current) setSearchRead(n => n + 1)
+      }
     }
 
     setSnapshot(null)
@@ -316,8 +329,9 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
   // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.
   const onScreen = useAttended() && !covered
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
-  const items = data?.thread?.items ?? []
-  const history = useThreadHistory(data?.thread?.items, visit, scrollRef)
+  const recorded = data?.thread?.items
+  const items = recorded ?? []
+  const history = useThreadHistory(recorded, visit, scrollRef)
   const refreshImages = useContext(RefreshImages)
   const firstMounted = items[history.from]?.id
   useLayoutEffect(() => {
@@ -418,6 +432,56 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
     if (!atBottom.current && from) visit.threadStart = from
     else delete visit.threadStart
   }, [visit, history.historyRef])
+  const handledSearch = useRef<ThreadSearchMessage>()
+  const [searchMissing, setSearchMissing] = useState(false)
+  const searchReady = data !== null || loadError !== null
+  const { from, reveal } = history
+  useLayoutEffect(() => {
+    waitingForSearch.current = false
+    if (!searchMessage || handledSearch.current === searchMessage || covered || !searchReady) return
+    const { role, snippet, remaining } = searchMessage
+    // Match the raw message, before Markdown rendering or user-text trimming, and prefer the newest message.
+    const matches = (text: string) => {
+      if (!text.includes(snippet)) return false
+      if (!remaining) return true
+      const lower = text.toLowerCase()
+      return remaining.every(term => lower.includes(term.toLowerCase()))
+    }
+    const queued = role === 'user' && data?.queued.findLast(q => matches(shellsOf(q.id, q.text).text))
+    const index = queued ? -1 : items.findLastIndex(item => item.kind === role && matches(item.text))
+    // A busy thread can keep refreshing. Jump as soon as a snapshot has the
+    // message, but wait for a pending read before declaring it unavailable.
+    if (!queued && index < 0) {
+      if (readingThread.current) {
+        waitingForSearch.current = true
+        return
+      }
+      if (!loadError && !items.length && data?.working) return
+    }
+    if (index >= 0 && index < from) return reveal(index)
+
+    const scroller = scrollRef.current
+    const item = items[index]
+    const target = queued
+      ? scroller?.querySelector<HTMLElement>(`[data-queued-message="${CSS.escape(queued.id)}"]`)
+      : item && scroller?.querySelector<HTMLElement>(`[data-thread-message="${CSS.escape(item.id)}"]`)
+    handledSearch.current = searchMessage
+    scroller?.querySelector('[data-search-match]')?.removeAttribute('data-search-match')
+    setSearchMissing(!target)
+    if (target && scroller) {
+      // Release approval placement and tail following before scrolling into older history.
+      holdFirst.current = false
+      atBottom.current = false
+      followedAt.current = null
+      replyPosition.current = null
+      scroller.removeAttribute('data-follow-end')
+      target.setAttribute('data-search-match', '')
+      target.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+      scroller.focus({ preventScroll: true })
+      savePosition()
+    }
+    onSearchMessageHandled?.(searchMessage)
+  }, [searchMessage, onSearchMessageHandled, covered, searchReady, searchRead, data, loadError, items, from, reveal, savePosition])
   // A size change with no read (an image arriving, the window resized) keeps the same place.
   const contentRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -760,6 +824,9 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
           {data && <Previews bridge={bridge} session={sessionRef} />}
           <StatusLines id={data?.run ? sessionKey({ type: 'run', id: data.run.id }) : key} />
           {shift?.link && <ShiftStrip link={shift.link} onView={shift.onView} />}
+          {searchMissing && (
+            <Text variant="body-sm" tone="secondary" role="status">The matching message is unavailable in this transcript.</Text>
+          )}
           {barError && (
             <Text variant="body-sm" tone="system-destructive" role="alert">
               {barError}
@@ -845,6 +912,7 @@ export function ThreadView({ bridge, visit, sessionRef, onOpenJob, onShow, paren
             return (
               <PendingUserMessage
                 key={q.id}
+                queuedId={q.id}
                 label="Queued message"
                 before={shells.map((sh) => (
                   <ShellBlock key={sh.id} command={sh.command} stdout={sh.stdout} stderr={sh.stderr} />
@@ -1245,7 +1313,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
     // Chad's own words show as he typed them, as both apps show them, with the files he attached above them: the
     // images, then the other files by name.
     return (
-      <li role="listitem" className={styles.user}>
+      <li role="listitem" className={styles.user} data-thread-message={item.id}>
         <div className={styles.userMessage}>
           {item.images && item.images.length > 0 && <ImageRow urls={item.images} className={styles.endImages} />}
           {item.imagesOmitted ? (
@@ -1261,7 +1329,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
   }
   // The agent's words, then the files it sent with them by name (the ChatGPT dot's attachments).
   return (
-    <li role="listitem">
+    <li role="listitem" data-thread-message={item.id}>
       <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
       {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.agentFiles} />}
     </li>
@@ -1273,6 +1341,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
  * of it (`before`: the commands he ran), its files and words, a `note` on where it stands, then what he can do about it.
  */
 function PendingUserMessage({
+  queuedId,
   label,
   before,
   images,
@@ -1283,6 +1352,7 @@ function PendingUserMessage({
   tone = 'tertiary',
   children,
 }: {
+  queuedId?: string
   label: string
   before?: ReactNode
   images?: StoredAttachment[]
@@ -1294,7 +1364,7 @@ function PendingUserMessage({
   children?: ReactNode
 }) {
   return (
-    <section aria-label={label} className={styles.replySection}>
+    <section aria-label={label} data-queued-message={queuedId} className={styles.replySection}>
       {before}
       <div className={styles.user}>
         <div className={styles.userMessage}>

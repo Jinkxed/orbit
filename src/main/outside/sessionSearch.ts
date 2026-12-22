@@ -5,7 +5,8 @@ import { searchTerms } from '../../shared/text'
 import type { SessionHit } from '../../shared/types'
 import { iso } from '../store/db'
 import { liveJobs, recordRead } from '../store/external'
-import { matchSessions } from '../store/sessionIndex'
+import { messageMatches } from '../store/messageIndex'
+import { matchSessions, runsForMessages } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
 import { FIRST_LINE_READ, firstLine, boardRunTitle, routeField, runActivity } from './file'
 
@@ -61,13 +62,41 @@ export const MAX_QUERY = 200
  * A supplied absolute folder limits candidates to that primary folder, including for an empty query.
  */
 export function searchSessions(db: DatabaseSync, home: string, query: string, limit = SESSION_HITS_MAX, folder?: string): SessionHit[] {
-  const words = searchTerms(query).map((typed) => toWord(typed, home))
-  const ranked = matchSessions(db, words, FIRST_LINE_READ, folder).map((m) => {
+  const words = searchTerms(query).map(typed => toWord(typed, home))
+  return rank(matchSessions(db, words, FIRST_LINE_READ, folder), home, words).slice(0, limit).map(hit => sessionHit(hit.row))
+}
+
+/** Conversation content is for the desktop palette only. Agent searches keep their existing scope. */
+export async function searchPaletteSessions(db: DatabaseSync, home: string, query: string, folder?: string, signal?: AbortSignal): Promise<SessionHit[]> {
+  const terms = searchTerms(query)
+  const words = terms.map(typed => toWord(typed, home))
+  const metadata = matchSessions(db, words, FIRST_LINE_READ, folder)
+  const top = rank(metadata, home, words).slice(0, SESSION_HITS_MAX)
+  const wanted = new Set(top.flatMap(({ row }) => row.kind === 'run' ? [row.id] : []))
+  const { matches, complete } = await messageMatches(db, terms, SESSION_HITS_MAX, folder, signal)
+  if (signal?.aborted) return []
+
+  // Only the best metadata hits can survive the addition of message-only results.
+  const extra = [...matches.keys()].filter(id => !wanted.has(id))
+  if (extra.length) top.push(...rank(runsForMessages(db, extra, FIRST_LINE_READ), home, words))
+  const shown = top.sort(byRank).slice(0, SESSION_HITS_MAX)
+  if (complete) await complete(shown.flatMap(({ row }) => row.kind === 'run' && !matches.has(row.id) ? [row.id] : []))
+  if (signal?.aborted) return []
+  return shown.map(({ row }) => {
+    const hit = sessionHit(row)
+    const excerpt = hit.kind === 'run' && matches.get(hit.id)
+    if (excerpt) hit.message = excerpt()
+    return hit
+  })
+}
+
+interface Ranked { row: SessionLine; titled: boolean; at: number }
+const byRank = (a: Ranked, b: Ranked) => Number(b.titled) - Number(a.titled) || b.at - a.at || a.row.id.localeCompare(b.row.id)
+
+function rank(matches: SessionMatch[], home: string, words: Word[]): Ranked[] {
+  return matches.map(m => {
     const row = line(m, home)
     const title = rowTitle(row).toLowerCase()
-    return { row, titled: words.every((w) => w.some((spelling) => title.includes(spelling.toLowerCase()))), at: Date.parse(activityAt(row)) || 0 }
-  })
-  // The id only settles a tie, so the same query always lists the same way.
-  ranked.sort((a, b) => Number(b.titled) - Number(a.titled) || b.at - a.at || a.row.id.localeCompare(b.row.id))
-  return ranked.slice(0, limit).map((r) => sessionHit(r.row))
+    return { row, titled: words.every(w => w.some(spelling => title.includes(spelling.toLowerCase()))), at: Date.parse(activityAt(row)) || 0 }
+  }).sort(byRank)
 }

@@ -615,6 +615,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 sessionRef={view.ref}
                 visit={orbit.currentVisit}
                 opened={orbit.opened}
+                searchMessage={orbit.intent?.searchMessage}
+                onSearchMessageHandled={orbit.consumeIntent}
                 drafts={threadDrafts}
                 sideCosts={sideCosts}
                 sideReviews={sideReviews}
@@ -751,6 +753,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       <SetupCovers.Provider value={asking}>
         <SearchContext.Provider value={{
           search: bridge.search,
+          cancelSearch: bridge.cancelSearch,
           today,
           boardRows,
           todos: orbit.todos,
@@ -758,7 +761,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           sites: orbit.sites,
           onOpenSession: (session) => {
             setSettingsSection(null)
-            viewRow(session)
+            rememberCard(session)
+            void viewSession({ type: session.kind, id: session.id }, session.message)
           },
           onLand: landOn,
         }}>

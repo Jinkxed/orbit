@@ -172,6 +172,18 @@
   contain: layout;
 }
 
+.items [data-search-match] {
+  scroll-margin-block: var(--padding-md);
+}
+
+.replySection[data-search-match] .userMessage,
+.items [data-search-match]:not(.user),
+.items [data-search-match] > .userMessage {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--gap-xs);
+  border-radius: var(--border-radius-md);
+}
+
 /* Chad's messages sit to the right on the composer's surface (.userText), so the agent's answers own the left edge and
    each turn starts where his words do. */
 .user {
