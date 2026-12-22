@@ -26,10 +26,26 @@ struct HomeBrowsing {
 
 private let aiSharingNotice = "Your Mac can send messages, files and project context to OpenAI, Anthropic, Google or OpenRouter and its model providers. Delegated work can reach more than one provider. Their privacy policies apply."
 
+private struct PairingMark: View {
+    let spinning: Bool
+    @State private var rotated = false
+
+    var body: some View {
+        Image("Vortex").resizable().scaledToFit().frame(width: 80)
+            .rotationEffect(.degrees(rotated ? 360 : 0))
+            .accessibilityHidden(true)
+            .onAppear {
+                guard spinning else { return }
+                withAnimation(.linear(duration: 2).repeatForever(autoreverses: false)) { rotated = true }
+            }
+    }
+}
+
 struct MobileRoot: View {
     @Environment(\.orbitTheme) private var theme
     let device: Device
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var explore: ExploreRoute?
     @Bindable private var alerts = OrbitAlerts.shared
     @State private var showingSettings = false
@@ -129,7 +145,8 @@ struct MobileRoot: View {
             ScrollView {
                 VStack(spacing: 20) {
                     Spacer(minLength: 30)
-                    Image("Vortex").resizable().scaledToFit().frame(width: 80).accessibilityHidden(true)
+                    let spinning = device.connecting && device.code.isEmpty && !reduceMotion && !showingSettings
+                    PairingMark(spinning: spinning).id(spinning)
                     if !device.code.isEmpty {
                         Text("Confirm on your Mac").font(.title.bold())
                         Text(verbatim: device.code).font(.system(size: 42, weight: .semibold, design: .monospaced))
@@ -137,7 +154,8 @@ struct MobileRoot: View {
                             .background(theme.surface, in: RoundedRectangle(cornerRadius: 18))
                         Text("Enter these six digits in Orbit on your Mac, then choose Allow access.").foregroundStyle(theme.secondary)
                     } else if device.connecting {
-                        ProgressView("Connecting to Mac…")
+                        Text("Connecting to your Mac…")
+                            .font(.title.bold()).accessibilityAddTraits(.isHeader)
                     } else {
                         connectionOptions
                     }
