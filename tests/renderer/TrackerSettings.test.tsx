@@ -16,7 +16,7 @@ it('uses conservative defaults and keeps project overrides and the connection se
   expect(screen.getByRole('button', { name: 'Delete tickets: Deny' })).toBeVisible()
   pick(/^Create tickets:/, 'Allow')
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
-  await waitFor(() => expect(save).toHaveBeenCalledWith(null, { rules: { create: 'allow' } }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith(null, { rules: { create: 'allow' } }, { rules: {} }))
   fireEvent.click(screen.getByRole('button', { name: 'Choose project folder…' }))
   expect(await screen.findByText('/demo/project')).toBeVisible()
   await screen.findByRole('button', { name: 'Share estimated API cost: Inherit' })
@@ -25,7 +25,7 @@ it('uses conservative defaults and keeps project overrides and the connection se
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(save).toHaveBeenLastCalledWith({ folder: '/demo/project' }, {
     destination: { kind: 'Jira', name: 'Example workspace / ENG' }, rules: {},
-  }))
+  }, { rules: {} }))
   expect(await bridge.connection()).toBeNull()
 })
 
@@ -39,5 +39,5 @@ it('only lets session settings tighten access and saves the rule for the provide
   fireEvent.click(screen.getByRole('option', { name: 'Deny' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(save).toHaveBeenCalledWith({ provider: 'claude', nativeRef: 'example-session' }, { rules: { close: 'deny' } })
+  expect(save).toHaveBeenCalledWith({ provider: 'claude', nativeRef: 'example-session' }, { rules: { close: 'deny' } }, { rules: {} })
 })

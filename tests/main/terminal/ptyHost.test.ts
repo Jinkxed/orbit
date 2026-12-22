@@ -6,6 +6,15 @@ import { TerminalManager, type HostChannel } from '../../../src/main/terminal/ma
 
 afterEach(() => vi.useRealTimers())
 
+it('refuses an agent terminal whose folder changed while its launch was queued', () => {
+  const spawn = vi.fn()
+  const send = vi.fn()
+  const host = new PtyHost(spawn, send)
+  host.handle({ type: 'spawn', id: 'agent', file: 'fixture', args: [], cwd: process.cwd(), cwdId: '0:0:0', env: {}, cols: 80, rows: 24 })
+  expect(send).toHaveBeenCalledWith({ type: 'failed', id: 'agent', message: expect.stringContaining('folder changed') })
+  expect(spawn).not.toHaveBeenCalled()
+})
+
 it('slows only hidden idle shells, probing on show and before cleanup', async () => {
   vi.useFakeTimers()
   const jobs = new Map<number, number>()

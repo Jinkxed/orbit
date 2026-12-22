@@ -948,6 +948,11 @@ CREATE TABLE IF NOT EXISTS tracker_policies (
   revision TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tracker_run_folders (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  directory TEXT -- NULL after a confirmed change, distinct from a run started before folder tracking
+);
+
 CREATE TABLE IF NOT EXISTS tracker_linear_connection (
   slot INTEGER PRIMARY KEY CHECK (slot = 1),
   id TEXT NOT NULL,

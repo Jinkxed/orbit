@@ -20,6 +20,7 @@ import { stoppableByKey } from '../serial'
 import { unlessAborted } from '../timeout'
 import { ptyEnv } from './env'
 import type { TerminalManager, TerminalSpec } from './manager'
+import { launchDirectory } from '../tickets/policy'
 
 /** Why a Claude session's TUI did not open: the registry could not be read, so another process may hold it. */
 export const TERMINAL_HOLDER_UNKNOWN = "Orbit could not check whether another process has this session open, so the terminal did not open. Try again"
@@ -124,7 +125,7 @@ export class SessionTerminals {
       if (holder === null) throw new Error(TERMINAL_HOLDER_UNKNOWN)
       if (holder !== false) throw new Error(TERMINAL_HELD_ELSEWHERE)
     }
-    assertFolder(run.folder)
+    const directory = assertFolder(run.folder)
     const launch = await supervisor.openTerminal(run.id, signal)
     // The launch's own setup (Codex's relay) ends with the terminal, then the session goes back to Orbit.
     const release = () => {
@@ -134,7 +135,8 @@ export class SessionTerminals {
     try {
       // Cancelled as the launch came back: the session it took goes back to Orbit.
       signal.throwIfAborted()
-      return terminals.open(key, 'agent', { file: launch.file, args: launch.args, cwd: run.folder, env: ptyEnv(launch.env) }, size, release)
+      const cwdId = launchDirectory(db, run.id) ?? directory
+      return terminals.open(key, 'agent', { file: launch.file, args: launch.args, cwd: run.folder, cwdId, env: ptyEnv(launch.env) }, size, release)
     } catch (err) {
       release()
       throw err

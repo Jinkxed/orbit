@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from 'node:fs'
+import { lstatSync, realpathSync, type BigIntStats } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -44,8 +44,10 @@ export function orbitHome(): string {
 /** Filesystem identity of a directory entry, with birth time to distinguish reused inode numbers. */
 export function directoryIdentity(path: string): string | null {
   const info = lstatSync(path, { bigint: true })
-  return info.isDirectory() ? `${info.dev}:${info.ino}:${info.birthtimeNs}` : null
+  return info.isDirectory() ? directoryKey(info) : null
 }
+
+export const directoryKey = (info: BigIntStats): string => `${info.dev}:${info.ino}:${info.birthtimeNs}`
 
 /** Where Scratch sessions run, a new folder each (newScratchFolder): never a recent folder. */
 export function scratchRoot(): string {

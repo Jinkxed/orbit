@@ -64,6 +64,8 @@ In the Mac app, ask a session to check for Orbit updates. Orbit downloads an ava
 
 ## Set ticket permissions and report Linear cost
 
+When a project requires routine ticket work, a main session launched by Orbit can request standing approval. Check the exact folder, tracker, destination and actions in the dialog. **Allow for Project** saves those actions for future Orbit sessions in that folder, including scheduled runs. Sessions launched before this feature lack a verified folder and need a fresh start to use the grant. A replacement folder or a different native Linear account needs its own approval. Cancel leaves settings unchanged. This does not connect an account, send a ticket, authorize sharing or deletion, or clear a provider refusal.
+
 In **Settings › Tracker permissions**, set global defaults and choose a project folder to name its tracker destination and override individual actions. Use the shield beside a session’s title to require approval or deny an action for that session and its side sessions. Routine writes default to Ask. Cost sharing, side-session cost, conversation sharing and deletion default to Deny. Claude, Codex and Gemini receive Orbit’s tracker policy when using Orbit’s session tools. Provider-managed connectors apply their own approvals, and Orbit stops its native writes when it receives an identifiable provider refusal.
 
 For native Linear creation and completion, connect a team-scoped personal API key with read, issue creation and update, and comment permissions. Orbit encrypts the key using the macOS Keychain. In the project’s settings, choose Linear, name the destination, enter the team UUID, load statuses and select the completed status. [Linear API key permissions](https://linear.app/docs/api-and-webhooks#api-keys)

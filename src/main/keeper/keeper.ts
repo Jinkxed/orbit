@@ -16,7 +16,7 @@
  * caught and logged, so a bad envelope or a folder Orbit removed (or a full disk) costs a log line, not the child.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { appendFileSync, closeSync, ftruncateSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs'
+import { appendFileSync, closeSync, ftruncateSync, openSync, realpathSync, rmSync, statSync, writeSync } from 'node:fs'
 import type { Server, Socket } from 'node:net'
 import type { Readable } from 'node:stream'
 import { constants } from 'node:os'
@@ -24,6 +24,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
+import { directoryKey } from '../paths'
 import { ensurePrivateDir, writeFileAtomicSync } from '../fsAtomic'
 import { parseJsonObject } from '../jsonl'
 import { lineSplitter, readLines } from '../lines'
@@ -67,6 +68,8 @@ export interface ClaudeKeeperConfig {
   child: KeptClaudeChild
   /** The child's folder. */
   cwd: string
+  /** Folder checked in Orbit before starting this detached keeper. */
+  cwdId?: string
   /** How often an idle detached child with background jobs running is checked again (the adapter's JOBS_CHECK_MS). */
   jobsCheckMs: number
 }
@@ -166,7 +169,16 @@ class ClaudeKeeper {
       throw taken()
     }
     this.server = server
-    this.spawnChild()
+    try {
+      if (this.cfg.cwdId && directoryKey(statSync(this.cfg.cwd, { bigint: true })) !== this.cfg.cwdId) {
+        throw new Error('The project folder changed during launch.')
+      }
+      this.spawnChild()
+    } catch (error) {
+      server.close()
+      this.closeBuffer()
+      throw error
+    }
     this.firstClientTimer = setTimeout(() => {
       this.firstClientTimer = null
       if (this.exited) return
@@ -529,7 +541,7 @@ export function keptClaudeArgs(cfg: ClaudeKeeperConfig): string[] {
   return buildClaudeArgs({ ...run, runId: cfg.runId, folder: cfg.cwd, nativeRef: cfg.sessionId }, { resume, ...(skillsDir !== undefined ? { skillsDir } : {}) })
 }
 
-const CONFIG_FIELDS = new Set(['runId', 'gen', 'sessionId', 'title', 'bin', 'cwd', 'jobsCheckMs', 'child'])
+const CONFIG_FIELDS = new Set(['runId', 'gen', 'sessionId', 'title', 'bin', 'cwd', 'cwdId', 'jobsCheckMs', 'child'])
 
 /**
  * Why `c` is not a config a claude keeper runs, or null when it is: a run id and generation, a title, an absolute cwd, a
@@ -545,6 +557,7 @@ export function claudeConfigRefusal(c: unknown): string | null {
   if (typeof runId !== 'string' || !isRunId(runId) || typeof gen !== 'string' || !isKeeperGen(gen)) return 'the claude keeper config needs a run id and a generation'
   if (typeof title !== 'string') return 'the claude keeper config needs a title'
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) return 'the claude keeper config needs an absolute cwd'
+  if (c['cwdId'] !== undefined && (typeof c['cwdId'] !== 'string' || !/^\d+:\d+:-?\d+$/.test(c['cwdId']))) return 'invalid keeper folder identity'
   if (typeof jobsCheckMs !== 'number' || !(jobsCheckMs > 0)) return 'the claude keeper config needs a positive jobsCheckMs'
   if (typeof bin !== 'string') return 'the claude keeper config needs the claude CLI'
   return claudeBinRefusal(bin) ?? keptChildRefusal(c['sessionId'], c['child'])

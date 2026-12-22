@@ -8,6 +8,7 @@ import { statSync } from 'node:fs'
 import { basename } from 'node:path'
 import type { IPty, IPtyForkOptions } from 'node-pty'
 import { errorMessage } from '../../shared/errors'
+import { directoryKey } from '../paths'
 import type { FromHost, ToHost } from './protocol'
 
 export type SpawnPty = (file: string, args: string[], opts: IPtyForkOptions) => IPty
@@ -34,11 +35,12 @@ export const readChildren: ReadChildren = () =>
     }
   })
 
-const isDirectory = (path: string): boolean => {
+const workingDirectory = (path: string): string | null => {
   try {
-    return statSync(path).isDirectory()
+    const info = statSync(path, { bigint: true })
+    return info.isDirectory() ? directoryKey(info) : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -114,11 +116,26 @@ export class PtyHost {
 
   private spawn(msg: Extract<ToHost, { type: 'spawn' }>): void {
     if (this.live.has(msg.id)) return this.send({ type: 'failed', id: msg.id, message: 'A terminal with this id already runs' })
-    // node-pty's helper would start, fail to enter it, and exit with no reason given.
-    if (!isDirectory(msg.cwd)) return this.send({ type: 'failed', id: msg.id, message: `The folder ${msg.cwd} does not exist` })
     let pty: IPty
     try {
-      pty = this.spawnPty(msg.file, msg.args, { name: 'xterm-256color', cols: msg.cols, rows: msg.rows, cwd: msg.cwd, env: msg.env })
+      const options = { name: 'xterm-256color', cols: msg.cols, rows: msg.rows, cwd: msg.cwd, env: msg.env }
+      if (msg.cwdId) {
+        // The macOS helper enters its cwd after spawn returns. Inherit the verified directory via "." so
+        // renaming it cannot redirect the child. This synchronous section runs only in the PTY utility process.
+        const previous = process.cwd()
+        try {
+          process.chdir(msg.cwd)
+          if (workingDirectory('.') !== msg.cwdId) throw new Error('The project folder changed during launch.')
+          // node-pty sets PWD to its cwd argument. Restore the absolute value without a shell.
+          pty = this.spawnPty('/usr/bin/env', ['PWD=' + msg.cwd, msg.file, ...msg.args], { ...options, cwd: '.' })
+        } finally {
+          try { process.chdir(previous) } catch { process.chdir('/') }
+        }
+      } else {
+        // node-pty's helper would start, fail to enter it, and exit with no reason given.
+        if (!workingDirectory(msg.cwd)) throw new Error(`The folder ${msg.cwd} does not exist`)
+        pty = this.spawnPty(msg.file, msg.args, options)
+      }
     } catch (err) {
       return this.send({ type: 'failed', id: msg.id, message: errorMessage(err) })
     }

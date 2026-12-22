@@ -1,4 +1,5 @@
-import { parseTrackerPolicy, parseTrackerScope, runTrackerGuidance, saveTrackerPolicy, trackerPolicy } from './tickets/policy'
+import { projectApproval } from './tickets/projectApproval'
+import { parseTrackerScope, runTrackerGuidance, saveEditedPolicy, trackerPolicy } from './tickets/policy'
 import { createTrackerWriter } from './tickets/writer'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
@@ -56,7 +57,7 @@ import { themesDir } from './paths'
 import { isStorageKind } from '../shared/storage'
 import { storageDir, storageLocations } from './storage'
 import { openLink, revealLink } from './fileLinks'
-import { openExternalUrl, openPrivacySettings } from './navigation'
+import { isOrbitPage, openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { clearSessionNotices, type Notifications } from './notifications'
 import { runLink } from '../shared/orbitLinks'
@@ -621,9 +622,8 @@ export function registerIpc(
     },
   })
   handle('orbit:tracker:policy', (_e, scope: unknown) => trackerPolicy(db, parseTrackerScope(scope)))
-  handle('orbit:tracker:savePolicy', (_e, rawScope: unknown, raw: unknown) => {
-    const scope = parseTrackerScope(rawScope)
-    return saveTrackerPolicy(db, scope, parseTrackerPolicy(scope, raw))
+  handle('orbit:tracker:savePolicy', (_e, rawScope: unknown, raw: unknown, original: unknown) => {
+    return saveEditedPolicy(db, parseTrackerScope(rawScope), raw, original)
   })
   handle('orbit:tracker:connection', () => tracker.status())
   handle('orbit:tracker:connect', (_e, key: unknown) => tracker.connect(key))
@@ -1134,6 +1134,16 @@ export function registerIpc(
   if (sessionTools) {
     const tools = sessionToolHandlers(sessions, outside.readUsage, sessionTools.waits, showNotice)
     const update = sessionTools.updates && orbitUpdateHandler(db, sessionTools.updates)
+    const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), async (detail, signal) => {
+      // macOS needs a parent for AbortSignal to dismiss a pending sheet.
+      const win = BrowserWindow.getAllWindows().find(w => w.isVisible() && !w.isMinimized() && isOrbitPage(w.webContents.getURL()))
+      if (!win) throw new Error('Open Orbit to review project tracker permissions.')
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', message: 'Remember these tracker permissions for this project?', detail,
+        buttons: ['Allow for Project', 'Cancel'], defaultId: 1, cancelId: 1, signal,
+      })
+      return response === 0
+    })
     sessionTools.server.bind({
       start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
       send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
@@ -1141,6 +1151,7 @@ export function registerIpc(
       read: (runId, args) => ready.then(() => tools.read(runId, args)),
       list: (runId) => ready.then(() => tools.list(runId)),
       cost: (runId) => ready.then(() => tools.cost(runId)),
+      projectApproval: (runId, args, signal) => ready.then(() => approveProject(runId, args, signal)),
       trackerPolicy: (runId) => runTrackerGuidance(db, runId),
       trackerWrite: (runId, action, args, signal) => ready.then(() => tracker.write(runId, action, args, signal)),
       draft: (runId, args, kind) =>

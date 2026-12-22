@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node-pty'
@@ -6,14 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { HOST_STOPPED, TerminalManager, type HostChannel } from '../../../src/main/terminal/manager'
 import type { FromHost } from '../../../src/main/terminal/protocol'
 import { PtyHost, type ReadChildren } from '../../../src/main/terminal/ptyHost'
+import { directoryIdentity } from '../../../src/main/paths'
 import type { TerminalInfo } from '../../../src/shared/terminal'
 import { alive, waitUntil } from '../../processes'
 
 /** The real terminal host, in this process: what the utility process runs, minus its message port. */
-function inProcessHost(children?: ReadChildren): HostChannel & { host: PtyHost } {
+function inProcessHost(children?: ReadChildren, spawnPty = spawn): HostChannel & { host: PtyHost } {
   const listeners: ((msg: FromHost) => void)[] = []
   const exits: (() => void)[] = []
-  const host = new PtyHost(spawn, (msg) => queueMicrotask(() => listeners.forEach((l) => l(msg))), children)
+  const host = new PtyHost(spawnPty, (msg) => queueMicrotask(() => listeners.forEach((l) => l(msg))), children)
   return {
     host,
     post: (msg) => host.handle(msg),
@@ -37,8 +38,8 @@ describe('terminal host (real ptys)', () => {
   let infos: Map<string, TerminalInfo[]>
   let cwd: string
 
-  const setUp = (children?: ReadChildren) => {
-    channel = inProcessHost(children)
+  const setUp = (children?: ReadChildren, spawnPty = spawn) => {
+    channel = inProcessHost(children, spawnPty)
     // A throttled report can arrive after disposal. Keep it in the originating test's maps.
     const messages = new Map<string, string>()
     const reports = new Map<string, TerminalInfo[]>()
@@ -74,6 +75,23 @@ describe('terminal host (real ptys)', () => {
     await waitUntil(() => expect(info('s1').running).toBe(false))
     expect(info('s1')).toMatchObject({ exitCode: 3, signal: null, error: null, busy: false })
     expect(manager.replay(t.id)).toBe(output.get(t.id))
+  })
+
+  it('keeps the verified agent directory when the path is replaced between validation and PTY spawn', async () => {
+    const previous = process.cwd()
+    setUp(undefined, (file, args, options) => {
+      renameSync(join(cwd, 'original'), join(cwd, 'moved'))
+      mkdirSync(join(cwd, 'original'))
+      return spawn(file, args, options)
+    })
+    const folder = join(cwd, 'original')
+    mkdirSync(folder)
+    let ended!: () => void
+    const exited = new Promise<void>((resolve) => (ended = resolve))
+    const t = manager.open('run:agent', 'agent', { ...SHELL, cwd: folder, cwdId: directoryIdentity(folder)! }, { cols: 80, rows: 24 }, ended)
+    expect(process.cwd()).toBe(previous)
+    manager.input(t.id, 'pwd -P\r')
+    await waitUntil(() => expect(output.get(t.id)).toContain(join(cwd, 'moved')), exited)
   })
 
   it('resizes the pty', async () => {

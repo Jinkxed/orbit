@@ -104,7 +104,7 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
     <form onSubmit={(e) => {
       e.preventDefault()
       void save.run(async () => {
-        const next = await bridge.savePolicy(scope, policy)
+        const next = await bridge.savePolicy(scope, policy, saved)
         setSaved(next)
         setPolicy(next)
         onSaved?.()

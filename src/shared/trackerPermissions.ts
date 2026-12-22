@@ -1,5 +1,6 @@
 import type { CliProvider } from './types'
 
+export const ROUTINE_ACTIONS = ['create', 'update', 'comment', 'close'] as const
 export const TRACKER_ACTIONS = {
   create: 'Create tickets',
   update: 'Update tickets',
@@ -43,7 +44,7 @@ export interface LinearStatuses {
 
 export interface TrackerBridge {
   policy(scope: TrackerScope): Promise<TrackerPolicy>
-  savePolicy(scope: TrackerScope, policy: TrackerPolicy): Promise<TrackerPolicy>
+  savePolicy(scope: TrackerScope, policy: TrackerPolicy, original: TrackerPolicy): Promise<TrackerPolicy>
   connection(): Promise<TrackerConnection | null>
   connect(key: string): Promise<TrackerConnection>
   disconnect(): Promise<void>

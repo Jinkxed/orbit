@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
@@ -7,7 +7,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from '../../src/main/folderGrant'
-import { dbPath } from '../../src/main/paths'
+import { dbPath, directoryIdentity } from '../../src/main/paths'
+import { launchDirectory } from '../../src/main/tickets/policy'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import type { NormalizedEvent } from '../../src/main/providers/types'
 import { KEEPER_ANSWER_MS } from '../../src/main/keeper/trust'
@@ -84,6 +85,51 @@ describe('RunSupervisor', () => {
     expect(getRun(db, run.id)?.nativeRef).toBe(`fake-${run.id}`)
     expect(run.title).toBe('Check the workbook for broken formulas…')
     expect(claude.callsOf('start')[0]?.cfg).toMatchObject({ model: DEFAULT_MODEL.claude.model, effort: 'high' })
+  })
+
+  it('rejects a project replacement during provider preparation before creating the session', async () => {
+    const folder = join(root, 'app')
+    mkdirSync(folder)
+    const start = claude.start.bind(claude)
+    claude.start = (...args) => {
+      renameSync(folder, folder + '-old')
+      mkdirSync(folder)
+      return start(...args)
+    }
+    const run = await sup.startRun('claude', msg('first'), { folder })
+    expect(run.error).toContain('folder changed')
+    expect(claude.sessionsCreated).toBe(0)
+    expect(launchDirectory(db, run.id)).toBeUndefined()
+  })
+
+  it.each(['send', 'terminal', 'voice'])('drops standing authorization when %s restarts elsewhere and the original folder returns', async (via) => {
+    const folder = join(root, 'project')
+    mkdirSync(folder)
+    const adapter = via === 'voice' ? codex : claude
+    const run = await sup.startRun(adapter.provider, msg('first'), { folder })
+    adapter.emit(run.id, { type: 'turn.completed' })
+    renameSync(folder, folder + '-old')
+    mkdirSync(folder)
+    const resume = adapter.resume.bind(adapter)
+    adapter.resume = (cfg, signal, beforeResume?: () => void) => {
+      beforeResume?.()
+      return resume(cfg, signal)
+    }
+    if (via === 'terminal') await sup.openTerminal(run.id)
+    else if (via === 'voice') await sup.holdForVoice(run.id, run.nativeRef!)
+    else await sup.continueRun(run.id, msg('new process'))
+    renameSync(folder, folder + '-other')
+    renameSync(folder + '-old', folder)
+    expect(launchDirectory(db, run.id)).toBeNull()
+  })
+
+  it('records the project on launch and never backfills an older live session from the path on resume', async () => {
+    const run = await sup.startRun('claude', msg('first'), { folder: root })
+    expect(launchDirectory(db, run.id)).toBe(directoryIdentity(root))
+    claude.emit(run.id, { type: 'turn.completed' })
+    db.prepare('DELETE FROM tracker_run_folders WHERE run_id = ?').run(run.id)
+    await sup.continueRun(run.id, msg('another turn'))
+    expect(launchDirectory(db, run.id)).toBeUndefined()
   })
 
   it('drivesSession: a running turn, or an idle run whose live process Orbit still holds (a background agent asking)', async () => {
@@ -1148,6 +1194,30 @@ describe('RunSupervisor', () => {
     stopped()
     await stop
     expect(getRun(db, run.id)).toMatchObject({ status: 'interrupted' })
+  })
+
+  it('binds a fresh Send again to its own directory after a stop during creation', async () => {
+    const folder = join(root, 'retry')
+    mkdirSync(folder)
+    const start = codex.start.bind(codex)
+    let late!: () => void
+    codex.start = async (_cfg, first) => {
+      late = first.beforeCreate!
+      first.beforeCreate?.()
+      throw new StoppedBeforeSendError()
+    }
+    const run = await sup.startRun('codex', msg('first'), { folder })
+    expect(launchDirectory(db, run.id)).toBe(directoryIdentity(folder))
+    renameSync(folder, folder + '-old')
+    mkdirSync(folder)
+    codex.start = start
+    expect(await sup.resolveDelivery(run.id, 'resend')).toEqual({ ok: true })
+    const replacement = directoryIdentity(folder)
+    expect(launchDirectory(db, run.id)).toBe(replacement)
+    renameSync(folder, folder + '-other')
+    renameSync(folder + '-old', folder)
+    expect(late).toThrow(StoppedBeforeSendError)
+    expect(launchDirectory(db, run.id)).toBe(replacement)
   })
 
   it("a Stop that keeps a run's first message from its session leaves it to Send again, as a fresh start (R5)", async () => {

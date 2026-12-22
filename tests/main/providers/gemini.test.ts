@@ -336,6 +336,7 @@ describe('GeminiAdapter', () => {
       const ws = tempDir('orbit-gemini-tools-ws-')
       expect(await run(asTool(ws, 'mcp_orbit_start_side_session'), false)).toEqual({ firstCard: 'mcp_orbit_start_side_session', answers: [] })
       expect(await run(asTool(ws, 'mcp_other_start_side_session'), true)).toEqual({ firstCard: 'mcp_other_start_side_session', answers: [] })
+      expect(await run(asTool(ws, 'mcp_orbit_request_project_tracker_approval'), true)).toEqual({ firstCard: 'mcp_orbit_request_project_tracker_approval', answers: [] })
       expect(await run(asTool(ws, 'mcp_orbit_complete_linear_ticket'), true)).toEqual({ firstCard: 'mcp_orbit_complete_linear_ticket', answers: [] })
     })
   })

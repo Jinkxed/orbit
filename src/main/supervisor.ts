@@ -67,8 +67,9 @@ import {
 } from './store/runs'
 import { cancelManagedReview } from './managedRequests'
 import { finishManagedTurn } from './store/managedAttempts'
-import { realOrSelf } from './paths'
+import { directoryKey, realOrSelf } from './paths'
 import { afterCommit, stmt, transaction } from './store/db'
+import { launchDirectory } from './tickets/policy'
 import { unlessAborted, waitAtMost, withDeadline } from './timeout'
 import { cannotGo, Outbox, shownReply, StopUnderWayError, type OutboxEntry } from './outbox'
 
@@ -105,8 +106,10 @@ export interface StartOptions {
 export const isFolder = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
 
 /** A run's folder can be moved or deleted between runs; say so instead of surfacing a raw spawn ENOENT. */
-export function assertFolder(folder: string): void {
-  if (!isFolder(folder)) throw new Error(`Folder not found: ${folder}`)
+export function assertFolder(folder: string): string {
+  const info = statSync(folder, { bigint: true, throwIfNoEntry: false })
+  if (!info?.isDirectory()) throw new Error(`Folder not found: ${folder}`)
+  return directoryKey(info)
 }
 
 /**
@@ -1104,7 +1107,7 @@ export class RunSupervisor {
       // Only the wait is cancelled, never the resume: a send in the meantime joins the same one.
       this.sharedTerminalStarts++
       try {
-        if (!isObserved(run)) await unlessAborted(adapter.resume(cfg), signal)
+        if (!isObserved(run)) await unlessAborted(adapter.resume(cfg, undefined, () => this.checkResumeFolder(cfg)), signal)
         return await this.terminalLaunch(adapter, cfg, signal)
       } finally {
         this.sharedTerminalStarts--
@@ -1187,7 +1190,9 @@ export class RunSupervisor {
   private async terminalLaunch(adapter: ProviderAdapter, cfg: RunConfig & { nativeRef: string }, signal: AbortSignal | undefined): Promise<TerminalLaunch> {
     const launching = adapter.terminalLaunch!(cfg)
     try {
-      return await unlessAborted(launching, signal)
+      const launch = await unlessAborted(launching, signal)
+      this.checkResumeFolder(cfg)
+      return launch
     } catch (err) {
       if (signal?.aborted) {
         launching.then(
@@ -1299,10 +1304,15 @@ export class RunSupervisor {
     const entry = message.command ? this.outbox.push(run.id, message, { stored: false }) : undefined
     const handle = this.outbox.sendSignal(run.id, entry)
     let ended: TurnEnd | null = null
+    let creating = true
     try {
-      this.enterFolder(run)
+      const guard = this.enterFolder(run, 'launch', () => {
+        beforeCreate?.()
+        // Codex preparation can finish after Stop and even after Send again has bound a new session.
+        if (!creating || handle.signal.aborted) throw new StoppedBeforeSendError()
+      })
       const outgoing = cfg.sessionTools ? delegationMessage(this.db, run, message, seq, this.opts) : message
-      const { nativeRef } = await this.adapters[run.provider].start(cfg, beforeWrite ? { ...outgoing, beforeWrite, beforeCreate } : outgoing, handle.signal)
+      const { nativeRef } = await this.adapters[run.provider].start(cfg, guard || beforeWrite ? { ...outgoing, beforeWrite, beforeCreate: guard } : outgoing, handle.signal)
       await this.syncLaunch(run.id, cfg)
       relink = this.requireRun(run.id).nativeRef !== nativeRef
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
@@ -1316,6 +1326,7 @@ export class RunSupervisor {
         throw markRecorded(err)
       }
     } finally {
+      creating = false
       handle.done()
     }
     this.broadcast(run.id, relink)
@@ -1606,7 +1617,7 @@ export class RunSupervisor {
       // Continuing reopens a failed or interrupted run.
       this.transition(run, 'running', { error: null, allowTerminal: true })
       this.broadcast(runId)
-      this.enterFolder(run)
+      const beforeResume = this.enterFolder(run, 'resume', beforeDelivery?.beforeResume)
       touched = true
       // A session taken back from another process: a child of Orbit's still holding it never saw what was written
       // there, so it is stopped and the resume reads the session afresh (a takeover waits for its jobs to end).
@@ -1616,7 +1627,7 @@ export class RunSupervisor {
       if (run.nativeRef) {
         const cfg = { ...this.configFor(run), nativeRef: run.nativeRef }
         const resumeSignal = beforeDelivery?.resumeSignal ? AbortSignal.any([signal, beforeDelivery.resumeSignal]) : signal
-        await adapter.resume(cfg, resumeSignal, beforeDelivery?.beforeResume)
+        await adapter.resume(cfg, resumeSignal, beforeResume)
         await this.syncLaunch(run.id, cfg)
       }
       // A Stop begun while the session was resumed (under way or done by now): the message must not reach the session.
@@ -1633,7 +1644,9 @@ export class RunSupervisor {
           beforeDelivery?.onDispatch?.(runId, recordedSeq)
           dispatched = true
         }
-        await adapter.send(runId, beforeDelivery ? { ...outgoing, beforeWrite, beforeCreate: beforeDelivery.beforeResume } : outgoing, signal)
+        const guarded = beforeDelivery ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
+          : run.provider === 'claude' ? { ...outgoing, beforeCreate: beforeResume } : outgoing
+        await adapter.send(runId, guarded, signal)
       }
       if (run.nativeRef) this.appHeld.delete(run.nativeRef)
       remote?.settle()
@@ -1886,7 +1899,7 @@ export class RunSupervisor {
       assertNotStopped(handle.signal)
       const run = this.requireRun(runId)
       const cfg = { ...this.configFor(run), nativeRef }
-      await this.adapters[run.provider].resume(cfg, handle.signal)
+      await this.adapters[run.provider].resume(cfg, handle.signal, () => this.checkResumeFolder(cfg))
       // A model, speed or effort picked while it resumed reaches it inside the hold.
       await this.syncLaunch(run.id, cfg)
       // A Stop that began meanwhile: refused, whether or not the adapter's resume read the signal.
@@ -2584,13 +2597,24 @@ export class RunSupervisor {
     })
   }
 
+  // A respawn elsewhere loses standing access even if the original folder later returns.
+  // Never infer a missing binding for a pre-upgrade keeper.
+  private checkResumeFolder({ runId, folder }: Pick<RunConfig, 'runId' | 'folder'>, directory?: string): void {
+    const original = launchDirectory(this.db, runId)
+    if (!original) return
+    if (!directory) {
+      try { directory = assertFolder(folder) } catch { /* No verifiable folder. */ }
+    }
+    if (directory !== original) stmt(this.db, 'UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(runId)
+  }
+
   /**
    * assertFolder for a run starting or resuming, then onFolderReached: Orbit got into its folder. A provider that runs
    * nowhere on this Mac (the dot) has no folder to enter.
    */
-  private enterFolder(run: Run): void {
-    if (!PROVIDER_TRAITS[run.provider].local) return
-    assertFolder(run.folder)
+  private enterFolder(run: Run, mode: 'launch' | 'resume', guard?: () => void): (() => void) | undefined {
+    if (!PROVIDER_TRAITS[run.provider].local) return guard
+    const directory = assertFolder(run.folder)
     // Remember aliases on entry. Retention must never crawl project directories at launch to resolve links.
     const real = realOrSelf(run.folder)
     if (real !== run.folder) {
@@ -2598,6 +2622,17 @@ export class RunSupervisor {
         WHERE retired = 0 AND run_id != ? AND (folder = ? OR instr(?, folder || '/') = 1)`).run(run.id, real, real)
     }
     this.notify('onFolderReached', run)
+    // Recheck after asynchronous provider preparation, immediately before a native session starts.
+    return () => {
+      if (assertFolder(run.folder) !== directory) throw new Error('The project folder changed during launch.')
+      guard?.()
+      if (mode === 'launch') {
+        // Send again can create a different native session for the same run.
+        stmt(this.db, 'INSERT OR REPLACE INTO tracker_run_folders (run_id, directory) VALUES (?, ?)').run(run.id, directory)
+      } else {
+        this.checkResumeFolder({ runId: run.id, folder: run.folder }, directory)
+      }
+    }
   }
 
   /** Tells a hook, after the writes committed; a hook that throws is logged and never reaches the run. */

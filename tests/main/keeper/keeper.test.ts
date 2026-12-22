@@ -128,6 +128,13 @@ async function detachDuringTurn(k: Started, a: Attached, ticks: number, ack?: nu
 }
 
 describe('claude keeper', () => {
+  it('does not spawn in a folder replaced during keeper startup', async () => {
+    await expect(startClaudeKeeper({
+      runId: randomUUID(), gen: newKeeperGen(), sessionId: SESSION, title: TITLE,
+      bin: FAKE_BIN, child: CHILD, cwd: home, cwdId: '0:0:0', jobsCheckMs: 60_000,
+    })).rejects.toThrow('folder changed')
+  })
+
   it('bounds the socket queue until the reader drains the replay, then sends live output and exit in order', async () => {
     const path = keeperSocket(randomUUID(), newKeeperGen())
     mkdirSync(join(home, 'run'), { recursive: true })

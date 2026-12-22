@@ -30,6 +30,7 @@ export interface TerminalSpec {
   file: string
   args: string[]
   cwd: string
+  cwdId?: string
   env: Record<string, string>
 }
 
@@ -236,7 +237,7 @@ export class TerminalManager {
     }
     this.starts++
     this.recs.set(id, rec)
-    host.post({ type: 'spawn', id, file: spec.file, args: spec.args, cwd: spec.cwd, env: spec.env, ...size })
+    host.post({ type: 'spawn', id, file: spec.file, args: spec.args, cwd: spec.cwd, cwdId: spec.cwdId, env: spec.env, ...size })
     this.changed(key)
     return { ...rec.info }
   }

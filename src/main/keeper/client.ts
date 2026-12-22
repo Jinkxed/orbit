@@ -4,7 +4,7 @@
  */
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, rmdirSync, rmSync } from 'node:fs'
+import { existsSync, rmdirSync, rmSync, statSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { connect, type Socket } from 'node:net'
 import { join, resolve } from 'node:path'
@@ -15,7 +15,7 @@ import { isMissing } from '../fsErrors'
 import { ensurePrivateDir, writeFileAtomicSync } from '../fsAtomic'
 import { parseJsonObject, readJsonObjectSync } from '../jsonl'
 import { lineSplitter } from '../lines'
-import { orbitHome } from '../paths'
+import { directoryKey, orbitHome } from '../paths'
 import { type ChildLike, readLastLines } from '../providers/common'
 import { sleep } from '../timeout'
 import { answering } from '../unixSocket'
@@ -101,6 +101,7 @@ export function spawnKept(opts: SpawnKeptOptions): KeptChild {
   const cfg: ClaudeKeeperConfig = { ...rest, title: clipTitle(rest.title), gen: newKeeperGen() }
   const refused = claudeConfigRefusal(cfg)
   if (refused) throw new Error(refused)
+  cfg.cwdId = directoryKey(statSync(cfg.cwd, { bigint: true }))
   const input = keeperInput(cfg)
   const dir = keeperDir(cfg.runId, cfg.gen)
   const sock = keeperSocket(cfg.runId, cfg.gen)

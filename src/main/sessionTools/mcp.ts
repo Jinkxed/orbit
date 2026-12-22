@@ -3,6 +3,7 @@
  * passes it on). It answers initialize, ping and tools/list itself and hands tools/call to the session tools. Pure:
  * the tools come in as SessionToolHandlers.
  */
+import { ROUTINE_ACTIONS, TRACKER_KINDS } from '../../shared/trackerPermissions'
 import { WORKER_ROLES } from '../../shared/delegation'
 import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
@@ -28,6 +29,7 @@ export interface SessionToolHandlers {
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
   trackerPolicy?(runId: string): string
+  projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   trackerWrite?(runId: string, action: 'create' | 'close', args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
@@ -85,6 +87,7 @@ const readManagedTool = (name: string, title: string, description: string, byId:
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 })
 
+export const PROJECT_APPROVAL_TOOL = 'request_project_tracker_approval'
 export const TRACKER_POLICY_TOOL = 'tracker_permissions'
 export const LINEAR_CREATE_TOOL = 'create_linear_ticket'
 export const LINEAR_COMPLETE_TOOL = 'complete_linear_ticket'
@@ -393,6 +396,21 @@ const trackerPolicyTool = {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
 
+const projectApprovalTool = {
+  name: PROJECT_APPROVAL_TOOL,
+  title: 'Request standing project tracker approval',
+  description: 'Ask once in Orbit to remember routine ticket actions for this exact project folder across sessions. Only propose the intended tracker and requested actions. Tell the user to review the Orbit dialog. Never call after a refusal or to change a destination. No ticket is written.',
+  inputSchema: {
+    type: 'object', required: ['kind', 'destination', 'actions'], additionalProperties: false,
+    properties: {
+      kind: { type: 'string', enum: TRACKER_KINDS },
+      destination: { type: 'string', maxLength: 160, description: 'Exact workspace and team, repository or ticket database.' },
+      actions: { type: 'array', items: { type: 'string', enum: ROUTINE_ACTIONS }, minItems: 1, maxItems: ROUTINE_ACTIONS.length },
+    },
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+}
+
 const trackerWriteTools = [
   {
     name: LINEAR_CREATE_TOOL, title: 'Create a Linear ticket',
@@ -443,7 +461,12 @@ const CODEX_GUI_LAUNCH =
 const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome?: boolean): McpServerSpec => ({
   name: SESSION_TOOLS_SERVER,
   instructions: (codexChrome ? CHROME_FALLBACK : '') + (codexChrome !== undefined ? CODEX_GUI_LAUNCH : '') + INSTRUCTIONS,
-  tools: [...TOOLS, ...(tools.trackerPolicy ? [trackerPolicyTool] : []), ...(tools.trackerWrite ? trackerWriteTools : [])],
+  tools: [
+    ...TOOLS,
+    ...(tools.trackerPolicy ? [trackerPolicyTool] : []),
+    ...(tools.projectApproval ? [projectApprovalTool] : []),
+    ...(tools.trackerWrite ? trackerWriteTools : []),
+  ],
   live: tools.live?.bind(tools, runId),
   call(name, args, signal) {
     if (name === START_TOOL) return tools.start(runId, args, signal)
@@ -454,6 +477,7 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers, codexChrome
     if (name === PLAN_TOOL && tools.draft) return tools.draft(runId, args, 'plan')
     if (name === DRAFT_TOOL && tools.draft) return tools.draft(runId, args)
     if (name === COST_TOOL) return tools.cost(runId)
+    if (name === PROJECT_APPROVAL_TOOL && tools.projectApproval) return tools.projectApproval(runId, args, signal)
     if (name === TRACKER_POLICY_TOOL && tools.trackerPolicy) return Promise.resolve(tools.trackerPolicy(runId))
     if (name === LINEAR_CREATE_TOOL || name === LINEAR_COMPLETE_TOOL) {
       return tools.trackerWrite?.(runId, name === LINEAR_CREATE_TOOL ? 'create' : 'close', args, signal) ?? null

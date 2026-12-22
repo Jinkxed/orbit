@@ -5,7 +5,7 @@
 
 /** What the main process asks of the host. */
 export type ToHost =
-  | { type: 'spawn'; id: string; file: string; args: string[]; cwd: string; env: Record<string, string>; cols: number; rows: number }
+  | { type: 'spawn'; id: string; file: string; args: string[]; cwd: string; cwdId?: string; env: Record<string, string>; cols: number; rows: number }
   | { type: 'visibility'; id: string; visible: boolean }
   | { type: 'input'; id: string; data: string }
   | { type: 'resize'; id: string; cols: number; rows: number }

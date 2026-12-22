@@ -100,7 +100,7 @@ export function createTrackerWriter({ db, seal, unseal, client = linearClient, c
     if (!run || !nativeRef || !isCliProvider(run.provider)) throw new Error('This session is not attached to a provider.')
     const session = { provider: run.provider, nativeRef }
     const sessionKey = sessionRefKey(run.provider, nativeRef)
-    const initial = effectiveTrackerPolicy(db, run.folder, session)
+    const initial = effectiveTrackerPolicy(db, run.folder, session, runId)
     if (initial.refused) throw new Error(REFUSAL)
     const decision = initial.rules[action]
     if (decision === 'deny') throw new Error('Orbit tracker permission is set to Deny for this action.')
@@ -110,7 +110,7 @@ export function createTrackerWriter({ db, seal, unseal, client = linearClient, c
     if (!saved) throw new Error('Orbit has no authorized native Linear connection. Connect in Tracker Permissions.')
     const stillAuthorized = () => {
       signal?.throwIfAborted()
-      const current = effectiveTrackerPolicy(db, run.folder, session)
+      const current = effectiveTrackerPolicy(db, run.folder, session, runId)
       if (current.refused) throw new Error(REFUSAL)
       const currentRun = getRun(db, runId)
       if (currentRun?.nativeRef !== nativeRef || currentRun.folder !== run.folder ||
@@ -219,11 +219,12 @@ export function createTrackerWriter({ db, seal, unseal, client = linearClient, c
         const includeSides = initial.rules.sides === 'allow'
         const approvedSides = new Map<string, { ref: SessionRef; revision: string }>()
         const sidePermission = (ref: SessionRef): string | null => {
-          const sideFolder = newestRunOf(db, ref.provider, ref.nativeRef)?.folder ??
+          const sideRun = newestRunOf(db, ref.provider, ref.nativeRef)
+          const sideFolder = sideRun?.folder ??
             stmt(db, 'SELECT folder FROM external_sessions WHERE provider = ? AND native_ref = ?').get(ref.provider, ref.nativeRef)?.folder
           if (!isCliProvider(ref.provider) || sideFolder !== run.folder) return null
-          const side = effectiveTrackerPolicy(db, run.folder, { provider: ref.provider, nativeRef: ref.nativeRef })
-          return !side.refused && side.rules.cost === 'allow' && side.rules.sides === 'allow' ? side.revision : null
+          const side = effectiveTrackerPolicy(db, run.folder, { provider: ref.provider, nativeRef: ref.nativeRef }, sideRun?.id)
+          return side.destination && !side.refused && side.rules.cost === 'allow' && side.rules.sides === 'allow' ? side.revision : null
         }
         stillAuthorized()
         const estimate = await sessionCostSnapshot(db, { ...run, nativeRef }, readUsage, {
