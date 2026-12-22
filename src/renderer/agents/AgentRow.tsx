@@ -1,20 +1,19 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, CircleMinus, CircleX, Clock3, ArrowRight } from 'lucide-react'
+import { ArrowUpRight, CalendarClock, Cloud, CircleMinus, CircleX, Clock3, ArrowRight } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo } from 'react'
 import { formatElapsed } from '../../shared/jobs'
 import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/standing'
 import { activity, type Summary } from './weekly'
 import { STANDING_SOURCES, scheduleInWords } from '../../shared/standing'
 import { formatWhen } from '../../shared/status'
-import { HOST, HOST_COLOR, HostMark, HostBadge } from '../board/brands'
+import { HOST, HOST_COLOR, HostMark, HostBadge, OrbitManagedMark } from '../board/brands'
 import boardStyles from '../board/Board.module.css'
-import { ColumnIcon } from '../board/status'
-import { groups, groupOf } from './overview'
+import { groupOf } from './overview'
 import { FoldToggle } from '../board/SessionCard'
 import { STATUS_LOOK } from '../board/look'
 import { sameData } from '../state/shareRows'
-import { useAction } from '../state/useAction'
+import { useCardState, type AgentCards } from './cardState'
 import styles from './Agents.module.css'
 import type { RunningJob } from './running'
 import { agoWords, nextWords } from './words'
@@ -90,10 +89,10 @@ function RunResult({ run, now, started, ago = true }: { run: AgentRun; now: numb
 }
 
 /** The out-arrow that opens something in its app or on the web, as a card's does. */
-function OpenButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick(): void }) {
+function OpenButton({ runId, label, disabled, onClick }: { runId: string; label: string; disabled: boolean; onClick(): void }) {
   return (
     <HoverTooltip content="Open" focusable={false}>
-      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={label} disabled={disabled} onClick={onClick} />
+      <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} data-card-action={runId} aria-label={label} disabled={disabled} onClick={onClick} />
     </HoverTooltip>
   )
 }
@@ -109,12 +108,13 @@ function GoToButton({ label, onClick }: { label: string; onClick(): void }) {
 
 /** The card opens details. The chevron toggles history and the host mark opens the provider. */
 export const AgentRow = memo(function AgentRow({
-  agent, summary, onDraft, inspect, detail,
+  agent, summary, onDraft, inspect, detail, cards,
   now,
   onOpen,
   onGoTo,
 }: {
   agent: StandingAgent
+  cards?: AgentCards
   summary: Summary
   inspect?(row: Summary): void
   detail?: boolean
@@ -123,8 +123,7 @@ export const AgentRow = memo(function AgentRow({
   onOpen(key: string, runId?: string): Promise<unknown>
   onGoTo(target: Pick<RunningJob, 'ref'>): void
 }) {
-  const [open, setOpen] = useState(false)
-  const { run, busy, error } = useAction()
+  const { ref, open, toggle, run, busy, error } = useCardState(agent.key, cards)
   // One run is the row's own last run: unfolding would only repeat it.
   const folds = agent.runs.length > 1
   const asOf = agent.freshness.kind === 'as-of' ? agent.freshness.at : null
@@ -137,10 +136,10 @@ export const AgentRow = memo(function AgentRow({
     </Text>
   )
   return (
-    <li className={styles.item} aria-label={agent.name} data-state={agent.state} data-land-key={detail ? undefined : agent.key}>
+    <li ref={ref} className={styles.item} aria-label={agent.name} data-state={agent.state} data-land-key={detail ? undefined : agent.key}>
       <div className={`${styles.row} ${styles.tile}`} data-state={group}>
         <div className={boardStyles.band}>
-          <ColumnIcon column={groups[group].column} spin={group === 'running'} />
+          <SourceIcon cloud={STANDING_SOURCES[agent.source].cloud} />
           {inspect ? <button className={styles.inspect} onClick={() => inspect(summary)}>{name}</button> : name}
           <span className={styles.spacer} />
           {!agent.session && agent.opens ? (
@@ -173,10 +172,10 @@ export const AgentRow = memo(function AgentRow({
           )}
         </div>
         {(agent.session || (!detail && (latest || folds))) && <div className={styles.sessionBar}>
-          {folds && <FoldToggle text="Recent runs" open={open} onToggle={() => setOpen(!open)} aria-label={`Runs of ${agent.name}`} />}
+          {folds && <FoldToggle text="Recent runs" open={open} onToggle={toggle} aria-label={`Runs of ${agent.name}`} />}
           {agent.session ? <button className={styles.latest} aria-label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session! })}>
             Open session <ArrowRight size={13} />
-          </button> : latest && <button className={styles.latest} disabled={busy} onClick={() => void run(() => onOpen(agent.key, latest.id))}>
+          </button> : latest && <button className={styles.latest} data-card-action="latest" disabled={busy} onClick={() => void run(() => onOpen(agent.key, latest.id))}>
             Latest run <ArrowUpRight size={13} />
           </button>}
         </div>}
@@ -188,7 +187,7 @@ export const AgentRow = memo(function AgentRow({
               <span>{formatWhen(r.at, now)}</span>
               <RunResult run={r} now={now} started={asOf === null} ago={false} />
               {r.opens && (
-                <OpenButton label={`Open the run of ${formatWhen(r.at, now)}`} disabled={busy} onClick={() => void run(() => onOpen(agent.key, r.id))} />
+                <OpenButton runId={r.id} label={`Open the run of ${formatWhen(r.at, now)}`} disabled={busy} onClick={() => void run(() => onOpen(agent.key, r.id))} />
               )}
             </li>
           ))}
@@ -203,6 +202,11 @@ export const AgentRow = memo(function AgentRow({
   )
 })
 
+export function SourceIcon({ cloud }: { cloud: boolean }) {
+  const Icon = cloud ? Cloud : CalendarClock
+  return <Icon size={14} color="var(--fg-secondary)" role="img" aria-label={cloud ? 'In the cloud' : '3rd Party Agents'} />
+}
+
 export function ProviderMark({ provider }: Pick<StandingAgent, 'provider'>) {
   return (
     <span className={styles.mark} style={{ color: HOST_COLOR[provider] }} title={HOST[provider]}>
@@ -211,11 +215,12 @@ export function ProviderMark({ provider }: Pick<StandingAgent, 'provider'>) {
   )
 }
 
-export const RunningRow = memo(function RunningRow({ job, now, onGoTo, onViewShift }: { job: RunningJob; now: number; onGoTo(job: RunningJob): void; onViewShift?(shiftRunId: string): void }) {
+export const RunningRow = memo(function RunningRow({ job, managed, now, onGoTo, onViewShift }: { job: RunningJob; managed?: boolean; now: number; onGoTo(job: RunningJob): void; onViewShift?(shiftRunId: string): void }) {
   const shift = job.shift
   return (
     <li className={`${styles.row} ${styles.tile}`} data-state="running" aria-label={`${job.label} in ${job.session}`}>
       <div className={boardStyles.band}>
+        {managed && <OrbitManagedMark size={16} alt="Orbit Managed" />}
         <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={job.label}>
           {job.label}
         </Text>

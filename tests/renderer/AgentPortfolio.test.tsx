@@ -82,6 +82,7 @@ it('combines Home filters, reviews only results since local Monday and recalcula
   click('Managed by Orbit')
   click('Anthropic only')
   expect(screen.queryByText('Reviewer')).toBeNull()
+  expect(screen.queryAllByRole('region')).toHaveLength(0)
   click('Anthropic only')
   fireEvent.click(screen.getByText('Reviewer'))
   expect(screen.getAllByRole('button', { name: /Open session for/ })[0]!.querySelector('svg')).toBeTruthy()
@@ -240,7 +241,7 @@ it('calculates portfolio ROI from totals, sorts by return and excludes incomplet
   expect(table.getAllByRole('rowheader').map(el => el.querySelector('button')?.textContent)).toEqual(['Agent 1', 'Agent 0', 'Agent 2'])
 })
 
-it('orders drafts, failures, live sessions, recent activity and idle cards by attention and filters across sources', async () => {
+it('groups all sources by status, marks managed cards and removes the last running card on an approval request', async () => {
   const { data, emit, byRun, boardChange, list, onGoTo } = mount()
   await screen.findByText('Reviewer')
   const add = (name: string) => {
@@ -256,20 +257,34 @@ it('orders drafts, failures, live sessions, recent activity and idle cards by at
   const live = outsideRow({ id: 'live', kind: 'run', lastActivityAt: new Date(now).toISOString(), lastTurn: 'in_progress', processRunning: true })
   byRun.set('live', live)
   await emit({ kind: 'portable' })
-  const cards = () => within(screen.getByRole('region', { name: 'Orbit Managed' })).getAllByRole('listitem').map(el => el.getAttribute('aria-label'))
-  const filter = (name: string) => fireEvent.click(within(screen.getByRole('group', { name: 'Filter by activity' })).getByRole('button', { name }))
-  expect(cards()).toEqual(['Failed', 'Draft', 'Active', 'Reviewer', 'Idle'])
+  const regions = () => screen.getAllByRole('region').map(el => el.getAttribute('aria-label'))
+  const cards = (name: string) => {
+    const section = within(screen.getByRole('region', { name }))
+    const items = section.getAllByRole('listitem').filter(el => el.hasAttribute('aria-label'))
+    expect(section.getByRole('heading', { name }).nextElementSibling).toHaveTextContent(String(items.length))
+    return items.map(el => el.getAttribute('aria-label'))
+  }
+  expect(regions()).toEqual(['Needs you', 'Running', 'Ran this week', 'Idle'])
+  expect(cards('Needs you')).toEqual(['Failed', 'Draft'])
+  expect(cards('Running')).toEqual(['Active'])
+  expect(cards('Ran this week')).toEqual(['Reviewer', 'Brief'])
+  expect(cards('Idle')).toEqual(['Idle'])
+  for (const name of ['Failed', 'Draft', 'Active', 'Reviewer', 'Idle']) {
+    const card = within(screen.getByRole('listitem', { name }))
+    expect(card.getByRole('img', { name: 'Orbit Managed' })).toBeVisible()
+  }
+  expect(within(screen.getByRole('listitem', { name: 'Brief' })).queryByRole('img', { name: 'Orbit Managed' })).toBeNull()
   expect(screen.getByRole('listitem', { name: 'Draft' })).toHaveTextContent('Needs you')
-  filter('Ran this week 2')
-  expect(cards()).toEqual(['Reviewer'])
-  expect(screen.getByText('Brief')).toBeVisible()
-  filter('Running 1')
-  expect(cards()).toEqual(['Active'])
-  expect(screen.queryByText('Brief')).toBeNull()
+  const active = within(screen.getByRole('listitem', { name: 'Active' }))
+  fireEvent.click(active.getByRole('button', { name: 'Sessions of Active' }))
+  const session = () => within(screen.getByRole('list', { name: 'Recent sessions of Active' })).getByRole('button')
+  session().focus()
+  expect(session()).toHaveFocus()
   byRun.set('live', { ...live, needsYou: true, waitingReason: 'approval' })
   boardChange()
-  filter('Needs you 3')
-  expect(cards()).toEqual(['Active', 'Failed', 'Draft'])
+  expect(regions()).toEqual(['Needs you', 'Ran this week', 'Idle'])
+  expect(session()).toHaveFocus()
+  expect(cards('Needs you')).toEqual(['Active', 'Failed', 'Draft'])
   expect(screen.getByText(/Approval ·/)).toBeVisible()
   fireEvent.click(screen.getByText('Review session'))
   expect(onGoTo).toHaveBeenCalledWith({ ref: { type: 'run', id: 'live' } })
@@ -349,14 +364,27 @@ it('sends Review session to the waiting child and clears the alert when the chil
   expect(screen.getByText('Latest session')).toBeVisible()
 })
 
+it('keeps the headline menu available when a session starts waiting for approval', async () => {
+  const { byRun, boardChange } = mount()
+  await screen.findByText('Reviewer')
+  const live = outsideRow({ id: 'r', kind: 'run', lastActivityAt: new Date(now).toISOString(), lastTurn: 'in_progress', processRunning: true })
+  byRun.set('r', live)
+  boardChange()
+  fireEvent.click(screen.getByRole('button', { name: /Headline metric for Reviewer/ }))
+  expect(screen.getByRole('listbox')).toHaveFocus()
+  byRun.set('r', { ...live, needsYou: true, waitingReason: 'approval' })
+  boardChange()
+  expect(within(screen.getByRole('region', { name: 'Needs you' })).getByRole('listbox')).toHaveFocus()
+})
+
 it('keeps quiet checks out of runs and distinguishes an unapproved revision from a paused schedule', async () => {
   const { data, emit } = mount()
   await screen.findByText('Reviewer')
   data.portfolio!.a = { ...snapshot, history: [{ ...attempt, outcome: 'quiet', runId: null }] }
   await emit({ kind: 'portable' })
-  const filters = within(screen.getByRole('group', { name: 'Filter by activity' }))
-  expect(filters.getByRole('button', { name: 'Idle 1' })).toBeVisible()
-  expect(filters.getByRole('button', { name: 'Ran this week 1' })).toBeVisible()
+  const section = (name: string) => screen.getByRole('region', { name })
+  expect(section('Idle')).toHaveTextContent('Reviewer')
+  expect(section('Ran this week')).toHaveTextContent('Brief')
   expect(screen.getByRole('listitem', { name: 'Reviewer' })).not.toHaveTextContent('1 run')
   data.portfolio!.a = { ...snapshot, history: [{ ...attempt, outcome: 'failed', runId: null }] }
   await emit({ kind: 'portable' })
@@ -364,7 +392,8 @@ it('keeps quiet checks out of runs and distinguishes an unapproved revision from
   expect(screen.getByRole('listitem', { name: 'Reviewer' })).not.toHaveTextContent('1 run')
   data.portfolio!.a = { ...snapshot, needsApproval: true }
   await emit({ kind: 'portable' })
-  expect(filters.getByRole('button', { name: 'Needs you 1' })).toBeVisible()
+  expect(section('Needs you')).toHaveTextContent('Reviewer')
+  expect(screen.queryByRole('region', { name: 'Idle' })).toBeNull()
   expect(screen.getByText('Latest session')).toBeVisible()
   fireEvent.click(screen.getByText('Review revision'))
   expect(screen.getByLabelText('Name')).toHaveValue('Reviewer')

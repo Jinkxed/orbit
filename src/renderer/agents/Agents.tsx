@@ -1,5 +1,6 @@
 import { weekBounds } from '../../shared/schedule'
 import { groups, groupOf, groupOrder, sessionReader, type Group } from './overview'
+import type { AgentCards } from './cardState'
 import { ManageButton, ManagedCard } from './ManagedCard'
 import type { OrbitBridge, OutsideRow, Provider } from '../../shared/types'
 import { HostFilter, matchesHost } from '../board/HostFilter'
@@ -10,7 +11,7 @@ import panel from '../thread/ConversationPanel.module.css'
 import rail from '../thread/SubagentsPanel.module.css'
 import { useManagedAgents, scheduleLabel } from './ManagedAgents'
 import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
-import { CalendarClock, Cloud, RefreshCw, FileUp, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
+import { RefreshCw, FileUp, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
 import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
@@ -21,7 +22,7 @@ import { ColumnHead, ColumnIcon } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import type { RunningJob, managedActivity } from './running'
-import { AgentRow, RunningRow } from './AgentRow'
+import { AgentRow, RunningRow, SourceIcon } from './AgentRow'
 import styles from './Agents.module.css'
 
 const orbitMark = <OrbitManagedMark size={20} />
@@ -61,10 +62,9 @@ const lastRunAt = (a: StandingAgent): number => (a.lastRun ? Date.parse(a.lastRu
  * (needs you, then failed, then next run), then the cloud runs newest first by their last run, as a list of runs reads.
  */
 const STANDING_SECTIONS = [
-  { label: '3rd Party Agents', icon: <CalendarClock size={14} aria-hidden color="var(--status-recent)" />, cloud: false, order: (rows: StandingAgent[]) => rows },
+  { label: '3rd Party Agents', cloud: false, order: (rows: StandingAgent[]) => rows },
   {
     label: 'In the cloud',
-    icon: <Cloud size={14} aria-hidden color="var(--fg-accent-blue)" />,
     cloud: true,
     order: (rows: StandingAgent[]) => rows.sort((a, b) => lastRunAt(b) - lastRunAt(a)),
   },
@@ -95,8 +95,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const [assumptions, showAssumptions] = useState(false)
   const start = useMemo(() => weekBounds(now, timeZone).start, [now, timeZone])
   const controls = useAssumptions(start)
-  const [filter, setFilter] = useState<Group | null>(null)
-  const reset = () => { setHost(null); setNative(false); setFilter(null) }
+  const reset = () => { setHost(null); setNative(false) }
   const [editorResult, setEditorResult] = useState<string>()
   const editing = !!managed.editor
   useEffect(() => {
@@ -123,8 +122,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const { list, editor } = managed
   const visible = (provider: Provider) => reveal || (!native && matchesHost(host, provider))
   const agents = standing?.agents.filter(a => visible(a.provider)) ?? []
-  const jobs = running.filter(job => visible(job.provider))
-  const problems = standing?.problems ?? []
+  const sourceErrors = editing ? [] : standing?.problems.map(p => `Couldn't read ${STANDING_SOURCES[p.source].name}: ${p.message}`) ?? []
   // A scoped patch keeps all other draft and snapshot objects. Reuse their summaries
   // until the week, clock, or assumptions change.
   const minute = Math.floor(now / 60000)
@@ -155,37 +153,43 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
     setROI(v === 'roi')
     showAssumptions(false)
   }
-  const active = showingROI || reveal ? null : filter
-  const counts = { 'needs-you': 0, running: jobs.length, ran: 0, idle: 0 }
   const readSessions = useMemo(() => sessionReader(cardNow), [cardNow])
-  const overview = !showingROI && !editing
-  const linked = managedWork?.running.length ? new Set<string>() : null
-  const managedCards = !overview ? [] : drafts.map(row => {
-    const sessions = readSessions(row, byRun, managedWork?.active)
-    if (linked) for (const session of sessions) linked.add(session.runId)
-    const group = groupOf(row, sessions)
-    counts[group]++
-    return { row, sessions, group }
-  }).filter(card => !active || active === card.group).sort((a, b) =>
-    groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group) ||
-    (b.row.snapshot?.history[0]?.at ?? 0) - (a.row.snapshot?.history[0]?.at ?? 0))
-  const providers = !overview ? agents : agents.filter(agent => {
-    const group = groupOf(byAgent.get(agent)!)
-    counts[group]++
-    return !active || active === group
-  })
-  // A live conversation survives archive. Keep it reachable from the badge without duplicating agent cards.
-  if (overview && linked && managedWork) {
-    for (const job of managedWork.running) {
-      if (!linked.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) {
-        jobs.push(job)
-        counts.running++
+  const sources = editing ? [] : STANDING_SECTIONS.map(({ label, cloud, order }) => ({
+    label, cloud, items: order(agents.filter(a => STANDING_SOURCES[a.source].cloud === cloud)),
+  }))
+  const [cardState] = useState<AgentCards>(() => new Map())
+  const cards: Record<Group, ReactNode[]> = { 'needs-you': [], running: [], ran: [], idle: [] }
+  if (!showingROI && !editing) {
+    const linked = managedWork?.running.length ? new Set<string>() : null
+    for (const row of drafts.sort((a, b) => (b.snapshot?.history[0]?.at ?? 0) - (a.snapshot?.history[0]?.at ?? 0))) {
+      const sessions = readSessions(row, byRun, managedWork?.active)
+      if (linked) for (const session of sessions) linked.add(session.runId)
+      const group = groupOf(row, sessions)
+      cards[group].push(
+        <ManagedCard key={row.id} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
+          onGoTo={actions.onGoTo} edit={managed.edit} open={choose} controls={controls} now={cardNow} timeZone={timeZone}
+          schedule={scheduleLabel(list.localSchedules?.[row.id])} />,
+      )
+    }
+    for (const { items, cloud } of sources) {
+      for (const agent of items) {
+        const row = byAgent.get(agent)!
+        cards[groupOf(row)].push(
+          <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
+            onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={cloud ? undefined : onDraft} />,
+        )
       }
     }
+    const addJob = (job: RunningJob, managed = false) => cards.running.push(
+      <RunningRow key={job.key} job={job} managed={managed} now={cardNow} onGoTo={actions.onGoTo} onViewShift={onViewShift && actions.onViewShift} />,
+    )
+    for (const job of running) if (visible(job.provider)) addJob(job)
+    // A live conversation survives archive. Keep it reachable without duplicating agent cards.
+    for (const job of managedWork?.running ?? []) {
+      if (!linked?.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) addJob(job, true)
+    }
   }
-  const showJobs = !showingROI && (!active || active === 'running') && jobs.length > 0
-  const managedCount = showingROI ? drafts.length : managedCards.length
-  const empty = standing && !managedCount && !providers.length && !problems.length && !showJobs
+  const empty = standing && !rows.length && !sourceErrors.length && !cards.running.length
   const result = editing && agents.find(a => a.key === (focus?.key ?? editorResult))
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
@@ -213,47 +217,33 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
                 aria-label="Refresh agents" aria-busy={refreshing} onClick={() => void refresh()} />
             </HoverTooltip>
           </div>
-          {[...new Set([...errors, ...refreshErrors, ...managed.errors, ...(controls.failed ? ['Could not save assumptions on this device.'] : [])])].map(error =>
+          {[...new Set([...errors, ...refreshErrors, ...managed.errors, ...sourceErrors, ...(controls.failed ? ['Could not save assumptions on this device.'] : [])])].map(error =>
             <Text key={error} variant="body-sm" tone="system-destructive" role="alert">{error}</Text>)}
           {result && <ul className={styles.rows} aria-label="Search result">
             <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} summary={byAgent.get(result)!} onDraft={onDraft} />
           </ul>}
           {editor}
           {!editing && <>
-            {!showingROI && (rows.length > 0 || jobs.length > 0) && (
-              <div role="group" aria-label="Filter by activity" className={styles.activityFilters}>
-                <Button size="sm" hierarchy="ghost" aria-pressed={!active} onClick={() => { setFilter(null); select(null) }}>All</Button>
-                {groupOrder.map(key =>
-                  <Button key={key} size="sm" hierarchy="ghost" aria-pressed={active === key}
-                    startIcon={<ColumnIcon column={groups[key].column} spin={key === 'running' && counts.running > 0} />}
-                    onClick={() => { setFilter(active === key ? null : key); select(null) }}>
-                    {groups[key].label} <span className={styles.count}>{counts[key]}</span>
-                  </Button>)}
-              </div>
-            )}
-            {empty && (host || native || active ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
+            {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
               : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
-            {bridge?.portable && <Section label="Orbit Managed" icon={orbitMark} count={managedCount}>
-              {showingROI && drafts.length > 0 ? <Scorecard rows={drafts} select={choose} /> :
-                <ul className={styles.rows}>
-                  {managedCards.map(({ row, sessions, group }) =>
-                    <ManagedCard key={row.id} sessions={sessions} group={group} row={row} selected={row === current}
-                      onGoTo={actions.onGoTo} edit={managed.edit} open={choose} controls={controls} now={cardNow} timeZone={timeZone}
-                      schedule={scheduleLabel(list.localSchedules?.[row.id])} />)}
-                </ul>}
-            </Section>}
-            {showingROI && agents.length > 0 && !drafts.length &&
-              <Text variant="body-sm" tone="secondary">Only Orbit Managed agents can report ROI. Providers share activity only.</Text>}
-            {STANDING_SECTIONS.map(({ label, icon, cloud, order }) => {
-              const items = order(providers.filter(a => STANDING_SOURCES[a.source].cloud === cloud))
-              const unread = problems.filter(p => STANDING_SOURCES[p.source].cloud === cloud)
-              return (items.length > 0 || unread.length > 0) && (
-                <Section key={label} label={label} icon={icon} count={items.length} note={showingROI ? 'Activity only' : undefined}>
+            {!showingROI ? groupOrder.map(group => {
+              const items = cards[group]
+              if (!items.length) return null
+              const { label, column } = groups[group]
+              return <Section key={group} label={label} icon={<ColumnIcon column={column} spin={group === 'running'} />} count={items.length}>
+                <ul className={styles.rows}>{items}</ul>
+              </Section>
+            }) : <>
+              {drafts.length > 0 && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length}>
+                <Scorecard rows={drafts} select={choose} />
+              </Section>}
+              {agents.length > 0 && !drafts.length &&
+                <Text variant="body-sm" tone="secondary">Only Orbit Managed agents can report ROI. Providers share activity only.</Text>}
+              {sources.map(({ label, cloud, items }) => items.length > 0 && (
+                <Section key={label} label={label} icon={<SourceIcon cloud={cloud} />} count={items.length} note="Activity only">
                   <ul className={styles.rows}>
                     {items.map(a => {
                       const summary = byAgent.get(a)!
-                      if (!showingROI) return <AgentRow key={a.key} agent={a} now={cardNow} onOpen={actions.onOpen}
-                        onGoTo={actions.onGoTo} summary={summary} inspect={choose} onDraft={cloud ? undefined : onDraft} />
                       return <li key={a.key}>
                         <button className={styles.providerActivity} onClick={() => choose(summary)}>
                           <span style={{ color: HOST_COLOR[a.provider] }} title={HOST[a.provider]}><HostMark provider={a.provider} size={15} /></span>
@@ -262,18 +252,10 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
                         </button>
                       </li>
                     })}
-                    {unread.map(p => <li key={p.source}>
-                      <Text variant="body-sm" tone="system-destructive">Couldn't read {STANDING_SOURCES[p.source].name}: {p.message}</Text>
-                    </li>)}
                   </ul>
                 </Section>
-              )
-            })}
-            {showJobs && <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={jobs.length}>
-              <ul className={styles.rows}>
-                {jobs.map(job => <RunningRow key={job.key} job={job} now={cardNow} onGoTo={actions.onGoTo} onViewShift={onViewShift && actions.onViewShift} />)}
-              </ul>
-            </Section>}
+              ))}
+            </>}
           </>}
         </div>
       </div>

@@ -48,8 +48,8 @@ export function HostMark({ provider, size = 13 }: { provider: HostKey; size?: nu
   )
 }
 
-export function OrbitManagedMark({ size = 13 }: { size?: number }) {
-  return <img src={orbitIcon} alt="" width={size} height={size} />
+export function OrbitManagedMark({ size = 13, alt = '' }: { size?: number; alt?: string }) {
+  return <img src={orbitIcon} alt={alt} width={size} height={size} />
 }
 
 /** The host's mark with its name for screen readers, where the mark stands alone for the host (a run's route, else its provider). */

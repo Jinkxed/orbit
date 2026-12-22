@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo } from 'react'
 import { Button, DropdownSelect, HoverTooltip, Text } from '@orbit/design-system'
 import { ArrowRight, Clock3, Folder, Settings2 } from 'lucide-react'
 import type { SessionRef } from '../../shared/thread'
@@ -6,13 +6,14 @@ import { folderName } from '../../shared/folders'
 import type { AgentDraft } from '../../shared/portableAgents'
 import { plural } from '../../shared/text'
 import { FoldToggle } from '../board/SessionCard'
-import { ColumnIcon } from '../board/status'
+import { OrbitManagedMark } from '../board/brands'
+import { useCardState, type AgentCards } from './cardState'
 import { ProviderMark } from './AgentRow'
 import boardStyles from '../board/Board.module.css'
 import side from '../board/sideSessions.module.css'
 import { managedDate } from './ManagedScheduleFields'
 import { OUTCOME } from './ManagedRunHistory'
-import { groups, type Group, type RecentSession } from './overview'
+import type { Group, RecentSession } from './overview'
 import { activity, dollars, hours, outcomes, type Controls, type Summary } from './weekly'
 import { agoWords } from './words'
 import styles from './Agents.module.css'
@@ -23,18 +24,18 @@ export function ManageButton({ label = 'Manage agent', onClick }: { label?: stri
   </HoverTooltip>
 }
 
-export const ManagedCard = memo(function ManagedCard({ row, controls, now, timeZone, schedule, selected, open, onGoTo, edit, group, sessions }: {
-  row: Summary; controls: Controls; now: number; timeZone: string; schedule: string; selected: boolean
+export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now, timeZone, schedule, selected, open, onGoTo, edit, group, sessions }: {
+  cards: AgentCards; row: Summary; controls: Controls; now: number; timeZone: string; schedule: string; selected: boolean
   open(row: Summary): void; onGoTo(target: { ref: SessionRef }): void; edit(draft: AgentDraft): void
   group: Group; sessions: RecentSession[]
 }) {
-  const [expanded, expand] = useState(false)
+  const { ref, open: expanded, toggle } = useCardState(row.id, cards)
   const { draft, snapshot } = row
   if (!draft) return null
   const title = <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
-  if (!snapshot) return <li className={styles.item} aria-label={row.name}>
+  if (!snapshot) return <li ref={ref} className={styles.item} aria-label={row.name}>
     <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state="needs-you" onClick={() => edit(draft)}>
-      <span className={boardStyles.band}><ColumnIcon column="needs_you" />{title}</span>
+      <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
       <span className={styles.goal}>{draft.definition.instructions}</span>
       <span className={styles.summary}>{schedule} · r{draft.revision}</span>
       <span className={styles.sessionBar}>Needs you <strong>Review draft <ArrowRight size={14} /></strong></span>
@@ -54,10 +55,10 @@ export const ManagedCard = memo(function ManagedCard({ row, controls, now, timeZ
       : latest.outcome === 'completed' ? 'Completed' : OUTCOME[latest.outcome]
   )
   const age = (at: number) => agoWords(new Date(at).toISOString(), now)
-  return <li className={styles.item} aria-label={row.name}>
+  return <li ref={ref} className={styles.item} aria-label={row.name}>
     <div className={`${styles.card} ${styles.tile}`} data-state={group} data-selected={selected}>
       <div className={boardStyles.band}>
-        <ColumnIcon column={groups[group].column} spin={group === 'running'} />
+        <OrbitManagedMark size={16} alt="Orbit Managed" />
         <button className={styles.inspect} onClick={() => open(row)}>
           {title}
         </button>
@@ -80,9 +81,9 @@ export const ManagedCard = memo(function ManagedCard({ row, controls, now, timeZ
       </div>
       <div className={styles.sessionBar}>
         {target ? <>
-          <FoldToggle text={plural(sessions.length, 'session', 'sessions')} open={expanded} onToggle={() => expand(!expanded)}
+          <FoldToggle text={plural(sessions.length, 'session', 'sessions')} open={expanded} onToggle={toggle}
             aria-label={`Sessions of ${row.name}`} />
-          <button className={styles.latest} onClick={() => openSession(target)} title={target.title || managedDate(target.at, timeZone)}>
+          <button className={styles.latest} data-card-action="session" onClick={() => openSession(target)} title={target.title || managedDate(target.at, timeZone)}>
             {waiting ? 'Review session' : target.running ? 'Open session' : 'Latest session'} <ArrowRight size={13} />
           </button>
         </> : <span>No linked sessions</span>}
@@ -90,7 +91,7 @@ export const ManagedCard = memo(function ManagedCard({ row, controls, now, timeZ
     </div>
     {expanded && sessions.length > 0 && <ul className={styles.runs} aria-label={`Recent sessions of ${row.name}`}>
       {sessions.map(s => <li key={s.runId} className={side.row}>
-        <button className={side.title} onClick={() => onGoTo({ ref: { type: 'run', id: s.runId } })} title={managedDate(s.at, timeZone)}>
+        <button data-card-action={s.runId} className={side.title} onClick={() => onGoTo({ ref: { type: 'run', id: s.runId } })} title={managedDate(s.at, timeZone)}>
           <Text as="span" variant="body-sm" className={boardStyles.titleLine}>{s.title || managedDate(s.at, timeZone)}</Text>
         </button>
         <Text as="span" variant="body-xs" tone="tertiary">{s.waiting || (s.running ? 'Running' : age(s.at))}</Text>
@@ -113,7 +114,7 @@ function Headline({ row, controls }: { row: Summary; controls: Controls }) {
   if (row.net !== null) options.push({ value: 'net', label: dollars(row.net) + ' est. net value' })
   const metric = controls.values.metrics?.[row.id]
   const fallback = row.cost !== null ? 'cost' : row.runtime !== null ? 'runtime' : row.useful ? 'outcomes' : 'activity'
-  return <DropdownSelect className={styles.metric} size="xs" name={'Headline metric for ' + row.name} options={options}
+  return <DropdownSelect data-card-action="metric" className={styles.metric} size="xs" name={'Headline metric for ' + row.name} options={options}
     value={metric && options.some(o => o.value === metric) ? metric : fallback}
     onValueChange={next => controls.metric(row.id, next)} />
 }

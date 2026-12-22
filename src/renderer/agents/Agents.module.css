@@ -140,7 +140,6 @@
   align-items: start;
 }
 .item { min-width: 0; }
-.section:has(> .rows:empty) { display: none; }
 .tile {
   --card-status: var(--agent-color);
   --band-height: 36px;
@@ -206,13 +205,6 @@
 .summary > span:last-child { white-space: nowrap; }
 .signal { color: var(--fg-secondary); }
 .tile:is([data-state='running'], [data-state='needs-you']) .signal { color: var(--agent-color); }
-.activityFilters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--gap-md);
-}
-.activityFilters [aria-pressed='true'] { background: var(--bg-interactive-ghost-focus); }
-.count { color: var(--fg-tertiary); margin-left: var(--gap-xs); font-variant-numeric: tabular-nums; }
 .sessionBar {
   display: flex;
   align-items: center;
