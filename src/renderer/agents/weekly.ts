@@ -56,7 +56,11 @@ export function summarize(entry: Entry, start: number, now: number, values: Assu
   // A provider can report a new trigger before that run reaches its history listing.
   const recent = new Map(external?.runs.map(run => [run.id, run]))
   if (external?.lastRun && !recent.has(external.lastRun.id)) recent.set(external.lastRun.id, external.lastRun)
-  const count = external ? [...recent.values()].filter(r => Date.parse(r.at) >= start && Date.parse(r.at) <= now).length : attempts.length
+  const thisWeek = [...recent.values()].filter(r => Date.parse(r.at) >= start && Date.parse(r.at) <= now)
+  const count = external ? thisWeek.length : attempts.length
+  // Keep checks in the bounded accounting history, but only label executions as runs.
+  const runs = external ? thisWeek.filter(r => r.result !== 'skipped').length
+    : attempts.filter(a => !a.notDispatched && a.runId && a.outcome !== 'quiet' && a.outcome !== 'filtered').length
   const partial = count >= STANDING_RUNS_MAX
   const useful = attempts.filter(a => a.outcome === 'completed' && values.useful[a.id] === a.at).length
   const minutes = values.minutes[id] ?? 0
@@ -69,7 +73,7 @@ export function summarize(entry: Entry, start: number, now: number, values: Assu
   const roi = returnOnCost(net, cost)
   const reason = partial ? 'Partial history' : external ? 'Provider history only' : !count ? 'No attempts this week'
     : !minutes ? 'Set minutes saved' : cost === null ? 'Cost unavailable' : null
-  return { ...entry, attempts, count, partial, useful, minutes, cost, runtime, saved, net, roi, reason }
+  return { ...entry, attempts, count, runs, partial, useful, minutes, cost, runtime, saved, net, roi, reason }
 }
 
 export function returnOnCost(net: number | null, cost: number | null) {
@@ -79,5 +83,8 @@ export function returnOnCost(net: number | null, cost: number | null) {
 export const hours = (ms: number | null) => ms === null ? '—' : formatHours(ms)
 export const dollars = (usd: number | null) => usd === null ? '—' : formatUsd(usd)
 export const outcomes = (n: number) => n === 1 ? '1 useful outcome' : `${n} useful outcomes`
-export const activity = (s: Summary) => s.partial ? `${s.count} recent attempts`
-  : s.count ? `${s.count} ${s.count === 1 ? 'attempt' : 'attempts'}` : 'No attempts this week'
+export function activity(s: Summary, noun: 'attempt' | 'run' = 'attempt') {
+  const count = noun === 'run' ? s.runs : s.count
+  if (!count) return s.partial ? `No recent ${noun}s` : `No ${noun}s this week`
+  return `${count} ${s.partial ? 'recent ' : ''}${noun}${count === 1 ? '' : 's'}`
+}

@@ -34,7 +34,7 @@ import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
 import { ForYou } from './foryou/ForYou'
 import { Agents, type AgentsProps } from './agents/Agents'
-import { liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
+import { managedActivity, liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
 import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { Sites } from './sites/Sites'
@@ -304,9 +304,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
   // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
-  const sessionName = useMemo(() => {
-    const names = new Map(boardRows.map((r) => [r.cardKey, rowTitle(r).trim() || null]))
-    return (link: OrbitLink) => names.get(sessionCardKey(link.provider, link.ref)) ?? null
+  const { sessionName, byRun } = useMemo(() => {
+    const names = new Map<string, string | null>()
+    const byRun = new Map<string, OutsideRow>()
+    for (const row of boardRows) {
+      names.set(row.cardKey, rowTitle(row).trim() || null)
+      if (row.kind === 'run') byRun.set(row.id, row)
+    }
+    const sessionName = (link: OrbitLink) => names.get(sessionCardKey(link.provider, link.ref)) ?? null
+    return { sessionName, byRun }
   }, [boardRows])
   // A minute tick, so cards (and their pinned tabs) age into their next column with nothing else changing.
   const [tick, setTick] = useState(0)
@@ -335,9 +341,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     return shiftError ? [...(rowErrors ?? []), shiftError] : rowErrors
   }
   // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use,
-  // and every shift item at work. Read on every view, for the tab's count: those and the standing agents running live.
-  const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(boardRows, shifts?.active ?? [])], [boardRows, now, shifts])
-  const agentsCount = running.length + liveRunningAgents(orbit.standing, running)
+  // and every shift item at work. The tab also counts live standing agents and Orbit Managed turns.
+  const managedWork = useMemo(() => managedActivity(families), [families])
+  const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(byRun, shifts?.active ?? [])], [boardRows, now, byRun, shifts])
+  const agentsCount = managedWork.running.length + running.length + liveRunningAgents(orbit.standing, running)
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   // Keep one measurement for the visit, including replies that change the thread
@@ -911,6 +918,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onDraft={draftAgent}
                         standing={orbit.standing}
                         errors={orbit.standingErrors}
+                        byRun={byRun}
+                        managedWork={managedWork}
                         running={running}
                         now={now}
                         onRefresh={refreshAgents}

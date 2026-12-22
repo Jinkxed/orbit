@@ -101,6 +101,7 @@ export function onRollback(db: DatabaseSync, undo: () => void): void {
  * database. Tables new since then are created whole from schema.sql, the source of truth.
  */
 const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
+  { column: 'started_by_managed_agent', decl: 'INTEGER NOT NULL DEFAULT 0' },
   { column: 'generated_title', decl: 'TEXT' },
   { column: 'recovery_checked_at', decl: 'INTEGER' },
   { column: 'followups_through', decl: 'TEXT' },
@@ -307,13 +308,24 @@ export function migrate(db: DatabaseSync): void {
   db.prepare("INSERT OR IGNORE INTO shift_groups (id, name, kind, created_at) VALUES (?, 'Night shift', 'night', 0)").run(NIGHT_GROUP_ID)
   transaction(db, () => {
     indexPluginReferences(db)
-    const backfillRuns = !columnNames(db, 'runs').has('agent_started')
+    const runs = columnNames(db, 'runs')
+    const backfillRuns = !runs.has('agent_started')
     const backfillSessions = !columnNames(db, 'external_sessions').has('agent_started')
     addMissingColumns(db, 'runs', ADDED_RUN_COLUMNS)
     addMissingColumns(db, 'external_sessions', ADDED_EXTERNAL_COLUMNS)
     // A parent link in Orbit also covers user-created branches. Only backfill recorded agent launches.
     if (backfillRuns) db.exec(`UPDATE runs SET agent_started = 1 WHERE id IN (
       SELECT run_id FROM delegation_workers UNION SELECT run_id FROM directed_child_projects UNION SELECT run_id FROM side_workspaces
+    )`)
+    // The first dispatch can age out after ten checks. For a persistent session, corroborate a
+    // retained link with the first prompt's delivery guard. A schedule association alone isn't proof.
+    if (!runs.has('started_by_managed_agent')) db.exec(`UPDATE runs SET started_by_managed_agent = 1 WHERE origin = 'orbit' AND id IN (
+      SELECT run_id FROM managed_attempts WHERE after_seq = 1 OR message_seq = 1
+      UNION
+      SELECT e.run_id FROM events e WHERE e.seq = 1 AND e.type = 'message' AND e.run_id IN (
+        SELECT run_id FROM managed_attempts WHERE run_id IS NOT NULL
+        UNION SELECT json_extract(binding, '$.runId') FROM managed_runs
+      ) AND json_extract(e.payload, '$.role') = 'user' AND json_extract(e.payload, '$.requiresFreshInputs') = 1
     )`)
     // Keep desktop_awaiting until the provider refreshes it. It may represent an open approval.
     if (backfillSessions) db.exec(`UPDATE external_sessions SET agent_started = 1

@@ -271,7 +271,7 @@ export function runRows(
   const rowByRef = sharedRefs ?? (!needsParent ? new Map<string, string>()
     : runIds ? parentRows(db, runs.map(r => r.parentRef), dot) : boardRowsByRef(db))
   const shifts = placementOnly ? null : shiftLinks(db, Date.now(), runIds)
-  return runs.map(({ run, instruction, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
+  return runs.map(({ run, instruction, startedByManagedAgent, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
     const at = placementOnly ? null : work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
     const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
@@ -292,6 +292,7 @@ export function runRows(
       id: run.id,
       kind: 'run',
       provider: run.provider,
+      ...(startedByManagedAgent ? { startedByManagedAgent } : {}),
       ...routeField(run),
       title: boardRunTitle(run, firstMessage),
       ...(boardRunUntitled(run) ? { instructionTitle: true as const } : {}),

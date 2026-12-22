@@ -1,5 +1,6 @@
 import { HoverTooltip, VisuallyHidden } from '@orbit/design-system'
 import { GitBranch } from 'lucide-react'
+import orbitIcon from '../../../build/AppIcon.icon/Assets/Vortex.svg'
 import { COMPANY_OF } from '../../shared/agents'
 import { type ModelRoute, OPENROUTER_NAME } from '../../shared/openrouter'
 import type { Provider, Worktree } from '../../shared/types'
@@ -45,6 +46,10 @@ export function HostMark({ provider, size = 13 }: { provider: HostKey; size?: nu
       <path d={PATHS[provider]} />
     </svg>
   )
+}
+
+export function OrbitManagedMark({ size = 13 }: { size?: number }) {
+  return <img src={orbitIcon} alt="" width={size} height={size} />
 }
 
 /** The host's mark with its name for screen readers, where the mark stands alone for the host (a run's route, else its provider). */

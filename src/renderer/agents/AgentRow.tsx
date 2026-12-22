@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
-import { ArrowUpRight, ChevronRight, CircleMinus, CircleX, Clock3, PauseCircle, ArrowRight } from 'lucide-react'
+import { ArrowUpRight, CircleMinus, CircleX, Clock3, ArrowRight } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { memo, useState } from 'react'
 import { formatElapsed } from '../../shared/jobs'
@@ -9,7 +9,9 @@ import { STANDING_SOURCES, scheduleInWords } from '../../shared/standing'
 import { formatWhen } from '../../shared/status'
 import { HOST, HOST_COLOR, HostMark, HostBadge } from '../board/brands'
 import boardStyles from '../board/Board.module.css'
-import { StatusIcon } from '../board/status'
+import { ColumnIcon } from '../board/status'
+import { groups, groupOf } from './overview'
+import { FoldToggle } from '../board/SessionCard'
 import { STATUS_LOOK } from '../board/look'
 import { sameData } from '../state/shareRows'
 import { useAction } from '../state/useAction'
@@ -113,7 +115,7 @@ export const AgentRow = memo(function AgentRow({
   onGoTo,
 }: {
   agent: StandingAgent
-  summary?: Summary
+  summary: Summary
   inspect?(row: Summary): void
   detail?: boolean
   onDraft?: (text: string) => void
@@ -127,6 +129,8 @@ export const AgentRow = memo(function AgentRow({
   const folds = agent.runs.length > 1
   const asOf = agent.freshness.kind === 'as-of' ? agent.freshness.at : null
   const paused = agent.enabled === false
+  const group = groupOf(summary)
+  const latest = agent.runs.find(r => r.opens && r.id === agent.lastRun?.id)
   const name = (
     <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={agent.name}>
       {detail ? STANDING_SOURCES[agent.source].name : agent.name}
@@ -134,17 +138,12 @@ export const AgentRow = memo(function AgentRow({
   )
   return (
     <li className={styles.item} aria-label={agent.name} data-state={agent.state} data-land-key={detail ? undefined : agent.key}>
-      <div className={`${styles.row} ${styles.tile}`} data-state={agent.state}>
+      <div className={`${styles.row} ${styles.tile}`} data-state={group}>
         <div className={boardStyles.band}>
-          {paused ? <PauseCircle size={14} /> : agent.state === 'failed' ? <ResultMark result="failed" />
-            : <StatusIcon status={agent.state === 'running' ? 'working' : agent.state === 'needs-you' ? 'needs_you' : 'ready'} />}
-          {inspect && summary ? <button className={styles.inspect} onClick={() => inspect(summary)}>{name}</button> : name}
-          {folds && !detail && <Button hierarchy="ghost" size="xs" iconOnly aria-expanded={open} aria-label={`Runs of ${agent.name}`}
-            startIcon={<ChevronRight className={open ? styles.chevronOpen : styles.chevron} />} onClick={() => setOpen(!open)} />}
+          <ColumnIcon column={groups[group].column} spin={group === 'running'} />
+          {inspect ? <button className={styles.inspect} onClick={() => inspect(summary)}>{name}</button> : name}
           <span className={styles.spacer} />
-          {agent.session ? (
-            <GoToButton label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session! })} />
-          ) : agent.opens ? (
+          {!agent.session && agent.opens ? (
             <HoverTooltip content={`Open in ${STANDING_SOURCES[agent.source].name}`} focusable={false}>
               <Button hierarchy="ghost" iconOnly size="xs" aria-label={`Open ${agent.name}`} disabled={busy}
                 style={{ color: HOST_COLOR[agent.provider] }} startIcon={<HostMark provider={agent.provider} size={16} />}
@@ -159,7 +158,7 @@ export const AgentRow = memo(function AgentRow({
         </div>
         <div className={styles.summary}>
           {agent.lastRun ? <RunResult run={agent.lastRun} now={now} started={asOf === null} /> : <span>Not run yet</span>}
-          {summary && summary.count > 0 && <span>{activity(summary)}</span>}
+          {summary.count > 0 && !agent.session && <span>{activity(summary, 'run')}</span>}
         </div>
         <div className={styles.footer}>
           {asOf ? <span title={agent.nextRunAt ? `Next run ${formatWhen(agent.nextRunAt, now)}` : undefined}>as of {agoWords(asOf, now)}</span>
@@ -173,6 +172,14 @@ export const AgentRow = memo(function AgentRow({
             </Button>
           )}
         </div>
+        {(agent.session || (!detail && (latest || folds))) && <div className={styles.sessionBar}>
+          {folds && <FoldToggle text="Recent runs" open={open} onToggle={() => setOpen(!open)} aria-label={`Runs of ${agent.name}`} />}
+          {agent.session ? <button className={styles.latest} aria-label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session! })}>
+            Open session <ArrowRight size={13} />
+          </button> : latest && <button className={styles.latest} disabled={busy} onClick={() => void run(() => onOpen(agent.key, latest.id))}>
+            Latest run <ArrowUpRight size={13} />
+          </button>}
+        </div>}
       </div>
       {(open || (detail && folds)) && (
         <ul className={styles.runs} aria-label={`Recent runs of ${agent.name}`}>
@@ -196,7 +203,7 @@ export const AgentRow = memo(function AgentRow({
   )
 })
 
-function ProviderMark({ provider }: Pick<StandingAgent, 'provider'>) {
+export function ProviderMark({ provider }: Pick<StandingAgent, 'provider'>) {
   return (
     <span className={styles.mark} style={{ color: HOST_COLOR[provider] }} title={HOST[provider]}>
       <HostBadge provider={provider} />

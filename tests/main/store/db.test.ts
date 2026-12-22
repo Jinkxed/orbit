@@ -586,7 +586,7 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     'r-opinion': { done_at: expect.any(Number) },
   }
   const runs = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
-  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, done_revision: 0, agent_started: 0, fast_known: 0, extra_folders: null, ...changed[r['id'] as string] })))
+  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, done_revision: 0, agent_started: 0, started_by_managed_agent: 0, fast_known: 0, extra_folders: null, ...changed[r['id'] as string] })))
   expect(runs.find((r) => (r as { id: string }).id === 'r-memo')).toMatchObject({ waits_on_you_at: 1500, done_at: null })
   expect(runs.map((r) => [(r as { rowid: number }).rowid, (r as { id: string }).id, (r as { instruction: string }).instruction])).toEqual([
     [10, 'r-memo', 'Draft the quokkafish memo'],
@@ -651,6 +651,39 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
 }
 
 describe('store', () => {
+  it('backfills managed starts and persistent sessions with first-prompt evidence and keeps them after archive', () => {
+    const old = openDb(dbPath())
+    old.exec(`ALTER TABLE runs DROP COLUMN started_by_managed_agent;
+      INSERT INTO runs (id, provider, status, instruction) VALUES
+        ('settled-start', 'claude', 'idle', 'Check'),
+        ('pending-start', 'claude', 'running', 'Check'),
+        ('continued', 'claude', 'idle', 'Check'),
+        ('persistent', 'claude', 'idle', 'Check'),
+        ('associated', 'claude', 'idle', 'Check');
+      INSERT INTO events (run_id, seq, type, payload, at) VALUES
+        ('persistent', 1, 'message', '{"role":"user","requiresFreshInputs":true}', 1);
+      INSERT INTO managed_runs (agent_id, binding) VALUES ('example-agent', '{"runId":"associated"}');
+      INSERT INTO managed_attempts (id, agent_id, folder, at, trigger, outcome, run_id, message_seq, after_seq) VALUES
+        ('first', 'example-agent', '/example', 1, 'manual', 'completed', 'settled-start', NULL, 1),
+        ('pending', 'example-agent', '/example', 2, 'scheduled', 'starting', 'pending-start', 1, 2),
+        ('persistent', 'example-agent', '/example', 4, 'scheduled', 'completed', 'persistent', NULL, 9),
+        ('later', 'example-agent', '/example', 3, 'scheduled', 'completed', 'continued', NULL, 4)`)
+    old.close()
+
+    const marked = (db: DatabaseSync) => runRows(db, HOME, [], { placementOnly: true })
+      .filter(row => row.startedByManagedAgent).map(row => row.id).sort()
+    const db = openDb(dbPath())
+    expect(marked(db)).toEqual(['pending-start', 'persistent', 'settled-start'])
+    db.exec('DELETE FROM managed_runs')
+    db.close()
+    const reopened = openDb(dbPath())
+    try {
+      expect(marked(reopened)).toEqual(['pending-start', 'persistent', 'settled-start'])
+    } finally {
+      reopened.close()
+    }
+  })
+
   it('stops showing old worker follow-ups while keeping a user-started child waiting', () => {
     const old = openDb(dbPath())
     const child = upsertExternalSession(old, {

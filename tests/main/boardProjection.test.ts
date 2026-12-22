@@ -130,6 +130,27 @@ it('uses indexed parent lookups of constant size for streaming side sessions', (
   expect(measure()).toEqual(small)
 })
 
+it('carries managed launch origin in a named patch with the same reads as an ordinary session', () => {
+  const db = openDb(':memory:')
+  onTestFinished(() => db.close())
+  for (let i = 1; i <= 100; i++) insert(db, i)
+  const board = boardProjection(db, () => ({}))
+  board.read()
+
+  const patch = (managed: boolean) => {
+    db.prepare("UPDATE runs SET started_by_managed_agent = ? WHERE id = 'r1'").run(Number(managed))
+    board.changed({ kind: 'sessions', runIds: ['r1'] })
+    const finish = reads()
+    const row = board.read().find(row => row.id === 'r1')
+    const result = finish()
+    expect(row?.startedByManagedAgent).toBe(managed ? true : undefined)
+    expect(result.sql.filter(q => q.includes('approval.id AS approval_id'))).toEqual([expect.stringContaining('WHERE r.id IN')])
+    expect(result.sql.every(q => !/managed_runs|managed_attempts/i.test(q))).toBe(true)
+    return result
+  }
+  expect(patch(true)).toEqual(patch(false))
+})
+
 it('matches fresh rows, layout, menu, Home and alert states after every seeded change', async () => {
   const h = await pilot()
   onTestFinished(h.dispose)

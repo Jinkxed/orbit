@@ -124,7 +124,7 @@ export function AgentSummary({ row, controls, timeZone, schedule, openRun, assum
       <section className={styles.ledger}>
         <div className={styles.ledgerHead}>
           <Text as="h3" variant="body-emphasis-sm">This week</Text>
-          <span>{activity(row)}</span>
+          <span>{activity(row, 'run')}</span>
           <Button hierarchy="ghost" size="xs" iconOnly startIcon={<SlidersHorizontal />} onClick={assumptions}
             title="Adjust assumptions" aria-label="Adjust assumptions" />
         </div>

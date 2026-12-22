@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS runs (
   folder TEXT,
   native_ref TEXT,
   origin TEXT NOT NULL DEFAULT 'orbit',
+  -- This run began with an Orbit Managed check, even if its agent or schedule is later removed.
+  started_by_managed_agent INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL,
   error TEXT,
   has_output INTEGER NOT NULL DEFAULT 0,

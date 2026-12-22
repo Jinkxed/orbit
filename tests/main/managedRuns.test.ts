@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
+import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
 import type { ProviderAdapter } from '../../src/main/providers/types'
 import { FakeAdapter } from '../../src/main/providers/fake'
@@ -137,6 +138,29 @@ it('claims today once across concurrent ticks and restart, then continues in the
   expect(provider.callsOf('send')[1]?.text).toContain('continues the same managed session')
   expect(db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(child.id)?.parent_ref).toContain(getRun(db, id)!.nativeRef)
   expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(3)
+})
+
+it('keeps managed launch origin on the Home row after restart, reset and archive', async () => {
+  const draft = approve()
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  provider.emit(id, { type: 'turn.completed' })
+  const ordinary = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: `Orbit Managed check for “${PLAN.name}”`,
+  })
+  const rows = (runIds?: string[]) => boardRows(db, [], { only: 'runs', runIds })
+  expect(rows([id])).toEqual([expect.objectContaining({ id, startedByManagedAgent: true })])
+  expect(rows([ordinary.id])[0]?.startedByManagedAgent).toBeUndefined()
+
+  managed.resetSession(draft, token(draft))
+  managed.archive(draft)
+  managed.dispose()
+  db.close()
+  openEngine()
+
+  expect(rows().filter(row => row.startedByManagedAgent).map(row => row.id)).toEqual([id])
+  expect(rows([id])).toEqual([expect.objectContaining({ id, startedByManagedAgent: true })])
 })
 
 it('persists named effort across restarts and uses it for both the initial and reused session', async () => {
@@ -302,12 +326,14 @@ it('keeps v1 and imported plans inert, including updated imports, and requires r
   const oldToken = token(draft)
   const edited = agents.save({ ...PLAN, instructions: 'New criteria.' }, draft)
   managed.draftSaved(edited.id)
+  expect(managed.listDetails([edited]).portfolio[edited.id]?.needsApproval).toBe(true)
   clock = local(18, 11)
   await managed.tick()
   await expect(managed.runNow(draft, oldToken)).rejects.toThrow(/agent changed/)
   await expect(managed.runNow(edited, oldToken)).rejects.toThrow(/approve the saved revision/)
   expect(provider.calls).toEqual([])
   managed.configure(edited, token(edited), config)
+  expect(managed.listDetails([edited]).portfolio[edited.id]?.needsApproval).toBe(false)
   expect(managed.state(edited).binding).toMatchObject({ revision: edited.revision, enabled: false, approved: true })
   await managed.runNow(edited, token(edited))
   expect(provider.callsOf('start')[0]?.firstMessage).toContain('New criteria.')
@@ -1319,6 +1345,9 @@ it('detaches a subsequent conversation without interrupting it or allowing detac
   clock = local(18, 10)
   await managed.tick()
   expect(managed.state(draft).history[0]?.outcome).toBe('failed')
+  expect(managed.listDetails([draft]).portfolio[draft.id]?.history[0]).toMatchObject({
+    runId: id, outcome: 'failed', notDispatched: true,
+  })
   const detached = propose(draft, 'detach')
   await answer()
   await expect(detached).resolves.toContain('applied')

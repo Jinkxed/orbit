@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+import * as outside from '../../src/shared/outside'
+import { outsideRow } from './helpers'
 import { Scorecard } from '../../src/renderer/agents/Scorecard'
 import { Agents } from '../../src/renderer/agents/Agents'
 import * as weekly from '../../src/renderer/agents/weekly'
 import { summarize } from '../../src/renderer/agents/weekly'
 import type { StandingAgent } from '../../src/shared/standing'
-import type { ChangeEvent } from '../../src/shared/types'
+import type { ChangeEvent, OutsideRow } from '../../src/shared/types'
 import type { DraftList, PortableBridge } from '../../src/shared/portableAgents'
 
 const monday = Date.parse('2026-12-21T05:00:00Z')
@@ -63,11 +65,14 @@ function mount() {
     onChange: (cb: typeof change) => { change = cb; return () => {} },
   }
   const standing = { agents: [external], problems: [] }
+  const onGoTo = vi.fn()
+  const byRun = new Map<string, OutsideRow>()
+  const managedWork = { active: new Map<string, outside.SessionFamily>(), running: [] }
   const view = (focus?: { key: string }, at = now) => <Agents bridge={bridge} timeZone="America/New_York" focus={focus ?? null}
     standing={standing}
-    errors={[]} running={[]} now={at} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={vi.fn()} />
+    errors={[]} running={[]} now={at} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={onGoTo} byRun={byRun} managedWork={managedWork} />
   const { rerender } = render(view())
-  return { list, data, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
+  return { list, data, onGoTo, byRun, managedWork, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
 }
 
 it('combines Home filters, reviews only results since local Monday and recalculates with local assumptions', async () => {
@@ -233,4 +238,149 @@ it('calculates portfolio ROI from totals, sorts by return and excludes incomplet
   expect(table.getAllByRole('rowheader').map(el => el.querySelector('button')?.textContent)).toEqual(['Agent 0', 'Agent 1', 'Agent 2'])
   fireEvent.click(sort)
   expect(table.getAllByRole('rowheader').map(el => el.querySelector('button')?.textContent)).toEqual(['Agent 1', 'Agent 0', 'Agent 2'])
+})
+
+it('orders drafts, failures, live sessions, recent activity and idle cards by attention and filters across sources', async () => {
+  const { data, emit, byRun, boardChange, list, onGoTo } = mount()
+  await screen.findByText('Reviewer')
+  const add = (name: string) => {
+    data.drafts.push({ ...data.drafts[0]!, id: name, definition: { schemaVersion: 2, name, instructions: 'Check notes.' } })
+  }
+  add('Idle')
+  add('Active')
+  add('Draft')
+  add('Failed')
+  data.portfolio!.Idle = { ...snapshot, history: [] }
+  data.portfolio!.Failed = { ...snapshot, history: [{ ...attempt, runId: null, outcome: 'failed' }] }
+  data.portfolio!.Active = { ...snapshot, history: [{ ...attempt, runId: 'live', outcome: 'handed_off' }] }
+  const live = outsideRow({ id: 'live', kind: 'run', lastActivityAt: new Date(now).toISOString(), lastTurn: 'in_progress', processRunning: true })
+  byRun.set('live', live)
+  await emit({ kind: 'portable' })
+  const cards = () => within(screen.getByRole('region', { name: 'Orbit Managed' })).getAllByRole('listitem').map(el => el.getAttribute('aria-label'))
+  const filter = (name: string) => fireEvent.click(within(screen.getByRole('group', { name: 'Filter by activity' })).getByRole('button', { name }))
+  expect(cards()).toEqual(['Failed', 'Draft', 'Active', 'Reviewer', 'Idle'])
+  expect(screen.getByRole('listitem', { name: 'Draft' })).toHaveTextContent('Needs you')
+  filter('Ran this week 2')
+  expect(cards()).toEqual(['Reviewer'])
+  expect(screen.getByText('Brief')).toBeVisible()
+  filter('Running 1')
+  expect(cards()).toEqual(['Active'])
+  expect(screen.queryByText('Brief')).toBeNull()
+  byRun.set('live', { ...live, needsYou: true, waitingReason: 'approval' })
+  boardChange()
+  filter('Needs you 3')
+  expect(cards()).toEqual(['Active', 'Failed', 'Draft'])
+  expect(screen.getByText(/Approval ·/)).toBeVisible()
+  fireEvent.click(screen.getByText('Review session'))
+  expect(onGoTo).toHaveBeenCalledWith({ ref: { type: 'run', id: 'live' } })
+  expect(list).toHaveBeenCalledTimes(2)
+  fireEvent.click(screen.getByText('Review draft'))
+  expect(screen.getByLabelText('Name')).toHaveValue('Draft')
+})
+
+it('opens the newest linked session past quiet checks and unfolds distinct older conversations newest first', async () => {
+  const { data, emit, onGoTo, byRun } = mount()
+  await screen.findByText('Reviewer')
+  data.portfolio!.a!.history = [
+    { ...attempt, id: 'quiet', at: now, outcome: 'quiet', runId: null },
+    { ...attempt, id: 'again', at: now - 1000 },
+    attempt,
+    { ...attempt, id: 'previous', runId: 'older', at: monday - 1 },
+  ]
+  byRun.set('r', outsideRow({ id: 'r', title: 'Fresh brief' }))
+  byRun.set('older', outsideRow({ id: 'older', title: 'Last week' }))
+  await emit({ kind: 'portable' })
+  fireEvent.click(screen.getByText('Latest session'))
+  expect(onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'r' } })
+  fireEvent.click(screen.getByText('2 sessions'))
+  const list = within(screen.getByRole('list', { name: 'Recent sessions of Reviewer' }))
+  expect(list.getAllByRole('button').map(b => b.textContent)).toEqual(['Fresh brief', 'Last week'])
+  fireEvent.click(list.getByText('Last week'))
+  expect(onGoTo).toHaveBeenLastCalledWith({ ref: { type: 'run', id: 'older' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Manage Reviewer' }))
+  expect(screen.getByLabelText('Name')).toHaveValue('Reviewer')
+})
+
+it('keeps a persistent conversation available when quiet checks fill the history window', async () => {
+  const { data, emit, onGoTo, byRun } = mount()
+  await screen.findByText('Reviewer')
+  data.portfolio!.a = {
+    ...snapshot, runId: 'persistent',
+    history: Array.from({ length: 10 }, (_, i) => ({ ...attempt, id: String(i), runId: null, outcome: 'quiet' })),
+  }
+  byRun.set('persistent', outsideRow({ id: 'persistent', lastActivityAt: new Date(monday - 1).toISOString() }))
+  await emit({ kind: 'portable' })
+  expect(screen.getByText('Partial history')).toBeVisible()
+  expect(screen.getByText('1 session')).toBeVisible()
+  fireEvent.click(screen.getByText('Latest session'))
+  expect(onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'persistent' } })
+})
+
+it('reuses session placements across unrelated board changes and recomputes only the affected agent', async () => {
+  const { data, emit, byRun, boardChange } = mount()
+  await screen.findByText('Reviewer')
+  data.drafts.push({ ...data.drafts[0]!, id: 'b', definition: { schemaVersion: 2, name: 'Monitor', instructions: 'Check results.' } })
+  data.portfolio!.b = { ...snapshot, history: [{ ...attempt, runId: 'second' }] }
+  for (const id of ['r', 'second']) byRun.set(id, outsideRow({ id, kind: 'run' }))
+  await emit({ kind: 'portable' })
+  const placement = vi.spyOn(outside, 'sessionPlacement')
+  try {
+    boardChange()
+    expect(placement).not.toHaveBeenCalled()
+    byRun.set('second', outsideRow({ id: 'second', kind: 'run', needsYou: true }))
+    boardChange()
+    expect(placement.mock.calls.map(([row]) => row.id)).toEqual(['second'])
+  } finally { placement.mockRestore() }
+})
+
+it('sends Review session to the waiting child and clears the alert when the child finishes', async () => {
+  const { managedWork, byRun, boardChange, onGoTo } = mount()
+  await screen.findByText('Reviewer')
+  const parent = outsideRow({ id: 'r', kind: 'run', lastActivityAt: new Date(now).toISOString() })
+  const child = outsideRow({ ...parent, id: 'child', parentId: 'r', needsYou: true, waitingReason: 'question' })
+  byRun.set('r', parent)
+  managedWork.active.set('r', outside.sessionFamilies([parent, child], now)[0]!)
+  boardChange()
+  expect(screen.getByText(/Question ·/)).toBeVisible()
+  fireEvent.click(screen.getByText('Review session'))
+  expect(onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'child' } })
+  managedWork.active.clear()
+  boardChange()
+  expect(screen.getByText('Latest session')).toBeVisible()
+})
+
+it('keeps quiet checks out of runs and distinguishes an unapproved revision from a paused schedule', async () => {
+  const { data, emit } = mount()
+  await screen.findByText('Reviewer')
+  data.portfolio!.a = { ...snapshot, history: [{ ...attempt, outcome: 'quiet', runId: null }] }
+  await emit({ kind: 'portable' })
+  const filters = within(screen.getByRole('group', { name: 'Filter by activity' }))
+  expect(filters.getByRole('button', { name: 'Idle 1' })).toBeVisible()
+  expect(filters.getByRole('button', { name: 'Ran this week 1' })).toBeVisible()
+  expect(screen.getByRole('listitem', { name: 'Reviewer' })).not.toHaveTextContent('1 run')
+  data.portfolio!.a = { ...snapshot, history: [{ ...attempt, outcome: 'failed', runId: null }] }
+  await emit({ kind: 'portable' })
+  expect(screen.getByRole('listitem', { name: 'Reviewer' })).toHaveTextContent('Failed')
+  expect(screen.getByRole('listitem', { name: 'Reviewer' })).not.toHaveTextContent('1 run')
+  data.portfolio!.a = { ...snapshot, needsApproval: true }
+  await emit({ kind: 'portable' })
+  expect(filters.getByRole('button', { name: 'Needs you 1' })).toBeVisible()
+  expect(screen.getByText('Latest session')).toBeVisible()
+  fireEvent.click(screen.getByText('Review revision'))
+  expect(screen.getByLabelText('Name')).toHaveValue('Reviewer')
+})
+
+it('keeps a refused check out of runs and opens a live conversation during revision review', async () => {
+  const refused = { ...attempt, outcome: 'failed' as const, notDispatched: true as const }
+  expect(summarize({ ...entry, snapshot: { ...snapshot, history: [refused] } }, monday, now, assumptions))
+    .toMatchObject({ runs: 0, count: 1 })
+  const { data, emit, byRun, onGoTo } = mount()
+  await screen.findByText('Reviewer')
+  data.portfolio!.a = { ...snapshot, needsApproval: true,
+    history: [attempt, { ...attempt, id: 'previous', runId: 'older', at: monday - 1 }] }
+  byRun.set('older', outsideRow({ id: 'older', lastActivityAt: new Date(now).toISOString(), lastTurn: 'in_progress', processRunning: true }))
+  await emit({ kind: 'portable' })
+  expect(screen.getByText('Review revision')).toBeVisible()
+  fireEvent.click(screen.getByText('Open session'))
+  expect(onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'older' } })
 })

@@ -960,6 +960,7 @@ export interface TurnStep {
 /** A run as the board lists it: the run, what it was asked, and what the card needs beyond the Run. */
 export interface BoardRun extends TurnStep {
   run: Run
+  startedByManagedAgent?: true
   instruction: string
   /** When Chad marked it done (ISO); null when he has not. */
   doneAt: string | null
@@ -1077,6 +1078,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   ).all(...(runIds ? [JSON.stringify(runIds)] : [])) as unknown as (RunRow & TurnStepRow & {
     done_at: number | null
     done_revision: number
+    started_by_managed_agent: number
     approval_id: string | null
     approval_prompt: string | null
     open_question: number
@@ -1097,6 +1099,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     return {
       run,
       instruction: r.instruction,
+      ...(r.started_by_managed_agent === 1 ? { startedByManagedAgent: true as const } : {}),
       doneAt: iso(r.done_at),
       doneRevision: r.done_revision,
       ...(waitingReason ? { waitingReason } : {}),

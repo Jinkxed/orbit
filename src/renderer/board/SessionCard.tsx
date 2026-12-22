@@ -19,7 +19,7 @@ import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import { CardSignals } from '../state/signals'
 import sideStyles from './sideSessions.module.css'
-import { HOST, HostBadge, HostMark, WorktreeBadge } from './brands'
+import { HOST, HostBadge, HostMark, OrbitManagedMark, WorktreeBadge } from './brands'
 import { folderSummary } from './folders'
 import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, StatusIcon, type ApproveAction } from './status'
@@ -272,6 +272,7 @@ const CardView = memo(function CardView({
   // The card's cost is its own and its side sessions' together.
   const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
   const host = row.route ?? row.provider
+  const managed = row.startedByManagedAgent && `Started by Orbit Managed using ${PROVIDER_LABEL[row.provider]}`
 
   return (
     // While its title is a field the card does not drag, so a drag inside the field selects text.
@@ -339,13 +340,18 @@ const CardView = memo(function CardView({
           <span className={styles.host}>
             {row.worktree && <WorktreeBadge worktree={row.worktree} />}
             <HoverTooltip
-              content={[`Hosted by ${HOST[host]}`, ...costs].map((text) => (
+              content={[...(managed ? [managed] : []), `Hosted by ${HOST[host]}`, ...costs].map((text) => (
                 <div key={text}>{text}</div>
               ))}
               focusable={false}
               data-host={host}
             >
-              <HostBadge provider={host} />
+              {managed ? (
+                <>
+                  <OrbitManagedMark />
+                  <VisuallyHidden>{`${managed}, ${HOST[host]}`}</VisuallyHidden>
+                </>
+              ) : <HostBadge provider={host} />}
               {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
             </HoverTooltip>
           </span>

@@ -406,6 +406,8 @@ export interface OutsideRow {
   /** 'outside': started outside Orbit and only observed; 'run': a run Orbit drives. */
   kind: 'outside' | 'run'
   provider: Provider
+  /** The session was started by an Orbit Managed agent. */
+  startedByManagedAgent?: true
   /** The route a run's model takes to its host (OpenRouter's), for its mark; absent on a provider's own models. */
   route?: ModelRoute
   /** The session's name: Chad's rename or the app's title (session_titles) first, else its own title, when it has one. */

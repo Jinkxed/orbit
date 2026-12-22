@@ -22,7 +22,7 @@ import { sessionRefKey } from './outside/file'
 import { liveUnder } from './sessionTools/tools'
 import { heldElsewhere, sendInOrbit, startSession, type SessionsDeps } from './sessions'
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
-import { attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, settleManagedHandoff } from './store/managedAttempts'
+import { attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff } from './store/managedAttempts'
 import { getRun, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
 import { getSetting } from './store/settings'
 
@@ -227,10 +227,11 @@ export class ManagedRuns {
         // A damaged binding stays paused in the list. Its editor reports the read error.
         continue
       }
-      if (hasManagedSchedule(b) && b.enabledAt !== null && b.folderId && approved(b, draft, draft.definition))
+      const needsApproval = !b.folderId || !approved(b, draft, draft.definition)
+      if (hasManagedSchedule(b) && b.enabledAt !== null && !needsApproval)
         localSchedules[draft.id] = managedTiming({ ...b })
       portfolio[draft.id] = {
-        folder: b.folder, provider: b.provider,
+        folder: b.folder, provider: b.provider, runId: b.runId, needsApproval,
         history: managedPortfolioHistory(this.sessions.db, draft.id, this.preparing.get(draft.id)),
       }
     }
@@ -622,7 +623,7 @@ export class ManagedRuns {
         }, undefined, (created) => {
           first = { runId: created.id, delivery: 'pending' }
           this.write(ref.id, { ...attempt, runId: created.id })
-          attachManagedAttempt(this.sessions.db, attemptId, created.id)
+          recordManagedStart(this.sessions.db, attemptId, created.id)
         }, undefined, guard)
       }
       writeAttempt({ at, state: 'sent' })

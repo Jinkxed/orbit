@@ -1,19 +1,17 @@
 import { weekBounds } from '../../shared/schedule'
-import { folderName } from '../../shared/folders'
-import type { OrbitBridge, Provider } from '../../shared/types'
+import { groups, groupOf, groupOrder, sessionReader, type Group } from './overview'
+import { ManageButton, ManagedCard } from './ManagedCard'
+import type { OrbitBridge, OutsideRow, Provider } from '../../shared/types'
 import { HostFilter, matchesHost } from '../board/HostFilter'
-import { HostMark, HOST_COLOR, HOST } from '../board/brands'
-import { agoWords } from './words'
-import { managedDate } from './ManagedScheduleFields'
-import { OUTCOME } from './ManagedRunHistory'
+import { HostMark, HOST_COLOR, HOST, OrbitManagedMark } from '../board/brands'
 import { Assumptions, AgentSummary, Scorecard } from './Scorecard'
-import { summarize, activity, useAssumptions, dollars, hours, outcomes, type Controls, type Entry, type Summary } from './weekly'
+import { summarize, activity, useAssumptions, type Entry, type Summary } from './weekly'
 import panel from '../thread/ConversationPanel.module.css'
 import rail from '../thread/SubagentsPanel.module.css'
 import { useManagedAgents, scheduleLabel } from './ManagedAgents'
-import { Button, DropdownSelect, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
-import { CalendarClock, Cloud, RefreshCw, FileUp, PanelRightClose, PanelRightOpen, Folder, Clock3, SlidersHorizontal, Settings2 } from 'lucide-react'
-import { memo, useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
+import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
+import { CalendarClock, Cloud, RefreshCw, FileUp, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
+import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList } from '../../shared/standing'
@@ -22,12 +20,11 @@ import boardStyles from '../board/Board.module.css'
 import { ColumnHead, ColumnIcon } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
-import type { RunningJob } from './running'
+import type { RunningJob, managedActivity } from './running'
 import { AgentRow, RunningRow } from './AgentRow'
-import orbitIcon from '../../../build/AppIcon.icon/Assets/Vortex.svg'
 import styles from './Agents.module.css'
 
-const orbitMark = <img src={orbitIcon} alt="" width={20} height={20} />
+const orbitMark = <OrbitManagedMark size={20} />
 
 export interface AgentsProps {
   onDraft?: (text: string) => void
@@ -39,6 +36,8 @@ export interface AgentsProps {
   errors: string[]
   /** Background jobs running now across the board's sessions (runningNow). */
   running: RunningJob[]
+  byRun?: ReadonlyMap<string, OutsideRow>
+  managedWork?: ReturnType<typeof managedActivity>
   now: number
   /** Refreshes standing agents and Running now, returning any read errors that belong to this click. */
   onRefresh(): Promise<void | string[]>
@@ -71,7 +70,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -87,7 +86,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const [refreshing, setRefreshing] = useState(false)
   const [refreshErrors, setRefreshErrors] = useState<string[]>([])
   const refreshes = useRef(0)
-  const openRun = (id: string) => onGoTo({ ref: { type: 'run', id } })
+  const openRun = useCallback((id: string) => actions.onGoTo({ ref: { type: 'run', id } }), [actions])
   const managed = useManagedAgents(bridge, openRun)
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
@@ -96,7 +95,8 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const [assumptions, showAssumptions] = useState(false)
   const start = useMemo(() => weekBounds(now, timeZone).start, [now, timeZone])
   const controls = useAssumptions(start)
-  const reset = () => { setHost(null); setNative(false) }
+  const [filter, setFilter] = useState<Group | null>(null)
+  const reset = () => { setHost(null); setNative(false); setFilter(null) }
   const [editorResult, setEditorResult] = useState<string>()
   const editing = !!managed.editor
   useEffect(() => {
@@ -149,17 +149,43 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const current = rows.find(row => row.id === selected)
   const expanded = !!current || assumptions
   const choose = useCallback((row: Summary) => { select(row.id); showAssumptions(false) }, [])
-  const openCard = useCallback((row: Summary) => {
-    if (row.snapshot) choose(row)
-    else if (row.draft) managed.edit(row.draft)
-  }, [choose, managed.edit])
   const adjust = () => { select(null); setROI(true); showAssumptions(true) }
   const changeView = (v: string) => {
     select(null)
     setROI(v === 'roi')
     showAssumptions(false)
   }
-  const empty = standing && !rows.length && !problems.length && (showingROI || !jobs.length)
+  const active = showingROI || reveal ? null : filter
+  const counts = { 'needs-you': 0, running: jobs.length, ran: 0, idle: 0 }
+  const readSessions = useMemo(() => sessionReader(cardNow), [cardNow])
+  const overview = !showingROI && !editing
+  const linked = managedWork?.running.length ? new Set<string>() : null
+  const managedCards = !overview ? [] : drafts.map(row => {
+    const sessions = readSessions(row, byRun, managedWork?.active)
+    if (linked) for (const session of sessions) linked.add(session.runId)
+    const group = groupOf(row, sessions)
+    counts[group]++
+    return { row, sessions, group }
+  }).filter(card => !active || active === card.group).sort((a, b) =>
+    groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group) ||
+    (b.row.snapshot?.history[0]?.at ?? 0) - (a.row.snapshot?.history[0]?.at ?? 0))
+  const providers = !overview ? agents : agents.filter(agent => {
+    const group = groupOf(byAgent.get(agent)!)
+    counts[group]++
+    return !active || active === group
+  })
+  // A live conversation survives archive. Keep it reachable from the badge without duplicating agent cards.
+  if (overview && linked && managedWork) {
+    for (const job of managedWork.running) {
+      if (!linked.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) {
+        jobs.push(job)
+        counts.running++
+      }
+    }
+  }
+  const showJobs = !showingROI && (!active || active === 'running') && jobs.length > 0
+  const managedCount = showingROI ? drafts.length : managedCards.length
+  const empty = standing && !managedCount && !providers.length && !problems.length && !showJobs
   const result = editing && agents.find(a => a.key === (focus?.key ?? editorResult))
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
@@ -190,24 +216,36 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
           {[...new Set([...errors, ...refreshErrors, ...managed.errors, ...(controls.failed ? ['Could not save assumptions on this device.'] : [])])].map(error =>
             <Text key={error} variant="body-sm" tone="system-destructive" role="alert">{error}</Text>)}
           {result && <ul className={styles.rows} aria-label="Search result">
-            <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} summary={byAgent.get(result)} onDraft={onDraft} />
+            <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} summary={byAgent.get(result)!} onDraft={onDraft} />
           </ul>}
           {editor}
           {!editing && <>
-            {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
+            {!showingROI && (rows.length > 0 || jobs.length > 0) && (
+              <div role="group" aria-label="Filter by activity" className={styles.activityFilters}>
+                <Button size="sm" hierarchy="ghost" aria-pressed={!active} onClick={() => { setFilter(null); select(null) }}>All</Button>
+                {groupOrder.map(key =>
+                  <Button key={key} size="sm" hierarchy="ghost" aria-pressed={active === key}
+                    startIcon={<ColumnIcon column={groups[key].column} spin={key === 'running' && counts.running > 0} />}
+                    onClick={() => { setFilter(active === key ? null : key); select(null) }}>
+                    {groups[key].label} <span className={styles.count}>{counts[key]}</span>
+                  </Button>)}
+              </div>
+            )}
+            {empty && (host || native || active ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
               : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
-            {bridge?.portable && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length}>
+            {bridge?.portable && <Section label="Orbit Managed" icon={orbitMark} count={managedCount}>
               {showingROI && drafts.length > 0 ? <Scorecard rows={drafts} select={choose} /> :
                 <ul className={styles.rows}>
-                  {drafts.map(row => <ManagedCard key={row.id} now={cardNow} row={row} controls={controls} timeZone={timeZone} selected={row === current}
-                    schedule={scheduleLabel(list.localSchedules?.[row.id])} paused={list.localSchedules?.[row.id] === null}
-                    open={openCard} />)}
+                  {managedCards.map(({ row, sessions, group }) =>
+                    <ManagedCard key={row.id} sessions={sessions} group={group} row={row} selected={row === current}
+                      onGoTo={actions.onGoTo} edit={managed.edit} open={choose} controls={controls} now={cardNow} timeZone={timeZone}
+                      schedule={scheduleLabel(list.localSchedules?.[row.id])} />)}
                 </ul>}
             </Section>}
             {showingROI && agents.length > 0 && !drafts.length &&
               <Text variant="body-sm" tone="secondary">Only Orbit Managed agents can report ROI. Providers share activity only.</Text>}
             {STANDING_SECTIONS.map(({ label, icon, cloud, order }) => {
-              const items = order(agents.filter(a => STANDING_SOURCES[a.source].cloud === cloud))
+              const items = order(providers.filter(a => STANDING_SOURCES[a.source].cloud === cloud))
               const unread = problems.filter(p => STANDING_SOURCES[p.source].cloud === cloud)
               return (items.length > 0 || unread.length > 0) && (
                 <Section key={label} label={label} icon={icon} count={items.length} note={showingROI ? 'Activity only' : undefined}>
@@ -231,7 +269,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
                 </Section>
               )
             })}
-            {!showingROI && jobs.length > 0 && <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={jobs.length}>
+            {showJobs && <Section label="Running now" icon={<ColumnIcon column="working" spin />} count={jobs.length}>
               <ul className={styles.rows}>
                 {jobs.map(job => <RunningRow key={job.key} job={job} now={cardNow} onGoTo={actions.onGoTo} onViewShift={onViewShift && actions.onViewShift} />)}
               </ul>
@@ -245,10 +283,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
             {current?.external ? <HostMark provider={current.external.provider} size={16} /> :
               current ? orbitMark : <SlidersHorizontal size={16} />}
             <Text variant="body-emphasis-md" as="h2">{current?.name ?? 'Assumptions'}</Text>
-            {current?.draft && <HoverTooltip content="Manage agent" focusable={false}>
-              <Button hierarchy="ghost" size="xs" iconOnly startIcon={<Settings2 />} aria-label="Manage agent"
-                onClick={() => { select(null); managed.edit(current.draft!) }} />
-            </HoverTooltip>}
+            {current?.draft && <ManageButton onClick={() => { select(null); managed.edit(current.draft!) }} />}
             <Button hierarchy="ghost" size="xs" iconOnly startIcon={<PanelRightClose />} aria-label="Close panel"
               onClick={() => { select(null); showAssumptions(false) }} />
           </div>
@@ -264,60 +299,6 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
         </div>)}
     </div>
   )
-}
-
-const ManagedCard = memo(function ManagedCard({ row, controls, now, timeZone, schedule, paused, selected, open }: {
-  row: Summary; controls: Controls; now: number; timeZone: string; schedule: string; paused: boolean; selected: boolean; open(row: Summary): void
-}) {
-  const { draft, snapshot } = row
-  if (!draft) return null
-  const latest = snapshot?.history[0]
-  const host = snapshot?.provider
-  const state = latest?.outcome === 'handed_off' || latest?.outcome === 'starting' ? 'running'
-    : paused ? 'paused' : !snapshot ? 'draft' : latest?.outcome === 'failed' || latest?.outcome === 'interrupted' ? 'failed' : 'scheduled'
-  const date = latest && managedDate(latest.at, timeZone)
-  return <li className={`${styles.card} ${styles.tile}`} data-state={state} data-selected={selected}>
-    <button className={styles.openCard} onClick={() => open(row)} title={latest ? OUTCOME[latest.outcome] + ' · ' + date : schedule}>
-      <span className={boardStyles.band}>
-        <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
-        {host && <span className={styles.mark} title={HOST[host]} style={{ color: HOST_COLOR[host] }}><HostMark provider={host} size={15} /></span>}
-      </span>
-      <span className={styles.goal}>{draft.definition.instructions}</span>
-      {!snapshot && <span className={styles.footer}><Clock3 size={13} /> {schedule} · r{draft.revision}</span>}
-    </button>
-    {snapshot && <>
-      <div className={styles.summary}>
-        <Headline row={row} controls={controls} />
-        {row.partial ? <span>Partial history</span> : row.cost !== null ? <span>{dollars(row.cost)} API est.</span> : null}
-      </div>
-      <div className={styles.footer}>
-        <Folder size={13} /><span title={snapshot.folder}>{folderName(snapshot.folder)}</span>
-        <Clock3 size={13} /><span title={schedule}>{schedule}</span>
-        {latest && <span className={styles.last} title={OUTCOME[latest.outcome] + ' · ' + date}>
-          {state === 'failed' || state === 'running' ? OUTCOME[latest.outcome] : agoWords(new Date(latest.at).toISOString(), now)}
-        </span>}
-      </div>
-    </>}
-  </li>
-})
-
-function Headline({ row, controls }: { row: Summary; controls: Controls }) {
-  const options = [{ value: 'activity', label: activity(row) }]
-  if (row.count && !row.partial) {
-    options.push({ value: 'outcomes', label: outcomes(row.useful) })
-    if (row.runtime !== null) options.push({ value: 'runtime', label: hours(row.runtime) + ' active' })
-    if (row.cost !== null) {
-      options.push({ value: 'cost', label: dollars(row.cost) + ' API est.' })
-      if (row.useful) options.push({ value: 'unit', label: dollars(row.cost / row.useful) + ' per useful outcome' })
-    }
-    if (row.saved !== null) options.push({ value: 'saved', label: hours(row.saved) + ' saved' })
-    if (row.net !== null) options.push({ value: 'net', label: dollars(row.net) + ' est. net value' })
-  }
-  if (options.length === 1) return <span className={styles.signal}>{row.count ? activity(row) : 'No runs this week'}</span>
-  const metric = controls.values.metrics?.[row.id]
-  return <DropdownSelect className={styles.metric} size="xs" name={'Headline metric for ' + row.name} options={options}
-    value={metric && options.some(o => o.value === metric) ? metric : row.useful ? 'outcomes' : 'activity'}
-    onValueChange={next => controls.metric(row.id, next)} />
 }
 
 function Section({ label, icon, count, note, children }: { label: string; icon: ReactNode; count: number; note?: string; children: ReactNode }) {

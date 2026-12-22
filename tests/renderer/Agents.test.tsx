@@ -2,8 +2,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agents } from '../../src/renderer/agents/Agents'
 import type { AgentsProps } from '../../src/renderer/agents/Agents'
-import { liveRunningAgents, runningNow } from '../../src/renderer/agents/running'
+import { managedActivity, liveRunningAgents, runningNow } from '../../src/renderer/agents/running'
 import type { RunningJob } from '../../src/renderer/agents/running'
+import { sessionFamilies } from '../../src/shared/outside'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/orbit.fixture'
@@ -494,6 +495,21 @@ describe('runningNow', () => {
   })
 })
 
+it('counts live managed families and follows a side session waiting for approval', () => {
+  const active = outsideRow({ id: 'active', kind: 'run', startedByManagedAgent: true,
+    lastActivityAt: ago(1), lastTurn: 'in_progress', processRunning: true })
+  const rows = [active, { ...active, id: 'waiting', needsYou: true }, { ...active, id: 'manual', startedByManagedAgent: undefined },
+    { ...active, id: 'ended', lastTurn: 'completed' as const }]
+  const child = outsideRow({ id: 'child', parentId: 'ended', needsYou: true, waitingReason: 'approval', lastActivityAt: ago(1) })
+  const work = managedActivity(sessionFamilies([...rows, child], NOW))
+  expect(work.running.map(j => j.ref.id)).toEqual(['active'])
+  expect(work.active.get('ended')?.waitingOn).toBe(child)
+  const stillWorking = managedActivity(sessionFamilies([active, { ...child, parentId: 'active' }], NOW))
+  expect(stillWorking.running.map(j => j.ref.id)).toEqual(['active'])
+  renderAgents({ managedWork: work })
+  expect(screen.getByRole('region', { name: 'Running now' })).toHaveTextContent('Orbit session')
+})
+
 describe('liveRunningAgents', () => {
   const list = (...agents: StandingAgent[]): StandingList => ({ agents, problems: [] })
   const runningRun = { id: 'now', at: ago(3), result: 'running' as const, opens: true }
@@ -690,4 +706,11 @@ describe('the Agents tab in the app', () => {
     await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'false'))
     expect(screen.queryByText(/session rows unavailable|shift state unavailable/)).toBeNull()
   })
+})
+
+it('opens the latest available provider run directly from its activity card', async () => {
+  const props = renderAgents({ standing: sampleStanding(NOW) })
+  const brief = screen.getByRole('listitem', { name: 'Morning brief' })
+  fireEvent.click(within(brief).getByText('Latest run'))
+  await waitFor(() => expect(props.onOpen).toHaveBeenCalledExactlyOnceWith('claude-desktop:morning-brief', 's-brief-4'))
 })

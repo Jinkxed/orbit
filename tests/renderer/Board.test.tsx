@@ -1,4 +1,5 @@
 import { Profiler } from 'react'
+import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
 import sample from '../../examples/session-shortcut/manifest.json'
 import { createSessionExtensions } from '../../src/renderer/plugins/SessionExtensions'
 import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/install'
@@ -184,6 +185,27 @@ describe('Board tracks outside sessions', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Hosted by OpenAI')
     // The full title is the one-line title's tooltip.
     expect(within(codex).getByTitle('Finished ask')).toHaveTextContent('Finished ask')
+  })
+
+  it('uses the Vortex for managed starts and keeps the provider, route and cost in the tooltip', () => {
+    const managed = session({
+      id: 'managed', kind: 'run', title: 'Release check', provider: 'claude', route: 'openrouter',
+      startedByManagedAgent: true, cost: { usd: 2.5, partial: false, unpriced: [] },
+    })
+    const ordinary = session({ id: 'manual', kind: 'run', title: 'Orbit Managed check' })
+    render(<BoardOf outside={[managed, ordinary]} now={NOW} />)
+    const mark = screen.getByRole('listitem', { name: 'Release check' }).querySelector('[data-host="openrouter"]')!
+    const usualMark = screen.getByRole('listitem', { name: 'Orbit Managed check' }).querySelector('[data-host="claude"]')!
+    expect(mark.querySelector('img')).toHaveAttribute('src', orbitIcon)
+    expect(mark.querySelector('svg')).toBeNull()
+    expect(usualMark.querySelector('svg')).toBeInTheDocument()
+    expect(usualMark.querySelector('img')).toBeNull()
+
+    fireEvent.mouseEnter(mark)
+    const tip = within(screen.getByRole('tooltip'))
+    expect(tip.getByText('Started by Orbit Managed using Claude')).toBeInTheDocument()
+    expect(tip.getByText('Hosted by OpenRouter')).toBeInTheDocument()
+    expect(tip.getByText('$2.50 at API prices')).toBeInTheDocument()
   })
 
   it("the host mark's tooltip gives the card's cost at API prices, its side sessions' included", () => {

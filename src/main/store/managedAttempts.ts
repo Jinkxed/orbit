@@ -24,6 +24,12 @@ export function attachManagedAttempt(db: DatabaseSync, id: string, runId: string
   stmt(db, 'UPDATE managed_attempts SET run_id = ? WHERE id = ?').run(runId, id)
 }
 
+/** Called inside the transaction that creates the run, before its first board change. */
+export function recordManagedStart(db: DatabaseSync, id: string, runId: string) {
+  stmt(db, 'UPDATE runs SET started_by_managed_agent = 1 WHERE id = ?').run(runId)
+  attachManagedAttempt(db, id, runId)
+}
+
 export function dispatchManagedAttempt(db: DatabaseSync, id: string, runId: string, seq: number, afterSeq: number) {
   stmt(db, 'UPDATE managed_attempts SET run_id = ?, message_seq = ?, after_seq = ? WHERE id = ?')
     .run(runId, seq, afterSeq, id)
@@ -84,12 +90,13 @@ type HistoryRow = Omit<ManagedAttempt, 'sessionLink'> & {
   provider: Provider | null
   nativeRef: string | null
   afterSeq?: number | null
+  notDispatched?: number
 }
 
 function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject | null, portfolio = false): HistoryRow[] {
   if (project === null) return []
   return stmt(db, `SELECT a.id, a.at, a.trigger, a.outcome, r.id AS runId, r.provider, r.native_ref AS nativeRef
-    ${portfolio ? ', CASE WHEN a.folder = r.folder THEN a.after_seq END AS afterSeq' : ''}
+    ${portfolio ? ', a.after_seq IS NULL AS notDispatched, CASE WHEN a.folder = r.folder THEN a.after_seq END AS afterSeq' : ''}
     FROM managed_attempts a LEFT JOIN runs r ON r.id = a.run_id AND (?2 IS NULL OR r.folder = ?2)
     WHERE a.agent_id = ?1 AND (?2 IS NULL OR (a.folder = ?2 AND a.folder_id = ?3)) ORDER BY a.rowid DESC LIMIT ?4`)
     .all(agentId, project?.folder ?? null, project?.folderId ?? null, HISTORY_LIMIT) as HistoryRow[]
@@ -113,7 +120,10 @@ export function managedPortfolioHistory(db: DatabaseSync, agentId: string, prepa
     const turn = row.outcome === 'completed' && afterSeq != null && runId && provider && nativeRef
       ? managedTurn(db, runId, afterSeq, provider, nativeRef) : null
     return {
-      ...attempt(row, preparing), activeMs: turn?.activeMs ?? null,
+      ...attempt(row, preparing),
+      // A busy conversation can be linked before it refuses a new check.
+      ...(row.notDispatched ? { notDispatched: true as const } : {}),
+      activeMs: turn?.activeMs ?? null,
       costUsd: turn && afterSeq === 1 && runId && provider && nativeRef
         ? singleAttemptCost(db, runId, provider, nativeRef, turn) : null,
     }

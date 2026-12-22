@@ -34,7 +34,10 @@ export type DraftList = {
   portfolio?: Record<string, {
     folder: string
     provider: Provider
-    history: (ManagedAttempt & { costUsd: number | null; activeMs: number | null })[]
+    /** The current conversation can outlive ten quiet checks. */
+    runId?: string | null
+    needsApproval?: boolean
+    history: (ManagedAttempt & { notDispatched?: true; costUsd: number | null; activeMs: number | null })[]
   }>
 }
 export interface PortableBridge {
