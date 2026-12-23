@@ -12,7 +12,7 @@ import { mobileHome, mobileSummary } from '../../../src/main/mobile/home'
 import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { transaction } from '../../../src/main/store/db'
 import { createTodo, setSessionDone } from '../../../src/main/store/todos'
-import { createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setNativeRef, setRunDone } from '../../../src/main/store/runs'
+import { appendEvent, createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { choiceForModel, listedModels } from '../../../src/shared/models'
 import { arrangeBoard, boardFamilies, childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
@@ -29,6 +29,7 @@ type Board = {
   cards: {
     session: string
     title: string
+    section: string
     pinned: boolean
     completion?: { generation: string; done: boolean; family?: { generation: string; sideCount: number } }
     pin?: { generation: string; pinned: boolean; group?: string }
@@ -114,6 +115,123 @@ it('sends unseen only for a recent row with output the Mac has not seen', async 
   expect((await h.board()).cards[0]).toMatchObject({ section: 'Recent · Idle', unseen: true })
   expect(markOutputSeen(db, run.id)).toBe(true)
   expect((await h.board()).cards[0]!.unseen).toBeUndefined()
+})
+
+async function workingBoard() {
+  const h = await setup()
+  const { db } = h.deps
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now)
+  onTestFinished(() => { clock.mockRestore() })
+  const start = (name: string, parentRef?: string) => createRun(db, {
+    instruction: name, provider: 'codex', model: 'default', effort: null, folder: h.root, status: 'running',
+    nativeRef: name, permissionProfile: 'auto', parentRef,
+  })
+  const read = async (offset = 0, pinnedOnly = false) => await h.send({ action: 'read', trackBoard: true, offset, pinnedOnly }) as Board
+  return { db, start, read, connect: h.connect }
+}
+
+it('holds Working cards and their side sessions through activity, but admits arrivals and pin changes first', async () => {
+  const { db, start, read, connect } = await workingBoard()
+  const a = start('Alpha')
+  const key = sessionRefKey(a.provider, a.nativeRef!)
+  const one = start('One', key)
+  const two = start('Two', key)
+  const b = start('Bravo')
+  const working = (page: Board) => page.cards.filter(c => c.section === 'Working').map(c => c.title)
+  const first = await read()
+  expect(working(first)).toEqual(['Bravo', 'Alpha', 'Two', 'One'])
+  appendEvent(db, one.id, { type: 'tool.started', name: 'Read', summary: 'Read a file' })
+  const updated = await read()
+  expect(working(updated)).toEqual(working(first))
+  expect(updated.boardDigest).toBe(first.boardDigest)
+  // A fresh connection still starts in newest-activity order.
+  expect(working(await connect()('phone', { action: 'read' }) as Board)).toEqual(['Alpha', 'One', 'Two', 'Bravo'])
+
+  setRunStatus(db, two.id, 'idle')
+  expect(working(await read())).toEqual(['Bravo', 'Alpha', 'One'])
+  setRunStatus(db, a.id, 'idle')
+  expect(working(await read())).toEqual(['Bravo', 'One'])
+  setRunStatus(db, one.id, 'idle')
+  expect(working(await read())).toEqual(['Bravo'])
+  appendEvent(db, b.id, { type: 'tool.started', name: 'Read', summary: 'Review' })
+  setRunStatus(db, a.id, 'running')
+  expect(working(await read())).toEqual(['Alpha', 'Bravo'])
+  setPinned(db, sessionRefKey(b.provider, b.nativeRef!), true)
+  expect(working(await read())).toEqual(['Bravo', 'Alpha'])
+  start('Charlie')
+  expect(working(await read())).toEqual(['Bravo', 'Charlie', 'Alpha'])
+  setPinned(db, sessionRefKey(b.provider, b.nativeRef!), false)
+  expect(working(await read())).toEqual(['Bravo', 'Charlie', 'Alpha'])
+})
+
+it('keeps a working session on its page when its tool call lands between page reads', async () => {
+  const { db, start, read } = await workingBoard()
+  const runs = Array.from({ length: 31 }, (_, i) => start('Review ' + i))
+  const first = await read(0)
+  expect(first.cards).toHaveLength(30)
+  expect(first.cards[0]!.title).toBe('Review 30')
+  appendEvent(db, runs[0]!.id, { type: 'tool.started', name: 'Read', summary: 'Review' })
+  const next = await read(30)
+  expect(next.boardDigest).toBe(first.boardDigest)
+  expect(next.cards[0]!.title).toBe('Review 0')
+  expect(new Set([...first.cards, ...next.cards].map(c => c.session)).size).toBe(32)
+})
+
+it('treats a family returning from Needs you and a directly pinned sibling as arrivals', async () => {
+  const { db, start, read } = await workingBoard()
+  const parent = start('Parent')
+  const key = sessionRefKey(parent.provider, parent.nativeRef!)
+  const one = start('One', key)
+  const two = start('Two', key)
+  start('Other')
+  const titles = async () => (await read()).cards.map(c => c.title)
+  expect((await titles()).slice(0, 2)).toEqual(['Other', 'Parent'])
+  setRunStatus(db, one.id, 'idle')
+  setWaitsOnYou(db, one.id, true)
+  expect((await read()).cards[0]).toMatchObject({ section: 'Needs you', title: 'One' })
+  setWaitsOnYou(db, one.id, false)
+  setRunStatus(db, one.id, 'running')
+  expect((await titles()).slice(0, 4)).toEqual(['Parent', 'Two', 'One', 'Other'])
+  setPinned(db, childPinKey(sessionRefKey(two.provider, two.nativeRef!)), true)
+  expect((await titles())[0]).toBe('Two')
+  setPinned(db, childPinKey(sessionRefKey(one.provider, one.nativeRef!)), true)
+  expect((await titles()).slice(0, 2)).toEqual(['One', 'Two'])
+})
+
+it('does not move a pinned working parent for a request hidden by the Pinned filter', async () => {
+  const { db, start, read } = await workingBoard()
+  const parent = start('Parent')
+  const key = sessionRefKey(parent.provider, parent.nativeRef!)
+  const child = start('Child', key)
+  const other = start('Other')
+  setPinned(db, key, true)
+  setPinned(db, sessionRefKey(other.provider, other.nativeRef!), true)
+  const pinned = async () => (await read(0, true)).cards.map(c => c.title)
+  expect(await pinned()).toEqual(['Other', 'Parent'])
+  setRunStatus(db, child.id, 'idle')
+  setWaitsOnYou(db, child.id, true)
+  expect((await read()).cards[0]).toMatchObject({ section: 'Needs you', title: 'Child' })
+  expect(await pinned()).toEqual(['Other', 'Parent'])
+})
+
+it.each([0, RECENT_MS + 1])('holds idle parents aged %i ms on their page during child activity', async age => {
+  const { db, start, read } = await workingBoard()
+  const family = (name: string) => {
+    const root = start(name)
+    setRunStatus(db, root.id, 'idle')
+    db.prepare('UPDATE runs SET last_event_at = last_event_at - ? WHERE id = ?').run(age, root.id)
+    return start(name + ' worker', sessionRefKey(root.provider, root.nativeRef!))
+  }
+  const older = family('First')
+  family('Second')
+  for (let i = 0; i < (age ? 26 : 27); i++) start('Other ' + i)
+  const first = await read()
+  expect(first.cards[29]!.title).toBe('Second')
+  appendEvent(db, older.id, { type: 'tool.started', name: 'Read', summary: 'Review' })
+  const last = await read(30)
+  expect(last.boardDigest).toBe(first.boardDigest)
+  expect(last.cards[0]!.title).toBe('First')
 })
 
 it('sends the desktop host and turn start for the live row without its step details', async () => {

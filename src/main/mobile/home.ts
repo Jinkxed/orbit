@@ -4,7 +4,7 @@ import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord } from '../../shared/guards'
 import { defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
-import { familyMembers, isLive, markHolds, rowTitle } from '../../shared/outside'
+import { activityAt, familyMembers, isLive, markHolds, rowTitle } from '../../shared/outside'
 import { isActive, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
 import { CLI_PROVIDERS, type Provider, type Run } from '../../shared/types'
@@ -174,7 +174,11 @@ function searchSessions(entries: BoardRun[]) {
 
 type CompletionFor = (run: Run, mark: Pick<BoardRun, 'doneAt' | 'doneRevision'>) => SessionCompletion
 
-function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completionFor?: CompletionFor) {
+// Home flattens desktop groups and pages individual rows. Hold Working places by the
+// family the phone displays, even if a different child is now its first working row.
+type HomeOrder = { pinnedOnly: boolean; places: Map<string, number> }
+
+function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completionFor?: CompletionFor, order?: HomeOrder) {
   const byId = new Map(view.runs.map(entry => [entry.run.id, entry]))
   const layout = view.layout()
   const rows = view.rows()
@@ -191,7 +195,7 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
   const lanes = Object.values(sections)
   const pins = new Set(layout.pinned)
   const version = deps.interactive?.() ? [boardRevision(deps.db), deps.controlRevision?.()] : undefined
-  return arrangeBoard(families, layout)
+  const cards = arrangeBoard(families, layout)
     .flatMap(card => {
       const first = sessionToOpen(card)
       const members = card.kind === 'session' ? [card.family] : card.members
@@ -216,15 +220,23 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
           sideCount: openSides.length,
         } : undefined
         const sideIds = batch ? openSides.map(member => member.id) : undefined
+        // Match HomePage.stacks: only a visible member can lift the family into
+        // another lane. A group pin does not include its unpinned side sessions.
+        const visible = (member: typeof members[number], i: number) =>
+          !order?.pinnedOnly || (i === 0 && familyPinned) || pins.has(childPinKey(member.row.cardKey))
+        const familyColumn = order?.pinnedOnly
+          ? members.reduce((lane, member, i) => visible(member, i)
+            ? Math.min(lane, lanes.indexOf(sections[member.placement.column])) : lane, lanes.length)
+          : lanes.indexOf(sections[family.placement.column])
         return members.map((member, i) => ({
-          ...member, root, rootId, rootTitle, group, familyPinned,
+          ...member, root, rootId, rootTitle, group, familyPinned, familyColumn,
           completion: i === 0 && rootCompletion && batch ? { ...rootCompletion.wire, family: batch } : completions?.[i]?.wire,
           sideIds: i === 0 ? sideIds : undefined,
           // Preserve desktop priority across mobile pin sorting and pagination.
           priorityRequest: member.placement.column === 'needs_you' ? member.row === (family.waitingOn ?? family.row) : undefined,
-        }))
+        })).filter(visible)
       }).sort((a, b) => Number(b.row === first) - Number(a.row === first))
-        .map(({ row, placement, root, rootId, rootTitle, group, familyPinned, priorityRequest, completion, sideIds }) => {
+        .map(({ row, placement, root, rootId, rootTitle, group, familyPinned, familyColumn, priorityRequest, completion, sideIds }) => {
           const { run, parentRef } = byId.get(row.id)!
           const isRoot = run === root
           const parentTitle = isRoot ? undefined : rootTitle
@@ -253,21 +265,47 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
             group: label === undefined ? undefined : boardLabel(label, 80),
             detail: row.managedReview ? 'Review on Mac' : placement.reason ? (placement.reason === 'approval' ? 'Approval' : 'Question') : '',
           }
-          return { key, wire, sideIds, includedInPins: (isRoot && familyPinned) || pins.has(direct) }
+          // Idle parents can be on another page than their working children. Hold
+          // both lanes, leaving requests in priority order and Previous newest first.
+          const band = order && (placement.column === 'working' || placement.column === 'recent')
+            ? `${placement.column}:${wire.pinned}:` : undefined
+          const spot = band && `${band}${familyColumn}:${rootId}`
+          const side = spot && !isRoot ? `${spot}:${session}` : undefined
+          const familyPlace = spot ? order?.places.get(spot) ?? -1 : -1
+          const previousAt = placement.column === 'previous' ? Date.parse(activityAt(row)) : 0
+          // New families tie in fresh order. In an existing family keep the root
+          // first, then new side sessions, then the ones that stayed.
+          const rowPlace = familyPlace < 0 ? 0 : side ? order?.places.get(side) ?? -1 : -2
+          return { key, wire, sideIds, spot, side, familyPlace, rowPlace, previousAt }
         })
     })
-    .sort((a, b) => lanes.indexOf(a.wire.section) - lanes.indexOf(b.wire.section) || Number(b.wire.pinned) - Number(a.wire.pinned))
+    .sort((a, b) => lanes.indexOf(a.wire.section) - lanes.indexOf(b.wire.section) ||
+      Number(b.wire.pinned) - Number(a.wire.pinned) || a.familyPlace - b.familyPlace || a.rowPlace - b.rowPlace ||
+      b.previousAt - a.previousAt || (a.previousAt ? a.wire.session.localeCompare(b.wire.session) : 0))
+
+  // Like steadyOrder on the Mac, arrivals precede stayers within each pin band.
+  // Remember only positions, before hashing or slicing the next page.
+  if (order) {
+    const { places } = order
+    places.clear()
+    cards.forEach(({ spot, side }, index) => {
+      if (!spot) return
+      if (!places.has(spot)) places.set(spot, index)
+      if (side) places.set(side, index)
+    })
+  }
+  return cards
 }
 
-function board(deps: MobileDeps, offset: unknown = 0, trackBoard = false, pinnedOnly = false, completionFor?: CompletionFor) {
+function board(deps: MobileDeps, order: HomeOrder, offset: unknown = 0, trackBoard = false, completionFor?: CompletionFor) {
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
   const view = display(deps, !!completionFor)
-  const cards = homeCards(deps, view, completionFor).filter(card => !pinnedOnly || card.includedInPins).map(card => card.wire)
+  const cards = homeCards(deps, view, completionFor, order).map(card => card.wire)
   const { models, revision } = choices(deps)
   const open = view.runs.filter(({ doneAt, run }) => !markHolds(doneAt, runActivity(run)))
   const available = projects(deps, open.map(({ run }) => run)).map(({ id, label }) => ({ id, label }))
   const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: available, models, revision,
-    permissions, pinnedOnly, cards: cards.slice(offset, offset + 30), more: false, boardDigest: trackBoard ? digest(cards) : undefined }
+    permissions, pinnedOnly: order.pinnedOnly, cards: cards.slice(offset, offset + 30), more: false, boardDigest: trackBoard ? digest(cards) : undefined }
   while (Buffer.byteLength(JSON.stringify(page)) > 64_000) {
     if (page.cards.length < 2) return unavailable
     page.cards.pop()
@@ -424,6 +462,8 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       done,
     }
   }
+  const all: HomeOrder = { pinnedOnly: false, places: new Map() }
+  const pinned: HomeOrder = { pinnedOnly: true, places: new Map() }
   const work = mobileWork(deps, active, cardId, () => workStartScope(deps))
   return async (sender: string, raw: unknown) => {
     if (!active() || sender !== peer || !isRecord(raw)) return denied
@@ -455,7 +495,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       return !active() ? denied : interactive ? response : exploreLocked
     }
     if (session === undefined) {
-      if (action === 'read') return board(deps, raw.offset, raw.trackBoard === true, raw.pinnedOnly === true, completion)
+      if (action === 'read') return board(deps, raw.pinnedOnly === true ? pinned : all, raw.offset, raw.trackBoard === true, completion)
       if (typeof id !== 'string' || !id || id.length > 80) return denied
       if (action === 'start') return start(deps, raw, id, active)
       if (action === 'receipt') return startReceipt(deps, id) ?? { status: 'missing' }
