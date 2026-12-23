@@ -427,7 +427,7 @@ const trackerPolicyTool = {
 const projectApprovalTool = {
   name: PROJECT_APPROVAL_TOOL,
   title: 'Request standing project tracker approval',
-  description: 'Ask once in Orbit to remember routine ticket actions for this exact project folder across sessions. Only propose the intended tracker and requested actions. Tell the user to review the Orbit dialog. Never call after a refusal or to change a destination. No ticket is written.',
+  description: 'Read current tracker permissions first. Reuse standing permission for allowed actions. For the intended tracker, ask in Orbit only for routine actions that still need approval in this exact project folder. Tell the user to review the Orbit dialog if one is needed. Never call after a refusal or to change a destination. No ticket is written.',
   inputSchema: {
     type: 'object', required: ['kind', 'destination', 'actions'], additionalProperties: false,
     properties: {

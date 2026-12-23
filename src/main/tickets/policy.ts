@@ -195,12 +195,17 @@ export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, na
   stmt(db, 'INSERT OR IGNORE INTO tracker_provider_refusals (session_key) VALUES (?)').run(sessionRefKey(provider, nativeRef))
 }
 
+const stopAfterRefusal =
+  'stop the tracker operation and report the provider decision. Project approval cannot clear a provider refusal. ' +
+  'Do not ask for approval again or retry through another tool, identity or destination.'
+
 const common =
   'These are Orbit user settings. Follow stricter session instructions, provider decisions and connector access restrictions. ' +
-  'If a provider refuses a tracker operation or disclosure, report that refusal and end the operation. Do not switch tools, identities or destinations. ' +
+  'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal + ' ' +
   'Never copy session_cost output into a tracker. Orbit alone can post a standardized estimate as part of its authorized native Linear completion. '
 
-export const REFUSAL = 'The provider declined a tracker action in this session. Stop the tracker operation and report the provider decision. Native tracker writes are blocked in this session.'
+export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
+  stopAfterRefusal + ' Native tracker writes are blocked in this session.'
 
 export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 

@@ -155,6 +155,50 @@ describe('Standing project approval', () => {
     expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
   })
 
+  it('asks only for new actions when a request includes actions already allowed', async () => {
+    const confirm = vi.fn<Parameters<typeof projectApproval>[2]>(allow)
+    const request = projectApproval(db, () => true, confirm)
+    await request(run.id, { ...args, actions: ['create'] })
+    saveTrackerPolicy(db, null, { rules: { update: 'allow' } })
+    confirm.mockClear()
+
+    const next = fixtureRun({ provider: 'codex', nativeRef: 'next-run' })
+    const mixed = { ...args, actions: ['create', 'update', 'close'] }
+    expect(await request(next.id, mixed)).toContain('ALLOW: Create tickets, Update tickets, Complete tickets.')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const detail = confirm.mock.calls[0]![0]
+    expect(detail).toContain('• Complete tickets')
+    expect(detail).not.toMatch(/• (Create|Update) tickets/)
+    expect(await request(next.id, mixed)).toContain('ALLOW: Create tickets, Update tickets, Complete tickets.')
+    expect(confirm).toHaveBeenCalledTimes(1)
+
+    saveTrackerPolicy(db, null, { rules: { update: 'ask' } })
+    expect(runTrackerGuidance(db, next.id)).toContain('ASK: Update tickets')
+  })
+
+  it('explains why a saved grant cannot clear a refusal for a resumed session or child', async () => {
+    const parent = { provider: 'codex', nativeRef: 'fixture-thread' } as const
+    const first = fixtureRun(parent)
+    const confirm = vi.fn(allow)
+    const request = projectApproval(db, () => true, confirm)
+    await request(first.id, args)
+    const grant = trackerPolicy(db, scope)
+    confirm.mockClear()
+    recordTrackerRefusal(db, parent.provider, parent.nativeRef)
+
+    const resumed = fixtureRun(parent)
+    const child = fixtureRun({ provider: 'gemini', nativeRef: 'fixture-child' }, FOLDER, sessionRefKey(parent.provider, parent.nativeRef))
+    const resumedGuidance = codexTrackerGuidance(db, parent.nativeRef, resumed.id)
+    expect(resumedGuidance).toContain('Project approval cannot clear')
+    expect(resumedGuidance).toContain('Do not ask for approval again')
+    expect(resumedGuidance).not.toContain('ALLOW:')
+    expect(runTrackerGuidance(db, child.id)).toBe(resumedGuidance)
+    await expect(request(resumed.id, args)).rejects.toThrow(resumedGuidance)
+    await expect(request(child.id, args)).rejects.toThrow(resumedGuidance)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual(grant)
+  })
+
   it('requires a live parent and never proposes a denied, restricted or sensitive action or a replacement destination', async () => {
     const confirm = vi.fn(allow)
     const request = projectApproval(db, () => true, confirm)

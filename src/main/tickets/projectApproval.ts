@@ -43,23 +43,24 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
     const account = prior?.linear && nativeAccount(db)
     const identity = projectIdentity(folder, account)
     if (!identity || launchDirectory(db, runId) !== identity.directory) throw new Error('The project folder changed or could not be verified. Start a new session.')
-    if (prior && requested.every((a) => initial.rules[a] === 'allow')) return trackerGuidance(initial)
+    const needsApproval = prior ? requested.filter((action) => initial.rules[action] !== 'allow') : requested
+    if (!needsApproval.length) return trackerGuidance(initial)
     // A first destination would also activate every inherited Allow, including sensitive disclosures.
     const base = effectiveTrackerPolicy(db, folder, null)
     if (!prior && trackerActions.some((a) => base.rules[a] === 'allow' && !actions.includes(a))) throw new Error(SETTINGS)
     const local = trackerPolicy(db, session)
     if (requested.some((a) => initial.rules[a] === 'deny' || local.rules[a])) throw new Error(SETTINGS)
-    if (prior?.linear && base.rules.cost === 'allow' && requested.some((a) => (a === 'comment' || a === 'close') && initial.rules[a] !== 'allow')) {
+    if (prior?.linear && base.rules.cost === 'allow' && needsApproval.some((a) => a === 'comment' || a === 'close')) {
       throw new Error(SETTINGS)
     }
     if (prior?.linear && (!account || unsafe.test(account.workspace) || unsafe.test(account.account))) throw new Error(SETTINGS)
 
     const { rules } = trackerPolicy(db, scope)
-    for (const action of requested) rules[action] = 'allow'
+    for (const action of needsApproval) rules[action] = 'allow'
     const detail = [
       'Project folder', folder, '', 'Tracker', destination.kind + ' · ' + JSON.stringify(destination.name), '',
       ...(account && prior?.linear ? ['Native Linear account', account.workspace + ' / ' + account.account, 'Team ID ' + prior.linear.team, ''] : []),
-      'Allow in this folder across sessions', ...requested.map((action) => '• ' + TRACKER_ACTIONS[action]), '',
+      'Allow in this folder across sessions', ...needsApproval.map((action) => '• ' + TRACKER_ACTIONS[action]), '',
       'Change this later in Settings → Tracker permissions. Provider restrictions still apply.',
     ].join('\n')
     if (pending.has(folder)) throw new Error('A tracker permission request is already open for this folder.')
