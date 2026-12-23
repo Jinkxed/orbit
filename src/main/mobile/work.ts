@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { isUuid } from '../../shared/guards'
 import type { AgentDraft } from '../../shared/portableAgents'
 import type { Run, Todo } from '../../shared/types'
+import { hasManagedReview } from '../managedRequests'
 import { DeliveryCancelledError } from '../providers/types'
 import { heldOnBoard } from '../sessions'
 import { afterCommit, stmt, transaction } from '../store/db'
@@ -95,6 +96,8 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     const binding = state.binding
     const current = eligibleRun(state.runId)
     const card = current && cardId(current)
+    const reviewOnMac = current && !current.stopping && (hasManagedReview(db, current.id) ||
+      !!(current.nativeRef && deps.approvals?.forSession(current.provider, current.nativeRef).length))
     const model = binding && scope.model(binding.provider, binding.model)
     const witnesses = binding && !state.runId ? scope.projectRuns(binding.folder) : []
     // A saved session must still be reachable by Home. A first run can only
@@ -106,7 +109,8 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
       ...base, generation,
       state: !binding ? (state.error ? 'unavailable' : 'unconfigured') : !binding.approved ? 'needsReview' :
         state.busy ? 'busy' : generation ? 'ready' : 'unavailable',
-      detail: current && state.status ? safeText(state.status, 80) : undefined,
+      needsYou: current && (reviewOnMac || state.needsYou),
+      detail: reviewOnMac ? 'Review on Mac' : current && state.status ? safeText(state.status, 80) : undefined,
       project: generation && binding ? safeText(basename(binding.folder), 80) : undefined,
       model: generation ? model : undefined, scheduled: binding?.enabled, session: card, linked: !!state.runId,
       attempts: state.history.slice(0, 3).map(a => ({

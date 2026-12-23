@@ -13,7 +13,7 @@ import SwiftUI
         charactersIn: "\t\n\u{000B}\u{000C}\r \u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}"
     ).union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
 
-    private let isTask: Bool
+    fileprivate let isTask: Bool
     var text: String
     private(set) var items: [Item]
     private(set) var loading = false
@@ -268,7 +268,7 @@ struct MessageComposer: View {
                     .accessibilityLabel("Add attachment")
                     .disabled(!canAdd)
                 }
-                TextField(type.isAccessibilitySize ? "Message" : prompt,
+                TextField(type.isAccessibilitySize && !draft.isTask ? "Message" : prompt,
                           text: Binding(get: { draft.text }, set: { draft.text = $0 }), axis: .vertical)
                     .lineLimit(1...(type.isAccessibilitySize || height == .compact ? 2 : 4))
                     .fixedSize(horizontal: false, vertical: true)
@@ -279,7 +279,7 @@ struct MessageComposer: View {
                     .padding(.leading, supportsAttachments ? 0 : 10)
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
-                    .accessibilityLabel("Message")
+                    .accessibilityLabel(draft.isTask ? prompt : "Message")
                 microphone
                 Button {
                     guard canSend else { return }

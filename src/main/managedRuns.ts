@@ -12,7 +12,7 @@ import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/porta
 import { runHeader } from '../shared/runs'
 import { latestCronToday, nextCronFire } from '../shared/standing'
 import { isTime, nextWorkdayStart, previousWorkdayStart } from '../shared/schedule'
-import { runWorking } from '../shared/status'
+import { runWaitingReason, runWorking } from '../shared/status'
 import { CLI_PROVIDERS, isCliProvider, type ChangeEvent, type Run } from '../shared/types'
 import type { SlackCursor, SlackScreen } from './managedSlack'
 import { directoryIdentity } from './paths'
@@ -426,7 +426,8 @@ export class ManagedRuns {
       const attemptId = this.preparing.get(ref.id)
       const preparing = attemptId !== undefined
       const working = run !== null && this.working(run, now)
-      let status = run ? runHeader(run, pending.map((p) => p.kind), now).text : null
+      const kinds = pending.map((p) => p.kind)
+      let status = run ? runHeader(run, kinds, now).text : null
       if (working && !runWorking(run, now) && !run.stopping && !pending.length) status = 'Working in side sessions'
       if (preparing) status = 'Starting'
       const showLast = project === undefined || (project?.folder === b.folder && project.folderId === b.folderId)
@@ -436,6 +437,8 @@ export class ManagedRuns {
       Object.assign(result, {
         binding, runId: showLast ? run?.id ?? null : null, busy: preparing || working, lastAt: last?.at ?? null,
         status: showLast ? status : null,
+        // A finished answer and an open question can have the same thread header.
+        needsYou: showLast && !!run && !run.stopping && !!runWaitingReason(run, kinds),
         history: managedHistory(this.sessions.db, ref.id, attemptId, project),
         lastAttempt: interrupted ? 'interrupted' : last?.state ?? null,
         error: folderError ?? lastError ?? (showLast ? run?.error : null) ?? null,

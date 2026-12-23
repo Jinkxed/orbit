@@ -10,7 +10,7 @@ import { RailEdge } from './RailEdge'
 import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
 
 export interface NavTabsProps {
-  /** What is showing: the board, Tasks, Agents, Sites or Shifts; null lights no tab (Settings covers the view). */
+  /** The current view. Settings passes null so no tab is selected. */
   view: View | null
   layout: Layout
   /**
@@ -39,14 +39,14 @@ export interface NavTabsProps {
 }
 
 /**
- * The tabs, in order, in the rail and the strip alike: the board, Tasks' todos (with its count of due
- * follow-ups), Agents (what runs without Chad), Sites (the pages his agents published), and Shifts (work queued to run
+ * The tabs, in order, in the rail and the strip alike: Home, Agents (what runs without Chad), Tasks' todos (with
+ * its count of due follow-ups), Sites (the pages his agents published), and Shifts (work queued to run
  * later as ordinary sessions, read back in a morning brief).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
-  { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: AGENTS, name: 'Agents', Icon: Bot },
+  { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: SITES, name: 'Sites', Icon: Globe },
   { view: SHIFTS, name: 'Shifts', Icon: MoonStar },
 ]
@@ -199,9 +199,8 @@ function TopTabs({
 }
 
 /**
- * Home's, Tasks', Agents', Sites' or Shifts' name, or its icon with the name kept for screen readers; its count after it when
- * above zero (Tasks' due and overdue follow-ups, Agents' running count). The strip sets every name in emphasis (`emphasis`); the rail's row sets its own weight,
- * heavier only when chosen.
+ * The tab's name or icon, with the name kept for screen readers in icon mode. Agents and Tasks show a positive count
+ * after the label. The strip emphasizes every label and the rail emphasizes the selected one.
  */
 function FixedLabel({
   tab: { name, Icon },

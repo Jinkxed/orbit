@@ -128,6 +128,7 @@ export interface ManagedState {
   busy: boolean
   canRun: boolean
   status: string | null
+  needsYou?: boolean
   lastAt: number | null
   lastAttempt: 'quiet' | 'filtered' | 'preparing' | 'sent' | 'failed' | 'interrupted' | null
   error: string | null

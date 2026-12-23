@@ -395,9 +395,27 @@ struct WorkShift: Codable, Identifiable, Sendable {
 }
 
 struct WorkAgent: Codable, Identifiable, Sendable {
+    enum Activity: String, CaseIterable {
+        case needsYou = "Needs you", running = "Running", ran = "Ran this week", idle = "Idle"
+    }
+
+    // A failed attempt can link to a session even when the handoff never happened.
+    func activity(thisWeek: ClosedRange<Date>) -> Activity {
+        // On older Macs an active turn with this header has an open provider request.
+        let waiting = needsYou ?? (state == "busy" && detail == "Waiting for you")
+        if state == "needsReview" || state == "unconfigured" || waiting ||
+            attempts?.first?.state == "failed" || attempts?.first?.state == "interrupted" { return .needsYou }
+        if state == "busy" || attempts?.first?.state == "starting" { return .running }
+        if attempts?.contains(where: {
+            $0.linked && ($0.state == "completed" || $0.state == "handed_off") && thisWeek.contains($0.date)
+        }) == true { return .ran }
+        return .idle
+    }
+
     struct Attempt: Codable, Identifiable, Sendable {
         let id, state, trigger: String
         let at: Double
+        var date: Date { Date(timeIntervalSince1970: at / 1000) }
         let session: String?
         let linked: Bool
     }
@@ -405,6 +423,12 @@ struct WorkAgent: Codable, Identifiable, Sendable {
     let detail, project, model, session, generation: String?
     let scheduled, linked: Bool?
     let attempts: [Attempt]?
+    var needsYou: Bool?
+
+    // Older Macs also use this thread header for ordinary finished answers.
+    var activityDetail: String? {
+        detail == "Waiting for you" && needsYou == false ? nil : detail
+    }
 }
 
 struct MessageDetail: Codable, Equatable, Sendable {

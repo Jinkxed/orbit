@@ -2,11 +2,8 @@
 import Foundation
 import Observation
 
-enum WorkSection: String, CaseIterable, Identifiable {
+enum WorkSection: String {
     case tasks, shifts, agents
-
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
 }
 
 @MainActor @Observable final class MobileWorkState {
@@ -35,7 +32,7 @@ enum WorkSection: String, CaseIterable, Identifiable {
             revision += 1
         case "missing" where checking:
             pending = nil
-            notice = "The Mac has no receipt. Review Work before trying again."
+            notice = "The Mac has no receipt. Check your Mac before trying again."
             revision += 1
         case "locked", "denied":
             notice = Self.controlsInstructions

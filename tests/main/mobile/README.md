@@ -18,7 +18,7 @@ Before the first send to an agent, Orbit explains what the configured AI service
 
 ### Pinned sessions
 
-Tap **Pinned** beside **Home** to find pinned sessions, including side sessions, across all pages of the mobile board. The same eligibility rules apply as on Home. Update Orbit on your Mac if the tab is missing.
+On **Home**, tap **Pinned** beside **All sessions** to find pinned sessions, including side sessions, across all pages of the mobile board. The same eligibility rules apply as on Home. Update Orbit on your Mac if the filter is missing.
 
 To change pins on iPhone, enable controls on the Mac as described below. Tap the pin beside a card to pin or unpin it on both devices. A group pin applies to its desktop group. Expand a card to pin an individual side session. Changes from the Mac appear on refresh. Pull down to check immediately.
 
@@ -46,13 +46,13 @@ On the Mac, choose **Settings → Mobile → Enable controls** and review the ac
 - [History, Activity and Files](../../../docs/mobile-explore.md) — Tap the list icon in a conversation. Use Home search to open sessions, projects or older messages beyond the current page.
 - [Updates](../../../docs/mobile-updates.md) — Choose **Settings → Notifications & Live Activity**. Enable Smart Notifications or a Live Activity independently. iOS chooses when to refresh in the background. No push setup is required.
 
-### Work
+### Agents and Work
 
-With controls enabled, tap **Work** on Home. The Mac supplies the data and checks access again when you make a change.
+With controls enabled, tap **Agents** in the bottom row for saved agents, or **Work** for Tasks and Shifts. The Mac supplies the data and checks access again when you make a change.
 
 - **Tasks** shows open tasks. Type or dictate a task and tap the arrow to save it. **Mark done** closes it on the Mac. **Prepare session** puts the task text in an empty Home composer so you can review the project and message before sending. This leaves the task open and does not attach the new conversation to it.
 - **Shifts** shows the six latest runs and up to four items per run, including check results and available summaries. Open the full brief on your Mac.
-- **Agents** shows up to twelve saved agents and their three latest attempts. For an eligible agent approved on your Mac, tap **Run now**, review the project, model and permissions, then confirm. Edit instructions, approvals and schedules on your Mac.
+- **Agents** groups up to twelve saved agents by **Needs you**, **Running**, **Ran this week** and **Idle**. Use the filter beside the heading to focus on one group. Tap **History** to see up to three recent attempts and their linked sessions. The weekly group counts handoffs and completed runs in that history since Monday on your phone. Update the Mac app so open questions and approvals appear in **Needs you**. For an eligible agent approved on your Mac, tap **Run now**, review the project, model and permissions, then confirm. Edit instructions, approvals and schedules on your Mac.
 
 Tap **Open session** to continue a linked conversation that’s available on the phone. If delivery is uncertain, check it before submitting again.
 

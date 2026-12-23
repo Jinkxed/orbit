@@ -55,7 +55,7 @@ const seed = (pinned: string[], settings: Record<string, string> = {}) => ({
   settings: { 'ui.layout': 'top', 'ui.selected': 'board', ...settings },
 })
 
-/** The top navigation: Home, Tasks, Agents, Sites and Shifts. */
+/** The top navigation: Home, Agents, Tasks, Sites and Shifts. */
 const navStrip = () => screen.getByRole('tablist', { name: 'Navigation' })
 /** The pinned tabs in the row under it. */
 const trigger = () => screen.getByRole('button', { name: 'Pins' })
@@ -83,13 +83,10 @@ const drag = (from: HTMLElement, to: HTMLElement) => {
 const shownView = async (bridge: ReturnType<typeof createFixtureBridge>, key: string) =>
   waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe(key))
 
-/**
- * The navigation in the window's top strip holds only Home, Tasks, Agents, Sites and Shifts, whatever is pinned. Shifts
- * joins once the agent check finds Codex can run its workers, so this waits for it.
- */
+/** Pinning cards leaves the desktop navigation in its built-in order. */
 const expectNavUntouched = () =>
   waitFor(() => {
-    expect(namesIn(navStrip())).toEqual(['Home', 'Tasks', 'Agents', 'Sites', 'Shifts'])
+    expect(namesIn(navStrip())).toEqual(['Home', 'Agents', 'Tasks', 'Sites', 'Shifts'])
     expect(navStrip().querySelector('[data-pin]')).toBeNull()
   })
 
@@ -101,7 +98,7 @@ const expectRowAboveMain = (list: HTMLElement) => {
 
 describe('The pinned row in the app', () => {
   it.each(['top', 'left'] as const)(
-    'the top navigation keeps only Home, Tasks, Agents and Sites; pinned cards are the row tabs, in pin order (%s)',
+    'the top navigation keeps only Home, Agents, Tasks, Sites and Shifts; pinned cards are the row tabs, in pin order (%s)',
     async (layout) => {
       const bridge = createFixtureBridge(seed(['group:quiet', 'claude:s1', 'claude:pm'], { 'ui.layout': layout }))
       render(<App bridge={bridge} />)

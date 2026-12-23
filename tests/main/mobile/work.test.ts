@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import * as reviews from '../../../src/main/managedRequests'
 import { ManagedRuns } from '../../../src/main/managedRuns'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { PortableAgents } from '../../../src/main/portableAgents'
@@ -46,7 +47,7 @@ async function setup() {
 }
 
 type TaskPage = { status: string; more: boolean; tasks: { id: string; text: string; generation: string; canDraft: boolean; session?: string; linked: boolean }[] }
-type AgentPage = { agents: { id: string; generation?: string; state: string; session?: string; attempts: { state: string; session?: string }[] }[] }
+type AgentPage = { agents: { id: string; generation?: string; state: string; needsYou?: boolean; session?: string; attempts: { state: string; session?: string }[] }[] }
 
 it('gates Work to the interactive Home peer and rejects surplus fields', async () => {
   const h = await setup()
@@ -206,6 +207,29 @@ it('requires a confirmed current agent, records one desktop run, and exposes its
   expect(ran).toMatchObject({ state: 'busy', session: expect.any(String), attempts: [{ state: 'handed_off', session: expect.any(String) }] })
   expect(await h.send({ action: 'read', session: ran!.session })).toMatchObject({ status: 'ok' })
   expect(JSON.stringify(ran)).not.toContain(plan.instructions)
+})
+
+it('distinguishes a finished answer from an open question even when their thread headers match', async () => {
+  const h = await setup()
+  const draft = h.review()
+  await h.managed.runNow(draft, h.managed.state(draft).binding!.token)
+  const id = h.managed.state(draft).runId!
+  const row = async () => (await h.read<AgentPage>('agents')).agents[0]
+  const review = vi.spyOn(reviews, 'hasManagedReview').mockImplementation((db, run) => db === h.deps.db && run === id)
+  try {
+    expect(await row()).toMatchObject({ state: 'busy', detail: 'Review on Mac', needsYou: true })
+  } finally {
+    review.mockRestore()
+  }
+  h.agent.emit(id, { type: 'message', role: 'assistant', text: 'All checks passed.', final: true })
+  h.agent.emit(id, { type: 'turn.completed' })
+  expect(await row()).toMatchObject({ detail: 'Waiting for you', needsYou: false })
+  setWaitsOnYou(h.deps.db, id, true)
+  expect(await row()).toMatchObject({ detail: 'Waiting for you', needsYou: true })
+  h.hidden.add('claude')
+  const hidden = await row()
+  expect(hidden?.session).toBeUndefined()
+  expect(hidden?.needsYou).toBeUndefined()
 })
 
 it('rejects an agent revision, unsupported folder, and a stale scope after controls change', async () => {

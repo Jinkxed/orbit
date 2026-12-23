@@ -15,10 +15,16 @@ private struct PrimaryAction: ButtonStyle {
     }
 }
 
+enum HomeTab: String {
+    case home = "Home", agents = "Agents", search = "Search", work = "Work"
+}
+
 struct HomeBrowsing {
     var search = ""
-    var showingWork = false
+    var tab: HomeTab = .home
     var workSection: WorkSection = .tasks
+    var agentFilter: WorkAgent.Activity?
+    var expandedAgents = Set<String>()
     var position: (id: Data, anchor: UnitPoint)?
     var collapsed: Set<String> = []
     var sideFilters: [Data: SideFilter] = [:]
@@ -61,15 +67,15 @@ struct MobileRoot: View {
                     settingsButton
                 }.padding(.horizontal, 14)
                 pairing
-            } else if device.mode == .home, device.threadID == nil, browsing.showingWork {
-                MobileWorkView(device: device, section: $browsing.workSection, goHome: { browsing.showingWork = false }) {
-                    browsing.search = ""
-                    browsing.showingWork = false
-                }
+            } else if device.mode == .home, device.threadID == nil, browsing.tab == .work || browsing.tab == .agents {
+                MobileWorkView(device: device, section: browsing.tab == .agents ? .constant(.agents) : $browsing.workSection,
+                               filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
+                               select: selectTab, showSettings: { showingSettings = true })
+                    .id(browsing.tab)
             } else if device.mode == .home, device.threadID == nil, let home = device.home {
                 Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
                       collapsed: $browsing.collapsed, sideFilters: $browsing.sideFilters,
-                      showHistory: { explore = $0 }, showWork: { browsing.showingWork = true }) {
+                      showHistory: { explore = $0 }, tab: browsing.tab, select: selectTab) {
                     showingSettings = true
                 }
             } else {
@@ -78,7 +84,7 @@ struct MobileRoot: View {
                         Button {
                             device.backToHome()
                         } label: {
-                            Label(browsing.showingWork ? "Work" : "Home", systemImage: "chevron.left").frame(minHeight: 44)
+                            Label(browsing.tab.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
                         }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
                     } else {
                         Text("Orbit").font(.headline)
@@ -129,6 +135,21 @@ struct MobileRoot: View {
                 device.forget()
                 browsing = HomeBrowsing()
             }
+        }
+    }
+
+    private func selectTab(_ tab: HomeTab) {
+        guard !device.session.busy else { return }
+        if device.work.pending == nil { device.work.notice = "" }
+        if tab != .search { browsing.search = "" }
+        if tab == .search, device.home?.pinnedOnly == true {
+            Task {
+                guard await device.showPinned(false) else { browsing.tab = .home; return }
+                browsing.position = nil
+                browsing.tab = .search
+            }
+        } else {
+            browsing.tab = tab
         }
     }
 
@@ -352,7 +373,6 @@ private struct Lane {
 }
 
 private struct Board: View {
-    @Environment(\.dynamicTypeSize) private var type
     let device: Device
     let page: HomePage
     let theme: MobileTheme
@@ -361,14 +381,14 @@ private struct Board: View {
     @Binding var collapsed: Set<String>
     @Binding var sideFilters: [Data: SideFilter]
     let showHistory: (ExploreRoute) -> Void
-    let showWork: () -> Void
+    let tab: HomeTab
+    let select: (HomeTab) -> Void
     let showSettings: () -> Void
     @FocusState private var searching: Bool
     @FocusState private var editingStart: Bool
-    @State private var searchOpen = false
     @State private var nearbyOffset: Int?
 
-    private var showingSearch: Bool { searchOpen || !search.isEmpty }
+    private var showingSearch: Bool { tab == .search }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canLoadMore: Bool {
         !device.session.busy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
@@ -384,7 +404,16 @@ private struct Board: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showingSearch { searchField }
+            if showingSearch {
+                searchField
+            } else if page.pinFilter != nil {
+                Picker("Sessions", selection: Binding(get: { page.pinnedOnly }, set: selectPins)) {
+                    Text("All sessions").tag(false)
+                    Text("Pinned").tag(true)
+                }
+                .pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 6)
+                .accessibilityIdentifier("home.sessions").disabled(device.session.busy)
+            }
             if !device.homeNotice.isEmpty {
                 Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
                     .padding(.horizontal, 18).padding(.vertical, 6)
@@ -405,7 +434,13 @@ private struct Board: View {
                     .id(ObjectIdentifier(draft))
                     .layoutPriority(1)
             }
-            if !searching && !editingStart { navigationRow }
+            if !searching && !editingStart {
+                HomeNavigation(tab: tab, select: { next in
+                    if next == .search && showingSearch { searching = true }
+                    else if next == .home && page.pinnedOnly { selectPins(false) }
+                    else { select(next) }
+                }, showSettings: showSettings).disabled(device.session.busy)
+            }
         }
         .onChange(of: page, initial: true) { _, page in
             // A lane may be collapsed or off screen when its last match disappears.
@@ -552,7 +587,7 @@ private struct Board: View {
                 .foregroundStyle(theme.primary)
                 .focused($searching).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .submitLabel(.search).onSubmit { searching = false }
-                .onAppear { if searchOpen { searching = true } }
+                .onAppear { if search.isEmpty { searching = true } }
                 .accessibilityIdentifier("home.searchField")
             Button(action: closeSearch) {
                 Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
@@ -566,38 +601,7 @@ private struct Board: View {
     private func closeSearch() {
         searching = false
         search = ""
-        searchOpen = false
-    }
-
-    private var navigationRow: some View {
-        HStack(spacing: 4) {
-            navigationButton("Home", symbol: !showingSearch && !page.pinnedOnly ? "house.fill" : "house",
-                             id: "home.nav.home", selected: !showingSearch && !page.pinnedOnly) {
-                closeSearch()
-                selectPins(false)
-            }
-            if page.pinFilter != nil {
-                navigationButton("Pinned", symbol: page.pinnedOnly ? "pin.fill" : "pin", id: "home.nav.pinned",
-                                 selected: page.pinnedOnly) {
-                    closeSearch()
-                    selectPins(true)
-                }.disabled(device.session.busy)
-            }
-            navigationButton("Search", symbol: "magnifyingglass", id: "home.nav.search", selected: showingSearch) {
-                Task {
-                    if page.pinnedOnly {
-                        guard await device.showPinned(false) else { return }
-                        position = nil
-                    }
-                    if showingSearch { searching = true } else { searchOpen = true }
-                }
-            }
-            navigationButton("Work", symbol: "tray", id: "home.nav.work", action: showWork)
-                .disabled(device.session.busy)
-            navigationButton("Settings", symbol: "gearshape", id: "mobile.settings", action: showSettings)
-        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 330)
-            .padding(.horizontal, 14).padding(.bottom, 4)
-            .fixedSize(horizontal: false, vertical: true)
+        select(.home)
     }
 
     private func selectPins(_ pinnedOnly: Bool) {
@@ -605,6 +609,31 @@ private struct Board: View {
         Task {
             if await device.showPinned(pinnedOnly) { position = nil }
         }
+    }
+}
+
+struct HomeNavigation: View {
+    @Environment(\.orbitTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var type
+    let tab: HomeTab
+    let select: (HomeTab) -> Void
+    let showSettings: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
+            tabButton(.agents, symbol: "cpu")
+            tabButton(.search, symbol: "magnifyingglass")
+            tabButton(.work, symbol: tab == .work ? "tray.fill" : "tray")
+            navigationButton("Settings", symbol: "gearshape", id: "mobile.settings", action: showSettings)
+        }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 330)
+            .padding(.horizontal, 14).padding(.bottom, 4)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func tabButton(_ item: HomeTab, symbol: String) -> some View {
+        navigationButton(item.rawValue, symbol: symbol, id: "home.nav.\(item.rawValue.lowercased())",
+                         selected: tab == item) { select(item) }
     }
 
     private func navigationButton(_ title: String, symbol: String, id: String, selected: Bool = false,
@@ -617,6 +646,7 @@ private struct Board: View {
                     .overlay { if selected { Capsule().strokeBorder(theme.border) } }
                     .accessibilityHidden(true)
                 Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }.foregroundStyle(selected ? theme.primary : theme.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)

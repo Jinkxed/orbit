@@ -10,6 +10,7 @@ import SwiftUI
             precondition(!Request(action: action).needsAIConsent)
         }
 
+        checkAgentActivity()
         try checkThemes()
         try checkHomeCardPalettes()
         let session = Session()
@@ -52,6 +53,37 @@ import SwiftUI
         try await checkHomeLoading()
         try await checkPins()
         print("Mobile theme, receipt, start draft, Home grouping, incremental loading and pin checks passed")
+    }
+
+    private static func checkAgentActivity() {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let week = Date(timeIntervalSince1970: 1_000)...now
+        func group(_ state: String, _ outcome: String? = nil, at: Double = 2_000_000,
+                   linked: Bool = true, detail: String? = nil, needsYou: Bool? = nil) -> WorkAgent.Activity {
+            let history = outcome.map { [WorkAgent.Attempt(id: "attempt", state: $0, trigger: "manual",
+                                                          at: at, session: nil, linked: linked)] }
+            let row = WorkAgent(id: "agent", title: "Report", state: state, detail: detail, project: nil,
+                                model: nil, session: nil, generation: nil, scheduled: nil, linked: linked, attempts: history, needsYou: needsYou)
+            if needsYou == nil { precondition(row.activityDetail == detail) }
+            return row.activity(thisWeek: week)
+        }
+        precondition(group("busy", "handed_off") == .running)
+        precondition(group("busy", "handed_off", detail: "Waiting for you", needsYou: true) == .needsYou)
+        precondition(group("busy", "handed_off", detail: "Waiting for you") == .needsYou)
+        precondition(group("busy", "handed_off", detail: "Review on Mac", needsYou: true) == .needsYou)
+        precondition(group("ready", "completed", detail: "Waiting for you", needsYou: false) == .ran)
+        precondition(group("ready", "completed", detail: "Waiting for you") == .ran)
+        precondition(group("ready", "completed", needsYou: true) == .needsYou)
+        precondition(group("needsReview", "completed") == .needsYou)
+        precondition(group("ready", "failed") == .needsYou)
+        precondition(group("ready", "interrupted") == .needsYou)
+        precondition(group("ready", "completed", at: 1_000_000) == .ran)
+        precondition(group("ready", "handed_off") == .ran)
+        precondition(group("ready", "completed", at: 999_999) == .idle)
+        precondition(group("ready", "completed", at: 10_000_001) == .idle)
+        precondition(group("ready", "filtered") == .idle && group("ready", "quiet") == .idle)
+        precondition(group("ready", "completed", linked: false) == .idle)
+        precondition(group("reference") == .idle)
     }
 
     @MainActor private static func checkPins() async throws {
