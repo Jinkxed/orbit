@@ -675,17 +675,30 @@ private struct StartComposer: View {
         let locked = device.session.busy || device.pendingStart != nil
         VStack(alignment: .leading, spacing: 4) {
             if needsTarget || editing || reviewingTarget {
-                // Limit scrolling to the options when the keyboard leaves little room.
-                ViewThatFits(in: .vertical) {
-                    details.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { details }
-                        .scrollDismissesKeyboard(.never)
+                // Keep dismissal reachable when the expanded editor leaves one row for options.
+                HStack(alignment: .bottom, spacing: 4) {
+                    ViewThatFits(in: .vertical) {
+                        details.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { details }
+                            .frame(minHeight: 44)
+                            .scrollDismissesKeyboard(.never)
+                    }
+                    if editing || (reviewingTarget && !needsTarget) {
+                        Button {
+                            editing = false
+                            reviewingTarget = false
+                        } label: {
+                            Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(editing ? "Dismiss keyboard" : "Close start options")
+                    }
                 }
             }
             MessageComposer(draft: draft.message, prompt: "Start a session", sendLabel: "Start session",
                             editing: $editing, locked: locked, supportsAttachments: draft.choices.attachments,
                             macTakesAttachments: draft.choices.attachments,
-                            sendAllowed: draft.hasApprovedSelection) {
+                            sendAllowed: draft.hasApprovedSelection, hasKeyboardDismiss: true) {
                 Task { await device.startSession(draft, revision: revision, retryID: nil) }
             }
             .layoutPriority(1)
@@ -755,16 +768,6 @@ private struct StartComposer: View {
                     }.buttonStyle(.plain).foregroundStyle(theme.secondary)
                         .accessibilityLabel("Discard draft").accessibilityIdentifier("home.discardDraft")
                         .disabled(device.session.busy)
-                }
-                if editing || (reviewingTarget && !needsTarget) {
-                    Button {
-                        editing = false
-                        reviewingTarget = false
-                    } label: {
-                        Image(systemName: "chevron.down").frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(editing ? "Dismiss keyboard" : "Close start options")
                 }
             }
         }

@@ -11,6 +11,7 @@ import SwiftUI
         }
 
         checkAgentActivity()
+        checkPromptLayout()
         try checkThemes()
         try checkHomeCardPalettes()
         let session = Session()
@@ -453,6 +454,23 @@ import SwiftUI
             return try batch(["parent"])
         }
         precondition(retried.nextOffset == nil && retried.cards.map(\.session) == ["child", "first", "parent"])
+    }
+
+    private static func checkPromptLayout() {
+        func height(_ lines: Int, available: CGFloat = 600) -> CGFloat {
+            let measured = CGFloat(lines) * 22 + 2 * PromptLayout.inset
+            return PromptLayout.height(measured: measured, lineHeight: 21.5, window: 844, available: available)
+        }
+        precondition(height(1) == 44)
+        precondition(height(4) == 108)
+        precondition(height(5) == 422, "Expand on the fifth visible line")
+        precondition(height(50) == height(5), "Scroll longer prompts inside the same editor")
+        for lines in [4, 5] {
+            let measured = CGFloat(lines) * 60 + 2 * PromptLayout.inset
+            precondition(PromptLayout.height(measured: measured, lineHeight: 60, window: 390, available: 300) == 195,
+                         "Large type should not make the editor shrink at the fifth line")
+        }
+        precondition(height(5, available: 290) == 290, "Leave room for the keyboard and actions")
     }
 
     @MainActor private static func checkStartDraft(_ file: MobileAttachment) throws {

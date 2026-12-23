@@ -89,6 +89,18 @@ import SwiftUI
     #endif
 }
 
+enum PromptLayout {
+    static let inset: CGFloat = 10
+
+    static func height(measured: CGFloat, lineHeight: CGFloat, window: CGFloat?, available: CGFloat?) -> CGFloat {
+        // Round away fractional line metrics and count soft wraps as well as returns.
+        let lines = ((measured - 2 * inset) / lineHeight).rounded()
+        let expanded = window.map { $0 / 2 } ?? measured
+        let preferred = lines > 4 ? expanded : min(measured, expanded)
+        return max(44, min(preferred, available ?? preferred))
+    }
+}
+
 #if os(iOS)
 import CoreTransferable
 import ImageIO
@@ -208,6 +220,55 @@ private func thumbnail(from source: CGImageSource, maxPixels: Int) -> CGImage? {
     ] as CFDictionary)
 }
 
+private struct PromptEditor: UIViewRepresentable {
+    @Environment(\.orbitTheme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+    let draft: MobileDraft
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        let draft: MobileDraft
+        init(_ draft: MobileDraft) { self.draft = draft }
+
+        func textViewDidChange(_ textView: UITextView) {
+            draft.text = textView.text
+            textView.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(draft) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.delegate = context.coordinator
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textContainer.lineFragmentPadding = 0
+        view.textContainerInset = UIEdgeInsets(top: PromptLayout.inset, left: 0, bottom: PromptLayout.inset, right: 0)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        view.isEditable = isEnabled
+        view.textColor = UIColor(theme.primary)
+        // Only replace the text for external edits, such as inserting dictation.
+        // Reassigning it on refresh moves the selection and scrolls back to the caret.
+        if view.text != draft.text {
+            view.text = draft.text
+            view.invalidateIntrinsicContentSize()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0, let font = view.font else { return nil }
+        let fiveLines = ceil(5 * font.lineHeight) + 2 * PromptLayout.inset
+        let measured = view.sizeThatFits(CGSize(width: width, height: fiveLines)).height
+        let height = PromptLayout.height(measured: measured, lineHeight: font.lineHeight,
+                                         window: view.window?.bounds.height, available: proposal.height)
+        return CGSize(width: width, height: height)
+    }
+}
+
 struct MessageComposer: View {
     @Environment(\.orbitTheme) private var theme
     private enum Picker { case photos, files }
@@ -221,6 +282,7 @@ struct MessageComposer: View {
     /// Whether the Mac can take attachments at all. A newer Mac can still refuse them here, as while a session works.
     let macTakesAttachments: Bool
     let sendAllowed: Bool
+    var hasKeyboardDismiss = false
     let send: () -> Void
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var height
@@ -268,18 +330,22 @@ struct MessageComposer: View {
                     .accessibilityLabel("Add attachment")
                     .disabled(!canAdd)
                 }
-                TextField(type.isAccessibilitySize && !draft.isTask ? "Message" : prompt,
-                          text: Binding(get: { draft.text }, set: { draft.text = $0 }), axis: .vertical)
-                    .lineLimit(1...(type.isAccessibilitySize || height == .compact ? 2 : 4))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textFieldStyle(.plain)
-                    .foregroundStyle(theme.primary)
+                PromptEditor(draft: draft)
                     .focused(editing)
                     .disabled(locked)
+                    .overlay(alignment: .topLeading) {
+                        if draft.text.isEmpty {
+                            Text(type.isAccessibilitySize && !draft.isTask ? "Message" : prompt)
+                                .lineLimit(1)
+                                .foregroundStyle(theme.secondary)
+                                .padding(.top, PromptLayout.inset)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .padding(.leading, supportsAttachments ? 0 : 10)
-                    .padding(.vertical, 10)
-                    .frame(minHeight: 44)
                     .accessibilityLabel(draft.isTask ? prompt : "Message")
+                if height == .compact && editing.wrappedValue && !hasKeyboardDismiss { dismissKeyboard }
                 microphone
                 Button {
                     guard canSend else { return }
@@ -291,6 +357,15 @@ struct MessageComposer: View {
                 }
                 .accessibilityLabel(sendLabel)
                 .disabled(!canSend)
+            }
+            .overlay(alignment: .topTrailing) {
+                // A tall draft can leave no transcript to drag down to dismiss the keyboard.
+                if height != .compact && editing.wrappedValue && !hasKeyboardDismiss {
+                    ViewThatFits(in: .vertical) {
+                        dismissKeyboard.padding(.bottom, 44)
+                        Color.clear.allowsHitTesting(false)
+                    }
+                }
             }
             .padding(3)
             .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
@@ -338,6 +413,13 @@ struct MessageComposer: View {
             photos = []
             Task { await draft.add(selection.map(AttachmentSource.photo)) }
         }
+    }
+
+    private var dismissKeyboard: some View {
+        Button { editing.wrappedValue = false } label: {
+            circle("chevron.down", foreground: theme.secondary, background: theme.surface)
+        }
+        .accessibilityLabel("Dismiss keyboard")
     }
 
     private var microphone: some View {
