@@ -12,6 +12,18 @@ Lead each Orbit Managed card, including drafts, with the Orbit icon. Use the sam
 
 Keep the regular prompt dock available. An agent interview has its own draft, tools and folder choice. On external agents and background jobs, **Migrate to Orbit** fills that composer with a request for a paused agent. Background jobs contribute their provider, kind and start time. Job labels can contain commands or prompts, so the interview asks what to reproduce. The interview starts when you send. Cloud and one-time tasks can have no schedule, so confirm the trigger during review. The user verifies the original instructions, schedule and project and handles any external cutover. No automatic activation or disabling.
 
+## Agent templates
+
+Open **Agents → Templates** to browse the bundled Product and Sales examples. Select a template to inspect its full instructions, suggested sources and an example of what to verify in the first report. Edit the name and instructions and enter the sources and scope. Describe where to look without pasting credentials or confidential records. **Install as draft** saves the scope above the instructions and opens the new Orbit Managed agent.
+
+Installation grants no access and starts no work. Check which sources your provider can read, choose a project folder and model, and review the saved instructions and Auto permissions before approving the revision. The templates request private reports. Their wording cannot enforce access limits. Leave the time blank for manual runs, or set a time and separately enable the schedule.
+
+Each install has a new identity and revision history. Reopen it from **Agents → Overview** to edit, approve, duplicate, export or archive it. A later release can change the gallery only. To try a revised template, install another copy. File imports remain references.
+
+### Refresh the bundled catalog
+
+The sibling `orbit-agents` library maintains the source templates and their review checklist. From that checkout, run `node catalog.mjs` to generate a candidate. Inspect its complete text and diff before replacing `src/renderer/agents/templates.json` in an Orbit worktree. Run `node catalog.mjs /path/to/worktree/src/renderer/agents/templates.json` to check equality. Verify the worktree with the normal Orbit checks and exercise the gallery. Only the reviewed JSON ships. Orbit never fetches templates or uses their metadata to configure an agent.
+
 ## ROI
 
 Group agents under Orbit Managed, 3rd Party Agents and In the cloud. Keep Assumptions closed until the user opens it. Show weekly estimated ROI, net value, time saved and estimated API cost for the included Orbit agents. Divide their combined net value by their combined API cost. Leave the percentage blank when cost is zero or unknown. The sortable scorecard keeps agent runtime and human time saved separate. Show provider activity below it, outside the calculation. Click anywhere on an agent’s row to inspect the evidence in the right panel.

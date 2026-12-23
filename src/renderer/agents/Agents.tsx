@@ -11,7 +11,7 @@ import panel from '../thread/ConversationPanel.module.css'
 import rail from '../thread/SubagentsPanel.module.css'
 import { useManagedAgents, scheduleLabel } from './ManagedAgents'
 import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
-import { RefreshCw, FileUp, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
+import { RefreshCw, FileUp, Library, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
 import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
@@ -211,6 +211,12 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
                 </HoverTooltip>
                 <HostFilter host={host} onChange={next => { select(null); setHost(next) }} />
               </div>
+              {bridge?.portable && (
+                <Button hierarchy="secondary" size="sm" startIcon={<Library />} disabled={managed.busy}
+                  onClick={() => { reset(); changeView('overview'); managed.browse() }}>
+                  Templates
+                </Button>
+              )}
               {bridge?.portable && <HoverTooltip content="Import agent" focusable={false}>
                 <Button hierarchy="ghost" iconOnly size="sm" startIcon={<FileUp />} aria-label="Import" disabled={managed.busy} onClick={() => void managed.importFile()} />
               </HoverTooltip>}

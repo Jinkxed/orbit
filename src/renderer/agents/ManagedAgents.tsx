@@ -27,9 +27,10 @@ import { visibleReads } from '../state/visibleReads'
 import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
 import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
+import { AgentTemplates, type AgentTemplate } from './AgentTemplates'
 import { ManagedRunControls } from './ManagedRunControls'
 
-type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true }
+type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
 type Panel = 'edit' | 'history' | 'export' | 'hosts'
 
 export const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>[string] | undefined) =>
@@ -41,7 +42,8 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
   const api = bridge?.portable
   const onChange = bridge?.onChange
   const [list, setList] = useState<DraftList>({ drafts: [], problems: [], model: null })
-  const [editing, setEditing] = useState<Editing | null>(null)
+  const [view, setView] = useState<Editing | 'templates' | null>(null)
+  const editing = view === 'templates' ? null : view
   const { busy, error, run } = useAction()
   const refreshList = useRef<() => Promise<void>>()
   const refreshRun = useRef<() => Promise<void>>(null)
@@ -83,7 +85,7 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
     const off = onChange((event) => {
       if (event.kind === 'portable' && event.archivedId) {
         configured.delete(event.archivedId)
-        setEditing((edit) => edit?.current?.id === event.archivedId ? null : edit)
+        setView((edit) => edit !== 'templates' && edit?.current?.id === event.archivedId ? null : edit)
         setList((prev) => ({ ...prev, drafts: prev.drafts.filter((d) => d.id !== event.archivedId) }))
       }
       if (event.kind === 'sessions') {
@@ -115,7 +117,7 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
       off()
     }
   }, [api, onChange])
-  const edit = useCallback((draft: AgentDraft) => setEditing({ definition: draft.definition, current: draft }), [])
+  const edit = useCallback((draft: AgentDraft) => setView({ definition: draft.definition, current: draft }), [])
   const model = list.model
   // The draft and its schedule may both contain unsaved edits. Keep the editor pinned to its base
   // revision and make a change in another window visible without silently replacing either form.
@@ -125,18 +127,25 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
     list, refresh, busy,
     errors: [...list.problems, ...(!editing && error ? [error] : [])],
     edit,
+    browse: () => setView('templates'),
     importFile: () => run(async () => {
       const definition = await api?.importFile()
-      if (definition) setEditing({ definition, imported: true })
+      if (definition) setView({ definition, imported: true })
     }),
-    editor: editing && api && onChange && (
+    editor: view === 'templates' ? (
+      <AgentTemplates close={() => setView(null)} choose={template => setView({
+        template,
+        definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
+      })} />
+    ) : editing && api && onChange && (
       <section aria-label="Edit agent" key={current?.id}>
         {current && latest && latest.revision !== current.revision && (
           <Text variant="body-sm" role="alert" tone="system-destructive">
             Revision {latest.revision} is available. Close and reopen this agent to load it. Your edits are still here.
           </Text>
         )}
-        <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun} close={() => setEditing(null)} />
+        <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
+          installed={edit} close={() => setView(editing.template ? 'templates' : null)} />
       </section>
     ),
   }
@@ -149,6 +158,7 @@ function DraftEditor({
   onChange,
   openRun,
   refreshRun,
+  installed,
   close,
 }: {
   api: PortableBridge
@@ -157,9 +167,12 @@ function DraftEditor({
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
   refreshRun: Ref<() => Promise<void>>
+  installed: (draft: AgentDraft) => void
   close: () => void
 }) {
   const [d, set] = useState(editing.definition)
+  const { template } = editing
+  const [scope, setScope] = useState('')
   const [panel, show] = useState<Panel>('edit')
   const [history, setHistory] = useState<AgentDraft[]>([])
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
@@ -172,8 +185,8 @@ function DraftEditor({
   const imported = editing.imported || current?.imported
   const previous = current && { id: current.id, revision: current.revision }
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
-  const changed = !current || JSON.stringify(d) !== JSON.stringify(editing.definition)
-  const unsaved = changed || scheduleDirty
+  const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
+  const unsaved = changed || !!scope || scheduleDirty
   function update(next: PortableDefinition) {
     set(next)
     setPreview(null)
@@ -181,7 +194,36 @@ function DraftEditor({
   }
   const updateExample = (i: number, input: string) =>
     d.schemaVersion === 1 && update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
-  const ready = d.name.trim() && d.instructions.trim() && (d.schemaVersion === 2 || d.examples.every((e) => e.input.trim()))
+  const ready = (!template || scope.trim()) && d.name.trim() && d.instructions.trim() && (d.schemaVersion === 2 || d.examples.every((e) => e.input.trim()))
+  const save = async () => {
+    if (template) {
+      const instructions = 'Sources and scope: ' + scope.trim() + '\n\n' + d.instructions
+      installed(await api.save({ schemaVersion: 2, name: d.name, instructions }))
+    } else {
+      await api.save(d, previous, imported)
+      close()
+    }
+  }
+  const feedback = (
+    <>
+      {busy && <span role="status">Working…</span>}
+      {error && (
+        <Text variant="body-sm" tone="system-destructive" role="alert">
+          {error}
+        </Text>
+      )}
+    </>
+  )
+  const saveActions = (
+    <>
+      <Button hierarchy="primary" size="sm" disabled={!ready || (!!current && !changed)} onClick={() => void run(save)}>
+        {template ? 'Install as draft' : 'Save draft'}
+      </Button>
+      <Button hierarchy="ghost" onClick={() => (unsaved && !discard ? setDiscard(true) : close())}>
+        {discard ? 'Discard changes' : unsaved ? 'Cancel' : template ? 'Back to templates' : 'Close'}
+      </Button>
+    </>
+  )
   return (
     <fieldset className={styles.editor} disabled={busy}>
       {panel === 'edit' ? (
@@ -190,7 +232,7 @@ function DraftEditor({
             <span className={styles.draftTitle}>
               <FileText size={15} aria-hidden />
               <span>
-                {current ? 'Revision ' + current.revision + ' · ' : ''}{imported ? 'Imported reference' : 'Local draft'}
+                {current ? 'Revision ' + current.revision + ' · ' : ''}{template ? 'Agent template' : imported ? 'Imported reference' : 'Local draft'}
                 {d.schemaVersion === 1 && ' · Requests a private report and no external writes'}
               </span>
             </span>
@@ -204,13 +246,20 @@ function DraftEditor({
                 {d.continuity === 'independent' ? 'Independent runs' : 'Requires persistent memory'}
               </div>
             )}
+            {template && (
+              <label>
+                Sources and scope
+                <Input value={scope} required maxLength={1000} placeholder="For example, weekly notes in the project folder"
+                  onChange={e => { setScope(e.target.value); setDiscard(false) }} />
+              </label>
+            )}
             <label>
               Instructions
               <Textarea
                 className={styles.instructions}
                 rows={d.schemaVersion === 2 ? 12 : 4}
                 value={d.instructions}
-                maxLength={12000}
+                maxLength={template ? 10900 : 12000}
                 onChange={(e) => update({ ...d, instructions: e.target.value })}
               />
             </label>
@@ -275,23 +324,8 @@ function DraftEditor({
                 )}
               </>
             )}
-            <div className={styles.toolbar}>
-              <Button
-                hierarchy="primary"
-                size="sm"
-                disabled={!ready || (!!current && !changed)}
-                onClick={() =>
-                  void run(async () => {
-                    await api.save(d, previous, imported)
-                    close()
-                  })
-                }
-              >
-                Save draft
-              </Button>
-              <Button hierarchy="ghost" onClick={() => (unsaved && !discard ? setDiscard(true) : close())}>
-                {discard ? 'Discard changes' : unsaved ? 'Cancel' : 'Close'}
-              </Button>
+            {!template && <div className={styles.toolbar}>
+              {saveActions}
               {d.schemaVersion === 1 && (
                 <Button
                   hierarchy="secondary"
@@ -344,8 +378,20 @@ function DraftEditor({
                   </Dialog.Root>
                 </>
               )}
-            </div>
+            </div>}
           </div>
+          {template && (
+            <aside className={styles.execution} aria-label="Template setup">
+              <strong>Required sources and scope</strong>
+              <span>{template.scope} Your scope becomes the first line of the draft. Leave out credentials.</span>
+              <strong>After installation</strong>
+              <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
+              <strong>Check your first report</strong>
+              <span>{template.review}</span>
+              <div className={styles.toolbar}>{saveActions}</div>
+              {feedback}
+            </aside>
+          )}
           {current && current.definition.schemaVersion === 2 && !imported && api.managed && (
             <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
           )}
@@ -397,12 +443,7 @@ function DraftEditor({
             ))}
         </div>
       )}
-      {busy && <span role="status">Working…</span>}
-      {error && (
-        <Text variant="body-sm" tone="system-destructive" role="alert">
-          {error}
-        </Text>
-      )}
+      {!template && feedback}
     </fieldset>
   )
 }
