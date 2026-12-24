@@ -1,16 +1,18 @@
 import { errorMessage } from '../shared/errors'
 import { updateTitle } from '../shared/notifications'
+import { runLink } from '../shared/orbitLinks'
+import { runDisplayTitle, UNTITLED_SESSION } from '../shared/runs'
 import { NEEDS_YOU_LABEL } from '../shared/status'
-import type { UpdateState } from '../shared/types'
+import { sessionKey } from '../shared/thread'
+import type { NormalizedEvent, Run, UpdateState } from '../shared/types'
+import type { WorkNoticeKey } from '../shared/workNotices'
 import type { NeedsYouItem } from './menuBar/menuBar'
 import type { SessionNotice, ShowNotice } from './notices'
 
 /**
  * What Orbit tells Chad without being asked: a session entering Needs you, and a downloaded update waiting for a
- * restart. Each is always listed in the bell. An update is shown on the desktop too unless Orbit's window is in front (he
- * is looking at it). A session entering Needs you is shown on the desktop (with macOS's notification sound) unless
- * Orbit's window is in front showing that very session, since he works in Orbit and another session waiting is news even
- * then; while Orbit is not in front, its Dock icon bounces too.
+ * restart. Each is always listed in the bell. The desktop follows the work notification settings and skips what the
+ * focused window already shows. While Orbit is out of focus, its Dock icon still bounces for Needs you.
  */
 
 export interface AttentionDeps {
@@ -36,6 +38,7 @@ export const needsYouNotice = (item: NeedsYouItem, link: string): SessionNotice 
 })
 
 export interface NeedsYouNoticeDeps extends AttentionDeps {
+  enabled(key: WorkNoticeKey): boolean
   /** Lists a notice in the bell (Notifications.addSessionNotice); it may throw (the database). */
   keep(notice: SessionNotice): void
   /** When this Orbit started (epoch ms): a card whose newest activity is older was waiting before, and is not told. */
@@ -56,37 +59,86 @@ function viewing(deps: NeedsYouNoticeDeps, item: NeedsYouItem): boolean {
   }
 }
 
+// Keep a card's alert history separate from the category each session can carry to a different card.
+const waitingSnapshot = () => ({
+  cards: new Map<string, Set<WorkNoticeKey>>(),
+  members: new Map<string, WorkNoticeKey>(),
+})
+
 /**
  * Notices for cards entering the board's Needs you column, read from each new read of the column (seen). A card is told
- * once each time it enters, never again while it stays: it stays the same card while either its board key or the
+ * once in the bell and once per desktop category each time it enters. It stays the same card while either its board key or the
  * session it opens was waiting at the last read, so a group whose waiting member changes, a card grouped or ungrouped,
- * and a run given its provider session are not told again. A card with no link yet is told once it has one. One whose
+ * and a run given its provider session do not repeat an alert. A card with no link yet is told once it has one. One whose
  * newest activity is from before Orbit started (what waited across a restart) is not told.
  */
 export class NeedsYouNotices {
-  private waiting = new Set<string>()
+  private waiting = waitingSnapshot()
 
   constructor(private readonly deps: NeedsYouNoticeDeps) {}
 
   seen(items: readonly NeedsYouItem[]): void {
     const before = this.waiting
-    this.waiting = new Set()
+    this.waiting = waitingSnapshot()
     for (const item of items) {
-      // Not noted until it has a link, so it is told once it does.
-      if (!item.link) continue
-      this.waiting.add(item.card).add(item.opens)
-      if (before.has(item.card) || before.has(item.opens) || item.since < this.deps.startedAt) continue
-      const notice = needsYouNotice(item, item.link)
+      this.observe(item, before)
+      if (item.alsoBlocked) this.observe(item.alsoBlocked, before)
+    }
+  }
+
+  private observe(item: NeedsYouItem, before: ReturnType<typeof waitingSnapshot>): void {
+    // Not noted until it has a link, so it is told once it does.
+    if (!item.link) return
+    const card = this.waiting.cards.get(item.card) ?? before.cards.get(item.card)
+    const member = before.members.get(item.opens)
+    const key = item.reason === 'approval' ? 'notices.approval' : 'notices.blocked'
+    const seen = card ?? new Set<WorkNoticeKey>()
+    this.waiting.cards.set(item.card, seen)
+    this.waiting.members.set(item.opens, key)
+    if (seen.has(key)) return
+    seen.add(key)
+    if (member === key || item.since < this.deps.startedAt) return
+    const notice = needsYouNotice(item, item.link)
+    const entered = !card && !member
+    if (entered) {
       try {
         this.deps.keep(notice)
       } catch (err) {
         this.deps.log(`[orbit] a Needs you notification could not be listed in the bell: ${errorMessage(err)}`)
       }
-      // Its thread open in Orbit's focused window: he is looking at it.
-      const focused = this.deps.focused()
-      if (!focused || !viewing(this.deps, item)) onDesktop(this.deps, notice)
-      if (!focused) this.deps.bounce()
     }
+    // Its thread open in Orbit's focused window: he is looking at it.
+    const focused = this.deps.focused()
+    if (this.deps.show && this.deps.enabled(key) && (!focused || !viewing(this.deps, item))) onDesktop(this.deps, notice)
+    if (entered && !focused) this.deps.bounce()
+  }
+}
+
+interface TurnNoticeDeps extends AttentionDeps {
+  enabled(key: WorkNoticeKey): boolean
+  /** The event that ended this turn, read by its sequence. */
+  endEvent(run: Run, seq: number): NormalizedEvent | undefined
+  /** The run reports to another agent, has a pending request, or has another prompt on its way. */
+  busy(run: Run): boolean
+  viewing(run: Run): boolean
+}
+
+/** A live driven turn ends once through the supervisor. A Stop or an interrupted turn has no outcome to announce. */
+export function turnNotices(deps: TurnNoticeDeps): (run: Run, seq: number) => void {
+  return (run, seq) => {
+    if (!deps.show || run.stopping) return
+    const failed = run.status === 'failed'
+    const finished = run.status === 'idle' && run.hasOutput && !run.waitsOnYou
+    if ((!failed && !finished) || !deps.enabled(failed ? 'notices.blocked' : 'notices.finished')) return
+    if (deps.busy(run) || (deps.focused() && deps.viewing(run))) return
+    const end = deps.endEvent(run, seq)
+    if (end?.replayed || (finished && (end?.type !== 'turn.completed' || end.interrupted))) return
+    onDesktop(deps, {
+      title: failed ? 'Session failed' : 'Agent turn finished',
+      body: failed ? 'Open the session for details.' : '',
+      session: runDisplayTitle(run).trim() || UNTITLED_SESSION,
+      link: runLink(run) ?? sessionKey({ type: 'run', id: run.id }),
+    })
   }
 }
 

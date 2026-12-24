@@ -51,6 +51,167 @@ async function backOn(tab: RegExp) {
 }
 
 describe('Settings page', () => {
+  it('keeps the guided choices and detailed panels in sync while preserving role and worker limits', async () => {
+    const limits = { total: 3, concurrent: 2, followUps: 1 }
+    const roles = { sample: ['review'] }
+    const bridge = await start({ delegation: JSON.stringify({ strategy: 'off', crossProvider: false, limits, roles }) })
+    await openSettings()
+    fireEvent.click(section('How Orbit works'))
+    const panel = within(screen.getByRole('tabpanel'))
+    const pick = async (name: string, option: string) => {
+      const control = await panel.findByRole('button', { name: new RegExp('^' + name + ':') })
+      await waitFor(() => expect(control).toBeEnabled())
+      fireEvent.click(control)
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: option })) })
+    }
+    await pick('Delegation', 'Balanced')
+    await pick('Mode', 'Suggests only')
+    await pick('Work finished', 'On')
+    await pick('Ticket completion', 'Close once verified')
+    await pick('External tickets', 'Off')
+    expect(panel.getByRole('button', { name: /^Ticket completion:/ })).toBeDisabled()
+    expect(await bridge.settings.get('tickets.completion')).toBe('verified')
+    expect(await bridge.settings.get('tickets.mode')).toBe('off')
+    expect(await bridge.settings.get('notices.finished')).toBe('on')
+    expect(JSON.parse((await bridge.settings.get('delegation'))!)).toEqual({ strategy: 'balanced', crossProvider: false, limits, roles })
+    fireEvent.click(section('Tasks'))
+    expect(await screen.findByRole('button', { name: 'Mode: Suggests only' })).toBeInTheDocument()
+    fireEvent.click(section('How Orbit works'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review tracker permissions' })) })
+    expect(section('Tracker permissions')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('refreshes only the reviewed choice and waits until a detailed editor is visible before reading it', async () => {
+    const bridge = await start()
+    const subscribe = bridge.onChange
+    bridge.onChange = listen => subscribe(e => listen(e.kind === 'settings' ? { ...e, reviewed: true } : e))
+    await openSettings()
+    await act(async () => { fireEvent.click(section('How Orbit works')) })
+    const status = vi.spyOn(bridge.approvalHook, 'status')
+    const version = vi.spyOn(bridge.updates, 'version')
+    const get = vi.spyOn(bridge.settings, 'get')
+    await act(async () => bridge.settings.set('notices.finished', 'on'))
+    expect(screen.getByRole('button', { name: 'Work finished: On' })).toBeEnabled()
+    expect(get.mock.calls.map(([key]) => key)).toEqual(['notices.finished'])
+    await act(async () => bridge.settings.set('housekeeping.suggestedReplies', 'off'))
+    expect(screen.getByRole('button', { name: 'Suggested replies: Off' })).toBeEnabled()
+    const reads = () => get.mock.calls.filter(([key]) => key === 'housekeeping.suggestedReplies').length
+    const before = reads()
+    await act(async () => { fireEvent.click(section('General')) })
+    expect(reads()).toBe(before + 1)
+    expect(screen.getByRole('switch', { name: 'Suggested replies' })).toHaveAttribute('aria-checked', 'false')
+    const count = get.mock.calls.length
+    await act(async () => { fireEvent.click(section('How Orbit works')) })
+    expect(get.mock.calls.length).toBe(count)
+    expect(status).not.toHaveBeenCalled()
+    expect(version).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Approvals', false], ['How Orbit works', false], ['Approvals', true], ['How Orbit works', true],
+  ] as const)('refreshes a delayed save in %s after navigation and defers hidden reads (reopen Settings %s)', async (destination, reopen) => {
+    const bridge = await start()
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    const set = bridge.approvalHook.set
+    bridge.approvalHook.set = async (provider, on) => {
+      await gate
+      return set(provider, on)
+    }
+    await openSettings()
+    fireEvent.click(section('How Orbit works'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex approvals in Orbit: On' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+    if (reopen) {
+      fireEvent.click(gear())
+      await openSettings()
+    } else fireEvent.click(section('General'))
+    await act(async () => { fireEvent.click(section(destination)) })
+    const status = vi.spyOn(bridge.approvalHook, 'status')
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      await act(async () => finish())
+      expect(status).not.toHaveBeenCalled()
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(screen.getByRole('button', { name: 'Codex approvals in Orbit: Off' })).toBeEnabled()
+      // Returning to the same guided editor preserves the original pick without another file read.
+      expect(status.mock.calls).toEqual(destination === 'How Orbit works' && !reopen ? [] : [['codex']])
+      if (destination === 'Approvals') {
+        fireEvent.click(section('General'))
+        fireEvent.click(section('Approvals'))
+        expect(status.mock.calls).toEqual([['codex']])
+      }
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it.each([true, false])('prevents a stale worker-limit edit from restoring sharing during a delayed save (reopen %s)', async reopen => {
+    const bridge = await start({ delegation: JSON.stringify({ strategy: 'balanced', crossProvider: true }) })
+    const set = bridge.settings.set
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    bridge.settings.set = async (key, value) => {
+      if (key === 'delegation') await pending
+      await set(key, value)
+    }
+    await openSettings()
+    fireEvent.click(section('How Orbit works'))
+    const toggle = await screen.findByRole('button', { name: 'Cross-provider delegation: On' })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+    if (reopen) {
+      fireEvent.click(gear())
+      await openSettings()
+    }
+    fireEvent.click(section('Delegation'))
+    const changeLimit = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Workers at once: 5' }))
+      fireEvent.click(screen.getByRole('option', { name: '2' }))
+    }
+    await changeLimit()
+    expect(await screen.findByRole('alert')).toHaveTextContent('still saving')
+    await act(async () => release())
+    expect(await screen.findByRole('button', { name: 'Cross-provider delegation: Off' })).toBeEnabled()
+    await changeLimit()
+    await waitFor(async () => expect(JSON.parse((await bridge.settings.get('delegation'))!)).toMatchObject({
+      crossProvider: false, limits: { concurrent: 2 },
+    }))
+  })
+
+  it('keeps incomplete hours when two earlier workday saves finish', async () => {
+    const bridge = await start()
+    const releases: Array<() => void> = []
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => {
+      if (key === 'schedule') await new Promise<void>(resolve => releases.push(resolve))
+      await set(key, value)
+    }
+    await openSettings()
+    fireEvent.click(section('Shifts & schedule'))
+    const panel = within(await screen.findByRole('group', { name: 'Schedule' }))
+    const startTime = await panel.findByLabelText('Start')
+    fireEvent.click(panel.getByRole('button', { name: 'Mon', pressed: true }))
+    fireEvent.click(panel.getByRole('button', { name: 'Tue', pressed: true }))
+    fireEvent.change(startTime, { target: { value: '' } })
+    expect(releases).toHaveLength(2)
+    for (const release of releases) await act(async () => release())
+    expect(panel.getByLabelText('Start')).toBe(startTime)
+    expect(startTime).toHaveValue('')
+  })
+
+  it('leaves ticket completion disabled when the external ticket mode cannot be read', async () => {
+    const bridge = await start()
+    const get = bridge.settings.get
+    bridge.settings.get = key => key === 'tickets.mode' ? Promise.reject(new Error('mode unavailable')) : get(key)
+    await openSettings()
+    fireEvent.click(section('How Orbit works'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('mode unavailable')
+    expect(screen.getByRole('button', { name: /^Ticket completion:/ })).toBeDisabled()
+  })
+
   it('opens Orbit Home pairing directly from Mobile and follows connection changes', async () => {
     const bridge = await start()
     const action = vi.spyOn(bridge.mobile, 'act')
@@ -186,13 +347,14 @@ describe('Settings page', () => {
     await openSettings()
     // What marks each section's panel; every other section's mark must be absent while it shows.
     const marks: Record<(typeof SECTIONS)[number], (panel: HTMLElement) => HTMLElement | null> = {
-      General: (p) => within(p).queryByRole('button', { name: /^Housekeeping:/ }),
+      General: (p) => within(p).queryByRole('radiogroup', { name: 'Tab layout' }),
+      'How Orbit works': (p) => within(p).queryByRole('heading', { name: 'Project tickets' }),
       Providers: (p) => within(p).queryByRole('group', { name: 'Providers' }),
       Delegation: (p) => within(p).queryByRole('table', { name: 'Delegation roles' }),
       'Shifts & schedule': (p) => within(p).queryByRole('group', { name: 'Shifts' }),
-      Approvals: (p) => within(p).queryByRole('button', { name: /^Claude approvals in Orbit:/ }),
+      Approvals: (p) => within(p).queryByRole('heading', { name: 'Approvals' }),
       'Tracker permissions': (p) => within(p).queryByRole('button', { name: 'Choose project folder…' }),
-      'Tasks': (p) => within(p).queryByRole('group', { name: 'Tasks' }),
+      'Tasks': (p) => within(p).queryByRole('heading', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Mobile: (p) => within(p).queryByRole('button', { name: 'Pair iPhone' }),
       Voice: (p) => within(p).queryByRole('group', { name: 'Voice' }),

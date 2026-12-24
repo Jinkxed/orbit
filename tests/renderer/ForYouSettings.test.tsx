@@ -21,6 +21,23 @@ const pick = (name: string, label: string) => {
 }
 
 describe('ForYouSettings', () => {
+  it('waits for the complete Tasks provider and model before accepting a mode change', async () => {
+    const { settings } = createFixtureBridge({ settings: { 'foryou.provider': 'codex', 'foryou.model': 'gpt-6.2-astra' } })
+    const get = settings.get
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    settings.get = async key => {
+      if (key === 'foryou.provider') await pending
+      return get(key)
+    }
+    render(section(settings))
+    expect(group().getByRole('button', { name: /^Mode:/ })).toBeDisabled()
+    release()
+    expect(await group().findByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeEnabled()
+    expect(group().getByRole('button', { name: 'Provider: ChatGPT' })).toBeEnabled()
+    expect(group().getByRole('button', { name: /^Mode:/ })).toBeEnabled()
+  })
+
   it('shows the defaults: Edits the list on Claude with Haiku, or the preferred agent at its default', async () => {
     const { unmount } = render(<ForYouSettings settings={createFixtureBridge({ settings: {} }).settings} />)
     await waitFor(() => expect(group().getByRole('button', { name: /^Model:/ })).toHaveAccessibleName('Model: Haiku 5.5'))

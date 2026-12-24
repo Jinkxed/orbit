@@ -51,6 +51,7 @@ import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, se
 import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
+import { transaction } from './store/sqlite'
 import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
 import { readThemeFiles, setGround } from './themes'
@@ -91,7 +92,7 @@ import { dropWorkFoldersIn, setWorkFolder, workFolderOf } from './store/workFold
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
 import { type ForYouRunner } from './foryou/runner'
-import { SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../shared/housekeeping'
+import { housekeepingSetting } from '../shared/housekeeping'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
@@ -119,6 +120,7 @@ import {
   type ShiftItemPatch,
   type ShiftRun,
   type ShiftsState,
+  scheduleChanges,
 } from '../shared/shifts'
 
 type Hours = ReturnType<typeof createHours>
@@ -586,11 +588,24 @@ export function registerIpc(
     if (!isSettingKey(key)) throw new Error('Unknown setting')
     return getSetting(db, key)
   })
-  handle('orbit:settings:set', (_e, key: unknown, value: unknown) => {
+  handle('orbit:shifts:saveSchedule', (_e, schedule: unknown, shifts: unknown) => {
+    if (!settingValueFits('schedule', schedule) || !settingValueFits('shifts', shifts)) throw new Error('Invalid schedule or shifts')
+    const changes = scheduleChanges(schedule, shifts, key => getSetting(db, key))
+    if (!changes.length) return
+    transaction(db, () => {
+      for (const [key, value] of changes) setSetting(db, key, value)
+    })
+    for (const [key] of changes) broadcast({ kind: 'settings', key })
+    // Both changes run the same scheduler, which reads both committed settings.
+    onSetting?.(changes[0]![0])
+  })
+  handle('orbit:settings:set', (_e, key: unknown, value: unknown, expected?: unknown) => {
     if (!isSettingKey(key)) throw new Error('Unknown setting')
     if (!isWindowSettingKey(key)) throw new Error(`Orbit's window cannot change setting ${key}`)
     if (!settingValueFits(key, value)) throw new Error(`Invalid value for setting ${key}`)
-    if (housekeepingSetting(key) && getSetting(db, key) !== value) jobs.replies?.clear(key !== SUGGESTED_REPLIES_KEY)
+    if (expected !== undefined && getSetting(db, key) !== expected) throw new Error('This setting changed. Check its current value and try again.')
+    if ((key === 'shifts' || key === 'schedule') && getSetting(db, key) === value) return
+    if (housekeepingSetting(key) && getSetting(db, key) !== value) jobs.replies?.settingsChanged([key])
     setSetting(db, key, value)
     broadcast({ kind: 'settings', key })
     onSetting?.(key)

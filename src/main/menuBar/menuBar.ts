@@ -3,6 +3,7 @@ import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen } f
 import { errorMessage } from '../../shared/errors'
 import { type NoticeTone, noticeTone, type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
 import { sessionLink } from '../../shared/orbitLinks'
+import { activityAt, familyMembers, waitingMember } from '../../shared/outside'
 import { UNTITLED_SESSION } from '../../shared/runs'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import { oneLine, plural } from '../../shared/text'
@@ -24,6 +25,8 @@ export interface NeedsYouItem {
   link: string | null
   /** The card's newest activity (epoch ms, BoardCard.at). */
   since: number
+  /** A second session with a blocked-work alert behind the menu's higher-priority approval. */
+  alsoBlocked?: NeedsYouItem
 }
 
 /** What the menu shows: the board's Needs you cards and the bell's notifications, newest first. */
@@ -68,18 +71,23 @@ export function needsYouItems(rows: OutsideRow[], layout: BoardLayout, now: numb
   return arrangeBoard(boardFamilies(rows, layout, now), layout).flatMap((card) => {
     const opens = sessionToOpen(card)
     if (card.column !== 'needs_you' || !opens) return []
-    // A session's board key is `<provider>:<native ref>`, its link's parts; a run with no provider session yet has none.
-    const key = parseCardKey(opens.cardKey)
-    return [
-      {
-        card: card.key,
-        title: cardTitle(card).trim() || UNTITLED_SESSION,
-        ...(card.reason ? { reason: card.reason } : {}),
-        opens: sessionKey({ type: opens.kind, id: opens.id }),
+    const title = cardTitle(card).trim() || UNTITLED_SESSION
+    const itemFor = (row: OutsideRow, since: number, reason?: NeedsYouReason): NeedsYouItem => {
+      const key = parseCardKey(row.cardKey)
+      return {
+        card: card.key, title, since, ...(reason ? { reason } : {}),
+        opens: sessionKey({ type: row.kind, id: row.id }),
         link: key?.kind === 'session' ? sessionLink(key.provider, key.nativeRef) : null,
-        since: card.at,
-      },
-    ]
+      }
+    }
+    const item = itemFor(opens, card.at, card.reason)
+    if (card.reason === 'approval' && (card.kind === 'group' || card.family.children.length)) {
+      // Keep one menu entry. A different desktop category can still be waiting in this card.
+      const members = card.kind === 'group' ? card.members.flatMap(familyMembers) : familyMembers(card.family)
+      const blocked = waitingMember(members.filter(m => m.placement.reason !== 'approval'))
+      if (blocked) item.alsoBlocked = itemFor(blocked.row, Date.parse(activityAt(blocked.row)), blocked.placement.reason)
+    }
+    return [item]
   })
 }
 

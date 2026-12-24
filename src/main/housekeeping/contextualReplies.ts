@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { SUGGESTED_REPLIES_KEY, housekeepingSetting } from '../../shared/housekeeping'
 import type { SessionRef, Thread, ThreadItem } from '../../shared/thread'
 import { sessionKey } from '../../shared/thread'
 import { withoutMemoryCitation } from '../providers/codex/memoryCitation'
@@ -47,6 +48,11 @@ export class ContextualReplies {
       this.current = { housekeeper }
     }
     return this.current
+  }
+
+  settingsChanged(keys: readonly string[]): void {
+    const changed = keys.filter(housekeepingSetting)
+    if (changed.length) this.clear(changed.some(key => key !== SUGGESTED_REPLIES_KEY))
   }
 
   clear(resetProvider = true): void {

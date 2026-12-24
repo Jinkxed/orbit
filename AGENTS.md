@@ -167,6 +167,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
   Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
+  Reviewed preferences refresh only the affected editors. Unchanged schedules stay idle and muted alerts
+  skip session titles (`tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).
   Feature search and agent requirements skip unchanged work. Count reads and lookups in
   `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
@@ -192,7 +194,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/terminal/ptyHost.test.ts`, `tests/renderer/Previews.test.tsx`.
 - **Scans and history reads stop at what changed.** A file event refreshes that file, a history read stops at the
   stored mark, git reads are shared by every folder of one worktree, and the Codex watcher reads only threads that
-  are active. `tests/main/outside/watcher.test.ts`, `tests/main/providers/history.test.ts`,
+  are active. At quit it checks one turn header per missed outcome, only for turns handed off at disconnect
+  (`tests/main/keeper/codexWatch.test.ts`). `tests/main/outside/watcher.test.ts`, `tests/main/providers/history.test.ts`,
   `tests/main/git/progress.test.ts`, `tests/main/store/agentTurns.test.ts`, `tests/main/keeper/codexWatchIdle.test.ts`.
   Connector discovery uses the requesting session only and starts no new provider process. Changes to the provider
   inventory add no Orbit startup text or ordinary follow-up reads (`tests/main/sessionTools/connectorDiscovery.test.ts`,

@@ -1,5 +1,9 @@
 import { execFile } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../shared/errors'
+import { workNoticeEnabled, type WorkNoticeKey } from '../../shared/workNotices'
+import { dbPath } from '../paths'
+import { getSetting } from '../store/settings'
 
 /**
  * The longest run title a keeper's notification carries, in characters: a longer one is cut (clipTitle), so the titles a
@@ -13,8 +17,29 @@ export function clipTitle(title: string): string {
   return chars.length <= TITLE_MAX_CHARS ? title : `${chars.slice(0, TITLE_MAX_CHARS - 1).join('')}\u2026`
 }
 
-/** Posts a macOS notification. Injectable, so tests post none. */
-export type Notify = (title: string, body: string) => void
+/** A keeper's automatic macOS notification. Injectable, so tests post none. */
+export type Notify<Body = string> = (title: string, body: Body, key: WorkNoticeKey) => void
+
+/** A detached process reads the current preference only when an alert is due. */
+export function keeperNotices(
+  log: (message: string) => void,
+  show = (title: string, body: string) => notify(title, body, log),
+): Notify<string | (() => string)> {
+  return (title, body, key) => {
+    let value: string | null = null
+    try {
+      const db = new DatabaseSync(dbPath(), { readOnly: true })
+      try {
+        value = getSetting(db, key)
+      } finally {
+        db.close()
+      }
+    } catch (err) {
+      log(`[keeper] could not read notification preference: ${errorMessage(err)}`)
+    }
+    if (workNoticeEnabled(key, value)) show(title, typeof body === 'function' ? body() : body)
+  }
+}
 
 /**
  * A macOS notification through `osascript`, fire and forget. Title and body go in as script arguments, never spliced

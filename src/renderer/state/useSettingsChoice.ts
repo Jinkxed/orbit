@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import type { OrbitBridge } from '../../shared/types'
-import type { WindowSettingKey } from '../../shared/settingKeys'
 
 type Settings = OrbitBridge['settings']
 
@@ -54,13 +53,13 @@ export function useSettingsChoice<T>(
     }
   }, [settings, read])
 
-  const write = (next: T, writes: [key: WindowSettingKey, value: string][]) => {
+  const write = (next: T, writes: Parameters<Settings['set']>[]) => {
     const previous = value
     const pick = ++picks.current
     setValue(next)
     setError(null)
     setWriting((n) => n + 1)
-    void Promise.allSettled(writes.map(async ([key, v]) => settings.set(key, v))).then((results) => {
+    void Promise.allSettled(writes.map(async args => settings.set(...args))).then((results) => {
       const failed = results.find((result) => result.status === 'rejected')
       if (!failed) return
       // A newer pick has already replaced this one on screen; only the latest pick is put back or reported.
@@ -76,4 +75,19 @@ export function useSettingsChoice<T>(
     }).finally(() => setWriting((n) => n - 1))
   }
   return { value, ready, loaded, write, error, saving }
+}
+
+/** Editors for whole JSON records commit against the exact value that produced the visible choices.
+ * A reviewed change arriving first cannot be undone by an older edit to another field. */
+export function useSettingsRecord<T>(settings: Settings, key: 'delegation' | 'shifts' | 'schedule', parse: (raw: string | null) => T) {
+  const read = useCallback(async (store: Settings) => {
+    const raw = await store.get(key)
+    return { raw, value: parse(raw) }
+  }, [key, parse])
+  const { value: record, write, ...state } = useSettingsChoice<{ raw: string | null; value: T }>(settings, { raw: null, value: parse(null) }, read)
+  const save = (value: T) => {
+    const raw = JSON.stringify(value)
+    write({ raw, value }, [[key, raw, record.raw]])
+  }
+  return { ...state, value: record.value, save }
 }

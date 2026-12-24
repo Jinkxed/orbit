@@ -59,7 +59,7 @@ export function ForYouSettings({ settings, onSaving }: {
 }) {
   const { detected, preferred } = useAgents()
   const { shown: modelsShown } = useModels()
-  const { value: stored, write, error } = useSettingsChoice(settings, UNSET, readStored, onSaving)
+  const { value: stored, loaded, write, error } = useSettingsChoice(settings, UNSET, readStored, onSaving)
   const mode = forYouMode(stored.mode)
   const { shown, stale } = forYouChoice(stored, preferred, detected)
   const providers = runnable(FOR_YOU_PROVIDERS, shown.provider, detected).map((value) => ({ value, label: PROVIDER_NAME[value] }))
@@ -77,6 +77,7 @@ export function ForYouSettings({ settings, onSaving }: {
     <div role="group" aria-label="Tasks" className={styles.group}>
       <SettingRow label="Mode" hint="Let Orbit edit your task list, suggest changes for review or leave it alone.">
         <DropdownSelect
+          disabled={!loaded}
           name="Mode"
           options={MODES}
           value={mode}
@@ -85,11 +86,12 @@ export function ForYouSettings({ settings, onSaving }: {
         />
       </SettingRow>
       <SettingRow label="Provider" hint="Switching providers resets the task model to that provider’s default.">
-        <DropdownSelect name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} hierarchy="secondary" />
+        <DropdownSelect disabled={!loaded} name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} hierarchy="secondary" />
       </SettingRow>
       {stale && <StaleNote stale={stale} using={preferred} />}
       <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
         <DropdownSelect
+          disabled={!loaded}
           name="Model"
           options={modelsOf(shown.provider, modelsShown, shown.model)}
           value={shown.model}

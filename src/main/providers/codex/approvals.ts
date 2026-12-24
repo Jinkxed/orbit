@@ -7,7 +7,7 @@ import type { ServerRequest } from './protocol/ServerRequest'
 import type { ItemGuardianApprovalReviewCompletedNotification } from './protocol/v2/ItemGuardianApprovalReviewCompletedNotification'
 import type { McpServerElicitationRequestResponse } from './protocol/v2/McpServerElicitationRequestResponse'
 import type { ToolRequestUserInputResponse } from './protocol/v2/ToolRequestUserInputResponse'
-import { MCP_APPROVAL_QUESTION_PREFIX, MCP_ELICITATION_METHOD, QUESTION_METHOD } from './requests'
+import { isApprovalQuestionId, MCP_ELICITATION_METHOD, QUESTION_METHOD } from './requests'
 
 /** Only these display fields leave the adapter. Connector metadata can contain account details and tool arguments. */
 interface ConnectorView {
@@ -118,7 +118,7 @@ export function connectorApproval(req: ServerRequest): ConnectorApproval | undef
   }
   if (req.method === QUESTION_METHOD && req.params.questions?.length === 1) {
     const [q] = req.params.questions
-    if (!q || typeof q.id !== 'string' || !q.id.startsWith(MCP_APPROVAL_QUESTION_PREFIX)) return
+    if (!q || !isApprovalQuestionId(q.id)) return
     const labels = q.options?.map((o) => o.label) ?? []
     const allow = labels.find((label) => label === 'Allow' || label === 'Accept')
     const deny = labels.find((label) => label === 'Decline' || label === 'Deny') ?? labels.find((label) => label === 'Cancel')

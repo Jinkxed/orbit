@@ -9,7 +9,7 @@ import type { Housekeeper, HousekeepingBackend } from './housekeeping'
 import { HousekeepingOffError, type TitleOutput } from './housekeeping/types'
 import { ContextualReplies } from './housekeeping/contextualReplies'
 import { assessWaiting } from './housekeeping/waiting'
-import { fitsRunTitle, hasNewerTurnActivity, listEventsForRun, previousTurnEndSeq, reportsToAgent, runInstruction, setGeneratedTitle, setWaitsOnYou } from './store/runs'
+import { fitsRunTitle, getRun, hasNewerTurnActivity, listEventsForRun, previousTurnEndSeq, reportsToAgent, runInstruction, setGeneratedTitle, setWaitsOnYou } from './store/runs'
 import { getSetting } from './store/settings'
 import type { RunHooks } from './supervisor'
 
@@ -108,6 +108,7 @@ export class HousekeeperJobs implements RunHooks {
   )
   private slots = new Slots(MAX_CONCURRENT_CALLS)
   private disposed = false
+  private readonly pendingNotices = new Map<string, () => void>()
   private log: (message: string) => void
 
   constructor(
@@ -146,6 +147,25 @@ export class HousekeeperJobs implements RunHooks {
     this.enqueue(run, 'waiting', () => this.waiting(run, uptoSeq, ownMessages(), stillLatest))
   }
 
+  /** A completion alert belongs to this turn only. Wait for its existing question assessment
+   * and use the stored result, since the supervisor snapshot can still describe the previous turn. */
+  afterWaiting(runId: string, seq: number, ready: (run: Run) => void): void {
+    if (this.disposed) return
+    const finish = () => {
+      if (this.pendingNotices.get(runId) !== finish) return
+      this.pendingNotices.delete(runId)
+      try {
+        if (hasNewerTurnActivity(this.db, runId, seq)) return
+        const run = getRun(this.db, runId)
+        if (run?.status === 'idle' && !run.waitsOnYou) ready(run)
+      } catch (err) {
+        this.log(`[orbit] completion alert failed: ${errorMessage(err)}`)
+      }
+    }
+    this.pendingNotices.set(runId, finish)
+    void (this.queues.get(runId) ?? Promise.resolve()).then(finish)
+  }
+
   /** Runs `fn` in one of the shared MAX_CONCURRENT_CALLS model-call slots (other housekeeping callers use this too). */
   limited<T>(fn: () => Promise<T>): Promise<T> {
     return this.slots.run(fn)
@@ -159,6 +179,9 @@ export class HousekeeperJobs implements RunHooks {
   /** Quit: starts no further model job. The housekeepers themselves are disposed by their source (housekeeperFromSettings). */
   dispose(): void {
     this.disposed = true
+    // The app already received these outcomes. Finish once using known state before
+    // canceling housekeeping, without waiting on a model or replaying on restart.
+    for (const finish of this.pendingNotices.values()) finish()
     this.replies.clear()
   }
 

@@ -96,6 +96,47 @@ const askedWaiting = (hk: FakeHousekeeper) =>
   })
 
 describe('HousekeeperJobs', () => {
+  it('flushes only current completions once at quit, even while assessment is still running', async () => {
+    let release!: (value: { waiting: boolean }) => void
+    const hk = new FakeHousekeeper({ waiting: new Promise(resolve => { release = resolve }) })
+    const { jobs, sup } = setup(hk)
+    const run = await sup.startRun('claude', msg('Review the build'), { folder: root })
+    const stale = await sup.startRun('claude', msg('Review the tests'), { folder: root })
+    const show = vi.fn()
+    const assessing = askedWaiting(hk)
+    for (const id of [run.id, stale.id]) {
+      finishTurn(id, 'Done.')
+      jobs.afterWaiting(id, lastEventSeq(db, id), show)
+    }
+    await assessing
+    await sup.continueRun(stale.id, msg('Check again'))
+    jobs.dispose()
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: run.id }))
+    release({ waiting: false })
+    await jobs.idle()
+    expect(show).toHaveBeenCalledOnce()
+  })
+
+  it('checks the current question before announcing completion and ignores a previous turn’s waiting flag', async () => {
+    const hk = new FakeHousekeeper({ waiting: { waiting: true } })
+    const { jobs, sup } = setup(hk)
+    const run = await sup.startRun('claude', msg('Review the build'), { folder: root })
+    const show = vi.fn()
+    finishTurn(run.id, 'Should I proceed?')
+    jobs.afterWaiting(run.id, lastEventSeq(db, run.id), show)
+    await jobs.idle()
+    expect(getRun(db, run.id)?.waitsOnYou).toBe(true)
+    expect(show).not.toHaveBeenCalled()
+
+    hk.replies.waiting = { waiting: false }
+    await sup.continueRun(run.id, msg('Yes'))
+    finishTurn(run.id, 'The build passed.')
+    jobs.afterWaiting(run.id, lastEventSeq(db, run.id), show)
+    await jobs.idle()
+    expect(show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: run.id, waitsOnYou: false }))
+    expect(hk.calls.filter(call => call.task === 'waiting')).toHaveLength(2)
+  })
+
   it("a run's start queues its title and its completed turn queues the waiting judgment, and nothing else", async () => {
     const hk = new FakeHousekeeper(happy)
     const { jobs, sup } = setup(hk)

@@ -22,6 +22,17 @@ const pressed = () =>
 const stored = async (bridge: ReturnType<typeof setup>) => JSON.parse((await bridge.settings.get(SHIFT_SETTINGS_KEY)) ?? 'null')
 
 describe('ShiftSettings', () => {
+  it('cannot re-enable unattended starts through an older keep-awake edit', async () => {
+    const bridge = setup({ shifts: JSON.stringify({ nightDays: [1, 2], keepAwake: true }) })
+    const toggle = await group().findByRole('button', { name: 'Keep this Mac awake while a shift runs: On' })
+    await bridge.settings.set('shifts', JSON.stringify({ nightDays: [], keepAwake: true }))
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('option', { name: 'Off' }))
+    expect(await group().findByRole('alert')).toHaveTextContent('setting changed')
+    expect(await stored(bridge)).toEqual({ nightDays: [], keepAwake: true })
+    expect(pressed()).toEqual([])
+  })
+
   it('starts at 1:00 AM every day, on the default model, with the Mac kept awake, and says when shifts start', async () => {
     setup()
     expect(await group().findByLabelText('Night shift starts')).toHaveValue('01:00')

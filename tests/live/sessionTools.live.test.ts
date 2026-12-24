@@ -127,10 +127,51 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     expect(seen.answer(runId)).toContain('DONE')
   }
 
-  it.each(['claude', 'codex', 'gemini'] as const)('%s discovers capabilities on launch and resume', { timeout: 480_000 }, async provider => {
-    const open = () => provider === 'claude' ? new ClaudeAdapter({ injectSkills: noSkills })
+  const openAdapter = (provider: 'claude' | 'codex' | 'gemini') => provider === 'claude' ? new ClaudeAdapter({ injectSkills: noSkills })
       : provider === 'codex' ? new CodexAdapter({ injectSkills: noSkills })
         : new GeminiAdapter({ sessionToolsInstructions: () => server.instructions(), injectSkills: noSkills, toollessHome: temp() })
+
+  const closeAdapter = async (adapter: ProviderAdapter, runId: string, ref?: string) => {
+    await adapter.stop(runId).catch(() => {})
+    if (adapter instanceof CodexAdapter && ref) await adapter.call('thread/archive', { threadId: ref }).catch(() => {})
+    await adapter.dispose()
+    if (adapter instanceof CodexAdapter) {
+      await stopCodexWatcher()
+      await stopCodexServer()
+    }
+  }
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s proposes work preferences in plain language', { timeout: 240_000 }, async provider => {
+    const adapter = openAdapter(provider)
+    const runId = 'live-preferences-' + provider
+    const seen = record(adapter, /^(?:mcp__orbit__|mcp_orbit_|orbit\.)(?:request_orbit_preferences|orbit_capabilities)$/, runId)
+    const proposed = vi.fn(async (_id: string, _args: Record<string, unknown>) => 'Canceled. No preferences changed. Do not retry.')
+    server.bind({
+      ...recording, preferences: proposed,
+      capabilities: async (_id, args, exposed) => JSON.stringify(discoveryAnswer(args, { provider, exposed })),
+    })
+    let ref: string | undefined
+    try {
+      ref = (await adapter.start({
+        runId, folder: temp(), sessionTools: true, permissionProfile: 'auto',
+        model: provider === 'claude' ? 'claude-haiku-5-5' : DEFAULT_MODEL[provider].model,
+      }, {
+        text: 'In Orbit, please set my personal tasks to suggestions only and turn on desktop alerts when work finishes. ' +
+          'Propose these two changes together for my review. Use only Orbit tools. Do not use files or external services.',
+        images: [],
+      })).nativeRef
+      await vi.waitFor(() => expect(seen.ended(runId)).toBe(true), { timeout: 200_000, interval: 500 })
+      expect(seen.failures(runId)).toEqual([])
+      expect(seen.unexpected).toEqual([])
+      expect(proposed, seen.answer(runId).slice(0, 400)).toHaveBeenCalledTimes(1)
+      expect(proposed.mock.calls[0]!.slice(0, 2)).toEqual([runId, { tasks: 'suggests', finished: 'on' }])
+    } finally {
+      await closeAdapter(adapter, runId, ref)
+    }
+  })
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s discovers capabilities on launch and resume', { timeout: 480_000 }, async provider => {
+    const open = () => openAdapter(provider)
     let adapter = open()
     const runId = 'live-discovery-' + provider
     const cfg = { runId, folder: temp(), sessionTools: true as const, permissionProfile: 'auto' as const,
@@ -180,13 +221,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       await check('Schedule recurring checks')
       expect(lookups).toEqual(['managed-history', 'managed-schedule'])
     } finally {
-      await adapter.stop(runId).catch(() => {})
-      if (adapter instanceof CodexAdapter && ref) await adapter.call('thread/archive', { threadId: ref }).catch(() => {})
-      await adapter.dispose()
-      if (provider === 'codex') {
-        await stopCodexWatcher()
-        await stopCodexServer()
-      }
+      await closeAdapter(adapter, runId, ref)
     }
   })
 

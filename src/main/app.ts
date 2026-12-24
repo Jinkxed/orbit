@@ -13,9 +13,11 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
 import { chromeFor, chromeInstalled } from './chrome'
-import { PROVIDERS, type CliProvider, type Provider } from '../shared/types'
+import { PROVIDERS, type CliProvider, type Provider, type Run } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
+import { isOrbitDriven } from '../shared/outside'
+import { workNoticeEnabled, type WorkNoticeKey } from '../shared/workNotices'
 import { forYouRunHooks } from './foryou/queue'
 import { ForYouRunner } from './foryou/runner'
 import { serveAttachment } from './attachments'
@@ -46,7 +48,7 @@ import { TurnWaits } from './sessionTools/waits'
 import { writeApprovalSignal } from './approvals/signal'
 import { approvalEvents, shownInThread } from './approvals/wiring'
 import { RenamePush } from './rename/push'
-import { applyApprovalHook, approvalHookPaths, everyHooksFile, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
+import { applyApprovalHook, setApprovalHook, approvalHookPaths, everyHooksFile, managesUserHooks, type ApprovalHookPaths } from './hooks/approvalHook'
 import { claudeSettingsPath } from './hooks/claudeSettings'
 import { userProcesses } from './detached'
 import { removeLeftoverScripts } from './hooks/leftoverScripts'
@@ -90,7 +92,7 @@ import { siteStore } from './sites/saved'
 import { invalidateAfterScan, STANDING_WATCH_MS, standingHub, type StandingHub } from './standing/index'
 import { watchFiles } from './watchFiles'
 import { runRetention } from './retention'
-import { NeedsYouNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
+import { NeedsYouNotices, turnNotices, UPDATE_SHOWN_KEY, updateNotices } from './attention'
 import { DeepLinks, linkInArgv, resolveLink } from './deepLink'
 import { Reminders } from './reminders'
 import { listedNotices, nativeNotices } from './notices'
@@ -142,7 +144,7 @@ import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
 import { setKeeperLaunch } from './keeper/client'
 import { orbitKeeperLaunch } from './keeper/mode'
-import { dotRunOf, drivenActiveCount, drivenNow, getRun, keeperStateStore, lastUserTurn, listOpenPendingForRun, storedItemIds } from './store/runs'
+import { dotRunOf, drivenActiveCount, drivenNow, getRun, keeperStateStore, lastUserTurn, listEventsForRun, listOpenPendingForRun, reportsToAgent, storedItemIds } from './store/runs'
 import { QuitGuard, quitChoiceAt, quitDialog, restartDialog } from './quitGuard'
 import { getSetting, onSendingNotice, setSetting } from './store/settings'
 import { DOT_COLORS, DOT_POINTS, dotBitmap } from './menuBar/dots'
@@ -916,6 +918,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
   })
   shiftRunner = shifts
+  // Reconciliation is not a new turn end. Providers that can keep running after quit
+  // still send us live outcomes until their adapters actually disconnect.
+  const handlesTurnNotice = (run: Run) => runsSettled && !SMOKE && isOrbitDriven(run) &&
+    (!quitGuard.quitting || !endingWithOrbit.includes(run.provider))
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const supervisor: RunSupervisor = new RunSupervisor(
@@ -941,6 +947,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       // A run Orbit started or resumed found its folder there; a stat can work without macOS's grant, so a guarded folder
       // not granted yet is Orbit's only once its root's check opens it.
       onFolderReached: (run) => void checkGuardedRoot(folderChecks, run.folder, homedir(), (root) => folderGrants.grant(root)),
+    }, {
+      onTurnEnded: (run, seq) => {
+        if (run.status === 'failed' && handlesTurnNotice(run)) notifyTurnEnd(run, seq)
+      },
+      onTurnCompleted: (run, seq) => {
+        if (!handlesTurnNotice(run) || run.stopping || !run.hasOutput || !sessionDesktop || !workNoticeOn('notices.finished')) return
+        housekeeperJobs.afterWaiting(run.id, seq, current => notifyTurnEnd(current, seq))
+      },
     }),
     // A quit waiting for idle looks again as messages waiting behind a slash command go; what waits at a quit goes once
     // Orbit is back and detection finished, unless its provider is hidden or missing by then. Runs get the session tools
@@ -1155,7 +1169,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // macOS notifications: a session's click opens that session; an update's brings Orbit forward, where it waits.
   const desktop = (open: (link: string) => void) =>
     Notification.isSupported() ? nativeNotices({ create: (options) => new Notification(options), open }) : undefined
-  const sessionDesktop = desktop((link) => deepLinks.open(link))
+  const sessionDesktop = desktop((link) => {
+    if (link.startsWith('run:')) deepLinks.showPlace(link)
+    else deepLinks.open(link)
+  })
   // A setting that started sending session content to a company (store/settings.ts keeps its notice in the bell as it
   // moves there, by any path, reading housekeeping's and Tasks' agent from the detection as found): shown once on the
   // desktop, at the change or, for one kept before this listener (a write at startup, or one the last run quit before
@@ -1184,8 +1201,20 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   onSendingNotice(db, showSending, agents.found)
   showSending()
   const attention = { focused: () => BrowserWindow.getFocusedWindow() !== null, log: (message: string) => console.warn(message) }
+  const workNoticeOn = (key: WorkNoticeKey) => workNoticeEnabled(key, getSetting(db, key))
+  const notifyTurnEnd = turnNotices({
+    ...attention,
+    enabled: workNoticeOn,
+    show: sessionDesktop,
+    endEvent: (run, seq) => listEventsForRun(db, run.id, { afterSeq: seq - 1, uptoSeq: seq })[0],
+    busy: (run) => reportsToAgent(db, run.id) || (run.status === 'idle' &&
+      (supervisor.heldFor(run.id).length > 0 || listOpenPendingForRun(db, run.id).length > 0)),
+    viewing: (run) => watching(sessionKey({ type: 'run', id: run.id })) ||
+      (run.nativeRef !== null && shownInThread(db, watching, run.provider, run.nativeRef)),
+  })
   const needsYouNotices = new NeedsYouNotices({
     ...attention,
+    enabled: workNoticeOn,
     show: sessionDesktop,
     keep: (notice) => notifications.addSessionNotice(notice),
     startedAt: Date.now() - process.uptime() * 1000,
@@ -1272,6 +1301,31 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   } : undefined, (err) => console.error(`[orbit] updates are off: ${errorMessage(err)}`))
   updateAccess = updates
 
+  // Showing a provider again reads its usage and models now; hiding one drops its usage at once. A Phone setting
+  // reaches its provider's sessions at once: off disconnects running ones.
+  const onSetting = (key: string) => {
+    visibilitySetting(key)
+    dotParts.onSettingChanged(key)
+    // Settings > Shifts (Night shift's time and days, keeping the Mac awake) or the schedule whose timezone places Night
+    // shift and whose workday start is its cutoff: the next start is armed again (from now, when Night shift moved),
+    // and the wake held or let go.
+    if (key === SHIFT_SETTINGS_KEY || key === SCHEDULE_KEY) {
+      // The runner signals any changed shift items itself. A settings edit alone leaves board rows alone.
+      void shifts.settingsChanged()
+    }
+    for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
+  }
+
+  const reviewSettings = async (message: string, action: string, detail: string, signal?: AbortSignal) => {
+    const win = BrowserWindow.getAllWindows().find(w => w.isVisible() && !w.isMinimized() && isOrbitPage(w.webContents.getURL()))
+    if (!win) throw new Error('Open Orbit to review these settings.')
+    // macOS needs a parent for AbortSignal to dismiss the sheet.
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', message, detail, buttons: [action, 'Cancel'], defaultId: 1, cancelId: 1, signal,
+    })
+    return response === 0
+  }
+
   bindSessionTools(sessions, {
     ready, reminders, server: tools, waits: turnWaits, supervisor, commands, sites: () => siteHub,
     saveAgent: managed.saveAgent, conversation: managed.conversation,
@@ -1283,15 +1337,25 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
     showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
-    // The dialog is the grant. macOS needs a parent for AbortSignal to dismiss the sheet.
-    confirmProjectApproval: async (detail, signal) => {
-      const win = BrowserWindow.getAllWindows().find(w => w.isVisible() && !w.isMinimized() && isOrbitPage(w.webContents.getURL()))
-      if (!win) throw new Error('Open Orbit to review project tracker permissions.')
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'question', message: 'Remember these tracker permissions for this project?', detail,
-        buttons: ['Allow for Project', 'Cancel'], defaultId: 1, cancelId: 1, signal,
-      })
-      return response === 0
+    confirmProjectApproval: (detail, signal) =>
+      reviewSettings('Remember these tracker permissions for this project?', 'Allow for Project', detail, signal),
+    preferences: {
+      confirm: (detail, signal) => reviewSettings('Change how Orbit works on this Mac?', 'Save preferences', detail, signal),
+      async outsideApprovals(provider, enabled) {
+        if (!hookPaths) throw new Error('Provider hooks are unavailable in this copy of Orbit.')
+        const info = await setApprovalHook(db, provider, enabled, hookPaths)
+        broadcast({ kind: 'settings', key: APPROVAL_HOOK_KEYS[provider], reviewed: true })
+        if (info?.state === 'needs_trust') return 'Installed. Approve the hook in Codex Settings → Hooks.'
+        if (info?.state === 'unreadable') return 'The provider file was unreadable. Check Settings → Approvals.'
+        return 'Saved on this Mac.'
+      },
+      changed(keys) {
+        housekeeperJobs.replies.settingsChanged(keys)
+        for (const key of keys) {
+          broadcast({ kind: 'settings', key, reviewed: true })
+          if (key !== SHIFT_SETTINGS_KEY || !keys.includes(SCHEDULE_KEY)) onSetting(key)
+        }
+      },
     },
     // The watcher is up once launch is ready. With it off, session_cost reports the last figure read.
     readUsage: async (sessions) => {
@@ -1321,20 +1385,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     terminals,
     commands,
     openSession: (url) => deepLinks.follow(url),
-    // Showing a provider again reads its usage and models now; hiding one drops its usage at once. A Phone setting
-    // reaches its provider's sessions at once: off disconnects running ones.
-    onSetting: (key) => {
-      visibilitySetting(key)
-      dotParts.onSettingChanged(key)
-      // Settings > Shifts (Night shift's time and days, keeping the Mac awake) or the schedule whose timezone places Night
-      // shift and whose workday start is its cutoff: the next start is armed again (from now, when Night shift moved),
-      // and the wake held or let go.
-      if (key === SHIFT_SETTINGS_KEY || key === SCHEDULE_KEY) {
-        void shifts.settingsChanged()
-        shiftsChanged()
-      }
-      for (const provider of REMOTE_CONTROL_PROVIDERS) if (key === REMOTE_CONTROL_KEYS[provider]) applyRemote(provider)
-    },
+    onSetting,
     mobile: () => mobile,
     remoteControl: {
       status: (provider) => remotes[provider].status(),

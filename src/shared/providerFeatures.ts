@@ -68,6 +68,7 @@ export function providerFeatures(
     { name: 'Automatic model delegation', support: local },
     { name: 'Child sessions (fresh or fork)', support: byProvider((p) => yesNo(!PROVIDER_TRAITS[p].oneConversation)) },
     { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
+    { name: 'Review preference changes from a session', support: byProvider(() => 'Mac composer with session tools') },
     { name: 'Read-only Orbit capability discovery', support: byProvider(() => 'Yes, when session tools are connected') },
     { name: 'Computer use', support: { ...both, gemini: 'No' } },
     { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },

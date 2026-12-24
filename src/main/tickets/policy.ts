@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
+import { TICKET_COMPLETIONS, TICKET_MODES, type TicketCompletion, type TicketMode } from '../../shared/ticketBehavior'
 import { isTrackerDecision, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
@@ -11,6 +12,7 @@ import { isCliProvider, type CliProvider } from '../../shared/types'
 import { stmt } from '../store/db'
 import { directoryIdentity } from '../paths'
 import { getRun, newestRunOf, parentOf } from '../store/runs'
+import { getSetting } from '../store/settings'
 
 // Resolving '..' lexically could cross a symlink into a different project.
 function validProject(folder: string): boolean {
@@ -213,18 +215,32 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
   const global = policyRow(db, 'global')
   const project = folder && validProject(folder) ? policyRow(db, scopeKey({ folder }), runId ?? (session ? null : undefined), global.policy.rules) : null
   const destination = project?.policy.destination
-  const rules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
+  const standingRules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
   const revisions = [global.revision, project?.revision ?? '']
   const { refused, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
       const restriction = local.policy.rules[action]
-      if (restriction === 'deny' || (restriction === 'ask' && rules[action] === 'allow')) rules[action] = restriction
+      if (restriction === 'deny' || (restriction === 'ask' && standingRules[action] === 'allow')) standingRules[action] = restriction
     }
   })
-  if (incomplete || ambiguous) for (const action of trackerActions) rules[action] = 'deny'
-  return { destination, rules, refused, revision: JSON.stringify(revisions) }
+  if (incomplete || ambiguous) for (const action of trackerActions) standingRules[action] = 'deny'
+
+  const savedMode = getSetting(db, 'tickets.mode')
+  const savedCompletion = getSetting(db, 'tickets.completion')
+  const mode = TICKET_MODES.find(value => value === savedMode)
+  const completion = TICKET_COMPLETIONS.find(value => value === savedCompletion)
+  if (mode || completion) revisions.push(JSON.stringify([mode, completion]))
+
+  // Preferences can narrow standing permissions. Keep the underlying rules available when checking
+  // which existing grants a first destination would activate, including if preferences change later.
+  const rules = { ...standingRules }
+  const perWriteApproval = ROUTINE_ACTIONS.filter(action => mode === 'ask' || (action === 'close' && completion === 'ask'))
+  for (const action of perWriteApproval) if (rules[action] === 'allow') rules[action] = 'ask'
+  if (completion === 'open') rules.close = 'deny'
+  if (mode === 'off') for (const action of ROUTINE_ACTIONS) rules[action] = 'deny'
+  return { destination, rules, standingRules, mode, completion, perWriteApproval, refused, revision: JSON.stringify(revisions) }
 }
 
 const trackerNames = new Set(TRACKER_KINDS.filter(kind => kind !== 'Other').map(kind => kind.toLowerCase()))
@@ -302,17 +318,38 @@ export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: str
 
 export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 
+const modeGuidance = {
+  automatic: 'Handle routine ticket work when the user’s task or the project workflow calls for it and permissions allow the action.',
+  ask: 'Ask the user for explicit approval before each routine ticket write. A standing project approval does not replace this confirmation.',
+  requested: 'Propose or make routine ticket writes only when the user explicitly requests the ticket action. Follow the tracker permissions for that action.',
+  off: 'Routine ticket writes are off. Do not create, update, comment on, or complete tickets.',
+} satisfies Record<TicketMode, string>
+
+const completionGuidance = {
+  verified: 'When the ticket mode and permissions allow closure, close only tickets associated with this work. Before closing, verify the work is complete and, when the project requires shipping, verify it shipped. Leave partial work open. After closing, check the tracker to confirm the ticket status.',
+  ask: 'When the ticket mode permits closure, ask the user to approve each close. A standing project approval does not replace this confirmation.',
+  open: 'Leave tickets open. Do not mark them complete or move them to a completed status.',
+} satisfies Record<TicketCompletion, string>
+
 export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>): string {
-  const { rules, destination } = policy
+  const { rules, destination, mode, completion } = policy
   if (policy.refused) return REFUSAL
-  const context = destination
+  let context = destination
     ? `The configured project tracker is ${destination.kind} at ${JSON.stringify(destination.name)}. Standing permission applies only there, for work the user asked for or the project workflow requires. Do not ask again for allowed actions. `
-    : 'No project tracker is saved here. For a standing project workflow with a known destination, use request_project_tracker_approval when available to ask once in Orbit for the required routine actions. Otherwise require explicit destination and action approval. '
+    : 'No project tracker is saved here. '
+  if (!destination && mode !== 'off') {
+    if (mode === 'ask') context += 'Require explicit destination and action approval before each ticket write. '
+    else {
+      context += 'For a standing project workflow with a known destination, use request_project_tracker_approval when available to ask once in Orbit for the required routine actions. Otherwise require explicit destination and action approval. '
+      if (completion === 'ask' || completion === 'open') context += 'Exclude completion from requests for standing project approval. '
+    }
+  }
   const groups = (['allow', 'ask', 'deny'] as const).flatMap((decision) => {
     const actions = trackerActions.filter((action) => (destination || rules[action] !== 'allow' ? rules[action] : 'ask') === decision).map((action) => TRACKER_ACTIONS[action])
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
-  return common + context + groups.join(' ') + ' Check this session’s provider connector before writing.'
+  const behavior = [mode && modeGuidance[mode], completion && completionGuidance[completion]].filter(Boolean)
+  return common + context + [...groups, ...behavior, 'Check this session’s provider connector before writing.'].join(' ')
 }
 
 export function runTrackerGuidance(db: DatabaseSync, runId: string): string {

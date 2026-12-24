@@ -291,3 +291,9 @@ export function nightWords(s: Pick<ShiftSettings, 'nightTime' | 'nightDays'>): s
   const run = days.length > 2 && days.every((d, i) => i === 0 || d === days[i - 1]! + 1)
   return `${time}, ${run ? `${names[days[0]!]}–${names[days[days.length - 1]!]}` : days.map((d) => names[d]).join(', ')}`
 }
+
+/** Store the entire pair before notifying readers. Retrying the same setup must not re-arm Night shift. */
+export function scheduleChanges(schedule: string, shifts: string, get: (key: 'schedule' | 'shifts') => string | null | undefined) {
+  const pair = [['schedule', schedule], ['shifts', shifts]] as const
+  return pair.filter(([key, value]) => get(key) !== value)
+}

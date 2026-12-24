@@ -64,7 +64,7 @@ const orbit: OrbitBridge = {
   },
   settings: {
     get: (key) => ipcRenderer.invoke('orbit:settings:get', key),
-    set: (key, value) => ipcRenderer.invoke('orbit:settings:set', key, value),
+    set: (...args) => ipcRenderer.invoke('orbit:settings:set', ...args),
   },
   agents: {
     detect: (fresh) => ipcRenderer.invoke('orbit:agents:detect', fresh === true),
@@ -105,6 +105,7 @@ const orbit: OrbitBridge = {
     removeKey: () => ipcRenderer.invoke('orbit:openrouter:removeKey'),
   },
   shifts: {
+    saveSchedule: (schedule, shifts) => ipcRenderer.invoke('orbit:shifts:saveSchedule', schedule, shifts),
     state: () => ipcRenderer.invoke('orbit:shifts:state'),
     run: (shiftRunId) => ipcRenderer.invoke('orbit:shifts:run', shiftRunId),
     add: (item) => ipcRenderer.invoke('orbit:shifts:add', item),

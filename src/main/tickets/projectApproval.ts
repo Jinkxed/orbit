@@ -42,13 +42,19 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
     if (realpathSync.native(folder) !== folder) throw new Error('Use the real project folder to approve tracker permissions.')
     const identity = projectIdentity(folder)
     if (!identity || launchDirectory(db, runId) !== identity.directory) throw new Error('The project folder changed or could not be verified. Start a new session.')
+    if (requested.some(action => initial.rules[action] === 'deny')) throw new Error(SETTINGS)
+    if (requested.some(action => initial.perWriteApproval.includes(action))) {
+      throw new Error('Ticket preferences require per-write approval for one or more requested actions. Confirm the specific ticket action and destination with the user before writing.')
+    }
     const needsApproval = prior ? requested.filter((action) => initial.rules[action] !== 'allow') : requested
     if (!needsApproval.length) return trackerGuidance(initial)
-    // A first destination would also activate every inherited Allow, including sensitive disclosures.
-    const base = effectiveTrackerPolicy(db, folder, null)
-    if (!prior && trackerActions.some((a) => base.rules[a] === 'allow' && !actions.includes(a))) throw new Error(SETTINGS)
+    if (!prior) {
+      // Saving a first destination can activate inherited grants when current preferences change.
+      const { standingRules } = effectiveTrackerPolicy(db, folder, null)
+      if (trackerActions.some(action => standingRules[action] === 'allow' && !actions.includes(action))) throw new Error(SETTINGS)
+    }
     const local = trackerPolicy(db, session)
-    if (requested.some((a) => initial.rules[a] === 'deny' || local.rules[a])) throw new Error(SETTINGS)
+    if (requested.some(action => local.rules[action])) throw new Error(SETTINGS)
     const { rules } = trackerPolicy(db, scope)
     for (const action of needsApproval) rules[action] = 'allow'
     const detail = [

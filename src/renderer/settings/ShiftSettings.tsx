@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { ON_OFF_OPTIONS } from '../../shared/onOff'
 import { modelKey } from '../../shared/models'
 import { isTime } from '../../shared/schedule'
-import { DEFAULT_SHIFT_SETTINGS, parseShiftSettings, SHIFT_SETTINGS_KEY, type ShiftSettings as ShiftSettingsValue } from '../../shared/shifts'
+import { parseShiftSettings, SHIFT_SETTINGS_KEY, type ShiftSettings as ShiftSettingsValue } from '../../shared/shifts'
 import type { AgentChoice, OrbitBridge } from '../../shared/types'
 import { ModelPicker } from '../composer/ModelPicker'
 import { EffortPicker } from '../composer/RunSettings'
@@ -14,7 +14,7 @@ import { DayToggles } from './DayToggles'
 import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { storedOf } from '../shifts/useShifts'
-import { useSettingsChoice } from '../state/useSettingsChoice'
+import { useSettingsRecord } from '../state/useSettingsChoice'
 
 type Settings = OrbitBridge['settings']
 
@@ -25,8 +25,6 @@ const MODEL_OPTIONS = [
   { value: OWN, label: 'Another model' },
 ]
 
-const readShiftSettings = async (settings: Settings): Promise<ShiftSettingsValue> => parseShiftSettings(await settings.get(SHIFT_SETTINGS_KEY))
-
 /**
  * Settings > Shifts: when Night shift starts and on which days (none turns it off), the model shifts run on (the default
  * model unless another is picked, with its effort, on the prompt box's own dropdowns), and whether the Mac is kept awake
@@ -35,15 +33,12 @@ const readShiftSettings = async (settings: Settings): Promise<ShiftSettingsValue
  * save writes the whole value: one made on the defaults before then, or after a failed read, would overwrite it.
  */
 export function ShiftSettings({ settings }: { settings: Settings }) {
-  const { value: saved, loaded, write, error } = useSettingsChoice(settings, DEFAULT_SHIFT_SETTINGS, readShiftSettings)
+  const { value: saved, loaded, save: store, error } = useSettingsRecord(settings, SHIFT_SETTINGS_KEY, parseShiftSettings)
   const [time, setTime] = useState<string | null>(null)
   const starting = useStartingChoice()
   // The shift model as a choice; none on the default model, or on a model no longer offered (then "Same as my default").
   const own = useMemo(() => storedOf(saved), [saved])
-  const save = (patch: Partial<ShiftSettingsValue>) => {
-    const next = { ...saved, ...patch }
-    write(next, [[SHIFT_SETTINGS_KEY, JSON.stringify(next)]])
-  }
+  const save = (patch: Partial<ShiftSettingsValue>) => store({ ...saved, ...patch })
   const pickModel = (next: AgentChoice) => save({ model: modelKey(next.model, next.provider), effort: next.effort })
 
   return (

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ManagedRunControls } from '../../src/renderer/agents/ManagedRunControls'
 import { resolveCapability } from '../../src/shared/capabilities'
+import type { OrbitBridge } from '../../src/shared/types'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
 
 vi.mock('../../src/shared/capabilities', async (importOriginal) => {
@@ -25,10 +26,24 @@ function setup(instructions: string, binding: ManagedState['binding'] = null) {
     conversation: vi.fn(), answer: vi.fn(), state: vi.fn(async () => state), chooseFolder: vi.fn(),
     reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
-  const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn(() => () => {}) }
+  const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn<OrbitBridge['onChange']>(() => () => {}) }
   const rendered = render(<ManagedRunControls {...props} />)
-  return { api, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
+  return { api, onChange: props.onChange, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
 }
+
+it('skips managed state reads for behavior preferences and still refreshes the available models', async () => {
+  const { api, onChange } = setup('Check the build.')
+  await waitFor(() => expect(api.state).toHaveBeenCalledTimes(1))
+  const [emit] = onChange.mock.calls.at(-1)!
+  await act(async () => {
+    for (const key of ['notices.finished', 'tickets.completion', 'delegation', 'housekeeping.suggestedReplies']) {
+      emit({ kind: 'settings', key })
+    }
+  })
+  expect(api.state).toHaveBeenCalledTimes(1)
+  await act(async () => emit({ kind: 'settings', key: 'agent.default' }))
+  expect(api.state).toHaveBeenCalledTimes(2)
+})
 
 const requirements = () => within(screen.getByRole('region', { name: 'Capability requirements' }))
 

@@ -4,7 +4,7 @@
  * app-server and, every POLL_MS and on each status change, checks whether Orbit runs. While Orbit runs that is all it
  * does: it reads and resumes no thread, so one client at a time takes a thread's requests. Once Orbit is gone (no
  * presence file names a live Orbit) it reads which loaded threads have a turn running and resumes them, so the server
- * sends each pending request to it, posts a notification for each approval or question (it never answers one: the
+ * sends each pending request to it, can notify about requests and turn outcomes (it never answers a request: the
  * server sends it again to Orbit's next connection), and once no loaded thread has a turn running stops the server and
  * exits. A thread whose state cannot be read is kept as unknown and read again later, and the server is never stopped
  * while any thread is unknown. Orbit stops the watcher before it connects at its next launch (stopCodexWatcher). See
@@ -14,6 +14,7 @@ import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
+import type { WorkNoticeKey } from '../../shared/workNotices'
 import { isProcess, ownProcessInfo } from '../detached'
 import { writePrivateJson } from '../fsAtomic'
 import { isMissing } from '../fsErrors'
@@ -22,7 +23,7 @@ import { pidAlive } from '../outside/liveness'
 import { orbitHome } from '../paths'
 import { coalesced } from '../serial'
 import { retryWhile } from '../timeout'
-import { ASK_METHODS, MCP_ELICITATION_METHOD, requestKey } from '../providers/codex/requests'
+import { ASK_METHODS, isApprovalQuestionId, MCP_ELICITATION_METHOD, QUESTION_METHOD, requestKey } from '../providers/codex/requests'
 import { connectorApproval } from '../providers/codex/approvals'
 import type { McpServerElicitationRequestParams } from '../providers/codex/protocol/v2/McpServerElicitationRequestParams'
 import {
@@ -40,6 +41,7 @@ import {
 import type { WsLines } from '../providers/codex/wsLines'
 import { JsonRpcClient, JsonRpcError } from '../providers/jsonrpc'
 import type { ThreadReadResponse } from '../providers/codex/protocol/v2/ThreadReadResponse'
+import type { ThreadTurnsListResponse } from '../providers/codex/protocol/v2/ThreadTurnsListResponse'
 import type { Notify } from './notify'
 import { readTrustedFile } from './trust'
 
@@ -53,7 +55,7 @@ export interface CodexWatchConfig {
 
 /** The watcher's outside world; tests inject their own. */
 export interface CodexWatchDeps {
-  notify: Notify
+  notify: Notify<() => string>
   exit(code: number): void
   log(message: string): void
   /** Whether Orbit runs now. Default: a presence file names a live Orbit (orbitRunning). */
@@ -120,7 +122,10 @@ export function readCodexWatcherRecord(): CodexWatcherRecord | null {
  * user could have written (trust.ts readTrustedFile: a 0600 file of this user's, no symlink), which `untrusted` hears.
  */
 export function readCodexWatchTitles(untrusted: (reason: string) => void = () => {}): Record<string, string> {
-  const path = codexWatchTitlesPath()
+  return readThreadMap(codexWatchTitlesPath(), untrusted)
+}
+
+function readThreadMap(path: string, untrusted: (reason: string) => void): Record<string, string> {
   let text: string
   try {
     text = readTrustedFile(path)
@@ -128,8 +133,26 @@ export function readCodexWatchTitles(untrusted: (reason: string) => void = () =>
     if (!isMissing(err)) untrusted(errorMessage(err))
     return {}
   }
-  const titles = parseJsonObject<Record<string, unknown>>(text) ?? {}
-  return Object.fromEntries(Object.entries(titles).filter((e): e is [string, string] => typeof e[1] === 'string'))
+  const values = parseJsonObject<Record<string, unknown>>(text) ?? {}
+  return Object.fromEntries(Object.entries(values).filter((e): e is [string, string] => typeof e[1] === 'string'))
+}
+
+/** Consume the private turn IDs left beside each departing Orbit's presence file. Never
+ * use these to choose a thread to load or resume. They only identify missed notifications. */
+export function takeDepartedTurns(log: (reason: string) => void): Map<string, string> {
+  const turns = new Map<string, string>()
+  try {
+    for (const name of readdirSync(codexOrbitsDir())) {
+      if (!/^\d+-\d+\.json\.turns$/.test(name)) continue
+      const path = join(codexOrbitsDir(), name)
+      const ids = readThreadMap(path, log)
+      rmSync(path, { force: true })
+      for (const [thread, turn] of Object.entries(ids)) turns.set(thread, turn)
+    }
+  } catch (err) {
+    if (!isMissing(err)) log(errorMessage(err))
+  }
+  return turns
 }
 
 /**
@@ -227,9 +250,11 @@ class CodexWatch {
   private readonly orbitRunning: () => Promise<boolean>
   private readonly threads = new Map<string, Watched>()
   /** The requests that need Chad, open on this connection, by JSON-RPC id. */
-  private readonly open = new Map<string, { threadId: string; key: string; method: string }>()
+  private readonly open = new Map<string, { threadId: string; key: string; method: string; notice: WorkNoticeKey }>()
   /** Requests already notified, by thread and item: the server sends a pending one again after every resume. */
   private readonly notified = new Set<string>()
+  private readonly ended = new Set<string>()
+  private departed?: Map<string, string>
   private reconcileAt = 0
   private changes = 0
   private watching = -1
@@ -258,6 +283,7 @@ class CodexWatch {
     rpc.onNotification = (method, params) => {
       const p = (params ?? {}) as Record<string, unknown>
       if (method === 'serverRequest/resolved') this.open.delete(String(p['requestId']))
+      else if (method === 'turn/completed') this.onTurnEnd(p)
       // Status changes reach every connection: a turn may have started or ended on any thread.
       else if (method === 'thread/status/changed') {
         this.changes++
@@ -286,7 +312,11 @@ class CodexWatch {
     if (method === MCP_ELICITATION_METHOD &&
         (!params || !connectorApproval({ id, method, params: params as McpServerElicitationRequestParams }))) return
     const p = (params ?? {}) as Record<string, unknown>
-    this.open.set(String(id), { threadId: String(p['threadId']), key: requestKey(p, method, id), method })
+    const questions = p['questions']
+    const connector = Array.isArray(questions) && questions.some((q) =>
+      isRecord(q) && isApprovalQuestionId(q['id']))
+    const notice = method === QUESTION_METHOD && !connector ? 'notices.blocked' : 'notices.approval'
+    this.open.set(String(id), { threadId: String(p['threadId']), key: requestKey(p, method, id), method, notice })
     void this.notifyDue()
   }
 
@@ -298,10 +328,29 @@ class CodexWatch {
       if (this.notified.has(r.key)) continue
       this.notified.add(r.key)
       // The file's titles are the later ones; the ones the watcher started with stand in for any it lacks.
-      titles ??= { ...this.startTitles, ...readCodexWatchTitles((reason) => this.deps.log(`not reading the titles: ${reason}`)) }
       this.deps.log(`notifying for thread ${r.threadId} (${r.method})`)
-      this.deps.notify('Orbit', `${titles[r.threadId] ?? UNTITLED} needs you`)
+      this.deps.notify('Orbit', () => `${(titles ??= this.titles())[r.threadId] ?? UNTITLED} needs you`, r.notice)
     }
+  }
+
+  private titles(): Record<string, string> {
+    return { ...this.startTitles, ...readCodexWatchTitles((reason) => this.deps.log(`not reading the titles: ${reason}`)) }
+  }
+
+  /** Accept notifications from a resumed thread or the exact turn handed off at quit. */
+  private onTurnEnd(params: Record<string, unknown>): void {
+    const threadId = params['threadId']
+    const turn = params['turn']
+    if (this.done || typeof threadId !== 'string' || !isRecord(turn) || typeof turn['id'] !== 'string') return
+    if (this.departed?.get(threadId) === turn['id']) this.departed.delete(threadId)
+    else if (!this.threads.get(threadId)?.subscribed) return
+    const status = turn['status']
+    if (status !== 'completed' && status !== 'failed') return
+    const key = JSON.stringify([threadId, turn['id']])
+    if (this.ended.has(key)) return
+    this.ended.add(key)
+    this.deps.notify('Orbit', () => `${this.titles()[threadId] ?? UNTITLED} ${status === 'completed' ? '· Turn finished' : 'failed'}`,
+      status === 'completed' ? 'notices.finished' : 'notices.blocked')
   }
 
   /**
@@ -316,6 +365,7 @@ class CodexWatch {
     async () => {
       try {
         if (await this.orbitRunning()) return
+        this.departed ??= takeDepartedTurns(this.deps.log)
         const changes = this.changes
         const listed = await this.readThreads()
         await this.notifyDue()
@@ -378,9 +428,10 @@ class CodexWatch {
       t.status = res.thread.status.type
       if (t.status === 'active' && !t.subscribed) {
         step = 'resuming'
-        await this.call('thread/resume', { threadId, excludeTurns: true })
         t.subscribed = true
+        await this.call('thread/resume', { threadId, excludeTurns: true })
       }
+      if ((t.status === 'idle' || t.status === 'systemError') && this.departed?.has(threadId)) await this.checkDepartedTurn(threadId)
       t.failures = 0
     } catch (err) {
       if (err instanceof JsonRpcError && NO_THREAD_RE.test(err.message)) {
@@ -388,9 +439,26 @@ class CodexWatch {
         return
       }
       if (step === 'reading') t.status = null
+      else t.subscribed = false
       t.failures++
       t.retryAt = Date.now() + Math.min(this.pollMs * 2 ** (t.failures - 1), RETRY_MAX_MS)
       this.deps.log(`${step} thread ${threadId} failed (${t.failures} in a row): ${errorMessage(err)}`)
+    }
+  }
+
+  /** A turn can finish between Orbit disconnecting and our resume. Check just the newest
+   * turn header once after it stops running, only if its completion didn't already arrive on this connection. */
+  private async checkDepartedTurn(threadId: string): Promise<void> {
+    try {
+      const { data } = await this.call<ThreadTurnsListResponse>('thread/turns/list', {
+        threadId, sortDirection: 'desc', limit: 1, itemsView: 'notLoaded',
+      })
+      const turn = data[0]
+      if (turn && turn.id === this.departed?.get(threadId)) this.onTurnEnd({ threadId, turn })
+    } catch (err) {
+      this.deps.log('could not check the last Codex turn: ' + errorMessage(err))
+    } finally {
+      this.departed?.delete(threadId)
     }
   }
 

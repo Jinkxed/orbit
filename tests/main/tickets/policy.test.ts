@@ -6,10 +6,12 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionRefKey } from '../../../src/shared/board'
+import { TRACKER_POLICY_TOOL } from '../../../src/shared/sessionToolNames'
 import type { TrackerPolicy } from '../../../src/shared/trackerPermissions'
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import type { SessionRef } from '../../../src/main/store/scans'
+import { setSetting } from '../../../src/main/store/settings'
 import { projectApproval } from '../../../src/main/tickets/projectApproval'
 import { saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
 import { answerMcp } from '../../../src/main/sessionTools/mcp'
@@ -223,6 +225,7 @@ describe('Standing project approval', () => {
     const grant = trackerPolicy(db, scope)
     confirm.mockClear()
     recordTrackerRefusal(db, parent.provider, parent.nativeRef)
+    setSetting(db, 'tickets.mode', 'ask')
 
     const resumed = fixtureRun(parent)
     const child = fixtureRun({ provider: 'gemini', nativeRef: 'fixture-child' }, FOLDER, sessionRefKey(parent.provider, parent.nativeRef))
@@ -388,6 +391,153 @@ describe('Standing project approval', () => {
       return true
     })
     await expect(request(run.id, args)).rejects.toThrow('provider declined')
+    expect(trackerPolicy(db, scope)).toEqual({ rules: {} })
+  })
+})
+
+describe('Ticket workflow preferences', () => {
+  it('preserves legacy permissions and guidance for unset or unrecognized preferences', () => {
+    saveTrackerPolicy(db, scope, project)
+    const original = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(original.rules).toEqual({ create: 'allow', close: 'allow', comment: 'allow', update: 'ask', conversation: 'deny', delete: 'deny' })
+    expect(guidance).toContain('ALLOW: Create tickets, Comment on tickets, Complete tickets.')
+    expect(guidance).toContain('Check this session’s provider connector before writing.')
+    expect(guidance).not.toContain('associated with this work')
+    setSetting(db, 'tickets.mode', 'unexpected')
+    setSetting(db, 'tickets.completion', '')
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id)).toEqual(original)
+    expect(runTrackerGuidance(db, run.id)).toBe(guidance)
+  })
+
+  it.each([
+    ['automatic', 'Handle routine ticket work'],
+    ['requested', 'only when the user explicitly requests the ticket action'],
+  ] as const)('adds %s guidance without granting access or changing completion defaults', (mode, guidance) => {
+    saveTrackerPolicy(db, scope, { ...project, rules: { create: 'allow', update: 'deny', close: 'allow' } })
+    saveTrackerPolicy(db, OWN, { rules: { close: 'ask' } })
+    const prior = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
+    setSetting(db, 'tickets.mode', mode)
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toEqual(prior.rules)
+    expect(runTrackerGuidance(db, run.id)).toContain(guidance)
+    expect(runTrackerGuidance(db, run.id)).not.toContain('associated with this work')
+    expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).not.toContain('ALLOW:')
+  })
+
+  it('requires approval per write in ask mode while preserving standing decisions for later', () => {
+    saveTrackerPolicy(db, scope, { ...project, rules: { ...project.rules, comment: 'deny' } })
+    setSetting(db, 'tickets.mode', 'ask')
+    const policy = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
+    expect(policy.rules).toEqual({ create: 'ask', update: 'ask', comment: 'deny', close: 'ask', conversation: 'deny', delete: 'deny' })
+    expect(policy.standingRules).toMatchObject({ create: 'allow', comment: 'deny', close: 'allow' })
+    expect(policy.perWriteApproval).toEqual(['create', 'update', 'comment', 'close'])
+    expect(runTrackerGuidance(db, run.id)).toContain('explicit approval before each routine ticket write')
+    expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).not.toContain('request_project_tracker_approval')
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toEqual(policy.standingRules)
+  })
+
+  it('requires verification, any required shipping, and a tracker check when only completion is set', () => {
+    setSetting(db, 'tickets.completion', 'verified')
+    const policy = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
+    expect(policy.rules.close).toBe('ask')
+    expect(policy.mode).toBeUndefined()
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain('When the ticket mode and permissions allow closure, close only tickets associated with this work.')
+    expect(guidance).toContain('verify the work is complete and, when the project requires shipping, verify it shipped')
+    expect(guidance).toContain('Leave partial work open.')
+    expect(guidance).toContain('After closing, check the tracker to confirm the ticket status.')
+    expect(guidance).not.toContain('ALLOW:')
+  })
+
+  it.each([
+    ['ask', 'ask', 'approve each close'],
+    ['open', 'deny', 'Leave tickets open.'],
+  ] as const)('applies completion %s independently of routine writes', (completion, decision, guidance) => {
+    saveTrackerPolicy(db, scope, project)
+    setSetting(db, 'tickets.completion', completion)
+    const policy = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
+    expect(policy.rules).toMatchObject({ create: 'allow', close: decision, update: 'ask' })
+    expect(policy.standingRules.close).toBe('allow')
+    expect(policy.perWriteApproval).toEqual(completion === 'ask' ? ['close'] : [])
+    expect(runTrackerGuidance(db, run.id)).toContain(guidance)
+    expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).toContain('Exclude completion from requests for standing project approval.')
+  })
+
+  it.each(['claude', 'gemini'] as const)('returns live preferences through the tracker permissions tool for %s', async (provider) => {
+    const active = fixtureRun({ provider, nativeRef: 'tracker-preferences' })
+    const noop = async () => ''
+    const handlers = {
+      start: noop, send: noop, wait: noop, read: noop, list: noop, cost: noop, notify: noop,
+      trackerPolicy: (runId: string) => runTrackerGuidance(db, runId), live: async () => true,
+    }
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: TRACKER_POLICY_TOOL, arguments: {} } }
+    setSetting(db, 'tickets.mode', 'requested')
+    expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('explicitly requests the ticket action') }] } })
+    setSetting(db, 'tickets.mode', 'off')
+    expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('DENY: Create tickets, Update tickets, Comment on tickets, Complete tickets') }] } })
+    recordTrackerRefusal(db, provider, active.nativeRef!)
+    expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('Project approval cannot clear a provider refusal') }] } })
+  })
+
+  it.each([
+    ['tickets.mode', 'off', 'create'],
+    ['tickets.completion', 'open', 'close'],
+  ] as const)('blocks a standing approval that conflicts with %s', async (setting, value, action) => {
+    saveTrackerPolicy(db, scope, project)
+    setSetting(db, setting, value)
+    const confirm = vi.fn(async () => true)
+    const args = { kind: 'Linear', destination: 'Demo team', actions: [action] }
+    await expect(projectApproval(db, () => true, confirm)(run.id, args)).rejects.toThrow()
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual(project)
+  })
+
+  it.each([
+    ['tickets.mode', 'create'],
+    ['tickets.completion', 'close'],
+  ] as const)('rejects standing approval under %s Ask even when the project already allows the action', async (setting, action) => {
+    saveTrackerPolicy(db, scope, project)
+    setSetting(db, setting, 'ask')
+    const confirm = vi.fn(async () => true)
+    const args = { kind: 'Linear', destination: 'Demo team', actions: [action] }
+    await expect(projectApproval(db, () => true, confirm)(run.id, args)).rejects.toThrow('per-write approval')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual(project)
+  })
+
+  it('rejects a mixed request for per-write and standing approval and permits a request for eligible actions', async () => {
+    saveTrackerPolicy(db, scope, project)
+    setSetting(db, 'tickets.completion', 'ask')
+    const confirm = vi.fn(async () => true)
+    const request = projectApproval(db, () => true, confirm)
+    const args = { kind: 'Linear', destination: 'Demo team', actions: ['update', 'close'] }
+    await expect(request(run.id, args)).rejects.toThrow('per-write approval')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual(project)
+
+    const guidance = await request(run.id, { ...args, actions: ['update'] })
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('• Update tickets'), undefined)
+    expect(guidance).toContain('ASK: Complete tickets.')
+    expect(trackerPolicy(db, scope).rules.update).toBe('allow')
+  })
+
+  it.each(['ask', 'open'] as const)('protects inherited grants hidden by completion %s when saving a first destination', async (completion) => {
+    saveTrackerPolicy(db, null, { rules: { close: 'allow' } })
+    setSetting(db, 'tickets.completion', completion)
+    const confirm = vi.fn(async () => true)
+    const args = { kind: 'Linear', destination: 'Demo team', actions: ['create'] }
+    await expect(projectApproval(db, () => true, confirm)(run.id, args)).rejects.toThrow('Settings')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual({ rules: {} })
+  })
+
+  it('invalidates a standing approval dialog when preferences change during review', async () => {
+    const approve = projectApproval(db, () => true, async () => {
+      setSetting(db, 'tickets.completion', 'ask')
+      return true
+    })
+    await expect(approve(run.id, { kind: 'Linear', destination: 'Demo team', actions: ['close'] })).rejects.toThrow('settings changed')
     expect(trackerPolicy(db, scope)).toEqual({ rules: {} })
   })
 })

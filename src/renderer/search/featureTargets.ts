@@ -21,6 +21,7 @@ export function featureTarget(destination: CapabilityDestination): FeatureTarget
 
 export const setupLabels: Record<SettingsSection, string> = {
   appearance: 'Appearance settings',
+  behavior: 'How Orbit works',
   approvals: 'Approval settings',
   delegation: 'Delegation settings',
   experimental: 'Experimental settings',

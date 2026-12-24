@@ -19,6 +19,7 @@ import {
   orbitPresencePath,
   readCodexWatcherRecord,
   readCodexWatchTitles,
+  takeDepartedTurns,
 } from '../../keeper/codexWatch'
 import { keeperArgs, type KeeperLaunch } from '../../keeper/mode'
 import { clipTitle } from '../../keeper/notify'
@@ -62,9 +63,15 @@ export async function writeOrbitPresence(): Promise<void> {
 }
 
 /** Removes this Orbit's presence file (another Orbit's stays): once none is left, the watcher acts for them. */
-export function clearOrbitPresence(): void {
+export function clearOrbitPresence(activeTurns: Record<string, string> = {}): void {
   cleared++
-  if (own) rmSync(orbitPresencePath(own), { force: true })
+  if (!own) return
+  const path = orbitPresencePath(own)
+  try {
+    if (Object.keys(activeTurns).length) writePrivateJson(`${path}.turns`, activeTurns)
+  } finally {
+    rmSync(path, { force: true })
+  }
 }
 
 /** How often a new watcher's record is looked for: one that refuses ends the wait at once, by its exit. */
@@ -175,7 +182,11 @@ export function stopCodexWatcher(): Promise<void> {
   const stop = (async () => {
     if (record) await stopPid(record.pid, isWatcher(record))
     const now = readCodexWatcherRecord()
-    if (!now || (record && now.pid === record.pid && now.startedAt === record.startedAt)) rmSync(codexWatcherPidPath(), { force: true })
+    if (!now || (record && now.pid === record.pid && now.startedAt === record.startedAt)) {
+      rmSync(codexWatcherPidPath(), { force: true })
+      // Orbit is taking the server back. Never replay a handoff the last watcher missed.
+      takeDepartedTurns(console.warn)
+    }
   })()
   stopping = stop.catch(() => {})
   return stop

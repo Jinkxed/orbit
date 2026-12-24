@@ -118,7 +118,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   /** Orbit's settings by key (settingKeys.ts): any key Orbit knows reads; only a window key writes. */
   settings: {
     get(key: SettingKey): Promise<string | null>
-    set(key: WindowSettingKey, value: string): Promise<void>
+    /** Supply the stored value when saving a whole record derived from an earlier read. */
+    set(key: WindowSettingKey, value: string, expected?: string | null): Promise<void>
   }
   agents: {
     /**
@@ -210,7 +211,9 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   }
   /** Shifts: work queued in groups and run later as ordinary sessions (the `shifts` change event). */
   shifts: {
-    /** The groups with their items, the Queued items, the running and past runs, and when Night shift next starts. */
+    /** Save work hours and Night shift settings together during setup. */
+    saveSchedule(schedule: string, shifts: string): Promise<void>
+    /** The groups with their items, the Queued items, the running and past runs. */
     state(): Promise<ShiftsState>
     /** One run by its id, recent or not; null when there is none. */
     run(shiftRunId: string): Promise<ShiftRun | null>

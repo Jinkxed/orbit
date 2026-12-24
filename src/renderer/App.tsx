@@ -1111,6 +1111,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 <div className={styles.settingsLayer} {...coverProps(asking)}>
                   {shellLines}
                   <SettingsPage
+                    onChange={bridge.onChange}
                     navigation={orbit}
                     solarSystemBackground={solarSystemBackground}
                     settings={bridge.settings}
@@ -1136,7 +1137,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {setupShown && (
                 <div className={styles.setupLayer}>
                   {shellLines}
-                  <SetupPage inApplications={bridge.inApplications} state={setupShown} settings={bridge.settings} navigation={orbit} />
+                  <SetupPage saveSchedule={bridge.shifts.saveSchedule} approvalHook={bridge.approvalHook} inApplications={bridge.inApplications} state={setupShown} settings={bridge.settings} navigation={orbit} />
                 </div>
               )}
             </main>

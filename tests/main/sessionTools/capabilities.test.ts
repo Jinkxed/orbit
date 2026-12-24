@@ -12,7 +12,7 @@ import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
-  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected,
+  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, preferences: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
 
@@ -95,7 +95,7 @@ describe('capability registry', () => {
       const lead = createRun(db, { ...opts, nativeRef: 'lead' })
       const child = createRun(db, { ...opts, nativeRef: 'worker', parentRef: 'codex:lead' })
       db.prepare("INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, 1, 'execute')").run(child.id, lead.id)
-      for (const id of ['start_side_session', 'send_to_session', 'request_project_tracker_approval', 'request_orbit_restart']) {
+      for (const id of ['start_side_session', 'send_to_session', 'request_project_tracker_approval', 'request_orbit_preferences', 'request_orbit_restart']) {
         const matches = (run: string, available?: boolean) =>
           JSON.parse(sessionCapabilities(db, run, { id, available }, exposed, { updater: () => ({ staged: true }) })).matches
         expect(matches(child.id)[0]).toMatchObject({ id, exposure: 'listed', access: 'denied' })

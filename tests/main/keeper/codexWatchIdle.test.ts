@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest'
 import { startCodexWatch } from '../../../src/main/keeper/codexWatch'
+import { useTempOrbitHome } from '../../processes'
+
+useTempOrbitHome()
 
 const { request, stop } = vi.hoisted(() => ({ request: vi.fn(), stop: vi.fn() }))
 let rpc: { onNotification(method: string, params: unknown): void }

@@ -10,7 +10,7 @@ import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
 import { isRecord, SERVICE_LABEL } from '../../shared/guards'
 import {
   CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LIST_TOOL, MANAGED_TOOLS,
-  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
+  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
 import { CLI_PROVIDERS } from '../../shared/types'
@@ -18,6 +18,7 @@ import { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS } from '../notices'
 import type { RequestId } from '../providers/jsonrpc'
 import { unlessAborted } from '../timeout'
 import { SESSION_TOOLS_SERVER } from './launch'
+import { preferenceSchema } from '../../shared/workPreferences'
 import { FENCED_PROVIDERS } from './fence'
 
 export * from '../../shared/sessionToolNames'
@@ -36,6 +37,7 @@ export interface SessionToolHandlers {
   list(runId: string): Promise<string>
   cost(runId: string): Promise<string>
   trackerPolicy?(runId: string): string
+  preferences?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
@@ -498,10 +500,23 @@ const TOOLS = [
   sessionTool('trackerPolicy', {
     name: TRACKER_POLICY_TOOL,
     title: 'Read tracker permissions',
-    description: 'Read this session’s current Orbit ticket permissions and configured destination before any tracker write. Follow stricter user and provider restrictions.',
+    description: 'Read this session’s workflow, permissions and destination before any tracker write and before reporting tracked work complete. Follow stricter user and provider restrictions.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (policy, { runId }) => policy(runId)),
+  sessionTool('preferences', {
+    name: PREFERENCES_TOOL,
+    title: 'Propose changes to Orbit preferences',
+    description: 'When asked to change how Orbit works on this Mac, send all requested changes together as named arguments. ' +
+      'Include at least one setting, e.g. {"delegation":"balanced","replies":"off"}. Omit settings the user did not request. ' +
+      'Use a direct Mac composer turn in a top-level session. Orbit asks for confirmation before saving. Never retry a declined change. ' +
+      'Ticket behavior is separate from access. For automatic closure use completion=verified, then check tracker_permissions and request project approval only if needed and permitted.',
+    inputSchema: preferenceSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, (request, { runId, args, signal }) => {
+    if (!Object.keys(args).length) throw new Error('Include at least one named preference and its requested value. Nothing was proposed.')
+    return request(runId, args, signal)
+  }),
   sessionTool('projectApproval', {
     name: PROJECT_APPROVAL_TOOL,
     title: 'Request standing project tracker approval',

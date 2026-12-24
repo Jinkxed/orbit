@@ -1,3 +1,4 @@
+import { TICKET_COMPLETIONS, TICKET_MODES } from './ticketBehavior'
 import { canSaveSchedule, SCHEDULE_KEY } from './schedule'
 import type { Provider } from './types'
 
@@ -46,6 +47,11 @@ const KEYS = {
   'dot.enabled': win('on-off'),
   'dot.updates': win('on-off'),
   // Housekeeping, Tasks, delegation, shifts and the schedule.
+  'tickets.mode': win('text'),
+  'tickets.completion': win('text'),
+  'notices.finished': win('on-off'),
+  'notices.blocked': win('on-off'),
+  'notices.approval': win('on-off'),
   'housekeeping.backend': win('text'),
   'housekeeping.suggestedReplies': win('on-off'),
   'foryou.mode': win('text'),
@@ -150,6 +156,8 @@ export const isWindowSettingKey = (key: unknown): key is WindowSettingKey => typ
 export function settingValueFits(key: string, value: unknown): value is string {
   const spec = specOf(key)
   if (!spec || typeof value !== 'string') return false
+  if (key === 'tickets.mode') return value === 'inherit' || TICKET_MODES.some(mode => mode === value)
+  if (key === 'tickets.completion') return value === 'inherit' || TICKET_COMPLETIONS.some(mode => mode === value)
   if (key === SCHEDULE_KEY) return canSaveSchedule(value)
   switch (spec.shape) {
     case 'on-off':

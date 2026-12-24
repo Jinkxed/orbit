@@ -1308,6 +1308,7 @@ describe('CodexAdapter dispose and activeThreads', () => {
     // Started with the turn, so a crash from here on still leaves a watcher; a run that ends with Orbit starts none.
     expect(order).toEqual(['watch {"t-a":"Fix login"} (stops=0 killed=false)'])
     await adapter.dispose()
+    expect(atQuit.leave).toHaveBeenCalledWith({ 't-a': 'turn-1' })
     expect(order).toEqual(['watch {"t-a":"Fix login"} (stops=0 killed=false)', 'leave (stops=0 killed=true)', 'watch {"t-a":"Fix login"} (stops=0 killed=true)'])
     expect(atQuit.stopServer).not.toHaveBeenCalled()
     expect(server().killed).toBe(true)

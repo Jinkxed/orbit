@@ -1,6 +1,44 @@
 // @vitest-environment node
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { keeperNotices } from '../../src/main/keeper/notify'
 import { HELD_NOTICES, listedNotices, type NativeNotice, nativeNotices, SHOW_WAIT_MS } from '../../src/main/notices'
+import { dbPath } from '../../src/main/paths'
+import { openDb } from '../../src/main/store/db'
+import { setSetting } from '../../src/main/store/settings'
+
+it('a detached notification reads the saved preference at delivery and uses the existing defaults when unset', () => {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-notices-'))
+  vi.stubEnv('ORBIT_HOME', root)
+  const db = openDb(dbPath())
+  try {
+    const show = vi.fn()
+    const log = vi.fn()
+    const send = keeperNotices(log, show)
+    const title = vi.fn(() => 'Finished')
+    send('Orbit', title, 'notices.finished')
+    send('Orbit', 'Question', 'notices.blocked')
+    send('Orbit', 'Approval', 'notices.approval')
+    expect(show.mock.calls).toEqual([['Orbit', 'Question'], ['Orbit', 'Approval']])
+
+    expect(title).not.toHaveBeenCalled()
+    setSetting(db, 'notices.approval', 'off')
+    setSetting(db, 'notices.finished', 'on')
+    send('Orbit', title, 'notices.finished')
+    send('Orbit', 'Approval', 'notices.approval')
+    expect(title).toHaveBeenCalledTimes(1)
+    setSetting(db, 'notices.blocked', 'off')
+    send('Orbit', 'Error', 'notices.blocked')
+    expect(show.mock.calls).toEqual([['Orbit', 'Question'], ['Orbit', 'Approval'], ['Orbit', 'Finished']])
+    expect(log).not.toHaveBeenCalled()
+  } finally {
+    db.close()
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 /** A listener as the fake calls it: every event gets Electron's event object and, for `failed`, the error. */
 type Listener = (event: unknown, error: string) => void

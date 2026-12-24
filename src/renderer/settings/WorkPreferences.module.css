@@ -1,0 +1,39 @@
+.grid {
+  display: grid;
+  gap: var(--gap-lg);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.grid section {
+  min-width: 0;
+  background: var(--bg-elevation-1);
+  border: 1px solid var(--border-primary);
+  border-radius: 14px;
+  padding: 14px 18px;
+  overflow-wrap: anywhere;
+}
+.grid h3 {
+  font-size: 15px;
+  letter-spacing: -.015em;
+  margin: 0 0 var(--gap-sm);
+}
+.grid section > p, .link {
+  font: inherit;
+  font-size: 13px;
+  margin: 6px 0;
+  color: var(--fg-secondary);
+  line-height: 1.45;
+}
+.link {
+  background: none;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  color: var(--fg-accent-blue);
+}
+.link:hover { text-decoration: underline; }
+.grid section > div[aria-label='Tasks'] {
+  padding: 0;
+  background: none;
+  border: none;
+}
+.tip { display: block; margin-bottom: 14px; }

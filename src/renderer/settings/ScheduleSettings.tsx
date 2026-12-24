@@ -1,13 +1,13 @@
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { useState } from 'react'
-import { defaultSchedule, formatHours, isTime, minutesOf, parseSchedule, SCHEDULE_KEY, workMinutes } from '../../shared/schedule'
+import { formatHours, isTime, minutesOf, parseSchedule, SCHEDULE_KEY, workMinutes } from '../../shared/schedule'
 import type { WorkSchedule } from '../../shared/schedule'
 import type { OrbitBridge } from '../../shared/types'
 import { SettingsError } from './HousekeepingPicker'
 import { DayToggles } from './DayToggles'
 import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
-import { useSettingsChoice } from '../state/useSettingsChoice'
+import { useSettingsRecord } from '../state/useSettingsChoice'
 import { hoursSummary } from '../usage/format'
 import { type ScheduledHours, useWeekHours } from '../usage/useWeekHours'
 
@@ -23,7 +23,8 @@ const zoneOptions = (current: string) => {
   return zones.some((z) => z.value === current) ? zones : [{ value: current, label: current.replace(/_/g, ' ') }, ...zones]
 }
 
-export const readSchedule = async (settings: Settings): Promise<WorkSchedule> => parseSchedule(await settings.get(SCHEDULE_KEY), SYSTEM_TZ)
+const parseStored = (raw: string | null) => parseSchedule(raw, SYSTEM_TZ)
+export const readSchedule = async (settings: Settings): Promise<WorkSchedule> => parseStored(await settings.get(SCHEDULE_KEY))
 
 /** Why a start and end cannot be saved, or null when they can. */
 const timesProblem = ({ start, end }: WorkSchedule) => {
@@ -106,7 +107,7 @@ export function ScheduleSettings({ settings }: { settings: Settings }) {
 }
 
 function ScheduleEditor({ settings, retryRead }: { settings: Settings; retryRead(): void }) {
-  const { value: saved, write, error, loaded, saving } = useSettingsChoice(settings, defaultSchedule(SYSTEM_TZ), readSchedule)
+  const { value: saved, save, error, loaded, saving } = useSettingsRecord(settings, SCHEDULE_KEY, parseStored)
   const [draft, setDraft] = useState<WorkSchedule | null>(null)
   const week = useWeekHours()
   const value = draft ?? saved
@@ -117,7 +118,6 @@ function ScheduleEditor({ settings, retryRead }: { settings: Settings; retryRead
     if (unavailable) week.retry()
   }
 
-  const save = (next: WorkSchedule) => write(next, [[SCHEDULE_KEY, JSON.stringify(next)]])
   const edit = (next: WorkSchedule) => {
     if (hoursProblem(next)) {
       setDraft(next)

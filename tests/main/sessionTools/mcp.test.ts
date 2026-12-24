@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS,
-  LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
+  LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
   SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
   type SessionToolHandlers, type ToolCalls,
 } from '../../../src/main/sessionTools/mcp'
@@ -30,13 +30,14 @@ const optionalTools = [
   REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
   'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
 ]
-const trackerAndDiscovery = [TRACKER_POLICY_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
+const trackerAndDiscovery = [TRACKER_POLICY_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
 const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
   reminder: vi.fn(async () => 'Reminder response'),
   draft: vi.fn(async () => 'Draft response'),
   managed: vi.fn(async () => 'Managed response'),
   update: vi.fn(async () => 'Update response'),
   trackerPolicy: vi.fn(() => 'Tracker policy'),
+  preferences: vi.fn(async () => 'Preferences response'),
   projectApproval: vi.fn(async () => 'Approval response'),
   capabilities: vi.fn(async () => 'Capability response'),
   ...over,
@@ -66,6 +67,13 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).not.toContain('any session on this Mac')
     const unknown = (await ask({ jsonrpc: '2.0', id: 'a', method: 'initialize', params: { protocolVersion: '1999-01-01' } })) as { result: Record<string, unknown> }
     expect(unknown.result['protocolVersion']).toBe('2025-06-18')
+  })
+
+  it('rejects an empty preferences call before requesting a review and explains the missing input', async () => {
+    const tools = boundHandlers()
+    expect(await ask({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: PREFERENCES_TOOL, arguments: {} } }, tools))
+      .toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('at least one named preference') }] } })
+    expect(tools.preferences).not.toHaveBeenCalled()
   })
 
   it('lists its tools, start taking a required prompt and an optional provider, role, model, folder and wait', async () => {

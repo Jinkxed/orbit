@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { processInfo } from '../../../src/main/detached'
 import { sourceKeeperLaunch } from '../../../src/main/keeper/client'
-import { clipTitle, TITLE_MAX_CHARS } from '../../../src/main/keeper/notify'
+import { clipTitle, TITLE_MAX_CHARS, type Notify } from '../../../src/main/keeper/notify'
 import {
   codexOrbitsDir,
   codexWatcherLogPath,
@@ -106,12 +106,15 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     // The pidfile the starter wrote names this process here, since the watcher runs in it.
     writeFileSync(codexWatcherPidPath(), JSON.stringify({ pid: process.pid }))
     writeCodexWatchTitles({ 't-a': 'Fix login', 't-b': 'Write docs' })
-    const notes: string[][] = []
+    const notes: Parameters<Notify>[] = []
     const logs: string[] = []
     let exitCode: number | null = null
-    await startCodexWatch({}, { notify: (title, body) => notes.push([title, body]), exit: (code) => (exitCode = code), log: (m) => logs.push(m) })
+    await startCodexWatch({}, { notify: (title, body, key) => notes.push([title, body(), key]), exit: (code) => (exitCode = code), log: (m) => logs.push(m) })
     await waitUntil(() => expect(notes).toHaveLength(2))
-    expect(notes).toEqual(expect.arrayContaining([['Orbit', 'Fix login needs you'], ['Orbit', 'Write docs needs you']]))
+    expect(notes).toEqual(expect.arrayContaining([
+      ['Orbit', 'Fix login needs you', 'notices.approval'],
+      ['Orbit', 'Write docs needs you', 'notices.blocked'],
+    ]))
     // Its log names threads by id, never by their runs' titles.
     expect(logs).toEqual(expect.arrayContaining([expect.stringContaining('notifying for thread t-a'), expect.stringContaining('notifying for thread t-b')]))
     expect(logs.join('\n')).not.toMatch(/Fix login|Write docs/)
@@ -136,6 +139,58 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     expect(notes).toHaveLength(2)
   })
 
+  it('checks only the exact turns in flight at quit for outcomes missed before resume', async () => {
+    const fake = await control()
+    for (const [id, status] of [['a', 'completed'], ['b', 'failed'], ['c', 'interrupted'], ['d', 'completed'], ['old', 'completed']]) {
+      await fake('fake/thread', { thread: { id, status: { type: status === 'failed' ? 'systemError' : 'idle' }, turns: [{ id: 'turn-' + id, status }] } })
+    }
+    await fake('fake/thread', { thread: thread('running', active()) })
+    await writeOrbitPresence()
+    clearOrbitPresence({ a: 'turn-a', b: 'turn-b', c: 'turn-c', d: 'other', running: 'live' })
+    const notify = vi.fn<Notify>()
+    const exit = vi.fn()
+    await startCodexWatch({ titles: { a: 'Build', b: 'Tests' } }, {
+      notify: (title, body, key) => notify(title, body(), key), exit, log: () => {},
+    })
+    expect(notify.mock.calls).toEqual(expect.arrayContaining([
+      ['Orbit', 'Build · Turn finished', 'notices.finished'],
+      ['Orbit', 'Tests failed', 'notices.blocked'],
+    ]))
+    expect(readdirSync(codexOrbitsDir())).toEqual([])
+    const reads = (await fake('fake/log', {}) as { method: string; params: Json }[]).filter(r => r.method === 'thread/turns/list')
+    expect(reads).toHaveLength(4)
+    for (const threadId of ['a', 'b', 'c', 'd']) {
+      expect(reads.map(r => r.params)).toContainEqual({ threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' })
+    }
+    await fake('fake/emit', { threadId: 'running', message: {
+      method: 'turn/completed', params: { threadId: 'running', turn: { id: 'live', status: 'completed' } },
+    } })
+    await fake('fake/emit', { message: idleStatus('running') })
+    await waitUntil(() => expect(exit).toHaveBeenCalledOnce())
+    expect(notify).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses detached Codex turn outcomes once per turn and skips interruptions', async () => {
+    const fake = await control()
+    await fake('fake/thread', { thread: thread('t-a', active()) })
+    const notify = vi.fn<Notify>()
+    const exit = vi.fn()
+    await startCodexWatch({ titles: { 't-a': 'Check the build' } }, { notify: (title, body, key) => notify(title, body(), key), exit, log: () => {}, orbitRunning: async () => false })
+    const end = (id: string, status: string) => fake('fake/emit', { threadId: 't-a', message: {
+      method: 'turn/completed', params: { threadId: 't-a', turn: { id, status } },
+    } })
+    await end('one', 'completed')
+    await end('one', 'completed')
+    await end('two', 'interrupted')
+    await end('three', 'failed')
+    await fake('fake/emit', { message: idleStatus('t-a') })
+    await waitUntil(() => expect(exit).toHaveBeenCalledOnce())
+    expect(notify.mock.calls).toEqual([
+      ['Orbit', 'Check the build · Turn finished', 'notices.finished'],
+      ['Orbit', 'Check the build failed', 'notices.blocked'],
+    ])
+  })
+
   it('reads titles only from a 0600 file of this user, not through a symlink: otherwise it notifies untitled and says why', async () => {
     const fake = await control()
     await fake('fake/thread', {
@@ -147,7 +202,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     symlinkSync(planted, codexWatchTitlesPath())
     const notes: string[][] = []
     const logs: string[] = []
-    await startCodexWatch({}, { notify: (title, body) => notes.push([title, body]), exit: () => {}, log: (m) => logs.push(m), orbitRunning: async () => false })
+    await startCodexWatch({}, { notify: (title, body) => notes.push([title, body()]), exit: () => {}, log: (m) => logs.push(m), orbitRunning: async () => false })
     await waitUntil(() => expect(notes).toEqual([['Orbit', 'A Codex session needs you']]))
     expect(logs).toEqual(expect.arrayContaining([expect.stringMatching(/not reading the titles: .* goes through a symlink/)]))
     // A looser file is no better.
@@ -264,7 +319,7 @@ describe('codex watcher (keeper codex-watch mode)', () => {
     const notes: string[] = []
     const state = { exitCode: null as number | null }
     const deps: CodexWatchDeps = {
-      notify: (_title, body) => notes.push(body),
+      notify: (_title, body) => notes.push(body()),
       exit: (code) => (state.exitCode = code),
       log: () => {},
       orbitRunning: async () => orbit.running,
@@ -580,7 +635,7 @@ describe('codex watcher titles', () => {
     }
     writeCodexWatchTitles({ 't-b': 'Renamed later' })
     const notes: string[] = []
-    await startCodexWatch({ titles: { 't-a': 'Known at start', 't-b': 'Old name' } }, { notify: (_t, body) => notes.push(body), exit: () => {}, log: () => {}, orbitRunning: async () => false })
+    await startCodexWatch({ titles: { 't-a': 'Known at start', 't-b': 'Old name' } }, { notify: (_t, body) => notes.push(body()), exit: () => {}, log: () => {}, orbitRunning: async () => false })
     await waitUntil(() => expect(notes.sort()).toEqual(['Known at start needs you', 'Renamed later needs you']))
   })
 

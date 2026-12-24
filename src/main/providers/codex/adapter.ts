@@ -25,7 +25,7 @@ import { type CodexRoute, OPENROUTER_NO_KEY, OPENROUTER_PROVIDER_ID, type Resolv
 import { newestHeadline } from '../../../shared/text'
 import { sameFolders } from '../../../shared/extraFolders'
 import { codexCommandDecision } from '../../../shared/pendingPrompt'
-import { APPROVAL_METHODS, MCP_APPROVAL_QUESTION_PREFIX, MCP_ELICITATION_METHOD, QUESTION_METHOD, requestKey } from './requests'
+import { APPROVAL_METHODS, isApprovalQuestionId, MCP_ELICITATION_METHOD, QUESTION_METHOD, requestKey } from './requests'
 import { autoReviewNotice, commandGrant, connectorApproval, connectorApprovalReply, elicitationReply, type ConnectorApproval } from './approvals'
 import {
   CODEX_INITIALIZE,
@@ -215,7 +215,7 @@ export interface CodexServerSteps {
   busyThreads(): Promise<string[] | null>
   stopServer(): Promise<void>
   /** Orbit is quitting: its presence file goes, so the watcher acts for it once no other Orbit is left. */
-  leave(): void
+  leave(activeTurns: Record<string, string>): void
 }
 
 const SERVER_STEPS: CodexServerSteps = {
@@ -2428,11 +2428,14 @@ export class CodexAdapter implements ProviderAdapter {
     this.dropSession(session)
   }
 
+  private activeSessions() {
+    return [...this.sessions.values()].filter((s): s is Session & { activeTurnId: string } =>
+      s.activeTurnId !== null && !s.endsWithOrbit)
+  }
+
   /** The runs with a turn running here, with their threads and names; a run that ends with Orbit is never one. */
   activeThreads(): ActiveThread[] {
-    return [...this.sessions.values()]
-      .filter((s) => s.activeTurnId !== null && !s.endsWithOrbit)
-      .map(({ runId, threadId, title }) => ({ runId, threadId, title }))
+    return this.activeSessions().map(({ runId, threadId, title }) => ({ runId, threadId, title }))
   }
 
   /**
@@ -2459,20 +2462,24 @@ export class CodexAdapter implements ProviderAdapter {
     }
     for (const relay of this.relays) relay.close()
     this.relays.clear()
-    const titles = this.watchTitles()
-    const startingHere = this.activeThreads().length > 0 || this.turnStarts > 0
     if (this.conn) {
       const live = this.conn
       const voiced = live.gone ? [] : [...this.sessions.values()].filter((s) => s.realtime)
       const ms = left(DISPOSE_STOP_MS)
       if (voiced.length && ms > 0) await Promise.allSettled(voiced.map((s) => this.sendRealtimeStop(live, s, ms)))
-      if (this.conn) this.drop(this.conn)
     }
+    // Capture only turns still running at disconnect. A completion during voice shutdown
+    // was already delivered here and must not be announced by the watcher too.
+    const titles = this.watchTitles()
+    const active = this.activeSessions()
+    const startingHere = active.length > 0 || this.turnStarts > 0
+    const turns = Object.fromEntries(active.map(s => [s.threadId, s.activeTurnId]))
+    if (this.conn) this.drop(this.conn)
     if (!steps) return
     try {
-      steps.leave()
+      steps.leave(turns)
     } catch (err) {
-      console.warn(`[orbit] could not remove Orbit's codex presence record: ${errorMessage(err)}`)
+      console.warn(`[orbit] could not hand off Orbit's Codex turns at quit: ${errorMessage(err)}`)
     }
     const busy = startingHere ? null : await this.busyBy(steps, left(Infinity))
     if (busy?.length === 0) return steps.stopServer()
@@ -3163,7 +3170,7 @@ export class CodexAdapter implements ProviderAdapter {
       return
     }
     const connectorQuestion = req.method === QUESTION_METHOD &&
-      req.params.questions?.some((q) => typeof q?.id === 'string' && q.id.startsWith(MCP_APPROVAL_QUESTION_PREFIX))
+      req.params.questions?.some((q) => isApprovalQuestionId(q?.id))
     if (s.approvalDisabled && (isApproval || connectorQuestion)) {
       rpc.respondError(req.id, -32600, 'Approvals are disabled for this Codex session')
       return

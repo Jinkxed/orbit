@@ -5,11 +5,16 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { expect, it } from 'vitest'
-import { ticketContext } from '../../../src/main/providers/codex/adapter'
+import { ticketPolicyContext } from '../../../src/main/providers/codex/adapter'
 import { sharedCodex } from '../../../src/main/providers/codex/sharedTerminal'
+import { openDb } from '../../../src/main/store/db'
+import { setSetting } from '../../../src/main/store/settings'
+import { codexTrackerGuidance } from '../../../src/main/tickets/policy'
 import { shortOrbitHome } from '../../processes'
 
 it('only submits native input to a verified loaded terminal, on the current turn, without resuming it', async () => {
+  using db = openDb(':memory:')
+  setSetting(db, 'tickets.completion', 'verified')
   const home = shortOrbitHome()
   const dir = join(home, 'app-server-control')
   const path = join(dir, 'app-server-control.sock')
@@ -38,7 +43,7 @@ it('only submits native input to a verified loaded terminal, on the current turn
     const error = refuse && method === 'turn/steer'
     client.send(JSON.stringify(error ? { id, error: { code: -32600, message: 'Turn ended' } } : { id, result: results[method] }))
   }))
-  const terminal = sharedCodex(() => home)
+  const terminal = sharedCodex(() => home, (id) => codexTrackerGuidance(db, id))
   const message = { text: 'hello', images: [] }
   try {
     http.listen(path)
@@ -46,15 +51,20 @@ it('only submits native input to a verified loaded terminal, on the current turn
     expect(await terminal.socket('abc')).toMatch(/app-server-control\.sock$/)
     expect(await terminal.send('other', message)).toBe(false)
     expect(await terminal.send('abc', message)).toBe(true)
-    expect(sends[0]).toEqual({ threadId: 'abc', input: [{ type: 'text', text: 'hello', text_elements: [] }, ticketContext], clientUserMessageId: expect.any(String) })
+    const policy = ticketPolicyContext(codexTrackerGuidance(db, 'abc'))
+    expect(policy).toMatchObject({ text: expect.stringContaining('close only tickets associated with this work') })
+    expect(sends[0]).toEqual({ threadId: 'abc', input: [{ type: 'text', text: 'hello', text_elements: [] }, policy], clientUserMessageId: expect.any(String) })
     expect(await terminal.state('abc')).toBe('idle')
     expect(terminal.queued?.('abc')).toMatchObject([{ text: 'hello' }])
     consumed = true
     expect(await terminal.state('abc')).toBe('idle')
     expect(terminal.queued?.('abc')).toEqual([])
     thread.status.type = 'active'
+    setSetting(db, 'tickets.mode', 'off')
     expect(await terminal.send('abc', message)).toBe(true)
-    expect(sends[1]).toMatchObject({ threadId: 'abc', expectedTurnId: 'turn' })
+    expect(sends[1]).toMatchObject({ threadId: 'abc', expectedTurnId: 'turn', input: [
+      { text: 'hello' }, { text: expect.stringContaining('Routine ticket writes are off.') },
+    ] })
     refuse = true
     await expect(terminal.send('abc', message)).rejects.toThrow(/Turn ended/)
     thread.status.activeFlags = ['waitingOnUserInput']

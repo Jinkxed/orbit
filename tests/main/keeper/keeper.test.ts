@@ -9,6 +9,8 @@ import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachKept, discardKeeper, keeperAlive, KeptChild as KeptChildClass, listKeepers, readDeadKeeper, sourceKeeperLaunch, spawnConfirmed, spawnKept, type KeptChild } from '../../../src/main/keeper/client'
 import { keptClaudeArgs, parseClientMessage, rawInputRefusal, startClaudeKeeper, type KeeperDeps } from '../../../src/main/keeper/keeper'
+import type { Notify } from '../../../src/main/keeper/notify'
+import { workNoticeEnabled } from '../../../src/shared/workNotices'
 import type { KeptClaudeChild } from '../../../src/main/providers/claude/args'
 import { KEEPER_FILES, KEEPER_PROTOCOL, keeperDir, keeperSocket, keeperWriter, newKeeperGen, parseKeeperBuffer, type KeeperHello, type KeeperMeta } from '../../../src/main/keeper/protocol'
 import { fakeJobs } from '../../fakeJobs'
@@ -85,7 +87,7 @@ async function startKeeper(deps: Partial<KeeperDeps> = {}, jobsCheckMs = 60_000,
   await startClaudeKeeper(
     { runId, gen, sessionId: SESSION, title: TITLE, bin: FAKE_BIN, child: CHILD, cwd: home, jobsCheckMs },
     {
-      notify: (title, body) => notes.push([title, body]),
+      notify: (title, body, key) => { if (workNoticeEnabled(key, null)) notes.push([title, body]) },
       // A job running by default, so a detached idle child stays; tests of the idle end override it.
       pendingJobs: async (sessionId) => {
         jobsCalls.push(sessionId)
@@ -367,8 +369,44 @@ describe('claude keeper', () => {
     await waitUntil(() => expect(k.notes).toEqual([['Orbit', `${TITLE} needs you`]]), k.exited)
   })
 
+  it('classifies an open Claude question separately from a tool approval when detached', async () => {
+    const notify = vi.fn<Notify>()
+    const k = await startKeeper({ notify })
+    const a = await attach(k)
+    a.child.stdin.write(userLine('ask'))
+    await waitUntil(() => expect(types(a)).toContain('control_request'), k.exited)
+    a.child.stdin.write(fakeLine({ do: 'line', line: {
+      type: 'control_request', request_id: 'question', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion' },
+    } }))
+    await waitUntil(() => expect(a.lines.at(-1)?.m['request_id']).toBe('question'), k.exited)
+    expect(notify).not.toHaveBeenCalled()
+    await a.child.detach()
+    await waitUntil(() => expect(notify.mock.calls).toEqual([
+      ['Orbit', `${TITLE} needs you`, 'notices.approval'],
+      ['Orbit', `${TITLE} needs you`, 'notices.blocked'],
+    ]), k.exited)
+  })
+
+  it.each([true, false])('notifies a result at disconnect only if the client missed it (acknowledged %s)', async acknowledged => {
+    const notify = vi.fn<Notify>()
+    const k = await startKeeper({ notify })
+    const a = await attach(k)
+    a.child.stdin.write(userLine('hi'))
+    await waitUntil(() => expect(types(a)).toEqual(['system', 'assistant', 'result']), k.exited)
+    expect(notify).not.toHaveBeenCalled()
+    a.child.ack(acknowledged ? 3 : 2)
+    await a.child.detach()
+    await waitUntil(() => expect(k.jobsCalls).toHaveLength(1), k.exited)
+    const b = await attach(k)
+    await b.child.detach()
+    await waitUntil(() => expect(k.jobsCalls).toHaveLength(2), k.exited)
+    expect(notify.mock.calls).toEqual(acknowledged ? [] : [['Orbit', `${TITLE} · Turn finished`, 'notices.finished']])
+  })
+
   it("with no client, a finished turn with no background jobs ends the child's stdin at once", async () => {
+    const notify = vi.fn<Notify>()
     const k = await startKeeper({
+      notify,
       pendingJobs: async (sessionId) => {
         k.jobsCalls.push(sessionId)
         return []
@@ -378,6 +416,7 @@ describe('claude keeper', () => {
     await detachDuringTurn(k, a, 3)
     // The fake exits when its stdin ends; the keeper follows.
     expect(await k.exited).toBe(0)
+    expect(notify).toHaveBeenCalledExactlyOnceWith('Orbit', `${TITLE} · Turn finished`, 'notices.finished')
     expect(k.jobsCalls).toEqual([SESSION])
     expect(alive(k.childPid)).toBe(false)
     expect((await readDeadKeeper(k.runId, k.gen))?.exited).toMatchObject({ code: 0, signal: null })

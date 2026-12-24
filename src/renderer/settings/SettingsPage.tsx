@@ -4,8 +4,11 @@ import {
   ListChecks, Palette, ScrollText, ShieldCheck, TicketCheck, SlidersHorizontal, Smartphone, Speech,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { APPROVAL_HOOK_KEYS, HOOK_PROVIDERS } from '../../shared/approvalHook'
+import { usePreferenceEditors } from './usePreferenceEditors'
 import type { OrbitBridge } from '../../shared/types'
 import { useSetupCovers } from '../state/covered'
+import { WorkPreferences } from './WorkPreferences'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
 import { AppearanceSettings } from './AppearanceSettings'
 import { DefaultModelPicker } from './DefaultModelPicker'
@@ -40,6 +43,10 @@ export const SECTIONS = [
   {
     value: 'general', label: 'General', icon: SlidersHorizontal,
     description: 'Choose how you navigate Orbit and what happens when you start a session.',
+  },
+  {
+    value: 'behavior', label: 'How Orbit works', icon: ListChecks, onlyShown: true,
+    description: 'Choose what agents can handle on their own and when you want to hear from them.',
   },
   {
     value: 'mobile', label: 'Mobile', icon: Smartphone, onlyShown: true,
@@ -110,6 +117,7 @@ export function SettingsPage({
   settings,
   tracker,
   chooseTrackerFolder,
+  onChange,
   approvalHook,
   chrome,
   phone,
@@ -128,6 +136,7 @@ export function SettingsPage({
   solarSystemBackground: SolarSystemBackgroundPreference
   settings: OrbitBridge['settings']
   tracker?: OrbitBridge['tracker']
+  onChange?: OrbitBridge['onChange']
   chooseTrackerFolder?(): Promise<string | null>
   approvalHook: OrbitBridge['approvalHook']
   chrome: OrbitBridge['chrome']
@@ -147,6 +156,7 @@ export function SettingsPage({
   onBack(): void
 }) {
   const id = useId()
+  const { guided, guidedMounted, guidedVersion, detailed, version } = usePreferenceEditors(section, settings, approvalHook, onChange)
   const mainRef = useRef<HTMLDivElement>(null)
 
   // Let the container query choose the navigation. Only the tablist has tab panels.
@@ -199,6 +209,8 @@ export function SettingsPage({
   const chooseSection = (next: string) => onSection(next as SettingsSection)
   const sectionBody = (value: SettingsSection) => {
     switch (value) {
+      case 'behavior':
+        return <WorkPreferences version={guidedVersion} {...guided} openTracker={() => onSection('tracker')} />
       case 'general':
         return (
           <>
@@ -207,9 +219,9 @@ export function SettingsPage({
               <SolarSystemBackgroundSetting {...solarSystemBackground} />
             </div>
             <div className={styles.group}>
-              <OpenStartedPicker settings={settings} />
-              <HousekeepingPicker settings={settings} />
-              <SuggestedRepliesSetting settings={settings} />
+              <OpenStartedPicker key={version('composer.openStarted')} settings={detailed.settings} />
+              <HousekeepingPicker key={version('housekeeping.backend')} settings={detailed.settings} />
+              <SuggestedRepliesSetting key={version('housekeeping.suggestedReplies')} settings={detailed.settings} />
             </div>
             <div className={styles.group}>
               <UpdateSettings bridge={updates} onInstall={onInstallUpdate} />
@@ -238,15 +250,15 @@ export function SettingsPage({
       case 'tracker':
         return tracker && chooseTrackerFolder ? <TrackerSettings bridge={tracker} chooseFolder={chooseTrackerFolder} /> : null
       case 'delegation':
-        return <DelegationPanel settings={settings} />
+        return <DelegationPanel key={version('delegation')} settings={detailed.settings} />
       case 'shifts': {
         // Put the linked controls first so loading Night shift above them cannot push them off screen.
-        const shifts = <ShiftSettings key="shifts" settings={settings} />
+        const shifts = <ShiftSettings key={version('shifts')} settings={detailed.settings} />
         return (
           <>
             {!focusSchedule && shifts}
             <Text ref={scheduleRef} tabIndex={-1} variant="body-title-md" as="h3">Work schedule</Text>
-            <ScheduleSettings settings={settings} />
+            <ScheduleSettings key={version('schedule')} settings={detailed.settings} />
             {focusSchedule && shifts}
           </>
         )
@@ -254,12 +266,13 @@ export function SettingsPage({
       case 'approvals':
         return (
           <div className={styles.group}>
-            <ApprovalHookSettings settings={settings} approvalHook={approvalHook} />
-            <ApprovalHookSettings settings={settings} approvalHook={approvalHook} provider="codex" />
+            {HOOK_PROVIDERS.map(provider => (
+              <ApprovalHookSettings key={version(APPROVAL_HOOK_KEYS[provider])} {...detailed} provider={provider} />
+            ))}
           </div>
         )
       case 'for-you':
-        return <ForYouSettings settings={settings} />
+        return <ForYouSettings key={version('foryou')} settings={detailed.settings} />
       case 'appearance':
         return <AppearanceSettings settings={settings} />
       case 'mobile':
@@ -324,7 +337,7 @@ export function SettingsPage({
                 <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`} tabIndex={-1}>{s.label}</Text>
                 <Text variant="body-sm" tone="secondary">{s.description}</Text>
               </header>
-              {(s.value === section || !onlyShown(s)) && sectionBody(s.value)}
+              {(s.value === section || !onlyShown(s) || (s.value === 'behavior' && guidedMounted)) && sectionBody(s.value)}
             </div>
           ))}
         </div>

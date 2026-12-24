@@ -1,4 +1,5 @@
 import { DropdownSelect, InputControlItem, RadioGroup, Table, Text } from '@orbit/design-system'
+import { CROSS_NOTICE } from '../../shared/workPreferences'
 import { foundMissing } from '../../shared/agents'
 import {
   DELEGATION_KEY, DELEGATION_ROLES, LIMIT_MAX, LIMIT_MIN, STRATEGIES, delegationRoles, parseDelegation, type DelegationLimits, type DelegationSettings,
@@ -13,7 +14,7 @@ import { SettingsError } from './HousekeepingPicker'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
 import { useOpenRouter } from '../state/useOpenRouter'
-import { useSettingsChoice } from '../state/useSettingsChoice'
+import { useSettingsRecord } from '../state/useSettingsChoice'
 import styles from './Settings.module.css'
 
 export const STRATEGY_HINT: Record<DelegationStrategy, string> = {
@@ -30,7 +31,7 @@ const REPORT_EXAMPLE: Record<DelegationStrategy, string> = {
   economy: 'A worker researches, drafts and revises the report. Your model checks the result.',
 }
 
-export const CROSS_NOTICE = 'Delegated tasks can share prompts and project data with other providers.'
+export { CROSS_NOTICE } from '../../shared/workPreferences'
 
 /** Settings and the composer should agree about which models can lead. */
 export function useDelegationModels(crossProvider: boolean) {
@@ -43,8 +44,6 @@ export function useDelegationModels(crossProvider: boolean) {
   )
 }
 
-const read = async (settings: OrbitBridge['settings']) => parseDelegation(await settings.get(DELEGATION_KEY))
-
 /** Each worker limit and its row's label. */
 const LIMITS: { key: keyof DelegationLimits; label: string }[] = [
   { key: 'total', label: 'Workers per request' },
@@ -55,13 +54,14 @@ const LIMITS: { key: keyof DelegationLimits; label: string }[] = [
 const counts = (min: number, max: number) =>
   Array.from({ length: max - min + 1 }, (_, i) => ({ value: String(min + i), label: String(min + i) }))
 
+export function useDelegationChoice(settings: OrbitBridge['settings']) {
+  const { value, save, ...state } = useSettingsRecord(settings, DELEGATION_KEY, parseDelegation)
+  return { ...state, value, save: (change: Partial<DelegationSettings>) => save({ ...value, ...change }) }
+}
+
 export function DelegationPanel({ settings }: { settings: OrbitBridge['settings'] }) {
-  const { value, loaded, write, error } = useSettingsChoice(settings, parseDelegation(null), read)
+  const { value, loaded, save, error } = useDelegationChoice(settings)
   const models = useDelegationModels(value.crossProvider)
-  const save = (change: Partial<DelegationSettings>) => {
-    const next = { ...value, ...change }
-    write(next, [[DELEGATION_KEY, JSON.stringify(next)]])
-  }
   if (!loaded) return error ? <SettingsError error={error} /> : null
   return (
     <>

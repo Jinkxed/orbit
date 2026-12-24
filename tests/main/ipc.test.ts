@@ -50,7 +50,7 @@ type SessionOptions = Parameters<typeof createSessionDeps>[2]
 type ToolOptions = import('../../src/main/sessionTools/bind').SessionToolOptions
 type IpcOptions = Omit<WindowOptions, 'sessions' | 'managed' | 'completion' | 'terminals'> &
   Pick<SessionOptions, 'sources' | 'grantFolder' | 'folderChecks' | 'held' | 'providerShown' | 'routerAvailable'> & {
-    sessionTools?: Pick<ToolOptions, 'server' | 'waits' | 'reminders' | 'updates' | 'linear' | 'updater'>
+    sessionTools?: Pick<ToolOptions, 'server' | 'preferences' | 'waits' | 'reminders' | 'updates' | 'linear' | 'updater'>
     terminals?: NonNullable<WindowOptions['terminals']> & NonNullable<Parameters<typeof sessionCompletion>[2]>
   }
 const { attachmentsDir, dbPath, orbitHome } = await import('../../src/main/paths')
@@ -193,6 +193,36 @@ describe('registerIpc before the launch check finishes', () => {
       expect(await set('Review sample')).toMatchObject({ result: { content: [{ text: expect.stringContaining('scheduled') }] } })
     } finally {
       reminders.stop()
+      waits.close()
+    }
+  })
+
+  it('reviews a composer turn through the session server and exposes the saved preferences to Settings and ticket guidance', async () => {
+    const { answerMcp } = await import('../../src/main/sessionTools/mcp')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const waits = new TurnWaits(db, () => false)
+    const adapter = new FakeAdapter('claude')
+    const sup = supervisor(adapter)
+    const confirm = vi.fn(async () => true)
+    const changed = vi.fn()
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sessionTools: {
+      waits, preferences: { confirm, changed }, server: { bind: tools => { bound = tools } },
+    } })
+    try {
+      const run = await call('orbit:sessions:start', {
+        provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto',
+        text: 'Close tickets after verifying my work. Notify me when done.', folder: root,
+      }) as { id: string }
+      adapter.emit(run.id, { type: 'turn.started' })
+      const proposal = await answerMcp(run.id, { id: 1, method: 'tools/call',
+        params: { name: 'request_orbit_preferences', arguments: { completion: 'verified', finished: 'on' } } }, bound, 'dev')
+      expect(proposal).toMatchObject({ result: { content: [{ text: expect.stringContaining('Saved on this Mac') }] } })
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(changed).toHaveBeenCalledExactlyOnceWith(['tickets.completion', 'notices.finished'])
+      expect(await call('orbit:settings:get', 'notices.finished')).toBe('on')
+      expect(bound.trackerPolicy!(run.id)).toContain('Leave partial work open')
+    } finally {
       waits.close()
     }
   })
@@ -909,13 +939,48 @@ describe('usage channel', () => {
 })
 
 describe('settings channel', () => {
-  const register = () => {
+  const register = (onSetting = vi.fn()) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve() })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ready: Promise.resolve(), onSetting })
   }
   const set = async (key: unknown, value: unknown) => handlers.get('orbit:settings:set')!(renderer.event, key, value)
   const get = async (key: unknown) => handlers.get('orbit:settings:get')!(renderer.event, key)
   const stored = () => db.prepare('SELECT key, value FROM settings ORDER BY key').all()
+
+  it('rejects a stale delegation snapshot after a reviewed preference changed sharing', async () => {
+    register()
+    const update = (value: string, expected: string | null) => handlers.get('orbit:settings:set')!(renderer.event, 'delegation', value, expected)
+    const before = JSON.stringify({ crossProvider: true })
+    await update(before, null)
+    const reviewed = JSON.stringify({ crossProvider: false })
+    await set('delegation', reviewed)
+    await expect(update(JSON.stringify({ crossProvider: true, strategy: 'balanced' }), before)).rejects.toThrow('setting changed')
+    expect(await get('delegation')).toBe(reviewed)
+  })
+
+  it('only broadcasts and reschedules changed work hours and shifts on a setup retry', async () => {
+    const onSetting = vi.fn()
+    register(onSetting)
+    const changed = vi.fn()
+    const off = onBroadcast(event => { if (event.kind === 'settings') changed(event.key) })
+    try {
+      const schedule = JSON.stringify({ days: [1], start: '09:00', end: '17:00', timeZone: 'UTC' })
+      const save = (shifts: string) => handlers.get('orbit:shifts:saveSchedule')!(renderer.event, schedule, shifts)
+      await expect(save('invalid')).rejects.toThrow('Invalid schedule or shifts')
+      expect(await get('schedule')).toBeNull()
+      const shifts = JSON.stringify({ nightDays: [] })
+      await save(shifts)
+      await save(shifts)
+      expect(await get('shifts')).toBe(shifts)
+      expect(onSetting.mock.calls).toEqual([['schedule']])
+      expect(changed.mock.calls).toEqual([['schedule'], ['shifts']])
+      await save(JSON.stringify({ nightDays: [1] }))
+      expect(onSetting.mock.calls).toEqual([['schedule'], ['shifts']])
+      expect(changed.mock.calls).toEqual([['schedule'], ['shifts'], ['shifts']])
+    } finally {
+      off()
+    }
+  })
 
   it('refuses a key Orbit does not know, to read or write, before touching the store', async () => {
     register()

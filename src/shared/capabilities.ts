@@ -1,6 +1,6 @@
 import {
   CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LIST_TOOL, MANAGED_TOOLS,
-  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
+  NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
 import { isHookProvider } from './approvalHook'
@@ -67,8 +67,11 @@ export const CAPABILITIES = [
   feature(MANAGED_TOOLS.request, tool, 'Change a managed agent', 'edit migrate configure run enable pause move schedule', 'agents',
     'Propose or apply the requested change to the selected agent.', 'Read the current revision and confirm project scope.',
     'Changes need an explicit request or composer review. Verify the result.', 'review', [MANAGED_TOOLS.verify, 'managed-schedule']),
+  feature(PREFERENCES_TOOL, tool, 'How Orbit works', 'configure change settings preferences onboarding defaults behavior automatically close tickets delegation notifications schedule', 'behavior',
+    'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
+    'Requires confirmation on this Mac. Tracker permissions are separate.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL]),
   feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket', 'tracker',
-    'Read current restrictions before using the provider’s tracker tools.', running, refusal, 'none', [PROJECT_APPROVAL_TOOL], 2),
+    'Read ticket handling and completion preferences and restrictions before working with a tracker.', running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 3),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'tracker',
     'Ask once for routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL]),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',

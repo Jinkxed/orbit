@@ -4,7 +4,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 
 ## Start and find work
 
-- First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Choose which installed agents to use and the default for new sessions. Review navigation, sessions, housekeeping and Tasks, confirm your work schedule, then pick a theme. You can change these later in Settings.
+- First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Choose which installed agents to use and the default for new sessions. Choose a model and effort, review how Orbit works, confirm your schedule, then set up navigation and appearance. You can change these later in Settings.
 - Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › Providers › Default model**.
 - To give a session access to more than one project folder, use **+ › Add folder** or type `@` followed by the folder path. Use `@` to find files across the session's folders. Added folders appear as chips in the prompt box and can be removed from there.
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.
@@ -75,6 +75,14 @@ Ask in a conversation, “Remind me Monday to review this.” A date alone means
 The reminder appears once in the bell and, if allowed, on your desktop. Click either to open the conversation. If the Mac sleeps or Orbit quits, it catches up on wake or next launch. Delivery runs locally without calling a model.
 
 In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
+
+## Choose how Orbit works
+
+Open **Settings → How Orbit works** to revisit the choices from setup. For a new installation, automatic delegation, sharing delegated work across providers, automatic finish banners and scheduled Night shift starts begin off. Existing preferences carry over. Turning off a desktop alert leaves questions and approvals in Needs you. Direct reminders and requested notifications still work. A finish alert reports the end of an agent turn. If Orbit is closed or housekeeping is unavailable, the reply may still contain a question. Ticket completion requires a separate check of the work.
+
+In a top-level session on the Mac, ask in your own words. For example, “Suggest changes to my tasks, turn off suggested replies and let me know when work finishes.” You can also set work hours, Night shift days and times, and whether new sessions open immediately. Orbit shows the proposed settings for this Mac. Choose **Save preferences** to apply them or **Cancel** to leave them unchanged. If a setting changes during review, ask again with the latest choices. A request to bring outside approvals into Orbit has a separate review for each provider because it changes that provider’s hook file.
+
+For tracked work, try “Close tickets once you’ve verified the work is complete.” **Close once verified** directs the agent to check the work, ship when required, and verify the ticket status after closing. Ending a turn or marking a card done does not itself close a ticket. **Ask first**, **Only when I ask** and **Off** still restrict ticket actions. Grant standing access separately for the intended project.
 
 ## Set ticket permissions
 

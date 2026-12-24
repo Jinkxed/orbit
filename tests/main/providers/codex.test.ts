@@ -9,7 +9,8 @@ import { FakeAppServer, HOLD, loadFixture, noSkills, Reject, serveThreadHistory 
 import { msg } from '../helpers'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, finalAnswerSince } from '../../../src/main/store/runs'
-import { DEFAULT_TRACKER_GUIDANCE } from '../../../src/main/tickets/policy'
+import { setSetting } from '../../../src/main/store/settings'
+import { codexTrackerGuidance, DEFAULT_TRACKER_GUIDANCE } from '../../../src/main/tickets/policy'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
@@ -423,19 +424,20 @@ describe('CodexAdapter', () => {
   })
 
   it('refreshes tracker guidance on each turn and reports a structured tracker refusal', async () => {
-    let guidance = 'Ask to complete a ticket.'
+    using db = openDb(':memory:')
+    setSetting(db, 'tickets.completion', 'verified')
     const trackerRefused = vi.fn()
     const { adapter, server, waitFor, types } = setup('simple', { holdAfter: (m) => m['method'] === 'turn/started' }, undefined, {
-      trackerGuidance: () => guidance, trackerRefused,
+      trackerGuidance: (id, runId) => codexTrackerGuidance(db, id, runId), trackerRefused,
     })
     await adapter.start(cfg(), msg('Complete the demo ticket'))
     const read = (method: string) => (server().sent(method)[0]?.params as { input: { text?: string }[] }).input.at(-1)?.text
-    expect(read('turn/start')).toContain(guidance)
+    expect(read('turn/start')).toContain('close only tickets associated with this work')
     await waitFor(() => types().includes('turn.started'))
     server().handlers.set('turn/steer', (params) => ({ turnId: params.expectedTurnId }))
-    guidance = 'Deny ticket completion.'
+    setSetting(db, 'tickets.mode', 'off')
     await adapter.send('run-1', msg('Check first'))
-    expect(read('turn/steer')).toContain(guidance)
+    expect(read('turn/steer')).toContain('Routine ticket writes are off.')
     server().emitLine({ method: 'item/autoApprovalReview/completed', params: {
       threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), reviewId: 'tracker-review',
       review: { status: 'denied' }, action: { type: 'mcpToolCall', server: 'linear', toolName: 'create_comment' },

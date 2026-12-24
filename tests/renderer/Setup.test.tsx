@@ -6,9 +6,10 @@ import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { activeTheme, applyAppearance } from '../../src/renderer/theme/core'
-import { type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { AGENT_DEFAULT_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { DOT_ENABLED_KEY } from '../../src/shared/dot'
 import { defaultSchedule, SCHEDULE_KEY } from '../../src/shared/schedule'
+import { DEFAULT_SHIFT_SETTINGS, SHIFT_SETTINGS_KEY } from '../../src/shared/shifts'
 import { deferred } from '../deferred'
 import { holdDetection } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
@@ -23,7 +24,8 @@ function bridgeWith(agents: DetectedAgents, settings: Record<string, string> = {
   return bridge
 }
 
-const welcome = () => screen.findByRole('heading', { name: 'Welcome to Orbit' })
+const agentsTitle = /^(Your agents|Welcome to Orbit)$/
+const welcome = () => screen.findByRole('heading', { name: agentsTitle })
 const board = () => screen.findByRole('region', { name: 'Needs you' })
 const colorList = () => screen.findByRole('radiogroup', { name: 'Color' })
 const colorChosen = async () => within(await colorList()).getByRole('radio', { checked: true }).textContent
@@ -31,8 +33,9 @@ const colorChosen = async () => within(await colorList()).getByRole('radio', { c
 const continueButton = () => screen.getByRole('button', { name: 'Continue' })
 const next = () => fireEvent.click(continueButton())
 const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-const defaults = () => screen.findByRole('group', { name: 'Navigation and sessions' })
-const workSchedule = () => screen.findByRole('heading', { name: 'Set your work schedule' })
+const defaults = () => screen.findByRole('heading', { name: 'How Orbit works' })
+const workSchedule = () => screen.findByRole('heading', { name: 'Your schedule' })
+const workspace = () => screen.findByRole('heading', { name: 'Your workspace' })
 
 // Flush the fixture's settings promises before querying the next step. Otherwise
 // each transition searches and formats the outgoing page while React is still saving.
@@ -47,6 +50,7 @@ async function continueFromSchedule() {
   const button = continueButton()
   await waitFor(() => expect(button).toBeEnabled())
   await act(async () => { fireEvent.click(button) })
+  await workspace()
   await colorList()
 }
 
@@ -73,7 +77,7 @@ describe('First-run setup', () => {
   it('two installed and no preferred agent: asks, with the installed ones as radios and the missing one dimmed with Install', async () => {
     const bridge = bridgeWith(TWO)
     render(<App bridge={bridge} />)
-    await welcome()
+    expect(await welcome()).toHaveTextContent('Your agents')
     const group = screen.getByRole('radiogroup', { name: 'Default agent' })
     expect(within(group).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['Claude', 'ChatGPT'])
     // The first installed one is picked to begin.
@@ -145,7 +149,7 @@ describe('First-run setup', () => {
     await continueFirstRun()
     await board()
     await act(async () => result.resolve({ detected: TWO, preferred: null, onboarded: false }))
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
     expect(await bridge.settings.get(HIDDEN_KEY)).toBe('["claude"]')
   })
@@ -179,9 +183,58 @@ describe('First-run setup', () => {
     await continueFirstRun()
     await board()
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
     // The board composer, mounted under setup, starts a new session on the agent just chosen.
     expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6.2 Sol')
+    expect(await bridge.settings.get(AGENT_DEFAULT_KEY)).toBeNull()
+  })
+
+  it('offers models for the selected agent and starts new sessions with the chosen model and effort', async () => {
+    const bridge = bridgeWith(TWO)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    const models = within(screen.getByRole('listbox', { name: 'Model' }))
+    expect(models.queryByRole('option', { name: 'Opus 5.5' })).not.toBeInTheDocument()
+    fireEvent.click(models.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Effort: / }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ultra' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude' }))
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    next()
+    await defaults()
+    back()
+    await welcome()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Effort: Ultra' })).toBeInTheDocument()
+    expect(await bridge.settings.get(AGENT_DEFAULT_KEY)).toBeNull()
+
+    await continueFirstRun()
+    await board()
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+    expect(JSON.parse((await bridge.settings.get(AGENT_DEFAULT_KEY))!)).toEqual({ model: 'gpt-6.2-astra', effort: 'ultra', fast: false })
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Effort: Ultra' })).toBeInTheDocument()
+  })
+
+  it('restores the saved model if finishing setup cannot save the preferred agent', async () => {
+    const before = JSON.stringify({ model: 'claude-sonnet-5-5', effort: 'low', fast: false })
+    const bridge = bridgeWith(TWO, { [AGENT_DEFAULT_KEY]: before })
+    const set = bridge.settings.set
+    bridge.settings.set = (key, value) => key === 'agent.preferred' ? Promise.reject(new Error('disk full')) : set(key, value)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    await continueFirstRun()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(await bridge.settings.get(AGENT_DEFAULT_KEY)).toBe(before)
+    expect(await bridge.settings.get('onboarding.done')).toBeNull()
   })
 
   it('picking ChatGPT asks whether there is a ChatGPT dot: Continue waits for the answer, and Yes stores the dot on', async () => {
@@ -270,23 +323,20 @@ describe('First-run setup', () => {
     expect(screen.getByRole('heading', { name: 'Choose a color theme' })).toBeInTheDocument()
   })
 
-  it('reviews the selected agent’s defaults, saves changes, and shows them again after Back', async () => {
+  it('saves the selected agent’s behavior and workspace choices across Back', async () => {
     const bridge = bridgeWith(TWO)
     render(<App bridge={bridge} />)
     await welcome()
     fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
     fireEvent.click(screen.getByRole('radio', { name: 'No' }))
     next()
-    const navigation = await defaults()
+    await defaults()
+    expect(screen.queryByRole('group', { name: 'Navigation and sessions' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cross-provider delegation: Off' })).toBeInTheDocument()
     const housekeeping = within(screen.getByRole('group', { name: 'Housekeeping' }))
     const tasks = within(screen.getByRole('group', { name: 'Tasks' }))
     expect(housekeeping.getByRole('button', { name: /^Housekeeping:/ })).toHaveTextContent('Terra')
     expect(tasks.getByRole('button', { name: /^Provider:/ })).toHaveTextContent('ChatGPT')
-    fireEvent.click(within(navigation).getByRole('radio', { name: 'Left' }))
-    fireEvent.click(within(navigation).getByRole('radio', { name: 'Icons' }))
-    fireEvent.click(within(navigation).getByRole('radio', { name: 'Wide' }))
-    fireEvent.click(within(navigation).getByRole('button', { name: /^New sessions:/ }))
-    fireEvent.click(within(screen.getByRole('listbox', { name: 'New sessions' })).getByRole('option', { name: 'Run in background' }))
     fireEvent.click(housekeeping.getByRole('button', { name: /^Housekeeping:/ }))
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Housekeeping' })).getByRole('option', { name: 'Off' }))
     fireEvent.click(tasks.getByRole('button', { name: /^Mode:/ }))
@@ -295,16 +345,24 @@ describe('First-run setup', () => {
     next()
     await workSchedule()
     await continueFromSchedule()
+    const navigation = screen.getByRole('group', { name: 'Navigation and sessions' })
+    expect(navigation.compareDocumentPosition(await colorList()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Left' }))
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Icons' }))
+    fireEvent.click(within(navigation).getByRole('radio', { name: 'Wide' }))
+    fireEvent.click(within(navigation).getByRole('button', { name: /^New sessions:/ }))
+    fireEvent.click(within(screen.getByRole('listbox', { name: 'New sessions' })).getByRole('option', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled())
     back()
     await workSchedule()
     back()
     await defaults()
-    expect(screen.getByRole('button', { name: /^New sessions:/ })).toHaveTextContent('Run in background')
     expect(screen.getByRole('button', { name: /^Housekeeping:/ })).toHaveTextContent('Off')
     expect(screen.getByRole('button', { name: /^Mode:/ })).toHaveTextContent('Suggests only')
     next()
     await workSchedule()
     await continueFromSchedule()
+    expect(screen.getByRole('button', { name: /^New sessions:/ })).toHaveTextContent('Run in background')
     next()
     await board()
     expect(await bridge.settings.get('ui.layout')).toBe('left')
@@ -334,31 +392,58 @@ describe('First-run setup', () => {
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
   })
 
-  it('waits for the schedule read and saves unchanged suggested hours before Appearance', async () => {
+  it('waits for the schedule read and saves unchanged suggested hours with shifts off before Workspace', async () => {
     const bridge = bridgeWith(TWO)
     const read = deferred<string | null>()
     const get = bridge.settings.get
     bridge.settings.get = (key) => key === SCHEDULE_KEY ? read.promise : get(key)
-    const set = vi.spyOn(bridge.settings, 'set')
+    const set = vi.spyOn(bridge.shifts, 'saveSchedule')
     render(<App bridge={bridge} />)
     await welcome()
     await goToSchedule()
     const progress = within(screen.getByRole('list', { name: 'Setup progress' })).getAllByRole('listitem')
-    expect(progress.map((step) => step.textContent?.replace(/^\d/, ''))).toEqual(['Agents', 'Defaults', 'Schedule', 'Appearance'])
+    expect(progress.map((step) => step.textContent?.replace(/^\d/, ''))).toEqual(['Agents', 'Behavior', 'Schedule', 'Workspace'])
     expect(progress[2]).toHaveAttribute('aria-current', 'step')
     expect(continueButton()).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled()
-    expect(set).not.toHaveBeenCalledWith(SCHEDULE_KEY, expect.anything())
+    expect(set).not.toHaveBeenCalled()
     await act(async () => read.resolve(null))
+    expect(screen.getByRole('checkbox', { name: 'Enable Night shift' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('checkbox', { name: 'Keep awake during shifts' })).toHaveAttribute('aria-checked', 'false')
     await continueFromSchedule()
     expect(await get(SCHEDULE_KEY)).toBe(JSON.stringify(defaultSchedule()))
+    expect(JSON.parse((await get(SHIFT_SETTINGS_KEY))!)).toEqual({ ...DEFAULT_SHIFT_SETTINGS, nightDays: [], keepAwake: false })
     expect(await bridge.settings.get('onboarding.done')).toBeNull()
+  })
+
+  it('retries a failed shift save, retaining the opt-ins and saved shift time and model', async () => {
+    const shifts = { nightTime: '22:30', nightDays: [], model: 'gpt-6.2-astra', effort: 'high', keepAwake: false }
+    const bridge = bridgeWith(TWO, { [SHIFT_SETTINGS_KEY]: JSON.stringify(shifts) })
+    const set = bridge.shifts.saveSchedule
+    let failing = true
+    bridge.shifts.saveSchedule = (schedule, shifts) => failing ? Promise.reject(new Error('disk full')) : set(schedule, shifts)
+    render(<App bridge={bridge} />)
+    await welcome()
+    await goToSchedule()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable Night shift' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Keep awake during shifts' }))
+    expect(JSON.parse((await bridge.settings.get(SHIFT_SETTINGS_KEY))!)).toEqual(shifts)
+    next()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(screen.getByRole('checkbox', { name: 'Enable Night shift', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Keep awake during shifts', checked: true })).toBeInTheDocument()
+    failing = false
+    await continueFromSchedule()
+    expect(JSON.parse((await bridge.settings.get(SHIFT_SETTINGS_KEY))!)).toEqual({ ...shifts, nightDays: DEFAULT_SHIFT_SETTINGS.nightDays, keepAwake: true })
+    back()
+    expect(await screen.findByRole('checkbox', { name: 'Enable Night shift', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Keep awake during shifts', checked: true })).toBeInTheDocument()
   })
 
   it('loads the stored schedule and blocks empty days and invalid hours while allowing Back', async () => {
     const saved = { days: [6], start: '07:30', end: '12:00', timeZone: 'Asia/Tokyo' }
     const bridge = bridgeWith(TWO, { [SCHEDULE_KEY]: JSON.stringify(saved) })
-    const set = vi.spyOn(bridge.settings, 'set')
+    const set = vi.spyOn(bridge.shifts, 'saveSchedule')
     render(<App bridge={bridge} />)
     await welcome()
     await goToSchedule()
@@ -379,7 +464,7 @@ describe('First-run setup', () => {
     for (const name of ['Mon', 'Tue', 'Wed']) fireEvent.click(screen.getByRole('button', { name }))
     expect(screen.getByRole('alert')).toHaveTextContent('40 hours')
     expect(continueButton()).toBeDisabled()
-    expect(set).not.toHaveBeenCalledWith(SCHEDULE_KEY, expect.anything())
+    expect(set).not.toHaveBeenCalled()
     back()
     await defaults()
     next()
@@ -409,10 +494,10 @@ describe('First-run setup', () => {
   it('locks the schedule while saving and keeps edits for retry if the write fails', async () => {
     const bridge = bridgeWith(TWO)
     const write = deferred()
-    const set = bridge.settings.set
+    const set = bridge.shifts.saveSchedule
     let shouldFail = true
-    const save = vi.spyOn(bridge.settings, 'set').mockImplementation((key, value) =>
-      key === SCHEDULE_KEY && shouldFail ? write.promise : set(key, value))
+    const save = vi.spyOn(bridge.shifts, 'saveSchedule').mockImplementation((schedule, shifts) =>
+      shouldFail ? write.promise : set(schedule, shifts))
     render(<App bridge={bridge} />)
     await welcome()
     await goToSchedule()
@@ -425,7 +510,7 @@ describe('First-run setup', () => {
     expect(end).toBeDisabled()
     next()
     back()
-    expect(save.mock.calls.filter(([key]) => key === SCHEDULE_KEY)).toHaveLength(1)
+    expect(save).toHaveBeenCalledOnce()
     expect(screen.queryByRole('radiogroup', { name: 'Color' })).not.toBeInTheDocument()
     await act(async () => write.reject(new Error('disk full')))
     expect(screen.getByRole('alert')).toHaveTextContent('Not saved: disk full')
@@ -445,9 +530,9 @@ describe('First-run setup', () => {
     const detection = deferred<Awaited<ReturnType<typeof bridge.agents.detect>>>()
     const write = deferred()
     const detect = bridge.agents.detect
-    const set = bridge.settings.set
+    const set = bridge.shifts.saveSchedule
     bridge.agents.detect = (fresh) => fresh ? detection.promise : detect()
-    bridge.settings.set = (key, value) => key === SCHEDULE_KEY ? write.promise.then(() => set(key, value)) : set(key, value)
+    bridge.shifts.saveSchedule = (schedule, shifts) => write.promise.then(() => set(schedule, shifts))
     render(<App bridge={bridge} />)
     await welcome()
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
@@ -463,10 +548,28 @@ describe('First-run setup', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'No' }))
     expect(continueButton()).toBeDisabled()
     await act(async () => write.resolve())
-    expect(screen.getByRole('heading', { name: 'Welcome to Orbit' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: agentsTitle })).toBeInTheDocument()
     expect(continueButton()).toBeEnabled()
     next()
     await defaults()
+  })
+
+  it('keeps the model paired with its provider if clearing the pending marker fails after completion', async () => {
+    const bridge = bridgeWith(TWO)
+    const set = bridge.settings.set
+    bridge.settings.set = (key, value) => key === 'onboarding.pending' && value === '0'
+      ? Promise.reject(new Error('disk full')) : set(key, value)
+    render(<App bridge={bridge} />)
+    await welcome()
+    fireEvent.click(screen.getByRole('radio', { name: 'ChatGPT' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'No' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6.2 Sol' }))
+    fireEvent.click(screen.getByRole('option', { name: 'GPT-6.2 Astra' }))
+    await continueFirstRun()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: disk full')
+    expect(await bridge.settings.get('onboarding.done')).toBe('1')
+    expect(await bridge.settings.get('agent.preferred')).toBe('codex')
+    expect(JSON.parse((await bridge.settings.get(AGENT_DEFAULT_KEY))!)).toMatchObject({ model: 'gpt-6.2-astra' })
   })
 
   it('a failed completion still shows setup on the next launch with the chosen provider', async () => {
@@ -612,9 +715,10 @@ describe('First-run setup', () => {
     await welcome()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await board()
-    expect(screen.queryByRole('heading', { name: 'Set your work schedule' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Your schedule' })).not.toBeInTheDocument()
     expect(screen.queryByRole('radiogroup', { name: 'Color' })).not.toBeInTheDocument()
     expect(await bridge.settings.get(SCHEDULE_KEY)).toBeNull()
+    expect(await bridge.settings.get(SHIFT_SETTINGS_KEY)).toBeNull()
     expect(await bridge.settings.get('appearance')).toBeNull()
   })
 
@@ -687,7 +791,7 @@ describe('First-run setup', () => {
     const { bridge, release } = gatedBridge(TWO, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
     release()
     await welcome()
     expect(screen.getByText('Gemini, your default agent, is no longer installed.')).toBeInTheDocument()
@@ -775,7 +879,7 @@ describe('First-run setup', () => {
     // The page's open dialog comes back once setup is done (modal again, so the page under it is hidden).
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByRole('dialog', { name: 'Change address' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
   })
 
   it('every dialog renders through DialogPortal, so none can stay over setup', () => {
@@ -873,7 +977,7 @@ describe('First-run setup', () => {
 
     render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' }, { 'onboarding.done': '1' })} />)
     await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
   })
 
   it("Check again reads Claude's sign-in again: one made outside Orbit flips the row from Not signed in to Found", async () => {
@@ -907,7 +1011,7 @@ describe('First-run setup', () => {
     const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing' }, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
   })
 
@@ -973,7 +1077,7 @@ describe('First-run setup', () => {
     bridge.agents.detect = async () => Promise.reject(new Error('ipc down'))
     render(<App bridge={bridge} />)
     await board()
-    expect(screen.queryByRole('heading', { name: 'Welcome to Orbit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
   })
 })
 

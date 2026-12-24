@@ -14,6 +14,7 @@ export const CAPABILITIES_TOOL = 'orbit_capabilities'
 export const UPDATE_STATUS_TOOL = 'orbit_update_status'
 export const UPDATE_CHECK_TOOL = 'check_orbit_update'
 export const UPDATE_RESTART_TOOL = 'request_orbit_restart'
+export const PREFERENCES_TOOL = 'request_orbit_preferences'
 export const PROJECT_APPROVAL_TOOL = 'request_project_tracker_approval'
 export const TRACKER_POLICY_TOOL = 'tracker_permissions'
 

@@ -48,6 +48,7 @@ import {
   type ShiftRun,
   type ShiftRunItem,
   type ShiftsState,
+  scheduleChanges,
 } from '../../shared/shifts'
 import {
   AGENT_PREFERRED_KEY,
@@ -1505,7 +1506,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     settings: {
       get: async (key) => settings.get(key) ?? null,
-      set: async (key, value) => {
+      set: async (key, value, expected) => {
+        if (expected !== undefined && (settings.get(key) ?? null) !== expected) throw new Error('This setting changed. Check its current value and try again.')
         if (housekeepingSetting(key) && settings.get(key) !== value) contextualReplies.clear()
         settings.set(key, value)
         emit({ kind: 'settings', key })
@@ -1646,6 +1648,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         summary: null,
       })
       return {
+        saveSchedule: async (schedule: string, shifts: string) => {
+          const changes = scheduleChanges(schedule, shifts, key => settings.get(key))
+          for (const [key, value] of changes) settings.set(key, value)
+          for (const [key] of changes) emit({ kind: 'settings', key })
+        },
         state: async (): Promise<ShiftsState> =>
           clone({
             groups: groups().map((g) => ({ ...g, items: shiftData.items.filter((i) => i.groupId === g.id).map(itemView) })),

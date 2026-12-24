@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { turnNotices } from '../../src/main/attention'
+import type { ShowNotice } from '../../src/main/notices'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { checkGuardedRoot, FolderGrants, macOSBlocks } from '../../src/main/folderGrant'
 import { dbPath, directoryIdentity } from '../../src/main/paths'
@@ -37,6 +39,7 @@ import { deferred } from '../deferred'
 import { markContinuedElsewhere, markFiled, setOwnRecord, trackOrbitSession, upsertExternalSession } from '../../src/main/store/external'
 import type { SlashCommand } from '../../src/shared/commands'
 import { RUN_FOLDERS_DAMAGED } from '../../src/shared/extraFolders'
+import { workNoticeEnabled, type WorkNoticeKey } from '../../src/shared/workNotices'
 
 let root: string
 let db: DatabaseSync
@@ -75,6 +78,52 @@ afterEach(() => {
 })
 
 describe('RunSupervisor', () => {
+  it('announces opted-in live completions once and uses the blocked setting for turn failures', async () => {
+    const show = vi.fn<ShowNotice>(async () => 'shown')
+    const settings = new Map<WorkNoticeKey, string>()
+    const endEvent = vi.fn((run: { id: string }, seq: number) => listEventsForRun(db, run.id, { afterSeq: seq - 1, uptoSeq: seq })[0])
+    const busy = vi.fn(() => false)
+    const viewing = vi.fn(() => false)
+    const onTurnEnded = turnNotices({
+      show, enabled: (key) => workNoticeEnabled(key, settings.get(key) ?? null), endEvent, busy, viewing,
+      focused: () => true, log: vi.fn(),
+    })
+    claude = new FakeAdapter('claude')
+    sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onTurnEnded })
+    const run = await sup.startRun('claude', msg('Check the build'), { folder: root })
+    const finish = () => {
+      claude.emit(run.id, { type: 'message', role: 'assistant', text: 'The build passed.', final: true })
+      claude.emit(run.id, { type: 'turn.completed' })
+    }
+    finish()
+    expect(show).not.toHaveBeenCalled()
+    expect(endEvent).not.toHaveBeenCalled()
+    expect(busy).not.toHaveBeenCalled()
+    expect(viewing).not.toHaveBeenCalled()
+
+    settings.set('notices.finished', 'on')
+    await sup.continueRun(run.id, msg('Check again'))
+    finish()
+    claude.emit(run.id, { type: 'turn.completed' })
+    expect(show).toHaveBeenCalledExactlyOnceWith({ title: 'Agent turn finished', body: '', session: 'Check the build', link: `orbit://session/claude/fake-${run.id}` })
+    expect(endEvent).toHaveBeenCalledTimes(1)
+
+    await sup.continueRun(run.id, msg('Stop this turn'))
+    claude.emit(run.id, { type: 'turn.completed', interrupted: true })
+    await sup.continueRun(run.id, msg('Report an error'))
+    claude.emit(run.id, { type: 'run.failed', message: 'A private provider error' })
+    expect(show.mock.calls.map(([notice]) => notice.title)).toEqual(['Agent turn finished', 'Session failed'])
+    expect(show.mock.calls[1]?.[0].body).toBe('Open the session for details.')
+
+    await sup.continueRun(run.id, msg('Recovered after detaching'))
+    claude.emit(run.id, { type: 'run.failed', message: 'An already reported error', replayed: true })
+    settings.set('notices.blocked', 'off')
+    await sup.continueRun(run.id, msg('Try again'))
+    claude.emit(run.id, { type: 'run.failed', message: 'Another error' })
+    expect(show).toHaveBeenCalledTimes(2)
+    expect(endEvent).toHaveBeenCalledTimes(4)
+  })
+
   it('startRun persists native_ref before first event', async () => {
     let seen: string | null | undefined
     claude.beforeStartResolves = (cfg) => {

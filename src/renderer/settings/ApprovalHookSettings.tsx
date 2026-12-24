@@ -26,13 +26,16 @@ export function ApprovalHookSettings({
   settings,
   approvalHook,
   provider = 'claude',
+  onSaving,
 }: {
   settings: OrbitBridge['settings']
   approvalHook: OrbitBridge['approvalHook']
   provider?: HookProvider
+  onSaving?(saving: boolean): void
 }) {
   const label = `${PROVIDER_LABEL[provider]} approvals in Orbit`
   const settingKey = APPROVAL_HOOK_KEYS[provider]
+  const [busy, setBusy] = useState(false)
   const [value, setValue] = useState<string | null>(null)
   const [info, setInfo] = useState<ApprovalHookInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -55,11 +58,16 @@ export function ApprovalHookSettings({
 
   const pick = (next: string) => {
     const previous = value
+    setBusy(true)
+    onSaving?.(true)
     setValue(next)
     setError(null)
     approvalHook.set(provider, next === 'on').then(setInfo, (err: unknown) => {
       setValue(previous)
       setError(saveFailed(err))
+    }).finally(() => {
+      setBusy(false)
+      onSaving?.(false)
     })
   }
 
@@ -70,7 +78,7 @@ export function ApprovalHookSettings({
           {label}
         </Text>
         {value !== null && (
-          <DropdownSelect name={label} options={ON_OFF_OPTIONS} value={value} onValueChange={pick} hierarchy="secondary" />
+          <DropdownSelect disabled={busy} name={label} options={ON_OFF_OPTIONS} value={value} onValueChange={pick} hierarchy="secondary" />
         )}
       </div>
       {info && (

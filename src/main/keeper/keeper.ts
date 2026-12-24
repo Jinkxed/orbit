@@ -24,6 +24,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { errorMessage } from '../../shared/errors'
 import { isRecord } from '../../shared/guards'
+import type { WorkNoticeKey } from '../../shared/workNotices'
 import { directoryKey } from '../paths'
 import { ensurePrivateDir, writeFileAtomicSync } from '../fsAtomic'
 import { parseJsonObject } from '../jsonl'
@@ -34,7 +35,7 @@ import { pendingClaudeJobs } from '../providers/claude/history'
 import { answering, listenUnixSocket } from '../unixSocket'
 import { parseCodexWatchConfig, recordCodexWatcher, startCodexWatch } from './codexWatch'
 import { KEEPER_FLAG, type KeeperInvocation, type KeeperLauncher, type KeeperMode, keeperInvocation, keeperLauncher } from './mode'
-import { notify, type Notify } from './notify'
+import { keeperNotices, type Notify } from './notify'
 import {
   ackMark,
   bufferLine,
@@ -107,7 +108,7 @@ const log = (message: string): void => console.error(`[keeper ${new Date().toISO
 
 function defaultDeps(): KeeperDeps {
   return {
-    notify: (title, body) => notify(title, body, log),
+    notify: keeperNotices(log),
     pendingJobs: (sessionId) => pendingClaudeJobs(sessionId),
     firstClientMs: FIRST_CLIENT_MS,
     exit: (code) => process.exit(code),
@@ -129,13 +130,15 @@ class ClaudeKeeper {
   /** The last line number given out, and the highest a client acked. */
   private n = 0
   private acked = 0
+  /** A result sent as the client detached may never have been handled by Orbit. */
+  private outcome?: { n: number; failed: boolean }
   private readonly unacked: KeptLine[] = []
   /** buffer.jsonl, open for appending; null once the keeper is done with it. */
   private bufferFd: number | null = null
   /** How many lines buffer.jsonl holds, acked ones included. */
   private inBuffer = 0
   /** can_use_tool requests with no control_response written to the child yet, by request id. */
-  private readonly open = new Map<string, KeptLine>()
+  private readonly open = new Map<string, { entry: KeptLine; notice: WorkNoticeKey }>()
   private readonly notified = new Set<string>()
   private busy = false
   private exited: KeeperExit | null = null
@@ -248,14 +251,21 @@ class ClaudeKeeper {
     const type = m?.['type']
     if (type === 'system' && m?.['subtype'] === 'init') this.busy = true
     else if (type === 'result') {
+      if (this.busy && typeof m?.['is_error'] === 'boolean') this.outcome = { n: entry.n, failed: m['is_error'] }
       this.busy = false
       this.open.clear() // Claude can finish without cancelling each outstanding request.
     } else if (type === 'control_request' && isRecord(m?.['request']) && m['request']['subtype'] === 'can_use_tool') {
-      if (typeof m['request_id'] === 'string') this.open.set(m['request_id'], entry)
+      if (typeof m['request_id'] === 'string') this.open.set(m['request_id'], {
+        entry,
+        notice: m['request']['tool_name'] === 'AskUserQuestion' ? 'notices.blocked' : 'notices.approval',
+      })
     } else if (type === 'control_cancel_request' && typeof m?.['request_id'] === 'string') this.open.delete(m['request_id'])
     if (this.client) return this.client.send({ t: 'out', ...entry })
     this.notifyOpen()
-    if (type === 'result') void this.endIfIdle()
+    if (type === 'result') {
+      this.notifyOutcome()
+      void this.endIfIdle()
+    }
   }
 
   private onStderr(text: string): void {
@@ -297,6 +307,7 @@ class ClaudeKeeper {
     socket.on('close', () => {
       if (this.client?.socket !== socket) return
       this.client = null
+      this.notifyOutcome()
       // What the next reader of buffer.jsonl needs is only the unacked lines. Once the child exited, the client that
       // took the exit removes the folder.
       if (!this.exited && this.inBuffer > this.unacked.length) this.guard('compacting buffer.jsonl', () => this.compactBuffer())
@@ -306,7 +317,7 @@ class ClaudeKeeper {
 
   private *replay(through: number): Generator<KeptLine> {
     // Acked requests still open come first. Read the rest by sequence, since acks trim the front.
-    yield* [...this.open.values()].filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)
+    yield* [...this.open.values()].map(({ entry }) => entry).filter((l) => l.n <= this.acked).sort((a, b) => a.n - b.n)
     for (let n = this.acked + 1; n <= through; n++) {
       const line = this.unacked[n - this.acked - 1]
       if (line) yield line
@@ -333,7 +344,7 @@ class ClaudeKeeper {
         const m = parseJsonObject<unknown>(msg.line)
         const id = answerOf(m)?.id
         const stdin = this.child?.stdin
-        const sent = !!id && this.open.get(id)?.n === msg.n && !!stdin && !stdin.destroyed && !stdin.writableEnded
+        const sent = !!id && this.open.get(id)?.entry.n === msg.n && !!stdin && !stdin.destroyed && !stdin.writableEnded
         if (sent) this.toChild(msg.line, m)
         if (this.client) this.client.send({ t: 'answered', n: msg.n, sent })
         return
@@ -404,12 +415,25 @@ class ClaudeKeeper {
 
   /** One notification per request that needs Chad while no client is attached. The log names the run, not its title. */
   private notifyOpen(): void {
-    for (const id of this.open.keys()) {
+    for (const [id, { notice }] of this.open) {
       if (this.notified.has(id)) continue
       this.notified.add(id)
       this.deps.log(`notifying: run ${this.cfg.runId} needs you (request ${id})`)
-      this.deps.notify('Orbit', `${this.cfg.title} needs you`)
+      this.deps.notify('Orbit', `${this.cfg.title} needs you`, notice)
     }
+  }
+
+  /** Acknowledged lines belong to the app, including alerts it flushes during quit. */
+  private notifyOutcome(): void {
+    const result = this.outcome
+    this.outcome = undefined
+    if (!result || result.n <= this.acked || this.busy) return
+    if (result.failed) this.notifyFailure()
+    else this.deps.notify('Orbit', `${this.cfg.title} · Turn finished`, 'notices.finished')
+  }
+
+  private notifyFailure(): void {
+    this.deps.notify('Orbit', `${this.cfg.title} failed`, 'notices.blocked')
   }
 
   private idleDetached(): boolean {
@@ -462,6 +486,7 @@ class ClaudeKeeper {
     this.deps.log(`child exited (${signal ? `signal ${signal}` : `code ${code}`})`)
     const client = this.client
     if (!client) {
+      if (this.busy && signal === null && code !== 0) this.notifyFailure()
       this.closeBuffer()
       return this.deps.exit(0)
     }
@@ -604,7 +629,7 @@ export function runKeeper(
         const cfg = parseCodexWatchConfig(await readPipedConfig(input))
         // Its record is its word to Orbit that it passed its check (watcher.ts startCodexWatcher).
         await recordCodexWatcher()
-        return startCodexWatch(cfg, { notify: (title, body) => notify(title, body, log), exit, log })
+        return startCodexWatch(cfg, { notify: keeperNotices(log), exit, log })
       }
       default:
         throw new Error(`unknown keeper mode ${JSON.stringify(mode)}`)

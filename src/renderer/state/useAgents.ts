@@ -58,7 +58,7 @@ export interface Agents {
    * Finishing setup stores any provider visibility changes and the preferred agent, then that setup is finished (ONBOARDED_KEY) and no longer pending
    * (ONBOARDING_PENDING_KEY). Rejects when a write fails.
    */
-  finishSetup(p: CliProvider, excluded?: CliProvider[]): Promise<void>
+  finishSetup(p: CliProvider, excluded?: CliProvider[], model?: AgentDefault): Promise<void>
   /**
    * Stores the hidden set (Settings > Providers), shown everywhere at once (pickers, setup, the host filter, Settings)
    * before the write lands. Rejects when the write fails, and then the stored set shows again.
@@ -182,13 +182,14 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     },
     [bridge],
   )
-  const setDefault = useCallback(
-    async (next: AgentDefault, provider: CliProvider) => {
+  const saveWithModel = useCallback(
+    async (next: AgentDefault | undefined, finish: () => Promise<void>) => {
+      if (!next) return finish()
       defaultWrites.current++
       const before = await bridge.settings.get(AGENT_DEFAULT_KEY)
       await bridge.settings.set(AGENT_DEFAULT_KEY, JSON.stringify(next))
       try {
-        await setPreferred(provider)
+        await finish()
       } catch (err) {
         // Both or neither: a pick that says it was not saved leaves the stored default as it was.
         await bridge.settings.set(AGENT_DEFAULT_KEY, before ?? '').catch(() => {})
@@ -196,7 +197,11 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       }
       setSaved(next)
     },
-    [bridge, setPreferred],
+    [bridge],
+  )
+  const setDefault = useCallback(
+    (next: AgentDefault, provider: CliProvider) => saveWithModel(next, () => setPreferred(provider)),
+    [saveWithModel, setPreferred],
   )
   const setHidden = useCallback(
     async (next: CliProvider[]) => {
@@ -211,12 +216,12 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
     [bridge],
   )
   const finishSetup = useCallback(
-    async (p: CliProvider, excluded?: CliProvider[]) => {
+    async (p: CliProvider, excluded?: CliProvider[], model?: AgentDefault) => {
       const previous = hidden ?? []
       const changed = excluded && (excluded.length !== previous.length || excluded.some((id) => !previous.includes(id)))
       if (changed) await setHidden(excluded)
       try {
-        await bridge.settings.set(AGENT_PREFERRED_KEY, p)
+        await saveWithModel(model, () => bridge.settings.set(AGENT_PREFERRED_KEY, p))
       } catch (err) {
         // As with setDefault, restore the paired setting if the provider write failed.
         if (changed) await setHidden(previous).catch(() => {})
@@ -227,7 +232,7 @@ export function AgentsProvider({ bridge, children }: { bridge: Pick<OrbitBridge,
       await bridge.settings.set(ONBOARDING_PENDING_KEY, '0')
       setState((s) => ({ ...s, stored: p, onboarded: true }))
     },
-    [bridge, hidden, setHidden],
+    [bridge, hidden, setHidden, saveWithModel],
   )
   const { raw, stored, onboarded } = state
   const value = useMemo(() => {

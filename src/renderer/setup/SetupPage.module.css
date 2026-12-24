@@ -99,8 +99,9 @@
 .panel .lede { margin-top: -10px; }
 
 .list,
-.defaults > div,
+.model,
 .schedule,
+.workspace,
 .themes {
   border-radius: 16px;
   border: 1px solid var(--border-primary);
@@ -156,41 +157,41 @@
   padding-inline: 22px;
 }
 
-.defaults {
-  display: grid;
-  gap: 12px;
-}
-.defaults > div { padding: 6px 18px; }
-.sectionTitle { margin: 8px 0; }
+.defaults { min-width: 0; }
 
-.schedule {
+.schedule,
+.workspace {
   min-inline-size: 0;
   margin: 0;
   padding: 6px 18px;
 }
 
-/* Let the whole row of days or times move below its label before wrapping the controls. */
+.model {
+  padding: 0 18px;
+}
+
+.model > [role='group'],
 .schedule > [role='group'] {
   flex-wrap: wrap;
 }
 
 @media (min-width: 880px) {
   .panel:has(.defaults) { max-width: 864px; }
-  .defaults { grid-template-columns: 1fr 1fr; }
-  .defaults > div:last-child { grid-column: 1 / -1; }
 }
 
 .panel:has(.themes) {
-  box-sizing: border-box;
-  max-width: 1040px;
-  height: 100%;
+  max-width: 864px;
   padding-top: 0;
+}
+
+.themeIntro {
+  display: grid;
+  gap: var(--gap-xs);
 }
 
 .themes {
   display: flex;
-  flex: 1;
-  min-height: 320px;
+  height: clamp(320px, 50vh, 440px);
   padding: 16px;
 }
 
@@ -199,9 +200,12 @@
   .row { min-height: 62px; }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 620px) {
   .progress li:not([aria-current]) { font-size: 0; gap: 0; }
   .progress li + li::before { display: none; }
+}
+
+@media (max-width: 560px) {
   .row { padding-right: 12px; flex-wrap: wrap; }
   .identity { gap: 8px; }
   .status { margin-left: auto; }

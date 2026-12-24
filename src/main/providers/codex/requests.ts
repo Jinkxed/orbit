@@ -14,6 +14,8 @@ export const APPROVAL_METHODS: ReadonlySet<string> = new Set([
 export const QUESTION_METHOD = 'item/tool/requestUserInput'
 export const MCP_ELICITATION_METHOD = 'mcpServer/elicitation/request'
 export const MCP_APPROVAL_QUESTION_PREFIX = 'mcp_tool_call_approval_'
+export const isApprovalQuestionId = (id: unknown): id is string =>
+  typeof id === 'string' && id.startsWith(MCP_APPROVAL_QUESTION_PREFIX)
 
 /** Every request that needs Chad: approvals and questions. */
 export const ASK_METHODS: ReadonlySet<string> = new Set([...APPROVAL_METHODS, QUESTION_METHOD, MCP_ELICITATION_METHOD])
