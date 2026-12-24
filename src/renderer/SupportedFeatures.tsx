@@ -19,6 +19,7 @@ export const supportedFeatures = (claudeVersion: string | null = null) => provid
 
 const providerOptions = CLI_PROVIDERS.map((value) => ({ value, label: PROVIDER_NAME[value] }))
 const setupLabels = {
+  appearance: 'Appearance settings',
   delegation: 'Delegation settings',
   export: 'Export settings',
   general: 'General settings',

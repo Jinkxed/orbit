@@ -1,16 +1,84 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { readFailed, saveFailed } from '../../state/useSettingsChoice'
 import { errorMessage } from '../../../shared/errors'
-import { APPEARANCE_KEY, type Appearance, GROUND_COLOR, GROUNDS, mobileColors, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
+import { APPEARANCE_KEY, type Appearance, type ThemeLevel, GROUND_COLOR, GROUNDS, mobileColors, parseAppearance, type ThemeFiles, type ThemeKind } from '../../../shared/themes'
 import type { OrbitBridge } from '../../../shared/types'
-import { activeTheme, applyAppearance, chosenAppearance, colorBytes, isBuiltIn, registerFileThemes } from '.'
-import type { WindowSettingKey } from '../../../shared/settingKeys'
+import { activeTheme, applyAppearance, chosenAppearance, colorBytes, isBuiltIn, registerFileThemes, themeUpdates } from '.'
 
 type Bridge = Pick<OrbitBridge, 'settings' | 'themes' | 'onChange'>
 
-export const readAppearance = async (settings: OrbitBridge['settings']) => parseAppearance(await settings.get(APPEARANCE_KEY))
+const readErrors = new WeakMap<Bridge['settings'], string>()
 
-/** The settings row an Appearance is stored as. */
-export const appearanceRow = (appearance: Partial<Appearance>): [WindowSettingKey, string] => [APPEARANCE_KEY, JSON.stringify(appearance)]
+// A deliberate pick can replace malformed JSON. A failed settings read must never overwrite saved choices.
+async function readAppearance(settings: Bridge['settings'], repair = false) {
+  const raw = await settings.get(APPEARANCE_KEY)
+  try {
+    return parseAppearance(raw)
+  } catch (err) {
+    if (repair) return chosenAppearance()
+    throw err
+  }
+}
+
+// The three pickers share one settings row. Serialize their edits per bridge and merge at write
+// time, even if an earlier setting change has not been delivered to the renderer yet.
+type Pending = Partial<Record<ThemeLevel, { id: string }>>
+function writeQueue() {
+  return {
+    ...themeUpdates(),
+    tail: Promise.resolve(),
+    refresh: Promise.resolve(),
+    writing: undefined as Partial<Appearance> | undefined,
+    pending: {} as Pending,
+  }
+}
+const writes = new WeakMap<Bridge['settings'], ReturnType<typeof writeQueue>>()
+
+function queueFor(settings: Bridge['settings']) {
+  const existing = writes.get(settings)
+  if (existing) return existing
+  const queue = writeQueue()
+  writes.set(settings, queue)
+  return queue
+}
+
+export function useThemeWrite(settings: Bridge['settings'], onSaving?: (saving: boolean) => void) {
+  const queue = queueFor(settings)
+  const pending = useSyncExternalStore(queue.subscribe, () => queue.pending)
+  const [error, setError] = useState<string | null>(null)
+  const latest = useRef<Promise<void>>()
+  const saving = Object.keys(pending).length > 0
+  useEffect(() => onSaving?.(saving), [onSaving, saving])
+
+  const pick = (level: ThemeLevel, id: string) => {
+    setError(null)
+    // Reflect the newest pick in all controls immediately, including a quick switch back to the original.
+    const choice = { id }
+    queue.pending = { ...queue.pending, [level]: choice }
+    queue.notify()
+    const write = queue.tail.then(async () => {
+      const row = await readAppearance(settings, true)
+      queue.writing = { ...row, [level]: id }
+      try {
+        await settings.set(APPEARANCE_KEY, JSON.stringify(queue.writing))
+      } finally {
+        queue.writing = undefined
+      }
+    })
+    latest.current = write
+    queue.tail = write.catch((err: unknown) => {
+      if (latest.current === write) setError(saveFailed(err))
+    })
+    // Keep the choice visible through the broadcast read, without holding up the next save.
+    void write.then(() => queue.refresh, () => {}).finally(() => {
+      if (queue.pending[level] !== choice) return
+      queue.pending = { ...queue.pending }
+      delete queue.pending[level]
+      queue.notify()
+    })
+  }
+  return { pick, pending, error: error ?? readErrors.get(settings) }
+}
 
 /**
  * The page background in a form the window takes: computed colors stay in their own space (oklch(), lab(),
@@ -63,16 +131,24 @@ function reportGround(bridge: Bridge): void {
 const listFiles = (bridge: Bridge): Promise<ThemeFiles> =>
   bridge.themes.list().catch((err: unknown) => ({ themes: [], errors: [{ file: 'themes folder', message: errorMessage(err), levels: [] }] }))
 
-/** The stored Appearance; a row that cannot be read keeps what is chosen now, and the Appearance section says why. */
-const readChosen = (bridge: Bridge) =>
-  readAppearance(bridge.settings).catch((err: unknown) => {
-    console.warn(`[themes] appearance setting unreadable: ${errorMessage(err)}`)
-    return chosenAppearance()
-  })
+/** Main broadcasts a committed change before acknowledging the write. If its read fails, the picker
+ * already knows the saved row. For changes from elsewhere, keep the last applied appearance. */
+async function readChosen({ settings }: Bridge, saved?: Partial<Appearance>) {
+  try {
+    return { row: await readAppearance(settings), error: null }
+  } catch (err) {
+    return { row: saved ?? chosenAppearance(), error: readFailed(err) }
+  }
+}
 
-const apply = (bridge: Bridge, appearance: ReturnType<typeof chosenAppearance>) => {
-  applyAppearance(appearance)
-  reportGround(bridge)
+const apply = (bridge: Bridge, { row, error }: { row: Partial<Appearance>; error?: string | null }, changesOnly = false) => {
+  if (error) {
+    readErrors.set(bridge.settings, error)
+    console.warn(`[themes] appearance setting unreadable: ${error}`)
+  } else if (error === null) readErrors.delete(bridge.settings)
+  const previous = activeTheme('color')
+  applyAppearance(row, changesOnly)
+  if (!changesOnly || !lastGround || previous !== activeTheme('color')) reportGround(bridge)
 }
 
 const loaded = new WeakSet<Bridge>()
@@ -92,11 +168,17 @@ export function useAppliedThemes(bridge: Bridge): void {
   useEffect(() => {
     if (!loaded.has(bridge)) void loadThemes(bridge)
     return bridge.onChange((e) => {
-      if (e.kind === 'settings' && e.key === APPEARANCE_KEY) void readChosen(bridge).then((appearance) => apply(bridge, appearance))
+      if (e.kind === 'settings' && e.key === APPEARANCE_KEY) {
+        const queue = queueFor(bridge.settings)
+        const refresh = readChosen(bridge, queue.writing).then(appearance => {
+          if (queue.refresh === refresh) apply(bridge, appearance, true)
+        })
+        queue.refresh = refresh
+      }
       if (e.kind === 'themes')
         void listFiles(bridge).then((files) => {
           registerFileThemes(files)
-          apply(bridge, chosenAppearance())
+          apply(bridge, { row: chosenAppearance() })
         })
     })
   }, [bridge])

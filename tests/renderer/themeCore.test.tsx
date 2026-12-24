@@ -10,6 +10,7 @@ import { loadThemes, useAppliedThemes } from '../../src/renderer/theme/core/appe
 import type { ThemeDef, ThemeFiles, ThemeLevel } from '../../src/shared/themes'
 import type { ChangeEvent, OrbitBridge } from '../../src/shared/types'
 import { parse } from './contrast'
+import { deferred } from '../deferred'
 
 /**
  * A stand-in level on the 'text' slot: applies its vars, like the real color and text levels. The real text themes stay
@@ -42,6 +43,21 @@ describe('theme core', () => {
     expect(heading()).toBe('white')
     // ink's own var came off with it.
     expect(root.style.getPropertyValue('--text-link')).toBe('')
+  })
+
+  it('only notifies the conversation subscribers on a style change', () => {
+    applyAppearance({})
+    const seen = vi.fn()
+    const unsubscribe = (['conversation', 'color', 'text', 'icon'] as const).map(level =>
+      themeCore.onThemeChange(level, () => seen(level)))
+    try {
+      applyAppearance({ conversation: 'trace' }, true)
+      expect(seen.mock.calls).toEqual([['conversation']])
+      applyAppearance({ color: 'slate', conversation: 'trace' }, true)
+      expect(seen.mock.calls).toEqual([['conversation'], ['color']])
+    } finally {
+      unsubscribe.forEach(stop => stop())
+    }
   })
 
   it('draws the default for an unknown id, and logs it', () => {
@@ -202,9 +218,13 @@ describe('Appearance section', () => {
   })
 
   it('a row that cannot be read says so and leaves the default drawn', async () => {
-    harness({ settings: { appearance: 'ink' } }).render()
+    const h = harness({ settings: { appearance: 'ink' } })
+    h.render()
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/^Could not read: /))
     expect(heading()).toBe('white')
+    fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(JSON.parse((await h.bridge.settings.get('appearance'))!)).toEqual({ text: 'ink' })
   })
 
   it('a pick made before the stored row is read keeps the other levels already applied', async () => {
@@ -218,6 +238,60 @@ describe('Appearance section', () => {
     fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
     release()
     await waitFor(async () => expect(JSON.parse((await get('appearance'))!)).toEqual({ text: 'ink', icon: 'seti' }))
+  })
+
+  it('keeps the selected row while the settings broadcast is still reading the successful write', async () => {
+    const h = harness({ settings: { appearance: '{"text":"plain"}' } })
+    h.render()
+    await waitFor(() => expect(heading()).toBe('white'))
+    const { settings } = h.bridge
+    const get = settings.get
+    const read = deferred<void>()
+    const saved = deferred<void>()
+    const set = settings.set
+    settings.set = async (key, value) => {
+      await set(key, value)
+      saved.resolve()
+    }
+    settings.get = async key => {
+      const value = await get(key)
+      if (value === '{"text":"ink"}') {
+        settings.get = get
+        await read.promise
+        throw new Error('superseded read failed')
+      }
+      return value
+    }
+    await act(async () => {
+      fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
+      await saved.promise
+    })
+    expect(heading()).toBe('white')
+    expect(textChosen()).toBe('Ink')
+    fireEvent.click(within(textList()).getByRole('radio', { name: 'Plain' }))
+    await waitFor(async () => expect(await get('appearance')).toBe('{"text":"plain"}'))
+    await act(async () => read.resolve())
+    expect(textChosen()).toBe('Plain')
+    const panel = render(<AppearanceSettings settings={h.bridge.settings} />)
+    expect(within(panel.container).queryByRole('alert')).toBeNull()
+  })
+
+  it('applies the committed choice if reading its broadcast fails', async () => {
+    const h = harness({ settings: { appearance: '{"text":"plain"}' } })
+    h.render()
+    await waitFor(() => expect(heading()).toBe('white'))
+    const { settings } = h.bridge
+    const get = settings.get
+    settings.get = async key => {
+      const value = await get(key)
+      if (value === '{"text":"ink"}') throw new Error('read failed')
+      return value
+    }
+    fireEvent.click(within(textList()).getByRole('radio', { name: 'Ink' }))
+    await waitFor(() => expect(heading()).toBe('gold'))
+    expect(textChosen()).toBe('Ink')
+    expect(await get('appearance')).toBe('{"text":"ink"}')
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not read: read failed')
   })
 
   it('a ground main failed to save is sent again on the next apply', async () => {

@@ -1,3 +1,4 @@
+import { applyAppearance } from '../../src/renderer/theme/core'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { ImageViewer } from '../../src/renderer/thread/LocalImages'
@@ -9,6 +10,7 @@ import type { Drafts } from '../../src/renderer/composer/drafts'
 import { CommandList } from '../../src/renderer/composer/useSlashMenu'
 import { PATHS } from '../../src/renderer/board/brands'
 import { ThreadView, type ThreadShift } from '../../src/renderer/thread/ThreadView'
+import { readingPosition } from '../../src/renderer/thread/readingPosition'
 import { useThreadHistory } from '../../src/renderer/thread/useThreadHistory'
 import type { OutsideApproval, OutsideApprovalResult } from '../../src/shared/outsideApproval'
 import { sessionKey } from '../../src/shared/thread'
@@ -20,7 +22,7 @@ import type { ChangeEvent, OrbitBridge, PendingRequest, RenameReach, StartPropos
 import type { NewShiftItem, ShiftItem, ShiftLink } from '../../src/shared/shifts'
 import { attachedFiles } from './attached'
 import { deferred } from '../deferred'
-import { mockClipboard, pasteFiles, run } from './helpers'
+import { memorySettings, mockClipboard, pasteFiles, run } from './helpers'
 import { Covered } from '../../src/renderer/state/covered'
 import type { Visit } from '../../src/renderer/state/history'
 import { markBefore, readLeftOff, saveLeftOff } from '../../src/renderer/thread/leftOff'
@@ -79,6 +81,7 @@ function fakeBridge(first: SessionThread) {
   const listeners = new Set<(e: ChangeEvent) => void>()
   let current = first
   const bridge = {
+    settings: memorySettings(),
     sessions: {
       thread: vi.fn(async () => current),
       watch: vi.fn(async () => {}),
@@ -1639,6 +1642,105 @@ describe('ThreadView', () => {
       intersect()
       expect(screen.queryByText('Reply 339')).toBeNull()
       expect(size.scrollTop).toBe(0)
+    })
+
+    it('leaves a covered thread laid out in its original style until Settings closes', async () => {
+      const { bridge } = fakeBridge(thread())
+      const tree = (covered: boolean) => (
+        <Covered.Provider value={covered}>
+          <ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={vi.fn()} />
+        </Covered.Provider>
+      )
+      const view = render(tree(false))
+      const transcript = await screen.findByRole('region', { name: 'Session transcript' })
+      const changes = new MutationObserver(() => {})
+      changes.observe(transcript, { attributes: true, attributeFilter: ['data-transcript'] })
+      try {
+        view.rerender(tree(true))
+        act(() => applyAppearance({ conversation: 'shell' }))
+        act(() => applyAppearance({ conversation: 'trace' }))
+        expect(changes.takeRecords()).toHaveLength(0)
+        expect(transcript.dataset.transcript).toBe('chat')
+        view.rerender(tree(false))
+        expect(changes.takeRecords()).toHaveLength(1)
+        expect(transcript.dataset.transcript).toBe('trace')
+      } finally {
+        changes.disconnect()
+        act(() => applyAppearance({}))
+      }
+    })
+
+    it('anchors to the next visible turn when the left-off marker is at the top of a page', () => {
+      const { container } = render(
+        <ol data-transcript-list="">
+          <li data-thread-page=""><ol><li>Where you left off</li><li data-thread-message="after">Next</li></ol></li>
+        </ol>,
+      )
+      stubScroller(container, { scrollTop: 500, scrollHeight: 1000, clientHeight: 200 })
+      const page = container.querySelector<HTMLElement>('[data-thread-page]')!
+      page.getBoundingClientRect = () => new DOMRect(0, -5, 300, 100)
+      screen.getByText('Where you left off').getBoundingClientRect = () => new DOMRect(0, -5, 300, 20)
+      screen.getByText('Next').getBoundingClientRect = () => new DOMRect(0, 30, 300, 65)
+      expect(readingPosition(container)).toEqual({ id: 'after', offset: 30, style: 'chat' })
+    })
+
+    it('tracks the request being read when a style change moves the approval list', async () => {
+      vi.stubGlobal('CSS', { escape: (key: string) => key })
+      const pending = [approval('p1', 'git status'), approval('p2', 'git diff')]
+      const { bridge } = fakeBridge(thread({ pending }))
+      const view = render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+      const { size, scrollTo, scroller } = layout(view)
+      await screen.findByText('git diff')
+      const requests = screen.getAllByRole('group', { name: 'Needs you' })
+      expect(requests).toHaveLength(2)
+      requests.forEach((request, i) => {
+        request.getBoundingClientRect = () => {
+          const start = scroller.dataset.transcript === 'trace' ? 1500 : 1200
+          return new DOMRect(0, start + i * 300 - size.scrollTop, 400, 280)
+        }
+      })
+      try {
+        scrollTo(1510)
+        act(() => applyAppearance({ conversation: 'trace' }))
+        expect(size.scrollTop).toBe(1810)
+      } finally {
+        act(() => applyAppearance({}))
+      }
+    })
+
+    it('keeps the visible turn through a live style switch and returning in another style', async () => {
+      vi.stubGlobal('CSS', { escape: (key: string) => key })
+      const visit: Visit = { key: 'session:run:r1' }
+      const { bridge, fake } = fakeBridge(thread({ thread: { items: replies(60) } }))
+      const open = () => render(<StrictMode><ThreadView bridge={bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} /></StrictMode>)
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const row = this.dataset.threadMessage
+        const el = this.closest<HTMLElement>('[data-transcript]')
+        if (!row || !el) return new DOMRect()
+        const height = el.dataset.transcript === 'shell' ? 30 : el.dataset.transcript === 'trace' ? 40 : 50
+        return new DOMRect(0, Number(row.slice(2)) * height - el.scrollTop, 500, height)
+      })
+      try {
+        act(() => applyAppearance({}))
+        const view = open()
+        const first = layout(view)
+        await screen.findByText('Reply 59')
+        const reads = fake.sessions.thread.mock.calls.length
+        first.scrollTo(1007)
+        act(() => applyAppearance({ conversation: 'shell' }))
+        expect(first.size.scrollTop).toBe(607)
+        expect(fake.sessions.thread).toHaveBeenCalledTimes(reads)
+        first.scrollTo(607)
+        view.unmount()
+        expect(visit.readingPosition).toEqual({ id: 'id20', offset: -7, style: 'shell' })
+        act(() => applyAppearance({ conversation: 'trace' }))
+        const second = layout(open())
+        await screen.findByText('Reply 59')
+        expect(second.size.scrollTop).toBe(807)
+      } finally {
+        rect.mockRestore()
+        act(() => applyAppearance({}))
+      }
     })
 
     it('holds the first approval through Back and resize until the reader moves', async () => {
@@ -3840,4 +3942,43 @@ it('runs a watched command explicitly and keeps the failure available for a hand
   fireEvent.click(await screen.findByRole('button', { name: 'Dismiss' }))
   expect(fake.sessions.dismissCheck).toHaveBeenCalledWith(RUN_REF, 'test')
   expect(fake.sessions.reply).not.toHaveBeenCalled()
+})
+
+it('switches the transcript style without a history read, losing draft text or closing tools', async () => {
+  const data = thread()
+  const at = '2026-01-01T08:01:02.000Z'
+  const user = data.thread!.items[0]!
+  if (user.kind !== 'user') throw new Error('expected user message')
+  user.at = at
+  const { bridge, fake } = fakeBridge(data)
+  const set = vi.fn(async (_key: string, value: string) => applyAppearance(JSON.parse(value)))
+  Object.assign(bridge, { settings: { get: vi.fn(async () => JSON.stringify({ text: 'paper' })), set } })
+  applyAppearance({ text: 'paper' })
+  try {
+    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+    const list = await screen.findByRole('list', { name: 'Thread' })
+    const message = list.querySelector('[data-thread-message="u1"]')!
+    expect(message).toHaveAttribute('data-clock', new Date(at).toTimeString().slice(0, 8))
+    expect(list.querySelector('[data-thread-message="a1"]')).not.toHaveAttribute('data-clock')
+    const fold = within(list).getAllByRole('button', { expanded: false })[0]!
+    fireEvent.click(fold)
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Keep my draft' } })
+    const width = screen.getByRole('button', { name: 'Wide' }).getAttribute('aria-pressed')
+    const reads = fake.sessions.thread.mock.calls.length
+    const picker = screen.getByRole('combobox', { name: 'Conversation style' })
+    for (const conversation of ['trace', 'shell', 'chat']) {
+      fireEvent.change(picker, { target: { value: conversation } })
+      await waitFor(() => expect(document.documentElement.dataset.conversation).toBe(conversation))
+      expect(picker).toHaveValue(conversation)
+      expect(set).toHaveBeenLastCalledWith('appearance', JSON.stringify({ text: 'paper', conversation }))
+      expect(screen.getByRole('list', { name: 'Thread' })).toBe(list)
+      expect(fold).toHaveAttribute('aria-expanded', 'true')
+      expect(box).toHaveValue('Keep my draft')
+      expect(screen.getByRole('button', { name: 'Wide' })).toHaveAttribute('aria-pressed', width)
+    }
+    expect(fake.sessions.thread.mock.calls).toHaveLength(reads)
+  } finally {
+    act(() => applyAppearance({}))
+  }
 })

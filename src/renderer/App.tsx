@@ -65,6 +65,7 @@ import { useOrbit } from './state/useOrbit'
 import { useToday } from './state/useToday'
 import { HistoryButtons } from './tabs/HistoryButtons'
 import { useSignals, Signals } from './state/signals'
+import { AppearanceButton } from './AppearanceButton'
 import { NavTabs } from './tabs/NavTabs'
 import { PinnedRow } from './tabs/PinnedRow'
 import { pinnedTabs } from './tabs/pinnedTabs'
@@ -774,7 +775,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           Fixture data
         </Tag>
       )}
-      {/* The bell sits between the update arrow (the strip's notice, before these) and the gear. */}
+      <AppearanceButton settings={bridge.settings} />
       <NotificationBell bridge={bridge} agents={notices} onAgent={openAgent} onAllReleaseNotes={openReleaseNotes} onSettings={setSettingsSection} onSessionOpened={dismissSettings} onInstallUpdate={orbit.installUpdate} />
       {/* The gear opens Settings, or, while Settings shows, goes back. */}
       <Button

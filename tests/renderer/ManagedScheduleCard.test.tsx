@@ -126,6 +126,15 @@ it('shows the live schedule and sends native changes only after a separate revie
   await waitFor(() => expect(edit).toHaveFocus())
 })
 
+it('leaves an open schedule alone while changing the conversation style', async () => {
+  const { api, update } = mount()
+  await openSchedule()
+  await update({ kind: 'settings', key: 'appearance' })
+  expect(api.state).toHaveBeenCalledTimes(1)
+  await update({ kind: 'models' })
+  expect(api.state).toHaveBeenCalledTimes(2)
+})
+
 it('defers the schedule read when a request expires while hidden and catches up once', async () => {
   const { api, conversation, update } = mount()
   fireEvent.click(await screen.findByRole('button', { name: '1 agent' }))

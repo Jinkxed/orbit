@@ -19,18 +19,26 @@ const active = new Map<ThemeLevel, ThemeDef>()
 
 const keyOf = (level: ThemeLevel, id: string) => `${level}:${id}`
 let version = 0
-const listeners = new Set<() => void>()
-const notify = () => {
-  version++
-  for (const l of listeners) l()
-}
-const subscribe = (l: () => void) => {
-  listeners.add(l)
-  return () => listeners.delete(l)
+export function themeUpdates() {
+  const listeners = new Set<() => void>()
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    notify: () => listeners.forEach(listener => listener()),
+  }
 }
 
-/** Calls `l` after each appearance is applied or the registry changes (outside React); returns the unsubscribe. */
-export const onThemeChange = subscribe
+const registry = themeUpdates()
+const updates = new Map(THEME_LEVELS.map(level => [level, themeUpdates()]))
+const notify = () => {
+  version++
+  registry.notify()
+}
+
+/** Notify consumers of just one level. A conversation change leaves file icons and terminals alone. */
+export const onThemeChange = (level: ThemeLevel, listener: () => void) => updates.get(level)!.subscribe(listener)
 
 let pixel: CanvasRenderingContext2D | null | undefined
 /**
@@ -58,7 +66,7 @@ export function registerLevel<D>(spec: ThemeLevelSpec<D>): void {
 /** Removes a level: it stops applying and leaves the Appearance section. */
 export function unregisterLevel(level: ThemeLevel): void {
   levels.delete(level)
-  active.delete(level)
+  if (active.delete(level)) updates.get(level)!.notify()
   notify()
 }
 
@@ -127,7 +135,8 @@ export function resolveTheme(level: ThemeLevel, id: string | undefined): ThemeDe
 }
 
 /** Applies the chosen theme at every registered level; levels the Appearance does not name draw their default. */
-export function applyAppearance(appearance: Partial<Appearance>): void {
+export function applyAppearance(appearance: Partial<Appearance>, changesOnly = false): void {
+  const changed: ThemeLevel[] = []
   chosen = appearance
   for (const level of THEME_LEVELS) {
     const spec = levels.get(level)
@@ -135,12 +144,16 @@ export function applyAppearance(appearance: Partial<Appearance>): void {
     // One level that cannot apply (its default missing, its apply throwing) is logged and leaves the others drawn.
     try {
       const def = resolveTheme(level, appearance[level])
+      const previous = active.get(level)
+      if (changesOnly && previous === def) continue
       spec.apply(def)
+      if (previous !== def) changed.push(level)
       active.set(level, def)
     } catch (err) {
       console.error(`[themes] ${level} theme not applied:`, err)
     }
   }
+  for (const level of changed) updates.get(level)!.notify()
   notify()
 }
 
@@ -149,12 +162,12 @@ export const activeTheme = (level: ThemeLevel): ThemeDef | undefined => active.g
 
 /** React: the theme a level is drawing, re-rendering when it changes. */
 export function useTheme<D = unknown>(level: ThemeLevel): ThemeDef<D> | undefined {
-  return useSyncExternalStore(subscribe, () => active.get(level)) as ThemeDef<D> | undefined
+  return useSyncExternalStore(updates.get(level)!.subscribe, () => active.get(level)) as ThemeDef<D> | undefined
 }
 
 /** React: the registered levels (in level order) with their themes, and the rejected theme files. */
 export function useThemeRegistry() {
-  useSyncExternalStore(subscribe, () => version)
+  useSyncExternalStore(registry.subscribe, () => version)
   return {
     levels: THEME_LEVELS.flatMap((level) => {
       const spec = levels.get(level)

@@ -126,3 +126,28 @@
 .optionText {
   white-space: normal;
 }
+
+/* A request with a reason and a single detail can keep its two actions beside the input. Additional scopes,
+   decision notes, long forms and narrow panes keep the full-width layout. */
+@container transcript (width >= 660px) {
+  :is([data-transcript='shell'], [data-transcript='trace']) .box[data-compact] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--gap-sm) var(--padding-lg);
+    padding: var(--padding-md) var(--padding-lg);
+
+    .actions {
+      grid-column: 2;
+      grid-row: 1 / span 3;
+      align-self: center;
+      border: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .shield {
+      height: 24px;
+      width: 24px;
+    }
+  }
+}

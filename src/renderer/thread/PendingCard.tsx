@@ -26,12 +26,15 @@ export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
   const locked = answer.locked || pending.state !== 'open'
   const view = useMemo(() => describePending(pending), [pending])
 
+  const compact = view.kind === 'approval' && view.reason && view.details.length === 1 &&
+    !view.cwd && !view.sessionScope && !view.always && !view.acceptBlocked && !answer.status
+
   const send = (a: RequestAnswer) => {
     if (!locked) answer.send(() => onAnswer(a))
   }
 
   return (
-    <Stack gap="gap-md" role="group" aria-label="Needs you" className={styles.box}>
+    <Stack gap="gap-md" role="group" aria-label="Needs you" className={styles.box} data-pending-request={pending.id} data-compact={compact || undefined}>
       {view.kind === 'approval' ? <ApprovalHeading title={view.title} /> : <StatusLabel status="needs_you" />}
       {view.kind === 'approval' ? (
         <ApprovalBody view={view} locked={locked} send={send} />

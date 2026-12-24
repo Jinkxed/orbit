@@ -36,6 +36,7 @@ describe('capability registry', () => {
   })
 
   it.each([
+    ['conversation style', 'conversation-style'],
     ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
   ])('ranks %s by purpose', (topic, id) => {

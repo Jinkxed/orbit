@@ -46,3 +46,8 @@ describe('checkWindowGround', () => {
     expect(() => checkWindowGround({ kind: 'dark', background: 'url(x)' })).toThrow()
   })
 })
+
+it('stores a conversation layout separately from the palettes and does not load layout code from files', () => {
+  expect(parseAppearance('{"conversation":"trace","color":"light"}')).toEqual({ conversation: 'trace', color: 'light' })
+  expect(() => checkThemeDef({ ...ink, level: 'conversation' })).toThrow('conversation styles are built in')
+})

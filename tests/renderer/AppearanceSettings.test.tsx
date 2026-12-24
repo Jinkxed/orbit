@@ -1,5 +1,5 @@
 import { fireEvent, render, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { openSettingsSection } from './settingsPage'
@@ -7,7 +7,7 @@ import { applyAppearance, registerFileThemes } from '../../src/renderer/theme/co
 
 const root = document.documentElement
 /** Opens the settings page when it is not showing, picks its Appearance section, and returns a level's theme list. */
-type Level = 'Color' | 'Text' | 'Icons'
+type Level = 'Color' | 'Text' | 'Icons' | 'Conversation style'
 const themeList = async (level: Level) => {
   const panel = await openSettingsSection('Appearance')
   return within(within(panel).getByRole('group', { name: 'Appearance' })).findByRole('radiogroup', { name: level })
@@ -220,5 +220,101 @@ describe('the Appearance preview', () => {
     // Inert like the rest: its cards' actions are never the board's.
     expect(cards.working.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
     expect(within(preview).queryByRole('button', { name: /^Mark .* done$/ })).toBeNull()
+  })
+})
+
+describe('Appearance without leaving the current view', () => {
+  it.each(['top', 'left'])('changes styles and colors from the icon in %s navigation', async layout => {
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': layout, appearance: '{"color":"slate","text":"paper","icon":"colored"}' } })
+    const view = render(<App bridge={bridge} />)
+    if (layout === 'left') await view.findByRole('navigation', { name: 'Main navigation' })
+    await waitFor(() => expect(root.style.getPropertyValue('--cx-gray-900')).toBe('#1b1e24'))
+    const trigger = await view.findByRole('button', { name: 'Appearance' })
+    expect(trigger.textContent).toBe('')
+    expect(!!trigger.closest('nav')).toBe(layout === 'left')
+    const reads = vi.spyOn(bridge.settings, 'get')
+    fireEvent.click(trigger)
+    expect(reads).not.toHaveBeenCalledWith('appearance')
+    const picker = within(view.getByRole('group', { name: 'Quick appearance' }))
+    expect(picker.getByRole('radio', { name: 'Chat' })).toBeChecked()
+    const writes = vi.spyOn(root.style, 'setProperty')
+    fireEvent.click(picker.getByRole('radio', { name: 'Shell' }))
+    await waitFor(() => expect(root.dataset.conversation).toBe('shell'))
+    expect(writes).not.toHaveBeenCalled()
+    writes.mockRestore()
+    fireEvent.change(picker.getByRole('combobox', { name: 'Color' }), { target: { value: 'light' } })
+    await waitFor(() => expect(root.style.colorScheme).toBe('light'))
+    expect(await stored(bridge)).toEqual({ color: 'light', text: 'paper', icon: 'colored', conversation: 'shell' })
+    fireEvent.keyDown(picker.getByRole('radio', { name: 'Shell' }), { key: 'Escape' })
+    expect(view.queryByRole('group', { name: 'Quick appearance' })).toBeNull()
+    expect(trigger).toHaveFocus()
+    expect(view.queryByRole('tablist', { name: 'Settings sections' })).toBeNull()
+    view.unmount()
+    applyAppearance({})
+    render(<App bridge={createFixtureBridge({ settings: { appearance: JSON.stringify(await stored(bridge)) } })} />)
+    await waitFor(() => expect(root.dataset.conversation).toBe('shell'))
+    expect(await chosen('Conversation style')).toBe('Shell')
+  })
+
+  it('lets the palette replace a hidden text choice with the default it displays', async () => {
+    const bridge = createFixtureBridge({ settings: { appearance: '{"color":"light","text":"dracula"}' } })
+    const view = render(<App bridge={bridge} />)
+    await waitFor(() => expect(root.style.colorScheme).toBe('light'))
+    fireEvent.click(view.getByRole('button', { name: 'Appearance' }))
+    const text = view.getByRole('combobox', { name: 'Text' })
+    expect(text).toHaveDisplayValue('Orbit')
+    expect(text).not.toHaveValue('default')
+    fireEvent.change(text, { target: { value: 'default' } })
+    await waitFor(async () => expect(await stored(bridge)).toEqual({ color: 'light', text: 'default' }))
+  })
+
+  it('honors a switch back to the saved color before the first write completes', async () => {
+    const bridge = createFixtureBridge({ settings: { appearance: '{"color":"light"}' } })
+    const view = render(<App bridge={bridge} />)
+    const panel = await openSettingsSection('Appearance')
+    await waitFor(() => expect(root.style.colorScheme).toBe('light'))
+    const save = vi.spyOn(bridge.settings, 'set')
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Slate' }))
+    fireEvent.click(view.getByRole('button', { name: 'Appearance' }))
+    const color = within(view.getByRole('group', { name: 'Quick appearance' })).getByRole('combobox', { name: 'Color' })
+    expect(color).toHaveValue('slate')
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Light' }))
+    expect(color).toHaveValue('light')
+    await waitFor(() => expect(save).toHaveBeenCalledWith('appearance', '{"color":"light"}'))
+    expect(await stored(bridge)).toEqual({ color: 'light' })
+  })
+
+  it('keeps a color pick still being saved when another picker changes the conversation', async () => {
+    const bridge = createFixtureBridge({ settings: { appearance: '{"text":"paper"}' } })
+    const view = render(<App bridge={bridge} />)
+    const panel = await openSettingsSection('Appearance')
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: 'Paper' })).toBeChecked())
+    const set = bridge.settings.set
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    bridge.settings.set = async (key, value) => {
+      if (key === 'appearance' && value?.includes('slate')) await pending
+      return set(key, value)
+    }
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Slate' }))
+    fireEvent.click(view.getByRole('button', { name: 'Appearance' }))
+    const palette = within(view.getByRole('group', { name: 'Quick appearance' }))
+    fireEvent.click(palette.getByRole('radio', { name: 'Trace' }))
+    release()
+    await waitFor(() => expect(root.dataset.conversation).toBe('trace'))
+    expect(await stored(bridge)).toEqual({ color: 'slate', conversation: 'trace', text: 'paper' })
+  })
+
+  it('keeps the open settings page in sync with the palette without overwriting the new style', async () => {
+    const bridge = createFixtureBridge({ settings: {} })
+    const view = render(<App bridge={bridge} />)
+    const panel = await openSettingsSection('Appearance')
+    fireEvent.click(view.getByRole('button', { name: 'Appearance' }))
+    const palette = view.getByRole('group', { name: 'Quick appearance' })
+    fireEvent.click(within(palette).getByRole('radio', { name: 'Trace' }))
+    await waitFor(() => expect(within(panel).getByRole('radio', { name: 'Trace' })).toBeChecked())
+    fireEvent.pointerDown(panel)
+    fireEvent.click(within(panel).getByRole('radio', { name: 'Paper' }))
+    await waitFor(async () => expect(await stored(bridge)).toEqual({ color: 'default', conversation: 'trace', text: 'paper' }))
   })
 })

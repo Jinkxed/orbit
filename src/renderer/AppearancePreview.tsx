@@ -14,10 +14,8 @@ import { PermissionPicker } from './composer/PermissionPicker'
 import { EffortPicker } from './composer/RunSettings'
 import composer from './composer/SessionComposer.module.css'
 import { inertWhen } from './inert'
-import { Markdown } from './thread/Markdown'
-import { FileChips } from './thread/SentAttachments'
 import thread from './thread/ThreadView.module.css'
-import { UserText } from './thread/ThreadView'
+import { Item } from './thread/ThreadView'
 import styles from './AppearancePreview.module.css'
 
 const SENT = 'Can you tighten the pricing summary before Thursday?'
@@ -121,21 +119,16 @@ function BoardPreview() {
  */
 export const AppearancePreview = memo(function AppearancePreview() {
   return (
-    <section aria-label="Preview" className={styles.preview}>
+    <section aria-label="Preview" data-conversation-preview="" className={styles.preview}>
       <Text variant="body-emphasis-sm" tone="secondary" as="h3">
         Preview
       </Text>
       <BoardPreview />
       <ol className={thread.items} aria-hidden="true" {...inertWhen(true)}>
-        <li className={thread.user}>
-          <div className={thread.userMessage}>
-            <FileChips names={SENT_FILES} className={thread.endImages} />
-            <UserText text={SENT} />
-          </div>
-        </li>
-        <li>
-          <Markdown text={ANSWER} />
-        </li>
+        <Item item={{ kind: 'user', id: 'preview-question', text: SENT, files: SENT_FILES, at: '2026-01-01T10:32:03' }}
+          provider="claude" folder={null} onOpenLink={noop} />
+        <Item item={{ kind: 'assistant', id: 'preview-answer', text: ANSWER, at: '2026-01-01T10:32:18' }}
+          provider="claude" folder={null} onOpenLink={noop} />
         <li>
           <ComposerPreview />
         </li>

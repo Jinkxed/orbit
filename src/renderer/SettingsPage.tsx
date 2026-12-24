@@ -46,7 +46,7 @@ const SECTIONS = [
   },
   {
     value: 'appearance', label: 'Appearance', icon: Palette, fill: true,
-    description: 'Mix color, text and icon themes. Each choice applies immediately across Orbit.',
+    description: 'Choose a conversation style and mix color, text and icon themes. Changes apply immediately.',
   },
   {
     value: 'voice', label: 'Voice', icon: Speech,

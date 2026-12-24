@@ -7,7 +7,7 @@ import { isChromeProvider } from './chrome'
 import { PROVIDER_TRAITS } from './providerTraits'
 import type { Provider } from './types'
 
-export type CapabilityDestination = 'agents' | 'tasks' | 'sites' | 'plugins' | 'delegation' | 'providers' | 'tracker' | 'shifts' | 'general' | 'export'
+export type CapabilityDestination = 'agents' | 'tasks' | 'sites' | 'plugins' | 'delegation' | 'providers' | 'tracker' | 'shifts' | 'general' | 'appearance' | 'export'
 type Owner = 'Orbit' | 'Orbit tool' | 'Orbit plugin' | 'Provider' | 'Local skill'
 type Approval = 'none' | 'scope' | 'review' | 'tracker'
 
@@ -107,6 +107,9 @@ export const CAPABILITIES = [
   feature('recovery', 'Orbit', 'Recover after a restart', 'reconnect resume interrupted delivery retry restore', 'export',
     'Reopen a session and check the last delivery before continuing.', 'Use a recorded Orbit session.',
     'Verify uncertain delivery before resending work.', 'scope', [READ_TOOL]),
+  feature('conversation-style', 'Orbit', 'Change the conversation style', 'appearance palette theme transcript layout chat shell trace timestamps terminal', 'appearance',
+    'Use the palette in either navigation layout to switch between Chat, Shell and Trace.', 'Open Appearance in Orbit on the Mac.',
+    'Styles change the transcript across sessions. Shell does not start a terminal. Trace shows recorded times only.', 'none', [READ_TOOL]),
   feature('context', 'Orbit', 'Carry context into a fork', 'fork branch carry forward context reference notes', 'general',
     'Start a related conversation with context from its parent.', 'Select a session to fork.',
     'Cross-provider notes are partial background data and cannot grant permission.', 'scope', [READ_TOOL]),

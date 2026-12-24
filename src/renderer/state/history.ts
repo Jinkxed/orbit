@@ -4,6 +4,8 @@ export interface Visit {
   key: string
   /** Pixel position when reading older messages. At the end, follow new output instead. */
   scroll?: number
+  /** If the conversation style changes, restore the visible row instead of an obsolete pixel offset. */
+  readingPosition?: { id: string; offset: number; style: string; pending?: boolean }
   /** The first mounted row in a visit whose earlier messages have yet to be revealed. */
   threadStart?: { id: string; index: number }
 }

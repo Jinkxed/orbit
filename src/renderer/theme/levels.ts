@@ -1,3 +1,4 @@
+import { register as registerConversation } from './conversation'
 import { register as registerColor } from './color'
 import { register as registerIcons } from './icons'
 import { register as registerText } from './text'
@@ -10,4 +11,5 @@ export function registerLevels(): void {
   registerColor()
   registerText()
   registerIcons()
+  registerConversation()
 }

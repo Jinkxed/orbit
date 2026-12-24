@@ -1,3 +1,6 @@
+import { activeTheme, onThemeChange } from '../theme/core'
+import { readingPosition, restoreReadingPosition } from './readingPosition'
+import { ConversationPicker } from '../AppearanceButton'
 import { TrackerSessionSettings } from '../TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
@@ -401,13 +404,39 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
       followedAt.current = { top: el.scrollTop, height }
     }
   }, [])
+  // Change only this scroller. A thread behind Settings keeps its layout until it is uncovered.
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || covered) return
+    const sync = () => {
+      const style = activeTheme('conversation')?.id ?? 'chat'
+      if (style === el.dataset.transcript) return
+      const reading = holdFirst.current === false && !atBottom.current
+      const position = reading ? readingPosition(el) : undefined
+      const top = reading ? el.scrollTop : 0
+      el.dataset.transcript = style
+      if (reading) restoreReadingPosition(el, position, top)
+      else place()
+    }
+    sync()
+    return onThemeChange('conversation', sync)
+  }, [covered, place])
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    return () => {
+      if (!el || !visit || visit.scroll === undefined || holdFirst.current !== false) return
+      const position = readingPosition(el)
+      if (position) visit.readingPosition = position
+      else delete visit.readingPosition
+    }
+  }, [visit])
   useLayoutEffect(() => {
     // The observer follows ordinary size changes. Opening and holding an approval need a placement even without one.
     if (!data || holdFirst.current === false) return
     if (holdFirst.current === null && visit?.scroll !== undefined && scrollRef.current) {
       holdFirst.current = false
       atBottom.current = false
-      scrollRef.current.scrollTop = visit.scroll
+      restoreReadingPosition(scrollRef.current, visit.readingPosition, visit.scroll)
     }
     holdFirst.current ??= pendingRef.current !== null
     place()
@@ -797,6 +826,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
                 onClick={() => setTerminalOpen(!terminalOpen)}
               />
             </HoverTooltip>
+            <ConversationPicker settings={bridge.settings} />
             <HoverTooltip content={wide ? 'Standard width' : 'Wide'} focusable={false}>
               <Button
                 hierarchy="ghost"
@@ -872,7 +902,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
             </div>
           )}
           {data && (data.thread || data.shells.length > 0 || failure || data.step) && (
-            <ol className={styles.items} aria-label="Thread">
+            <ol className={styles.items} data-transcript-list="" aria-label="Thread">
               {data.thread && (
                 <RecordedItems
                   items={data.thread.items}
@@ -997,7 +1027,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
             </Text>
           )}
           {open.length > 0 && (
-            <section ref={pendingRef} aria-label="Approvals" className={styles.pending}>
+            <section ref={pendingRef} data-approval-list="" aria-label="Approvals" className={styles.pending}>
               {open.map((p) => (
                 <PendingCard key={p.id} pending={p} folder={pathsFolder} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
@@ -1296,13 +1326,20 @@ const MessagePage = memo(function MessagePage({
   )
 })
 
+/** Local wall time from the provider record. Never infer a missing timestamp from a neighboring message. */
+function clock(at: string | null): string | undefined {
+  if (!at) return undefined
+  const date = new Date(at)
+  return Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 8) : undefined
+}
+
 /** One thread entry. Memoized: reconcile keeps an unchanged item's object across re-reads, so it does not re-render. */
 export const Item = memo(function Item({ item, provider, folder, onOpenLink, onRunCommand }: ItemProps) {
   if (item.kind === 'tools') return <Tools item={item} provider={provider} folder={folder} />
   // Orbit's own line (a speed notice), quieter than the agent's words, where it happened.
   if (item.kind === 'notice') {
     return (
-      <li role="listitem">
+      <li role="listitem" data-thread-message={item.id}>
         <Text variant="body-sm" tone="tertiary" role="note">
           {item.text}
         </Text>
@@ -1311,7 +1348,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
   }
   if (item.kind === 'shell') {
     return (
-      <li role="listitem">
+      <li role="listitem" className={styles.command} data-thread-message={item.id} data-clock={clock(item.at)}>
         <ShellBlock command={item.command} stdout={item.stdout} stderr={item.stderr} />
       </li>
     )
@@ -1320,7 +1357,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
     // Chad's own words show as he typed them, as both apps show them, with the files he attached above them: the
     // images, then the other files by name.
     return (
-      <li role="listitem" className={styles.user} data-thread-message={item.id}>
+      <li role="listitem" className={styles.user} data-thread-message={item.id} data-clock={clock(item.at)}>
         <div className={styles.userMessage}>
           {item.images && item.images.length > 0 && <ImageRow urls={item.images} className={styles.endImages} />}
           {item.imagesOmitted ? (
@@ -1336,7 +1373,7 @@ export const Item = memo(function Item({ item, provider, folder, onOpenLink, onR
   }
   // The agent's words, then the files it sent with them by name (the ChatGPT dot's attachments).
   return (
-    <li role="listitem" data-thread-message={item.id}>
+    <li role="listitem" className={styles.assistant} data-thread-message={item.id} data-clock={clock(item.at)}>
       <Markdown text={item.text} folder={folder} onOpenLink={onOpenLink} onRunCommand={onRunCommand} />
       {item.files && item.files.length > 0 && <FileChips names={item.files} className={styles.agentFiles} />}
     </li>
@@ -1437,7 +1474,7 @@ function Tools({ item, provider, folder }: { item: Extract<ThreadItem, { kind: '
   const summary = useMemo(() => toolsSummary(provider, views), [provider, views])
   const images = useMemo(() => viewedImages(views, folder), [views, folder])
   return (
-    <li role="listitem" className={styles.tools}>
+    <li role="listitem" className={styles.tools} data-thread-message={item.id}>
       <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpen(!open)}>
         <ChevronRight size={14} aria-hidden className={open ? styles.chevronOpen : styles.chevron} />
         <Text variant="body-sm" tone="tertiary" as="span">

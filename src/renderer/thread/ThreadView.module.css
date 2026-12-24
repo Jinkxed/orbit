@@ -28,7 +28,7 @@
      measures line up and the thread does not shift once it starts to scroll. Overlay scrollbars take none. */
   scrollbar-gutter: stable;
   /* Sized for the left-off marker, which sits in the gutter only when the thread is wide enough to have one. */
-  container-type: inline-size;
+  container: transcript / inline-size;
 }
 
 /* Keep pointer hit testing outside a long transcript off its thousands of descendants during edits.
@@ -464,4 +464,126 @@
 /* An explicit load keeps the controls in view so keyboard readers can continue into the new rows. */
 .scroll:has(.history:focus-within) {
   overflow-anchor: none;
+}
+
+/* A single transcript and reading measure across styles. Only the turns and tool lines change.
+   Leave the message DOM intact so a switch keeps selections, expanded tools and local media. */
+:is([data-transcript='shell'], [data-transcript='trace'], :root:is([data-conversation='shell'], [data-conversation='trace']) [data-conversation-preview]) {
+  .items {
+    gap: var(--padding-lg);
+  }
+
+  .user,
+  .assistant {
+    position: relative;
+    display: block;
+    padding-inline-start: var(--padding-2xl);
+    min-width: 0;
+  }
+
+  .user::before,
+  .assistant::before {
+    content: '❯';
+    position: absolute;
+    left: 0;
+    font: 600 15px/var(--type-body-md-line-height) var(--font-mono);
+    color: var(--fg-accent-blue);
+  }
+
+  .assistant::before {
+    content: '✳';
+    color: var(--text-strong);
+  }
+
+  .userMessage {
+    max-width: none;
+    align-items: stretch;
+  }
+
+  .endImages {
+    justify-content: flex-start;
+  }
+
+  .userText,
+  .assistant,
+  .fold,
+  .call {
+    --type-body-md-font-family: var(--font-mono);
+    --type-body-md-size: 15px;
+    --type-body-md-tracking: normal;
+    --type-body-sm-font-family: var(--font-mono);
+    --type-body-sm-tracking: normal;
+    font-variant-ligatures: none;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .userText {
+    padding: 0;
+    border: none;
+    background: none;
+    font-weight: 600;
+    border-radius: 0;
+  }
+
+  .calls {
+    margin-inline-start: var(--padding-2xl);
+    padding-inline-start: var(--padding-md);
+    border-inline-start: var(--border-width-thin) solid var(--border-primary);
+  }
+
+  .mono {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .pending {
+    --border-radius-md: var(--border-radius-sm);
+  }
+}
+
+/* Trace reserves one time gutter per turn, even when a source has no clock. Tool groups stay with
+   their turn. On narrow panes the timestamp moves above the message to keep its text readable. */
+:is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) {
+  .items {
+    --clock-width: 84px;
+    gap: var(--padding-md);
+  }
+
+  .items > :is(.user, .assistant, .command) {
+    position: relative;
+    border-top: var(--border-width-thin) solid var(--border-primary);
+    padding-top: var(--padding-md);
+    padding-inline-start: calc(var(--clock-width) + var(--padding-2xl));
+  }
+
+  .items > .command {
+    padding-inline-start: var(--clock-width);
+  }
+
+  .items > :is(.user, .assistant)::before {
+    left: var(--clock-width);
+  }
+
+  .items > [data-clock]::after {
+    content: attr(data-clock);
+    position: absolute;
+    top: var(--padding-md);
+    left: 0;
+    font: 400 13px/var(--type-body-md-line-height) var(--font-mono);
+    color: var(--fg-secondary);
+  }
+
+  .tools {
+    padding-inline-start: var(--clock-width);
+  }
+}
+
+@container (width < 600px) {
+  :is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) .items {
+    --clock-width: 0px;
+  }
+
+  :is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) .items > [data-clock] {
+    padding-top: calc(var(--padding-md) + var(--type-body-md-line-height));
+  }
 }

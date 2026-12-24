@@ -101,7 +101,7 @@ function wire(bridge: OrbitBridge): void {
     if (e.kind !== 'terminals') return
     for (const [id, live] of lives) if (live.key === e.key && !e.terminals.some((t) => t.id === id)) dropTerminal(bridge, id)
   })
-  onThemeChange(() => {
+  onThemeChange('color', () => {
     const next = terminalTheme()
     const nextFont = monoFont()
     const changed = JSON.stringify(next) !== JSON.stringify(theme)

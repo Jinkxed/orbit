@@ -492,6 +492,7 @@ function threadData(over: Partial<SessionThread> = {}): SessionThread {
 
 function threadBridge(data: SessionThread) {
   const fake = {
+    settings: memorySettings(),
     sessions: {
       previews: async () => [],
       thread: vi.fn(async () => data),
