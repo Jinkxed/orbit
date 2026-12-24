@@ -863,7 +863,7 @@ describe('First-run setup', () => {
     render(<App bridge={bridge} />)
     await board()
     fireEvent.click(screen.getByRole('tab', { name: 'Sites' }))
-    fireEvent.click((await screen.findAllByRole('button', { name: /^More actions for / }))[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage Renewal pricing one-pager' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     expect(document.body.style.pointerEvents).toBe('none')

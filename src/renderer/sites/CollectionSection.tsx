@@ -1,23 +1,23 @@
-import { Button, HoverTooltip, Input, Text, ToggleGroup, useDropdown } from '@orbit/design-system'
-import { Globe, LoaderCircle, MoreHorizontal } from 'lucide-react'
-import { type RefObject, useEffect, useRef, useState } from 'react'
-import { type CollectionSite, type SiteCollection, shownAddress, siteGroupKey, titleEditable } from '../../shared/siteCollections'
-import { formatWhen } from '../../shared/status'
+import { Dropdown, Input, Text, ToggleGroup, useDropdown } from '@orbit/design-system'
+import { Globe, LoaderCircle } from 'lucide-react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type CollectionSite, type SiteCollection, siteGroupKey, titleEditable } from '../../shared/siteCollections'
 import { agoWords } from '../agents/words'
 import { ColumnHead } from '../board/status'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
-import { useCopy } from '../state/useCopy'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { ChangeAddress } from './ChangeAddress'
 import own from './Collections.module.css'
-import { litClass, RowError, type RowDrag, rowClass, SiteLinks } from './SiteRow'
+import { byTitle } from './siteOrder'
+import { litClass, PublishedRow, type RowDrag } from './SiteRow'
 import styles from './Sites.module.css'
 
 export interface CollectionSectionProps {
   collection: SiteCollection
+  alphabetical?: boolean
   now: number
   /** Opens a site's address in the browser; rejects with why. */
   onOpen(key: string): Promise<unknown>
@@ -53,25 +53,29 @@ function headNote(c: SiteCollection, now: number): string {
 
 /**
  * One site collection (an MCP server's sites, through the CLI that has it): its head with the count, how fresh it is
- * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, newest first, less those
+ * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, in the chosen order, less those
  * in one of Chad's groups. A collection that could not be read says why in its rows' place, above the list it kept.
  * Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, grouped, rowDrag, drop }: CollectionSectionProps) {
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, alphabetical = false, grouped, rowDrag, drop }: CollectionSectionProps) {
   const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
-  const listed = grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites
+  const listed = useMemo(() => grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites, [c, grouped])
   // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
   const revealsOther = c.hasMine && chosen === 'mine' && listed.some((s) => s.key === reveal && s.mine !== true)
   useEffect(() => {
     if (revealsOther) setChosen('everyone')
   }, [revealsOther])
   const whose = revealsOther ? 'everyone' : chosen
-  const rows = c.hasMine && whose === 'mine' ? listed.filter((s) => s.mine === true) : listed
+  const rows = useMemo(() => {
+    const visible = c.hasMine && whose === 'mine' ? listed.filter((s) => s.mine === true) : listed
+    return alphabetical ? visible.toSorted(byTitle) : visible
+  }, [listed, c.hasMine, whose, alphabetical])
   const sectionRef = useRef<HTMLElement>(null)
   const address = useChangeAddress(onChangeAddress, sectionRef, () => c)
   return (
     <section ref={sectionRef} {...drop?.props} aria-label={c.label} className={litClass(styles.section, drop, styles.dropSection)}>
       <ColumnHead
+        className={styles.sectionHead}
         icon={
           <span className={`${styles.sectionMark} ${own.quiet}`}>
             <Globe size={14} aria-hidden />
@@ -154,12 +158,7 @@ export function useChangeAddress(
   return { open: (site: CollectionSite, collection: SiteCollection) => setOf({ collectionKey: collection.key, id: site.id }), dialog }
 }
 
-/**
- * One site of a collection on one line, in the Sites page's columns: its title, its address, whose it is (when not the
- * caller's), when it last changed, then Copy link, Open and a menu of the changes its collection offers. Change title
- * edits in place (Enter saves, Escape cancels); Change address asks for its dialog (useChangeAddress); a change being saved shows a spinner
- * where the menu was; a refusal shows the server's sentence under the row. It lists the same in one of Chad's groups.
- */
+/** Only offer edits supported by this collection and site, including when it appears in a group. */
 export function CollectionRow({
   site,
   collection: c,
@@ -179,10 +178,7 @@ export function CollectionRow({
   /** Opens Change address for this site. */
   onChangeAddress(): void
 } & RowDrag) {
-  // Open and a change are apart: an Open under way neither hides the menu nor reads as saving.
-  const opening = useAction()
   const changing = useAction()
-  const { copied, copy } = useCopy(site.url ?? '')
   const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(c.key, site.id, title)))
   const more = useDropdown<HTMLButtonElement>()
   const items: MenuItem[] = [
@@ -190,60 +186,38 @@ export function CollectionRow({
     ...(c.canChangeAddress && site.name !== null ? [{ label: 'Change address', onSelect: onChangeAddress }] : []),
     ...(onLeave ? [{ label: 'Remove from group', onSelect: () => void changing.run(onLeave) }] : []),
   ]
-  const owner = site.mine === false && site.owner ? site.owner : ''
+  const owner = site.mine === false && site.owner
   return (
-    <li {...(edit.editing ? {} : drag)} {...drop?.props} className={rowClass(drop)} aria-label={site.title} data-land-key={site.key}>
-      <div className={styles.line}>
-        <span className={styles.name}>
-          <span className={styles.mark}>
-            <Globe size={14} aria-hidden />
-          </span>
-          {edit.editing ? (
-            <Input {...edit.inputProps} aria-label={`Title of ${site.title}`} />
-          ) : (
-            <Text variant="body-md" as="span" tone="primary" className={styles.clip} title={site.title}>
-              {site.title}
-            </Text>
-          )}
-        </span>
-        <Text variant="body-sm" tone="tertiary" as="span" className={styles.clip} title={site.url ?? undefined}>
-          {site.url ? shownAddress(site.url) : 'No address'}
-        </Text>
-        <Text variant="body-sm" tone="tertiary" as="span" className={styles.clip} title={owner || undefined}>
-          {owner}
-        </Text>
-        <Text variant="body-sm" tone="tertiary" as="span" className={styles.clip} title={formatWhen(site.updatedAt, now)}>
-          Updated {agoWords(site.updatedAt, now)}
-        </Text>
-        <span className={styles.actions}>
-          {site.url && <SiteLinks siteKey={site.key} title={site.title} copied={copied} busy={opening.busy} onCopy={copy} onOpen={() => void opening.run(() => onOpen(site.key))} />}
-          {changing.busy ? (
-            <span className={own.more} role="status" aria-label={`Saving ${site.title}`}>
+    <PublishedRow
+      site={site}
+      now={now}
+      onOpen={onOpen}
+      drag={drag}
+      drop={drop}
+      editError={changing.error}
+      editor={edit.editing ? <Input {...edit.inputProps} aria-label={`Title of ${site.title}`} /> : undefined}
+      detail={owner && <span className={styles.clip} title={owner}>By <span>{owner}</span></span>}
+      menu={(items.length > 0 || changing.busy) && (
+        <div ref={more.rootRef} className={dialogStyles.menuRoot}>
+          {changing.busy && (
+            <span className={own.saving} role="status" aria-label={`Saving ${site.title}`}>
               <LoaderCircle size={14} className={styles.spinning} aria-hidden />
             </span>
-          ) : (
-            items.length > 0 && (
-              <div ref={more.rootRef} className={dialogStyles.menuRoot}>
-                <HoverTooltip content="More" focusable={false}>
-                  <Button
-                    ref={more.triggerRef}
-                    hierarchy="ghost"
-                    size="xs"
-                    iconOnly
-                    startIcon={<MoreHorizontal />}
-                    aria-label={`More actions for ${site.title}`}
-                    aria-haspopup="menu"
-                    aria-expanded={more.open}
-                    onClick={() => more.setOpen(!more.open)}
-                  />
-                </HoverTooltip>
-                {more.open && <MenuList label={`Actions for ${site.title}`} items={items} onClose={more.close} className={own.menu} />}
-              </div>
-            )
           )}
-        </span>
-      </div>
-      <RowError error={changing.error ?? opening.error} copied={copied} />
-    </li>
+          <Dropdown
+            ref={more.triggerRef}
+            size="xs"
+            label="Manage"
+            aria-label={`Manage ${site.title}`}
+            disabled={changing.busy}
+            aria-hidden={changing.busy || undefined}
+            aria-haspopup="menu"
+            aria-expanded={more.open}
+            onClick={() => more.setOpen(!more.open)}
+          />
+          {more.open && <MenuList label={`Actions for ${site.title}`} items={items} onClose={more.close} className={own.menu} />}
+        </div>
+      )}
+    />
   )
 }

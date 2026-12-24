@@ -2,6 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import { useEffect, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import * as siteOrder from '../../src/renderer/sites/siteOrder'
 import { Sites } from '../../src/renderer/sites/Sites'
 import type { SitesProps } from '../../src/renderer/sites/Sites'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
@@ -140,6 +141,34 @@ const GROUPED: SiteLayout = {
 }
 
 describe('Site groups', () => {
+  it('sorts each section locally, preserving group membership and the original recent order', async () => {
+    const sites = {
+      ...SITE_LIST,
+      sites: [...SITE_LIST.sites, artifact('a3', 'Agenda', 120)],
+      collections: [{ ...ACME, sites: [teamSite('plan', 'Project plan', 3), teamSite('notes', 'Team notes', 90), teamSite('access', 'Access', 120)] }],
+    }
+    await renderHarness(GROUPED, { sites })
+    const order = () => ['Launch', 'Acme Sites', 'Claude artifacts'].map(rowNames)
+    const recent = [['Project plan', 'Liability table'], ['Team notes', 'Access'], ['Offsite agenda', 'Agenda']]
+    expect(order()).toEqual(recent)
+    const compare = vi.spyOn(siteOrder, 'byTitle')
+    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
+    expect(order()).toEqual([['Liability table', 'Project plan'], ['Access', 'Team notes'], ['Agenda', 'Offsite agenda']])
+    // Each section has two rows. Check the pairs without relying on the engine's comparison order.
+    const pairs = compare.mock.calls.map(([a, b]) => [a.title, b.title].sort().join('|'))
+    expect(new Set(pairs)).toEqual(new Set(recent.map((names) => names.toSorted().join('|'))))
+    compare.mockClear()
+    const dataTransfer = dt()
+    fireEvent.dragStart(row('Access'), { dataTransfer })
+    fireEvent.dragOver(row('Agenda'), { dataTransfer })
+    expect(row('Agenda').className).toContain('dropOn')
+    fireEvent.dragEnd(row('Access'), { dataTransfer })
+    expect(compare).not.toHaveBeenCalled()
+    compare.mockRestore()
+    fireEvent.click(screen.getByRole('radio', { name: 'Recent' }))
+    expect(order()).toEqual(recent)
+  })
+
   it('drops a site on another in no group to make a group of the two, first on the page, its name open for typing', async () => {
     const bridge = await renderHarness()
     expect(sectionNames()).toEqual(['Acme Sites', 'Claude artifacts', 'ChatGPT Sites'])
@@ -175,7 +204,7 @@ describe('Site groups', () => {
     // The collection keeps only the site in no group.
     expect(rowNames('Acme Sites')).toEqual(['Team notes'])
 
-    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'More actions for Launch plan' }))
+    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'Manage Launch plan' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Change title' }))
     const title = within(row('Launch plan')).getByRole('textbox', { name: 'Title of Launch plan' })
     fireEvent.change(title, { target: { value: 'Launch plan v2' } })
@@ -186,7 +215,7 @@ describe('Site groups', () => {
   it('changes a grouped collection site’s address through its dialog, then focuses its Copy link', async () => {
     const onChangeAddress = vi.fn(async () => {})
     await renderHarness(GROUPED, { onChangeAddress })
-    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'More actions for Launch plan' }))
+    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'Manage Launch plan' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog')
     const field = within(dialog).getByRole('textbox')
@@ -262,7 +291,7 @@ describe('Site groups', () => {
     expect(within(region('ChatGPT Sites')).queryByText('Every site here is in a group')).not.toBeInTheDocument()
     expect(rowNames('Pricing')).toEqual(['Launch plan', 'Liability table'])
     // A collection site leaves from its More menu.
-    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'More actions for Launch plan' }))
+    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'Manage Launch plan' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remove from group' }))
     await waitFor(() => expect(sectionNames()).toEqual(['Acme Sites', 'Claude artifacts', 'ChatGPT Sites']))
     // Rows in no group offer no such action.
@@ -272,7 +301,7 @@ describe('Site groups', () => {
   it('does not drag a collection row while its title field is open, so a drag there selects text', async () => {
     await renderHarness(GROUPED)
     expect(row('Team notes')).toHaveAttribute('draggable', 'true')
-    fireEvent.click(within(row('Team notes')).getByRole('button', { name: 'More actions for Team notes' }))
+    fireEvent.click(within(row('Team notes')).getByRole('button', { name: 'Manage Team notes' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Change title' }))
     expect(within(row('Team notes')).getByRole('textbox', { name: 'Title of Team notes' })).toBeInTheDocument()
     expect(row('Team notes')).not.toHaveAttribute('draggable')

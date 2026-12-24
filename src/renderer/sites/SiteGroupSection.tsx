@@ -44,6 +44,7 @@ export function SiteGroupSection({ group, count, children, onRename, onDissolve,
   return (
     <section {...drop?.props} aria-label={group.label} className={litClass(styles.section, drop, styles.dropOn)}>
       <ColumnHead
+        className={styles.sectionHead}
         icon={<Layers size={14} aria-hidden className={styles.groupMark} />}
         label={
           edit.editing ? (

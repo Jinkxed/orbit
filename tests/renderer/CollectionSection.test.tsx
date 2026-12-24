@@ -92,7 +92,7 @@ describe('CollectionSection', () => {
   it('offers only the changes its collection has, Change address only on sites with a name, and no menu with neither', () => {
     const { section } = renderSection({ hasMine: false })
     const menuOf = (title: string) => {
-      fireEvent.click(within(section).getByRole('button', { name: `More actions for ${title}` }))
+      fireEvent.click(within(section).getByRole('button', { name: `Manage ${title}` }))
       const items = within(screen.getByRole('menu')).getAllByRole('menuitem').map((m) => m.textContent)
       fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
       return items
@@ -103,20 +103,20 @@ describe('CollectionSection', () => {
 
   it('offers no Change title for a title too long to send back whole', () => {
     const { section } = renderSection({ hasMine: false, sites: [site('a', { title: 'T'.repeat(10_001) })] })
-    fireEvent.click(within(section).getByRole('button', { name: /^More actions for T+$/ }))
+    fireEvent.click(within(section).getByRole('button', { name: /^Manage T+$/ }))
     expect(within(screen.getByRole('menu')).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Change address'])
   })
 
   it('has no menu when the collection offers no change', () => {
     const { section } = renderSection({ canChangeTitle: false, canChangeAddress: false })
-    expect(within(section).queryByRole('button', { name: /More actions/ })).toBeNull()
+    expect(within(section).queryByRole('button', { name: /Manage/ })).toBeNull()
   })
 
   it('changes a title in place: Enter saves through the collection, Escape cancels, a refusal shows under the row', async () => {
     const onChangeTitle = vi.fn().mockRejectedValueOnce(new Error('That title is not allowed here.')).mockResolvedValue(undefined)
     const { section } = renderSection({}, { onChangeTitle })
     const begin = () => {
-      fireEvent.click(within(section).getByRole('button', { name: 'More actions for Site a' }))
+      fireEvent.click(within(section).getByRole('button', { name: 'Manage Site a' }))
       fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change title' }))
       return within(section).getByRole('textbox', { name: 'Title of Site a' })
     }
@@ -135,7 +135,7 @@ describe('CollectionSection', () => {
   it('changes an address after a warning and an explicit confirm, previews the new address, then focuses Copy link', async () => {
     const onChangeAddress = vi.fn().mockResolvedValue(undefined)
     const { section } = renderSection({}, { onChangeAddress })
-    fireEvent.click(within(section).getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     expect(within(dialog).getByText('The old link will stop working. Anyone who has it will need the new one.')).toBeInTheDocument()
@@ -153,7 +153,7 @@ describe('CollectionSection', () => {
     const onChangeAddress = vi.fn().mockResolvedValue(undefined)
     const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn() }
     const { rerender } = render(<CollectionSection collection={collection({ addressBreaksLinks: false })} now={NOW} onChangeAddress={onChangeAddress} {...handlers} />)
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     expect(within(dialog).getByText('The old link keeps working.')).toBeInTheDocument()
@@ -172,7 +172,7 @@ describe('CollectionSection', () => {
     const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn(), onChangeAddress }
     const renamed = (name: string) => collection({ sites: [site('a', { name, url: `https://${name}.sites.example.test/` })] })
     const { rerender } = render(<CollectionSection collection={renamed('plan-a')} now={NOW} {...handlers} />)
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     rerender(<CollectionSection collection={renamed('plan-new')} now={NOW} {...handlers} />)
@@ -190,7 +190,7 @@ describe('CollectionSection', () => {
   it('closes for good when its site stops listing: listed again, the dialog does not reopen by itself', async () => {
     const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn(), onChangeAddress: vi.fn() }
     const { rerender } = render(<CollectionSection collection={collection()} now={NOW} {...handlers} />)
-    fireEvent.click(screen.getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     await screen.findByRole('dialog', { name: 'Change address' })
     rerender(<CollectionSection collection={collection({ sites: [site('b', { mine: false, owner: 'Dana' })] })} now={NOW} {...handlers} />)
@@ -202,7 +202,7 @@ describe('CollectionSection', () => {
   it("keeps the dialog open with the server's sentence when the change is refused, and says the link survives when it does", async () => {
     const onChangeAddress = vi.fn().mockRejectedValue(new Error('The address launch is taken.'))
     const { section } = renderSection({ addressBreaksLinks: false }, { onChangeAddress })
-    fireEvent.click(within(section).getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     expect(within(dialog).getByText('The old link keeps working.')).toBeInTheDocument()
@@ -226,7 +226,7 @@ describe('CollectionSection, opening and the CLI', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Open Site a' }))
     expect(within(section).getByRole('button', { name: 'Open Site a' })).toBeDisabled()
     expect(within(section).queryByRole('status')).toBeNull()
-    expect(within(section).getByRole('button', { name: 'More actions for Site a' })).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Manage Site a' })).toBeInTheDocument()
     done()
     await waitFor(() => expect(within(section).getByRole('button', { name: 'Open Site a' })).toBeEnabled())
   })
@@ -261,22 +261,22 @@ describe('CollectionSection while changing', () => {
     let done!: () => void
     const onChangeTitle = vi.fn(() => new Promise<void>((r) => (done = r)))
     const { section } = renderSection({ hasMine: false }, { onChangeTitle })
-    fireEvent.click(within(section).getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change title' }))
     const field = within(section).getByRole('textbox', { name: 'Title of Site a' })
     fireEvent.change(field, { target: { value: 'New' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     expect(within(section).getByRole('status', { name: 'Saving Site a' })).toBeInTheDocument()
-    expect(within(section).queryByRole('button', { name: 'More actions for Site a' })).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Manage Site a' })).toBeNull()
     done()
-    await waitFor(() => expect(within(section).getByRole('button', { name: 'More actions for Site a' })).toBeInTheDocument())
+    await waitFor(() => expect(within(section).getByRole('button', { name: 'Manage Site a' })).toBeInTheDocument())
   })
 
   it('keeps the address dialog open on Escape while the change is saved, and shows how it ended', async () => {
     let refuse!: (err: Error) => void
     const onChangeAddress = vi.fn(() => new Promise<void>((_r, reject) => (refuse = reject)))
     const { section } = renderSection({}, { onChangeAddress })
-    fireEvent.click(within(section).getByRole('button', { name: 'More actions for Site a' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Manage Site a' }))
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change address' })
     fireEvent.change(within(dialog).getByLabelText('Address name'), { target: { value: 'plan-z' } })

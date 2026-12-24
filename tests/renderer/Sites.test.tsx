@@ -145,6 +145,7 @@ describe('Sites', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy link to Pricing tiers' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://pricing.team.chatgpt.site'))
 
+    expect(await screen.findByRole('button', { name: 'Copied link to Pricing tiers' })).toHaveTextContent('Copied')
     writeText.mockRejectedValueOnce(new Error('denied'))
     fireEvent.click(screen.getByRole('button', { name: 'Copy link to Liability table' }))
     const row = within(region('Claude artifacts')).getByRole('listitem', { name: 'Liability table' })
@@ -200,6 +201,7 @@ describe('Sites', () => {
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['sites store unreadable'])
     const button = screen.getByRole('button', { name: 'Refresh sites' })
     expect(button).toHaveAttribute('aria-busy', 'false')
+    expect(button).toHaveTextContent(/^Refresh$/)
     fireEvent.click(button)
     expect(onRefresh).toHaveBeenCalledTimes(1)
     first.view.unmount()
@@ -207,6 +209,7 @@ describe('Sites', () => {
     // While the arrival fetch runs, an empty list is not yet "nothing": no empty line until it settles.
     const fetching = renderSites({ sites: { sites: [], problems: [], collections: [], collectionProblems: [] }, fetching: true })
     expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveTextContent(/^Refresh$/)
     expect(screen.queryByText('No published sites yet.')).toBeNull()
     fetching.view.rerender(
       <OpenExternal.Provider value={vi.fn()}>
@@ -434,6 +437,14 @@ describe('the Sites tab in the app', () => {
     ])
     expect(rowNames('ChatGPT Sites')).toEqual(['Pricing tier comparison', 'Docs site dark mode preview', 'Clause comparison table', 'Launch FAQ'])
 
+    const reads = vi.spyOn(bridge.sites, 'list')
+    const refresh = vi.spyOn(bridge.sites, 'refresh')
+    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
+    expect(rowNames('ChatGPT Sites')).toEqual(['Clause comparison table', 'Docs site dark mode preview', 'Launch FAQ', 'Pricing tier comparison'])
+    fireEvent.click(screen.getByRole('radio', { name: 'Recent' }))
+    expect(reads).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+
     fireEvent.click(screen.getByRole('button', { name: 'Open Pricing tier comparison' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers'))
 
@@ -449,7 +460,11 @@ describe('the Sites tab in the app', () => {
     expect(rowNames('Fieldnotes Sites')).toEqual(['Renewal pricing one-pager', 'Q4 launch microsite', 'Customer onboarding guide'])
     const changeTitle = vi.spyOn(bridge.sites, 'changeTitle')
     const pricing = within(region('Fieldnotes Sites')).getByRole('listitem', { name: 'Q4 launch microsite' })
-    fireEvent.click(within(pricing).getByRole('button', { name: 'More actions for Q4 launch microsite' }))
+    const manage = within(pricing).getByRole('button', { name: 'Manage Q4 launch microsite' })
+    expect(manage).toHaveTextContent('Manage')
+    expect(within(pricing).getByRole('button', { name: 'Copy link to Q4 launch microsite' })).toHaveTextContent('Copy link')
+    expect(within(pricing).getByRole('button', { name: 'Open Q4 launch microsite' })).toHaveTextContent('Open')
+    fireEvent.click(manage)
     fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Change title' }))
     const field = within(pricing).getByRole('textbox', { name: 'Title of Q4 launch microsite' })
     fireEvent.change(field, { target: { value: 'Q4 launch site' } })

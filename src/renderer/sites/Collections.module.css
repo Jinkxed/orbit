@@ -5,14 +5,17 @@
   color: var(--fg-tertiary);
 }
 
-/* The menu button's slot, which holds a spinner while a change is saved, so the row never shifts. */
-.more {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  width: var(--size-height-standard-xs);
-  height: var(--size-height-standard-xs);
+/* Keep the trigger's exact footprint while saving. */
+.saving {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   color: var(--fg-tertiary);
+}
+
+.saving + button {
+  visibility: hidden;
 }
 
 .menu {

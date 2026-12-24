@@ -10,10 +10,11 @@ import styles from './Search.module.css'
 export const SearchContext = createContext<SearchBarProps | null>(null)
 
 /** The opener owns the dialog so a live scope (including its navigation callbacks) follows its source. */
-export function SearchButton({ scope, openGlobalRef, children }: {
+export function SearchButton({ scope, openGlobalRef, children, showLabel }: {
   scope?: SearchScope
   openGlobalRef?: Ref<() => void>
   children?: string
+  showLabel?: boolean
 }) {
   const context = useContext(SearchContext)
   const [open, setOpen] = useState<'scoped' | 'global' | null>(null)
@@ -33,8 +34,10 @@ export function SearchButton({ scope, openGlobalRef, children }: {
       {children ? (
         <button type="button" className={styles.folder} aria-haspopup="dialog" aria-label={title} onClick={openFromButton}>{children}</button>
       ) : (
-        <Button hierarchy="ghost" size={scope ? 'xs' : 'sm'} iconOnly startIcon={<Search />}
-          aria-label={label} aria-haspopup="dialog" aria-keyshortcuts={openGlobalRef ? 'Meta+K Control+K' : undefined} title={title} onClick={openFromButton} />
+        <Button hierarchy={showLabel ? 'secondary' : 'ghost'} size={scope && !showLabel ? 'xs' : 'sm'} iconOnly={!showLabel} startIcon={<Search />}
+          aria-label={label} aria-haspopup="dialog" aria-keyshortcuts={openGlobalRef ? 'Meta+K Control+K' : undefined} title={title} onClick={openFromButton}>
+          {showLabel && label}
+        </Button>
       )}
       {open && (
         <Dialog.Root open onOpenChange={(showing) => { if (!showing) setOpen(null) }}>
