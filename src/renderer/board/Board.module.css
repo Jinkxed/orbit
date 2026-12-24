@@ -455,6 +455,7 @@
 }
 
 /* Compensate for the inset in the Orbit artwork and the shorter Anthropic wordmark. */
+.host img,
 .agentFilters > :first-child img { scale: 1.4; }
 .agentFilters [data-host='claude'] svg { scale: 1.18; }
 .agentFilters [aria-pressed='true'] { background: var(--bg-interactive-ghost-focus); }
