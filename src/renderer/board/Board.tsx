@@ -1,6 +1,7 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
-import { Text } from '@orbit/design-system'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { History, ListTodo } from 'lucide-react'
+import { HoverTooltip, Text } from '@orbit/design-system'
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, groupCardKey, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -44,6 +45,8 @@ export interface BoardProps {
   /** Previous work folded to a strip (usePreviousFold, kept by the shell so a return to the board neither re-reads
    * nor flashes). Without it the column cannot fold. */
   fold?: PreviousFold
+  /** The shell keeps the drawer selection when opening a task and returning to Home. */
+  tasks?: { selected: boolean; select(value: boolean): void; count: number; content: ReactNode }
   /** The order each host filter last showed its cards in (useBoardOrder, kept by the shell so it outlives the board).
    * Without it the board keeps its own, lost when it unmounts. */
   order?: BoardOrder
@@ -133,6 +136,7 @@ export function Board({
   sessionExtensions,
   onViewShift,
   fold,
+  tasks,
   order,
   layout = EMPTY_LAYOUT,
   board = NO_BOARD,
@@ -207,13 +211,16 @@ export function Board({
   // card the filter hides brings back every host, and then sits where the whole board puts it. The flash waits until its
   // card is on the page; a card no longer on the board at all is let go quietly.
   const focused = focus && index.byKey.get(focus.cardKey)
-  const focusShown = !!focused && !(focused.column === 'previous' && previousFolded)
+  const focusShown = !!focused && !(focused.column === 'previous' && (previousFolded || tasks?.selected))
   useEffect(() => {
     if (!focus || focusShown) return
     const card = focused ?? (host === null ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
     if (!card) return onFocused()
     if (!focused) setHost(null)
-    if (card.column === 'previous' && previousFolded) fold?.onChange(false)
+    if (card.column === 'previous') {
+      if (tasks?.selected) tasks.select(false)
+      if (previousFolded) fold?.onChange(false)
+    }
   }, [focus]) // eslint-disable-line react-hooks/exhaustive-deps
   // An unfold that could not be saved leaves the card folded away: the focus is let go, so no later unfold flashes it.
   useEffect(() => {
@@ -231,87 +238,132 @@ export function Board({
       <div className={styles.board} style={{ gridTemplateColumns: BOARD_COLUMNS.map((c) => (c.column === 'previous' && previousFolded ? 'auto' : 'minmax(200px, 1fr)')).join(' ') }}>
         {BOARD_COLUMNS.map((col, i) => {
           const inColumn = index.columns[col.column]
-          if (col.column === 'previous' && previousFolded)
+          const previous = col.column === 'previous'
+          const drawer = previous ? tasks : undefined
+          const label = drawer?.selected ? 'Tasks' : col.label
+          if (previous && previousFolded) {
+            const expand = (showTasks: boolean) => {
+              drawer?.select(showTasks)
+              setFolded(false)
+            }
             return (
-              <FoldedColumn key={col.column} column={col.column} label={col.label} count={inColumn.length} autoFocus={refocus} onExpand={() => setFolded(false)} />
+              <div key={col.column} className={styles.folded}>
+                <FoldedColumn icon={<ColumnIcon column="previous" />} label={col.label} count={inColumn.length}
+                  autoFocus={refocus && !drawer?.selected} onExpand={() => expand(false)} />
+                {drawer && <FoldedColumn icon={<ListTodo size={14} aria-hidden />} label="Tasks" count={drawer.count}
+                  autoFocus={refocus && drawer.selected} onExpand={() => expand(true)} />}
+              </div>
             )
+          }
           const space = drag.target({ kind: 'column', column: col.column })
-          // The last head holds the host filter, at the columns' top right; Previous work's holds its collapse.
           const action =
             i === BOARD_COLUMNS.length - 1 ? (
               <HostFilter host={host} onChange={setHost} />
-            ) : fold && col.column === 'previous' ? (
-              <FoldButton label={`Collapse ${col.label}`} autoFocus={refocus} onClick={() => setFolded(true)} />
+            ) : fold && previous ? (
+              <FoldButton label={`Collapse ${label}`} autoFocus={refocus} onClick={() => setFolded(true)} />
             ) : undefined
           return (
-            <section key={col.column} aria-label={col.label} className={styles.column}>
-              <ColumnHead
-                icon={<ColumnIcon column={col.column} spin={inColumn.some((c) => placementLook(c).spin)} />}
-                label={col.label}
-                count={inColumn.length}
-                action={action}
-              />
-              <ul {...space.props} data-board-column={col.column} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
-                {inColumn.map((c) => {
-                  if (c.kind === 'group') {
-                    const target = drag.target({ kind: 'group', groupId: c.group.id })
+            <section key={col.column} aria-label={label} className={styles.column}>
+              {drawer ? (
+                <div className={`${styles.columnHead} ${styles.drawerHead}`}>
+                  <div role="group" data-drawer-switch="" aria-label="Home drawer" className={styles.switcher}>
+                    <DrawerChoice label={col.label} icon={<History size={14} />} count={inColumn.length}
+                      selected={!drawer.selected} onClick={() => drawer.select(false)} />
+                    <DrawerChoice label="Tasks" icon={<ListTodo size={14} />} count={drawer.count}
+                      selected={drawer.selected} onClick={() => drawer.select(true)} />
+                  </div>
+                  {action}
+                </div>
+              ) : (
+                <ColumnHead
+                  icon={<ColumnIcon column={col.column} spin={inColumn.some((c) => placementLook(c).spin)} />}
+                  label={col.label}
+                  count={inColumn.length}
+                  action={action}
+                />
+              )}
+              {drawer?.selected ? drawer.content : (
+                <ul {...space.props} data-board-column={col.column} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
+                  {inColumn.map((c) => {
+                    if (c.kind === 'group') {
+                      const target = drag.target({ kind: 'group', groupId: c.group.id })
+                      return (
+                        <GroupCard
+                          key={c.key}
+                          card={c}
+                          now={now}
+                          naming={naming === c.group.id}
+                          onNamed={() => setNaming(null)}
+                          board={board}
+                          onView={onViewSession}
+                          onApprove={onApprove}
+                          sessionExtensions={sessionExtensions}
+                          onOpen={onOpenOutside}
+                          onSetDone={handlers.onSetDone}
+                          dropProps={target.props}
+                          dropActive={target.active}
+                          memberDrag={(row) => drag.source(row, c.group.id)}
+                        />
+                      )
+                    }
+                    const { row, children, waitingOn, ownPlacement } = c.family
+                    // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
+                    // groups onto it.
+                    const target = c.lead ? null : drag.target({ kind: 'session', row })
                     return (
-                      <GroupCard
+                      <SessionCard
                         key={c.key}
-                        card={c}
+                        row={row}
+                        sideSessions={children}
+                        waitingOn={waitingOn}
+                        column={c.column}
+                        reason={c.reason}
+                        unseen={c.unseen}
+                        done={ownPlacement.done}
+                        cardDone={c.done}
+                        activeAt={new Date(c.at).toISOString()}
+                        ownPlacement={ownPlacement}
+                        background={c.background}
+                        jobs={c.jobs}
                         now={now}
-                        naming={naming === c.group.id}
-                        onNamed={() => setNaming(null)}
-                        board={board}
-                        onView={onViewSession}
-                        onApprove={onApprove}
+                        {...handlers}
+                        onApprove={onApprove && handlers.onApprove}
+                        onViewShift={onViewShift && handlers.onViewShift}
+                        onRename={onRenameRow && handlers.onRename}
                         sessionExtensions={sessionExtensions}
-                        onOpen={onOpenOutside}
-                        onSetDone={handlers.onSetDone}
-                        dropProps={target.props}
-                        dropActive={target.active}
-                        memberDrag={(row) => drag.source(row, c.group.id)}
+                        pinned={c.pinned}
+                        // A session card on the board is in no group: grouped sessions sit on their group's card.
+                        dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
+                        dropActive={target?.active}
+                        polling={dotPolling && c.lead}
                       />
                     )
-                  }
-                  const { row, children, waitingOn, ownPlacement } = c.family
-                  // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
-                  // groups onto it.
-                  const target = c.lead ? null : drag.target({ kind: 'session', row })
-                  return (
-                    <SessionCard
-                      key={c.key}
-                      row={row}
-                      sideSessions={children}
-                      waitingOn={waitingOn}
-                      column={c.column}
-                      reason={c.reason}
-                      unseen={c.unseen}
-                      done={ownPlacement.done}
-                      cardDone={c.done}
-                      activeAt={new Date(c.at).toISOString()}
-                      ownPlacement={ownPlacement}
-                      background={c.background}
-                      jobs={c.jobs}
-                      now={now}
-                      {...handlers}
-                      onApprove={onApprove && handlers.onApprove}
-                      onViewShift={onViewShift && handlers.onViewShift}
-                      onRename={onRenameRow && handlers.onRename}
-                      sessionExtensions={sessionExtensions}
-                      pinned={c.pinned}
-                      // A session card on the board is in no group: grouped sessions sit on their group's card.
-                      dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
-                      dropActive={target?.active}
-                      polling={dotPolling && c.lead}
-                    />
-                  )
-                })}
-              </ul>
+                  })}
+                </ul>
+              )}
             </section>
           )
         })}
       </div>
     </div>
+  )
+}
+
+function DrawerChoice({ label, icon, count, selected, onClick }: {
+  label: string
+  icon: ReactNode
+  count: number
+  selected: boolean
+  onClick(): void
+}) {
+  const countId = useId()
+  return (
+    <HoverTooltip content={label} focusable={false}>
+      <button type="button" aria-label={`Show ${label}`} aria-describedby={selected ? countId : undefined} aria-pressed={selected} onClick={onClick}>
+        {icon}
+        <span>{label}</span>
+        {selected && <span id={countId}>{count}</span>}
+      </button>
+    </HoverTooltip>
   )
 }

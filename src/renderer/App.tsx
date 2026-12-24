@@ -29,9 +29,10 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { CSSProperties, ReactNode, Ref, RefObject } from 'react'
 import { boardCardKey, boardFamilies, childPinKey, groupCardKey, oneRowPerCard, sessionCardKey } from '../shared/board'
 import { familyMembers, familyOf, managedReviewsUnder, rowTitle, sideSessionsUnder } from '../shared/outside'
-import { sectionTodos } from '../shared/todos'
+import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
+import { HomeTasks } from './board/HomeTasks'
 import { ForYou } from './foryou/ForYou'
 import { Agents, type AgentsProps } from './agents/Agents'
 import { managedActivity, liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
@@ -305,7 +306,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     chooseFolder,
     settings: bridge.settings,
   } satisfies ComposerMode), [startSession, folders, chooseFolder, bridge.settings])
-  const forYouCount = useMemo(() => sectionTodos(orbit.todos, today).due.length, [orbit.todos, today])
+  const taskCounts = useMemo(() => openTaskCounts(orbit.todos, today), [orbit.todos, today])
+  const [showHomeTasks, setShowHomeTasks] = useState(false)
   // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
   // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
@@ -523,13 +525,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Whether the landing's tab has shown since it was picked: leaving the tab after that lets a landing it never made go,
   // so a later visit does not jump to it (its list still unread, or never read).
   const landingReached = useRef(false)
-  const landOn = (target: SearchTarget) => {
+  const showTarget = useCallback((target: SearchTarget) => {
     setSettingsSection(null)
-    // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
-    if (target.provider && host !== null && target.provider !== host) setHost(null)
     landingReached.current = false
     setLanding(target)
-    void orbit.select(viewFromKey(target.view))
+    void select(viewFromKey(target.view))
+  }, [select])
+  const openTask = useCallback((key: string) => showTarget({ view: 'for-you', key }), [showTarget])
+  const landOn = (target: SearchTarget) => {
+    // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
+    if (target.provider && host !== null && target.provider !== host) setHost(null)
+    showTarget(target)
   }
   useEffect(() => {
     if (!landing) return
@@ -781,7 +787,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               // Settings.
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               plugins={plugins?.map((plugin) => ({ key: pluginKey(plugin.source), label: plugin.manifest.contributes.tabs[0].label }))}
-              forYouCount={forYouCount}
+              forYouCount={taskCounts.due}
               agentsCount={agentsCount}
               layout={layout}
               labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
@@ -867,6 +873,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
                       <Tasks
+                        counts={taskCounts}
                         todos={orbit.todos}
                         suggestions={orbit.suggestions}
                         today={today}
@@ -987,6 +994,21 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         sessionExtensions={sessionExtensions}
                         onViewShift={viewShift}
                         fold={previousFold}
+                        tasks={{
+                          selected: showHomeTasks,
+                          select: setShowHomeTasks,
+                          count: taskCounts.yours + taskCounts.agent + taskCounts.check,
+                          content: (
+                            <HomeTasks
+                              counts={taskCounts}
+                              todos={orbit.todos}
+                              groups={orbit.taskGroups}
+                              today={today}
+                              onOpen={openTask}
+                              onClose={orbit.closeTodo}
+                            />
+                          ),
+                        }}
                         order={boardOrder}
                         layout={orbit.boardLayout}
                         board={orbit.board}

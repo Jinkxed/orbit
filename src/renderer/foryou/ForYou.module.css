@@ -237,18 +237,12 @@
   color: var(--status-recent);
 }
 
-/* The check and, on an open Auto task, the X that dismisses it, close together. Every row keeps room for the X, so the
-   text of Due, Open and Done this week starts at the same place; a group card keeps it only while it shows an X. */
+/* Keep each title aligned, with the optional dismiss action below its check. */
 .checks {
-  flex: none;
   display: flex;
-  align-items: center;
-  gap: var(--gap-xs);
-  min-width: calc(2 * var(--size-height-standard-xs) + var(--gap-xs));
-}
-
-.groupRows:not(:has(.dismiss)) .checks {
-  min-width: 0;
+  flex-direction: column;
+  grid-row: 1 / 3;
+  align-self: start;
 }
 
 .dismiss.dismiss:hover {
@@ -311,7 +305,7 @@
   white-space: nowrap;
 }
 
-.overdue {
+.dueButton.dueNow {
   white-space: nowrap;
   color: var(--status-needs-you);
 }
@@ -325,6 +319,7 @@
 
 .dueButton {
   all: unset;
+  white-space: nowrap;
   cursor: pointer;
   border-radius: var(--border-radius-2xs);
 }
@@ -460,3 +455,69 @@
 .row[draggable='true'] {
   cursor: grab;
 }
+
+/* Only Tasks uses this workspace. Shifts and Agents share the page padding. */
+.tasks {
+  container-type: inline-size;
+  max-width: 1280px;
+  margin-inline: auto;
+  gap: var(--padding-lg);
+}
+
+.other:empty { display: none; }
+@container (min-width: 940px) {
+  .workspace:has(.groups, .other:not(:empty)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto 1fr;
+    gap: var(--padding-xl) var(--padding-3xl);
+  }
+  .groups, .workspace:not(:has(.groups)) .other {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+}
+
+.groupCard[data-highlight] {
+  --card-status: var(--status-previous);
+  background: color-mix(in srgb, var(--card-status) 3%, var(--bg-base));
+  border-color: color-mix(in srgb, var(--card-status) 16%, var(--border-cards));
+}
+.groupCard[data-highlight=due] { --card-status: var(--status-needs-you); }
+
+.taskLine {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--gap-md);
+  min-height: var(--size-height-standard-sm);
+}
+
+.taskLine .textLine { white-space: normal; overflow-wrap: anywhere; }
+.taskActions, .facts {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+.facts {
+  grid-column: 2 / -1;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--gap-md) var(--gap-lg);
+  padding-bottom: var(--padding-xs);
+  color: var(--fg-tertiary);
+  overflow-wrap: anywhere;
+}
+.facts .tags { flex-wrap: wrap; }
+.facts .source, .facts > * { max-width: 100%; }
+.facts .tags:has(.source) { flex-basis: 100%; }
+.facts .tags .source { flex: 1; color: var(--fg-accent-blue); }
+.facts .sourceTitle { font-size: var(--type-body-xs-size); }
+.homeLink.homeLink { color: var(--fg-accent-blue); }
+.tasks .row { padding-block: var(--padding-sm); }
+.tasks .row:last-child { border-bottom: none; }
+.tasks .groupFoot { flex-wrap: wrap; border-top: 1px solid var(--border-primary); padding-top: var(--padding-sm); }
+.tasks .section { gap: var(--padding-xs); }
+.tasks .suggestion { overflow-wrap: anywhere; }
+.tasks .passRate { white-space: normal; }
+.tasks .groupSimilar { flex-wrap: wrap; }

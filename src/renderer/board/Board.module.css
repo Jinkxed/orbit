@@ -555,3 +555,75 @@
     display: none;
   }
 }
+
+.folded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-xl);
+}
+
+.drawerHead {
+  align-items: center;
+  justify-content: space-between;
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.switcher {
+  display: flex;
+  min-width: 0;
+  padding: 2px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--border-radius-xs);
+}
+
+.switcher button {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+  min-width: 0;
+  padding: var(--padding-xs) var(--padding-sm);
+  border: none;
+  border-radius: var(--border-radius-2xs);
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--type-body-sm-size);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.switcher > div { flex: 0 1 auto; min-width: 0; }
+.switcher button:focus-visible, .homeTask .open:focus-visible {
+  outline: 2px solid var(--border-input-controls-primary-focus);
+  outline-offset: 1px;
+}
+.switcher button:hover { background: var(--bg-interactive-ghost-focus); }
+.switcher button[aria-pressed=true] { background: var(--fg-primary); color: var(--bg-base); }
+.switcher svg { flex: none; }
+.switcher span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@container (max-width: 252px) {
+  .switcher button { padding-inline: var(--padding-xs); }
+  .switcher button[aria-pressed=false] span { display: none; }
+}
+
+.taskSet h3 {
+  display: flex;
+  align-items: center;
+  margin: 0 0 var(--padding-sm);
+  gap: var(--gap-md);
+  font-size: var(--type-body-sm-size);
+}
+
+.homeTask.homeTask {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  padding: var(--padding-sm);
+}
+.homeTask .open { padding-block: var(--padding-xs); overflow-wrap: anywhere; }
+.homeTask .open:hover > :first-child { color: var(--fg-accent-blue); }
+.homeTask [role=alert] { grid-column: 1 / -1; }
+.taskSet .taskDue, .homeTask .taskDue { color: var(--status-needs-you); }
+.homeTask [title] { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

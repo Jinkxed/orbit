@@ -65,18 +65,35 @@ export function closedThisWeek(closedAt: string, today: string): boolean {
   return todayLocal(Date.parse(closedAt)) >= addDays(today, -(CLOSED_VISIBLE_DAYS - 1))
 }
 
+/** Counts for navigation, the Home drawer and Tasks. Include grouped items and skip sorting hidden lists. */
+export function openTaskCounts(todos: Todo[], today: string) {
+  const counts = { yours: 0, agent: 0, check: 0, due: 0 }
+  for (const task of todos) {
+    if (task.state !== 'open') continue
+    counts[task.kind]++
+    if (task.kind === 'yours' && isDue(task.dueOn, today)) counts.due++
+  }
+  return counts
+}
+
 /**
  * The Tasks sections on `today`: due (open Yours tasks due today or overdue, oldest due first, then oldest added), open
  * (the rest of the open Yours tasks, newest first) and done (closed this week, of any kind, newest closed first). Agent
  * work and checks have their own sections (kindTodos, checksBySession). The one rule for what shows.
  */
-export function sectionTodos(todos: Todo[], today: string): { due: Todo[]; open: Todo[]; done: Todo[] } {
+export function sectionOpenTodos(todos: Todo[], today: string): { due: Todo[]; open: Todo[] } {
   const open = todos.filter((t) => t.state === 'open' && t.kind === 'yours')
   return {
     due: open
       .filter((t) => isDue(t.dueOn, today))
       .sort((a, b) => a.dueOn!.localeCompare(b.dueOn!) || a.createdAt.localeCompare(b.createdAt)),
     open: open.filter((t) => !isDue(t.dueOn, today)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+  }
+}
+
+export function sectionTodos(todos: Todo[], today: string): { due: Todo[]; open: Todo[]; done: Todo[] } {
+  return {
+    ...sectionOpenTodos(todos, today),
     done: todos
       .filter((t) => t.state !== 'open' && t.closedAt !== null && closedThisWeek(t.closedAt, today))
       .sort((a, b) => b.closedAt!.localeCompare(a.closedAt!)),

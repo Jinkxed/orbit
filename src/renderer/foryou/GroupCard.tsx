@@ -1,6 +1,7 @@
 import { Button, Text, useDropdown } from '@orbit/design-system'
 import { useEffect } from 'react'
 import type { ReactNode } from 'react'
+import { isDue } from '../../shared/dates'
 import { isUnsent } from '../../shared/todos'
 import type { TaskGroup, Todo } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
@@ -13,6 +14,7 @@ import { MoreMenu } from '../MenuList'
 
 export interface TaskGroupCardProps {
   group: TaskGroup
+  today: string
   /** Its open tasks, as the page orders them; the card lists them as rows (`row`). */
   open: Todo[]
   /** One task as a row (TodoRow). */
@@ -40,6 +42,7 @@ export interface TaskGroupCardProps {
  */
 export function TaskGroupCard({
   group,
+  today,
   open,
   row,
   onRename,
@@ -56,6 +59,7 @@ export function TaskGroupCard({
   return (
     <GroupCardFrame
       name={group.name}
+      highlight={open.some(t => isDue(t.dueOn, today)) ? 'due' : 'open'}
       drop={drop}
       label={<GroupLabel name={group.name} edit={card.edit} busy={card.busy} />}
       count={open.length}
@@ -74,12 +78,12 @@ export function TaskGroupCard({
             </Text>
           )}
           {group.boardGroupId && (
-            <Button hierarchy="ghost" size="xs" onClick={() => onOpenOnHome(group.boardGroupId!)}>
+            <Button hierarchy="ghost" size="xs" className={styles.homeLink} onClick={() => onOpenOnHome(group.boardGroupId!)}>
               Open on Home
             </Button>
           )}
           {unsent && (
-            <Button hierarchy="secondary" size="xs" className={styles.footAction} disabled={card.busy} onClick={() => onScreenAndSend(group)}>
+            <Button hierarchy="primary" size="xs" className={styles.footAction} disabled={card.busy} onClick={() => onScreenAndSend(group)}>
               Screen and send
             </Button>
           )}
@@ -121,6 +125,7 @@ export function useGroupCard({
  */
 export function GroupCardFrame({
   name,
+  highlight,
   drop,
   label,
   count,
@@ -130,6 +135,7 @@ export function GroupCardFrame({
   children,
 }: {
   name: string
+  highlight?: 'due' | 'open'
   drop?: DropSpot | undefined
   /** The band's lead: the group's mark and name (GroupLabel). */
   label: ReactNode
@@ -142,7 +148,7 @@ export function GroupCardFrame({
   children: ReactNode
 }) {
   return (
-    <li {...drop?.props} className={`${boardStyles.card} ${styles.groupCard}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
+    <li {...drop?.props} data-highlight={highlight} className={`${boardStyles.card} ${styles.groupCard}${highlight ? ` ${boardStyles.fresh}` : ''}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
       <div className={boardStyles.band}>
         {label}
         <Text variant="body-xs" tone="tertiary" as="span" aria-label={countLabel}>

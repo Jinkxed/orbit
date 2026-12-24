@@ -1,6 +1,6 @@
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, Text, VStack } from '@orbit/design-system'
-import { Bot, CalendarClock, ChevronRight, Circle, CircleCheck, ListChecks, Sparkles } from 'lucide-react'
+import { Bot, CalendarClock, Circle, CircleCheck, Layers, ListChecks, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { Attachment } from '../../shared/attachments'
@@ -8,7 +8,7 @@ import { dueLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
 import { defaultsReadFailed } from '../../shared/extraFolders'
 import { plural } from '../../shared/text'
-import { checksBySession, kindTodos, NO_SESSION_KEY, sectionTodos, unsentInGroup } from '../../shared/todos'
+import { checksBySession, kindTodos, NO_SESSION_KEY, type openTaskCounts, sectionTodos, unsentInGroup } from '../../shared/todos'
 import type {
   AgentChoice,
   GroupSimilarResult,
@@ -40,12 +40,14 @@ import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
 import { SendDialog } from './SendDialog'
 import { PausedLine } from './PausedLine'
-import { KIND_WORDS, Source, TodoRow } from './TodoRow'
+import { Disclosure, KIND_WORDS } from './TaskSections'
+import { Source, TodoRow } from './TodoRow'
 import { useTaskDrag } from './useTaskDrag'
 
 export interface ForYouProps {
   /** Open follow-ups and those closed lately, as todos.list returns them. */
   todos: Todo[]
+  counts: ReturnType<typeof openTaskCounts>
   suggestions: TodoSuggestion[]
   /** The local day (YYYY-MM-DD), from the shell's useToday, so the sections turn at midnight. */
   today: string
@@ -119,9 +121,8 @@ export interface ForYouProps {
 }
 
 /**
- * The Tasks tab, at the window's full width: its head (the screen pass rate and Group similar), a paused session's one
- * line, quick add, the Yours task groups as full-width cards, one per row (a group shows while it has open tasks), then
- * the Yours tasks in no group: Due (due today or overdue, oldest first), Open (newest first), Suggested (only while
+ * Tasks leads with quick add and the personal list. Groups sit alongside it when space permits.
+ * The Yours tasks in no group: Due (due today or overdue, oldest first), Open (newest first), Suggested (only while
  * Tasks has proposals waiting) and Done this week (collapsed; reopen from there; tasks of any kind), then the Agent
  * backlog (agent tasks and their groups, with Group similar) and Checks (open checks under the session that left them,
  * a "No session" group last), both collapsed and shown only while they have tasks, and Tell Tasks at the bottom. Which section a follow-up
@@ -132,6 +133,7 @@ export interface ForYouProps {
  */
 export function ForYou({
   todos,
+  counts,
   suggestions,
   today,
   onCreate,
@@ -200,14 +202,6 @@ export function ForYou({
     }
     return { yours: of('yours'), agent: of('agent'), check: of('check') }
   }, [cards])
-  // The open tasks of each kind, grouped or not: the Agent backlog's and Checks' counts.
-  const openOfKind = useMemo(() => {
-    const counts: Record<TodoKind, number> = { yours: 0, agent: 0, check: 0 }
-    for (const t of todos) if (t.state === 'open') counts[t.kind]++
-    return counts
-  }, [todos])
-  const agentLoose = useMemo(() => kindTodos(ungrouped, 'agent'), [ungrouped])
-  const checkGroups = useMemo(() => checksBySession(ungrouped), [ungrouped])
   // A task landed on in a collapsed section opens it, drawn open at once (so the landing finds the row) and kept open after.
   const landed = focus === null ? undefined : todos.find((t) => t.id === focus.key)
   const landsIn: Fold | null = !landed
@@ -232,6 +226,10 @@ export function ForYou({
       })
     return { expanded, onToggle }
   }
+  const agentFold = fold('agent')
+  const checkFold = fold('check')
+  const agentLoose = useMemo(() => agentFold.expanded ? kindTodos(ungrouped, 'agent') : [], [ungrouped, agentFold.expanded])
+  const checkGroups = useMemo(() => checkFold.expanded ? checksBySession(ungrouped) : [], [ungrouped, checkFold.expanded])
   const [sending, setSending] = useState<string | null>(null)
   const sendingGroup = taskGroups.find((g) => g.id === sending)
   const waiting = suggestions.filter((s) => s.state === 'pending')
@@ -294,6 +292,7 @@ export function ForYou({
     <TaskGroupCard
       key={c.group.id}
       group={c.group}
+      today={today}
       open={c.open}
       row={row}
       onRename={onRenameGroup}
@@ -342,7 +341,7 @@ export function ForYou({
   return (
     // The page takes focus on arrival or when clicked (tabIndex -1, never in the tab order) so its typing reaches
     // typeToAdd.
-    <div ref={pageRef} className={styles.page} tabIndex={-1} onKeyDown={typeToAdd}>
+    <div ref={pageRef} className={`${styles.page} ${styles.tasks}`} tabIndex={-1} onKeyDown={typeToAdd}>
       <div className={styles.head}>
         <Text variant="heading-h3" as="h1">
           Tasks
@@ -363,12 +362,6 @@ export function ForYou({
         </Text>
       )}
       {notice && <UndoLine key={notice.key} text={notice.text} onUndo={notice.onUndo} onDone={() => setNotice(null)} />}
-      {/* One group per row at the page's full width, so each task's text has the line. */}
-      {byKind.yours.cards.length > 0 && (
-        <VStack as="ul" gap="padding-xl" aria-label="Task groups">
-          {byKind.yours.cards.map(groupCard)}
-        </VStack>
-      )}
       {sendingGroup && (
         <SendDialog
           key={sendingGroup.id}
@@ -389,90 +382,112 @@ export function ForYou({
           onClose={() => setSending(null)}
         />
       )}
-      {due.length > 0 && (
-        <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>
-          {due.map((t) => row(t))}
-        </Section>
-      )}
-      <Section label="Open" drop={drag.target({ kind: 'open' })} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
-        {rest.length > 0 ? (
-          rest.map((t) => row(t))
-        ) : (
-          <li className={styles.empty}>
-            <Text variant="body-sm" tone="tertiary">
-              {due.length > 0 ? 'Nothing else open.' : 'Nothing open. Add a follow-up above.'}
-            </Text>
-          </li>
-        )}
-      </Section>
-      {waiting.length > 0 && (
-        <Section label="Suggested" icon={<Sparkles size={14} aria-hidden className={styles.suggestIcon} />} count={waiting.length}>
-          {waiting.map((s) => (
-            <SuggestionRow key={s.id} suggestion={s} todos={todos} today={today} onAccept={onAccept} onDismiss={onDismiss} />
-          ))}
-        </Section>
-      )}
-      {done.length > 0 && (
-        <Disclosure
-          label="Done this week"
-          icon={<CircleCheck size={14} aria-hidden className={styles.doneIcon} />}
-          count={done.length}
-          {...fold('done')}
-        >
-          <ul className={styles.rows}>{done.map((t) => row(t))}</ul>
-        </Disclosure>
-      )}
-      {openOfKind.agent > 0 && (
-        <Disclosure
-          label="Agent backlog"
-          icon={<Bot size={14} aria-hidden className={styles.openIcon} />}
-          count={openOfKind.agent}
-          {...fold('agent')}
-        >
-          <div className={styles.tools}>
-            <GroupSimilar onGroupSimilar={() => onGroupSimilar('agent')} onDone={groupedSay} />
-          </div>
-          {byKind.agent.cards.length > 0 && (
-            <VStack as="ul" gap="padding-xl" aria-label="Agent task groups">
-              {byKind.agent.cards.map(groupCard)}
-            </VStack>
+      <VStack gap="padding-xl" className={styles.workspace}>
+        <VStack gap="padding-xl">
+          {due.length > 0 && (
+            <Section label="Due" icon={<CalendarClock size={14} aria-hidden className={styles.dueIcon} />} count={due.length}>
+              {due.map((t) => row(t))}
+            </Section>
           )}
-          {agentLoose.length > 0 && <ul className={styles.rows}>{agentLoose.map((t) => row(t))}</ul>}
-        </Disclosure>
-      )}
-      {openOfKind.check > 0 && (
-        <Disclosure
-          label="Checks"
-          icon={<ListChecks size={14} aria-hidden className={styles.openIcon} />}
-          count={openOfKind.check}
-          {...fold('check')}
-        >
-          {byKind.check.cards.length > 0 && (
-            <VStack as="ul" gap="padding-xl" aria-label="Check groups">
-              {byKind.check.cards.map(groupCard)}
-            </VStack>
-          )}
-          {checkGroups.map((g) => (
-            <ul key={g.key} className={styles.rows} aria-label={g.title ?? (g.source ? 'Session' : 'No session')}>
-              <li className={styles.sessionHead}>
-                {g.key === NO_SESSION_KEY ? (
-                  <Text variant="body-sm" tone="tertiary" as="span">
-                    No session
-                  </Text>
-                ) : (
-                  <Source
-                    todo={g.checks[0]!}
-                    runTitle={runTitle}
-                    onOpenRun={onOpenRun}
-                    onOpen={() => void dropAction.run(() => onOpenSource(g.checks[0]!.id))}
-                  />
-                )}
+          <Section label="Open" drop={drag.target({ kind: 'open' })} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
+            {rest.length > 0 ? (
+              rest.map((t) => row(t))
+            ) : (
+              <li className={styles.empty}>
+                <Text variant="body-sm" tone="tertiary">
+                  {byKind.yours.cards.length ? 'No ungrouped tasks.' : due.length ? 'Nothing else open.' : 'No open tasks.'}
+                </Text>
               </li>
-              {g.checks.map((t) => row(t, true))}
-            </ul>
-          ))}
-        </Disclosure>
-      )}
+            )}
+          </Section>
+        </VStack>
+        {byKind.yours.cards.length > 0 && (
+          <VStack gap="padding-md" className={styles.groups}>
+            <ColumnHead icon={<Layers size={14} aria-hidden />} label="Groups" count={byKind.yours.cards.length} />
+            <VStack as="ul" gap="padding-md" aria-label="Task groups">
+              {byKind.yours.cards.map(groupCard)}
+            </VStack>
+          </VStack>
+        )}
+        <VStack gap="padding-xl" className={styles.other}>
+          {waiting.length > 0 && (
+            <Section label="Suggested" icon={<Sparkles size={14} aria-hidden className={styles.suggestIcon} />} count={waiting.length}>
+              {waiting.map((s) => (
+                <SuggestionRow key={s.id} suggestion={s} todos={todos} today={today} onAccept={onAccept} onDismiss={onDismiss} />
+              ))}
+            </Section>
+          )}
+          {done.length > 0 && (
+            <Disclosure
+              label="Done this week"
+              icon={<CircleCheck size={14} aria-hidden className={styles.doneIcon} />}
+              count={done.length}
+              {...fold('done')}
+            >
+              {() => <ul className={styles.rows}>{done.map((t) => row(t))}</ul>}
+            </Disclosure>
+          )}
+          {counts.agent > 0 && (
+            <Disclosure
+              label={KIND_WORDS.agent.place}
+              icon={<Bot size={14} aria-hidden className={styles.openIcon} />}
+              count={counts.agent}
+              {...agentFold}
+            >
+              {() => (
+                <>
+                  <div className={styles.tools}>
+                    <GroupSimilar onGroupSimilar={() => onGroupSimilar('agent')} onDone={groupedSay} />
+                  </div>
+                  {byKind.agent.cards.length > 0 && (
+                    <VStack as="ul" gap="padding-xl" aria-label="Agent task groups">
+                      {byKind.agent.cards.map(groupCard)}
+                    </VStack>
+                  )}
+                  {agentLoose.length > 0 && <ul className={styles.rows}>{agentLoose.map((t) => row(t))}</ul>}
+                </>
+              )}
+            </Disclosure>
+          )}
+          {counts.check > 0 && (
+            <Disclosure
+              label={KIND_WORDS.check.place}
+              icon={<ListChecks size={14} aria-hidden className={styles.openIcon} />}
+              count={counts.check}
+              {...checkFold}
+            >
+              {() => (
+                <>
+                  {byKind.check.cards.length > 0 && (
+                    <VStack as="ul" gap="padding-xl" aria-label="Check groups">
+                      {byKind.check.cards.map(groupCard)}
+                    </VStack>
+                  )}
+                  {checkGroups.map((g) => (
+                    <ul key={g.key} className={styles.rows} aria-label={g.title ?? (g.source ? 'Session' : 'No session')}>
+                      <li className={styles.sessionHead}>
+                        {g.key === NO_SESSION_KEY ? (
+                          <Text variant="body-sm" tone="tertiary" as="span">
+                            No session
+                          </Text>
+                        ) : (
+                          <Source
+                            todo={g.checks[0]!}
+                            runTitle={runTitle}
+                            onOpenRun={onOpenRun}
+                            onOpen={() => void dropAction.run(() => onOpenSource(g.checks[0]!.id))}
+                          />
+                        )}
+                      </li>
+                      {g.checks.map((t) => row(t, true))}
+                    </ul>
+                  ))}
+                </>
+              )}
+            </Disclosure>
+          )}
+        </VStack>
+      </VStack>
       <div role="group" aria-label="Tell Tasks" className={styles.tell}>
         {tellFolders.error && (
           <HStack gap="gap-md" align="center" role="alert">
@@ -559,45 +574,6 @@ function UndoLine({ text, onUndo, onDone }: { text: string; onUndo?: (() => Prom
 type Fold = 'done' | Exclude<TodoKind, 'yours'>
 
 /**
- * A collapsed section on the page (Done this week, Agent backlog, Checks): its head is the toggle, a chevron before the
- * icon, and what it holds shows only while it is open.
- */
-function Disclosure({
-  label,
-  icon,
-  count,
-  expanded,
-  onToggle,
-  children,
-}: {
-  label: string
-  icon: ReactNode
-  count: number
-  expanded: boolean
-  onToggle(): void
-  children: ReactNode
-}) {
-  return (
-    <section aria-label={label} className={styles.section}>
-      <ColumnHead
-        icon={
-          <>
-            <ChevronRight size={14} aria-hidden className={expanded ? styles.chevronOpen : styles.chevron} />
-            {icon}
-          </>
-        }
-        label={label}
-        count={count}
-        expanded={expanded}
-        onToggle={onToggle}
-        className={styles.disclosure}
-      />
-      {expanded && children}
-    </section>
-  )
-}
-
-/**
  * A titled list on the page: an icon, the name and a count over a hairline, like a board column's head. With `drop` (Open),
  * a task dragged from a group onto it leaves the group (useTaskDrag). The Shifts page lists its sections with it too.
  */
@@ -666,7 +642,7 @@ function SuggestionRow({
   return (
     <li className={styles.row} aria-label={text}>
       <div className={styles.line}>
-        <Text variant="body-md" as="span" className={styles.suggestion}>
+        <Text variant="body-sm" as="span" className={styles.suggestion}>
           {text}
         </Text>
         <div className={styles.meta}>

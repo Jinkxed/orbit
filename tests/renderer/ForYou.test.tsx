@@ -5,6 +5,7 @@ import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
 import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
 import { startingChoice } from '../../src/shared/models'
+import * as taskLists from '../../src/shared/todos'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
 import { dt, todo } from './helpers'
@@ -45,6 +46,7 @@ const taskGroup = (over: Partial<TaskGroup> & Pick<TaskGroup, 'id' | 'name'>): T
 function props(over: Partial<ForYouProps> = {}): ForYouProps {
   return {
     todos: [],
+    counts: taskLists.openTaskCounts(over.todos ?? [], over.today ?? todayLocal()),
     suggestions: [],
     // The shell passes useToday(); here the local day of the faked clock and zone.
     today: todayLocal(),
@@ -1313,6 +1315,25 @@ describe('ForYou by kind', () => {
     }
     expect(screen.queryByText('Add the retry')).toBeNull()
     expect(screen.queryByText('Open the workbook')).toBeNull()
+  })
+
+  it('only builds the task lists of expanded sections and reuses them while other sections toggle', () => {
+    const agents = vi.spyOn(taskLists, 'kindTodos')
+    const checks = vi.spyOn(taskLists, 'checksBySession')
+    try {
+      render(<ForYou {...props({ todos: all })} />)
+      expect(agents).not.toHaveBeenCalled()
+      expect(checks).not.toHaveBeenCalled()
+      openSection('Agent backlog')
+      expect(agents).toHaveBeenCalledTimes(1)
+      expect(checks).not.toHaveBeenCalled()
+      openSection('Checks')
+      expect(agents).toHaveBeenCalledTimes(1)
+      expect(checks).toHaveBeenCalledTimes(1)
+    } finally {
+      agents.mockRestore()
+      checks.mockRestore()
+    }
   })
 
   it('a section with nothing in it renders nothing', () => {

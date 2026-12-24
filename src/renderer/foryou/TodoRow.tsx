@@ -3,8 +3,8 @@ import { CalendarPlus, Circle, CircleCheck, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { HTMLAttributes, MouseEvent } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
-import { dueLabel } from '../../shared/dates'
-import { TODO_KINDS, type TaskGroup, type Todo, type TodoKind, type TodoPatch } from '../../shared/types'
+import { dueLabel, isDue } from '../../shared/dates'
+import { TODO_KINDS, type TaskGroup, type Todo, type TodoPatch } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { HostBadge } from '../board/brands'
 import { DoneCheck } from '../board/status'
@@ -15,6 +15,7 @@ import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { TabMenu } from '../tabs/TabMenu'
 import styles from './ForYou.module.css'
+import { KIND_WORDS } from './TaskSections'
 import { OriginTag, VerdictTag } from './tags'
 
 export interface TodoRowProps {
@@ -50,17 +51,7 @@ export interface TodoRowProps {
 }
 
 /**
- * A kind in words: where it lists, as a row's Move to entry names it (`place`), and what the task is, as a waiting
- * suggestion names it (`phrase`).
- */
-export const KIND_WORDS: Record<TodoKind, { place: string; phrase: string }> = {
-  yours: { place: 'Yours', phrase: 'yours' },
-  agent: { place: 'Agent backlog', phrase: 'an agent task' },
-  check: { place: 'Checks', phrase: 'a check' },
-}
-
-/**
- * One follow-up on one line: a check that closes it (or reopens it from Done this week), on an open Auto task an X beside
+ * One follow-up: a check that closes it (or reopens it from Done this week), on an open Auto task an X beside
  * it that dismisses it (ignored, not done), its text (click to edit in place: Enter or leaving the field saves, Escape
  * cancels), then its due day (click to set, change or clear it), where it
  * came from when a session left it, a quiet "by Tasks" with Undo when Tasks made the latest change, on an
@@ -99,7 +90,6 @@ export function TodoRow({
   // The menu shows Move to's choices once it is picked, until the menu closes.
   const [moving, setMoving] = useState(false)
   const open = todo.state === 'open'
-  const overdue = open && todo.dueOn !== null && todo.dueOn < today
 
   const actions: MenuItem[] = moving
     ? [
@@ -154,7 +144,7 @@ export function TodoRow({
       data-land-key={todo.id}
       onContextMenu={onContextMenu}
     >
-      <div className={styles.line}>
+      <div className={styles.taskLine}>
         <span className={styles.checks}>
           <DoneCheck
             title={todo.text}
@@ -172,7 +162,7 @@ export function TodoRow({
                 size="xs"
                 iconOnly
                 startIcon={<X />}
-                className={styles.dismiss}
+                className={`${styles.dismiss} ${styles.more}`}
                 aria-label={`Dismiss ${todo.text}`}
                 disabled={busy}
                 onClick={() => void run(() => onDismiss(todo.id))}
@@ -182,44 +172,22 @@ export function TodoRow({
         </span>
         {!edit.editing ? (
           <button type="button" className={styles.text} aria-label={`Edit ${todo.text}`} title={todo.text} disabled={busy} onClick={edit.begin}>
-            <Text variant="body-md" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
+            <Text variant="body-emphasis-sm" as="span" tone={open ? 'primary' : 'tertiary'} className={styles.textLine}>
               {todo.text}
             </Text>
           </button>
         ) : (
           <Input size="sm" className={styles.edit} aria-label="Todo text" {...edit.inputProps} />
         )}
-        <div className={styles.meta}>
-          <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />
-          {todo.state === 'dismissed' && (
-            <Text variant="body-xs" tone="tertiary" as="span">
-              dismissed
-            </Text>
-          )}
-          {!open && todo.closeWhy && (
-            <Text variant="body-xs" tone="tertiary" as="span">
-              {todo.closeWhy}
-            </Text>
-          )}
+        <div className={styles.taskActions}>
           {open ? (
-            <DueDate todo={todo} today={today} overdue={overdue} onSet={(dueOn) => void run(() => onUpdate(todo.id, { dueOn }))} />
+            <DueDate todo={todo} today={today} onSet={(dueOn) => void run(() => onUpdate(todo.id, { dueOn }))} />
           ) : (
             todo.dueOn && (
               <Text variant="body-sm" as="span" tone="secondary" className={styles.due}>
                 {dueLabel(todo.dueOn, today)}
               </Text>
             )
-          )}
-          {!hideSource && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
-          {todo.lastEvent?.by === 'for_you' && (
-            <span className={styles.byForYou}>
-              <Text variant="body-xs" tone="tertiary" as="span">
-                by Tasks
-              </Text>
-              <Button hierarchy="ghost" size="xs" onClick={() => void run(() => onUndo(todo.lastEvent!.id))}>
-                Undo
-              </Button>
-            </span>
           )}
           {open && onStart && (
             <span className={styles.more}>
@@ -237,6 +205,30 @@ export function TodoRow({
             </span>
           )}
           <MoreMenu text={todo.text} label={menuLabel} items={actions} dropdown={more} className={styles.more} />
+        </div>
+        <div className={styles.facts}>
+          <Tags todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} />
+          {todo.state === 'dismissed' && (
+            <Text variant="body-xs" tone="tertiary" as="span">
+              dismissed
+            </Text>
+          )}
+          {!open && todo.closeWhy && (
+            <Text variant="body-xs" tone="tertiary" as="span">
+              {todo.closeWhy}
+            </Text>
+          )}
+          {!hideSource && <Source todo={todo} runTitle={runTitle} onOpenRun={onOpenRun} onOpen={() => void run(() => onOpenSource(todo.id))} />}
+          {todo.lastEvent?.by === 'for_you' && (
+            <span className={styles.byForYou}>
+              <Text variant="body-xs" tone="tertiary" as="span">
+                by Tasks
+              </Text>
+              <Button hierarchy="ghost" size="xs" onClick={() => void run(() => onUndo(todo.lastEvent!.id))}>
+                Undo
+              </Button>
+            </span>
+          )}
         </div>
       </div>
       {naming.editing && (
@@ -262,10 +254,11 @@ export function TodoRow({
 }
 
 /**
- * An open follow-up's due day: its label (Today, Thu, an overdue date in amber) or, with none, a quiet calendar mark.
+ * An open follow-up's due day: its label (today and overdue in amber) or, with none, a quiet calendar mark.
  * Either opens the native date picker of a hidden date field under it; picking a day sets it, clearing it removes it.
  */
-function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; overdue: boolean; onSet(dueOn: string | null): void }) {
+function DueDate({ todo, today, onSet }: { todo: Todo; today: string; onSet(dueOn: string | null): void }) {
+  const due = isDue(todo.dueOn, today)
   const field = useRef<HTMLInputElement>(null)
   const pick = () => {
     const input = field.current
@@ -285,11 +278,11 @@ function DueDate({ todo, today, overdue, onSet }: { todo: Todo; today: string; o
         {todo.dueOn ? (
           <button
             type="button"
-            className={`${styles.dueButton} ${overdue ? styles.overdue : styles.due}`}
+            className={`${styles.dueButton} ${due ? styles.dueNow : styles.due}`}
             aria-label={`Change the due date of ${todo.text}`}
             onClick={pick}
           >
-            <Text variant="body-sm" as="span" tone={overdue ? 'inherit' : 'secondary'}>
+            <Text variant="body-sm" as="span" tone={due ? 'inherit' : 'secondary'}>
               {dueLabel(todo.dueOn, today)}
             </Text>
           </button>

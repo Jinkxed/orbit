@@ -289,13 +289,13 @@ export function ColumnHead({
  * the button describes itself by the count. autoFocus takes the keyboard when the strip replaces the collapse button.
  */
 export function FoldedColumn({
-  column,
+  icon,
   label,
   count,
   autoFocus,
   onExpand,
 }: {
-  column: BoardColumn
+  icon: ReactNode
   label: string
   count: number
   autoFocus?: boolean
@@ -316,7 +316,7 @@ export function FoldedColumn({
           onClick={onExpand}
         >
           <PanelLeftOpen size={14} aria-hidden />
-          <ColumnIcon column={column} />
+          {icon}
           <Text variant="body-sm" tone="tertiary" as="span" id={countId}>
             {count}
           </Text>
