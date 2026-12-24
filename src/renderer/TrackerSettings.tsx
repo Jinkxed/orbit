@@ -6,7 +6,7 @@ import type { CliProvider } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import {
   isTrackerDecision, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions,
-  type LinearStatuses, type TrackerBridge, type TrackerConnection, type TrackerDestination, type TrackerPolicy, type TrackerScope,
+  type TrackerBridge, type TrackerDestination, type TrackerPolicy, type TrackerScope,
 } from '../shared/trackerPermissions'
 import { DialogPortal } from './DialogPortal'
 import dialog from './dialog.module.css'
@@ -47,7 +47,6 @@ export function TrackerSettings({ bridge, chooseFolder }: { bridge: TrackerBridg
         <Failure error={folderPick.error} />
       </div>
       <PolicyEditor key={folder ?? 'global'} bridge={bridge} scope={folder ? { folder } : null} />
-      <NativeConnection bridge={bridge} />
     </VStack>
   )
 }
@@ -111,13 +110,13 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
       })
     }}>
       <div className={styles.group}>
-        {project && <DestinationEditor bridge={bridge} value={policy.destination} disabled={save.busy}
+        {project && <DestinationEditor value={policy.destination} disabled={save.busy}
           set={(destination) => setPolicy((current) => ({ ...current, destination }))} />}
         {trackerActions.map((action) => (
           <div className={styles.row} key={action}>
             <Text variant="body-sm">{TRACKER_ACTIONS[action]}</Text>
             <DropdownSelect name={TRACKER_ACTIONS[action]}
-              options={action === 'cost' || action === 'sides' ? options.filter((option) => option.value !== 'ask') : options} hierarchy="secondary" size="sm" disabled={save.busy}
+              options={options} hierarchy="secondary" size="sm" disabled={save.busy}
               value={policy.rules[action] ?? (scope ? '' : TRACKER_DEFAULTS[action])}
               onValueChange={(value) => setPolicy((current) => {
                 const rules = { ...current.rules }
@@ -130,7 +129,7 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
         <div className={styles.row}>
           <Text variant="body-sm" tone="secondary" className={styles.label}>
             {restricted ? 'These restrictions also apply to its side sessions.' : project
-              ? 'Applies to sessions started in this folder. Automatic estimates require Allow for comments and cost before ticket creation and through completion.'
+              ? 'Applies to sessions started in this folder.'
               : 'Standing permissions apply to configured project destinations. Provider connectors also apply their own approvals.'}
           </Text>
           <Button type="submit" size="sm" hierarchy="primary" disabled={!dirty || save.busy}>Save permissions</Button>
@@ -141,96 +140,24 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
   )
 }
 
-function DestinationEditor({ bridge, value, set, disabled }: {
-  bridge: TrackerBridge; value?: TrackerDestination; set(value: TrackerDestination | undefined): void; disabled: boolean
+function DestinationEditor({ value, set, disabled }: {
+  value?: TrackerDestination; set(value: TrackerDestination | undefined): void; disabled: boolean
 }) {
-  const [team, setTeam] = useState(value?.linear?.team ?? '')
-  const [choices, setChoices] = useState<LinearStatuses | null>(null)
-  const lookup = useAction()
   const name = useId()
-  const teamId = useId()
   return <>
     <div className={styles.row}>
       <Text variant="body-emphasis-sm">Project tracker</Text>
       <DropdownSelect name="Project tracker" options={kinds} hierarchy="secondary" size="sm" value={value?.kind ?? ''}
-        disabled={disabled || lookup.busy}
+        disabled={disabled}
         onValueChange={(next) => {
           const kind = TRACKER_KINDS.find((choice) => choice === next)
           set(kind ? { kind, name: '' } : undefined)
-          setChoices(null)
-          setTeam('')
         }} />
     </div>
-    {value && <>
-      <div className={styles.row}>
-        <Text as="label" htmlFor={name} variant="body-sm">Destination</Text>
-        <Input id={name} value={value.name} placeholder="Workspace and team or repository" required maxLength={160}
-          disabled={disabled || lookup.busy} onChange={(e) => set({ ...value, name: e.target.value })} />
-      </div>
-      {value.kind === 'Linear' && <>
-        <div className={styles.row}>
-          <div className={styles.label}>
-            <Text as="label" htmlFor={teamId} variant="body-sm">Native Linear team UUID</Text>
-            <Text variant="body-sm" tone="secondary">Copy the team UUID in Linear to enable native creation and completion.</Text>
-          </div>
-          <HStack gap="gap-sm" className={tracker.fields}>
-            <Input id={teamId} value={team} disabled={disabled || lookup.busy} autoComplete="off"
-              onChange={(e) => {
-                setTeam(e.target.value)
-                setChoices(null)
-                if (value.linear) set({ kind: value.kind, name: value.name })
-              }} />
-            <Button size="sm" hierarchy="secondary" disabled={disabled || lookup.busy || !team.trim()}
-              onClick={() => void lookup.run(async () => setChoices(await bridge.completedStates(team.trim())))}>Load statuses</Button>
-          </HStack>
-        </div>
-        {choices && <div className={styles.row}>
-          <Text variant="body-sm">{choices.team} completed status</Text>
-          <DropdownSelect name="Completed status" hierarchy="secondary" size="sm" disabled={disabled || lookup.busy}
-            value={value.linear?.completed ?? ''}
-            options={[{ value: '', label: 'Choose a status' }, ...choices.statuses.map((status) => ({ value: status.id, label: status.name }))]}
-            onValueChange={(completed) => set({
-              kind: value.kind, name: value.name || choices.team,
-              ...(completed ? { linear: { team: team.trim().toLowerCase(), completed } } : {}),
-            })} />
-        </div>}
-        {value.linear && <Text variant="body-sm" tone="secondary">Native Linear destination configured.</Text>}
-        <Failure error={lookup.error} />
-      </>}
-    </>}
+    {value && <div className={styles.row}>
+      <Text as="label" htmlFor={name} variant="body-sm">Destination</Text>
+      <Input id={name} value={value.name} placeholder="Workspace and team or repository" required maxLength={160}
+        disabled={disabled} onChange={(e) => set({ ...value, name: e.target.value })} />
+    </div>}
   </>
-}
-
-function NativeConnection({ bridge }: { bridge: TrackerBridge }) {
-  const [connection, setConnection] = useState<TrackerConnection | null>(null)
-  const [key, setKey] = useState('')
-  const [loaded, setLoaded] = useState(false)
-  const action = useAction()
-  const run = action.run
-  useEffect(() => { void run(async () => { setConnection(await bridge.connection()); setLoaded(true) }) }, [bridge, run])
-  return (
-    <div className={styles.group}>
-      <div className={styles.row}>
-        <div className={styles.label}>
-          <Text variant="body-emphasis-sm">Native Linear connection</Text>
-          <Text variant="body-sm" tone="secondary">{connection ? `${connection.workspace} · ${connection.account}` :
-            'Use a team-scoped personal API key with permission to read, create and update issues, and create comments.'}</Text>
-        </div>
-        {connection ? (
-          <Button hierarchy="secondary" size="sm" disabled={action.busy}
-            onClick={() => void run(async () => { await bridge.disconnect(); setConnection(null) })}>Disconnect</Button>
-        ) : loaded && (
-          <form className={tracker.fields} onSubmit={(e) => {
-            e.preventDefault()
-            void run(async () => { setConnection(await bridge.connect(key)); setKey('') })
-          }}>
-            <Input type="password" aria-label="Linear personal API key" value={key} autoComplete="off" spellCheck={false}
-              onChange={(e) => setKey(e.target.value)} disabled={action.busy} />
-            <Button type="submit" hierarchy="secondary" size="sm" disabled={action.busy || !key.trim()}>Connect Linear</Button>
-          </form>
-        )}
-      </div>
-      <Failure error={action.error} />
-    </div>
-  )
 }

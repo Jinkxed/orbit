@@ -1,4 +1,4 @@
-import type { TrackerConnection, TrackerPolicy } from '../../shared/trackerPermissions'
+import type { TrackerPolicy } from '../../shared/trackerPermissions'
 import type { Subagent, SubagentPage } from '../../shared/subagents'
 /**
  * Fixture data for UI development and screenshots: an in-memory OrbitBridge. Loaded only when window.orbit is
@@ -350,7 +350,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   const proposals = new Map(Object.entries(clone(seed.proposals ?? {})))
   const settings = new Map(Object.entries(seed.settings ?? {}))
   const trackerPolicies = new Map<string, TrackerPolicy>()
-  let trackerConnection: TrackerConnection | null = null
   const contextualReplies = new Map(Object.entries(seed.contextualReplies ?? {}))
   const agents: DetectedAgents = clone(seed.agents ?? everyAgent('unknown'))
   let claudeAuth: AgentAuth = seed.claudeAuth ?? 'signed-in'
@@ -1503,13 +1502,6 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     tracker: {
       policy: async (scope) => trackerPolicies.get(JSON.stringify(scope)) ?? { rules: {} },
       savePolicy: async (scope, policy) => { trackerPolicies.set(JSON.stringify(scope), policy); return policy },
-      connection: async () => trackerConnection,
-      connect: async () => (trackerConnection = { workspace: 'Example workspace', account: 'Demo account' }),
-      disconnect: async () => { trackerConnection = null },
-      completedStates: async () => ({
-        team: 'Example team',
-        statuses: [{ id: ['00000000', '0000', '4000', '8000', '000000000001'].join('-'), name: 'Done' }],
-      }),
     },
     settings: {
       get: async (key) => settings.get(key) ?? null,

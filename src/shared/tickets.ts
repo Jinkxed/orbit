@@ -1,5 +1,5 @@
 /**
- * Linear tickets a session created. Orbit records confirmed native writes and reads tickets from session tool results.
+ * Orbit links Linear tickets to sessions using provider tool results.
  * Later state can also come from the periodic read-only housekeeping lookup.
  */
 

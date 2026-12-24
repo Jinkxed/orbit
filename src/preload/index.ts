@@ -61,10 +61,6 @@ const orbit: OrbitBridge = {
   tracker: {
     policy: (scope) => ipcRenderer.invoke('orbit:tracker:policy', scope),
     savePolicy: (scope, policy, original) => ipcRenderer.invoke('orbit:tracker:savePolicy', scope, policy, original),
-    connection: () => ipcRenderer.invoke('orbit:tracker:connection'),
-    connect: (key) => ipcRenderer.invoke('orbit:tracker:connect', key),
-    disconnect: () => ipcRenderer.invoke('orbit:tracker:disconnect'),
-    completedStates: (team) => ipcRenderer.invoke('orbit:tracker:completedStates', team),
   },
   settings: {
     get: (key) => ipcRenderer.invoke('orbit:settings:get', key),

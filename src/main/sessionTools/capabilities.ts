@@ -8,6 +8,7 @@ import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
 import { linearPlugin } from '../../shared/plugins/catalog'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
 import { pluginKey } from '../../shared/plugins/install'
+import { PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
 import { isCliProvider, type CliProvider } from '../../shared/types'
 import { savedRoute } from '../plugins/connections'
 import type { CommandCatalog } from '../skills/catalog'
@@ -17,7 +18,7 @@ import { inShift } from '../store/shifts'
 import { parentOf } from '../store/runs'
 import { isDelegatedWorker } from './delegation'
 import { getSetting } from '../store/settings'
-import { effectiveTrackerPolicy, hasLinearReporting, trackerBlock } from '../tickets/policy'
+import { REFUSAL, trackerBlock } from '../tickets/policy'
 
 const LIMIT = 5
 
@@ -79,29 +80,20 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
   const session = typeof row.native_ref === 'string' ? { provider, nativeRef: row.native_ref } : null
   // Exact IDs take precedence. A tracker mention must not hide other matches, e.g. a reminder.
   const trackerTopic = args.id === undefined && typeof args.topic === 'string' &&
-    /\b(?:linear|jira|issues?|tickets?|tracker|native reporting)\b/i.test(args.topic)
-  const block = (trackerTopic || args.id === 'linear-projects') && trackerBlock(db, session, runId)
+    /\b(?:linear|jira|issues?|tickets?|tracker)\b/i.test(args.topic)
+  let restriction: string | undefined
+  const trackerRestriction = () => restriction ??= trackerBlock(db, session, runId) ?? ''
+  const block = (trackerTopic || args.id === 'linear-projects') && trackerRestriction()
   let child: boolean | undefined
   let worker: boolean | undefined
-  let reporting: boolean | undefined
-  let policy: ReturnType<typeof effectiveTrackerPolicy> | undefined
   const answer = discoveryAnswer(args, {
     provider, exposed,
     evidence(id) {
-      if (id === 'request_project_tracker_approval' || id === 'create_linear_ticket' || id === 'complete_linear_ticket') {
-        policy ??= effectiveTrackerPolicy(db, folder, session, runId)
-        const native = id !== 'request_project_tracker_approval'
-        if (policy.refused) return { hidden: native, access: 'denied', guidance: 'Provider refusal. Stop the tracker operation.' }
-        if (native) {
-          reporting ??= hasLinearReporting(db, policy)
-          const rule = policy.rules[id === 'create_linear_ticket' ? 'create' : 'close']
-          if (rule === 'deny') return { hidden: !reporting, access: 'denied', guidance: 'The current tracker policy denies this operation.' }
-          if (!reporting) return { hidden: true, access: 'setup', guidance: 'Native reporting is not configured. Check tracker permissions before choosing a tool.' }
-          return { access: 'unverified', approval: rule === 'ask' ? 'review' : 'scope', guidance: 'Verify the current account and ticket scope. If setup changed and the tool is missing, reconnect to refresh the list.' }
-        }
+      if (id === PROJECT_APPROVAL_TOOL && trackerRestriction()) {
+        return { access: 'denied', guidance: restriction === REFUSAL ? 'Provider refusal. Stop the tracker operation.' : restriction }
       }
-      if (id === 'request_orbit_restart' || id === 'request_project_tracker_approval') {
-        if (!session || (id === 'request_project_tracker_approval' && !folder))
+      if (id === 'request_orbit_restart' || id === PROJECT_APPROVAL_TOOL) {
+        if (!session || (id === PROJECT_APPROVAL_TOOL && !folder))
           return { access: 'setup', guidance: 'Use a live top-level project session.' }
         child ??= !!parentOf(db, sessionRefKey(provider, session.nativeRef))
         if (child) return { access: 'denied', guidance: 'Only a top-level session can make this request.' }

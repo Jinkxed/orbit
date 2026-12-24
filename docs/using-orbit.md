@@ -76,15 +76,15 @@ The reminder appears once in the bell and, if allowed, on your desktop. Click ei
 
 In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
 
-## Set ticket permissions and report Linear cost
+## Set ticket permissions
 
-When a project requires routine ticket work, a main session launched by Orbit can request standing approval. Check the exact folder, tracker, destination and actions in the dialog. **Allow for Project** saves those actions for future Orbit sessions in that folder, including scheduled runs. Sessions launched before this feature lack a verified folder and need a fresh start to use the grant. A replacement folder or a different native Linear account needs its own approval. Cancel leaves settings unchanged. This does not connect an account, send a ticket, authorize sharing or deletion, or clear a provider refusal.
+A session uses its provider’s connector to work with Linear and other trackers. Check the account, workspace and required operation in that provider. Orbit can link a recognized ticket to a session card without granting access to the tracker. The optional Linear plugin has its own setup.
 
-In **Settings › Tracker permissions**, set global defaults and choose a project folder to name its tracker destination and override individual actions. Use the shield beside a session’s title to require approval or deny an action for that session and its side sessions. Routine writes default to Ask. Cost sharing, side-session cost, conversation sharing and deletion default to Deny. Claude, Codex and Gemini receive Orbit’s tracker policy when using Orbit’s session tools. Provider-managed connectors apply their own approvals, and Orbit stops its native writes when it receives an identifiable provider refusal.
+In **Settings › Tracker permissions**, choose global defaults and name the destination for a project folder. Routine writes default to Ask. Conversation sharing and deletion default to Deny. Use the shield beside a session’s title to require approval or deny an action for that session and its children.
 
-For native Linear creation and completion, connect a team-scoped personal API key with read, issue creation and update, and comment permissions. Orbit encrypts the key using the macOS Keychain. In the project’s settings, choose Linear, name the destination, enter the team UUID, load statuses and select the completed status. [Linear API key permissions](https://linear.app/docs/api-and-webhooks#api-keys)
+A top-level session can request standing permission for routine actions. **Allow for Project** saves the selected actions for future sessions in that exact folder, including scheduled runs. A replaced folder needs new approval. The provider still checks its own permissions. If it refuses an operation, stop. Project approval cannot clear the refusal.
 
-Orbit can add one API list-price estimate when the same session completes an issue it created using Orbit’s native Linear tools. Set both **Comment on tickets** and **Share estimated API cost** to Allow before creation and keep the grant through completion. **Include side sessions in the estimate** is a separate choice. Orbit marks partial estimates and leaves usage it cannot price out of the total. Orbit reports write failures in the session without retrying an uncertain completion or comment.
+Orbit no longer uses a Linear API key or posts cost estimates to tickets. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
 
 ## Manage plugins
 

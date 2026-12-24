@@ -1200,7 +1200,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     reminders.stop()
   }
   const { managed, saveSessionDone } = registerIpc(db, supervisor, jobs, {
-    onTrackerTickets: (refs) => { rowData.send(refs) },
     quitting: () => quitGuard.quitting,
     agents,
     agentRuns,

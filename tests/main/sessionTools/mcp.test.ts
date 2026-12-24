@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import {
-  answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS, LINEAR_COMPLETE_TOOL,
-  LINEAR_CREATE_TOOL, LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
+  answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS,
+  LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
   SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
   type SessionToolHandlers, type ToolCalls,
 } from '../../../src/main/sessionTools/mcp'
@@ -30,10 +30,7 @@ const optionalTools = [
   REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
   'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
 ]
-const trackerAndDiscovery = [
-  TRACKER_POLICY_TOOL,
-  PROJECT_APPROVAL_TOOL, LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL, CAPABILITIES_TOOL,
-]
+const trackerAndDiscovery = [TRACKER_POLICY_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
 const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
   reminder: vi.fn(async () => 'Reminder response'),
   draft: vi.fn(async () => 'Draft response'),
@@ -41,7 +38,6 @@ const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
   update: vi.fn(async () => 'Update response'),
   trackerPolicy: vi.fn(() => 'Tracker policy'),
   projectApproval: vi.fn(async () => 'Approval response'),
-  trackerWrite: vi.fn(async () => 'Tracker response'),
   capabilities: vi.fn(async () => 'Capability response'),
   ...over,
 })
@@ -58,6 +54,7 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\. /)
     expect(known.result['instructions']).toContain('Before any ticket write, read current Orbit settings with tracker_permissions')
     expect(known.result['instructions']).toContain('Never copy session cost into a tracker.')
+    expect(known.result['instructions']).toContain('Use this provider’s tools for authorized ticket writes.')
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
       /Skip any step here that calls start_side_session, start_parent_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost, notify or set_reminder when that tool is not in your tool list\.$/,
@@ -139,42 +136,39 @@ describe('the orbit MCP server', () => {
     expect(trackerPolicy).toHaveBeenCalledWith('run-1')
   })
 
-  it('limits native reporting to configured runs, including on cached calls and capability lookup', async () => {
-    const reportingBlock = vi.fn((id: string) => id === 'configured' ? undefined : 'Provider refusal. Stop the tracker operation.')
-    const tools = boundHandlers({ reportingBlock })
-    expect(exposedToolNames(tools, 'configured')).toContain(LINEAR_CREATE_TOOL)
-    expect(exposedToolNames(tools)).toContain(LINEAR_CREATE_TOOL)
-    expect(exposedToolNames(tools, 'run-1')).not.toContain(LINEAR_CREATE_TOOL)
+  it.each([
+    ['create_linear_ticket', { title: 'Fixture ticket', description: 'Synthetic description' }],
+    ['complete_linear_ticket', { issueId: '00000000-0000-4000-8000-000000000001' }],
+  ])('omits retired tool %s and rejects cached calls as unknown', async (name, args) => {
+    const tools = boundHandlers({ live: vi.fn(async () => true) })
+    expect(exposedToolNames(tools)).not.toContain(name)
     const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
-    const names = listing.result.tools.map(tool => tool.name)
-    expect(names).toContain(TRACKER_POLICY_TOOL)
-    for (const name of [LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL]) {
-      expect(names).not.toContain(name)
-      expect(await ask(callTool(name), tools)).toMatchObject({
-        result: { isError: true, content: [{ text: expect.stringContaining('Provider refusal') }] },
-      })
-    }
-    expect(tools.trackerWrite).not.toHaveBeenCalled()
-    reportingBlock.mockClear()
+    expect(listing.result.tools.map(tool => tool.name)).not.toContain(name)
+    const initialized = await ask(init, tools) as { result: { instructions: string } }
+    expect(initialized.result.instructions).not.toContain(name)
+    expect(await ask(callTool(name, args), tools)).toEqual({
+      jsonrpc: '2.0', id: 3, error: { code: -32602, message: `Unknown tool "${name}"` },
+    })
+  })
+
+  it('passes listed names to local discovery and keeps provider service routing separate', async () => {
+    const tools = boundHandlers()
     await ask(callTool(CAPABILITIES_TOOL, { topic: 'reminders' }), tools)
     expect(tools.capabilities).toHaveBeenCalledWith('run-1', { topic: 'reminders' }, exposedToolNames(tools))
     for (const service of ['demo', 'Équipe Notes', 'R&D Calendar (EU)', 'a'.repeat(80)]) {
       await ask(callTool(CAPABILITIES_TOOL, { service }), tools)
       expect(tools.capabilities).toHaveBeenCalledWith('run-1', { service }, [], undefined)
     }
-    expect(reportingBlock).not.toHaveBeenCalled()
   })
 
-  it('keeps tracker approval and writes on their existing handlers with the caller and signal', async () => {
+  it('forwards tracker approval arguments, caller and signal to the approval handler', async () => {
     const tools = boundHandlers()
     const signal = new AbortController().signal
-    const args = { example: 'fixture' }
-    for (const name of [PROJECT_APPROVAL_TOOL, LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL]) {
-      expect(await answerMcp('run-1', callTool(name, args), tools, '1.2.3', signal)).toMatchObject({ result: { content: [{ type: 'text' }] } })
-    }
+    const args = { kind: 'Jira', destination: 'Fixture team', actions: ['create', 'close'] }
+    expect(await answerMcp('run-1', callTool(PROJECT_APPROVAL_TOOL, args), tools, '1.2.3', signal)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'Approval response' }] },
+    })
     expect(tools.projectApproval).toHaveBeenCalledExactlyOnceWith('run-1', args, signal)
-    expect(tools.trackerWrite).toHaveBeenNthCalledWith(1, 'run-1', 'create', args, signal)
-    expect(tools.trackerWrite).toHaveBeenNthCalledWith(2, 'run-1', 'close', args, signal)
   })
 
   it('describes bound capability discovery and forwards the caller, input and exact exposed list', async () => {

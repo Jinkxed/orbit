@@ -16,8 +16,6 @@ export const UPDATE_CHECK_TOOL = 'check_orbit_update'
 export const UPDATE_RESTART_TOOL = 'request_orbit_restart'
 export const PROJECT_APPROVAL_TOOL = 'request_project_tracker_approval'
 export const TRACKER_POLICY_TOOL = 'tracker_permissions'
-export const LINEAR_CREATE_TOOL = 'create_linear_ticket'
-export const LINEAR_COMPLETE_TOOL = 'complete_linear_ticket'
 
 export const MANAGED_TOOLS = {
   list: 'list_managed_agents',

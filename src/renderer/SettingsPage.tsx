@@ -62,7 +62,7 @@ const SECTIONS = [
   },
   {
     value: 'tracker', label: 'Tracker permissions', icon: TicketCheck, onlyShown: true,
-    description: 'Choose what Orbit sessions can write to issue trackers and whether Linear receives estimated API cost.',
+    description: 'Choose which tracker actions sessions can take through their provider’s connectors.',
   },
   {
     value: 'delegation', label: 'Delegation', icon: GitFork,

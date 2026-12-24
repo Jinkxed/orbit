@@ -5,7 +5,7 @@ import { sessionRefKey } from '../../shared/board'
 import { ROUTINE_ACTIONS, TRACKER_ACTIONS, trackerActions } from '../../shared/trackerPermissions'
 import { isCliProvider } from '../../shared/types'
 import { getRun, parentOf } from '../store/runs'
-import { effectiveTrackerPolicy, launchDirectory, nativeAccount, projectIdentity, parseTrackerPolicy, parseTrackerScope, REFUSAL, runTrackerGuidance, saveTrackerPolicy, trackerGuidance, trackerPolicy } from './policy'
+import { effectiveTrackerPolicy, launchDirectory, projectIdentity, parseTrackerPolicy, parseTrackerScope, REFUSAL, runTrackerGuidance, saveTrackerPolicy, trackerGuidance, trackerPolicy } from './policy'
 
 const SETTINGS = 'Use Settings → Tracker permissions to change the existing destination or restrictions.'
 const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
@@ -40,8 +40,7 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
     if (prior && (prior.kind !== destination.kind || prior.name !== destination.name)) throw new Error(SETTINGS)
     // A running CLI may still hold the previous target of a redirected link or a renamed directory.
     if (realpathSync.native(folder) !== folder) throw new Error('Use the real project folder to approve tracker permissions.')
-    const account = prior?.linear && nativeAccount(db)
-    const identity = projectIdentity(folder, account)
+    const identity = projectIdentity(folder)
     if (!identity || launchDirectory(db, runId) !== identity.directory) throw new Error('The project folder changed or could not be verified. Start a new session.')
     const needsApproval = prior ? requested.filter((action) => initial.rules[action] !== 'allow') : requested
     if (!needsApproval.length) return trackerGuidance(initial)
@@ -50,16 +49,10 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
     if (!prior && trackerActions.some((a) => base.rules[a] === 'allow' && !actions.includes(a))) throw new Error(SETTINGS)
     const local = trackerPolicy(db, session)
     if (requested.some((a) => initial.rules[a] === 'deny' || local.rules[a])) throw new Error(SETTINGS)
-    if (prior?.linear && base.rules.cost === 'allow' && needsApproval.some((a) => a === 'comment' || a === 'close')) {
-      throw new Error(SETTINGS)
-    }
-    if (prior?.linear && (!account || unsafe.test(account.workspace) || unsafe.test(account.account))) throw new Error(SETTINGS)
-
     const { rules } = trackerPolicy(db, scope)
     for (const action of needsApproval) rules[action] = 'allow'
     const detail = [
       'Project folder', folder, '', 'Tracker', destination.kind + ' · ' + JSON.stringify(destination.name), '',
-      ...(account && prior?.linear ? ['Native Linear account', account.workspace + ' / ' + account.account, 'Team ID ' + prior.linear.team, ''] : []),
       'Allow in this folder across sessions', ...needsApproval.map((action) => '• ' + TRACKER_ACTIONS[action]), '',
       'Change this later in Settings → Tracker permissions. Provider restrictions still apply.',
     ].join('\n')
@@ -72,7 +65,7 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
       const current = getRun(db, runId)
       const policy = effectiveTrackerPolicy(db, run.folder, session, runId)
       if (policy.refused) throw new Error(REFUSAL)
-      if (projectIdentity(folder)?.directory !== identity.directory || (account && nativeAccount(db)?.id !== account.id) ||
+      if (projectIdentity(folder)?.directory !== identity.directory ||
           !live(runId) || current?.folder !== run.folder || current.provider !== run.provider ||
           current.nativeRef !== run.nativeRef || policy.revision !== initial.revision) {
         throw new Error('The session or tracker settings changed. Nothing was saved.')

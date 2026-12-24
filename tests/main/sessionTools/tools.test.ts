@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { randomUUID } from 'node:crypto'
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
@@ -209,25 +208,25 @@ describe('start_side_session', () => {
       .resolves.toMatch(/could not verify access.*\(chrome\)/)
   })
 
-  it('checks reporting requirements against the target project and inherited refusal before launch', async () => {
+  it('checks connector requirements against inherited refusals before launch and at delivery', async () => {
     const { recordTrackerRefusal, saveTrackerPolicy, REFUSAL } = await import('../../../src/main/tickets/policy')
     const parent = await session()
-    const sup = new RunSupervisor(db, adapters, () => {}, {}, { exposedTools: () => ['create_linear_ticket'] })
+    const sup = new RunSupervisor(db, adapters, () => {})
     const launch = sessionToolHandlers({ ...deps, supervisor: sup }, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
-    const args = { prompt: 'Fixture task', requiredCapabilities: ['create_linear_ticket'] }
-    await expect(launch(parent.id, args)).rejects.toThrow(/Native reporting is unavailable/)
-    db.prepare("INSERT INTO tracker_linear_connection VALUES (1,'example','w','workspace','a','account',X'00')").run()
-    saveTrackerPolicy(db, { folder: realpathSync(folder) }, { destination: { kind: 'Linear', name: 'Example',
-      linear: { team: randomUUID(), completed: randomUUID() } }, rules: {} })
-    await expect(launch(parent.id, args)).resolves.toContain('Orbit tools listed: create_linear_ticket')
-    await expect(launch(parent.id, { ...args, workspace: 'scratch' })).rejects.toThrow(/Native reporting is unavailable/)
+    const retired = ['create_linear_ticket', 'complete_linear_ticket', 'mcp__orbit__create_linear_ticket']
+    for (const name of retired) {
+      await expect(launch(parent.id, { prompt: 'Fixture task', requiredCapabilities: [name] })).rejects.toThrow('retired')
+    }
+    expect(runCount()).toBe(1)
+    const args = { prompt: 'Fixture task', requiredCapabilities: ['connector.linear.create_issue'] }
+    await expect(launch(parent.id, args)).resolves.toContain('could not verify access')
     const duringLaunch = vi.fn(async () => { recordTrackerRefusal(db, 'claude', parent.nativeRef!) })
     adapters.claude.checkModel = duringLaunch
     await expect(launch(parent.id, args)).rejects.toThrow(new Error(REFUSAL))
     // The next attempt is rejected before launch checks.
     await expect(launch(parent.id, args)).rejects.toThrow(new Error(REFUSAL))
     saveTrackerPolicy(db, { folder }, { destination: { kind: 'Other', name: 'Demo Board' }, rules: {} })
-    for (const name of ['connector.linear.create_issue', 'connector.work-linear.read', 'connector.asana.create_task', 'connector.demo-board.add_record']) {
+    for (const name of [...retired, 'connector.linear.create_issue', 'connector.work-linear.read', 'connector.asana.create_task', 'connector.demo-board.add_record']) {
       await expect(launch(parent.id, { ...args, requiredCapabilities: [name] })).rejects.toThrow(new Error(REFUSAL))
     }
     const nested = newestRun()

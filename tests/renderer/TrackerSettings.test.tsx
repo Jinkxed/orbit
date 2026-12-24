@@ -8,25 +8,43 @@ function pick(label: RegExp, value: string) {
   fireEvent.click(screen.getByRole('option', { name: value }))
 }
 
-it('uses conservative defaults and keeps project overrides and the connection separate', async () => {
+it('uses conservative defaults and keeps project overrides separate', async () => {
   const bridge = createFixtureBridge().tracker!
   const save = vi.spyOn(bridge, 'savePolicy')
   render(<TrackerSettings bridge={bridge} chooseFolder={async () => '/demo/project'} />)
-  expect(await screen.findByRole('button', { name: 'Share estimated API cost: Deny' })).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Delete tickets: Deny' })).toBeVisible()
+  expect(await screen.findByRole('button', { name: 'Delete tickets: Deny' })).toBeVisible()
+  expect(screen.getByText(/Provider connectors also apply their own approvals/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: /^Share estimated API cost:/ })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^Include side sessions in the estimate:/ })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Linear personal API key')).not.toBeInTheDocument()
   pick(/^Create tickets:/, 'Allow')
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(save).toHaveBeenCalledWith(null, { rules: { create: 'allow' } }, { rules: {} }))
   fireEvent.click(screen.getByRole('button', { name: 'Choose project folder…' }))
   expect(await screen.findByText('/demo/project')).toBeVisible()
-  await screen.findByRole('button', { name: 'Share estimated API cost: Inherit' })
+  expect(await screen.findByRole('button', { name: 'Create tickets: Inherit' })).toBeVisible()
   pick(/^Project tracker:/, 'Jira')
   fireEvent.change(screen.getByRole('textbox', { name: 'Destination' }), { target: { value: 'Example workspace / ENG' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(save).toHaveBeenLastCalledWith({ folder: '/demo/project' }, {
     destination: { kind: 'Jira', name: 'Example workspace / ENG' }, rules: {},
   }, { rules: {} }))
-  expect(await bridge.connection()).toBeNull()
+})
+
+it('saves Linear as a generic project destination with a name only', async () => {
+  const bridge = createFixtureBridge().tracker!
+  const save = vi.spyOn(bridge, 'savePolicy')
+  render(<TrackerSettings bridge={bridge} chooseFolder={async () => '/demo/project'} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Choose project folder…' }))
+  await screen.findByRole('button', { name: 'Project tracker: No tracker' })
+  pick(/^Project tracker:/, 'Linear')
+  expect(screen.queryByLabelText('Native Linear team UUID')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Load statuses' })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Destination' }), { target: { value: 'Example workspace / ENG' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ folder: '/demo/project' }, {
+    destination: { kind: 'Linear', name: 'Example workspace / ENG' }, rules: {},
+  }, { rules: {} }))
 })
 
 it('only lets session settings tighten access and saves the rule for the provider session', async () => {

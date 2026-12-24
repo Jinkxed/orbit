@@ -159,7 +159,7 @@ describe('registerIpc before the launch check finishes', () => {
     }
   })
 
-  it('keeps provider discovery separate from native reporting on a label-only project', async () => {
+  it('routes tracker work through provider discovery without a built-in writer', async () => {
     const { answerMcp } = await import('../../src/main/sessionTools/mcp')
     const { TurnWaits } = await import('../../src/main/sessionTools/waits')
     const { saveTrackerPolicy } = await import('../../src/main/tickets/policy')
@@ -181,7 +181,7 @@ describe('registerIpc before the launch check finishes', () => {
       const search = (args: Record<string, unknown>) => answerMcp(run.id, { id: 2, method: 'tools/call',
         params: { name: 'orbit_capabilities', arguments: args } }, bound, 'dev')
       const native = await search({ id: 'create_linear_ticket' })
-      expect(JSON.stringify(native)).toContain('absent')
+      expect(JSON.stringify(native)).toContain('Unknown or removed feature')
       await search({ topic: 'reminders' })
       expect(snapshot).not.toHaveBeenCalled()
       const response = await search({ service: 'demo-service', operation: 'read_record' })

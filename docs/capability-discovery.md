@@ -26,7 +26,7 @@ A side session can receive exact requirements such as `requiredCapabilities: ["c
 
 ## Ticket routing
 
-An ordinary tracker name and project approval select a destination and permitted actions. They do not configure an Orbit connection. Use the session provider's own approved connector for ordinary work. The optional native reporting workflow needs a configured team, completion status and connected account. Orbit hides those tools otherwise and rechecks stale calls. If a client cached its tool list before setup, reconnect the session to refresh it. The relay answers individual requests and cannot push a new list. Card association continues to use observed ticket results.
+Orbit stores a project’s tracker destination and approved actions. Each session uses its provider’s connector and verifies the account, operation and permissions before acting. Ticket recognition and card links work independently. The optional Linear plugin has separate setup and access checks.
 
 A missing setup, a permission prompt and a provider refusal are separate conditions. A genuine refusal stops the operation, including through a child or handoff. Do not retry elsewhere.
 

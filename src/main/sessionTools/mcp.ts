@@ -7,10 +7,9 @@ import { ROUTINE_ACTIONS, TRACKER_KINDS } from '../../shared/trackerPermissions'
 import { WORKER_ROLES } from '../../shared/delegation'
 import { errorMessage } from '../../shared/errors'
 import { MANAGED_ACTIONS, MANAGED_CADENCES } from '../../shared/managedRuns'
-import { reportingTool } from '../../shared/capabilities'
 import { isRecord, SERVICE_LABEL } from '../../shared/guards'
 import {
-  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LINEAR_COMPLETE_TOOL, LINEAR_CREATE_TOOL, LIST_TOOL, MANAGED_TOOLS,
+  CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, LIST_TOOL, MANAGED_TOOLS,
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
@@ -38,9 +37,6 @@ export interface SessionToolHandlers {
   cost(runId: string): Promise<string>
   trackerPolicy?(runId: string): string
   projectApproval?(runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
-  /** Project-scoped reporting is optional even on a shared server. */
-  reportingBlock?(runId: string): string | undefined
-  trackerWrite?(runId: string, action: 'create' | 'close', args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   draft?(runId: string, args: Record<string, unknown>, kind?: 'plan'): Promise<string>
   managed?(runId: string, tool: keyof typeof MANAGED_TOOLS, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>
   reminder?(runId: string, args: Record<string, unknown>): Promise<string>
@@ -96,6 +92,7 @@ export const INSTRUCTIONS =
   "on its own, the sessions on this session's card and those in its folders; any other only when the user names it in their message this turn, by its link or its title. " +
   'Use only native orbit:// session links returned by Orbit. Link confirmed task sources. Otherwise give the task title as plain text. Show each file as a Markdown link to its absolute path: Orbit shows linked images in the thread. ' +
   `Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
+  'Use this provider’s tools for authorized ticket writes. ' +
   `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or unattended work finishes, fails or needs them. ` +
   'List and read managed agents first. Use projectFolder. Apply only explicit requests or composer approvals. Verify results. ' +
   // An Antigravity resume may retain the original instructions without the original tools.
@@ -130,7 +127,7 @@ interface ToolContext {
   tools: SessionToolHandlers
 }
 
-type HandlerKey = Exclude<keyof SessionToolHandlers, 'live' | 'reportingBlock'>
+type HandlerKey = Exclude<keyof SessionToolHandlers, 'live'>
 
 const toolArgs = (input: unknown): Record<string, unknown> => isRecord(input) ? input : {}
 
@@ -519,18 +516,6 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (approve, { runId, args, signal }) => approve(runId, args, signal)),
-  sessionTool('trackerWrite', {
-    name: LINEAR_CREATE_TOOL, title: 'Create a Linear ticket',
-    description: 'Only for native reporting. Create a ticket in the Linear team explicitly configured for this project, using the Orbit user’s connected account. Send only authorized ticket content. Returns the issue UUID for native completion.',
-    inputSchema: { type: 'object', properties: { title: { type: 'string', maxLength: 160 }, description: { type: 'string', maxLength: 8000 } }, required: ['title'], additionalProperties: false },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-  }, (write, { runId, args, signal }) => write(runId, 'create', args, signal)),
-  sessionTool('trackerWrite', {
-    name: LINEAR_COMPLETE_TOOL, title: 'Complete a Linear ticket and report authorized API cost',
-    description: 'Complete a ticket this session created through Orbit’s native Linear connection. This external write can also post one aggregate estimated API list-price comment, including side sessions only when authorized. Use only for the requested completion. Tell the user the result of completion and cost reporting. Never use this tool to retry a refused operation or bypass a provider restriction.',
-    inputSchema: { type: 'object', properties: { issueId: { type: 'string' } }, required: ['issueId'], additionalProperties: false },
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
-  }, (write, { runId, args, signal }) => write(runId, 'close', args, signal)),
   sessionTool('capabilities', {
     name: CAPABILITIES_TOOL,
     title: 'Discover Orbit capabilities',
@@ -541,7 +526,7 @@ const TOOLS = [
     signal?.throwIfAborted()
     return unlessAborted(Promise.resolve().then(() => {
       signal?.throwIfAborted()
-      // Local discovery resolves project visibility only for matching entries, with the same evidence as access.
+      // Local discovery checks access evidence only for matching entries.
       return args.service === undefined ? capabilities(runId, args, exposedToolNames(tools)) : capabilities(runId, args, [], signal)
     }), signal)
   }, capabilityArgs),
@@ -550,16 +535,13 @@ const TOOLS = [
 const TOOLS_BY_NAME = new Map(TOOLS.map((tool) => [tool.definition.name, tool]))
 
 /** The MCP tool names available from this binding. This list grants no provider permissions. */
-export function exposedToolNames(tools: SessionToolHandlers, runId?: string): readonly string[] {
-  return boundTools(tools, runId).map((tool) => tool.name)
+export function exposedToolNames(tools: SessionToolHandlers): readonly string[] {
+  return boundTools(tools).map((tool) => tool.name)
 }
 
-function boundTools(tools: SessionToolHandlers | undefined, runId?: string): ToolDefinition[] {
+function boundTools(tools: SessionToolHandlers | undefined): ToolDefinition[] {
   if (!tools) return []
-  // Without a run ID, launch preflight checks the binding. It verifies the target project separately.
-  const reporting = runId === undefined || !tools.reportingBlock?.(runId)
-  return TOOLS.filter(tool => tool.isBound(tools) && (reporting || !reportingTool(tool.definition.name)))
-    .map(tool => tool.definition)
+  return TOOLS.filter(tool => tool.isBound(tools)).map(tool => tool.definition)
 }
 
 export function sessionToolsInstructions(tools: SessionToolHandlers | undefined): string {
@@ -610,17 +592,13 @@ const sessionToolsSpec = (runId: string, tools: SessionToolHandlers | undefined,
     return sessionToolsInstructions(tools) + (codexChrome !== undefined ? ' ' + CODEX_GUI_LAUNCH : '') + (codexChrome ? CHROME_FALLBACK : '')
   },
   get tools() {
-    return boundTools(tools, runId)
+    return boundTools(tools)
   },
   live: tools?.live?.bind(tools, runId),
   call(name, args, signal) {
     const tool = typeof name === 'string' ? TOOLS_BY_NAME.get(name) : undefined
     if (!tool) return null
     if (!tools) throw new Error('Orbit is still starting; try again in a moment')
-    if (reportingTool(tool.definition.name)) {
-      const block = tools.reportingBlock?.(runId)
-      if (block) throw new Error(block)
-    }
     return tool.call(tools, runId, args, signal)
   },
 })

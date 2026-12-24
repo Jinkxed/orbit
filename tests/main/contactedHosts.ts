@@ -41,7 +41,6 @@ export const CONTACTED_HOSTS: ContactedHost[] = [
   { host: 'claude.ai', for: "Claude Code's installer; routine and artifact pages opened in the browser", content: false, site: 'claude.ai/install.sh' },
   { host: 'antigravity.google', for: "Antigravity's agy installer", content: false, site: 'antigravity.google/cli/install.sh' },
   { host: 'persistent.oaistatic.com', for: "The ChatGPT app's download, for Codex", content: false, site: 'persistent.oaistatic.com' },
-  { host: 'api.linear.app', for: 'Native Linear connection verification and opted-in ticket creation, completion and API cost comments', content: true, site: 'api.linear.app' },
   { host: 'linear.app', for: 'Never contacted: Linear issue links, recognized and opened in the browser', content: false },
   // Links in connector results that a ticket lookup counts as evidence (src/shared/urls.ts): matched, never fetched.
   { host: 'slack.com', for: 'Never contacted: Slack links recognized as evidence', content: false },

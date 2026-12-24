@@ -940,8 +940,8 @@ export function parentOf(db: DatabaseSync, key: string): string | null {
 const sessionParent = (ref: string | null): string | null => (ref && ref !== DOT_PARENT_REF ? ref : null)
 
 /** The runs started under the session `parentRef` (`provider:nativeRef`, sessionRefKey), oldest first. */
-export function listChildRuns(db: DatabaseSync, parentRef: string, limit = -1): Run[] {
-  return (stmt(db, `${RUN_SELECT} WHERE r.parent_ref = ? ORDER BY r.started_at, r.rowid LIMIT ?`).all(parentRef, limit) as unknown as RunRow[]).map(toRun)
+export function listChildRuns(db: DatabaseSync, parentRef: string): Run[] {
+  return (stmt(db, `${RUN_SELECT} WHERE r.parent_ref = ? ORDER BY r.started_at, r.rowid`).all(parentRef) as unknown as RunRow[]).map(toRun)
 }
 
 

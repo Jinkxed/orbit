@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { isRecord, isUuid } from '../../shared/guards'
+import { isRecord } from '../../shared/guards'
 import { isTrackerDecision, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
@@ -38,6 +38,7 @@ export function parseTrackerScope(raw: unknown): TrackerScope {
 
 export function parseTrackerPolicy(scope: TrackerScope, raw: unknown): TrackerPolicy {
   if (!isRecord(raw) || !isRecord(raw.rules)) throw new Error('Invalid tracker permissions.')
+  if (Object.keys(raw.rules).some(key => !Object.hasOwn(TRACKER_DEFAULTS, key))) throw new Error('Invalid tracker permission.')
   const rules: TrackerPolicy['rules'] = {}
   for (const action of trackerActions) {
     const value = raw.rules[action]
@@ -47,34 +48,24 @@ export function parseTrackerPolicy(scope: TrackerScope, raw: unknown): TrackerPo
   }
   if (raw.destination === undefined) return { rules }
   if (!scope || !('folder' in scope) || !isRecord(raw.destination)) throw new Error('Choose a project for this destination.')
-  const { kind, name, linear } = raw.destination
+  if ('linear' in raw.destination) throw new Error('Reopen Tracker permissions to review this destination.')
+  const { kind, name } = raw.destination
   const selected = TRACKER_KINDS.find((item) => item === kind)
   if (!selected || typeof name !== 'string' || !name.trim() || name.length > 160 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new Error('Enter a tracker and its destination.')
   }
-  if (linear === undefined) return { rules, destination: { kind: selected, name: name.trim() } }
-  if (selected !== 'Linear' || !isRecord(linear) || !isUuid(linear.team) || !isUuid(linear.completed)) {
-    throw new Error('Enter the Linear team and completed status UUIDs.')
-  }
-  return { rules, destination: { kind: selected, name: name.trim(), linear: { team: linear.team.toLowerCase(), completed: linear.completed.toLowerCase() } } }
-}
-
-// A remembered grant is valid only for the same directory and, for native Linear, the same signed-in identity.
-export function nativeAccount(db: DatabaseSync) {
-  return stmt(db, 'SELECT id, workspace, account, workspace_id, account_id FROM tracker_linear_connection WHERE slot = 1').get() as
-    { id: string; workspace: string; account: string; workspace_id: string; account_id: string } | undefined
+  return { rules, destination: { kind: selected, name: name.trim() } }
 }
 
 interface ApprovalIdentity {
   directory: string
-  account?: string
   previous?: TrackerAction[]
 }
 
-export function projectIdentity(folder: string, account?: ReturnType<typeof nativeAccount>): ApprovalIdentity | null {
+export function projectIdentity(folder: string): ApprovalIdentity | null {
   try {
     const directory = directoryIdentity(folder)
-    return directory ? { directory, account: account && account.workspace_id + ':' + account.account_id } : null
+    return directory ? { directory } : null
   } catch {
     return null
   }
@@ -84,44 +75,71 @@ export function launchDirectory(db: DatabaseSync, runId: string): string | null 
   return stmt(db, 'SELECT directory FROM tracker_run_folders WHERE run_id = ?').get(runId)?.directory as string | null | undefined
 }
 
+interface StoredPolicy extends TrackerPolicy {
+  identity?: ApprovalIdentity
+  // An automatic Ask on upgrade must yield to a later global Deny.
+  review?: TrackerAction[]
+}
+
 // Settings reads omit runId. A session with no verified launch passes null.
-function policyRow(db: DatabaseSync, key: string, runId?: string | null): { policy: TrackerPolicy; revision: string; identity?: ApprovalIdentity } {
+function policyRow(db: DatabaseSync, key: string, runId?: string | null, globalRules?: TrackerPolicy['rules']): { policy: TrackerPolicy; revision: string; identity?: ApprovalIdentity; review?: TrackerAction[] } {
   const row = stmt(db, 'SELECT body, revision FROM tracker_policies WHERE scope = ?').get(key) as { body: string; revision: string } | undefined
   if (!row) return { policy: { rules: {} }, revision: '' }
-  const { identity, ...policy } = JSON.parse(row.body) as TrackerPolicy & { identity?: ApprovalIdentity }
-  if (identity) {
-    const current = projectIdentity(key.slice('folder:'.length), policy.destination?.linear ? nativeAccount(db) : undefined)
-    const launch = runId && launchDirectory(db, runId)
-    if (identity.directory !== current?.directory || (runId && launch !== undefined && launch !== identity.directory)) {
-      for (const action of trackerActions) if (policy.rules[action] === 'allow') delete policy.rules[action]
-      return { policy: { rules: policy.rules }, revision: row.revision + ':unavailable' }
-    }
-    if (identity.account !== current.account || (runId !== undefined && !launch)) {
-      // Older runs retain only routine permissions they already had for this exact destination.
-      const inherited = policyRow(db, 'global').policy.rules
-      for (const action of trackerActions) {
-        if (runId && launch === undefined && identity.account === current.account && identity.previous?.includes(action)) continue
-        if ((policy.rules[action] ?? inherited[action]) === 'allow') policy.rules[action] = TRACKER_DEFAULTS[action]
-      }
-      return { policy, revision: row.revision + ':unverified', identity: current }
+  const { identity, destination, rules, review } = JSON.parse(row.body) as StoredPolicy
+  // Project only current fields. An old team or account grant must never authorize a provider connector.
+  const policy: TrackerPolicy = { rules: {} }
+  if (destination) policy.destination = { kind: destination.kind, name: destination.name }
+  const retired = key.startsWith('folder:') && ((destination && 'linear' in destination) || (identity && 'account' in identity))
+  for (const action of trackerActions) if (rules[action]) policy.rules[action] = rules[action]
+  if (review && key.startsWith('folder:')) {
+    const inherited = globalRules ?? policyRow(db, 'global').policy.rules
+    for (const action of review) {
+      if (inherited[action] === 'deny') delete policy.rules[action]
+      else policy.rules[action] = 'ask'
     }
   }
-  return { policy, revision: row.revision, identity }
+  if (identity || retired) {
+    const current = identity && projectIdentity(key.slice('folder:'.length))
+    const launch = identity && runId && launchDirectory(db, runId)
+    if (identity && (identity.directory !== current?.directory || (runId && launch !== undefined && launch !== identity.directory))) {
+      for (const action of trackerActions) if (policy.rules[action] === 'allow') delete policy.rules[action]
+      return { policy: { rules: policy.rules }, review, revision: row.revision + ':unavailable' }
+    }
+    if (retired || (runId !== undefined && !launch)) {
+      const inherited = globalRules ?? policyRow(db, 'global').policy.rules
+      const pending: TrackerAction[] = []
+      for (const action of trackerActions) {
+        // Older runs retain only routine permissions they already had for this exact destination.
+        if (!retired && runId && launch === undefined && identity?.previous?.includes(action)) continue
+        if ((policy.rules[action] ?? inherited[action]) === 'allow') {
+          // Leave inherited denials in the global policy when another action is saved.
+          if (retired && TRACKER_DEFAULTS[action] === 'ask') pending.push(action)
+          if (inherited[action] === 'deny' && TRACKER_DEFAULTS[action] === 'ask') delete policy.rules[action]
+          else policy.rules[action] = TRACKER_DEFAULTS[action]
+        }
+      }
+      return { policy, review: pending, revision: row.revision + (retired ? ':retired' : ':unverified'), identity: current ?? undefined }
+    }
+  }
+  return { policy, revision: row.revision, identity, review }
 }
 
 export const trackerPolicy = (db: DatabaseSync, scope: TrackerScope): TrackerPolicy => policyRow(db, scopeKey(scope)).policy
 
 export function saveTrackerPolicy(db: DatabaseSync, scope: TrackerScope, policy: TrackerPolicy, identity?: ApprovalIdentity): TrackerPolicy {
-  if (identity) {
-    const old = policyRow(db, scopeKey(scope))
-    const inherited = trackerPolicy(db, null).rules
+  const inherited = identity ? trackerPolicy(db, null).rules : undefined
+  const old = scope && 'folder' in scope ? policyRow(db, scopeKey(scope), undefined, inherited) : undefined
+  const unchanged = old && isDeepStrictEqual(old.policy.destination, policy.destination)
+  // A rename or unrelated approval does not settle a pending action, even while a global Deny hides it.
+  const review = old?.review?.filter(action => policy.rules[action] === old.policy.rules[action])
+  if (identity && old && inherited) {
     const previous = ROUTINE_ACTIONS.filter(action =>
       (!old.identity || old.identity.previous?.includes(action)) &&
       (old.policy.rules[action] ?? inherited[action]) === 'allow' &&
       (policy.rules[action] ?? inherited[action]) === 'allow')
-    identity = { ...identity, previous: isDeepStrictEqual(old.policy.destination, policy.destination) ? previous : [] }
+    identity = { ...identity, previous: unchanged ? previous : [] }
   }
-  const body = JSON.stringify({ ...policy, identity })
+  const body = JSON.stringify({ ...policy, identity, review: review?.length ? review : undefined })
   stmt(db, `INSERT INTO tracker_policies (scope, body, revision) VALUES (?, ?, ?)
     ON CONFLICT(scope) DO UPDATE SET body = excluded.body, revision = excluded.revision WHERE body <> excluded.body`).run(scopeKey(scope), body, randomUUID())
   return policy
@@ -193,7 +211,7 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
     folder = ambiguous ? null : normalized
   }
   const global = policyRow(db, 'global')
-  const project = folder && validProject(folder) ? policyRow(db, scopeKey({ folder }), runId ?? (session ? null : undefined)) : null
+  const project = folder && validProject(folder) ? policyRow(db, scopeKey({ folder }), runId ?? (session ? null : undefined), global.policy.rules) : null
   const destination = project?.policy.destination
   const rules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
   const revisions = [global.revision, project?.revision ?? '']
@@ -244,11 +262,16 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
   } }
 }
 
+// Older sessions can still name these removed tools in a denial or a worker requirement.
+export function retiredTrackerTool(name: string): boolean {
+  return /^(?:mcp__orbit__|mcp_orbit_|orbit\.)?(?:create_linear_ticket|complete_linear_ticket)$/i.test(name)
+}
+
 /** A provider can identify a denied write by its tool name even when it withholds the arguments. */
 export function isTrackerWriteTool(name: unknown, server?: unknown): boolean {
   if (typeof name !== 'string') return false
   const tool = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()
-  if (/^(?:mcp__orbit__|mcp_orbit_)?(?:create_linear_ticket|complete_linear_ticket|request_project_tracker_approval|session_cost)$/.test(tool)) return true
+  if (retiredTrackerTool(tool) || /^(?:mcp__orbit__|mcp_orbit_)?(?:request_project_tracker_approval|session_cost)$/.test(tool)) return true
   const namespace = typeof server === 'string' ? server.toLowerCase() + '/' + tool : tool
   return /(?:^|[_/.-])(?:linear|jira|notion|github|gitlab)(?:[_/.-]|$)/.test(namespace) &&
     /(?:create|save|update|comment|close|complete|delete|transition|write|add)[_ -].*(?:ticket|issue|comment|page)|(?:issue|ticket|comment)[_ -].*(?:create|save|update|close|delete|write|add)/.test(tool)
@@ -265,10 +288,10 @@ const stopAfterRefusal =
 const common =
   'These are Orbit user settings. Follow stricter session instructions, provider decisions and connector access restrictions. ' +
   'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal + ' ' +
-  'Never copy session_cost output into a tracker. Orbit alone can post a standardized estimate as part of its authorized native Linear completion. '
+  'Never copy session_cost output or post cost estimates to a tracker. '
 
 export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
-  stopAfterRefusal + ' Native tracker writes are blocked in this session.'
+  stopAfterRefusal
 
 export const UNKNOWN_TRACKER_SCOPE = 'Cannot verify tracker permissions across this session’s ancestry. Stop the tracker operation.'
 
@@ -279,18 +302,7 @@ export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: str
 
 export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 
-// A destination label grants no native connection. The separate reporting workflow
-// requires both a configured team/status and an account. No connector reads here.
-export function hasLinearReporting(db: DatabaseSync, policy: ReturnType<typeof effectiveTrackerPolicy>): boolean {
-  return !policy.refused && !!policy.destination?.linear && !!nativeAccount(db)
-}
-
-export function reportingBlock(db: DatabaseSync, policy: ReturnType<typeof effectiveTrackerPolicy> | undefined) {
-  if (policy?.refused) return REFUSAL
-  if (!policy || !hasLinearReporting(db, policy)) return 'Native reporting is unavailable for this project. No write was made.'
-}
-
-export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>, reporting?: boolean): string {
+export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>): string {
   const { rules, destination } = policy
   if (policy.refused) return REFUSAL
   const context = destination
@@ -300,22 +312,14 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     const actions = trackerActions.filter((action) => (destination || rules[action] !== 'allow' ? rules[action] : 'ask') === decision).map((action) => TRACKER_ACTIONS[action])
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
-  return common + context + groups.join(' ') +
-    (reporting === undefined ? '' : destination?.linear && reporting
-      ? ' Use the listed native Linear reporting tools only for this configured workflow. Only Orbit may complete tickets created for that workflow.'
-      : ' Check this session’s provider connector before writing.')
-}
-
-export function runTrackerPolicy(db: DatabaseSync, runId: string) {
-  const row = stmt(db, 'SELECT provider, folder, native_ref FROM runs WHERE id = ?').get(runId)
-  if (!row || !isCliProvider(row.provider)) return
-  const session = typeof row.native_ref === 'string' ? { provider: row.provider, nativeRef: row.native_ref } : null
-  return effectiveTrackerPolicy(db, typeof row.folder === 'string' ? row.folder : null, session, runId)
+  return common + context + groups.join(' ') + ' Check this session’s provider connector before writing.'
 }
 
 export function runTrackerGuidance(db: DatabaseSync, runId: string): string {
-  const policy = runTrackerPolicy(db, runId)
-  return policy ? trackerGuidance(policy, hasLinearReporting(db, policy)) : DEFAULT_TRACKER_GUIDANCE
+  const row = stmt(db, 'SELECT provider, folder, native_ref FROM runs WHERE id = ?').get(runId)
+  if (!row || !isCliProvider(row.provider)) return DEFAULT_TRACKER_GUIDANCE
+  const session = typeof row.native_ref === 'string' ? { provider: row.provider, nativeRef: row.native_ref } : null
+  return trackerGuidance(effectiveTrackerPolicy(db, typeof row.folder === 'string' ? row.folder : null, session, runId))
 }
 
 export function codexTrackerGuidance(db: DatabaseSync, nativeRef: string, runId?: string): string {
@@ -323,6 +327,5 @@ export function codexTrackerGuidance(db: DatabaseSync, nativeRef: string, runId?
   const folder = run?.folder ??
     (stmt(db, "SELECT folder FROM external_sessions WHERE provider = 'codex' AND native_ref = ?").get(nativeRef)?.folder as string | null | undefined)
   const policy = effectiveTrackerPolicy(db, folder ?? null, { provider: 'codex', nativeRef }, run?.id)
-  // Keep per-turn policy and refusals current. Routing is in the server instructions and on-demand lookup.
   return trackerGuidance(policy)
 }

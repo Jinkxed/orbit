@@ -8,8 +8,7 @@
 import { realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { reportingTool } from '../../shared/capabilities'
-import { connectorRestriction, effectiveTrackerPolicy, REFUSAL, reportingBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
+import { connectorRestriction, REFUSAL, retiredTrackerTool, trackerBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { assertEffort, choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
@@ -140,7 +139,7 @@ export function liveUnder(db: DatabaseSync, top: string): Run[] {
  * every run started under one (`runs`, a session resumed in several runs once each), and the outside side sessions
  * Orbit lists (`outside`). Each session is walked once (by its key), so a parent cycle ends.
  */
-function sessionsUnder(db: DatabaseSync, top: string, limit = Infinity) {
+function sessionsUnder(db: DatabaseSync, top: string) {
   const runs: Run[] = []
   const outside: SessionRef[] = []
   const visited = new Set([top])
@@ -151,20 +150,17 @@ function sessionsUnder(db: DatabaseSync, top: string, limit = Infinity) {
     stack.push(key)
     return true
   }
-  const readLimit = () => Number.isFinite(limit) ? limit - runs.length - outside.length + 1 : -1
   while (stack.length) {
     const key = stack.pop()!
-    for (const child of listChildRuns(db, key, readLimit())) {
-      if (runs.length + outside.length === limit) return { runs, outside, keys: visited, truncated: true }
+    for (const child of listChildRuns(db, key)) {
       runs.push(child)
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
-    for (const child of outsideChildren(db, key, readLimit())) {
-      if (runs.length + outside.length === limit) return { runs, outside, keys: visited, truncated: true }
+    for (const child of outsideChildren(db, key)) {
       if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
     }
   }
-  return { runs, outside, keys: visited, truncated: false }
+  return { runs, outside, keys: visited }
 }
 
 /** The folders of the session `key`: its newest run's folder and extra folders, else the outside session's folder. */
@@ -216,10 +212,10 @@ function readScope(db: DatabaseSync, home: string, run: Run): ReadScope {
 const holdsPlace = (child: Run, now: number): boolean => (isActive(child.status) ? runTurnLive(child, now) : runWorking(child, now))
 
 /** The outside sessions Orbit lists that were started under the session `key`. */
-function outsideChildren(db: DatabaseSync, key: string, limit = -1): SessionRef[] {
+function outsideChildren(db: DatabaseSync, key: string): SessionRef[] {
   const card = parseCardKey(key)
   if (card?.kind !== 'session') return []
-  const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ? ORDER BY rowid LIMIT ?').all(card.provider, card.nativeRef, limit) as { native_ref: string }[]
+  const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ? ORDER BY rowid').all(card.provider, card.nativeRef) as { native_ref: string }[]
   return rows.map((r) => ({ provider: card.provider, nativeRef: r.native_ref }))
 }
 
@@ -397,6 +393,11 @@ async function startSideSession(
   const args = parseStartArgs(raw)
   const connectorRequirements = args.requiredCapabilities.filter((name) => name.startsWith('connector.'))
   const parent = callingRun(deps.db, runId)
+  if (args.requiredCapabilities.some(retiredTrackerTool)) {
+    if (!isCliProvider(parent.provider)) throw new Error(UNKNOWN_TRACKER_SCOPE)
+    const block = trackerBlock(deps.db, { provider: parent.provider, nativeRef: parent.nativeRef }, runId)
+    throw new Error(block ?? 'The required Linear tool was retired. No side session was started.')
+  }
   const shift = !!stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
   // The user's request this turn, while they began the live turn: naming a model and a project there approves them.
   const words = shift ? undefined : userWords(deps.db, parent)
@@ -414,8 +415,7 @@ async function startSideSession(
     if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
     if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
     const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && access ? 'shift' : 'side')
-    const requiresReporting = args.requiredCapabilities.some(reportingTool)
-    const checkRequirements = requiresReporting || connectorRequirements.length > 0
+    const checkRequirements = connectorRequirements.length > 0
     const checkTracker = () => {
       if (!checkRequirements) return
       const current = stmt(deps.db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId)
@@ -424,14 +424,10 @@ async function startSideSession(
       }
       const restriction = connectorRestriction(deps.db, { provider: current.provider, nativeRef: parent.nativeRef },
         runId, parent.folder, project?.folder ?? null)
-      if (restriction && (requiresReporting || connectorRequirements.some(name => {
+      if (restriction && connectorRequirements.some(name => {
         const [, service, operation] = name.split('.')
         return restriction.blocks(service!, operation)
-      }))) throw new Error(restriction.note)
-      if (requiresReporting) {
-        const block = reportingBlock(deps.db, effectiveTrackerPolicy(deps.db, project?.folder ?? null, null))
-        if (block) throw new Error(block)
-      }
+      })) throw new Error(restriction.note)
     }
     checkTracker()
     const directed = project?.outsideFence
@@ -897,8 +893,25 @@ type Side = SessionRef | (Omit<SessionRef, 'nativeRef'> & { nativeRef: string | 
  */
 export async function sessionCostText(db: DatabaseSync, runId: string, readUsage: ReadUsage): Promise<string> {
   const run = callingRun(db, runId, COST_REFUSALS)
-  const snapshot = await sessionCostSnapshot(db, run, readUsage)
-  const { cost, sideCosts, failed } = snapshot
+  const own = sessionRefKey(run.provider, run.nativeRef)
+  const { runs, outside } = sessionsUnder(db, own)
+  const sides = new Map<string, Side>()
+  for (const child of runs) {
+    const key = child.nativeRef ? sessionRefKey(child.provider, child.nativeRef) : child.id
+    if (key !== own && !sides.has(key)) sides.set(key, { provider: child.provider, nativeRef: child.nativeRef, run: child })
+  }
+  for (const ref of outside) {
+    const key = sessionRefKey(ref.provider, ref.nativeRef)
+    if (!sides.has(key)) sides.set(key, ref)
+  }
+  const refs = [run, ...sides.values()].flatMap(({ provider, nativeRef }) => nativeRef ? [{ provider, nativeRef }] : [])
+  const failed = await readUsage(refs).then(() => false, () => true)
+  const priced = (provider: Provider, nativeRef: string | null) => nativeRef ? costOfSession(db, provider, nativeRef) : NONE_PRICED
+  const sideCosts = [...sides.values()]
+    .map((s) => 'run' in s ? runCost(priced(s.provider, s.nativeRef), s.run) : rowCost(priced(s.provider, s.nativeRef), s.provider, s.nativeRef))
+    .filter((c) => c !== undefined)
+  const ownCost = rowCost(priced(run.provider, run.nativeRef), run.provider, run.nativeRef)!
+  const cost = failed ? { ...ownCost, partial: true } : ownCost
   const partial = [cost, ...sideCosts].some((c) => c.partial)
   const lines = costLines(cost, sideCosts)
   if (!lines.length) lines.push(`${formatUsd(0)} at API prices${partial ? ' so far' : ''}`)
@@ -907,36 +920,6 @@ export async function sessionCostText(db: DatabaseSync, runId: string, readUsage
   // A figure with no dollars in it ("Cost not known for ...") carries no "so far" of its own: said apart.
   else if (partial && !lines[0]!.includes(' so far')) lines.push('Some of its records are still being read, so this may change.')
   return lines.join('\n')
-}
-
-/** A scoped estimate's inputs. Filter side sessions again after reading, since sharing can be revoked during a read. */
-export async function sessionCostSnapshot(
-  db: DatabaseSync, run: Run & { nativeRef: string }, readUsage: ReadUsage,
-  options?: { limit: number; include?: (ref: SessionRef) => boolean },
-) {
-  const own = sessionRefKey(run.provider, run.nativeRef)
-  const family = !options || options.include ? sessionsUnder(db, own, options?.limit) : null
-  const sides = new Map<string, Side>()
-  for (const child of family?.runs ?? []) {
-    const key = child.nativeRef ? sessionRefKey(child.provider, child.nativeRef) : child.id
-    if (key !== own && !sides.has(key)) sides.set(key, { provider: child.provider, nativeRef: child.nativeRef, run: child })
-  }
-  for (const ref of family?.outside ?? []) {
-    const key = sessionRefKey(ref.provider, ref.nativeRef)
-    if (!sides.has(key)) sides.set(key, ref)
-  }
-  const eligible = (side: Side) => !options || (!!side.nativeRef && options.include?.({ provider: side.provider, nativeRef: side.nativeRef }))
-  const approved = [...sides.values()].filter(eligible)
-  const refs = [run, ...approved].flatMap(({ provider, nativeRef }) => nativeRef ? [{ provider, nativeRef }] : [])
-  const failed = await readUsage(refs).then(() => false, () => true)
-  const priced = (provider: Provider, nativeRef: string | null) => nativeRef ? costOfSession(db, provider, nativeRef) : NONE_PRICED
-  const included = approved.filter(eligible)
-  const sideCosts = included
-    .map((s) => 'run' in s ? runCost(priced(s.provider, s.nativeRef), s.run) : rowCost(priced(s.provider, s.nativeRef), s.provider, s.nativeRef))
-    .filter((c) => c !== undefined)
-  const ownCost = rowCost(priced(run.provider, run.nativeRef), run.provider, run.nativeRef)!
-  const partial = failed || !!family?.truncated || included.length !== sides.size
-  return { cost: partial ? { ...ownCost, partial: true } : ownCost, sideCosts, failed }
 }
 
 const NONE_PRICED: ReadonlyMap<string, SessionCost> = new Map()

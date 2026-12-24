@@ -7,12 +7,12 @@ import { answerMcp, exposedToolNames, type SessionToolHandlers } from '../../../
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
-import { recordTrackerRefusal, saveTrackerPolicy } from '../../../src/main/tickets/policy'
+import { recordTrackerRefusal } from '../../../src/main/tickets/policy'
 
 const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
 const handlers: SessionToolHandlers = {
   start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
-  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, trackerWrite: unexpected,
+  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected,
   draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
 }
 
@@ -39,8 +39,20 @@ describe('capability registry', () => {
     ['conversation style', 'conversation-style'],
     ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
+    ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it.each(['create_linear_ticket', 'complete_linear_ticket'])('reports retired capability %s as unknown even with a cached binding', (id) => {
+    const evidence = vi.fn()
+    const scope = { provider: 'codex' as const, exposed: [...exposed, id], evidence }
+    expect(discoveryAnswer({ id, topic: 'Linear', alternatives: true }, scope)).toMatchObject({
+      matches: [], note: 'Unknown or removed feature. Search by topic.',
+    })
+    expect(discoveryAnswer({ topic: 'native Linear reporting', alternatives: true }, scope).matches)
+      .not.toContainEqual(expect.objectContaining({ id }))
+    expect(evidence).not.toHaveBeenCalledWith(id)
   })
 
   it.each(CLI_PROVIDERS)('resolves only relevant evidence and distinguishes unbound tools for %s', (provider) => {
@@ -112,8 +124,8 @@ describe('capability registry', () => {
       expect(close.note).toContain('stop the tracker operation')
       expect(close.matches).not.toContainEqual(expect.objectContaining({ id: 'connectors' }))
       for (const id of ['create_linear_ticket', 'complete_linear_ticket']) {
-        const hidden = sessionCapabilities(db, child.id, { id }, [], {})
-        expect(JSON.parse(hidden).matches[0]).toMatchObject({ exposure: 'absent', access: 'denied', guidance: expect.stringContaining('Stop the tracker operation') })
+        const removed = sessionCapabilities(db, child.id, { id }, exposed, {})
+        expect(JSON.parse(removed)).toMatchObject({ matches: [], note: 'Unknown or removed feature. Search by topic.' })
       }
       const result = sessionCapabilities(db, child.id, { id: 'request_project_tracker_approval' }, exposed, {})
       expect(JSON.parse(result).matches[0]).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Stop the tracker operation') })
@@ -129,7 +141,6 @@ describe('capability registry', () => {
       const { id } = createRun(db, { provider: 'codex', folder, nativeRef: 'private-ref', model: 'private-model',
         instruction: 'private-text', permissionProfile: 'auto', effort: null })
       setSetting(db, 'codex.chrome', 'off')
-      saveTrackerPolicy(db, { folder }, { rules: { close: 'deny' }, destination: { kind: 'Linear', name: 'private-tracker' } })
       const linear = vi.fn<NonNullable<DiscoverySources['linear']>>(() => 'setup')
       const skillHint = vi.fn(() => true)
       const sites = vi.fn(() => undefined)
@@ -154,10 +165,14 @@ describe('capability registry', () => {
       expect(lookup('linear-projects').access).toBe('unverified')
       linear.mockReturnValue('revoked')
       expect(lookup('linear-projects').access).toBe('denied')
-      expect(lookup('complete_linear_ticket').access).toBe('denied')
+      expect(lookup('tracker_permissions')).toMatchObject({ access: 'available', approval: 'none' })
       recordTrackerRefusal(db, 'codex', 'private-ref')
-      expect(lookup('create_linear_ticket').access).toBe('denied')
       expect(lookup('request_project_tracker_approval').access).toBe('denied')
+      reads.mockClear()
+      const approval = JSON.parse(sessionCapabilities(db, id, { topic: 'tracker approval' }, exposed, {}))
+      expect(approval.matches).toContainEqual(expect.objectContaining({ id: 'request_project_tracker_approval', access: 'denied' }))
+      expect(reads.mock.calls.filter(([key]: unknown[]) => key === 'codex:private-ref')).toHaveLength(1)
+      expect(reads.mock.calls.flat()).not.toContain('global')
       expect(() => sessionCapabilities(db, 'unknown', {}, exposed, {})).toThrow(/No local/)
     } finally {
       db.close()
