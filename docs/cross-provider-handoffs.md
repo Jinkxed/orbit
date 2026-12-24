@@ -61,6 +61,12 @@ Limits: the agent still decides what the user meant ("don't use astra" names
 Astra). A name that is part of a longer project name ("Field Notes" in "Field
 Notes for Work") also counts, so the agent's folder choice is trusted there.
 
+## Handing work to a new parent
+
+Ask in a fresh Mac composer turn, for example “Hand this off to a new top-level session on Opus.” The agent calls `start_parent_session` with a self-contained prompt and can specify a model, effort and project. A clear request for the current or named model in the current or named project starts immediately. Otherwise Orbit shows the proposed start for review.
+
+One request can create one independent card. The new parent uses your normal delegation settings. Session tracker restrictions and provider refusals still apply. The caller receives the link and gains no automatic right to send follow-ups or wait on the new session. A delegated worker can perform this user handoff, but its own assignment cannot authorize one. Shifts cannot use this tool.
+
 ## Sending work to an existing session
 
 In the Mac composer, start your message with “Send this ticket to

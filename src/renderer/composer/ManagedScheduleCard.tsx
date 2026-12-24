@@ -12,6 +12,8 @@ import { ApprovalHeading } from '../thread/ApprovalControls'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
 import { useAction } from '../state/useAction'
+import { latestRead } from '../state/useBridgeRead'
+import { visibleReads } from '../state/visibleReads'
 import { ManagedScheduleEditor } from './ManagedScheduleEditor'
 import { ManagedInstructions, ManagedScheduleReview, scheduleLabel, scheduleZone } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
@@ -87,27 +89,22 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
   const barButton = useRef<HTMLButtonElement>(null)
   const beforeRefresh = useRef<{ control: Element; bar: boolean }>()
   useEffect(() => {
-    let generation = 0
-    const refresh = () => {
-      const n = ++generation
-      void api.conversation(runId, requestOnly).then((next) => {
-        if (n !== generation) return
-        const control = document.activeElement
-        const bar = control === barButton.current
-        beforeRefresh.current = control && (bar || row.current?.contains(control)) ? { control, bar } : undefined
-        setConversation(next)
-        setEditorId((id) => id && next.drafts.some((draft) => draft.id === id) ? id : undefined)
-        setReadError(null)
-      }, (err) => {
-        if (n === generation) setReadError(errorMessage(err))
-      })
-    }
+    const reads = visibleReads()
+    const { reread, dispose } = latestRead(() => api.conversation(runId, requestOnly), (next) => {
+      const control = document.activeElement
+      const bar = control === barButton.current
+      beforeRefresh.current = control && (bar || row.current?.contains(control)) ? { control, bar } : undefined
+      setConversation(next)
+      setEditorId((id) => id && next.drafts.some((draft) => draft.id === id) ? id : undefined)
+      setReadError(null)
+    }, (err) => setReadError(errorMessage(err)))
     const off = onChange((event) => {
-      if ((!requestOnly && event.kind === 'portable') || (event.kind === 'managed-request' && event.runId === runId)) refresh()
+      if ((!requestOnly && event.kind === 'portable') || (event.kind === 'managed-request' && event.runId === runId)) reads.request(reread)
     })
-    refresh()
+    reads.request(reread)
     return () => {
-      ++generation
+      reads.dispose()
+      dispose()
       off()
     }
   }, [api, onChange, runId, requestOnly])

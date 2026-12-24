@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
+import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, PARENT_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
@@ -29,7 +29,7 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toContain('Never copy session cost into a tracker.')
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
-      /Skip any step here that calls start_side_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost, notify or set_reminder when that tool is not in your tool list\.$/,
+      /Skip any step here that calls start_side_session, start_parent_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost, notify or set_reminder when that tool is not in your tool list\.$/,
     )
     // The loop: start with wait, then continue the same session with send_to_session; read a session in scope, or one the user names.
     expect(known.result['instructions']).toMatch(/start the side session with wait set to true, then continue that same session with send_to_session \(wait true\) for each round/)
@@ -45,7 +45,7 @@ describe('the orbit MCP server', () => {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
     expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'set_reminder', 'draft_pr_reviewer', 'draft_agent',
-      'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL])
+      'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, PARENT_TOOL])
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
       expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })
@@ -87,6 +87,14 @@ describe('the orbit MCP server', () => {
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])
     expect(list!.annotations['readOnlyHint']).toBe(true)
     expect(start!.annotations['readOnlyHint']).toBe(false)
+  })
+
+  it('routes a parent handoff separately from ordinary side sessions', async () => {
+    const tools = handlers()
+    const args = { prompt: 'Own the release', model: 'astra', effort: 'xhigh' }
+    await ask({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: PARENT_TOOL, arguments: args } }, tools)
+    expect(tools.start).toHaveBeenCalledWith('run-1', args, undefined, 'parent')
+    expect(INSTRUCTIONS).toContain('use start_parent_session even from a delegated worker')
   })
 
   it('exposes status, feed check and a version-specific restart request, and forwards the caller and cancellation signal', async () => {

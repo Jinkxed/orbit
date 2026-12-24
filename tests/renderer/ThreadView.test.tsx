@@ -247,6 +247,36 @@ it('reviews the right side session from its parent and keeps unrelated drafts ou
   await waitFor(() => expect(screen.getByRole('region', { name: 'Session transcript' })).toHaveFocus())
 })
 
+it.each(['orbit', 'external'] as const)('identifies a proposed parent in a driven %s session', async (origin) => {
+  const outside = { startedIn: 'claude' as const, driven: true, lastTurn: null, recordActivityAt: null, sessionStartedAt: null, processRunning: null, jobs: [] }
+  const f = fakeBridge(thread({ run: run({ id: 'r1', provider: 'claude', origin, outside }) }))
+  f.fake.runs.proposals.mockResolvedValue([{ id: 'p3', topLevel: true, provider: 'codex', model: 'Astra', folder: '/work', task: 'Own the export' }])
+  render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+  expect(await screen.findByRole('region', { name: 'Start Codex (Astra) parent session' })).toBeVisible()
+})
+
+it('defers hidden start proposals and reads them once on return', async () => {
+  const f = fakeBridge(thread())
+  const conversation = vi.fn(async () => ({ drafts: [], request: null }))
+  Object.assign(f.bridge, { portable: { managed: { conversation } } })
+  render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+  await waitFor(() => expect(f.fake.runs.proposals).toHaveBeenCalledWith('r1'))
+  f.fake.runs.proposals.mockClear()
+  conversation.mockClear()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  onTestFinished(() => hidden.mockRestore())
+  act(() => {
+    f.emit({ kind: 'managed-request', runId: 'r1' })
+    f.emit({ kind: 'managed-request', runId: 'r1' })
+  })
+  expect(f.fake.runs.proposals).not.toHaveBeenCalled()
+  expect(conversation).not.toHaveBeenCalled()
+  hidden.mockReturnValue(false)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(f.fake.runs.proposals).toHaveBeenCalledExactlyOnceWith('r1')
+  expect(conversation).toHaveBeenCalledExactlyOnceWith('r1', false)
+})
+
 it('shows a side session start the agent proposed with its whole task, and Start answers it', async () => {
   const f = fakeBridge(thread())
   const proposal: StartProposal = {

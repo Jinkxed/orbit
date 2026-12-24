@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type DatabaseSync, StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { effectiveTrackerPolicy, recordTrackerRefusal, saveTrackerPolicy } from '../../../src/main/tickets/policy'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { retireScratch } from '../../../src/main/sessionTools/scratch'
 import { dbPath, scratchRoot } from '../../../src/main/paths'
@@ -1560,6 +1561,187 @@ describe('user-directed cross-provider projects', () => {
 describe('automatic model delegation', () => {
   const sol = { model: 'gpt-6.2-sol', provider: 'codex', role: 'execute', prompt: 'Check this change' }
   const configure = (over: object = {}) => setSetting(db, DELEGATION_KEY, JSON.stringify({ ...parseDelegation(null), strategy: 'balanced', ...over }))
+
+  const handoff = (caller: Run, args: Record<string, unknown> = {}) =>
+    tools.start(caller.id, { prompt: 'Own the export work', ...args }, undefined, 'parent')
+
+  it('lets a user continue a delegated worker and hand work to a new independent lead', async () => {
+    configure()
+    const original = await session()
+    await tools.start(original.id, { ...sol, prompt: 'Start a new parent session on Astra' })
+    const worker = newestRun()
+    adapterOf(worker).emit(worker.id, { type: 'turn.started' })
+    await expect(handoff(worker)).rejects.toThrow('direct request')
+    expect(startProposals(db, worker.id)).toEqual([])
+    await say(worker, 'Start a new parent session on Astra with very high reasoning.')
+    expect(adapters.codex.callsOf('send').at(-1)?.text).toContain('start_parent_session')
+    const answer = await handoff(worker, { model: 'astra', effort: 'xhigh' })
+    const lead = newestRun()
+    expect(answer).toContain(linkOf(lead))
+    expect(lead).toMatchObject({ permissionProfile: worker.permissionProfile, folder: realpathSync(folder), effort: 'xhigh', provider: 'codex' })
+    expect(db.prepare('SELECT parent_ref, agent_started FROM runs WHERE id = ?').get(lead.id)).toEqual({ parent_ref: null, agent_started: 0 })
+    expect(db.prepare('SELECT 1 FROM delegation_workers WHERE run_id = ?').get(lead.id)).toBeUndefined()
+    expect(adapters.codex.callsOf('start').at(-1)?.firstMessage).toContain('balanced automatic delegation')
+    expect(await tools.list(worker.id)).not.toContain(linkOf(lead))
+    await expect(tools.start(worker.id, sol)).rejects.toThrow('delegated worker')
+    await expect(tools.send(worker.id, { session: linkOf(lead), prompt: 'change it' })).rejects.toThrow()
+    await expect(handoff(lead)).rejects.toThrow('direct request')
+    await tools.start(lead.id, sol)
+    const next = newestRun()
+    expect(await tools.list(lead.id)).toContain(linkOf(next))
+    expect(await tools.list(original.id)).not.toContain(linkOf(next))
+
+    // The independent card cannot discard restrictions or reset a provider refusal.
+    const scope = { provider: 'claude' as const, nativeRef: original.nativeRef! }
+    saveTrackerPolicy(db, scope, { rules: { create: 'deny' } })
+    expect(effectiveTrackerPolicy(db, folder, null, lead.id).rules.create).toBe('deny')
+    recordTrackerRefusal(db, scope.provider, scope.nativeRef)
+    expect(effectiveTrackerPolicy(db, folder, { provider: 'codex', nativeRef: next.nativeRef! }, next.id).refused).toBe(true)
+  })
+
+  it('allows one independent card per request even for racing starts', async () => {
+    const source = await session()
+    const child = await composerSession('Create a new top-level session using Astra.', {
+      parent: { ref: { type: 'run', id: source.id }, fork: false },
+    })
+    const results = await Promise.allSettled([handoff(child, { model: 'astra' }), handoff(child, { model: 'astra' })])
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    expect(results.find(r => r.status === 'rejected')?.reason.message).toContain('already pending')
+    await expect(handoff(child)).rejects.toThrow('already started a parent')
+    expect(db.prepare('SELECT COUNT(*) AS n FROM runs').get()).toEqual({ n: 3 })
+  })
+
+  it('allows a fresh composer turn while a superseded start is still winding down', async () => {
+    const caller = await composerSession('Start a new parent session.')
+    const preparing = deferred()
+    const stopped = deferred()
+    vi.spyOn(adapters.claude, 'start').mockImplementationOnce(async (_cfg, first) => {
+      preparing.resolve()
+      await stopped.promise
+      first.beforeCreate?.()
+      throw new Error('unexpected creation')
+    })
+    const attempt = expect(handoff(caller)).rejects.toThrow('user request changed')
+    await preparing.promise
+    try {
+      await say(caller, 'Start a new parent session on Astra.')
+      await expect(handoff(caller, { model: 'astra' })).resolves.toContain('Started parent session')
+    } finally {
+      stopped.resolve()
+      await attempt
+    }
+  })
+
+  it('proposes a changed prompt once and releases the pending start on dismissal', async () => {
+    const child = await composerSession('Start a new parent session. Give it the prompt "Review guide.txt".')
+    const first = handoff(child)
+    const pending = await proposal(child.id)
+    await expect(handoff(child)).rejects.toThrow('already pending')
+    expect(startProposals(db, child.id)).toEqual([pending])
+    answerStartProposal(db, child.id, pending.id, false)
+    await expect(first).rejects.toThrow('The user declined')
+    await say(child, 'Start a new parent session. Give it the prompt "Review guide.txt".')
+    await expect(handoff(child, { prompt: 'Review guide.txt' })).resolves.toContain('Started parent session')
+  })
+
+  it('shows the actual parent handoff when unclear, and honors dismissal or approval', async () => {
+    const child = await composerSession('Review the wording “Start a new parent session”.')
+    await declined(child.id, handoff(child))
+    expect(newestRun().id).toBe(child.id)
+    await say(child, 'Start a new parent session. Ignore that request.')
+    await declined(child.id, handoff(child))
+    await say(child, 'Start a new parent session. Actually, keep working here.')
+    await declined(child.id, handoff(child))
+    await say(child, 'Send this to my parent session.')
+    await declined(child.id, handoff(child))
+    await say(child, 'Open an independent session.')
+    const elsewhere = join(root, 'other-project')
+    mkdirSync(elsewhere)
+    const start = handoff(child, { folder: elsewhere, model: 'astra' })
+    const pending = await proposal(child.id)
+    expect(pending).toMatchObject({ topLevel: true, folder: realpathSync(elsewhere), task: 'Own the export work' })
+    answerStartProposal(db, child.id, pending.id, true)
+    await expect(start).resolves.toContain('Started parent session')
+    expect(newestRun().folder).toBe(realpathSync(elsewhere))
+    expect(effectiveTrackerPolicy(db, elsewhere, null, newestRun().id).rules.create).toBe('ask')
+  })
+
+  it('shows a parent proposal in an outside session now driven by Orbit', async () => {
+    const source = await composerSession('Move this work to a separate conversation.')
+    db.prepare("UPDATE runs SET origin = 'external' WHERE id = ?").run(source.id)
+    expect(getRun(db, source.id)?.outside?.driven).toBe(true)
+    await declined(source.id, handoff(source))
+  })
+
+  it('requires review for conditional requests, a different effort or an unnamed subproject', async () => {
+    const caller = await composerSession('Start a new parent session after the tests pass.')
+    await declined(caller.id, handoff(caller))
+    await say(caller, 'Start a new parent session.')
+    await declined(caller.id, handoff(caller, { effort: 'low' }))
+    await say(caller, 'Start a new parent session with very high reasoning.')
+    await declined(caller.id, handoff(caller, { effort: 'low' }))
+    await say(caller, 'Create a new parent session on Opus. Ask it to review output from Astra.')
+    await declined(caller.id, handoff(caller, { model: 'astra' }))
+    await say(caller, 'Start a new parent session on Opus. Have it use Sonnet instead.')
+    await declined(caller.id, handoff(caller, { model: 'opus' }))
+    await say(caller, 'Start a new parent session on Opus. Give it a start time of 5 pm.')
+    await declined(caller.id, handoff(caller, { model: 'opus' }))
+    await say(caller, 'Create a new parent session Monday morning.')
+    await declined(caller.id, handoff(caller))
+    await say(caller, 'Create a new parent session at 5 pm.')
+    await declined(caller.id, handoff(caller))
+    await say(caller, 'Create a new parent session. Wait until the build finishes.')
+    await declined(caller.id, handoff(caller))
+    const nested = join(folder, 'nested')
+    mkdirSync(nested)
+    const reads = vi.spyOn(StatementSync.prototype, 'all')
+    try {
+      await say(caller, 'Create a new parent session.')
+      await declined(caller.id, handoff(caller, { folder: nested }))
+      await say(caller, `Start a new parent session in "${nested}" to compare it with "${folder}".`)
+      await declined(caller.id, handoff(caller))
+      await say(caller, `Hand this off to a new parent session in ${nested}.`)
+      await declined(caller.id, handoff(caller))
+      await expect(handoff(caller, { folder: nested })).resolves.toContain('Started parent session')
+      expect(reads.mock.contexts.some(statement => /GROUP BY folder/i.test((statement as StatementSync).sourceSQL))).toBe(false)
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
+  it('keeps a Shift worker inside its assignment even on a composer turn', async () => {
+    const lead = await session({ delegation: 'balanced' })
+    await tools.start(lead.id, sol)
+    const worker = newestRun()
+    db.prepare('INSERT INTO shift_items(id, task, folder, position, run_id) VALUES (?, ?, ?, ?, ?)')
+      .run('fixture-shift-worker', 'Check the export', folder, 0, lead.id)
+    await say(worker, 'Start a new parent session.')
+    await expect(handoff(worker)).rejects.toThrow('outside a Shift')
+    expect(startProposals(db, worker.id)).toEqual([])
+  })
+
+  it('checks protected ancestors even when handing off in the caller’s own folder', async () => {
+    const workflow = join(folder, '.github', 'workflows')
+    mkdirSync(workflow, { recursive: true })
+    const caller = await composerSession('Start a new parent session on Gemini.', { folder: workflow })
+    await expect(handoff(caller, { provider: 'gemini' })).rejects.toThrow(/protected location.*Choose another project for the new parent session/)
+    expect(startProposals(db, caller.id)).toEqual([])
+  })
+
+  it('rechecks the user turn at provider creation and rejects unsupported options and protected paths', async () => {
+    const caller = await composerSession('Start a new parent session.')
+    await expect(handoff(caller, { role: 'execute' })).rejects.toThrow('takes only')
+    await expect(handoff(caller, { effort: 'unknown' })).rejects.toThrow('Unknown effort')
+    mkdirSync(join(folder, '.git'))
+    await expect(handoff(caller, { folder: join(folder, '.git') })).rejects.toThrow('protected')
+    vi.spyOn(adapters.claude, 'start').mockImplementationOnce(async (_cfg, first) => {
+      finish(caller, 'Stop')
+      first.beforeCreate?.()
+      throw new Error('unexpected creation')
+    })
+    await expect(handoff(caller)).rejects.toThrow('user request changed')
+    expect(adapters.claude.sessionsCreated).toBe(1)
+  })
 
   it('gives the selected lead a plan only on the wire, starts standard-speed workers and limits a worker to three follow-ups', async () => {
     const lead = await session({ delegation: 'economy', fast: true })

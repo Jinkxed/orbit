@@ -1002,12 +1002,15 @@ describe('Board on the fixture bridge', () => {
     await act(async () => {
       render(<Profiler id="Home" onRender={commits}><App bridge={bridge} /></Profiler>)
     })
-    expect(screen.getByText('Card 117')).toBeInTheDocument()
+    // Scope each assertion to its card. Walking the full board for every query
+    // can cost more than the renders this test counts.
+    const card = (index: number) => within(document.querySelector<HTMLElement>(`li[data-card-key="${rows[index]!.cardKey}"]`)!)
+    expect(card(117).getByText('Card 117')).toBeInTheDocument()
     const rendered = () => cards.mock.calls.map(([{ rows }]) => rows[0]!.id)
     expect(commits).toHaveBeenCalled()
     expect(new Set(rendered()).size).toBe(117)
-    expect(screen.getByTitle(/Working in background: .*Build project/)).toBeInTheDocument()
-    expect(screen.getByLabelText('1 side session')).toBeInTheDocument()
+    expect(card(0).getByTitle(/Working in background: .*Build project/)).toBeInTheDocument()
+    expect(card(1).getByLabelText('1 side session')).toBeInTheDocument()
     cards.mockClear()
     commits.mockClear()
     await fire({ kind: 'outside' })
@@ -1018,7 +1021,7 @@ describe('Board on the fixture bridge', () => {
     rows[4]!.title = 'Updated card'
     await fire({ kind: kind === 'run' ? 'sessions' : 'outside' })
     expect(rendered()).toEqual([rows[4]!.id])
-    expect(screen.getByText('Updated card')).toBeInTheDocument()
+    expect(card(4).getByText('Updated card')).toBeInTheDocument()
   })
 
   it('updates two streaming cards between Home edits without rerendering the start controls', async () => {

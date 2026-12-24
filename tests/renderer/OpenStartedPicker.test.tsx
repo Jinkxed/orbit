@@ -8,7 +8,8 @@ import { openSettingsSection } from './settingsPage'
 const KEY = 'composer.openStarted'
 
 /** The New sessions select lives in the settings page's General section. */
-const trigger = async () => within(await openSettingsSection('General')).findByRole('button', { name: /^New sessions:/ })
+const trigger = async (name: string | RegExp = /^New sessions:/) =>
+  within(await openSettingsSection('General')).findByRole('button', { name })
 
 describe('New sessions setting', () => {
   it('defaults to Open when unset', async () => {
@@ -18,7 +19,7 @@ describe('New sessions setting', () => {
 
   it('shows the stored choice', async () => {
     render(<App bridge={createFixtureBridge({ settings: { [KEY]: 'stay' } })} />)
-    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('New sessions: Run in background'))
+    expect(await trigger('New sessions: Run in background')).toHaveAccessibleName('New sessions: Run in background')
   })
 
   it('picking Run in background writes stay, Open writes open', async () => {

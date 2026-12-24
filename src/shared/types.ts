@@ -1197,10 +1197,11 @@ export const APPROVAL_DECISIONS = ['accept', 'acceptForSession', 'decline'] as c
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number]
 
 /**
- * A side session an agent asked to start outside its session's folder, in a project the user did not name: it starts
+ * A session start an agent proposed for review. It starts
  * once the user approves it in the composer (a click, or a typed "yes"). Shown as Orbit will start it.
  */
 export interface StartProposal {
+  topLevel?: boolean
   id: string
   provider: CliProvider
   /** The model as Orbit names it, such as "GPT-6.2 Astra". */

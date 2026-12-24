@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { isRecord, isUuid } from '../../shared/guards'
 import { isTrackerDecision, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
-import { sessionRefKey } from '../../shared/board'
+import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { isCliProvider, type CliProvider } from '../../shared/types'
 import { stmt } from '../store/db'
 import { directoryIdentity } from '../paths'
@@ -143,6 +143,18 @@ export function saveEditedPolicy(db: DatabaseSync, scope: TrackerScope, raw: unk
   return saveTrackerPolicy(db, scope, next, current.identity)
 }
 
+// Keep tracker restrictions across a handoff without granting family access. Read the source
+// alongside the provider refusal, including during dispatch before a native ref has been saved.
+function trackerAncestry(db: DatabaseSync, key: string, runId?: string) {
+  const card = parseCardKey(key)
+  const session = card?.kind === 'session' ? card : null
+  return stmt(db, `SELECT EXISTS(SELECT 1 FROM tracker_provider_refusals WHERE session_key = ?) AS refused,
+    coalesce((SELECT source_key FROM parent_session_starts WHERE run_id = ?),
+      (SELECT s.source_key FROM runs r JOIN parent_session_starts s ON s.run_id = r.id
+       WHERE r.provider = ? AND r.native_ref = ? LIMIT 1)) AS source`)
+    .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refused: number; source: string | null }
+}
+
 export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, session: TrackerScope, runId?: string) {
   // A normal subfolder/.. must still honor the project's restrictions. Never trust a lexical
   // collapse across a symlink, or a path whose actual destination cannot be established.
@@ -164,6 +176,11 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
   const revisions = [global.revision, project?.revision ?? '']
   const visited = new Set<string>()
   let key = session && 'nativeRef' in session ? sessionRefKey(session.provider, session.nativeRef) : null
+  const initialKey = key
+  if (!key && runId) {
+    const launch = stmt(db, 'SELECT source_key FROM parent_session_starts WHERE run_id = ?').get(runId)
+    if (launch) key = String(launch.source_key)
+  }
   let refused = false
   // A side session cannot regain a restriction or provider refusal by changing provider or work folder.
   while (key && !visited.has(key) && visited.size < 32) {
@@ -174,8 +191,9 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
       const restriction = local.policy.rules[action]
       if (restriction === 'deny' || (restriction === 'ask' && rules[action] === 'allow')) rules[action] = restriction
     }
-    refused ||= !!stmt(db, 'SELECT 1 FROM tracker_provider_refusals WHERE session_key = ?').get(key)
-    key = parentOf(db, key)
+    const ancestry = trackerAncestry(db, key, key === initialKey ? runId : undefined)
+    refused ||= !!ancestry.refused
+    key = ancestry.source ?? parentOf(db, key)
   }
   if (key || ambiguous) for (const action of trackerActions) rules[action] = 'deny'
   return { destination, rules, refused, revision: JSON.stringify(revisions) }

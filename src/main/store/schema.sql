@@ -917,6 +917,15 @@ CREATE TABLE IF NOT EXISTS directed_child_projects (
   UNIQUE (request_run_id, request_seq, provider, folder)
 );
 
+-- One independent handoff per composer request. Keep its source for tracker restrictions only, outside the card tree.
+CREATE TABLE IF NOT EXISTS parent_session_starts (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  source_key TEXT NOT NULL,
+  request_run_id TEXT NOT NULL,
+  request_seq INTEGER NOT NULL,
+  UNIQUE (request_run_id, request_seq)
+);
+
 -- An agent-created Scratch child has its own workspace and transfer rules.
 CREATE TABLE IF NOT EXISTS side_workspaces (
   run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,

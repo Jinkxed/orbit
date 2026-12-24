@@ -10,7 +10,7 @@ import { housekeepingSetting } from '../../shared/housekeeping'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
-import { isObserved, outsideLine } from '../../shared/outside'
+import { isObserved, isOrbitDriven, outsideLine } from '../../shared/outside'
 import { stopOwed } from '../../shared/status'
 import type { ShellRun } from '../../shared/shell'
 import type { SessionCost } from '../../shared/cost'
@@ -1064,7 +1064,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
               <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot}
                 onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
-            {!child && data?.run?.origin === 'orbit' && (
+            {!child && data?.run && isOrbitDriven(data.run) && (
               <StartProposalCards key={`${data.run.id}:starts`} runId={data.run.id} runs={bridge.runs} onChange={bridge.onChange} />
             )}
             {showPrompt && (

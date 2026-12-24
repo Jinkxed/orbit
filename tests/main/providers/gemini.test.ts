@@ -324,7 +324,7 @@ describe('GeminiAdapter', () => {
 
     it('auto-allows Orbit-local tools only', () => {
       expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost', 'mcp_orbit_notify', 'mcp_orbit_set_reminder', 'mcp_orbit_draft_pr_reviewer', 'mcp_orbit_draft_agent', 'mcp_orbit_list_managed_agents', 'mcp_orbit_read_managed_agent', 'mcp_orbit_verify_managed_agent', 'mcp_orbit_request_managed_agent_action',
-        'mcp_orbit_orbit_update_status', 'mcp_orbit_check_orbit_update', 'mcp_orbit_request_orbit_restart', 'mcp_orbit_tracker_permissions'])
+        'mcp_orbit_orbit_update_status', 'mcp_orbit_check_orbit_update', 'mcp_orbit_request_orbit_restart', 'mcp_orbit_start_parent_session', 'mcp_orbit_tracker_permissions'])
     })
 
     it.each(ORBIT_TOOL_NAMES)('%s goes through with allow_once, asking nothing', async (name) => {

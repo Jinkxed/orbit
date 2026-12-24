@@ -423,9 +423,16 @@ export function noteShiftWorker(db: DatabaseSync, lead: string, worker: string):
   })
 }
 
+const SHIFT_LEAD = 'coalesce((SELECT lead_id FROM delegation_workers WHERE run_id = ?), ?)'
+
+/** Include an assigned item even before it has a shift run. */
+export function inShift(db: DatabaseSync, runId: string): boolean {
+  return !!stmt(db, `SELECT 1 FROM shift_items WHERE run_id = ${SHIFT_LEAD}`).get(runId, runId)
+}
+
 /** The item whose lead or delegated worker is `runId`; null for any other run. */
 export function itemByRun(db: DatabaseSync, runId: string): ShiftItemRow | null {
-  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = coalesce((SELECT lead_id FROM delegation_workers WHERE run_id = ?), ?)`).get(runId, runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
+  const row = stmt(db, `${RUN_ITEM_SELECT} WHERE i.run_id = ${SHIFT_LEAD}`).get(runId, runId) as unknown as Parameters<typeof toItemRow>[0] | undefined
   return row ? toItemRow(row) : null
 }
 

@@ -37,7 +37,7 @@ import type { CliProvider, NormalizedEvent, Provider, RequestAnswer } from '../.
 
 const noSkills = async () => ({ dir: realpathSync(mkdtempSync(join(tmpdir(), 'orbit-live-handoffs-skills-'))), skills: [] })
 /** Orbit's tools as each CLI names them: Claude mcp__orbit__x, agy mcp_orbit_x, Codex orbit.x. */
-const ORBIT_TOOL = /^(?:mcp__orbit__|mcp_orbit_|orbit\.)(?:start_side_session|send_to_session|wait_for_session|read_session|list_side_sessions)$/
+const ORBIT_TOOL = /^(?:mcp__orbit__|mcp_orbit_|orbit\.)(?:start_side_session|start_parent_session|send_to_session|wait_for_session|read_session|list_side_sessions)$/
 
 describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the real CLIs (live)', () => {
   const own: string[] = []
@@ -262,6 +262,40 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('agent handoffs through the r
     } finally {
       for (const id of runs) await claude.stop(id).catch(() => {})
       await claude.dispose()
+      o.close()
+    }
+  })
+
+  it('a delegated Codex worker starts a new parent on a direct composer request', { timeout: 360_000 }, async () => {
+    const codex = new CodexAdapter({ injectSkills: noSkills })
+    const o = orbit('codex', codex)
+    let thread: string | null = null
+    try {
+      const lead = await startSession(o.deps, {
+        provider: 'claude', model: DEFAULT_MODEL.claude.model, fast: false, folder: project(), permissionProfile: 'auto',
+        delegation: 'balanced', text: 'Review the export',
+      })
+      const tools = sessionToolHandlers(o.deps, async () => {}, o.waits)
+      await tools.start(lead.id, { provider: 'codex', model: DEFAULT_MODEL.codex.model, role: 'execute', prompt: 'Reply only READY. Use no tools.' })
+      const worker = o.child(lead.id)!
+      thread = getRun(o.db, worker.id)!.nativeRef
+      await vi.waitFor(() => expect(o.seen.turnsEnded(worker.id)).toBe(1), { timeout: 150_000, interval: 250 })
+      const text = 'Start a new parent session on Opus. Give it the prompt "Review guide.txt". Return its Orbit link. Do nothing else.'
+      await o.deps.supervisor.continueRun(worker.id, { text, composerRequest: text, images: [] })
+      await vi.waitFor(() => expect(o.seen.turnsEnded(worker.id)).toBe(2), { timeout: 150_000, interval: 250 })
+      expect(o.seen.failures(worker.id)).toEqual([])
+      expect(o.seen.unexpected).toEqual([])
+      expect(o.seen.tools(worker.id).some(name => name.endsWith('start_parent_session'))).toBe(true)
+      const parent = o.db.prepare('SELECT id, parent_ref, agent_started FROM runs WHERE id != ? AND id != ? ORDER BY rowid DESC LIMIT 1').get(lead.id, worker.id)
+      expect(parent).toMatchObject({ parent_ref: null, agent_started: 0 })
+      const target = getRun(o.db, String(parent!.id))!
+      expect(target.provider).toBe('claude')
+      expect(o.seen.finals(worker.id).at(-1)).toContain(runLink(target))
+    } finally {
+      if (thread) await codex.call('thread/archive', { threadId: thread }).catch(() => {})
+      await codex.dispose()
+      await stopCodexWatcher()
+      await stopCodexServer()
       o.close()
     }
   })

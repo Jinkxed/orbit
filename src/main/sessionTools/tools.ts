@@ -9,7 +9,7 @@ import { realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
-import { choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
+import { assertEffort, choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
 import { runDisplayTitle, runState, runTurnLive } from '../../shared/runs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -72,7 +72,7 @@ interface StartArgs {
 
 function parseStartArgs(args: Record<string, unknown>): StartArgs {
   const { prompt, provider, model, folder } = args
-  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the side session\'s whole task')
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the session\'s whole task')
   if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
   if (folder !== undefined && (typeof folder !== 'string' || !folder.trim() || folder.includes('\0'))) {
@@ -251,22 +251,21 @@ function startItYourself(parent: { provider: Provider; nativeRef: string }, requ
  * - A `full` parent reaches everywhere already, so any folder goes.
  * - In the parent's own folder or below (both resolved through symlinks), any side session goes, except a fenced one
  *   from an unfenced parent in the home folder or above (tooBroad): it would write anywhere there unchecked.
- * - Outside it, a Claude side session of a Claude parent (another repo, another worktree), or, with `deferFence`, a
+ * - Outside it, a Claude side session of a Claude parent (another repo, another worktree), or, when starting a session, a
  *   fenced one whose caller decides (outsideFence): directedStart, a project the user named or one they approve.
  *   Exclude the home folder, its ancestors and protected locations either way.
  * - Never a protected location (.git, agent settings, CI and the like) below the parent's folder either: edits there ask
  *   the user, and from inside one its name would no longer be in the path those checks read.
- * Each refusal says how the user starts it there themselves, from the parent's + in Orbit.
+ * Independent parents also check the absolute path, even when the caller itself is in a protected folder.
  */
 async function childFolder(
   parent: Pick<Run, 'provider' | 'folder' | 'permissionProfile'> & { nativeRef: string },
   childProvider: Provider,
   requested: string | undefined,
   home: string,
-  shift = false,
-  deferFence = false,
-): Promise<{ folder: string; outsideFence?: Error }> {
-  if (!shift && parent.permissionProfile === 'full') return { folder: requested ?? parent.folder }
+  mode: 'send' | 'side' | 'shift' | 'parent' = 'send',
+): Promise<{ folder: string; outsideFence?: Error; sameFolder?: boolean }> {
+  if (mode !== 'shift' && mode !== 'parent' && parent.permissionProfile === 'full') return { folder: requested ?? parent.folder }
   const fenced = FOLDER_FENCE[parent.provider] ?? FOLDER_FENCE[childProvider]
   const root = await realpath(parent.folder).catch(() => {
     // A Claude side session of a Claude parent may still go elsewhere; anything else needs the parent's folder.
@@ -277,27 +276,31 @@ async function childFolder(
     throw new Error(`${requested} is not a folder that exists`)
   })
   const named = requested ?? parent.folder
-  const refuse = (why: string) => new Error(`${why} ${startItYourself(parent, named)}`)
+  const refuse = (why: string) => new Error(`${why} ${mode === 'parent'
+    ? 'Choose another project for the new parent session.' : startItYourself(parent, named)}`)
+  const protectedTarget = () => isProtectedAt(target, belowWorktree(target.split(sep).filter(Boolean)))
   const broad = tooBroad(target, await realpath(home).catch(() => home))
+  if (mode === 'parent' && broad) throw new Error('Choose a project folder other than the home folder or its ancestors.')
   if (root !== null && isInside(root, target)) {
     if (broad && FOLDER_FENCE[childProvider] && !FOLDER_FENCE[parent.provider]) {
       throw refuse(`${named} is the home folder or above it, and ${FOLDER_FENCE[childProvider]}.`)
     }
     const parts = relative(root, target).split(sep)
-    if (inDataRoot(target) || (isProtectedFolder(parts) && !(await isChildWorktree(root, parts)))) throw refuse(protectedWhy(named))
-    return { folder: target }
+    const protectedRoot = mode === 'parent' ? protectedTarget() : inDataRoot(target)
+    if (protectedRoot || (isProtectedFolder(parts) && !(await isChildWorktree(root, parts)))) throw refuse(protectedWhy(named))
+    return { folder: target, sameFolder: root === target }
   }
-  if (shift) throw new Error('Shift workers must use the shift workspace.')
+  if (mode === 'shift') throw new Error('Shift workers must use the shift workspace.')
   const outsideFence = fenced && refuse(`A side session started by, or running on, ${FENCED_PROVIDERS} works only in this session's folder (${parent.folder}) or inside it, since ${fenced}.`)
-  if (outsideFence && !deferFence) throw outsideFence
+  if (outsideFence && mode === 'send') throw outsideFence
   if (broad) throw refuse(`${named} is the home folder or above it, too wide a reach for a side session an agent starts.`)
-  if (isProtectedAt(target, belowWorktree(target.split(sep).filter(Boolean)))) throw refuse(protectedWhy(named))
+  if (protectedTarget()) throw refuse(protectedWhy(named))
   // The folder as checked, so a link swapped in after the check cannot move the side session elsewhere.
   return { folder: target, ...(outsideFence && { outsideFence }) }
 }
 
 const protectedWhy = (folder: string) =>
-  `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user) or Orbit's own data, so a side session cannot work from it.`
+  `${folder} is, or leads into, a protected location (git, agent settings, CI, shell or launch config; edits there ask the user) or Orbit's own data, so a session cannot start there.`
 
 /**
  * The provider, model, effort and speed a side session starts on: the parent's own when the agent names none (a model
@@ -323,6 +326,48 @@ function childChoice(db: DatabaseSync, parent: Run, args: Pick<StartArgs, 'provi
     if (!model) throw new Error(`${id} is not a ${provider} model Orbit knows`)
   }
   return choiceForModel(model.id, parent.fast, parent, provider)
+}
+
+/** A user handoff creates a new card. It neither occupies a worker slot nor reports back to the caller. */
+async function startParentSession(
+  deps: SessionsDeps, caller: Run & { nativeRef: string }, words: UserWords, raw: Record<string, unknown>, signal?: AbortSignal,
+): Promise<string> {
+  const { db } = deps
+  if (stmt(db, 'SELECT 1 FROM parent_session_starts WHERE request_run_id = ? AND request_seq = ?').get(caller.id, words.seq)) {
+    throw new Error('This request already started a parent session. Check the Orbit board.')
+  }
+  if (Object.keys(raw).some((key) => !['prompt', 'model', 'provider', 'effort', 'folder'].includes(key))) {
+    throw new Error('A parent session takes only prompt, model, provider, effort and folder.')
+  }
+  const args = parseStartArgs(raw)
+  const choice = childChoice(db, caller, args, words)
+  if (raw.effort !== undefined) {
+    if (typeof raw.effort !== 'string') throw new Error('effort must be a reasoning level')
+    assertEffort(choice.model, raw.effort, choice.provider)
+    choice.effort = raw.effort
+  }
+  const requested = args.folder === undefined ? undefined : resolveChildProject(db, args.folder, deps.home)
+  // Even a full-access session must use a real project for a new independent card.
+  const { folder, sameFolder } = await childFolder(caller, choice.provider, requested, deps.home, 'parent')
+  assertFolder(folder)
+  const directed = await directedStart(db, caller, choice, words, {
+    folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: false, lifetimeMs: budgetOf(caller),
+    topLevel: true, sameFolder,
+  }, signal)
+  await checkWorktree(folder)
+  directed.guard()
+  const run = await oneDiscoveryPerAction(() => startSession(deps, {
+    ...choice, folder, permissionProfile: caller.permissionProfile, text: args.prompt, images: [],
+  }, undefined, directed.claim, signal, directed.guard)).catch((error: unknown) => {
+    directed.releaseBeforeCreate()
+    throw error
+  })
+  const link = runLink(run)
+  if (run.status === 'failed') throw new Error(`The parent session did not start: ${run.error ?? 'its CLI failed to start'}`)
+  if (!link || openDelivery(db, run.id) || run.stopping || run.status === 'interrupted') {
+    throw new Error(`The parent session may not have received its task. Check ${link ?? 'the Orbit board'} before trying again.`)
+  }
+  return `Started parent session "${runDisplayTitle(run)}" on ${run.provider} (${run.model}) in ${run.folder}. It has its own card in Orbit. Link: ${link}`
 }
 
 /**
@@ -358,10 +403,10 @@ async function startSideSession(
     else access = authorizeWorker(deps.db, parent, choice, raw.role, deps, signal)
     if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
     if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
-    const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && !!access, true)
+    const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && access ? 'shift' : 'side')
     const directed = project?.outsideFence
       ? await directedStart(deps.db, parent, choice, words, {
-        folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent),
+        folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent), topLevel: false,
       }, signal)
       : undefined
     const scratch = args.scratch ? await prepareScratch(parent, args.prompt, args.inputs) : null
@@ -938,10 +983,25 @@ export function sessionToolHandlers(
   deps: SessionsDeps, readUsage: ReadUsage, waits: TurnWaits, show: ShowNotice = NO_NOTICES, reminders?: Reminders,
 ): SessionToolHandlers {
   const oneAtATime = serialByKey<string>()
+  // Reserve while awaiting review. The database claim covers retries after the call ends.
+  const startingParents = new Set<string>()
   // Remember the latest failure for a caller and launch target. A later successful start clears it.
   const launchFailures = new Map<string, string>()
   return {
-    start: (runId, args, signal) => startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal),
+    async start(runId, args, signal, kind) {
+      if (kind !== 'parent') return startSideSession(deps, waits, oneAtATime, launchFailures, runId, args, signal)
+      const caller = callingRun(deps.db, runId)
+      const words = userWords(deps.db, caller, false)
+      if (!words) throw new Error('A new parent session requires a direct request this turn in the Orbit composer.')
+      const key = runId + ':' + words.seq
+      if (startingParents.has(key)) throw new Error('A parent session start is already pending for this session.')
+      startingParents.add(key)
+      try {
+        return await startParentSession(deps, caller, words, args, signal)
+      } finally {
+        startingParents.delete(key)
+      }
+    },
     send: (runId, args, signal) => sendToSession(deps, waits, oneAtATime, runId, args, signal),
     wait: (runId, args, signal) => waitForSession(deps, waits, runId, args, signal),
     // Only a session Orbit runs reads others: a call from a run Orbit has no record of is refused, as every tool's is.

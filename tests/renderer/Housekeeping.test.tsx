@@ -11,7 +11,8 @@ const ALL = everyAgent('installed')
 const OFF_NOTE = 'Suggested replies are off. New follow-ups in plain text stay in Recent. Question cards and approvals still show in Needs you.'
 
 /** The housekeeping select lives in the settings page's General section. */
-const trigger = async () => within(await openSettingsSection('General')).findByRole('button', { name: /^Housekeeping:/ })
+const trigger = async (name: string | RegExp = /^Housekeeping:/) =>
+  within(await openSettingsSection('General')).findByRole('button', { name })
 
 describe('Housekeeping control', () => {
   it("sits in the settings page's General section, not the tab strip", async () => {
@@ -47,7 +48,7 @@ describe('Housekeeping control', () => {
 
   it('shows the stored backend', async () => {
     render(<App bridge={createFixtureBridge({ settings: { 'housekeeping.backend': 'codex' } })} />)
-    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+    expect(await trigger('Housekeeping: Terra')).toHaveAccessibleName('Housekeeping: Terra')
   })
 
   it('picking Haiku writes claude, Terra writes codex, Off writes off', async () => {
@@ -69,10 +70,10 @@ describe('Housekeeping control', () => {
 
   it('unset, it shows the preferred agent: Terra when that is Codex, Hydrogen when Gemini', async () => {
     const { unmount } = render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'codex' }, agents: ALL })} />)
-    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+    expect(await trigger('Housekeeping: Terra')).toHaveAccessibleName('Housekeeping: Terra')
     unmount()
     render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'gemini' }, agents: ALL })} />)
-    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Hydrogen'))
+    expect(await trigger('Housekeeping: Hydrogen')).toHaveAccessibleName('Housekeeping: Hydrogen')
     fireEvent.click(await trigger())
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Haiku', 'Terra', 'Hydrogen', 'Off'])
   })
@@ -90,7 +91,7 @@ describe('Housekeeping control', () => {
       agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
     })
     render(<App bridge={bridge} />)
-    await waitFor(async () => expect(await trigger()).toHaveAccessibleName('Housekeeping: Terra'))
+    expect(await trigger('Housekeeping: Terra')).toHaveAccessibleName('Housekeeping: Terra')
     const panel = screen.getByRole('tabpanel')
     expect(within(panel).getByText('ChatGPT is not installed; using Claude')).toBeInTheDocument()
     // The stored value is kept, so reinstalling restores it.

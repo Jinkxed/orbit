@@ -14,7 +14,7 @@ import { standardRates } from '../cost/prices'
 import { stmt } from '../store/db'
 import { getRun } from '../store/runs'
 import { getSetting } from '../store/settings'
-import { SEND_TOOL, START_TOOL, WAIT_TOOL } from './mcp'
+import { PARENT_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL } from './mcp'
 
 const STRATEGY = {
   conservative: 'Do most work yourself. Delegate only substantial, independent, clearly specified subtasks where savings outweigh starting a worker.',
@@ -94,6 +94,7 @@ export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessa
   const child = worker(db, run.id)
   if (child) return withPolicy(message, [
     `You are the ${child.role === 'review' ? 'independent reviewer (inspect and report findings, do not change files)' : 'executor'} for a bounded assignment. Do the work yourself. Never delegate or message the lead. End with concise evidence, paths, checks and remaining gaps. The lead receives your answer.`,
+    ...(message.composerRequest ? [`If the user directly asks you to start a new parent or independent session, use ${PARENT_TOOL} and return its link. This is a user handoff, separate from delegation.`] : []),
   ])
   const active = turn(db, run.id)
   const plan = policy(db, run, availability)
@@ -211,5 +212,5 @@ export function isDelegatedWorker(db: DatabaseSync, runId: string) {
 }
 
 export function assertNotWorker(db: DatabaseSync, runId: string): void {
-  if (isDelegatedWorker(db, runId)) throw new Error('A delegated worker cannot start or message another session. Return your result to the lead.')
+  if (isDelegatedWorker(db, runId)) throw new Error('A delegated worker cannot start side sessions or message another session. Return your result to the lead.')
 }
