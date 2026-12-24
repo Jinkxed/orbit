@@ -47,7 +47,22 @@ import Foundation
         precondition(first.destination(from: approval) == .top)
         checkSessionSwipe()
         checkHistoryRollover()
+        checkReplyAfterKeyboardDismissal()
         print("Mobile transcript layout and rollover checks passed")
+    }
+
+    private static func checkReplyAfterKeyboardDismissal() {
+        // The working controls can leave the scroll offset a few points short after Send.
+        let sent = history((1...11).map(String.init) + ["Question"], revision: "13")
+        let answered = history(Array(sent.rows.dropFirst()) + ["Answer"], revision: "14")
+        let working = layout(count: 12, height: 2155, offset: 1604, viewport: 547, revision: "13")
+        let idle = layout(count: 12, height: 2325, offset: 1604, viewport: 599, revision: "14")
+        precondition(answered.visible(keeping: sent, whileReading: !working.atBottom) == answered,
+                     "A fully visible outgoing message must not hold back the response")
+        precondition(idle.destination(from: working) == .bottom, "Follow the taller reply when controls disappear")
+        precondition(layout(count: 12, height: 2155, offset: 1592, viewport: 547).atBottom)
+        precondition(!layout(count: 12, height: 2155, offset: 1591, viewport: 547).atBottom,
+                     "Preserve reading position once message content has scrolled out of view")
     }
 
     private static func checkSessionSwipe() {

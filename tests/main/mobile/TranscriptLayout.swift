@@ -26,6 +26,7 @@ struct TranscriptHistory<Row: Equatable>: Equatable {
 }
 
 struct TranscriptLayout<Approval: Equatable>: Equatable {
+    static var edgeHeight: CGFloat { 16 }
     enum Destination: Hashable { case top, bottom }
 
     private let messageCount: Int
@@ -46,7 +47,9 @@ struct TranscriptLayout<Approval: Equatable>: Equatable {
         self.hasDeferredHistory = hasDeferredHistory
         contentHeight = content.height
         let distance = content.maxY - viewportHeight
-        atBottom = distance <= 2
+        // Keyboard and composer transitions can leave a small gap. Keep following
+        // while only the spacer below the last message is outside the viewport.
+        atBottom = distance <= Self.edgeHeight
         canJump = distance > 44
     }
 

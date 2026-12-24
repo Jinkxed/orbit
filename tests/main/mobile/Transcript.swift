@@ -87,7 +87,7 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         edge(.top)
-                        content(max(0, viewport.size.height - 32), visible.rows)
+                        content(max(0, viewport.size.height - 2 * Layout.edgeHeight), visible.rows)
                         edge(.bottom)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,6 +109,12 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
                 .onPreferenceChange(LayoutPreference.self) { next in
                     guard let next, next.viewportHeight > 0, next != layout else { return }
                     let destination = next.destination(from: layout)
+                    // Save the live rows before updating layout. A taller page can
+                    // otherwise look like a scroll back before onChange runs.
+                    let reachedHeldEnd = next.atBottom && hasDeferredHistory
+                    if reachedHeldEnd || destination == .bottom {
+                        presented = incoming
+                    }
                     layout = next
                     if let destination {
                         scroll.scrollTo(destination, anchor: destination == .top ? .top : .bottom)
@@ -140,7 +146,7 @@ struct PhoneTranscript<Row: Equatable, Content: View>: View {
     }
 
     private func edge(_ destination: Layout.Destination) -> some View {
-        Color.clear.frame(height: 16)
+        Color.clear.frame(height: Layout.edgeHeight)
             .id(destination)
             .accessibilityHidden(true)
     }
