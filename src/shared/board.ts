@@ -216,32 +216,19 @@ function keepPlaces<T>(shown: T[], items: T[], spot: (item: T) => string): T[] {
   return [...items].sort((a, b) => place.get(a)! - place.get(b)!)
 }
 
-/** A family with its side sessions held to the rows `was` showed them in: one that changed column goes first. */
-function holdFamily(was: SessionFamily | undefined, family: SessionFamily): SessionFamily {
-  return { ...family, children: keepPlaces(was?.children ?? [], family.children, (c) => `${c.placement.column}|${c.row.cardKey}`) }
-}
-
 /**
- * arrangeBoard's cards (`cards`, in its order) held to the order last shown, so nothing on the board reshuffles as
- * sessions work (every tool call is new activity). A card in the same column and pin state as in `shown` keeps its place
- * among the others that stayed; a card that arrived (new to the board, moved column, or pinned or unpinned) goes before
- * them within its band (the dot's leading card, then pinned cards, then the rest; byBandThenNewest), in arrangeBoard's
- * newest-first order. The rows on a card are held the same way: a group's
- * members and a session's side sessions keep their rows while they stay in their column. With nothing shown yet this is
- * arrangeBoard's order. Previous work is not held: nothing in it works, so holding it would only freeze the order its cards
- * arrived in (one marked done hours after its last activity stays above one that ages in later with older activity), so
- * its cards, their members and side sessions are always newest activity first (Chad, 2026-12-14).
+ * Keep cards and group members in place while they work. New arrivals lead their band, and Previous work
+ * always uses activity order. Inside each family, keep sessionFamilies' newest-first order even on live updates.
  */
 export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[] {
   const was = new Map(shown.map((c) => [c.key, c]))
   const previous = cards.filter((c) => c.column === 'previous')
   const held = cards.filter((c) => c.column !== 'previous').map((c): BoardCard => {
+    if (c.kind === 'session') return c
     const prev = was.get(c.key)
-    if (c.kind === 'session') return { ...c, family: holdFamily(prev?.kind === 'session' ? prev.family : undefined, c.family) }
     const prevMembers = prev?.kind === 'group' ? prev.members : []
-    const prevMember = new Map(prevMembers.map((m) => [m.row.cardKey, m]))
     const members = keepPlaces(prevMembers, c.members, (m) => `${m.placement.column}|${m.row.cardKey}`)
-    return { ...c, members: members.map((m) => holdFamily(prevMember.get(m.row.cardKey), m)) }
+    return { ...c, members }
   })
   // Stable: within each band the cards keep keepPlaces' order (Previous work's, arrangeBoard's).
   return [...keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`), ...previous].sort((a, b) => band(b) - band(a))

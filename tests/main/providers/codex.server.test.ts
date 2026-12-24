@@ -1494,6 +1494,13 @@ describe('CodexAdapter dispose and activeThreads', () => {
 })
 
 describe("Orbit's server around a quit and a stop", () => {
+  beforeEach(() => {
+    // The first start in a fresh home cannot adopt a server. A machine-wide scan can wait on
+    // unrelated processes mid-exec before the quit test even reaches its own server's launch.
+    const scan = vi.spyOn(detached, 'processesMatching').mockResolvedValueOnce([])
+    return () => scan.mockRestore()
+  })
+
   /** Server processes listening on this test's socket, by pid, found by their command line. */
   const serversOnSocket = async (): Promise<number[]> => {
     try {

@@ -9,12 +9,13 @@ import { PluginSurface } from './plugins/PluginSurface'
 import { createSessionExtensions } from './plugins/SessionExtensions'
 import { isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { errorMessage } from '../shared/errors'
+import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { useHomeSky } from './board/HomeSky'
 import { useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
 import { SessionLinkCheck, SessionNames } from './sessionNames'
-import type { OrbitLink } from '../shared/orbitLinks'
+import { parseOrbitUrl, type OrbitLink } from '../shared/orbitLinks'
 import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
 import { ScreenshotProvider } from './composer/Screenshots'
@@ -411,6 +412,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // The open session's title for the breadcrumb: from every tracked session (one gone quiet off the
   // board too), or the prompt of one just started that is not listed yet.
   const viewedRow = useMemo(() => (viewedId ? boardRows.find((r) => r.id === viewedId) : undefined), [boardRows, viewedId])
+  const [sideVisits] = useState(() => new SideVisits())
+  const rememberThread = useCallback((id: string, href: string | null) => {
+    const link = href && parseOrbitUrl(href)
+    sideVisits.record(id, viewedRow?.cardKey ?? (link ? sessionCardKey(link.provider, link.ref) : undefined), family?.row.cardKey)
+  }, [sideVisits, viewedRow?.cardKey, family?.row.cardKey])
   const sessionTitle = viewedRow ? rowTitle(viewedRow) : joining && joining.id === viewedId ? joining.title : undefined
   // Costs follow the board family. Reviews also reach an older parent reopened from history.
   const sideCosts = useMemo(() => (family && viewedId ? sideSessionsUnder(family, viewedId).map((r) => r.cost) : undefined), [family, viewedId])
@@ -648,6 +654,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 onOpenJob={openJob}
                 bridge={bridge}
                 sessionRef={view.ref}
+                onVisit={rememberThread}
                 visit={orbit.currentVisit}
                 opened={orbit.opened}
                 searchMessage={orbit.intent?.searchMessage}
@@ -711,7 +718,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   ), [
     bridge, view, select, viewSession, orbit.intent, orbit.consumeIntent, orbit.openedVisit, orbit.currentVisit,
     orbit.opened, orbit.threadWidth, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
-    family, pending, viewedRow, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
+    family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
   const footer = !hasComposer(view)
   const usageCorner = useMemo(() => <UsageCorner hidden={covered} footer={footer} onSchedule={() => setSettingsSection('schedule')} />, [covered, footer])
@@ -1036,6 +1043,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                           ),
                         }}
                         order={boardOrder}
+                        sideVisits={sideVisits}
                         layout={orbit.boardLayout}
                         board={orbit.board}
                         focus={boardFocus}

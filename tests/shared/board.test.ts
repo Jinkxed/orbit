@@ -351,7 +351,7 @@ describe('steadyOrder', () => {
     expect(members(joined)).toEqual(['d', 'b', 'a', 'c'])
   })
 
-  it("holds a session card's side sessions in their rows, a group member's too, until one changes column", () => {
+  it("keeps side sessions newest first on session cards and inside groups", () => {
     const sides = (cards: BoardCard[], key: string) => {
       const card = cards.find((c) => c.key === key)
       if (card?.kind !== 'session') throw new Error(`no session card ${key}`)
@@ -360,17 +360,17 @@ describe('steadyOrder', () => {
     const kids = (c2Ago: number, c3: Partial<OutsideRow> = {}) => [working('p', 5_000), working('c1', 1_000, { parentId: 'p' }), working('c2', c2Ago, { parentId: 'p' }), working('c3', 3_000, { parentId: 'p', ...c3 })]
     const shown = steadyOrder([], arrange(kids(2_000), EMPTY_LAYOUT))
     expect(sides(shown, 'claude:p')).toEqual(['c1', 'c2', 'c3'])
-    // c2 makes a tool call: by newest activity alone it would lead.
+    // c2 makes a tool call and leads without changing column.
     const afterC2 = steadyOrder(shown, arrange(kids(10), EMPTY_LAYOUT))
-    expect(sides(afterC2, 'claude:p')).toEqual(['c1', 'c2', 'c3'])
-    // c3 finishes: it changed column, so it moves to the top.
+    expect(sides(afterC2, 'claude:p')).toEqual(['c2', 'c1', 'c3'])
+    // A change of column alone cannot put an older c3 ahead of it.
     const afterC3 = steadyOrder(afterC2, arrange(kids(10, { lastTurn: undefined, recordActivityAt: at(3_000), lastActivityAt: at(3_000) }), EMPTY_LAYOUT))
-    expect(sides(afterC3, 'claude:p')).toEqual(['c3', 'c1', 'c2'])
-    // In a group, a member's side sessions are held the same way.
+    expect(sides(afterC3, 'claude:p')).toEqual(['c2', 'c1', 'c3'])
+    // A group member follows the same rule.
     const inGroup = grouped(['p', 'q'])
     const groupShown = steadyOrder([], arrange([...kids(2_000), working('q', 4_000)], inGroup))
     const memberSides = (cards: BoardCard[]) => groupCard(cards).members.find((m) => m.row.id === 'p')!.children.map((c) => c.row.id)
-    expect(memberSides(steadyOrder(groupShown, arrange([...kids(10), working('q', 4_000)], inGroup)))).toEqual(['c1', 'c2', 'c3'])
+    expect(memberSides(steadyOrder(groupShown, arrange([...kids(10), working('q', 4_000)], inGroup)))).toEqual(['c2', 'c1', 'c3'])
   })
 
   it('always lists Previous work newest activity first: a card marked done or aged in takes its place by date, not the top', () => {

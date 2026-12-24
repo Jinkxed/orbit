@@ -13,6 +13,7 @@ import { useDot } from '../state/useDot'
 import { useFocusFlash } from '../state/useFocusFlash'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
+import type { SideVisits } from './sideVisits'
 import { GroupCard } from './GroupCard'
 import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { SessionCard, type SessionCardProps } from './SessionCard'
@@ -50,6 +51,7 @@ export interface BoardProps {
   /** The order each host filter last showed its cards in (useBoardOrder, kept by the shell so it outlives the board).
    * Without it the board keeps its own, lost when it unmounts. */
   order?: BoardOrder
+  sideVisits?: SideVisits
   /** Chad's groups and pins (board.layout). */
   layout?: BoardLayout
   /** Grouping and pinning (the bridge's board actions). */
@@ -138,6 +140,7 @@ export function Board({
   fold,
   tasks,
   order,
+  sideVisits,
   layout = EMPTY_LAYOUT,
   board = NO_BOARD,
   focus = null,
@@ -297,6 +300,7 @@ export function Board({
                         <GroupCard
                           key={c.key}
                           card={c}
+                          sideVisits={sideVisits}
                           now={now}
                           naming={naming === c.group.id}
                           onNamed={() => setNaming(null)}
@@ -321,6 +325,7 @@ export function Board({
                         key={c.key}
                         row={row}
                         sideSessions={children}
+                        sideVisits={sideVisits}
                         waitingOn={waitingOn}
                         column={c.column}
                         reason={c.reason}

@@ -87,6 +87,8 @@ export interface ThreadViewProps {
   bridge: OrbitBridge
   visit?: Visit
   sessionRef: SessionRef
+  /** The thread actually displayed, including an outside link resolved to a filed run. */
+  onVisit?(id: string, link: string | null): void
   /** One Search selection. A new object can jump again in the same session. */
   searchMessage?: ThreadSearchMessage
   onSearchMessageHandled?(message: ThreadSearchMessage): void
@@ -157,7 +159,7 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
@@ -328,6 +330,11 @@ export function ThreadView({ bridge, visit, sessionRef, searchMessage, onSearchM
   // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
   // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.
   const onScreen = useAttended() && !covered
+  const displayedId = run?.id ?? data?.ref.id
+  const link = data?.sessionLink ?? null
+  useLayoutEffect(() => {
+    if (onScreen && displayedId) onVisit?.(displayedId, link)
+  }, [onScreen, onVisit, displayedId, link])
   const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
   const recorded = data?.thread?.items
   const items = recorded ?? []

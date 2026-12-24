@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { trackPointerFocus } from '../../src/renderer/pointerFocus'
 import { App } from '../../src/renderer/App'
+import { SideVisits } from '../../src/renderer/board/sideVisits'
 import { Board, usePreviousFold } from '../../src/renderer/board/Board'
 import type { BoardOrder, BoardProps } from '../../src/renderer/board/Board'
 import { matchesHost } from '../../src/renderer/board/HostFilter'
@@ -103,6 +104,91 @@ describe('Board tracks outside sessions', () => {
     } finally {
       costs.mockRestore()
     }
+  })
+
+  it('moves an active child without redrawing the visited sibling or losing its highlight', () => {
+    const parent = session({ id: 'p', title: 'Parent' })
+    const visited = session({ id: 'v', title: 'Visited', parentId: 'p' })
+    const other = session({ id: 'o', title: 'Other', parentId: 'p', recordActivityAt: at(5) })
+    const labels = vi.fn((_row: OutsideRow) => null)
+    const sideVisits = new SideVisits()
+    sideVisits.record(visited.id, visited.cardKey)
+    const props = {
+      now: NOW,
+      sideVisits,
+      sessionExtensions: { menuKey: 'test', items: () => [], labels },
+    }
+    const { rerender } = render(<BoardOf {...props} outside={[parent, visited, other]} />)
+    const rows = () => within(screen.getByRole('list', { name: 'Side sessions' })).getAllByRole('listitem')
+    expect(rows()[0]).toHaveTextContent('Last visited side session')
+    const current = vi.fn()
+    labels.mockClear()
+    rerender(<BoardOf {...props} outside={[parent, visited, { ...other, recordActivityAt: at(0) }]} onViewSession={current} />)
+    expect(labels.mock.calls.map(([row]) => row.id)).toEqual(['p', 'o'])
+    expect(rows()[0]).toHaveTextContent('Other')
+    expect(rows()[1]).toHaveTextContent('Last visited side session')
+    fireEvent.click(within(rows()[1]!).getByRole('button', { name: 'Open Visited' }))
+    expect(current).toHaveBeenCalledExactlyOnceWith(visited)
+  })
+
+  it('keeps a manual fold with its visit when a newer child joins the board late', () => {
+    const parent = session({ id: 'p', title: 'Parent' })
+    const first = session({ id: 'a', title: 'First', parentId: 'p' })
+    const next = session({ id: 'b', title: 'Next', parentId: 'p' })
+    const sideVisits = new SideVisits()
+    sideVisits.record(first.id)
+    const board = (outside: OutsideRow[]) => <BoardOf now={NOW} outside={outside} sideVisits={sideVisits} />
+    render(board([parent, first]))
+    fireEvent.click(screen.getByRole('button', { name: '1 side session' }))
+    cleanup()
+    sideVisits.record(next.id)
+    const { rerender } = render(board([parent, first]))
+    expect(screen.queryByRole('list', { name: 'Side sessions' })).toBeNull()
+    rerender(board([parent, first, next]))
+    expect(screen.getByText(/Last visited side session/).closest('li')).toHaveTextContent('Next')
+  })
+
+  it('does not highlight an older sibling after the last visited child leaves its family', () => {
+    const parent = session({ id: 'p' })
+    const first = session({ id: 'a', title: 'First', parentId: 'p' })
+    const next = session({ id: 'b', title: 'Next', parentId: 'p' })
+    const sideVisits = new SideVisits()
+    for (const child of [first, next]) sideVisits.record(child.id, child.cardKey, parent.cardKey)
+    const board = (outside: OutsideRow[]) => <BoardOf now={NOW} outside={outside} sideVisits={sideVisits} />
+    const { rerender } = render(board([parent, first, next]))
+    expect(screen.getByText(/Last visited side session/).closest('li')).toHaveTextContent('Next')
+    rerender(board([parent, first]))
+    expect(screen.getByRole('button', { name: '1 side session' })).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('button', { name: '1 side session' }))
+    expect(screen.queryByText(/Last visited side session/)).toBeNull()
+    // The explicit filter outlives the highlight and a move to a different column.
+    const working = { ...first, lastTurn: 'in_progress' as const }
+    rerender(board([parent, working]))
+    fireEvent.click(screen.getByRole('button', { name: '1 side session working' }))
+    rerender(board([{ ...parent, needsYou: true }, working]))
+    expect(screen.getByRole('button', { name: '1 side session working' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('list', { name: 'Side sessions' })).toHaveTextContent('First')
+    expect(screen.queryByText(/Last visited side session/)).toBeNull()
+  })
+
+  it('closes an empty manual filter across column moves and honors a new visit to a finished child', () => {
+    const parent = session({ id: 'p', title: 'Parent' })
+    const child = session({ id: 'c', title: 'Check', parentId: 'p', lastTurn: 'in_progress' })
+    const sideVisits = new SideVisits()
+    sideVisits.record(child.id, child.cardKey)
+    const board = (row: OutsideRow) => <BoardOf now={NOW} outside={[parent, row]} sideVisits={sideVisits} />
+    const { rerender } = render(board(child))
+    fireEvent.click(screen.getByRole('button', { name: '1 side session working' }))
+    const finished = { ...child, lastTurn: 'completed' as const, markedDoneAt: at(0) }
+    rerender(board(finished))
+    expect(screen.getByRole('button', { name: '1 side session' })).toHaveAttribute('aria-expanded', 'false')
+    cleanup()
+    render(board(finished))
+    expect(screen.queryByRole('list', { name: 'Side sessions' })).toBeNull()
+    cleanup()
+    sideVisits.record(child.id, child.cardKey)
+    render(board({ ...finished, kind: 'run', id: 'continued' }))
+    expect(screen.getByRole('list', { name: 'Side sessions' })).toHaveTextContent('Last visited side session')
   })
 
   it('updates a side age independently of its parent and shows changes to a job name', () => {
@@ -1779,7 +1865,7 @@ describe('Board card tools: pin and group', () => {
       expect(rows()).toEqual(['Beta', 'Alpha', 'Gamma'])
     })
 
-    it("on a session card's side sessions too", () => {
+    it("lets side sessions follow activity even while the parent holds its place", () => {
       const family = (cAgo: number) => [
         working('p', 'Parent', 5),
         working('c1', 'One', 1, { parentId: 'p' }),
@@ -1793,9 +1879,9 @@ describe('Board card tools: pin and group', () => {
       const { rerender } = render(board(family(3)))
       fireEvent.click(within(col('Working')).getByRole('button', { name: '3 side sessions' }))
       expect(sides()).toEqual(['One', 'Two', 'Three'])
-      // Three makes a tool call: newest activity alone would put it first.
+      // A tool call makes Three newest without changing its column.
       rerender(board(family(0)))
-      expect(sides()).toEqual(['One', 'Two', 'Three'])
+      expect(sides()).toEqual(['Three', 'One', 'Two'])
     })
 
     it('across a trip away from the board, with the order the shell keeps', () => {

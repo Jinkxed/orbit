@@ -18,6 +18,7 @@ import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import { CardSignals } from '../state/signals'
+import { useSideList, type SideFilter, type SideVisits } from './sideVisits'
 import sideStyles from './sideSessions.module.css'
 import { HOST, HostBadge, HostMark, OrbitManagedMark, WorktreeBadge } from './brands'
 import { folderSummary } from './folders'
@@ -101,6 +102,7 @@ export interface SessionCardProps {
   row: OutsideRow
   /** Its side sessions on the board (sessions it started), newest first; they have no cards of their own. */
   sideSessions?: SessionFamily['children']
+  sideVisits?: SideVisits
   /** The side session that put this card in Needs you, named under the title, and the one its body opens; null when none did. */
   waitingOn?: OutsideRow | null
   /** When the card's work was last active (ISO): its own activity or a side session's, whichever is newer. */
@@ -191,6 +193,17 @@ type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'o
   liveStep?: SessionStep
 }
 
+type Side = SessionFamily['children'][number]
+
+function sameSide(a: Side, b: Side, before: number, after: number) {
+  return a.row === b.row && sameData(a.placement, b.placement) &&
+    (before === after || !!liveTurn(b.placement, [b]) || sameAge(activityAt(b.row), before, after))
+}
+
+function openLabel(opens: OutsideRow, from?: string) {
+  return from ? `Open ${rowTitle(opens)} from ${from}` : `Open ${rowTitle(opens)}`
+}
+
 // Board placement rebuilds the job names and side rows. Compare their content and the ages a
 // side list would display, keeping React's identity check for every other prop, including actions.
 function sameCard(a: CardViewProps, b: CardViewProps): boolean {
@@ -203,17 +216,14 @@ function sameCard(a: CardViewProps, b: CardViewProps): boolean {
   if (!sameData(a.jobs, b.jobs)) return false
   const before = a.family, after = b.family
   if (!before || !after) return before === after
-  return before.rows.length === after.rows.length && before.rows.every(({ row, placement }, i) => {
-    const next = after.rows[i]!
-    if (row !== next.row || !sameData(placement, next.placement)) return false
-    if (before.now === after.now || liveTurn(placement, [next])) return true
-    return sameAge(activityAt(row), before.now, after.now)
-  })
+  return before.rows.length === after.rows.length &&
+    before.rows.every((side, i) => sameSide(side, after.rows[i]!, before.now, after.now))
 }
 
 const CardView = memo(function CardView({
   row,
   family,
+  sideVisits,
   waitingOn = null,
   fresh,
   age,
@@ -264,7 +274,7 @@ const CardView = memo(function CardView({
     onFocus: (event: React.FocusEvent) => { sideFocus.current = event.target as HTMLElement },
     onBlur: () => { sideFocus.current = null },
   }
-  const [filter, setFilter] = useState<SideFilter | null>(null)
+  const { filter, setFilter, lastId } = useSideList(sideVisits, row, sideSessions)
   const sides = family && sideGroups(family.rows, !!waitingOn)
   // A live update can remove the last match. Close the list with its toggle, even if new matches arrive later.
   const visible = filter && sides?.[filter]
@@ -293,7 +303,7 @@ const CardView = memo(function CardView({
             type="button"
             ref={titleButton}
             className={`${styles.open} ${styles.bandOpen}`}
-            aria-label={`Open ${rowTitle(opens)}`}
+            aria-label={openLabel(opens, visible && waitingOn ? line : undefined)}
             onClick={() => onView(opens)}
           >
             <Text variant="body-emphasis-sm" as="span" className={styles.titleLine} title={line}>
@@ -378,6 +388,7 @@ const CardView = memo(function CardView({
         <ul {...trackFocus} aria-label="Side sessions" className={`${sideStyles.side} ${sideStyles.list}`}>
           <SideRows
             rows={visible}
+            lastId={lastId}
             now={family.now}
             busy={busy}
             onView={onView}
@@ -476,47 +487,67 @@ export function FoldToggle({
   )
 }
 
-/**
- * A card's side sessions as compact rows (SessionRow). Given onSetDone, each has its own done check.
- */
-export function SideRows({
-  rows,
-  now,
-  busy,
-  onView,
-  onOpen,
-  onSetDone,
-  sessionExtensions,
-}: {
-  rows: SessionFamily['children']
-  now: number
-  busy: boolean
+interface SideActions {
   onView(row: OutsideRow): void
   onOpen(id: string): void
-  onSetDone?(row: OutsideRow, done: boolean): void
+  onSetDone(row: OutsideRow, done: boolean): void
+}
+
+interface SideDisplay {
+  now: number
+  busy: boolean
   sessionExtensions?: SessionExtensions
+}
+
+/** A live sibling can move ahead of the visited row. Keep unchanged rows and their actions intact. */
+export function SideRows({ rows, lastId, now, busy, sessionExtensions, ...actions }: SideActions & SideDisplay & {
+  rows: SessionFamily['children']
+  lastId?: string
 }) {
-  return rows.map(({ row, placement }) => (
-    <SessionRow
-      key={row.id}
-      row={row}
-      placement={placement}
-      at={activityAt(row)}
+  const latest = useRef(actions)
+  useLayoutEffect(() => { latest.current = actions })
+  const handlers = useMemo<SideActions>(() => ({
+    onView: (row) => latest.current.onView(row),
+    onOpen: (id) => latest.current.onOpen(id),
+    onSetDone: (row, done) => latest.current.onSetDone(row, done),
+  }), [])
+  return rows.map((side) => (
+    <SideRow
+      key={side.row.id}
+      side={side}
+      lastVisited={side.row.id === lastId}
       now={now}
       busy={busy}
-      onView={onView}
-      onOpen={onOpen}
       sessionExtensions={sessionExtensions}
-      // The dot is never done (sessionPlacement): a dot row shows no check, as its own card does not.
-      actions={
-        onSetDone &&
-        !PROVIDER_TRAITS[row.provider].oneConversation && (
-          <DoneCheck title={rowTitle(row)} done={placement.done} disabled={busy} onToggle={() => onSetDone(row, !placement.done)} />
-        )
-      }
+      actions={handlers}
     />
   ))
 }
+
+const SideRow = memo(function SideRow({ side, lastVisited, now, busy, sessionExtensions, actions }: SideDisplay & {
+  side: Side
+  lastVisited: boolean
+  actions: SideActions
+}) {
+  const { row, placement } = side
+  return (
+    <SessionRow
+      row={row}
+      placement={placement}
+      at={activityAt(row)}
+      lastVisited={lastVisited}
+      now={now}
+      busy={busy}
+      onView={actions.onView}
+      onOpen={actions.onOpen}
+      sessionExtensions={sessionExtensions}
+      actions={!PROVIDER_TRAITS[row.provider].oneConversation && (
+        <DoneCheck title={rowTitle(row)} done={placement.done} disabled={busy} onToggle={() => actions.onSetDone(row, !placement.done)} />
+      )}
+    />
+  )
+}, (a, b) => a.busy === b.busy && a.lastVisited === b.lastVisited && a.actions === b.actions &&
+  a.sessionExtensions === b.sessionExtensions && sameSide(a.side, b.side, a.now, b.now))
 
 /**
  * One session as a compact row under a card: its status, its title (opening `opens` inside Orbit, its own thread
@@ -528,6 +559,7 @@ export function SessionRow({
   row,
   placement,
   opens = row,
+  lastVisited,
   at,
   now,
   busy,
@@ -546,6 +578,7 @@ export function SessionRow({
   /** Where the session itself sits when `placement` is its family's (a group member's); `placement` when absent. */
   ownPlacement?: Placement
   opens?: OutsideRow
+  lastVisited?: boolean
   /** When it was last active (ISO). */
   at: string
   now: number
@@ -563,6 +596,7 @@ export function SessionRow({
   const line = rowTitle(row)
   const app = row.opensIn ? PROVIDER_LABEL[row.opensIn] : null
   const step = liveTurn(placement, [{ row, placement: ownPlacement }])
+  const time = step ? <TurnTimer {...step} /> : formatAgo(at, now)
   const titleButton = useRef<HTMLButtonElement>(null)
   const hasActions = !!actions || !!sessionExtensions
   const out = app && (
@@ -575,15 +609,22 @@ export function SessionRow({
       <div {...rowProps} className={sideStyles.row}>
         <CardIcon column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
         <TicketChip tickets={row.tickets} />
-        <button ref={titleButton} type="button" className={sideStyles.title} aria-label={`Open ${rowTitle(opens)}`} onClick={() => onView(opens)}>
+        <button
+          ref={titleButton}
+          type="button"
+          className={sideStyles.title}
+          aria-label={openLabel(opens, below && opens !== row ? line : undefined)}
+          onClick={() => onView(opens)}
+        >
           <Text variant="body-sm" as="span" className={styles.titleLine} title={line}>
             {line}
           </Text>
         </button>
         {row.checks?.length ? <CardChecks compact checks={row.checks} /> : null}
         {badge}
-        <Text variant="body-xs" tone="tertiary" as="span" className={sideStyles.age}>
-          {step ? <TurnTimer {...step} /> : formatAgo(at, now)}
+        <Text variant="body-xs" tone={lastVisited ? 'accent-blue' : 'tertiary'} as="span" className={sideStyles.age}>
+          {lastVisited && <VisuallyHidden>Last visited side session, </VisuallyHidden>}
+          {lastVisited ? <b>{time}</b> : time}
         </Text>
         {hasActions ? (
           <div className={sideStyles.actions}>
@@ -683,7 +724,6 @@ function SessionMenu({ title, titleButton, row, sessionExtensions, disabled, onO
   return <MoreMenu text={title} label="Session actions" items={items} dropdown={dropdown} />
 }
 
-type SideFilter = 'all' | 'needs_you' | 'working' | 'recent'
 type SideGroups = Record<SideFilter, SessionFamily['children']>
 
 /** Keep board order in each list. A lone waiting child already has a shortcut unless the parent takes priority. */

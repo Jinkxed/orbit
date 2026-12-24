@@ -2,7 +2,7 @@ import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { CardSignals } from '../state/signals'
 import { Button, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { CircleMinus, Layers, Ungroup } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import type { CSSProperties, HTMLAttributes } from 'react'
 import { GROUP_LABEL_MAX } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
@@ -17,6 +17,7 @@ import type { BoardActions } from './Board'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
+import { useSideList, type SideVisits } from './sideVisits'
 import { FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 
@@ -27,6 +28,7 @@ export interface GroupCardProps {
    */
   card: Extract<BoardCard, { kind: 'group' }>
   now: number
+  sideVisits?: SideVisits
   /** The group was just made: its label opens for editing, the default selected so typing replaces it. */
   naming?: boolean
   /** The label editor that opened for a new group has closed. */
@@ -58,6 +60,7 @@ export interface GroupCardProps {
  */
 export function GroupCard({
   card,
+  sideVisits,
   now,
   naming = false,
   onNamed = () => {},
@@ -127,6 +130,7 @@ export function GroupCard({
           <MemberRow
             key={member.row.id}
             member={member}
+            sideVisits={sideVisits}
             pinned={pinned}
             now={now}
             busy={busy}
@@ -170,11 +174,11 @@ export function GroupLabel({ name, edit, busy }: { name: string; edit: ReturnTyp
 }
 /**
  * One member of a group: a session row whose title opens what the member's card would (familyOpens), with its done
- * check and Remove from group. When it has side sessions, "+N" beside its title unfolds them under it as rows, folded
- * by default like a session card's.
+ * check and Remove from group. When it has side sessions, "+N" beside its title unfolds them under it as rows.
  */
 function MemberRow({
   member,
+  sideVisits,
   pinned,
   now,
   busy,
@@ -186,6 +190,7 @@ function MemberRow({
   onLeave,
 }: {
   member: SessionFamily
+  sideVisits?: SideVisits
   /** Its group is pinned: a done member stays in Recent. */
   pinned: boolean
   now: number
@@ -199,7 +204,8 @@ function MemberRow({
 }) {
   const { row, placement, ownPlacement, children } = member
   const line = rowTitle(row)
-  const [open, setOpen] = useState(false)
+  const { filter, setFilter, lastId } = useSideList(sideVisits, row, children)
+  const open = filter !== null
   return (
     <SessionRow
       rowProps={drag}
@@ -216,13 +222,13 @@ function MemberRow({
       onOpen={onOpen}
       badge={
         children.length > 0 && (
-          <FoldToggle open={open} onToggle={() => setOpen(!open)} text={`+${children.length}`} aria-label={`+${sideCount(children.length)}`} title={sideCount(children.length)} />
+          <FoldToggle open={open} onToggle={() => setFilter(open ? null : 'all')} text={`+${children.length}`} aria-label={`+${sideCount(children.length)}`} title={sideCount(children.length)} />
         )
       }
       below={
         open && children.length > 0 && (
           <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
-            <SideRows rows={children} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} sessionExtensions={sessionExtensions} />
+            <SideRows rows={children} lastId={lastId} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} sessionExtensions={sessionExtensions} />
           </ul>
         )
       }
