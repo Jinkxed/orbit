@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { TrackerSessionSettings, TrackerSettings } from '../../src/renderer/TrackerSettings'
+import { TrackerSessionSettings, TrackerSettings } from '../../src/renderer/settings/TrackerSettings'
 
 function pick(label: RegExp, value: string) {
   fireEvent.click(screen.getByRole('button', { name: label }))

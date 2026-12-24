@@ -56,6 +56,29 @@ describe('useToday', () => {
     }
   })
 
+  it('stops both timers while hidden and catches up once after midnight', () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    try {
+      const { result, unmount } = renderHook(() => useToday())
+      hidden.mockReturnValue(true)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(vi.getTimerCount()).toBe(0)
+      act(() => {
+        vi.advanceTimersByTime(10 * 60_000)
+        window.dispatchEvent(new Event('focus'))
+      })
+      expect(result.current).toBe('2026-11-30')
+      hidden.mockReturnValue(false)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(result.current).toBe('2026-12-01')
+      expect(vi.getTimerCount()).toBe(2)
+      unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
   it('a window focus checks the day again', () => {
     const { result } = renderHook(() => useToday())
     vi.setSystemTime(Date.UTC(2026, 11, 1, 16, 0))

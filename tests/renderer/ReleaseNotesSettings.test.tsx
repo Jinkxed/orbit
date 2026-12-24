@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { ReleaseNotesSettings } from '../../src/renderer/ReleaseNotesSettings'
+import { ReleaseNotesSettings } from '../../src/renderer/settings/ReleaseNotesSettings'
 import type { ReleaseNotes } from '../../src/shared/notifications'
 
 async function show(notes: ReleaseNotes | Error) {

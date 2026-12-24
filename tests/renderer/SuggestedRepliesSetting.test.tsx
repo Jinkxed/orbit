@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { SuggestedRepliesSetting } from '../../src/renderer/SuggestedRepliesSetting'
+import { SuggestedRepliesSetting } from '../../src/renderer/settings/SuggestedRepliesSetting'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { SUGGESTED_REPLIES_KEY } from '../../src/shared/housekeeping'
 import { openSettingsSection } from './settingsPage'

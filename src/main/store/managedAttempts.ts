@@ -5,7 +5,7 @@ import type { Provider } from '../../shared/types'
 import { sessionRefKey } from '../../shared/board'
 import { managedTurn } from './agentTurns'
 import { costOfSession } from './costs'
-import { afterCommit, stmt } from './db'
+import { afterCommit, stmt } from './sqlite'
 
 const HISTORY_LIMIT = 10
 

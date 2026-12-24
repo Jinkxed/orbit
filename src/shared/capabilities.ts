@@ -3,34 +3,14 @@ import {
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from './sessionToolNames'
+import { isHookProvider } from './approvalHook'
 import { isChromeProvider } from './chrome'
 import { PROVIDER_TRAITS } from './providerTraits'
 import type { Provider } from './types'
+import { feature, type Approval, type Capability } from './capabilityDefinition'
+import { desktopCapabilities } from './desktopCapabilities'
 
-export type CapabilityDestination = 'agents' | 'tasks' | 'sites' | 'plugins' | 'delegation' | 'providers' | 'tracker' | 'shifts' | 'general' | 'appearance' | 'export'
-type Owner = 'Orbit' | 'Orbit tool' | 'Orbit plugin' | 'Provider' | 'Local skill'
-type Approval = 'none' | 'scope' | 'review'
-
-export interface Capability {
-  readonly id: string
-  readonly owner: Owner
-  readonly title: string
-  readonly purpose: string
-  readonly synonyms: string
-  readonly destination: CapabilityDestination
-  readonly requirements: string
-  readonly limitation: string
-  readonly approval: Approval
-  readonly related: readonly string[]
-  readonly revision: number
-}
-
-function feature<const I extends string>(
-  id: I, owner: Owner, title: string, synonyms: string, destination: CapabilityDestination,
-  purpose: string, requirements: string, limitation: string, approval: Approval, related: string[], revision = 1,
-) {
-  return { id, owner, title, synonyms, destination, purpose, requirements, limitation, approval, related, revision } as const satisfies Capability
-}
+export type { Capability, CapabilityDestination } from './capabilityDefinition'
 
 const tool = 'Orbit tool'
 const running = 'An active Orbit session with the tool listed.'
@@ -103,14 +83,14 @@ export const CAPABILITIES = [
   feature('recovery', 'Orbit', 'Recover after a restart', 'reconnect resume interrupted delivery retry restore', 'export',
     'Reopen a session and check the last delivery before continuing.', 'Use a recorded Orbit session.',
     'Verify uncertain delivery before resending work.', 'scope', [READ_TOOL]),
-  feature('conversation-style', 'Orbit', 'Change the conversation style', 'appearance palette theme transcript layout chat shell trace timestamps terminal', 'appearance',
+  feature('conversation-style', 'Orbit', 'Change the conversation style', 'appearance palette theme transcript layout chat shell trace timestamps', 'appearance',
     'Use the palette in either navigation layout to switch between Chat, Shell and Trace.', 'Open Appearance in Orbit on the Mac.',
-    'Styles change the transcript across sessions. Shell does not start a terminal. Trace shows recorded times only.', 'none', [READ_TOOL]),
+    'Styles change the transcript across sessions. Shell does not start a terminal. Trace shows recorded times only.', 'none', [READ_TOOL, 'session-terminal'], 2),
   feature('context', 'Orbit', 'Carry context into a fork', 'fork branch carry forward context reference notes', 'general',
     'Start a related conversation with context from its parent.', 'Select a session to fork.',
     'Cross-provider notes are partial background data and cannot grant permission.', 'scope', [READ_TOOL]),
-  feature('shifts', 'Orbit', 'Run a shift', 'night shift queue away batch scheduled work', 'shifts',
-    'Run queued work by hand or on a schedule.', 'Review your hours and shift settings.', 'Only eligible work can run.', 'review', ['managed-schedule']),
+  feature('shifts', 'Orbit', 'Run a shift', 'night shift queue away batch scheduled work', 'shift-queue',
+    'Run queued work by hand or on a schedule.', 'Open Shifts to review the queue. Choose Start or Start now to run it.', 'Only eligible work can run.', 'review', ['shift-schedule', 'managed-schedule'], 2),
   feature('managed-slack', 'Orbit', 'Screen a Slack channel', 'scheduled slack checks channel monitoring quiet messages', 'agents',
     'Screen new messages in one public channel before starting the managed job.', 'Configure a scheduled Slack check with an authorized Codex connection.',
     'A quiet check skips the job. This does not establish general Slack access.', 'review', ['managed-schedule', 'connectors']),
@@ -132,6 +112,7 @@ export const CAPABILITIES = [
   feature('browser', 'Provider', 'Check browser access', 'browser web login sign in', 'providers',
     'Check browser availability with the chosen provider.', 'Verify browser tools, account and site access before use.',
     'Orbit cannot verify general browser access.', 'review', ['chrome']),
+  ...desktopCapabilities,
 ] as const
 
 export type CapabilityId = typeof CAPABILITIES[number]['id']
@@ -183,6 +164,7 @@ export interface CapabilityScope {
 export function resolveCapability(entry: Capability, scope: CapabilityScope) {
   const traits = PROVIDER_TRAITS[scope.provider]
   const supported = traits.local && (entry.id !== 'chrome' || isChromeProvider(scope.provider))
+    && (entry.id !== 'session-approvals' || isHookProvider(scope.provider))
     && (entry.id !== 'skills' || traits.commands)
   const exposure = entry.owner !== tool ? 'built-in' : !scope.exposed ? 'unknown'
     : scope.exposed.includes(entry.id) ? 'listed' : 'absent'

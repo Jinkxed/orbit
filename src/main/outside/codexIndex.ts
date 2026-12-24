@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { isRecord } from '../../shared/guards'
-import { NEWLINE } from '../providers/claude/history'
+import { NEWLINE } from '../byteLines'
 import { codexHome } from '../providers/codex/lockdown'
 import type { AppTitles } from './sources/types'
 import { openRecord, readToEnd, splitLines } from './thread/tail'

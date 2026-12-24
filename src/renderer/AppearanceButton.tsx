@@ -3,7 +3,7 @@ import { Palette } from 'lucide-react'
 import { memo, useId } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useAppearanceChoices } from './useAppearanceChoices'
-import { SettingsError } from './HousekeepingPicker'
+import { SettingsError } from './settings/HousekeepingPicker'
 import dialog from './dialog.module.css'
 import styles from './AppearanceButton.module.css'
 

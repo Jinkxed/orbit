@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { OpenStartedPicker } from '../../src/renderer/OpenStartedPicker'
+import { OpenStartedPicker } from '../../src/renderer/settings/OpenStartedPicker'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { openSettingsSection } from './settingsPage'
 

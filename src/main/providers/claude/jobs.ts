@@ -5,10 +5,11 @@ import { textLine } from '../../../shared/text'
 import { claudeToolCall, sessionStep } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
+import { NEWLINE } from '../../byteLines'
 import { readLinesFrom, readTailLines, type RecordLine } from '../../outside/thread/tail'
 import { mapLimited } from '../../skills/common'
 import type { JobStart } from './background'
-import { blocks, NEWLINE, type Entry } from './history'
+import { blocks, type Entry } from './entry'
 
 /** A running agent's latest step is first looked for in this much of its transcript's tail, then once in ACTIVITY_WIDE_BYTES. */
 export const ACTIVITY_TAIL_BYTES = 64 * 1024

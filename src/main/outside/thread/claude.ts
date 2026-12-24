@@ -4,8 +4,8 @@ import { withImages } from '../../../shared/attachments'
 import { readSteps, type TaskCall, type TaskUpdate } from '../../../shared/taskList'
 import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type ParsedThread, type ThreadItem, type WaitingMessage } from '../../../shared/thread'
 import { exists } from '../../fsErrors'
+import { blocks, textOf, type Entry } from '../../providers/claude/entry'
 import {
-  blocks,
   claudeProjectsDir,
   findTranscript,
   INTERRUPTED_PREFIX,
@@ -19,12 +19,10 @@ import {
   queuedPrompt,
   OrbitTurns,
   replyHash,
-  textOf,
   typedParts,
   typedText,
   SESSION_ID_RE,
   WRAP_UP_TOOL,
-  type Entry,
 } from '../../providers/claude/history'
 import { isoAt, itemId, parseJsonObject, type RecordLine } from './tail'
 

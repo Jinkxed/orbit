@@ -1265,6 +1265,29 @@ describe('ThreadView', () => {
     await act(async () => next.resolve(arrived))
   })
 
+  it('resolves a deferred search when the pending read leaves the transcript unchanged', async () => {
+    const answerText = 'Done: the script now checks the tag first.'
+    const original = thread()
+    const f = fakeBridge(original)
+    const props = { bridge: f.bridge, sessionRef: RUN_REF, onShow: vi.fn() }
+    const view = render(<ThreadView {...props} />)
+    const answer = await screen.findByText(answerText)
+    const reading = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(reading.promise)
+    await act(async () => f.emit({ kind: 'sessions' }))
+
+    const searchMessage = { role: 'assistant', snippet: 'A missing reply' } as const
+    const handled = vi.fn()
+    view.rerender(<ThreadView {...props} searchMessage={searchMessage} onSearchMessageHandled={handled} />)
+    expect(handled).not.toHaveBeenCalled()
+    await act(async () => reading.resolve(structuredClone(original)))
+
+    expect(handled).toHaveBeenCalledExactlyOnceWith(searchMessage)
+    expect(screen.getByText('The matching message is unavailable in this transcript.')).toBeVisible()
+    expect(screen.getByText(answerText)).toBe(answer)
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+  })
+
   it('can land on a recorded prompt still in the queue', async () => {
     vi.stubGlobal('CSS', { escape: (key: string) => key })
     onTestFinished(() => { vi.unstubAllGlobals() })
@@ -2706,6 +2729,35 @@ describe('ThreadUpdates', () => {
 
 describe('ThreadView: live refresh', () => {
   const change = { kind: 'thread', key: 'run:r1' } as const
+
+  it('keeps one watch and coalesces hidden refreshes across renders of the same session', async () => {
+    const answerText = 'Done: the script now checks the tag first.'
+    const f = fakeBridge(thread())
+    const onShow = vi.fn()
+    const view = render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} opened onShow={onShow} />)
+    const answer = await screen.findByText(answerText)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    onTestFinished(() => hidden.mockRestore())
+
+    view.rerender(<ThreadView bridge={f.bridge} sessionRef={{ ...RUN_REF }} onShow={onShow} />)
+    f.set(thread({ title: 'Updated while hidden' }))
+    await act(async () => {
+      f.emit(change)
+      f.emit({ kind: 'sessions', runIds: [RUN_REF.id] })
+      f.emit(change)
+    })
+    expect(f.fake.sessions.thread.mock.calls).toEqual([[RUN_REF, { opened: true }]])
+    expect(f.fake.sessions.watch).toHaveBeenCalledExactlyOnceWith(RUN_REF)
+    expect(f.fake.sessions.unwatch).not.toHaveBeenCalled()
+
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(screen.getByRole('heading', { name: 'Updated while hidden' })).toBeInTheDocument()
+    expect(screen.getByText(answerText)).toBe(answer)
+    expect(f.fake.sessions.thread.mock.calls).toEqual([[RUN_REF, { opened: true }], [RUN_REF, undefined]])
+    view.unmount()
+    expect(f.fake.sessions.unwatch).toHaveBeenCalledExactlyOnceWith(RUN_REF)
+  })
 
   it('streams only changed rows, keeps the rest mounted and refreshes session metadata', async () => {
     const first = thread()

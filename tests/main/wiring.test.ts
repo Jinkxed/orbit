@@ -18,8 +18,11 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
+const { createSessionDeps } = await import('../../src/main/sessionRuntime')
+const { createManagedRuntime } = await import('../../src/main/agents/runtime')
+const { sessionCompletion } = await import('../../src/main/sessionCompletion')
 const { registerIpc } = await import('../../src/main/ipc')
-const { dbPath } = await import('../../src/main/paths')
+const { dbPath, orbitHome } = await import('../../src/main/paths')
 const { openDb } = await import('../../src/main/store/db')
 const { RunSupervisor } = await import('../../src/main/supervisor')
 const { FakeAdapter } = await import('../../src/main/providers/fake')
@@ -55,7 +58,17 @@ function compose() {
   codex.commands = async () => [{ name: 'compact', description: 'Compact' }]
   const supervisor = new RunSupervisor(db, adapters, () => {})
   const commands = commandCatalog(db, adapters, () => supervisor)
-  registerIpc(db, supervisor, { housekeeper: () => null, limited: (fn) => fn() }, { agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) }, commands })
+  const jobs = { housekeeper: () => null, limited: <T>(fn: () => Promise<T>) => fn() }
+  const broadcast = () => {}
+  const sessions = createSessionDeps(db, supervisor, { ready: Promise.resolve(), broadcast })
+  const managed = createManagedRuntime(sessions, {
+    orbitHome, jobs, broadcast, quitting: () => false, providersDetected: () => false,
+    requestsChanged: () => {}, onResume: () => () => {},
+  })
+  registerIpc(db, supervisor, jobs, {
+    agents: { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) },
+    commands, sessions, managed, completion: sessionCompletion(db, broadcast),
+  })
   const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
   return { claude, codex, supervisor, call }
 }

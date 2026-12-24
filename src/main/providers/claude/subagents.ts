@@ -11,7 +11,7 @@ import { FOLD_CHUNK_BYTES, isoAt, readLinesFrom, readThreadRecord, type RecordLi
 import { stoppableByKey } from '../../serial'
 import { mapLimited } from '../../skills/common'
 import { stoppedJob } from './background'
-import { blocks, textOf, type Entry } from './history'
+import { blocks, textOf, type Entry } from './entry'
 import { latestStep, remember, subagentDirectory, subagentRecords, subagentsDir, SUBAGENT_ID_PART_RE } from './jobs'
 
 /**

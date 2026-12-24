@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { SendingId } from '../../shared/sending'
 import type { SessionNotice } from '../notices'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 
 /** The most notifications listed (and session notifications kept); older ones are left out. */
 export const MAX_NOTIFICATIONS = 50

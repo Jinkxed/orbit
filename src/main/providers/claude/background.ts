@@ -3,10 +3,11 @@ import { versionAtLeast } from '../../../shared/models'
 import { textLine } from '../../../shared/text'
 import type { BackgroundJob } from '../../../shared/types'
 import { parseJsonObject } from '../../jsonl'
+import { NEWLINE } from '../../byteLines'
 import { lineSplitter } from '../../lines'
 import { serialByKey } from '../../serial'
 import type { BackgroundSpan } from '../types'
-import { blocks, NEWLINE, textOf, type Block, type Entry } from './history'
+import { blocks, textOf, type Block, type Entry } from './entry'
 import { WAKEUP_JOB_ID } from './stopLoop'
 
 /** A gap of more than this many unread bytes since the last scan is not read: the next read's tail window is scanned instead. */

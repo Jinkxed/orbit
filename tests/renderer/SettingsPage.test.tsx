@@ -136,6 +136,16 @@ describe('Settings page', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it('offers the schedule as the setup path for running a shift', async () => {
+    await start()
+    await openSettings()
+    fireEvent.click(section('Providers'))
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find a feature' }), { target: { value: 'run a shift' } })
+    const entry = screen.getByRole('heading', { name: 'Run a shift' }).closest('li')!
+    fireEvent.click(within(entry).getByRole('button', { name: 'Shifts & schedule' }))
+    expect(screen.getByRole('heading', { name: 'Shifts & schedule' })).toHaveFocus()
+  })
+
   it('the compact picker opens the same panels and Escape dismisses its menu first', async () => {
     await start()
     // jsdom has no layout. Give the compact section picker a visible width at mount.

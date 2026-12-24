@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { MobileSettings } from '../../src/renderer/MobileSettings'
+import { MobileSettings } from '../../src/renderer/settings/MobileSettings'
 
 const button = (name: string) => screen.findByRole('button', { name })
 

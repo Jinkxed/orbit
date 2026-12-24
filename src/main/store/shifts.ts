@@ -29,7 +29,7 @@ import {
 } from '../../shared/shifts'
 import { isInside, realOrResolved } from '../paths'
 import { ACTIVE_STATUSES } from '../../shared/status'
-import { afterCommit, groupBy, iso, sqlList, stmt, transaction } from './db'
+import { afterCommit, groupBy, iso, sqlList, stmt, transaction } from './sqlite'
 import { RUN_SESSION_JOIN } from './external'
 import { RUN_WAITS_ON_YOU_SQL } from './runs'
 

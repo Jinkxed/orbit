@@ -4,7 +4,7 @@ import type { SessionCost } from '../../shared/cost'
 import type { CliProvider, Provider, Run } from '../../shared/types'
 import { sessionCost } from '../cost/prices'
 import { hasTokens, type Tokens, type UsageBucket } from '../cost/types'
-import { groupBy, onRollback, stmt } from './db'
+import { groupBy, onRollback, stmt } from './sqlite'
 import type { SessionRef } from './scans'
 
 /** A board read publishes a snapshot. One scan usually changes only a few sessions between reads. */

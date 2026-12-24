@@ -22,7 +22,7 @@ Use **←** and **→** beside Pins to go back and forward across pages and sess
 
 ## Find an Orbit feature
 
-Press **⌘K** and describe the outcome you want, such as “weekly checks” or “previous reports”. Choose a result under **Capabilities** to open the relevant view. In **Settings › Providers**, use **Find a feature** to check support for a provider. In **Settings › Plugins**, search by purpose, such as “link issues”, then open the plugin to review its access.
+Press **⌘K** and describe the outcome you want, such as “weekly checks” or “previous reports”. Choose a result under **Capabilities** to open the relevant view. Try “run a shift” to inspect the queue or “Shifts & schedule” to change the schedule. “Pair iPhone” opens Mobile settings. In a session with a project folder, “open a terminal” focuses the Terminal button. Press it to start a shell. In **Settings › Providers**, use **Find a feature** to check support for a provider. In **Settings › Plugins**, search by purpose, such as “link issues”, then open the plugin to review its access.
 
 You can also ask a session how to do something in Orbit. A listed tool can still require approval. **Unverified** means Orbit cannot confirm access from the information it already has. If an older session is missing a new tool, reconnect or relaunch the session to refresh its tool list.
 

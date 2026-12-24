@@ -1,9 +1,13 @@
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ChangeEvent } from '../../src/shared/types'
-import { broadcasts } from './helpers'
+import type { BackgroundJob, ChangeEvent, OutsideRow } from '../../src/shared/types'
+import { broadcasts, outsideRow } from './helpers'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/orbit.fixture'
+import * as boards from '../../src/renderer/board/Board'
+import * as agents from '../../src/renderer/agents/Agents'
+import * as running from '../../src/renderer/agents/running'
+import * as outside from '../../src/shared/outside'
 import * as threads from '../../src/renderer/thread/ThreadView'
 import * as boxes from '../../src/renderer/composer/SessionComposer'
 import * as tasks from '../../src/renderer/foryou/TodoRow'
@@ -14,8 +18,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function mount(selected: string) {
-  vi.useFakeTimers()
+async function mount(selected: string, now?: Date) {
+  vi.useFakeTimers({ now })
   const seed = sampleSeed()
   const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': selected } })
   const broadcast = broadcasts(bridge)
@@ -72,6 +76,21 @@ it('only reads an outside transcript for its session', async () => {
   expect(read).toHaveBeenCalledOnce()
 })
 
+it('does not render the board on hide and catches up once when shown', async () => {
+  const renders = vi.spyOn(boards, 'Board')
+  await mount('board', new Date(2026, 10, 12, 12))
+  expect(renders).toHaveBeenCalled()
+  renders.mockClear()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const visibility = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await visibility()
+  await act(async () => { vi.advanceTimersByTime(120_000) })
+  expect(renders).not.toHaveBeenCalled()
+  hidden.mockReturnValue(false)
+  await visibility()
+  expect(renders).toHaveBeenCalledOnce()
+})
+
 it('defers hidden reads and refreshes each dirty list once on show', async () => {
   const { bridge, fire } = await mount('session:run:p1')
   const reads = [
@@ -105,4 +124,114 @@ it('folds a pending Sites timer into the show refresh', async () => {
   expect(read).toHaveBeenCalledTimes(1)
   await act(async () => vi.advanceTimersByTime(2000))
   expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('updates only the named family on Sites and defers sorting running jobs until Agents is visible', async () => {
+  vi.useFakeTimers()
+  const now = Date.parse('2026-11-21T13:00:00Z')
+  vi.setSystemTime(now)
+  const at = new Date(now).toISOString()
+  const seed = sampleSeed(now)
+  const standing = { ...sampleStanding(now).agents[0]!, provider: 'claude', source: 'claude-desktop', state: 'running', freshness: { kind: 'live' } } as const
+  const bridge = createFixtureBridge({
+    ...seed,
+    settings: { ...seed.settings, 'ui.selected': 'sites' },
+    standing: { problems: [], agents: [
+      { ...standing, key: 'standing:outside', name: 'Watching files', session: { type: 'outside', id: 'synthetic-0000' } },
+      { ...standing, key: 'standing:shift', name: 'Shift schedule', session: { type: 'run', id: 'worker' } },
+      { ...standing, key: 'standing:solo', name: 'Independent schedule' },
+    ] },
+  })
+  const fire = broadcasts(bridge)
+  const inspected = new Set<string>()
+  const watchesJobs = (row: OutsideRow, jobs?: BackgroundJob[]) => Object.defineProperty(row, 'jobs', {
+    enumerable: true,
+    get() {
+      inspected.add(row.id)
+      return jobs
+    },
+  })
+  const rows = Array.from({ length: 2_000 }, (_, i) =>
+    watchesJobs(outsideRow({ id: 'synthetic-' + i.toString().padStart(4, '0'), lastActivityAt: at })))
+  rows[0] = watchesJobs(outsideRow({ id: rows[0]!.id, lastActivityAt: at }), [
+    { id: 'short', kind: 'loop', name: 'Short check', activity: null, startedAt: at, until: new Date(now + 60_000).toISOString() },
+    { id: 'watch', kind: 'loop', name: 'Watch sample files', activity: null, startedAt: at },
+  ])
+  const outsideList = vi.spyOn(bridge.outside, 'list').mockImplementation(async ids =>
+    ids ? rows.filter(row => ids.includes(row.id)) : rows.slice())
+  bridge.sessions.list = async () => [
+    outsideRow({ id: 'managed', kind: 'run', startedByManagedAgent: true, processRunning: true, lastTurn: 'in_progress', lastActivityAt: at }),
+    outsideRow({ id: 'worker', kind: 'run', lastActivityAt: at, title: 'Report worker' }),
+  ]
+  bridge.shifts.state = async () => ({
+    groups: [], queued: [], past: [], active: [{
+      id: 'demo-shift', name: 'Sample shift', startedAt: at, stopped: false,
+      items: [{ id: 'task', task: 'Check report', folder: '/tmp/demo', model: null, effort: null, check: null,
+        phase: 'checking', phaseDetail: null, runId: 'worker', changes: null, summary: null }],
+    }],
+  })
+  const familyBuilds = vi.spyOn(outside, 'familiesFromPlacements')
+  const boardRenders = vi.spyOn(boards, 'Board')
+  const agentRenders = vi.spyOn(agents, 'Agents')
+  const buildDetails = vi.fn()
+  const createBackgroundWork = running.backgroundWork
+  vi.spyOn(running, 'backgroundWork').mockImplementation(() => {
+    const activity = createBackgroundWork()
+    const details = activity.details
+    activity.details = compare => {
+      buildDetails()
+      return details(compare)
+    }
+    return activity
+  })
+
+  await act(async () => { render(<App bridge={bridge} />) })
+  const agentsTab = () => screen.getByRole('tab', { name: /^Agents/ })
+  expect(agentsTab()).toHaveTextContent('Agents5')
+  expect(buildDetails).not.toHaveBeenCalled()
+  const renamed = rows[250]!
+  rows[250] = watchesJobs({ ...renamed, title: 'Renamed synthetic row' })
+  inspected.clear()
+  familyBuilds.mockClear()
+  outsideList.mockClear()
+  await fire({ kind: 'outside', outsideIds: [renamed.id] })
+  expect(outsideList.mock.calls).toEqual([[[renamed.id]]])
+  expect([...inspected]).toEqual([renamed.id])
+  expect(familyBuilds.mock.calls.map(([placements]) => [...placements.keys()])).toEqual([[renamed.id]])
+  expect(buildDetails).not.toHaveBeenCalled()
+  expect(boardRenders).not.toHaveBeenCalled()
+  expect(agentRenders).not.toHaveBeenCalled()
+  expect(agentsTab()).toHaveTextContent('Agents5')
+
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const visibility = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await visibility()
+  outsideList.mockClear()
+  vi.setSystemTime(now + 120_000)
+  await fire({ kind: 'outside', outsideIds: [renamed.id] })
+  expect(outsideList).not.toHaveBeenCalled()
+  hidden.mockReturnValue(false)
+  await visibility()
+  expect(outsideList.mock.calls).toEqual([[undefined]])
+  expect(agentsTab()).toHaveTextContent('Agents4')
+  expect(buildDetails).not.toHaveBeenCalled()
+
+  await act(async () => { fireEvent.click(agentsTab()) })
+  expect(buildDetails).toHaveBeenCalled()
+  expect(screen.getByText('Watch sample files')).toBeVisible()
+  expect(screen.getByText('Sample shift')).toBeVisible()
+  expect(screen.queryByText('Short check')).not.toBeInTheDocument()
+
+  buildDetails.mockClear()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Settings' })) })
+  expect(screen.getByText('Watch sample files')).toBeInTheDocument()
+  expect(screen.getByText('Sample shift')).toBeInTheDocument()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })) })
+  expect(screen.getByText('Watch sample files')).toBeVisible()
+  expect(buildDetails).not.toHaveBeenCalled()
+  rows[250] = watchesJobs({ ...rows[250]!, title: 'Renamed again' })
+  inspected.clear()
+  await fire({ kind: 'outside', outsideIds: [renamed.id] })
+  expect([...inspected]).toEqual([renamed.id])
+  expect(buildDetails).not.toHaveBeenCalled()
 })

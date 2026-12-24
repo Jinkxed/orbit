@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { DetectedAgents } from '../../shared/agents'
 import { SENDING, sendingsOf, setupDone } from '../../shared/sending'
 import type { SettingKey } from '../../shared/settingKeys'
-import { afterCommit, stmt, transaction } from './db'
+import { afterCommit, stmt, transaction } from './sqlite'
 import { keepNotice } from './sessionNotices'
 
 /** Before this time an older Orbit may have pruned recorded waits. */

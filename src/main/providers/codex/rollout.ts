@@ -11,7 +11,7 @@ import { COMPRESSED_SUFFIX, isCompressedRecord, isoAt, LineSplitter, readTailLin
 import { OUTSIDE_STALE_AFTER_MS } from '../../../shared/status'
 import type { BackgroundSpan, WorkPause } from '../types'
 import { escapeRegExp, newestHeadline } from '../../../shared/text'
-import { NEWLINE } from '../claude/history'
+import { NEWLINE } from '../../byteLines'
 import { codexHome } from './lockdown'
 
 /** How much of a rollout's end is read: a turn's end event is among its last lines, so this always holds it. */

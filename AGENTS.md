@@ -80,7 +80,8 @@ Keep synthetic fixtures here so normal Orbit tests work without another checkout
 
 ## Capability discovery
 
-Add each native workflow to `src/shared/capabilities.ts` with a stable ID, owner, purpose, search terms,
+Follow the [contributor map](docs/architecture.md). Add each native workflow to the catalog in
+`src/shared/capabilities.ts` (Mac entries live in `src/shared/desktopCapabilities.ts`) with a stable ID, owner, purpose, search terms,
 destination, prerequisites, limits, approval kind and related IDs. Tool IDs match their MCP names. Advance
 the entry revision when its meaning changes. Add or remove its binding and schema together in
 `src/main/sessionTools/mcp.ts`. Review Gemini Auto permissions separately. Keep provider comparisons in
@@ -159,6 +160,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
 - **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
   thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
   idle terminal is polled slowly, and the preview port check stops behind another page.
+  The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
+  A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
+  full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
   Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
@@ -219,6 +223,8 @@ generated runs; `ORBIT_BENCH_RUNS` sets the size) for the main process, and
 Orbit ships as a signed, notarized Mac app (`com.jinkxed.orbit`, config in `electron-builder.yml`) that updates
 itself from `section4-ed/orbit`'s own GitHub Releases (`publish` in `electron-builder.yml`).
 
+The iPhone app and widget live under `native/ios/`. Keep experimental hosts and test fixtures under
+`tests/main/mobile/`. Check both targets with `tests/scripts/mobileStage.test.ts`.
 The iPhone companion releases separately through App Store Connect. Use the maintainer’s iOS release workflow
 and the [iPhone archive guide](tests/main/mobile/README.md#stage-for-an-archive) when preparing an iOS release.
 The automatic release tick below ships the Mac app only.

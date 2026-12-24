@@ -35,6 +35,11 @@ import { sessionRefKey } from '../shared/board'
 import { recordWait } from './store/agentTurns'
 import { claudeMovedOn } from './approvals/claudeMovedOn'
 import { ApprovalServer } from './approvals/server'
+import { createManagedRuntime } from './agents/runtime'
+import { createSessionDeps } from './sessionRuntime'
+import { sessionCompletion } from './sessionCompletion'
+import { bindSessionTools } from './sessionTools/bind'
+import { createUpdateAccess, type UpdateAccess } from './updateAccess'
 import { SessionToolsServer } from './sessionTools/server'
 import { ShiftRunner } from './shifts/runner'
 import { TurnWaits } from './sessionTools/waits'
@@ -94,7 +99,7 @@ import { Updater } from './updater'
 import { NAVIGATE_PENDING_CHANNEL, settingsPlace } from '../shared/navigate'
 import { runOfTerminalKey } from '../shared/terminal'
 import { wireContextMenu } from './contextMenu'
-import { guardWebContents, onAppReload, setOrbitPage } from './navigation'
+import { guardWebContents, isOrbitPage, onAppReload, setOrbitPage } from './navigation'
 import { APP_ORIGIN, APP_PAGE_URL, APP_SCHEME, serveAppScheme } from './appScheme'
 import { carriedMarker, carryOnce, carryToAppScheme } from './pageStorage'
 import { guardPermissions } from './permissions'
@@ -271,10 +276,9 @@ let terminals: TerminalManager | undefined
 let sessionTerminals: SessionTerminals | undefined
 /** Session renames pushed from Orbit to the provider apps. */
 let renames: RenamePush | undefined
-/** The packaged app's updates; none in any other launch. */
-let updater: Updater | undefined
-/** The updater once electron-updater has loaded; undefined in any other launch, or when it failed to load. */
-let updaterLoad: Promise<Updater | undefined> = Promise.resolve(undefined)
+/** The packaged app's updates, once its updater has loaded. */
+let updateAccess: UpdateAccess<Updater> | undefined
+const updater = () => updateAccess?.current()
 /**
  * The launch's stop of the Codex watcher a quit left; unset until the launch gets there. A quit lets Codex runs go only
  * once it settled, and a launch that fails after it starts the watcher again.
@@ -345,7 +349,7 @@ const quitGuard = new QuitGuard({
   hide: () => app.hide(),
   // Hide, or coming back to Orbit, drops the quit: a later ordinary quit (the Dock's) does not restart into the update
   // (it still installs on quit).
-  quitDropped: () => updater?.cancelRestart(),
+  quitDropped: () => updater()?.cancelRestart(),
   // Deferred: a quit-when-idle quits from the supervisor's turn-end hook, which must finish before teardown runs. A
   // held restart into an update goes ahead as that restart (before-quit, installOnQuit).
   quit: () => setImmediate(() => app.quit()),
@@ -1199,51 +1203,120 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     powerMonitor.off('resume', reminders.wake)
     reminders.stop()
   }
-  const { managed, saveSessionDone } = registerIpc(db, supervisor, jobs, {
+  const isProviderShown = providerShown(db, agents)
+  const dotStatus = {
+    status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(),
+    board: dotParts.board, taskIds: dotParts.taskIds,
+  }
+  const sessions = createSessionDeps(db, supervisor, {
+    ready, broadcast, sources, folderChecks, dot: dotStatus, routerAvailable,
+    contextualReplies: jobs.replies, held: heldReplies, providerShown: isProviderShown,
+    approvals, shells: shellRuns, grantFolder: (root) => folderGrants.grant(root), ...replies,
+  })
+  const completion = sessionCompletion(db, broadcast, terminals)
+  const managed = createManagedRuntime(sessions, {
+    orbitHome, jobs, providersDetected: () => !!agents.current(), quitting: () => quitGuard.quitting,
+    broadcast, requestsChanged: (runId) => turnWaits.changed(runId),
+    onResume: (wake) => {
+      powerMonitor.on('resume', wake)
+      return () => { powerMonitor.off('resume', wake) }
+    },
+  })
+  stopManagedRuns = managed.dispose
+  if (!SMOKE) void Promise.all([ready, providersKnown]).then(() => managed.start(), () => {})
+
+  const runningVersion = app.getVersion()
+  // The updater loads after launch has adopted the environment (including proxies). Its promise exists
+  // before tools or IPC can ask for it, and updates do not delay launch.
+  const updatesEnabled = process.platform === 'darwin' && app.isPackaged && !SMOKE && !pluginAcceptance
+  const updates = createUpdateAccess(ready, updatesEnabled ? async () => {
+    if (quitGuard.quitting) return undefined
+    const { default: { autoUpdater } } = await import('electron-updater')
+    if (quitGuard.quitting) return undefined
+    // Squirrel.Mac (Electron's own autoUpdater) says when each download is staged, so a restart installs it.
+    const loaded = new Updater(autoUpdater, nativeUpdater, {
+      // The bell lists a downloaded update (told as a notifications change when it changes), and the desktop tells it once.
+      onChange: (state) => {
+        broadcast({ kind: 'update', ...state })
+        notifications.setReady(state.ready)
+        updateNotice(state)
+      },
+      // Restart to update quits as Cmd+Q does: through the quit guard, whose preparation lets Claude and Codex
+      // runs go before the install (installOnQuit, in before-quit) restarts Orbit.
+      quit: () => app.quit(),
+      confirmRestart: async (version, signal) => {
+        if (quitGuard.quitting) throw new Error('Orbit is quitting')
+        const win = BrowserWindow.getFocusedWindow()
+        if (!win || !app.isActive()) throw new Error('Bring the Orbit window to the front to confirm a restart')
+        const { response } = await dialog.showMessageBox(win, { ...restartDialog(version), signal })
+        return response === 1
+      },
+      restartWhenIdle: (cancel) => quitGuard.restartWhenIdle(() => managed.runs.busy || restartBusy(), cancel),
+      // The install starts only once its quit was prepared: the runs are let go and new starts refused, so Orbit
+      // cannot carry on. After saying why, the quit goes through as a plain quit, and the next launch takes the
+      // runs back.
+      onInstallFailed: (message) =>
+        void dialog
+          .showMessageBox({ type: 'error', message: 'Orbit could not restart into the update', detail: message })
+          .then(() => app.quit()),
+      onRestartAbandoned: () => quitGuard.standDown(),
+      log: (message) => console.error(message),
+    })
+    loaded.start()
+    // Orbit's window coming to the front looks again, at most every ten minutes (Updater.checkIfStale).
+    app.on('browser-window-focus', () => !quitGuard.quitting && loaded.checkIfStale())
+    return loaded
+  } : undefined, (err) => console.error(`[orbit] updates are off: ${errorMessage(err)}`))
+  updateAccess = updates
+
+  bindSessionTools(sessions, {
+    ready, reminders, server: tools, waits: turnWaits, supervisor, commands, sites: () => siteHub,
+    saveAgent: managed.saveAgent, conversation: managed.conversation,
+    linear: () => officialPluginState(pluginStore, linearPlugin.source),
+    updates: { runningVersion, load: () => updates.ready },
+    updater: () => {
+      const current = updates.current()
+      return current && { staged: !!current.stagedVersion }
+    },
+    // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
+    showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
+    // The dialog is the grant. macOS needs a parent for AbortSignal to dismiss the sheet.
+    confirmProjectApproval: async (detail, signal) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.isVisible() && !w.isMinimized() && isOrbitPage(w.webContents.getURL()))
+      if (!win) throw new Error('Open Orbit to review project tracker permissions.')
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question', message: 'Remember these tracker permissions for this project?', detail,
+        buttons: ['Allow for Project', 'Cancel'], defaultId: 1, cancelId: 1, signal,
+      })
+      return response === 0
+    },
+    // The watcher is up once launch is ready. With it off, session_cost reports the last figure read.
+    readUsage: async (sessions) => {
+      if (!watcher) throw new Error('Orbit is not reading session records in this launch')
+      return watcher.readUsage(sessions)
+    },
+  })
+
+  registerIpc(db, supervisor, jobs, {
+    agents, agentRuns, env: envAdopted, ready, sessions, managed, completion,
     quitting: () => quitGuard.quitting,
-    agents,
-    agentRuns,
-    env: envAdopted,
-    ready,
-    outside: {
-      scan: async () => {
-        if (!watcher) return
-        // The full pass includes Claude desktop metadata. Wait for its scheduled rows too, without
-        // walking the session directory a second time on the same click.
-        await watcher.refreshAll()
-        await hub.invalidate('claude-desktop')
-      },
-      sources,
-      replies,
-      // The watcher is up once the launch's start is (the tools wait on it), unless a quit came first or the launch keeps
-      // it off: then nothing reads the records, and session_cost says its figure is the last one read.
-      readUsage: async (sessions) => {
-        if (!watcher) throw new Error('Orbit is not reading session records in this launch')
-        return watcher.readUsage(sessions)
-      },
+    scanOutside: async () => {
+      if (!watcher) return
+      // The full pass includes Claude desktop metadata. Wait for its scheduled rows too, without
+      // walking the session directory a second time on the same click.
+      await watcher.refreshAll()
+      await hub.invalidate('claude-desktop')
     },
     forYou: () => forYouRunner,
     standing: () => hub,
     sites: () => siteHub,
     watches: threadWatches,
     hookPaths: () => hookPaths,
-    held: heldReplies,
-    providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
-    sessionTools: {
-      reminders, server: tools, waits: turnWaits,
-      linear: () => officialPluginState(pluginStore, linearPlugin.source),
-      updates: { runningVersion: app.getVersion(), load: () => updaterLoad },
-      updater: () => updater && { staged: !!updater.stagedVersion },
-    },
-    // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
-    showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
     pushRename: (provider, ref) => renamePush.push(provider, ref),
     shells: shellRuns,
     terminals,
     commands,
-    grantFolder: (root) => folderGrants.grant(root),
-    folderChecks,
     openSession: (url) => deepLinks.follow(url),
     // Showing a provider again reads its usage and models now; hiding one drops its usage at once. A Phone setting
     // reaches its provider's sessions at once: off disconnects running ones.
@@ -1280,30 +1353,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       ),
     // The model menu asks for the version each time it opens: an upgrade since Claude's list was read reads it again.
     onClaudeVersion: (version) => void modelService.claudeVersionSeen(version),
-    dot: { status: () => dotParts.service.status(), refresh: () => dotParts.service.refresh(), board: dotParts.board, taskIds: dotParts.taskIds },
+    dot: dotStatus,
     openrouter: openRouter,
-    routerAvailable,
     shifts: { runner: shifts, changed: shiftsChanged },
   })
-  const wakeManaged = () => void managed.tick()
-  stopManagedRuns = () => {
-    powerMonitor.off('resume', wakeManaged)
-    managed.dispose()
-  }
-  void Promise.all([ready, providersKnown]).then(() => {
-    if (quitGuard.quitting || SMOKE) return
-    managed.start()
-    powerMonitor.on('resume', wakeManaged)
-    broadcast({ kind: 'managed' })
-  }, () => {})
   registerUsageIpc(usageService, hours, ready)
   registerModelsIpc(modelService)
   // Voice: live on Codex runs through Orbit's own app-server, on-device transcription for every other session.
   liveVoice = new CodexLiveVoice({ db, codex, runs: supervisor, send: sendVoice })
   speech = new DeviceSpeech({ binary: appSpeechBinary(app, process.resourcesPath), send: sendVoice })
   registerVoiceIpc(liveVoice, speech, ready, () => quitGuard.quitting)
-  // A check asked for while electron-updater still loads waits for it, rather than finding no updater.
-  registerUpdateIpc(app.getVersion(), async () => (await updaterLoad) ?? null)
+  registerUpdateIpc(runningVersion, updates)
   registerNotificationsIpc(notifications, releaseNotes)
   // A Codex request is held only while Chad can see it in Orbit: leaving the window lets go of the rest.
   app.on('browser-window-blur', () => setImmediate(() => approvals?.recheckHolds()))
@@ -1336,10 +1396,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       () => {
         if (!quitGuard.quitting) {
           mobile = mobileMenu({ db, displayBoard: board, supervisor, startingChoice: () => defaultAgentChoice(db, agents.current()), claude: claudeAdapter, home: homedir(), sources, folderChecks,
-            held: heldReplies, providerShown: providerShown(db, agents), ...replies,
+            held: heldReplies, providerShown: isProviderShown, ...replies,
             boardChanged: () => broadcast({ kind: 'board' }),
-            saveSessionDone,
-            work: { managed, todosChanged: notifyTodos },
+            saveSessionDone: completion.save,
+            work: { managed: managed.runs, todosChanged: notifyTodos },
             codex: codexAdapter, gemini: geminiAdapter,
             steer: {
               current: (runId, threadId, turnId) => codexAdapter.canSteer(runId, threadId, turnId),
@@ -1574,52 +1634,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         console.warn(`[orbit] ${claudeSettingsPath()} permissions.allow pre-approves MCP tools (${rules.join(', ')}); connector lookups load user settings`)
       }
     })
-    // Updates come only to the packaged app, from Orbit's GitHub releases; smoke never looks. electron-updater loads
-    // only there (its requests may go through a proxy the environment names), and the launch does not wait on it.
-    if (process.platform === 'darwin' && app.isPackaged && !SMOKE && !pluginAcceptance) {
-      updaterLoad = import('electron-updater')
-        .then(({ default: { autoUpdater } }) => {
-          if (quitGuard.quitting) return undefined
-          // Squirrel.Mac (Electron's own autoUpdater) says when each download is staged, so a restart installs it.
-          const loaded = new Updater(autoUpdater, nativeUpdater, {
-            // The bell lists a downloaded update (told as a notifications change when it changes), and the desktop tells it once.
-            onChange: (state) => {
-              broadcast({ kind: 'update', ...state })
-              notifications.setReady(state.ready)
-              updateNotice(state)
-            },
-            // Restart to update quits as Cmd+Q does: through the quit guard, whose preparation lets Claude and Codex
-            // runs go before the install (installOnQuit, in before-quit) restarts Orbit.
-            quit: () => app.quit(),
-            confirmRestart: async (version, signal) => {
-              if (quitGuard.quitting) throw new Error('Orbit is quitting')
-              const win = BrowserWindow.getFocusedWindow()
-              if (!win || !app.isActive()) throw new Error('Bring the Orbit window to the front to confirm a restart')
-              const { response } = await dialog.showMessageBox(win, { ...restartDialog(version), signal })
-              return response === 1
-            },
-            restartWhenIdle: (cancel) => quitGuard.restartWhenIdle(() => managed.busy || restartBusy(), cancel),
-            // The install starts only once its quit was prepared: the runs are let go and new starts refused, so Orbit
-            // cannot carry on. After saying why, the quit goes through as a plain quit, and the next launch takes the
-            // runs back.
-            onInstallFailed: (message) =>
-              void dialog
-                .showMessageBox({ type: 'error', message: 'Orbit could not restart into the update', detail: message })
-                .then(() => app.quit()),
-            onRestartAbandoned: () => quitGuard.standDown(),
-            log: (message) => console.error(message),
-          })
-          loaded.start()
-          updater = loaded
-          // Orbit's window coming to the front looks again, at most every ten minutes (Updater.checkIfStale).
-          app.on('browser-window-focus', () => !quitGuard.quitting && updater?.checkIfStale())
-          return loaded
-        })
-        .catch((err: unknown) => {
-          console.error(`[orbit] updates are off: ${errorMessage(err)}`)
-          return undefined
-        })
-    }
   }
 }
 
@@ -1650,7 +1664,7 @@ app.on('before-quit', (event) => {
   // A quit Chad asked for as "Restart to update", prepared like any other, becomes the update's install, which closes
   // the windows and quits again itself (that quit goes ahead here). A launch without updates (dev, smoke) has no
   // updater and quits.
-  if (updater?.installOnQuit()) {
+  if (updater()?.installOnQuit()) {
     event.preventDefault()
     return
   }
@@ -1711,7 +1725,7 @@ app.on('before-quit', (event) => {
  */
 async function prepareQuit(): Promise<void> {
   pluginUpdates?.dispose()
-  updater?.dispose()
+  updater()?.dispose()
   // The next launch reads a session written after now, with no keeper to account for it, as written elsewhere.
   if (db) {
     try {
@@ -1792,8 +1806,11 @@ function openMenuBar({
       // The menu lists the update only once one is downloaded; a failure to restart is logged, and Orbit shown.
       installUpdate: () => {
         try {
-          updater?.install()
-          if (updater) return
+          const current = updater()
+          if (current) {
+            current.install()
+            return
+          }
           console.warn('[orbit] the menu bar could not restart into the update: updates are off in this launch')
         } catch (err) {
           console.warn(`[orbit] the menu bar could not restart into the update: ${errorMessage(err)}`)

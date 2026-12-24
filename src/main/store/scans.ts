@@ -5,7 +5,7 @@ import type { Provider } from '../../shared/types'
 import type { ReaderState } from '../cost/parse'
 import { parseJsonObject } from '../jsonl'
 import { usageChanged } from './costs'
-import { hasTable, iso, stmt, transaction } from './db'
+import { hasTable, iso, stmt, transaction } from './sqlite'
 import { liveJobs } from './external'
 
 /**

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { readFolderList } from '../../shared/extraFolders'
 import type { Provider } from '../../shared/types'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 import { ACTIVE_SESSIONS_SQL, RUN_ACTIVE_SINCE } from './gitProgress'
 
 /**

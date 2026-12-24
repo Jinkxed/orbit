@@ -3,7 +3,7 @@ import { activityAt, homeRelative, rowTitle, SESSION_HITS_MAX, sessionHit } from
 import type { SessionLine } from '../../shared/outside'
 import { searchTerms } from '../../shared/text'
 import type { SessionHit } from '../../shared/types'
-import { iso } from '../store/db'
+import { iso } from '../store/sqlite'
 import { liveJobs, recordRead } from '../store/external'
 import { messageMatches } from '../store/messageIndex'
 import { matchSessions, runsForMessages } from '../store/sessionIndex'

@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
-import { DefaultModelPicker } from '../../src/renderer/DefaultModelPicker'
+import { DefaultModelPicker } from '../../src/renderer/settings/DefaultModelPicker'
 import { everyAgent } from '../../src/shared/agents'
 import { renderWithAgents } from './renderWithAgents'
 

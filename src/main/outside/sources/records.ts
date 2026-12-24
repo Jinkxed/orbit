@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../../shared/errors'
 import type { Provider } from '../../../shared/types'
 import type { ReaderState } from '../../cost/parse'
-import { stmt, transaction } from '../../store/db'
+import { stmt, transaction } from '../../store/sqlite'
 import {
   forgetScans,
   keepScans,

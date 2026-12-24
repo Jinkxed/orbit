@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Provider } from '../../shared/types'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 
 /** A queued turn ending (todo_inputs) as stored. */
 export interface TodoInputRow {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { childPinCardKey, childPinKey, GROUP_KEYS_MAX, groupCardKey, isSessionCardKey, parseCardKey, sessionCardKey } from '../../shared/board'
 import type { BoardGroup, BoardLayout, Provider } from '../../shared/types'
-import { afterCommit, stmt, transaction } from './db'
+import { afterCommit, stmt, transaction } from './sqlite'
 
 // A read token expires after any committed arrangement change, even if the board later looks identical.
 const revisions = new WeakMap<DatabaseSync, string>()

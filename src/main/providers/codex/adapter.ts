@@ -13,12 +13,13 @@ import type { ChildLike } from '../common'
 import { assertNotStopped, CODEX_DISPOSE_MARGIN_MS, CODEX_DISPOSE_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, QUIT_MS, RequestChangedError, RequestGoneError, skillsFolder, StoppedBeforeSendError, WRITER_HELD_RE, WriterHeldError } from '../types'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ProviderHistoryTurn, ReattachResult, RequestAnswer, RunConfig, StopOutcome, StoredTurn, TerminalLaunch } from '../types'
 import { assertCodexBin, codexBinPath } from './binary'
+import { connectorHints } from './connectors'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import { rolloutOpenTurn } from './rollout'
 import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
-import { canonicalJson, isRecord, trimmedText } from '../../../shared/guards'
+import { canonicalJson, isRecord } from '../../../shared/guards'
 import { effortsFor, findModel, modelRoute, replacementEffort } from '../../../shared/models'
 import { type CodexRoute, OPENROUTER_NO_KEY, OPENROUTER_PROVIDER_ID, type ResolveRoute } from '../../openrouter/route'
 import { newestHeadline } from '../../../shared/text'
@@ -862,19 +863,8 @@ export class CodexAdapter implements ProviderAdapter {
 
     const params: AppsInstalledParams = { threadId, forceRefresh: false }
     const snapshot = await this.request(conn.rpc, 'app/installed', params, undefined, signal).catch(() => undefined)
-    if (!current() || !isRecord(snapshot) || !Array.isArray(snapshot.apps)) return
-
-    const hints: ConnectorHint[] = []
-    const apps: unknown[] = snapshot.apps
-    for (const app of apps) {
-      if (!isRecord(app)) return
-      const { id, runtimeName, enabled, callable } = app
-      if (typeof id !== 'string' || (runtimeName !== null && typeof runtimeName !== 'string') ||
-          typeof enabled !== 'boolean' || typeof callable !== 'boolean') return
-      const name = trimmedText(runtimeName)
-      if (name && name !== id) hints.push({ name, enabled, callable: enabled && callable })
-    }
-    return hints
+    if (!current()) return
+    return connectorHints(snapshot)
   }
 
   /**

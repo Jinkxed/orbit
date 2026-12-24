@@ -3,7 +3,7 @@ import { sessionCardKey } from '../../shared/board'
 import type { WorkPause } from '../providers/types'
 import { ACTIVE_STATUSES, OUTSIDE_STALE_AFTER_MS } from '../../shared/status'
 import type { Provider } from '../../shared/types'
-import { groupBy, sqlList, stmt, transaction } from './db'
+import { groupBy, sqlList, stmt, transaction } from './sqlite'
 
 interface Timing {
   worker?: string

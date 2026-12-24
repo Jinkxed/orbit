@@ -3,7 +3,8 @@ import { createConnection } from 'node:net'
 import { fileLines, isFile, type UserMessage } from '../../shared/attachments'
 import { joinParagraphs } from '../../shared/text'
 import type { SessionHolder } from './liveness'
-import { bareText, ORBIT_PEER, orbitReplies, textOf } from '../providers/claude/history'
+import { textOf } from '../providers/claude/entry'
+import { bareText, ORBIT_PEER, orbitReplies } from '../providers/claude/history'
 import { parseJsonObject, readLinesFrom, recordEnd } from './thread/tail'
 
 /** How long a delivered reply has to show as a turn in the session's record before Orbit stops waiting. */

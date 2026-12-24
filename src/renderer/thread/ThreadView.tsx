@@ -1,28 +1,22 @@
-import { activeTheme, onThemeChange } from '../theme/core'
-import { readingPosition, restoreReadingPosition } from './readingPosition'
-import { TrackerSessionSettings } from '../TrackerSettings'
+import { TrackerSessionSettings } from '../settings/TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
 import { Button, HStack, HoverTooltip, Input, Text } from '@orbit/design-system'
 import { ArrowRight, ArrowUpRight, ChevronRight, MoveHorizontal, Plus, SquareTerminal } from 'lucide-react'
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type UIEvent } from 'react'
 import { contextualReplyText } from '../../shared/contextualReply'
-import { housekeepingSetting } from '../../shared/housekeeping'
 import { errorMessage } from '../../shared/errors'
 import { modelRoute } from '../../shared/models'
 import { runAgent } from '../composer/RunSettings'
 import { isObserved, isOrbitDriven, outsideLine } from '../../shared/outside'
 import { stopOwed } from '../../shared/status'
-import type { ShellRun } from '../../shared/shell'
 import type { SessionCost } from '../../shared/cost'
 import { SESSION_TITLE_MAX, sessionKey, shellsOf } from '../../shared/thread'
 import { AGENT_TERMINAL_TITLE, terminalKey } from '../../shared/terminal'
 import { TerminalPanel } from '../terminal/TerminalPanel'
 import type { ChildDefaults, SessionRef, SessionThread, ThreadItem } from '../../shared/thread'
-import { applyThreadChanges, threadChanges } from '../../shared/threadChanges'
 import { isCliProvider } from '../../shared/types'
-import type { ChangeEvent, OrbitBridge, Provider, SessionHit } from '../../shared/types'
+import type { OrbitBridge, Provider, SessionHit } from '../../shared/types'
 import { HOST_COLOR, HostBadge, WorktreeBadge } from '../board/brands'
 import { DoneCheck, PinButton, StatusLabel } from '../board/status'
 import { folderSummary } from '../board/folders'
@@ -47,7 +41,7 @@ import { useInlineEdit } from '../state/useInlineEdit'
 import type { VoiceStart } from '../views'
 import { finalAnswer } from '../voice/finalAnswer'
 import { useVoiceFollow } from '../voice/VoiceProvider'
-import { itemSize, leftOffWriter, markBefore, readLeftOff, type LeftOff } from './leftOff'
+import { itemSize, leftOffWriter, markBefore, readLeftOff } from './leftOff'
 import { LiveStatus, unshownStep } from './LiveStatus'
 import { Markdown } from './Markdown'
 import { NextStepCard } from './NextStepCard'
@@ -66,22 +60,16 @@ import type { ToolView } from './toolViews'
 import { LocalImageRow, RefreshImages, ShowAllImageHistory } from './LocalImages'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
-import { visibleReads } from '../state/visibleReads'
-import { sameData } from '../state/shareRows'
 import { useCovered } from '../state/covered'
 import { useModels } from '../state/useModels'
 import type { ShiftLink } from '../../shared/shifts'
 import { ShiftStrip } from '../shifts/ShiftLinks'
 import { useThreadHistory } from './useThreadHistory'
+import { useThreadScroll } from './useThreadScroll'
+import { tailSeen, useThreadSnapshot } from './useThreadSnapshot'
 import { isTextField } from '../textField'
 
-
-/** Within this many pixels of the end counts as at the bottom: new messages keep the view pinned there. */
-const BOTTOM_SLACK = 48
-export const nearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK
-
-const tailSeen = (place: LeftOff | null, tail: ThreadItem | null | undefined) =>
-  !tail || (place?.item === tail.id && place.size === itemSize(tail))
+export { nearEnd } from './useThreadScroll'
 
 type ThreadSearchMessage = NonNullable<SessionHit['message']>
 
@@ -91,6 +79,7 @@ export interface ThreadViewProps {
   sessionRef: SessionRef
   /** The thread actually displayed, including an outside link resolved to a filed run. */
   onVisit?(id: string, link: string | null): void
+  onTerminalFocus?: (result: 'focused' | 'no-folder' | 'error') => void
   /** One Search selection. A new object can jump again in the same session. */
   searchMessage?: ThreadSearchMessage
   onSearchMessageHandled?(message: ThreadSearchMessage): void
@@ -161,18 +150,12 @@ interface ThreadCard {
  * New Child Session turns the composer into one that starts a session under the card's top session (fresh or forked), and
  * the view moves to it once started.
  */
-export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
+export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus, searchMessage, onSearchMessageHandled, onOpenJob, onShow, parent = null, parentTitle = null, onStarted, card = null, opened = false, drafts, sideCosts, sideReviews = [], wideDefault = false, shift = null }: ThreadViewProps) {
   const key = sessionKey(sessionRef)
   const draft = useMemo(() => drafts && draftFor(drafts, key), [drafts, key])
-  const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
-  const data = snapshot?.data ?? null
-  const refreshRevision = useRef(0)
-  const readingThread = useRef(false)
-  const waitingForSearch = useRef(false)
-  const [searchRead, setSearchRead] = useState(0)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
+  const seen = useRef(leftOff)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const atBottom = useRef(true)
   // A reply that moves the view takes voice with it; any other move ends voice.
   const voiceFollow = useVoiceFollow()
   const moveTo = (next: SessionRef, sent?: string) => {
@@ -185,149 +168,11 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
     onShow(next)
   }
 
-  useEffect(() => {
-    let active = true
-    let pending = false
-    const read = threadReader(bridge.sessions, sessionRef)
-    let asOpened = opened
-    let resumeAt: { revision: number; place: LeftOff | null } | undefined
-    const reads = visibleReads(() => { resumeAt = { revision: refreshRevision.current + 1, place: seen.current } })
-    let last: SessionThread | undefined
-    let resolvedRun: string | null | undefined
-    let quietTimer: ReturnType<typeof setTimeout> | undefined
-    let driven = false
-    let hintsInvalidatedAt = 0
-    let reading: Map<string, ShellChange> | null = null
-    const refresh = async () => {
-      refreshRevision.current++
-      pending = true
-      if (reading) return
-      const during = new Map<string, ShellChange>()
-      reading = during
-      readingThread.current = true
-      // Combine broadcasts in the same turn and let a discarded effect clean up before starting its first read.
-      await Promise.resolve()
-      while (active && pending) {
-        if (document.hidden) {
-          reads.request(refresh)
-          break
-        }
-        pending = false
-        const revision = refreshRevision.current
-        const options = asOpened ? { opened: true } : undefined
-        asOpened = false
-        try {
-          const next = await read(options)
-          if (!active) return
-          resolvedRun = next.run?.id ?? null
-          if (resumeAt && revision >= resumeAt.revision) {
-            // The first new output can now arrive after focus returns. Preserve the pre-hide marker.
-            const tail = next.thread?.items.at(-1)
-            if (!tailSeen(resumeAt.place, tail)) setLeftOff(resumeAt.place)
-            resumeAt = undefined
-          }
-          clearTimeout(quietTimer)
-          if (next.quietAt && next.reply.mode === 'hold') {
-            quietTimer = setTimeout(() => reads.request(refresh), Math.max(0, next.quietAt - Date.now()))
-          }
-          driven = !!next.run && !isObserved(next.run)
-          // Show each completed snapshot while broadcasts keep arriving. Shell storage can belong to a filed run.
-          const latest = during.get(next.shellsKey)
-          // Full broadcasts can include an unchanged thread. The reader shares unchanged item arrays,
-          // so comparing the rest never walks the transcript. Unseen output still needs its revision.
-          const unchanged = last && last.thread?.items === next.thread?.items && sameData(last, next)
-          last = latest || revision < hintsInvalidatedAt ? undefined : next
-          if (!latest && unchanged && !(next.run?.hasOutput && next.run.outputSeenAt === null) &&
-              !next.run?.outside?.jobs.some((job) => job.kind === 'loop' && job.until)) {
-            during.clear()
-            continue
-          }
-          setSnapshot((prev) => {
-            const shells = keepShells(prev?.data.shells ?? [], latest ? applyShells(next.shells, latest) : next.shells)
-            return { data: { ...next, shells, ...(revision < hintsInvalidatedAt ? { contextualReply: undefined } : {}) }, revision }
-          })
-          setLoadError(null)
-        } catch (err) {
-          last = undefined
-          if (active && !pending) setLoadError(errorMessage(err))
-        }
-        during.clear()
-      }
-      reading = null
-      if (active) {
-        readingThread.current = false
-        if (waitingForSearch.current) setSearchRead(n => n + 1)
-      }
-    }
-
-    setSnapshot(null)
-    setLoadError(null)
-    const off = bridge.onChange((e) => {
-      if (!active) return
-      // A reply held for this session went out: the view (and voice) follows it to the run now driving it, if it moved,
-      // and voice awaits the answer to the text that went out (held replies go out joined as one message).
-      if (e.kind === 'thread' && e.key === key && e.movedTo) {
-        if (sessionKey(e.movedTo) !== key) {
-          active = false
-          refreshRevision.current++
-          reading?.clear()
-          return moveTo(e.movedTo, e.sent)
-        }
-        if (e.sent !== undefined) voiceFollow(e.movedTo, e.sent)
-      }
-      // Shell commands change only themselves: no re-read of the record while their output streams.
-      if (e.kind === 'shells') {
-        if (last?.shellsKey === e.key) last = undefined
-        const buffered = reading?.get(e.key)
-        reading?.set(e.key, buffered && !buffered.outputOnly && e.outputOnly
-          ? { ...buffered, shells: applyShells(buffered.shells, e) } : e)
-        return setSnapshot((s) => s && e.key === s.data.shellsKey
-          ? { ...s, data: { ...s.data, shells: applyShells(s.data.shells, e) } } : s)
-      }
-      // Retire the hint immediately while a record or setting change is being read.
-      if ((e.kind === 'settings' && housekeepingSetting(e.key)) || (e.kind === 'thread' && e.key === key) ||
-        (e.kind === 'sessions' && sessionRef.type === 'run' && e.runIds?.includes(sessionRef.id))) {
-        last = undefined
-        hintsInvalidatedAt = refreshRevision.current + 1
-        setSnapshot((s) => s?.data.contextualReply ? { ...s, data: { ...s.data, contextualReply: undefined } } : s)
-        return reads.request(refresh)
-      }
-      if (e.kind === 'outside' && !e.pairedWithSessions && !e.listOnly && sessionRef.type === 'outside') {
-        if (!e.outsideIds || e.outsideIds.includes(sessionRef.id)) reads.request(refresh)
-      }
-      if (e.kind !== 'sessions') return
-      // A filed outside ref follows its resolved run. Observed runs also recheck their quiet period.
-      if (sessionRef.type === 'outside' && e.runIds && resolvedRun !== undefined &&
-          (resolvedRun === null || !e.runIds.includes(resolvedRun))) return
-      if (e.runIds && driven && sessionRef.type === 'run' && !e.runIds.includes(sessionRef.id)) return
-      reads.request(refresh)
-    })
-    void refresh()
-    void bridge.sessions.watch(sessionRef).catch(() => {})
-    return () => {
-      active = false
-      refreshRevision.current++
-      reading?.clear()
-      clearTimeout(quietTimer)
-      reads.dispose()
-      off()
-      void bridge.sessions.unwatch(sessionRef).catch(() => {})
-    }
-    // A new ref object for the same session is the same visit, and opened applies to its first read only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge, key])
-
-  // A run's new output counts as seen while its thread is on screen: not while Settings covers it, and again on Back.
-  const run = data?.run ?? null
-  const unseenRunId = run?.hasOutput && run.outputSeenAt === null ? run.id : null
-  const snapshotRevision = snapshot?.revision
   const covered = useCovered()
-  useEffect(() => {
-    // Main acknowledges the run's current output by ID. Check again here in case a broadcast arrived after rendering.
-    if (unseenRunId && !covered && snapshotRevision === refreshRevision.current) {
-      void bridge.runs.markSeen(unseenRunId).catch(() => {})
-    }
-  }, [bridge, unseenRunId, covered, snapshotRevision])
+  const { data, loadError, searchRead, waitForRead } = useThreadSnapshot({
+    bridge, sessionRef, opened, covered, seen, setLeftOff, onMove: moveTo, onSent: voiceFollow,
+  })
+  const run = data?.run ?? null
 
   // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
   // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.
@@ -337,7 +182,6 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
   useLayoutEffect(() => {
     if (onScreen && displayedId) onVisit?.(displayedId, link)
   }, [onScreen, onVisit, displayedId, link])
-  const [leftOff, setLeftOff] = useState(() => readLeftOff(key))
   const recorded = data?.thread?.items
   const items = recorded ?? []
   const history = useThreadHistory(recorded, visit, scrollRef)
@@ -349,7 +193,6 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
   const last = items.at(-1) ?? null
   const lastSize = last ? itemSize(last) : 0
   // The newest item, at its current size, counts as seen once Chad is at the end of the thread with it on screen.
-  const seen = useRef(leftOff)
   const writer = useMemo(() => leftOffWriter(key), [key])
   useEffect(() => {
     if (!onScreen) return
@@ -360,11 +203,6 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
     }
   }, [onScreen, writer])
   const lastSeen = () => tailSeen(seen.current, last)
-  const noteSeen = () => {
-    if (!onScreen || !atBottom.current || !last || lastSeen()) return
-    seen.current = { item: last.id, size: lastSize }
-    writer.note(seen.current)
-  }
   useEffect(() => {
     if (onScreen && !lastSeen()) setLeftOff(seen.current)
   }, [onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -372,107 +210,18 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
   // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
   const failure = run?.status === 'failed' && run.error ? run.error : null
 
-  // Opens at the first of this run's approvals and questions, its top at the top of the view (the browser stops at the
-  // end when what follows fits), else at the newest message; it stays at the end while Chad is there, and scrolled up, it
-  // leaves him be. What the session waits on in its own app sits in the dock, always on screen.
-  // The approvals the view opened on stay placed until Chad scrolls the thread, sends from the composer, or they are all
-  // answered: what loads after the view opens (a thumbnail has no height until its image arrives) would otherwise push
-  // them below the view. The browser's scroll anchoring does not cover it: at the end, it holds what is at the top of the
-  // view, and what grows below that pushes the approval down.
-  const pendingRef = useRef<HTMLElement>(null)
-  // Null until the first read places the view.
-  const holdFirst = useRef<boolean | null>(null)
-  // Where the hold last put the view: a scroll that lands anywhere else is Chad's (a wheel, keys, find, VoiceOver).
-  const heldAt = useRef<number | null>(null)
-  const followedAt = useRef<{ top: number; height: number } | null>(null)
-  const replyPosition = useRef<{ top: number } | null>(null)
-  const place = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    if (holdFirst.current && !pendingRef.current) holdFirst.current = false
-    const first = holdFirst.current ? pendingRef.current : null
-    if (first) {
-      // `container`: only the thread scrolls, never what holds it (Chromium 140+; not yet in TypeScript's DOM types).
-      first.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
-      heldAt.current = el.scrollTop
-      atBottom.current = nearEnd(el)
-    } else if (holdFirst.current === false && atBottom.current) {
-      el.toggleAttribute('data-follow-end', true)
-      const height = el.scrollHeight
-      el.scrollTop = height
-      followedAt.current = { top: el.scrollTop, height }
-    }
-  }, [])
-  // Change only this scroller. A thread behind Settings keeps its layout until it is uncovered.
-  useLayoutEffect(() => {
-    const el = scrollRef.current
-    if (!el || covered) return
-    const sync = () => {
-      const style = activeTheme('conversation')?.id ?? 'chat'
-      if (style === el.dataset.transcript) return
-      const reading = holdFirst.current === false && !atBottom.current
-      const position = reading ? readingPosition(el) : undefined
-      const top = reading ? el.scrollTop : 0
-      el.dataset.transcript = style
-      if (reading) restoreReadingPosition(el, position, top)
-      else place()
-    }
-    sync()
-    return onThemeChange('conversation', sync)
-  }, [covered, place])
-  useLayoutEffect(() => {
-    const el = scrollRef.current
-    return () => {
-      if (!el || !visit || visit.scroll === undefined || holdFirst.current !== false) return
-      const position = readingPosition(el)
-      if (position) visit.readingPosition = position
-      else delete visit.readingPosition
-    }
-  }, [visit])
-  useLayoutEffect(() => {
-    // The observer follows ordinary size changes. Opening and holding an approval need a placement even without one.
-    if (!data || holdFirst.current === false) return
-    if (holdFirst.current === null && visit?.scroll !== undefined && scrollRef.current) {
-      holdFirst.current = false
-      atBottom.current = false
-      restoreReadingPosition(scrollRef.current, visit.readingPosition, visit.scroll)
-    }
-    holdFirst.current ??= pendingRef.current !== null
-    place()
-  }, [data, place, visit])
-  const shellCount = data?.shells.length ?? 0
-  const previousShellCount = useRef(0)
-  useLayoutEffect(() => {
-    const removed = shellCount < previousShellCount.current
-    previousShellCount.current = shellCount
-    const el = scrollRef.current
-    const end = followedAt.current
-    if (!removed || !el || !end) return
-    // Carried commands can disappear before the provider transcript shows the reply. Remember the shorter end
-    // before another commit grows it, when even a scroll event from the clamp can look like a move into history.
-    const height = el.scrollHeight
-    const top = el.scrollTop
-    if (height < end.height && top < end.top && Math.abs(top - Math.max(0, height - el.clientHeight)) <= 1) {
-      followedAt.current = { top, height }
-    }
-  }, [shellCount])
-  // Save the offset with the layout it belongs to. Prepending at scrollTop zero resizes the
-  // content without a scroll event. An approval placed by the app is not a reader position.
-  const savePosition = useCallback(() => {
-    const el = scrollRef.current
-    if (!visit || !el || holdFirst.current !== false) return
-    if (atBottom.current) delete visit.scroll
-    else visit.scroll = el.scrollTop
-    const from = history.historyRef.current
-    if (!atBottom.current && from) visit.threadStart = from
-    else delete visit.threadStart
-  }, [visit, history.historyRef])
+  const { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, startReply } =
+    useThreadScroll(scrollRef, history, data, visit, covered)
+  const noteSeen = () => {
+    if (!onScreen || !atBottom.current || !last || lastSeen()) return
+    seen.current = { item: last.id, size: lastSize }
+    writer.note(seen.current)
+  }
   const handledSearch = useRef<ThreadSearchMessage>()
   const [searchMissing, setSearchMissing] = useState(false)
   const searchReady = data !== null || loadError !== null
   const { from, reveal } = history
   useLayoutEffect(() => {
-    waitingForSearch.current = false
     if (!searchMessage || handledSearch.current === searchMessage || covered || !searchReady) return
     const { role, snippet, remaining } = searchMessage
     // Match the raw message, before Markdown rendering or user-text trimming, and prefer the newest message.
@@ -487,10 +236,8 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
     // A busy thread can keep refreshing. Jump as soon as a snapshot has the
     // message, but wait for a pending read before declaring it unavailable.
     if (!queued && index < 0) {
-      if (readingThread.current) {
-        waitingForSearch.current = true
-        return
-      }
+      const cancelWait = waitForRead()
+      if (cancelWait) return cancelWait
       if (!loadError && !items.length && data?.working) return
     }
     if (index >= 0 && index < from) return reveal(index)
@@ -503,71 +250,16 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
     handledSearch.current = searchMessage
     scroller?.querySelector('[data-search-match]')?.removeAttribute('data-search-match')
     setSearchMissing(!target)
-    if (target && scroller) {
-      // Release approval placement and tail following before scrolling into older history.
-      holdFirst.current = false
-      atBottom.current = false
-      followedAt.current = null
-      replyPosition.current = null
-      scroller.removeAttribute('data-follow-end')
-      target.setAttribute('data-search-match', '')
-      target.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
-      scroller.focus({ preventScroll: true })
-      savePosition()
-    }
+    if (target && scroller) placeSearchMatch(target, scroller)
     onSearchMessageHandled?.(searchMessage)
-  }, [searchMessage, onSearchMessageHandled, covered, searchReady, searchRead, data, loadError, items, from, reveal, savePosition])
-  // A size change with no read (an image arriving, the window resized) keeps the same place.
-  const contentRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const observer = new ResizeObserver(() => {
-      place()
-      savePosition()
-      history.fillViewport()
-    })
-    for (const el of [scrollRef.current, contentRef.current]) if (el) observer.observe(el)
-    return () => observer.disconnect()
-  }, [place, savePosition, history.fillViewport])
-  // What Chad sends shows at the end: the view follows it there, leaving the approvals it opened on.
-  const followEnd = useCallback(() => {
-    holdFirst.current = false
-    atBottom.current = true
-    place()
-    savePosition()
-  }, [place, savePosition])
+  }, [searchMessage, onSearchMessageHandled, covered, searchReady, searchRead, waitForRead, data, loadError, items, from, reveal, placeSearchMatch])
   useEffect(noteSeen, [last?.id, lastSize, onScreen]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const trackScroll = (el: HTMLDivElement) => {
-    const top = el.scrollTop
-    const end = followedAt.current
-    // Scroll events may report an earlier placement after output has grown. A taller viewport can also have
-    // clamped that placement against the old content before the new output arrived.
-    const clamped = end ? Math.min(end.top, Math.max(0, end.height - el.clientHeight)) : top
-    if (!end || (top !== end.top && Math.abs(top - clamped) > 1)) {
-      atBottom.current = nearEnd(el)
-      const placedApproval = holdFirst.current && Math.abs(top - (heldAt.current ?? top)) <= 1
-      if (!placedApproval) {
-        if (holdFirst.current) holdFirst.current = false
-        if (replyPosition.current && Math.abs(top - replyPosition.current.top) > 1) replyPosition.current = null
-      }
-      const following = atBottom.current && holdFirst.current === false
-      followedAt.current = following ? { top, height: el.scrollHeight } : null
-      el.toggleAttribute('data-follow-end', following || replyPosition.current !== null)
-    }
-  }
-
-  const onScroll = () => {
-    if (!scrollRef.current) return
-    trackScroll(scrollRef.current)
-    savePosition()
+  const onScroll = (event: UIEvent<HTMLDivElement>) => {
+    noteScroll(event.currentTarget)
     noteSeen()
   }
 
-  // An explicit request can be followed by Back before resize or scroll is delivered.
-  const expandHistory = useCallback((expand: () => void) => {
-    flushSync(expand)
-    savePosition()
-  }, [savePosition])
   const hasEarlierHistory = history.from > 0
   useEffect(() => {
     if (!hasEarlierHistory || covered) return
@@ -605,6 +297,12 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
     redraw()
   }
   const terminalReady = data?.folder != null
+  const terminalButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!onTerminalFocus || covered || !searchReady) return
+    if (terminalReady) terminalButton.current?.focus()
+    onTerminalFocus(terminalReady ? 'focused' : data ? 'no-folder' : 'error')
+  }, [onTerminalFocus, covered, data, searchReady, terminalReady])
   // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
   const wide = wideSessions.get(key) ?? wideDefault
   const setWide = (next: boolean) => {
@@ -645,25 +343,15 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
   const open = data?.pending.filter((p) => p.state === 'open') ?? []
   // The dock's composer: starting a session under the card while New Child Session is open, else replying to this one.
   const reply = async (text: string, images: Attachment[], command?: string) => {
-    const start = { top: scrollRef.current?.scrollTop ?? 0 }
-    replyPosition.current = start
-    // An image loading above the reader must not turn browser anchoring into a scroll that cancels this send.
-    scrollRef.current?.toggleAttribute('data-follow-end', true)
+    const position = startReply()
     try {
       const next = liveCodex
         ? await bridge.sessions.reply(sessionRef, text, images, command, true)
         : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
-      // The reply can already be rendered or arrive on a later read. Place at acceptance, unless the reader moved.
-      if (replyPosition.current === start && scrollRef.current) {
-        trackScroll(scrollRef.current)
-        if (replyPosition.current === start) followEnd()
-      }
+      position.accepted()
       if (sessionKey(next) !== key) moveTo(next)
     } finally {
-      if (replyPosition.current === start) {
-        replyPosition.current = null
-        scrollRef.current?.toggleAttribute('data-follow-end', followedAt.current !== null)
-      }
+      position.finish()
     }
   }
   const hint = data?.contextualReply
@@ -817,6 +505,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
                 iconOnly
                 startIcon={<SquareTerminal />}
                 aria-label="Terminal"
+                ref={terminalButton}
                 data-view-toggle=""
                 aria-pressed={terminalOpen}
                 className={terminalReady ? undefined : styles.hiddenInPlace}
@@ -1230,48 +919,6 @@ function syncLine(data: Pick<SessionThread, 'provider' | 'sync'>, orbitOnly: str
   if (sync?.state === 'failed') return { text: sync.error ? `Not renamed in ${app}: ${sync.error}` : `Not renamed in ${app}`, failed: true }
   if (orbitOnly !== null) return { text: `Renamed in Orbit only: ${orbitOnly}`, failed: false }
   return null
-}
-
-/** The refresh loop serializes reads, but React may not have committed the previous one yet. Advance the
- * revision together with its rows here, independently of rendering and the separate live shell updates. */
-function threadReader(sessions: OrbitBridge['sessions'], ref: SessionRef) {
-  let base: number | null = null
-  let previous: ThreadItem[] | undefined
-  return async (options?: { opened?: boolean }): Promise<SessionThread> => {
-    const update = await sessions.threadUpdate?.(ref, base, options)
-    if (update && 'base' in update && update.base === base && previous) {
-      previous = applyThreadChanges(previous, update.changes)
-      base = update.revision
-      return { ...update.data, thread: { ...update.thread, items: previous } }
-    }
-    // A reset or a full-only bridge still reuses unchanged objects. Never repeat a guarded folder check.
-    const full = update && !('base' in update) ? update : null
-    const data = full ? full.data : await sessions.thread(ref, update ? undefined : options)
-    base = full?.revision ?? null
-    if (!previous || !data.thread) {
-      previous = data.thread?.items
-      return data
-    }
-    previous = applyThreadChanges(previous, threadChanges(previous, data.thread.items))
-    return { ...data, thread: { ...data.thread, items: previous } }
-  }
-}
-
-type ShellChange = Extract<ChangeEvent, { kind: 'shells' }>
-
-function applyShells(rows: ShellRun[], event: ShellChange) {
-  if (!event.outputOnly) return keepShells(rows, event.shells)
-  const updates = new Map(event.shells.map((r) => [r.id, r]))
-  return rows.map((r) => updates.get(r.id) ?? r)
-}
-
-/** Commands as main sent them, each one that did not change kept as the object already shown, so its RunBlock skips. */
-function keepShells(prev: ShellRun[], next: ShellRun[]): ShellRun[] {
-  const shown = new Map(prev.map((r) => [r.id, r]))
-  return next.map((r) => {
-    const old = shown.get(r.id)
-    return old && (Object.keys(r) as (keyof ShellRun)[]).every((k) => old[k] === r[k]) ? old : r
-  })
 }
 
 interface ItemProps {

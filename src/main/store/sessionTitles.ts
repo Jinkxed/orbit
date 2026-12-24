@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { checkSessionTitle, sessionKey } from '../../shared/thread'
 import type { ChangeEvent, Provider, SessionSync } from '../../shared/types'
-import { stmt, transaction } from './db'
+import { stmt, transaction } from './sqlite'
 import { refsOfSessions } from './runs'
 
 /** Where a rename Orbit pushes to the session's app stands, as session_titles.sync stores it. */

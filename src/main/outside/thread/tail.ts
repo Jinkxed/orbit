@@ -6,8 +6,8 @@ import { createZstdDecompress } from 'node:zlib'
 import { blockedFolders } from '../../../shared/folderAccess'
 import { replayTasks, type TaskCall, type TaskStep } from '../../../shared/taskList'
 import type { ParsedThread, Thread, ThreadItem } from '../../../shared/thread'
+import { NEWLINE } from '../../byteLines'
 import { isMissing } from '../../fsErrors'
-import { NEWLINE } from '../../providers/claude/history'
 
 export { parseJsonObject } from '../../jsonl'
 

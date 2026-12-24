@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { UserMessage } from '../../shared/attachments'
 import type { ShellRun } from '../../shared/shell'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 
 /**
  * What an outbox entry holds: the message as it goes (its files saved under Orbit's attachments folder), the shell

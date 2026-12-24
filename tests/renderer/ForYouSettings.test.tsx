@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
-import { ForYouSettings } from '../../src/renderer/ForYouSettings'
+import { ForYouSettings } from '../../src/renderer/settings/ForYouSettings'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { type DetectedAgents, everyAgent } from '../../src/shared/agents'
 import type { OrbitBridge } from '../../src/shared/types'

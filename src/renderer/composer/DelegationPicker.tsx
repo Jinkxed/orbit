@@ -5,7 +5,7 @@ import { DELEGATION_KEY, STRATEGIES, delegationRoles, delegationRunKey, isDelega
 import { modelKey, modelLabel } from '../../shared/models'
 import { capitalize } from '../../shared/text'
 import type { AgentChoice, ChangeEvent, OrbitBridge } from '../../shared/types'
-import { CROSS_NOTICE, STRATEGY_HINT, useDelegationModels } from '../DelegationSettings'
+import { CROSS_NOTICE, STRATEGY_HINT, useDelegationModels } from '../settings/DelegationSettings'
 import { useBridgeRead } from '../state/useBridgeRead'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import { RunMenu, SettingLabel } from './RunSettings'

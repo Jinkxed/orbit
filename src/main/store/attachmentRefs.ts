@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 import { getSetting, setSetting } from './settings'
 
 /** The setting that keeps when the record of named attachments began (epoch ms). */

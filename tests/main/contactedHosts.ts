@@ -1,5 +1,5 @@
 /**
- * Every host the main process, the code it shares with the window (src/shared) and the native helpers name, pinned:
+ * Every host the main process, the code it shares with the window (src/shared) and the native code name, pinned:
  * contactedHosts.test.ts scans them (hostScan.ts) and fails when a host appears that is not here, or one here is no
  * longer named. Adding a host means adding it here, saying what it is for, and whether it carries what the person using
  * Orbit wrote or their sessions' content (`content`). Each one that does must be named in the site's list of what
@@ -19,6 +19,7 @@ export interface ContactedHost {
 }
 
 export const CONTACTED_HOSTS: ContactedHost[] = [
+  { host: new URL('https://section4-ed.github.io/orbit/#iphone-privacy').hostname, for: 'Privacy policy opened from the iPhone app', content: false },
   { host: 'api.github.com', for: 'Plugin repository and release checks and archive requests', content: false, site: 'api.github.com' },
   { host: 'release-assets.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'release-assets.githubusercontent.com' },
   { host: 'objects.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'objects.githubusercontent.com' },

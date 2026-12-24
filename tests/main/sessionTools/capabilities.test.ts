@@ -29,6 +29,7 @@ describe('capability registry', () => {
     expect(CAPABILITIES.filter(c => c.owner === 'Orbit tool').map(c => c.id).sort()).toEqual([...exposed].sort())
     for (const entry of CAPABILITIES) {
       expect(entry.revision).toBeGreaterThan(0)
+      expect(findCapabilities(entry.title)[0]?.id).toBe(entry.id)
       for (const related of entry.related) expect(ids).toContain(related)
     }
     expect(capabilityVersion(CAPABILITIES.slice(1))).not.toBe(CAPABILITY_VERSION)
@@ -36,7 +37,8 @@ describe('capability registry', () => {
   })
 
   it.each([
-    ['conversation style', 'conversation-style'],
+    ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
+    ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
     ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
@@ -64,6 +66,7 @@ describe('capability registry', () => {
     expect(evidence.mock.calls).toEqual(Array.from({ length: 10 }, () => ['notify']))
     expect(discoveryAnswer({ id: 'notify' }, { ...scope, exposed: [] }).matches[0]).toMatchObject({ exposure: 'absent', access: 'setup' })
     expect(evidence).toHaveBeenCalledTimes(10)
+    expect(discoveryAnswer({ id: 'session-approvals' }, scope).matches[0]?.supported).toBe(provider !== 'gemini')
     expect(discoveryAnswer({ id: 'chrome' }, scope).matches[0]?.supported).toBe(provider !== 'gemini')
     expect(discoveryAnswer({ id: 'browser' }, scope).matches[0]?.access).toBe('unverified')
     expect(discoveryAnswer({ id: 'missing' }, scope)).toMatchObject({ matches: [], note: expect.stringContaining('removed') })

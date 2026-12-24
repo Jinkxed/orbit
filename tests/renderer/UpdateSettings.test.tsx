@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { UpdateSettings } from '../../src/renderer/UpdateSettings'
+import { UpdateSettings } from '../../src/renderer/settings/UpdateSettings'
 import { createFixtureBridge, FIXTURE_VERSION } from '../../src/renderer/fixtures/orbit.fixture'
 
 const noInstall = () => Promise.resolve()

@@ -88,6 +88,10 @@ A saved test pairing offers **Scan QR code** on launch. Scan a live code from Or
 
 These steps are for development and testing. Run `pnpm build:mobile` before launching a source-built Mac app that needs pairing. Packaged Mac releases include the mobile helpers.
 
+The production iPhone sources live in [`native/ios`](../../../native/ios). Put app code and its asset catalog in `App`, Live Activity extension code in `Widget`, and code compiled by both targets in `Shared`. The Xcode template, build settings, and bundle metadata live beside those directories. Edit these tracked files and stage a fresh project to pick up the changes.
+
+Staging copies `App` to the app's synchronized `Sources` group, `Widget` to the extension's synchronized `Widget` group, and `Shared` into both. It also supplies the pinned Tailcat library and Swift bindings, generated desktop themes, shared icon artwork, and license notices. The Mac pilot Swift fixtures live in [`fixtures`](fixtures) and the standalone Swift tests live here.
+
 On Apple Silicon use Xcode 26 or later with its iPhone SDK, Node 24 (24.15.0 or later), installed repo dependencies and a Go installation that supports toolchain selection. The script uses Go 1.27.5 by default, verifies [Tailcat v0.8.0](https://github.com/tailscale/tailcat/tree/v0.8.0), stages an independent iPhone project and checks the unsigned Release build. Use a fresh build directory each time.
 
 ```sh
@@ -133,6 +137,8 @@ ORBIT_PILOT_RELAY="<private IPv4 or controlled DERP hostname>" node "$MOBILE_BUI
 Open Orbit on your iPhone, grant camera and local network access when requested, and scan only the QR shown by your own Mac. Never share, log or save the QR. It contains an ephemeral Tailcat pre-shared secret. A single candidate has two minutes and three code attempts. The Mac binds consent to the authenticated WireGuard key. A separate gateway only admits this key. Its address is delivered over the pairing tunnel. The iPhone keeps the address and identity in a device-only Keychain item available while unlocked. Closing the pilot destroys the host keys. Forget the previous Mac before a fresh trial.
 
 ## Checks
+
+Run the staging membership check with `node --run test -- tests/scripts/mobileStage.test.ts`. It stages synthetic Tailcat inputs and checks that production Swift files reach the intended Xcode targets.
 
 ```sh
 node --run test -- --config tests/main/mobile/config.ts

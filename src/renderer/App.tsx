@@ -28,8 +28,8 @@ import { useFamilyDone } from './board/useFamilyDone'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref, RefObject } from 'react'
-import { boardCardKey, boardFamilies, childPinKey, groupCardKey, oneRowPerCard, sessionCardKey } from '../shared/board'
-import { familyMembers, familyOf, managedReviewsUnder, rowTitle, sideSessionsUnder } from '../shared/outside'
+import { boardCardKey, childPinKey, compareBoardRows, groupCardKey, sessionCardKey } from '../shared/board'
+import { familyMembers, rowTitle, sideSessionsUnder } from '../shared/outside'
 import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
@@ -38,19 +38,20 @@ import { ForYou } from './foryou/ForYou'
 import { useManagedList } from './agents/ManagedAgents'
 import { agentNotices, linkedWaits } from './agents/overview'
 import { Agents, type AgentsProps } from './agents/Agents'
-import { managedActivity, liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
+import { activeShiftWorkers, countStandingWork, managedActivity, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
 import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchButton, SearchContext } from './search/SearchButton'
 import type { SearchTarget } from './search/Search'
+import { featureTarget } from './search/featureTargets'
 import type { CapabilityDestination } from '../shared/capabilities'
 import { NotificationBell } from './NotificationBell'
 import { DelegationControls, useDelegationControls } from './composer/DelegationPicker'
-import { isSettingsSection, SettingsPage, type SettingsSection } from './SettingsPage'
-import { readSchedule, SYSTEM_TZ } from './ScheduleSettings'
-import { useSolarSystemBackground } from './SolarSystemBackgroundSetting'
+import { isSettingsSection, SettingsPage, type SettingsSection } from './settings/SettingsPage'
+import { readSchedule, SYSTEM_TZ } from './settings/ScheduleSettings'
+import { useSolarSystemBackground } from './settings/SolarSystemBackgroundSetting'
 import { UpdateBadge } from './UpdateBadge'
 import { SetupPage } from './setup/SetupPage'
 import { setupPage, setupState } from '../shared/agents'
@@ -197,7 +198,15 @@ function focusDock(dock: RefObject<HTMLDivElement>) {
 
 const Tasks = memo(ForYou)
 
-/** Board families and title lists are derived anew even when only an unrelated row changed. */
+/** Keep the covered list mounted at its scroll position. Only derive details for a visible revision. */
+function useRunningDetails<K, T>(visible: boolean, key: K, read: () => T, initial: T): T {
+  const last = useRef<{ key: K; value: T }>()
+  const result = visible && last.current?.key !== key ? { key, value: read() } : last.current
+  useLayoutEffect(() => { last.current = result }, [result])
+  return result ? result.value : initial
+}
+
+/** Keep equivalent view data stable when its source changes. */
 function useSharedData<T>(value: T): T {
   const previous = useRef(value)
   const shared = sameData(previous.current, value) ? previous.current : value
@@ -212,8 +221,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // and the menu bar's release notifications Release notes, and a sending notice (the bell's, the menu bar's or the
   // desktop's) the page that turns it off.
   const [settingsSection, setSettingsSection] = useState<SettingsSection | 'schedule' | null>(null)
+  const [capabilityLanding, setCapabilityLanding] = useState<View | SettingsSection | null>(null)
   const orbit = useOrbit(bridge, {
-    onSession: () => setSettingsSection(null),
+    onVisit: () => {
+      setSettingsSection(null)
+      // A newer message hit in the same session also supersedes a pending terminal request.
+      setCapabilityLanding(target => typeof target === 'object' && target?.kind === 'session' ? null : target)
+    },
     onSettings: (section) => {
       if (isSettingsSection(section)) setSettingsSection(section)
       else console.warn(`[orbit] ignored a link to Settings > ${section}: no such page`)
@@ -313,45 +327,27 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   } satisfies ComposerMode), [startSession, folders, chooseFolder, bridge.settings])
   const taskCounts = useMemo(() => openTaskCounts(orbit.todos, today), [orbit.todos, today])
   const [showHomeTasks, setShowHomeTasks] = useState(false)
-  // The board tracks outside sessions and the runs Orbit drives side by side, one row per card.
-  const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
-  // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
-  const { sessionName, byRun } = useMemo(() => {
-    const names = new Map<string, string>()
-    const byRun = new Map<string, OutsideRow>()
-    for (const row of boardRows) {
-      names.set(row.cardKey, rowTitle(row).trim())
-      if (row.kind === 'run') byRun.set(row.id, row)
-    }
-    const sessionName = (link: OrbitLink) => names.get(sessionCardKey(link.provider, link.ref)) ?? null
-    return { sessionName, byRun }
-  }, [boardRows])
-  // A minute tick, so cards (and their pinned tabs) age into their next column with nothing else changing.
-  const [tick, setTick] = useState(0)
+  const { projection, boardRevision } = orbit
+  const { rows: boardRows, families, now, byRun, nameRevision } = projection
+  // Each link looks up its card. Streamed steps leave the link-name context alone.
+  const sessionName = useMemo(() => (link: OrbitLink) => projection.sessionName(link),
+    [projection, nameRevision])
+  // One clock for board placement and the Agents badge. Hidden windows catch up on show.
   useEffect(() => {
-    const advance = () => setTick(t => t + 1)
     let timer: ReturnType<typeof setInterval> | undefined
-    const schedule = () => {
+    const advance = () => projection.clock(Date.now(), !document.hidden)
+    const onVisibility = () => {
       clearInterval(timer)
+      advance()
       if (!document.hidden) timer = setInterval(advance, 60_000)
     }
-    const onVisibility = () => {
-      schedule()
-      if (!document.hidden) advance()
-    }
-    schedule()
+    onVisibility()
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [])
-  // The board's families, computed once for the board, the pinned tabs and a viewed session's card. Pinned sessions
-  // stay on the board past 30 days, so their cards keep their tabs too.
-  const { families, now } = useMemo(() => {
-    const at = Date.now()
-    return { families: boardFamilies(boardRows, orbit.boardLayout, at), now: at }
-  }, [boardRows, orbit.boardLayout, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projection])
   const familyDone = useFamilyDone(families, orbit.setRowDone)
   // Shifts, read on every view: the Shifts tab shows them, and Running now lists their items at work.
   const refreshShifts = useRef<() => Promise<void>>(null)
@@ -371,13 +367,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const managedList = useManagedList(bridge, view.kind === 'agents')
   const { attention } = managedList
   const noticeRuns = useMemo(() => new Set(Object.values(attention).flatMap(agent => agent.runs)), [attention])
-  const managedWork = useMemo(() => managedActivity(families), [families])
-  const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(byRun, shifts?.active ?? [])], [boardRows, now, byRun, shifts])
-  const waitingAgents = useSharedData(useMemo(() => linkedWaits(noticeRuns, byRun, managedWork.active, now),
-    [noticeRuns, byRun, managedWork.active, now]))
+  const workers = useSharedData(useMemo(() => activeShiftWorkers(byRun, shifts?.active ?? []), [byRun, boardRows, shifts]))
+  const shiftSessions = useMemo(() => new Set(workers.map(({ row }) => row.id)), [workers])
+  const { background, managed } = projection
+  const waitingAgents = useSharedData(useMemo(() => linkedWaits(noticeRuns, byRun, managed, now),
+    [noticeRuns, byRun, managed, boardRevision, now]))
   const notices = useSharedData(useMemo(() => agentNotices(attention, orbit.standing, waitingAgents),
     [attention, orbit.standing, waitingAgents]))
-  const agentsCount = managedWork.running.length + running.length + liveRunningAgents(orbit.standing, running)
+  const agentsCount = projection.managedCount + background.count + workers.length +
+    countStandingWork(orbit.standing, ref => background.has(ref) || (ref.type === 'run' && shiftSessions.has(ref.id)))
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   // Keep one measurement for the visit, including replies that change the thread
@@ -389,7 +387,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const rememberCard = (row: { id: string; cardKey?: string; parentId?: string | null }) => {
     if (view.kind !== 'board') return
     // A waiting side session opens from its parent's card. Search hits can lack a card key.
-    const top = row.cardKey && !row.parentId ? row : familyOf(families, row.id)?.row
+    const top = row.cardKey && !row.parentId ? row : projection.familyOf(row.id)?.row
     if (!top?.cardKey) return
     const key = boardCardKey(orbit.boardLayout, top.cardKey)
     const card = document.querySelector<HTMLElement>(`[data-home-board] ${cardSelector({ cardKey: key })}`)
@@ -404,16 +402,14 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [openedFrom, setOpenedFrom] = useState<{ destination: View; name: string; sessionId: string; retained?: string[] } | null>(null)
   const retained = openedFrom?.retained
   const { family, pending } = useSharedData(useMemo(() => {
-    const available = retained?.length
-      ? boardFamilies(boardRows, { ...orbit.boardLayout, pinned: [...orbit.boardLayout.pinned, ...retained] }, now)
-      : families
-    const own = viewedId ? familyOf(available, viewedId) : null
+    const own = viewedId
+      ? retained?.length ? projection.retainedFamily(viewedId, retained) : projection.familyOf(viewedId)
+      : null
     if (own || !joining || joining.id !== viewedId) return { family: own, pending: null }
-    return { family: familyOf(families, joining.top), pending: { id: joining.id, title: joining.title } }
-  }, [families, viewedId, joining, retained, boardRows, orbit.boardLayout, now]))
-  // The open session's title for the breadcrumb: from every tracked session (one gone quiet off the
-  // board too), or the prompt of one just started that is not listed yet.
-  const viewedRow = useMemo(() => (viewedId ? boardRows.find((r) => r.id === viewedId) : undefined), [boardRows, viewedId])
+    return { family: projection.familyOf(joining.top), pending: { id: joining.id, title: joining.title } }
+  }, [projection, families, viewedId, joining, retained, boardRevision]))
+  // The breadcrumb also names tracked sessions that aged off the board.
+  const viewedRow = viewedId ? projection.row(viewedId) : undefined
   const [sideVisits] = useState(() => new SideVisits())
   const rememberThread = useCallback((id: string, href: string | null) => {
     const link = href && parseOrbitUrl(href)
@@ -423,8 +419,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Costs follow the board family. Reviews also reach an older parent reopened from history.
   const sideCosts = useMemo(() => (family && viewedId ? sideSessionsUnder(family, viewedId).map((r) => r.cost) : undefined), [family, viewedId])
   const sideReviews = useSharedData(useMemo(() => viewedId
-    ? managedReviewsUnder(boardRows, viewedId).map((row) => ({ id: row.id, title: rowTitle(row) }))
-    : [], [boardRows, viewedId]))
+    ? projection.reviewsUnder(viewedId).map((row) => ({ id: row.id, title: rowTitle(row) }))
+    : [], [projection, boardRows, viewedId]))
   // The open session as its card holds it; none while it is pending (just started, not listed yet).
   const viewedMember = family && viewedId ? familyMembers(family).find((m) => m.row.id === viewedId) : undefined
   // A direct pin still points to the same child if its parent leaves the board or its own card joins a group.
@@ -435,22 +431,27 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const pinGroup = orbit.boardLayout.groups.find((g) => groupCardKey(g.id) === pinKey)
 
   // Select the exact pin first, then the card or group containing the session.
-  const pins = useMemo(() => pinnedTabs(families, orbit.boardLayout), [families, orbit.boardLayout])
+  const pins = useMemo(() => pinnedTabs(projection.familiesForPins(), orbit.boardLayout), [projection, families, orbit.boardLayout])
   const shownKey = viewKey(view)
   const pinnedSelected = directPinKey && orbit.boardLayout.pinned.includes(directPinKey)
     ? directPinKey
     : pins.find((p) => p.card.kind !== 'child' && p.selects.includes(shownKey))?.card.key ?? null
   // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
-  // and a live voice conversation are all still there on Back. Any change of view (a search hit, a link) leaves Settings
-  // for it, and so does picking a tab, a pin or a hit for the view already under it.
+  // and a live voice conversation are all still there on Back. Only an explicit visit dismisses Settings.
   const settingsOpen = settingsSection !== null
   const delegation = useDelegationControls(bridge, setSettingsSection)
   const openReleaseNotes = useCallback(() => setSettingsSection('releases'), [])
   // A session opened from elsewhere (the bell) shows: Settings goes even when it was over that same session.
   const dismissSettings = useCallback(() => setSettingsSection(null), [])
-  useEffect(() => setSettingsSection(null), [shownKey])
   // Settings or setup over the content area: the view under it stays laid out, only unseen.
   const covered = settingsOpen || asking
+  const showRunning = view.kind === 'agents' && projection.visible && viewReady && !covered
+  const runningBackground = useRunningDetails(showRunning, background.revision, () => background.details(compareBoardRows), [])
+  const runningShifts = useRunningDetails(showRunning, workers, () => shiftWorkers(workers), [])
+  const running = useMemo(() => runningShifts.length ? [...runningBackground, ...runningShifts] : runningBackground,
+    [runningBackground, runningShifts])
+  const managedWork = useRunningDetails(showRunning, projection.managedRevision,
+    () => managedActivity([...managed.values()].sort((a, b) => compareBoardRows(a.row, b.row))), undefined)
   const signals = useSignals(bridge, viewedRow, orbit.currentVisit)
   const { references, receiveReferences, clearReferences } = useHomeReferences()
   const [proposal, setProposal] = useState<Extract<ProjectNotice, {kind:'compose'}> | null>(null)
@@ -540,8 +541,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const taskRuns = useMemo(() => new Set(orbit.todos.flatMap((t) => [t.sent?.runId, t.source?.runId])), [orbit.todos])
   const tasksShown = view.kind === 'for-you'
   const titles = useSharedData(useMemo(() => Object.fromEntries(tasksShown
-    ? orbit.sessionRows.filter((r) => taskRuns.has(r.id)).map((r) => [r.id, rowTitle(r)] as const)
-    : []), [tasksShown, orbit.sessionRows, taskRuns]))
+    ? [...taskRuns].flatMap(id => {
+      const row = id && projection.sourceRun(id)
+      return row ? [[row.id, rowTitle(row)] as const] : []
+    })
+    : []), [tasksShown, projection, orbit.sessionRows, taskRuns]))
   const runTitle = useCallback((id: string) => Object.hasOwn(titles, id) ? titles[id]! : null, [titles])
   const taskShift = useMemo(() => ({ ...shiftTarget, folder: () => defaultShiftFolder(bridge) }), [shiftTarget, bridge])
   const openRun = useCallback((id: string) => void viewSession({ type: 'run', id }), [viewSession])
@@ -554,21 +558,35 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [landing, setLanding] = useState<SearchTarget | null>(null)
   const clearLanding = useCallback(() => setLanding(null), [])
   const mainRef = useRef<HTMLElement>(null)
-  const [capabilityLanding, setCapabilityLanding] = useState<View | SettingsSection | null>(null)
   const openCapability = useCallback((destination: CapabilityDestination) => {
     setLanding(null)
-    if (destination === 'agents' || destination === 'tasks' || destination === 'sites') {
-      const next = viewFromKey(destination === 'tasks' ? 'for-you' : destination)
-      setCapabilityLanding(next)
-      setSettingsSection(null)
-      void select(next)
-    } else {
-      setCapabilityLanding(destination)
-      setSettingsSection(destination)
+    const target = featureTarget(destination)
+    if (target.kind === 'settings') {
+      setCapabilityLanding(target.setup)
+      setSettingsSection(target.setup)
+      return
     }
+    setSettingsSection(null)
+    // Focus the control without launching a shell. Home lets the user pick a session with a folder.
+    if (target.kind === 'terminal' && view.kind === 'session') {
+      setCapabilityLanding(view)
+      return
+    }
+    const next = target.kind === 'view' ? target.view : BOARD
+    setCapabilityLanding(next)
+    void select(next)
+  }, [select, view])
+  const terminalTarget = typeof capabilityLanding === 'object' && capabilityLanding?.kind === 'session'
+  const finishTerminalFocus = useCallback((result: 'focused' | 'no-folder' | 'error') => {
+    setCapabilityLanding(result === 'no-folder' ? BOARD : null)
+    if (result === 'no-folder') void select(BOARD)
   }, [select])
   useEffect(() => {
     if (!capabilityLanding) return
+    if (terminalTarget) {
+      if (settingsOpen || viewKey(capabilityLanding) !== shownKey) setCapabilityLanding(null)
+      return
+    }
     const reached = typeof capabilityLanding === 'string'
       ? settingsSection === capabilityLanding
       : !settingsOpen && shownKey === viewKey(capabilityLanding)
@@ -576,7 +594,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     setCapabilityLanding(null)
     // Tasks can take focus on arrival itself. Otherwise focus the surface the palette just opened.
     if (document.activeElement === document.body) mainRef.current?.focus({ preventScroll: true })
-  }, [capabilityLanding, settingsSection, settingsOpen, shownKey])
+  }, [capabilityLanding, terminalTarget, settingsSection, settingsOpen, shownKey])
   // Whether the landing's tab has shown since it was picked: leaving the tab after that lets a landing it never made go,
   // so a later visit does not jump to it (its list still unread, or never read).
   const landingReached = useRef(false)
@@ -683,6 +701,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 bridge={bridge}
                 sessionRef={view.ref}
                 onVisit={rememberThread}
+                onTerminalFocus={terminalTarget && viewKey(capabilityLanding) === shownKey ? finishTerminalFocus : undefined}
                 visit={orbit.currentVisit}
                 opened={orbit.opened}
                 searchMessage={orbit.intent?.searchMessage}
@@ -746,7 +765,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   ), [
     bridge, view, select, viewSession, orbit.intent, orbit.consumeIntent, orbit.openedVisit, orbit.currentVisit,
     orbit.opened, orbit.threadWidth, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
-    orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen,
+    orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen, terminalTarget, capabilityLanding, shownKey, finishTerminalFocus,
     family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
   const footer = !hasComposer(view)

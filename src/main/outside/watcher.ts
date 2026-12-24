@@ -11,7 +11,7 @@ import { assessWaiting, type TurnAssessment } from '../housekeeping/waiting'
 import { rolloutTurnMarker } from '../providers/codex/rollout'
 import { recordRevision } from './thread/tail'
 import { refsOfSessions } from '../store/runs'
-import { stmt, transaction } from '../store/db'
+import { stmt, transaction } from '../store/sqlite'
 import type { SessionRef } from '../store/scans'
 import {
   canJudgeWaiting, getExternalSession, ownRunIds, setAppStates, setWaitingJudgment, touchFiled, upsertExternalSession, waitingDue,

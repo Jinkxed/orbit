@@ -326,6 +326,33 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     expect((db.prepare('SELECT recovery_checked_at AS at FROM runs WHERE id = ?').get(run.id) as { at: number | null }).at).not.toBeNull()
   })
 
+  it('a quit during recovery leaves the turn for the next launch without reporting an interruption', async () => {
+    const run = await supervise({}).startRun('claude', msg('Review the draft'), { folder: root })
+    const before = eventsOf(run.id)
+    const reading = deferred()
+    const { sup, hooks } = relaunch((c) => {
+      c.readHistory = (_ref, signal) => new Promise((_resolve, reject) => {
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+        reading.resolve()
+      })
+    })
+    const recovery = sup.reconcileAfterRestart()
+    await reading.promise
+    sup.closeForQuit()
+    await recovery
+    expect(getRun(db, run.id)).toMatchObject({ status: 'running', error: null })
+    expect(eventsOf(run.id)).toEqual(before)
+    expect(hooks).toEqual([])
+
+    const next = relaunch((c) => c.history.set(run.nativeRef!, {
+      turns: [{ userText: 'Review the draft', status: 'completed', assistantFinal: 'Reviewed.', startedAt: null, endedAt: soon() }],
+      lastActivityAt: soon(),
+    }))
+    await next.sup.reconcileAfterRestart()
+    expect(getRun(db, run.id)).toMatchObject({ status: 'idle', hasOutput: true, error: null })
+    expect(next.hooks).toEqual([`ended:${run.id}`, `completed:${run.id}`])
+  })
+
   it('a timed-out read is not a check either', async () => {
     const run = await supervise({}).startRun('claude', msg('Fix the login bug'), { folder: root })
     vi.useFakeTimers()

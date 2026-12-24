@@ -3,7 +3,7 @@ import { validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, t
 import { effortLabel } from '../../shared/models'
 import { nextCronFire, scheduleInWords } from '../../shared/standing'
 import { DAY_SHORT } from '../../shared/schedule'
-import { DayToggles } from '../DayToggles'
+import { DayToggles } from '../settings/DayToggles'
 
 type Repeat = ManagedCadence | 'half-hour'
 const HALF_HOUR = '*/30 * * * *'

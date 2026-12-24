@@ -15,7 +15,8 @@ export const BACKGROUND_STALE_AFTER_MS = 6 * 3_600_000
  * Whether background work last seen alive at `at` (epoch ms) still counts at `now`: within BACKGROUND_STALE_AFTER_MS. The
  * board (liveBackgroundJobs) asks it of the present; the agent hours ask it of each sign of life after the one before.
  */
-export const backgroundFresh = (at: number, now: number): boolean => now - at < BACKGROUND_STALE_AFTER_MS
+const backgroundExpiry = (at: number): number => at + BACKGROUND_STALE_AFTER_MS
+export const backgroundFresh = (at: number, now: number): boolean => now < backgroundExpiry(at)
 
 /**
  * The newest sign of life of a session's background work (epoch ms): its record's newest write or any running agent's
@@ -35,10 +36,25 @@ export function jobsActiveAt(jobs: readonly BackgroundJob[], recordActivityAt: s
  * hover, tabs, thread view, the watcher's refresh) goes through it.
  */
 export function liveBackgroundJobs(jobs: readonly BackgroundJob[] | undefined, recordActivityAt: string | null, now: number): BackgroundJob[] {
-  if (!jobs?.length) return []
-  const at = jobsActiveAt(jobs, recordActivityAt)
-  const fresh = at !== null && backgroundFresh(at, now)
-  return jobs.filter((j) => (j.kind === 'loop' ? j.until === undefined || now < Date.parse(j.until) : fresh))
+  return jobs?.length ? backgroundSnapshot(jobs, recordActivityAt, now).jobs : []
+}
+
+/** The next expiry lets the renderer revisit only sessions whose live jobs may have changed. */
+export function backgroundSnapshot(recorded: readonly BackgroundJob[] | undefined, recordActivityAt: string | null, now: number) {
+  const jobs: BackgroundJob[] = []
+  let expiresAt = Infinity
+  if (recorded?.length) {
+    const at = jobsActiveAt(recorded, recordActivityAt)
+    const staleAt = at === null ? -Infinity : backgroundExpiry(at)
+    for (const job of recorded) {
+      const until = job.kind !== 'loop' ? staleAt : job.until === undefined ? Infinity : Date.parse(job.until)
+      if (now < until) {
+        jobs.push(job)
+        expiresAt = Math.min(expiresAt, until)
+      }
+    }
+  }
+  return { jobs, expiresAt }
 }
 
 /** A run still at work: its turn running, or work it started going on after it (a loop, background jobs). */

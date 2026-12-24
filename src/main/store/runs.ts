@@ -17,7 +17,7 @@ import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/code
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
 import { indexMessage } from './messageIndex'
-import { iso, onRollback, sqlList, stmt, transaction } from './db'
+import { iso, onRollback, sqlList, stmt, transaction } from './sqlite'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
 import type { SyncState } from './sessionTitles'
 

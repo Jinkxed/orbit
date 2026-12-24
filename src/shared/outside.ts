@@ -2,7 +2,7 @@ import { oneLine } from './text'
 import { knownNames } from './jobs'
 import { PROVIDER_TRAITS } from './providerTraits'
 import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
-import type { NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
+import type { BackgroundJob, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
 /** Claude's slash-command echo wrappers at the start of a prompt, as the CLI records them. */
 export const LEADING_COMMAND_TAG = /^\s*<(command-name|command-message|command-args)>([\s\S]*?)<\/\1>/
@@ -184,7 +184,9 @@ const needsYouPlacement = (
  * quiet it waits in Needs you while its record says so, and idle sits in Recent Work, never Previous Work or off the
  * board; a done mark does not move it.
  */
-export function sessionPlacement(row: OutsideRow, now: number, pinned = false): Placement | null {
+export function sessionPlacement(
+  row: OutsideRow, now: number, pinned = false, liveJobs?: readonly BackgroundJob[],
+): Placement | null {
   // A live composer request still needs a decision. Keep a saved Done check reversible.
   const done = markHolds(row.markedDoneAt, row)
   if (row.managedReview) return { ...needsYouPlacement('approval'), done }
@@ -205,7 +207,7 @@ export function sessionPlacement(row: OutsideRow, now: number, pinned = false): 
     return { column: 'working', unseen: false, done: false, background: 0 }
   }
   // Its turn ended but jobs it started still run: working in background, until the record goes quiet for too long.
-  const jobs = liveBackgroundJobs(row.jobs, row.recordActivityAt, now)
+  const jobs = liveJobs ?? liveBackgroundJobs(row.jobs, row.recordActivityAt, now)
   if (jobs.length) {
     const names = knownNames(jobs)
     return { column: 'working', unseen: false, done: false, background: jobs.length, ...(names.length ? { jobs: names } : {}) }
@@ -270,11 +272,18 @@ export function liftWorking(working: Placement[]): Pick<Placement, 'background' 
  * puts it.
  */
 export function sessionFamilies(rows: OutsideRow[], now: number, pinned?: (row: OutsideRow) => boolean): SessionFamily[] {
-  const placed = new Map<string, { row: OutsideRow; placement: Placement }>()
+  const placed = new Map<string, PlacedSession>()
   for (const row of rows) {
     const placement = sessionPlacement(row, now, pinned?.(row) ?? false)
     if (placement) placed.set(row.id, { row, placement })
   }
+  return familiesFromPlacements(placed)
+}
+
+export type PlacedSession = SessionFamily['children'][number]
+
+/** Fold placed rows in their board order. Callers with a partial map include every connected placed row. */
+export function familiesFromPlacements(placed: ReadonlyMap<string, PlacedSession>): SessionFamily[] {
   // The topmost placed ancestor of a row, or null when it has none (or its chain loops).
   const root = (row: OutsideRow): string | null => {
     const seen = new Set([row.id])
@@ -337,14 +346,16 @@ export function managedReviewsUnder(rows: OutsideRow[], id: string): OutsideRow[
 }
 
 function descendants(rows: OutsideRow[], id: string, candidates = rows): OutsideRow[] {
-  const parents = new Map(rows.map(row => [row.id, row.parentId]))
-  return candidates.filter(row => {
-    let parent = row.parentId
-    // A malformed cycle cannot take more steps than there are rows.
-    for (let left = parents.size; parent && left > 0; left--) {
-      if (parent === id) return true
-      parent = parents.get(parent) ?? null
-    }
-    return false
-  })
+  const byId = new Map(rows.map(row => [row.id, row]))
+  return candidates.filter(row => descendsFrom(row, id, byId))
+}
+
+export function descendsFrom(row: OutsideRow, id: string, byId: ReadonlyMap<string, OutsideRow>): boolean {
+  let parent = row.parentId
+  // A malformed cycle cannot take more steps than there are rows.
+  for (let left = byId.size; parent && left > 0; left--) {
+    if (parent === id) return true
+    parent = byId.get(parent)?.parentId ?? null
+  }
+  return false
 }

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AppearanceSettings } from '../../src/renderer/AppearanceSettings'
+import { AppearanceSettings } from '../../src/renderer/settings/AppearanceSettings'
 import { registerLevels } from '../../src/renderer/theme/levels'
 import { TEXT_THEMES } from '../../src/renderer/theme/text'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'

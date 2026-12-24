@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
 import { parseJsonObject } from '../jsonl'
-import { hasTable, stmt } from './db'
+import { hasTable, stmt } from './sqlite'
 
 export const recordTables = ['plugin_records', 'plugin_retained_records'] as const
 

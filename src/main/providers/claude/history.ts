@@ -7,6 +7,7 @@ import { joinShellMessages, splitShellBlocks } from '../../../shared/shell'
 import { isRecord, trimmedText } from '../../../shared/guards'
 import { RENAME_ANSWER, RENAME_REQUEST_PREFIX, RENAME_TOOL } from '../../rename/request'
 import { isMissing } from '../../fsErrors'
+import { NEWLINE, readWindow } from '../../byteLines'
 import type { BackgroundSpan, ProviderHistory, ProviderHistoryTurn, WorkPause } from '../types'
 import { writesOwnRecords } from '../../../shared/jobs'
 import { LEADING_COMMAND_TAG } from '../../../shared/outside'
@@ -16,6 +17,7 @@ import { thoughtStep, type NextStepAsk } from '../../../shared/thread'
 import type { BackgroundJob, SessionStep } from '../../../shared/types'
 import { applyEntry, finishTailScan, newJobScan, resumeScan, tailScan, type JobScan, type JobStart, type ScanEntry } from './background'
 import { claudeConfigDir } from './configDir'
+import { blocks, textOf, type Block, type Entry } from './entry'
 import { describeJobs, stepOf } from './jobs'
 import { isStopLoopText } from './stopLoop'
 
@@ -48,8 +50,6 @@ export const SESSION_ID_RE = /^[A-Za-z0-9-]+$/
 export const INTERRUPTED_PREFIX = '[Request interrupted by user'
 /** The model the CLI records on messages it writes itself. */
 export const SYNTHETIC_MODEL = '<synthetic>'
-/** The newline byte records are split on. */
-export const NEWLINE = 0x0a
 
 /**
  * Where the CLI keeps its session transcripts: CLAUDE_PROJECTS_DIR (Orbit's own override), else the projects folder in
@@ -114,56 +114,12 @@ export const claudeTranscriptFile = (projectsDir: string, cwd: string, sessionId
   join(projectsDir, claudeProjectName(cwd), `${sessionId}.jsonl`)
 
 /**
- * Bytes [start, end) followed by `carry` (the cut head of the chunk after it), split where its whole lines begin:
- * `body` holds whole lines from byte `bodyStart` on, and `carry` is the first line, cut when start is past 0 (unless
- * `lineStart` says start is a line start), handed back for the chunk before.
- */
-export async function readWindow(
-  handle: FileHandle,
-  start: number,
-  end: number,
-  carry: Buffer,
-  lineStart = start === 0,
-): Promise<{ body: Buffer; bodyStart: number; carry: Buffer }> {
-  const buf = Buffer.allocUnsafe(end - start)
-  const { bytesRead } = await handle.read(buf, 0, buf.length, start)
-  const read = buf.subarray(0, bytesRead)
-  const all = carry.length ? Buffer.concat([read, carry]) : read
-  if (lineStart) return { body: all, bodyStart: start, carry: Buffer.alloc(0) }
-  const nl = all.indexOf(NEWLINE)
-  if (nl === -1) return { body: Buffer.alloc(0), bodyStart: end, carry: all }
-  return { body: all.subarray(nl + 1), bodyStart: start + nl + 1, carry: all.subarray(0, nl) }
-}
-
-/**
  * The whole lines of bytes [start, end) followed by `carry` (the cut head of the chunk after it). When start is
  * past 0 the first line may be cut, so it is handed back as the next carry instead.
  */
 async function readFileLines(handle: FileHandle, start: number, end: number, carry: Buffer): Promise<{ lines: string[]; carry: Buffer }> {
   const window = await readWindow(handle, start, end, carry)
   return { lines: window.body.length ? window.body.toString('utf8').split('\n') : [], carry: window.carry }
-}
-
-export interface Entry {
-  uuid?: unknown
-  type?: unknown
-  cwd?: unknown
-  entrypoint?: unknown
-  timestamp?: unknown
-  isMeta?: unknown
-  isSidechain?: unknown
-  isCompactSummary?: unknown
-  isApiErrorMessage?: unknown
-  promptSource?: unknown
-  lastPrompt?: unknown
-  /** Who sent a message the CLI did not get from its own user (`{ kind: 'peer', from, body? }` for an inbox message). */
-  origin?: unknown
-  /** What an `attachment` line carries (`{ type, ... }`), such as a message the person sent while a turn ran. */
-  attachment?: unknown
-  /** A `queue-operation` line's operation (`enqueue`, `dequeue`, `remove`) and, for enqueue and remove, the message. */
-  operation?: unknown
-  content?: unknown
-  message?: { id?: unknown; content?: unknown; stop_reason?: unknown; model?: unknown }
 }
 
 /**
@@ -208,21 +164,6 @@ function newestLastPrompt(lines: string[]): string | null {
   return null
 }
 
-export type Block = {
-  type?: unknown
-  text?: unknown
-  name?: unknown
-  id?: unknown
-  tool_use_id?: unknown
-  is_error?: unknown
-  content?: unknown
-  input?: unknown
-  title?: unknown
-  source?: unknown
-  /** A `thinking` block's thinking: empty unless the CLI was asked for summarized thinking. */
-  thinking?: unknown
-}
-
 /** A PDF a prompt carries (a `document` block of a PDF; a text document is no PDF): its title as shown (cleanFileName), else null. */
 export function pdfDocumentName(b: Block): string | null {
   if (b.type !== 'document' || !isRecord(b.source) || b.source['media_type'] !== PDF_MEDIA_TYPE) return null
@@ -231,8 +172,6 @@ export function pdfDocumentName(b: Block): string | null {
 
 /** The tool Claude asks the person a question with; until its result lands, the turn waits on them. */
 const ASK_TOOL = 'AskUserQuestion'
-
-export const blocks = (content: unknown): Block[] => (Array.isArray(content) ? (content as Block[]) : [])
 
 /** The desktop app's wrap-up tool: it closes the task list, and can end the turn on a question in its next-step box. */
 export const WRAP_UP_TOOL = 'mcp__ccd_turn__wrap_up'
@@ -284,14 +223,6 @@ export class NextStepQuestion {
     }
   }
 }
-
-export const textOf = (content: unknown): string =>
-  typeof content === 'string'
-    ? content
-    : blocks(content)
-        .filter((b) => b.type === 'text' && typeof b.text === 'string')
-        .map((b) => b.text as string)
-        .join('\n')
 
 /** The tags a local command's output comes in: the CLI writes them as a user line when a slash command runs without Claude (/model, /mcp). */
 const LOCAL_OUTPUT_TAGS = ['local-command-stdout', 'local-command-stderr']

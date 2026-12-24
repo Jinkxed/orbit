@@ -1,4 +1,4 @@
-import type { ManagedAttempt, ManagedBridge, ManagedTiming } from './managedRuns'
+import type { ManagedAttempt, ManagedTiming } from './managedRuns'
 import { isRecord, isStrings } from './guards'
 import type { Provider } from './types'
 
@@ -40,19 +40,7 @@ export type DraftList = {
     history: (ManagedAttempt & { notDispatched?: true; costUsd: number | null; activeMs: number | null })[]
   }>
 }
-export interface PortableBridge {
-  managed?: ManagedBridge
-  /** Omit ids to discover drafts. A run update reads only its known agents. */
-  list(ids?: string[], mode?: 'status'): Promise<DraftList>
-  save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
-  history(id: string): Promise<AgentDraft[]>
-  archive(previous: Revision): Promise<void>
-  generate(request: string, model: string): Promise<AgentDefinition>
-  preview(definition: AgentDefinition, model: string): Promise<TestResult[]>
-  exportFile(definition: PortableDefinition): Promise<boolean>
-  importFile(): Promise<PortableDefinition | null>
-  openHost(host: Host): Promise<void>
-}
+export type { PortableBridge } from './agentBridge'
 
 export const REVIEWER: AgentDefinition = {
   schemaVersion: 1,

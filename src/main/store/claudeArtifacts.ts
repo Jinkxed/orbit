@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { ArtifactFinds } from '../tickets/claudeArtifacts'
-import { stmt, transaction } from './db'
+import { stmt, transaction } from './sqlite'
 
 /** A published Claude artifact as stored: its newest publish, the session that made it, and its newest title. */
 export interface StoredArtifact {

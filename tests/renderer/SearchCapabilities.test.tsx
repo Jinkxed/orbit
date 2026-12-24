@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { SearchBar, type SearchBarProps } from '../../src/renderer/search/Search'
+import { SECTIONS } from '../../src/renderer/settings/SettingsPage'
+import { featureTarget } from '../../src/renderer/search/featureTargets'
 import { findCapabilities } from '../../src/shared/capabilities'
 import { sessionHit } from '../../src/shared/outside'
 import type { SearchResults } from '../../src/shared/types'
+import { deferred } from '../deferred'
 import { outsideRow } from './helpers'
 
 vi.mock('../../src/shared/capabilities', async (importOriginal) => {
@@ -38,6 +41,11 @@ it.each([
   ['linked work', 'Browse linked work in Linear', 'Plugins'],
   ['remind me', 'Set a one-time reminder', 'Tasks'],
   ['published sites', 'Find published sites', 'Sites'],
+  ['delegation', 'Configure delegation', 'Delegation'],
+  ['pair iPhone', 'Pair an iPhone', 'Mobile'],
+  ['voice', 'Use voice and read replies aloud', 'Voice'],
+  ['release notes', 'Read release notes', 'Release notes'],
+  ['run a shift', 'Run a shift', 'Shifts'],
   ['installed version', 'Check the installed version', 'General'],
   ['browser access', 'Check browser access', 'Providers'],
 ])('ranks "%s" and opens the existing destination without starting a session', async (query, title, destination) => {
@@ -55,6 +63,67 @@ it.each([
   expect(search).not.toHaveBeenCalled()
   expect(start).not.toHaveBeenCalled()
   expect(document.activeElement).not.toBe(document.body)
+})
+
+it('routes each visible Settings label to that exact section', () => {
+  for (const { label, value } of SECTIONS) {
+    const entry = findCapabilities(label)[0]
+    expect(entry, label).toBeDefined()
+    expect(featureTarget(entry!.destination), label).toMatchObject({ kind: 'settings', setup: value })
+  }
+  expect(featureTarget(findCapabilities('run a shift')[0]!.destination)).toMatchObject({
+    kind: 'view', view: { kind: 'shifts' }, setup: 'shifts',
+  })
+})
+
+it('focuses the session terminal control without starting a shell', async () => {
+  const bridge = createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude', 'ui.selected': 'session:outside:o13' } })
+  render(<App bridge={bridge} />)
+  const terminal = await screen.findByRole('button', { name: 'Terminal' })
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  const input = typeSearch('open terminal')
+  expect(group().getAllByRole('option')[0]).toHaveTextContent('Open a terminal')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() => expect(terminal).toHaveFocus())
+  expect(terminal).toHaveAttribute('aria-pressed', 'false')
+})
+
+it('waits for a loading session before focusing its terminal', async () => {
+  const bridge = createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude', 'ui.selected': 'session:outside:o13' } })
+  const pending = deferred()
+  const thread = bridge.sessions.thread
+  bridge.sessions.thread = async (...args) => { await pending.promise; return thread(...args) }
+  render(<App bridge={bridge} />)
+  await screen.findByRole('tab', { name: 'Home' })
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.keyDown(typeSearch('open terminal'), { key: 'Enter' })
+  await act(async () => pending.resolve())
+  const terminal = await screen.findByRole('button', { name: 'Terminal' })
+  await waitFor(() => expect(terminal).toHaveFocus())
+  expect(terminal).toHaveAttribute('aria-pressed', 'false')
+})
+
+it('keeps the thread error visible if terminal search is waiting for a failed read', async () => {
+  const bridge = createFixtureBridge({ ...sampleSeed(), settings: { 'agent.preferred': 'claude', 'ui.selected': 'session:outside:o13' } })
+  const pending = deferred()
+  bridge.sessions.thread = async () => { await pending.promise; throw new Error('Thread could not be read') }
+  render(<App bridge={bridge} />)
+  await screen.findByRole('tab', { name: 'Home' })
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  fireEvent.keyDown(typeSearch('open terminal'), { key: 'Enter' })
+  await act(async () => pending.resolve())
+  expect(await screen.findByText('Thread could not be read')).toBeVisible()
+})
+
+it('explains the session prerequisite and returns to Home without starting a session', async () => {
+  const { start } = setup('sites')
+  await screen.findByRole('tab', { name: 'Home' })
+  fireEvent.keyDown(window, { key: 'k', metaKey: true })
+  const input = typeSearch('open terminal')
+  expect(group().getAllByRole('option')[0]).toHaveTextContent('session with a project folder')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(await screen.findByRole('region', { name: 'Needs you' })).toBeVisible()
+  expect(start).not.toHaveBeenCalled()
 })
 
 it('keeps the Agents search scoped and restores the opener when a ranked Command K search is cancelled', async () => {

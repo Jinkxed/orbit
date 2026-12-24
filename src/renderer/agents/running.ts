@@ -2,7 +2,7 @@ import { jobLabel } from '../../shared/jobs'
 import { isLive, rowTitle, type SessionFamily } from '../../shared/outside'
 import { ACTIVE_PHASES, PHASE_WORDS, type ShiftRun } from '../../shared/shifts'
 import type { StandingList } from '../../shared/standing'
-import { liveBackgroundJobs } from '../../shared/status'
+import { backgroundSnapshot, liveBackgroundJobs } from '../../shared/status'
 import type { SessionRef } from '../../shared/thread'
 import type { BackgroundJob, OutsideRow, Provider } from '../../shared/types'
 
@@ -27,16 +27,24 @@ export interface RunningJob {
   shift?: { shiftRunId: string; state: string }
 }
 
+export function activeManagedFamily({ row, placement }: SessionFamily): boolean {
+  return Boolean(row.startedByManagedAgent && (placement.column === 'needs_you' || placement.column === 'working'))
+}
+
+export function liveManagedFamily(family: SessionFamily): boolean {
+  // An archived parent can keep working while a child holds the family's attention.
+  return isLive(family.placement) || Boolean(family.waitingOn && isLive(family.ownPlacement))
+}
+
 /** Reuse Home's family placement, including work and requests in side sessions. */
-export function managedActivity(families: readonly SessionFamily[]) {
+export function managedActivity(families: Iterable<SessionFamily>) {
   const active = new Map<string, SessionFamily>()
   const running: RunningJob[] = []
   for (const family of families) {
-    const { row, placement } = family
-    if (!row.startedByManagedAgent || (placement.column !== 'needs_you' && placement.column !== 'working')) continue
+    if (!activeManagedFamily(family)) continue
+    const { row } = family
     active.set(row.id, family)
-    // An archived parent can keep working while a child holds the family's attention.
-    if (isLive(placement) || (family.waitingOn && isLive(family.ownPlacement))) running.push({
+    if (liveManagedFamily(family)) running.push({
       key: 'managed:' + row.id, kind: 'agent', provider: row.provider, label: 'Orbit session',
       session: rowTitle(row), ref: { type: 'run', id: row.id }, startedAt: null,
     })
@@ -44,52 +52,92 @@ export function managedActivity(families: readonly SessionFamily[]) {
   return { active, running }
 }
 
-/**
- * Shift items at work (their session working, or their check running), each on its session's board row, as Running now
- * lists them. Agents manages nothing: View shift and Go to session reach the run's brief and the session's thread.
- */
-export function shiftWorkers(byRun: ReadonlyMap<string, OutsideRow>, runs: readonly ShiftRun[]): RunningJob[] {
-  return runs.flatMap((run) =>
-    run.items.flatMap((item): RunningJob[] => {
-      const row = item.runId ? byRun.get(item.runId) : undefined
-      if (!row || !ACTIVE_PHASES.has(item.phase)) return []
-      return [
-        {
-          key: `shift:${item.id}`,
-          provider: row.provider,
-          kind: 'shift',
-          label: run.name,
-          // The item's own start is not kept: "Running", never a time since the run began, which may be long before.
-          startedAt: null,
-          session: rowTitle(row),
-          ref: { type: 'run', id: row.id },
-          shift: { shiftRunId: run.id, state: PHASE_WORDS[item.phase] },
-        },
-      ]
-    }),
-  )
+/** Shift workers contribute to the badge even before their Running now descriptions are needed. */
+export function activeShiftWorkers(byRun: ReadonlyMap<string, OutsideRow>, runs: readonly ShiftRun[]) {
+  return runs.flatMap(run => run.items.flatMap(item => {
+    const row = item.runId ? byRun.get(item.runId) : undefined
+    return row && ACTIVE_PHASES.has(item.phase) ? [{ row, run, item }] : []
+  }))
 }
 
-/**
- * Every background job still running (liveBackgroundJobs, the same rule the cards use): agents, shells, loops and
- * workflows, each with its session on the board's rows. Newest first; a job whose start is unknown goes last.
- */
-export function runningNow(rows: readonly OutsideRow[], now: number): RunningJob[] {
-  const jobs = rows.flatMap((row) =>
-    liveBackgroundJobs(row.jobs, row.recordActivityAt, now).map(
-      (job): RunningJob => ({
-        key: `${row.kind}:${row.id}:${job.id}`,
-        provider: row.provider,
-        kind: job.kind,
-        label: jobLabel(job),
-        startedAt: job.startedAt,
-        session: rowTitle(row),
-        ref: { type: row.kind, id: row.id },
-      }),
-    ),
-  )
-  const started = (j: RunningJob) => (j.startedAt ? Date.parse(j.startedAt) || 0 : 0)
+export function shiftWorkers(workers: ReturnType<typeof activeShiftWorkers>): RunningJob[] {
+  return workers.map(({ row, run, item }) => ({
+    key: `shift:${item.id}`,
+    provider: row.provider,
+    kind: 'shift',
+    label: run.name,
+    // The item's own start is not kept.
+    startedAt: null,
+    session: rowTitle(row),
+    ref: { type: 'run', id: row.id },
+    shift: { shiftRunId: run.id, state: PHASE_WORDS[item.phase] },
+  }))
+}
+
+function jobsForSession(row: OutsideRow, jobs: readonly BackgroundJob[]): RunningJob[] {
+  const session = rowTitle(row)
+  return jobs.map(job => ({
+    key: `${row.kind}:${row.id}:${job.id}`,
+    provider: row.provider,
+    kind: job.kind,
+    label: jobLabel(job),
+    startedAt: job.startedAt,
+    session,
+    ref: { type: row.kind, id: row.id },
+  }))
+}
+
+function newestFirst(jobs: RunningJob[]) {
+  const started = (job: RunningJob) => (job.startedAt ? Date.parse(job.startedAt) || 0 : 0)
   return jobs.sort((a, b) => started(b) - started(a))
+}
+
+/** Every live background job, newest first, with unknown starts last. */
+export function runningNow(rows: readonly OutsideRow[], now: number): RunningJob[] {
+  return newestFirst(rows.flatMap(row => {
+    const jobs = liveBackgroundJobs(row.jobs, row.recordActivityAt, now)
+    return jobs.length ? jobsForSession(row, jobs) : []
+  }))
+}
+
+export function backgroundActivity(row: OutsideRow, now: number) {
+  return { row, ...backgroundSnapshot(row.jobs, row.recordActivityAt, now) }
+}
+
+/** The count and occupied session keys are available without formatting or sorting descriptions. */
+export function backgroundWork() {
+  const active = new Map<string, ReturnType<typeof backgroundActivity>>()
+  const descriptions = new WeakMap<ReturnType<typeof backgroundActivity>, RunningJob[]>()
+  let count = 0
+  let revision = 0
+  return {
+    get count() { return count },
+    get revision() { return revision },
+    has: (ref: SessionRef) => active.get(ref.id)?.row.kind === ref.type,
+    update(id: string, work?: ReturnType<typeof backgroundActivity>) {
+      const previous = active.get(id)
+      if (!previous && !work?.jobs.length) return
+      if (previous && previous.row === work?.row && previous.jobs.length === work.jobs.length &&
+        previous.jobs.every((job, i) => job === work.jobs[i])) return
+      revision++
+      count -= previous?.jobs.length ?? 0
+      if (work?.jobs.length) {
+        count += work.jobs.length
+        active.set(id, work)
+      } else active.delete(id)
+    },
+    details(compare: (a: OutsideRow, b: OutsideRow) => number) {
+      // Match the board's tie order for jobs with identical or unknown starts.
+      const ordered = [...active.values()].sort((a, b) => compare(a.row, b.row))
+      return newestFirst(ordered.flatMap(work => {
+        const cached = descriptions.get(work)
+        if (cached) return cached
+        const jobs = jobsForSession(work.row, work.jobs)
+        descriptions.set(work, jobs)
+        return jobs
+      }))
+    },
+  }
 }
 
 /**
@@ -98,11 +146,15 @@ export function runningNow(rows: readonly OutsideRow[], now: number): RunningJob
  * state holds until the tab opens and fetches again, so counting it could show a run that ended long ago. An agent that
  * is a session in Orbit (the dot) is left out while that session has a job in Running now: its jobs are what runs.
  */
-export function liveRunningAgents(standing: StandingList | null, running: readonly RunningJob[]): number {
-  const withJobs = new Set(running.map((j) => `${j.ref.type}:${j.ref.id}`))
+export function countStandingWork(standing: StandingList | null, hasWork: (ref: SessionRef) => boolean): number {
   return (
     standing?.agents.filter(
-      (a) => a.state === 'running' && a.freshness.kind === 'live' && !(a.session && withJobs.has(`${a.session.type}:${a.session.id}`)),
+      (a) => a.state === 'running' && a.freshness.kind === 'live' && !(a.session && hasWork(a.session)),
     ).length ?? 0
   )
+}
+
+export function liveRunningAgents(standing: StandingList | null, running: readonly RunningJob[]): number {
+  const withJobs = new Set(running.map((job) => `${job.ref.type}:${job.ref.id}`))
+  return countStandingWork(standing, ref => withJobs.has(`${ref.type}:${ref.id}`))
 }

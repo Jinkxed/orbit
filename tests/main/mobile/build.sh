@@ -2,6 +2,8 @@
 # Use a throwaway, checksum-verified copy of the pinned upstream package.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+sources="$root/native/ios/App"
 stage_only=false
 if [ "${1:-}" = --stage-only ]; then
   stage_only=true
@@ -38,34 +40,34 @@ fi
 tags="$(cat build-tags.txt)"
 CGO_CFLAGS=-mmacosx-version-min=14.0 CGO_LDFLAGS=-mmacosx-version-min=14.0 MACOSX_DEPLOYMENT_TARGET=14.0 go build -buildmode=c-archive -tags "$tags" -ldflags "-s -w" -o "$out/mac.a" ./cmd/libtailcat
 mkdir -p "$out/transport"
-cp "$here/transport_test.go" "$here/../../../native/mobile/gateway.go" "$out/transport/"
+cp "$here/transport_test.go" "$root/native/mobile/gateway.go" "$out/transport/"
 go test -c -tags ts_omit_portmapper,ts_omit_captiveportal -o "$out/gateway" "$out"/transport/*.go
-xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/Alerts.swift" "$here/SmartAlertsTests.swift" -o "$out/smart-alert-tests"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$sources/Alerts.swift" "$here/SmartAlertsTests.swift" -o "$out/smart-alert-tests"
 "$out/smart-alert-tests"
-common=("$here/Theme.swift" "$out/BuiltIns.swift" -swift-version 6 -parse-as-library -I "$app/include" swift/Sources/TailcatKit/*.swift "$here/Phone.swift" -framework CoreFoundation -framework Security -lresolv)
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$out/mac.a" "$here/Driver.swift" -o "$out/phone"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/AttachmentComposer.swift" \
-  "$here/MobileDictation.swift" "$here/MobileDictationTests.swift" "$out/mac.a" -o "$out/dictation-tests"
+common=("$sources/Theme.swift" "$out/BuiltIns.swift" -swift-version 6 -parse-as-library -I "$app/include" swift/Sources/TailcatKit/*.swift "$sources/Phone.swift" -framework CoreFoundation -framework Security -lresolv)
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$out/mac.a" "$here/fixtures/Driver.swift" -o "$out/phone"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$sources/AttachmentComposer.swift" \
+  "$sources/MobileDictation.swift" "$here/MobileDictationTests.swift" "$out/mac.a" -o "$out/dictation-tests"
 "$out/dictation-tests"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/MobilePlayback.swift" \
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$sources/MobilePlayback.swift" \
   "$here/MobilePlaybackTests.swift" "$out/mac.a" -o "$out/playback-tests"
 "$out/playback-tests"
 xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library \
-  "$here/TranscriptLayout.swift" "$here/TranscriptTests.swift" -o "$out/transcript-tests"
+  "$sources/TranscriptLayout.swift" "$here/TranscriptTests.swift" -o "$out/transcript-tests"
 "$out/transcript-tests"
-common+=("$here/MobilePlayback.swift" "$here/Conversation.swift" "$here/AttachmentComposer.swift" "$here/Transcript.swift")
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$here/Device.swift" "$here/Demo.swift" "$out/mac.a" -o "$out/companion"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$here/Device.swift" "$here/MobileViews.swift" "$here/ReceiptTests.swift" "$out/mac.a" -o "$out/receipt-tests"
+common+=("$sources/MobilePlayback.swift" "$sources/Conversation.swift" "$sources/AttachmentComposer.swift" "$sources/Transcript.swift")
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$here/fixtures/Demo.swift" "$out/mac.a" -o "$out/companion"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$sources/MobileViews.swift" "$here/ReceiptTests.swift" "$out/mac.a" -o "$out/receipt-tests"
 "$out/receipt-tests"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$here/Device.swift" "$here/ControlsTests.swift" "$out/mac.a" -o "$out/control-tests"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION "$sources/Device.swift" "$here/ControlsTests.swift" "$out/mac.a" -o "$out/control-tests"
 "$out/control-tests"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION -D EXPLORE_TESTS "$here/Device.swift" "$here/ExploreRead.swift" "$here/ExploreReadTests.swift" "$out/mac.a" -o "$out/explore-tests"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" -D COMPANION -D EXPLORE_TESTS "$sources/Device.swift" "$sources/ExploreRead.swift" "$here/ExploreReadTests.swift" "$out/mac.a" -o "$out/explore-tests"
 "$out/explore-tests"
-xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$here/Device.swift" "$out/mac.a" -o "$out/device"
+xcrun swiftc -target arm64-apple-macos14 "${common[@]}" "$sources/Device.swift" "$out/mac.a" -o "$out/device"
 xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library -D PAIRING_TESTS \
-  "$here/../../../native/mobile/Pairing.swift" "$here/PairingTests.swift" -o "$out/pairing-tests"
+  "$root/native/mobile/Pairing.swift" "$here/PairingTests.swift" -o "$out/pairing-tests"
 "$out/pairing-tests"
-install -m 644 "$here/../../../build/AppIcon.icon/Assets/Vortex.svg" "$out/Vortex.svg"
-xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$here/../../../native/mobile/Pairing.swift" -o "$out/pairing"
+install -m 644 "$root/build/AppIcon.icon/Assets/Vortex.svg" "$out/Vortex.svg"
+xcrun swiftc -target arm64-apple-macos14 -swift-version 6 -parse-as-library "$root/native/mobile/Pairing.swift" -o "$out/pairing"
 xcodebuild -project "$app/OrbitMobile.xcodeproj" -scheme OrbitMobile -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$out/DerivedData" CODE_SIGNING_ALLOWED=NO build

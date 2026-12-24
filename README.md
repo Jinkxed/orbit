@@ -159,6 +159,7 @@ with `dry_run` checked) needs no secrets and builds an unsigned dmg and zip.
 
 ## Working on the code
 
+Start with the [contributor map](docs/architecture.md) to trace a feature from search to execution.
 [AGENTS.md](AGENTS.md) is the guide for changing Orbit (written for the coding agents that build it), and
 [docs/](docs/) has the product brief, the design notes for each feature, the probes behind how Orbit talks to each
 command-line tool, and the website's source (`docs/site`). Bug reports and ideas are welcome in

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { newestRuns, type Routine, type RoutineFinds, type RoutineLastRun, type RoutineRun } from '../tickets/routines'
-import { stmt, transaction } from './db'
+import { stmt, transaction } from './sqlite'
 
 interface RoutineRow {
   id: string

@@ -486,6 +486,7 @@ export class RunSupervisor {
       console.warn(`[orbit] could not list run keepers: ${errorMessage(err)}`)
       return []
     })
+    if (this.quitting) return
     // The runs active at the quit, and every run a keeper folder names: an interrupted one an earlier launch could not
     // take back, or an idle one whose background jobs kept its child going. Each is tried once.
     const kept = new Set(keepers)
@@ -495,6 +496,7 @@ export class RunSupervisor {
       ...keepers.filter((id) => !listed.has(id)).flatMap((id) => getRun(this.db, id) ?? []),
     ]
     const outcomes = await Promise.all(tried.map(async (run) => ({ run, ...(await this.checkBack(run)) })))
+    if (this.quitting) return
     const back = new Set(outcomes.filter((o) => o.back).map((o) => o.run.id))
     // A run whose process still runs out of reach (its keeper refused, spoke another protocol, or did not answer in
     // time) is not settled from its record: its turn goes on. It keeps its status, and its error says so (markAway).
@@ -518,6 +520,8 @@ export class RunSupervisor {
           ),
       ),
     ])
+    // Shutdown cancels reads. Leave the batch for the next launch, without recording a failed turn.
+    if (this.quitting) return
     const checkOf = new Map(left.map((run, i) => [run.id, checks[i]!]))
     for (const [id, check] of checkOf) if (check.record === 'unreadable' && this.restored.has(id)) this.markUnread(id)
     // The away runs' errors are written with the settlements, in one transaction; the board is told once, below.
@@ -693,6 +697,7 @@ export class RunSupervisor {
     const shown = this.away.get(runId)?.message
     if (!run || shown === undefined) return false
     const { back, away } = await this.checkBack(run)
+    if (this.quitting) return true
     if (away) {
       // Still held, maybe now for another reason (its provider up, another Orbit's process holding it): it says so.
       if (away.message !== shown) this.markAway(runId, away)
@@ -704,6 +709,7 @@ export class RunSupervisor {
     if (!back && isActive(now.status)) {
       // Nothing of it runs any more and nothing replayed ended its turn: its record says what became of it.
       const check = await this.reconcileOne(now)
+      if (this.quitting) return true
       if (check.record === 'unreadable') this.holdUnread(runId)
       end = transaction(this.db, () => this.settleAfterRestart(this.requireRun(runId), check))
     } else if (now.error === shown) {
@@ -728,7 +734,9 @@ export class RunSupervisor {
    */
   private async takeBack(run: Run, leftover = false): Promise<void> {
     if (this.away.has(run.id)) {
-      if (await this.retake(run.id)) throw new ProcessAwayError(refusal(this.away.get(run.id)))
+      const stillAway = await this.retake(run.id)
+      this.assertOpen()
+      if (stillAway) throw new ProcessAwayError(refusal(this.away.get(run.id)))
       return
     }
     if (!leftover || !this.adapters[run.provider].unreachable) return
@@ -892,7 +900,7 @@ export class RunSupervisor {
         if (!(await this.providerUp(run.provider))) throw new Error(providerStartingMessage(SOURCE_LABEL[run.provider]))
         history = await this.readHistory(run.provider, run.nativeRef)
       } catch (err) {
-        console.warn(`[orbit] history read failed for run ${run.id}: ${errorMessage(err)}`)
+        if (!this.quitting) console.warn(`[orbit] history read failed for run ${run.id}: ${errorMessage(err)}`)
         return { outcome: { kind: 'interrupted' }, record: 'unreadable', stored: lastUserTurn(this.db, run.id) }
       }
     }

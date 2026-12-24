@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GitProgress, GitState } from '../../shared/git'
 import type { GitReading } from '../git/probe'
-import { stmt } from './db'
+import { stmt } from './sqlite'
 
 interface GitRow {
   folder: string

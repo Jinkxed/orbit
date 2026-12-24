@@ -12,7 +12,7 @@ import { everyAgent } from '../../src/shared/agents'
 import { deferred } from '../deferred'
 import { attachedFiles } from './attached'
 import { sessionRow, sideRow } from './familyPanel'
-import { launching, pasteFiles, todo } from './helpers'
+import { broadcasts, launching, pasteFiles, todo } from './helpers'
 import { openSettingsSection } from './settingsPage'
 
 /** The sample machine has all three agents installed: with a preferred agent stored, setup is done. */
@@ -282,6 +282,31 @@ describe('App', () => {
     expect(rows[0]).toHaveTextContent('Orbit: collapsible Previous work')
     expect(within(list).getByText(/Last visited side session/).closest('li')).toHaveTextContent('Orbit: todo due dates')
     expect(screen.getByRole('button', { name: '1 side session' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it.each(['ui.sessionSidebar', 'ui.threadWidth'])('renders Home before the session preference %s arrives', async (key) => {
+    const bridge = homeBridge()
+    const delay = deferred()
+    const get = bridge.settings.get
+    bridge.settings.get = async (name) => {
+      if (name === key) await delay.promise
+      return get(name)
+    }
+    await renderHome(bridge)
+    await act(async () => delay.resolve())
+    expect(homeBox()).toBeVisible()
+  })
+
+  it('keeps Settings open when a held reply changes the underlying session reference', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'session:outside:o13' } })
+    const emit = broadcasts(bridge)
+    render(<App bridge={bridge} />)
+    await screen.findByRole('heading', { name: 'Harbor: review gate' })
+    await openSettingsSection('Appearance')
+    await emit({ kind: 'thread', key: 'outside:o13', movedTo: { type: 'run', id: 'filed' } })
+    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    expect(await screen.findByRole('region', { name: 'Needs you' })).toBeVisible()
   })
 
   it('keeps the right sidebar closed across families and restart, then reopens it across families', async () => {

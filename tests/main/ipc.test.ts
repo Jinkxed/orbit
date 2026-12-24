@@ -37,11 +37,23 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, forgetThreadUpdates, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, forgetThreadUpdates, onBroadcast, registerIpc: registerWindowIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
-type IpcOptions = import('../../src/main/ipc').IpcOptions
-const { attachmentsDir, dbPath } = await import('../../src/main/paths')
+const { createSessionDeps } = await import('../../src/main/sessionRuntime')
+const { createManagedRuntime } = await import('../../src/main/agents/runtime')
+const { sessionCompletion } = await import('../../src/main/sessionCompletion')
+const { bindSessionTools } = await import('../../src/main/sessionTools/bind')
+const { createUpdateAccess } = await import('../../src/main/updateAccess')
+type WindowOptions = import('../../src/main/ipc').IpcOptions
+type SessionOptions = Parameters<typeof createSessionDeps>[2]
+type ToolOptions = import('../../src/main/sessionTools/bind').SessionToolOptions
+type IpcOptions = Omit<WindowOptions, 'sessions' | 'managed' | 'completion' | 'terminals'> &
+  Pick<SessionOptions, 'sources' | 'grantFolder' | 'folderChecks' | 'held' | 'providerShown' | 'routerAvailable'> & {
+    sessionTools?: Pick<ToolOptions, 'server' | 'waits' | 'reminders' | 'updates' | 'linear' | 'updater'>
+    terminals?: NonNullable<WindowOptions['terminals']> & NonNullable<Parameters<typeof sessionCompletion>[2]>
+  }
+const { attachmentsDir, dbPath, orbitHome } = await import('../../src/main/paths')
 const { markRecorded } = await import('../../src/main/attachments')
 const { openDb } = await import('../../src/main/store/db')
 const { RunSupervisor, STOP_UNDER_WAY } = await import('../../src/main/supervisor')
@@ -60,10 +72,35 @@ let db: DatabaseSync
 /** Detection for tests that do not ask for it: every lookup failed, nothing stored. */
 const AGENTS: IpcOptions['agents'] = { detect: async () => ({ detected: everyAgent('unknown'), preferred: null, onboarded: true }) }
 /** HousekeeperJobs as IPC uses it, with housekeeping off. */
-type IpcJobs = Parameters<typeof registerIpc>[2]
+type IpcJobs = Parameters<typeof registerWindowIpc>[2]
 const NO_JOBS: IpcJobs = { housekeeper: () => null, limited: (fn) => fn() }
-/** session_cost's read of records, for the tests that never call it. */
-const NO_USAGE_READ = async () => {}
+const disposers: (() => void)[] = []
+
+function sessionServices(db: DatabaseSync, supervisor: InstanceType<typeof RunSupervisor>, jobs: IpcJobs, options: IpcOptions) {
+  const { sessionTools, ready = Promise.resolve(), quitting = () => false } = options
+  const sessions = createSessionDeps(db, supervisor, {
+    ready, broadcast, contextualReplies: jobs.replies, sources: options.sources, dot: options.dot,
+    approvals: options.approvals ?? undefined, shells: options.shells, held: options.held,
+    providerShown: options.providerShown, routerAvailable: options.routerAvailable,
+    grantFolder: options.grantFolder, folderChecks: options.folderChecks,
+  })
+  const managed = createManagedRuntime(sessions, {
+    orbitHome, jobs, quitting, broadcast, providersDetected: () => !!options.agents.current?.(),
+    requestsChanged: (runId) => sessionTools?.waits.changed(runId), onResume: () => () => {},
+  })
+  disposers.push(managed.dispose)
+  if (sessionTools) bindSessionTools(sessions, {
+    ...sessionTools, ready, supervisor, commands: options.commands, sites: options.sites,
+    saveAgent: managed.saveAgent, conversation: managed.conversation,
+    readUsage: async () => {},
+    confirmProjectApproval: async () => { throw new Error('Open Orbit to review project tracker permissions.') },
+  })
+  return { sessions, managed, completion: sessionCompletion(db, broadcast, options.terminals) }
+}
+
+function registerIpc(db: DatabaseSync, supervisor: InstanceType<typeof RunSupervisor>, jobs: IpcJobs, options: IpcOptions) {
+  registerWindowIpc(db, supervisor, jobs, { ...options, ...sessionServices(db, supervisor, jobs, options) })
+}
 
 beforeEach(() => {
   handlers.clear()
@@ -79,6 +116,7 @@ beforeEach(() => {
   db = openDb(dbPath())
 })
 afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose()
   renderer.destroy()
   db.close()
   delete process.env['ORBIT_HOME']
@@ -190,6 +228,96 @@ describe('registerIpc before the launch check finishes', () => {
     } finally {
       waits.close()
     }
+  })
+
+  it('serves discovery and proposes a managed draft action with no window IPC registration', async () => {
+    renderer.destroy()
+    const { answerMcp } = await import('../../src/main/sessionTools/mcp')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const sup = supervisor()
+    const folder = join(root, 'work')
+    mkdirSync(folder)
+    const run = await sup.startRun('claude', { text: 'Summarize the export.', images: [] }, { folder: realpathSync(folder) })
+    const ready = deferred()
+    const waits = new TurnWaits(db, () => false)
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    const bind = vi.fn((tools: typeof bound) => { bound = tools })
+    const { managed } = sessionServices(db, sup, NO_JOBS, {
+      agents: AGENTS, ready: ready.promise, sessionTools: { waits, server: { bind } },
+    })
+    const changed = vi.fn()
+    const off = onBroadcast(changed)
+    try {
+      const lookup = answerMcp(run.id, { id: 1, method: 'tools/call',
+        params: { name: 'orbit_capabilities', arguments: { topic: 'managed agents' } } }, bound, 'dev')
+      const draft = bound.draft!(run.id, { name: 'Release check', instructions: 'Summarize release notes.' }, 'plan')
+      expect(changed).not.toHaveBeenCalled()
+      expect(managed.portable.list().drafts).toEqual([])
+      ready.resolve()
+      expect(JSON.stringify(await lookup)).toContain('request_managed_agent_action')
+      await expect(draft).resolves.toContain('Saved local draft')
+      const [saved] = managed.portable.list().drafts
+      const proposal = bound.managed!(run.id, 'request', {
+        id: saved.id, revision: saved.revision, bindingVersion: null, action: 'archive',
+      })
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ kind: 'managed-request', runId: run.id }))
+      const request = managed.conversation.conversation(run.id, true).request
+      expect(request).toMatchObject({ action: 'archive' })
+      expect(managed.portable.list().drafts).toHaveLength(1)
+      await managed.conversation.answer(run.id, request!.id, true)
+      await expect(proposal).resolves.toContain('accepted and applied')
+      expect(managed.portable.list().drafts).toEqual([])
+      expect(bind).toHaveBeenCalledOnce()
+      expect(handlers.size).toBe(0)
+    } finally {
+      off()
+      waits.close()
+    }
+  })
+
+  it('completes a session and tells its row without window IPC', async () => {
+    renderer.destroy()
+    const { runDoneMark } = await import('../../src/main/store/runs')
+    const sup = supervisor()
+    const run = await sup.startRun('claude', { text: 'Summarize the export.', images: [] }, { folder: root })
+    const notify = vi.fn()
+    const closeIdle = vi.fn(async () => {})
+    const completion = sessionCompletion(db, notify, { closeIdle })
+    const before = runDoneMark(db, run.id)!
+    expect(before.doneAt).toBeNull()
+    completion.save([{ type: 'run', id: run.id }], true)
+    expect(runDoneMark(db, run.id)).toEqual({ doneAt: expect.any(String), doneRevision: before.doneRevision + 1 })
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'sessions', runIds: [run.id] })
+    expect(closeIdle).toHaveBeenCalledExactlyOnceWith(new Set(['run:' + run.id]))
+    expect(handlers.size).toBe(0)
+  })
+
+  it('starts one managed scheduler and owns its resume listener through disposal', () => {
+    const sessions = createSessionDeps(db, supervisor(), { ready: Promise.resolve(), broadcast })
+    const wakes = new Set<() => void>()
+    const onResume = vi.fn((wake: () => void) => {
+      wakes.add(wake)
+      return () => { wakes.delete(wake) }
+    })
+    const emit = vi.fn()
+    const runtime = createManagedRuntime(sessions, {
+      orbitHome, jobs: NO_JOBS, broadcast: emit, quitting: () => false, providersDetected: () => false,
+      requestsChanged: () => {}, onResume,
+    })
+    disposers.push(runtime.dispose)
+    const tick = vi.spyOn(runtime.runs, 'tick')
+    runtime.start()
+    runtime.start()
+    expect(tick).toHaveBeenCalledOnce()
+    expect(onResume).toHaveBeenCalledOnce()
+    expect(emit).toHaveBeenCalledExactlyOnceWith({ kind: 'managed' })
+    for (const wake of wakes) wake()
+    expect(tick).toHaveBeenCalledTimes(2)
+    runtime.dispose()
+    runtime.start()
+    expect(wakes.size).toBe(0)
+    expect(tick).toHaveBeenCalledTimes(2)
+    expect(onResume).toHaveBeenCalledOnce()
   })
 
   it('waits for launch before reading Orbit update status from the bound connector', async () => {
@@ -725,20 +853,35 @@ describe('IPC senders', () => {
 
 describe('hours channel', () => {
   it("holds a call until the launch's start is done, so the scan reads records with the shell's environment in", async () => {
-    let release!: () => void
-    const ready = new Promise<void>((r) => (release = r))
+    const ready = deferred()
     const weekHours = { agentMs: 0, previousAgentMs: 0, asOf: Date.UTC(2026, 10, 30), timeZone: 'UTC' }
     const hours = { get: vi.fn(async () => weekHours) }
-    // Only the hours channel is exercised here: the usage side is a stand-in.
-    registerUsageIpc({ snapshot: () => ({}) } as never, hours, ready)
+    registerUsageIpc({ snapshot: () => ({}) }, hours, ready.promise)
 
     const answer = handlers.get('orbit:hours:get')!(renderer.event)
-    await new Promise((r) => setTimeout(r, 20))
     expect(hours.get).not.toHaveBeenCalled()
-
-    release()
+    ready.resolve()
     await expect(answer).resolves.toEqual(weekHours)
-    expect(hours.get).toHaveBeenCalledTimes(1)
+    expect(hours.get).toHaveBeenCalledOnce()
+  })
+
+  it('does zero hours work for a page reloaded before launch is ready', async () => {
+    const ready = deferred()
+    const weekHours = { agentMs: 0, previousAgentMs: 0, asOf: Date.UTC(2026, 10, 30), timeZone: 'UTC' }
+    const hours = { get: vi.fn(async () => weekHours) }
+    const usage = { snapshot: vi.fn(() => ({})) }
+    registerUsageIpc(usage, hours, ready.promise)
+
+    const get = handlers.get('orbit:hours:get')!
+    const stale = get(renderer.event)
+    renderer.navigate()
+    renderer.commit()
+    expect(handlers.get('orbit:usage:get')!(renderer.event)).toEqual({})
+    ready.resolve()
+    await expect(stale).rejects.toThrow('Untrusted Orbit renderer')
+    expect(hours.get).not.toHaveBeenCalled()
+    await expect(get(renderer.event)).resolves.toEqual(weekHours)
+    expect(hours.get).toHaveBeenCalledOnce()
   })
 })
 
@@ -1066,7 +1209,7 @@ describe('outside session channels', () => {
     const codex = new FakeAdapter('codex')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const scan = vi.fn(async () => 0)
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, scanOutside: scan })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     upsertExternalSession(db, {
       provider: 'claude', nativeRef: '00000000-0000-4000-8000-00000000ab01', folder: '/Users/placeholder/fixture/outside', title: null,
@@ -1091,7 +1234,7 @@ describe('outside session channels', () => {
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sources: Object.values(REAL_SOURCES) })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     const row = (provider: 'claude' | 'codex', nativeRef: string) =>
       upsertExternalSession(db, { provider, nativeRef, folder: null, title: null, firstMessage: 'Placeholder', lastActivityAt: 1 }).id
@@ -1122,7 +1265,7 @@ describe('outside session channels', () => {
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
     const release = vi.spyOn(sup, 'releaseWhenIdle')
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sources: Object.values(REAL_SOURCES) })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     const ref = '00000000-0000-4000-8000-000000000203'
     const run = boardRun(db, { provider: 'claude' })
@@ -1616,7 +1759,7 @@ describe('outside session channels', () => {
     const openExternal = vi.mocked(shell.openExternal)
     openExternal.mockClear()
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sources: Object.values(REAL_SOURCES) })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     type Listed = { todos: { id: string; text: string; state: string; createdBy: string; source: { opens: boolean } | null; lastEvent: { id: string; by: string } | null }[] }
 
@@ -1769,7 +1912,7 @@ describe('orbit:search', () => {
 describe('Tasks channels', () => {
   const setup = (runner?: { tell: ReturnType<typeof vi.fn>; status: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, forYou: () => runner as never })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, forYou: () => runner as never })
     return (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
   }
 
@@ -2127,7 +2270,7 @@ describe('session channels', () => {
     const claude = new FakeAdapter('claude')
     const codex = new FakeAdapter('codex')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ }, watches })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, watches })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     return { call, claude, codex, watches }
   }
@@ -2436,7 +2579,7 @@ describe('session channels', () => {
     recordChange = (event) => sent.push(event)
     try {
       const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-      registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: Object.values(REAL_SOURCES), replies: {}, readUsage: NO_USAGE_READ } })
+      registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sources: Object.values(REAL_SOURCES) })
       const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
       const codexRun = (await call('orbit:sessions:start', { ...VALID(root), provider: 'codex', model: 'gpt-6.2-sol' })) as { id: string }
       setNativeRef(db, codexRun.id, '019a0000-0000-7000-8000-00000000cd01')
@@ -3086,7 +3229,7 @@ describe('image attachment channels', () => {
     const codex = new FakeAdapter('codex')
     const dot = new FakeAdapter('dot')
     const sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot }, () => {})
-    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, outside: { scan: async () => 0, sources: [], replies: {}, readUsage: NO_USAGE_READ } })
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     return { call, claude, codex, dot, sup }
   }
@@ -3261,35 +3404,57 @@ describe('orbit:revealLink', () => {
 })
 
 describe('registerUpdateIpc', () => {
-  it('gives the running version and the updater’s state, checks and installs through it', async () => {
+  const empty = { ready: null, downloading: null, failed: null }
+  const staged = { ready: '0.2.0', downloading: null, failed: null }
+  type WindowUpdater = Pick<Updater, 'state' | 'checkNow' | 'install'>
+
+  it('keeps version and state immediate while actions wait for startup and the packaged updater', async () => {
+    const startup = deferred()
+    const loading = deferred<WindowUpdater>()
+    const load = vi.fn(() => loading.promise)
+    const onError = vi.fn()
+    const access = createUpdateAccess(startup.promise, load, onError)
+    registerUpdateIpc('0.1.18', access)
+
+    const invoke = (channel: string) => handlers.get('orbit:update:' + channel)!(renderer.event)
+    const checked = invoke('check')
+    const installed = invoke('install')
+    expect(invoke('version')).toBe('0.1.18')
+    expect(invoke('state')).toEqual(empty)
+    expect(load).not.toHaveBeenCalled()
+
+    startup.resolve()
+    await startup.promise
+    expect(load).toHaveBeenCalledOnce()
+    expect(invoke('state')).toEqual(empty)
+
+    const checkNow = vi.fn(async () => staged)
     const install = vi.fn()
-    const checkNow = vi.fn(async () => ({ ready: null, downloading: '0.3.0', failed: null }))
-    registerUpdateIpc('0.1.18', async () => ({ state: () => ({ ready: '0.2.0', downloading: null, failed: null }), checkNow, install }))
-    expect(await handlers.get('orbit:update:version')!(renderer.event)).toBe('0.1.18')
-    expect(await handlers.get('orbit:update:state')!(renderer.event)).toEqual({ ready: '0.2.0', downloading: null, failed: null })
-    expect(await handlers.get('orbit:update:check')!(renderer.event)).toEqual({ ready: null, downloading: '0.3.0', failed: null })
-    expect(checkNow).toHaveBeenCalledTimes(1)
-    await handlers.get('orbit:update:install')!(renderer.event)
-    expect(install).toHaveBeenCalledTimes(1)
+    loading.resolve({ state: () => staged, checkNow, install })
+    await expect(checked).resolves.toEqual(staged)
+    await installed
+    expect(checkNow).toHaveBeenCalledOnce()
+    expect(install).toHaveBeenCalledOnce()
+    expect(invoke('state')).toEqual(staged)
+    expect(onError).not.toHaveBeenCalled()
   })
 
-  it('has nothing downloaded and refuses to check or install without an updater (not the packaged app)', async () => {
-    registerUpdateIpc('0.1.18', async () => null)
-    expect(await handlers.get('orbit:update:version')!(renderer.event)).toBe('0.1.18')
-    expect(await handlers.get('orbit:update:state')!(renderer.event)).toEqual({ ready: null, downloading: null, failed: null })
+  it('has nothing downloaded and refuses to check or install immediately on an unsupported build', async () => {
+    const startup = deferred()
+    registerUpdateIpc('0.1.18', createUpdateAccess<WindowUpdater>(startup.promise, undefined, vi.fn()))
+    expect(handlers.get('orbit:update:version')!(renderer.event)).toBe('0.1.18')
+    expect(handlers.get('orbit:update:state')!(renderer.event)).toEqual(empty)
     await expect(handlers.get('orbit:update:check')!(renderer.event)).rejects.toThrow('Updates are off in this copy of Orbit')
     await expect(handlers.get('orbit:update:install')!(renderer.event)).rejects.toThrow('Updates are off in this copy of Orbit')
   })
 
-  it('a check asked for while the updater still loads waits for it, rather than refusing', async () => {
-    let load: (u: Pick<Updater, 'state' | 'checkNow' | 'install'>) => void = () => {}
-    const loading = new Promise<Pick<Updater, 'state' | 'checkNow' | 'install'>>((resolve) => (load = resolve))
-    registerUpdateIpc('0.1.18', () => loading)
-    const answer = handlers.get('orbit:update:check')!(renderer.event)
-    const checkNow = vi.fn(async () => ({ ready: null, downloading: null, failed: null }))
-    load({ state: () => ({ ready: null, downloading: null, failed: null }), checkNow, install: vi.fn() })
-    expect(await answer).toEqual({ ready: null, downloading: null, failed: null })
-    expect(checkNow).toHaveBeenCalledTimes(1)
+  it('reports an updater load failure and settles waiting actions', async () => {
+    const failure = new Error('Updater failed to load')
+    const onError = vi.fn()
+    registerUpdateIpc('0.1.18', createUpdateAccess<WindowUpdater>(Promise.resolve(), async () => { throw failure }, onError))
+    await expect(handlers.get('orbit:update:check')!(renderer.event)).rejects.toThrow('Updates are off in this copy of Orbit')
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure)
+    expect(handlers.get('orbit:update:state')!(renderer.event)).toEqual(empty)
   })
 })
 

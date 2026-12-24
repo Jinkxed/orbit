@@ -4,7 +4,7 @@ import { isTicketId, type Found, type LinearTicket, type TicketFinds, type Ticke
 import type { Provider } from '../../shared/types'
 import { isIssueUrl } from '../tickets/parse'
 import type { SessionRef } from './scans'
-import { afterCommit, groupBy, stmt, transaction } from './db'
+import { afterCommit, groupBy, stmt, transaction } from './sqlite'
 
 // A session can report a change to another session's ticket. Capture its owner before a move can replace it.
 function noteOwner(db: DatabaseSync, id: string, updated?: SessionRef[]): void {

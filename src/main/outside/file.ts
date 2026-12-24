@@ -21,16 +21,16 @@ import { hasManagedReview } from '../managedRequests'
 import type { ProviderHistory } from '../providers/types'
 import { dropCard } from '../store/board'
 import { costOfSession, costsBySession, rowCost, runCost } from '../store/costs'
-import { iso, stmt, transaction } from '../store/db'
 import { getExternalSession, listExternalSessions, markDismissed, markFiled, outsideWaitingReason, outsideWaitsOnChad } from '../store/external'
-import type { ExternalSession } from '../store/external'
 import { gitProgressByFolder, gitProgressOf } from '../store/gitProgress'
 import { shiftLinks } from '../store/shifts'
 import { createRun, getRun, listBoardRuns, refsOfSession, type TurnStep } from '../store/runs'
+import { iso, stmt, transaction } from '../store/sqlite'
 import { ticketsBySession, ticketsForSession } from '../store/tickets'
 import { openChecks } from '../store/todos'
 import { workFolderIn, workFolderOf, workFoldersByRef } from '../store/workFolders'
 import { applyRecord } from './observe'
+import { openWays } from './openWays'
 import { folderFields } from './worktree'
 import type { OpenWays, SessionLinks } from './sources/types'
 
@@ -56,7 +56,7 @@ export interface FileDeps {
   onClaimed?: () => void
 }
 
-export { sessionRefKey }
+export { openWays, sessionRefKey }
 
 /**
  * The board row of each tracked session by its sessionRefKey, in one query of ids and refs only: an outside session
@@ -446,15 +446,6 @@ export function dismissOutsideSession(db: DatabaseSync, id: string): void {
     const s = getExternalSession(db, id)
     if (s && markDismissed(db, id)) dropCard(db, sessionCardKey(s.provider, s.nativeRef))
   })
-}
-
-/**
- * How a session opens, by its provider's source and built only from stored ids: a link to its app (Claude desktop for
- * a session it has, by the desktop's own id; the Codex app for any Codex thread) and the command that resumes it in a
- * terminal; each null when its provider has no source or the session has none.
- */
-export function openWays(sources: SessionLinks[], s: Pick<ExternalSession, 'provider' | 'nativeRef' | 'desktopSessionId'>): OpenWays {
-  return sources.find((source) => source.provider === s.provider)?.open(s) ?? { url: null, resume: null }
 }
 
 /**

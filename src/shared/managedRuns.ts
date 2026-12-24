@@ -151,14 +151,4 @@ export type ManagedRequest = {
 }
 export type ManagedConversation = { drafts: ManagedDraft[]; request: ManagedRequest | null }
 
-export interface ManagedBridge {
-  conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
-  answer(runId: string, requestId: string, accept: boolean): Promise<void>
-  state(draft: Revision, conversationRunId?: string): Promise<ManagedState>
-  chooseFolder(): Promise<string | null>
-  reviewFolder(folder: string): Promise<ManagedProject>
-  configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject?: ManagedProject): Promise<void>
-  schedule(draft: Revision, token: string, enabled: boolean): Promise<void>
-  runNow(draft: Revision, token: string): Promise<void>
-  resetSession(draft: Revision, token: string): Promise<void>
-}
+export type { ManagedBridge } from './agentBridge'

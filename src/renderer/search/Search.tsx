@@ -9,6 +9,7 @@ import {
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, Globe, ListTodo, MessageSquare } from 'lucide-react'
 import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { featureTarget } from './featureTargets'
 import { findCapabilities, type Capability, type CapabilityDestination } from '../../shared/capabilities'
 import { dueLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
@@ -202,8 +203,7 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
       return {
         label: named(<Compass size={14} aria-hidden />, entry.title),
         description: under(entry.purpose, entry.purpose),
-        count: entry.destination === 'tasks' || entry.destination === 'sites' || entry.destination === 'agents'
-          ? labels[entry.destination] : 'Settings',
+        count: featureTarget(entry.destination).label,
       }
     }
     case 'more':

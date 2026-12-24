@@ -8,7 +8,7 @@ import { unwrapDelegation } from '../providers/codex/delegation'
 import { withoutMemoryCitation } from '../providers/codex/memoryCitation'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import type { ProviderHistory, ProviderHistoryTurn } from '../providers/types'
-import { stmt, transaction } from '../store/db'
+import { stmt, transaction } from '../store/sqlite'
 import {
   jobsSessions,
   jobsText,

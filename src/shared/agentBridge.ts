@@ -1,0 +1,32 @@
+import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
+import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, Revision, TestResult } from './portableAgents'
+
+export interface ManagedBridge {
+  conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
+  answer(runId: string, requestId: string, accept: boolean): Promise<void>
+  state(draft: Revision, conversationRunId?: string): Promise<ManagedState>
+  chooseFolder(): Promise<string | null>
+  reviewFolder(folder: string): Promise<ManagedProject>
+  configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject?: ManagedProject): Promise<void>
+  schedule(draft: Revision, token: string, enabled: boolean): Promise<void>
+  runNow(draft: Revision, token: string): Promise<void>
+  resetSession(draft: Revision, token: string): Promise<void>
+}
+
+export interface PortableBridge {
+  managed?: ManagedBridge
+  /** Omit ids to discover drafts. A run update reads only its known agents. */
+  list(ids?: string[], mode?: 'status'): Promise<DraftList>
+  save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
+  history(id: string): Promise<AgentDraft[]>
+  archive(previous: Revision): Promise<void>
+  generate(request: string, model: string): Promise<AgentDefinition>
+  preview(definition: AgentDefinition, model: string): Promise<TestResult[]>
+  exportFile(definition: PortableDefinition): Promise<boolean>
+  importFile(): Promise<PortableDefinition | null>
+  openHost(host: Host): Promise<void>
+}
+
+export interface PortableAgentSurface {
+  portable?: PortableBridge
+}

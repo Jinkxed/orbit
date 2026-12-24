@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { ShiftSettings } from '../../src/renderer/ShiftSettings'
+import { ShiftSettings } from '../../src/renderer/settings/ShiftSettings'
 import { setDiscovered } from '../../src/shared/models'
 import { SHIFT_SETTINGS_KEY } from '../../src/shared/shifts'
 

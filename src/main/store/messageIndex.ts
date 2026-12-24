@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { searchTerms } from '../../shared/text'
 import { hasTrigram, messageExcerpt, recordedMessageText } from '../../shared/search'
 import type { NormalizedEvent, SessionHit } from '../../shared/types'
-import { stmt, transaction } from './db'
+import { stmt, transaction } from './sqlite'
 import { phrase } from './sessionIndex'
 import { getSetting, setSetting } from './settings'
 

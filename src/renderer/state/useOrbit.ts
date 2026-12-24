@@ -1,9 +1,9 @@
 import { latestRead } from './useBridgeRead'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   BoardLayout, NewTodo, OrbitBridge, OutsideRow, SendRequest, SessionHit, TaskGroup, TaskPassRate, Todo, TodoKind, TodoPatch, TodoSuggestion, KeptWorktree, RowRef, WorktreeCleanup,
 } from '../../shared/types'
-import { compareBoardRows, EMPTY_LAYOUT, pinnedOnBoard, oneRowPerCard } from '../../shared/board'
+import { pinnedOnBoard, oneRowPerCard } from '../../shared/board'
 import type { Attachment } from '../../shared/attachments'
 import type { StandingList } from '../../shared/standing'
 import type { SiteList } from '../../shared/sites'
@@ -17,6 +17,7 @@ import { settingsSectionOf } from '../../shared/navigate'
 import { initialHistory, visit, destination, moveVisits, replaceVisit } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, VoiceStart } from '../views'
+import { createBoardProjection } from '../board/boardProjection'
 import type { VictoryLap } from '../board/useVictoryLap'
 import { visibleReads } from './visibleReads'
 import { shareRows } from './shareRows'
@@ -91,14 +92,6 @@ function orderedReader<T>(read: () => Promise<T>, apply: (value: T) => void, fai
   }
 }
 
-/** Match listBoardRuns: a run's lastActivityAt is its last event or start, with equal times ordered by id. */
-function patchRows(old: OutsideRow[], ids: Set<string>, rows: OutsideRow[]): OutsideRow[] {
-  const previous = old.filter((row) => ids.has(row.id))
-  const patch = shareRows(previous, rows)
-  if (patch === previous) return old
-  return old.filter((row) => !ids.has(row.id)).concat(patch).sort(compareBoardRows)
-}
-
 /**
  * Whether another card still open on the board works in the same worktree as `row`: the board's own cards (one row per
  * card, a pinned card kept past its age) that are neither done nor aged off. `doneAt` holds when cards were marked done
@@ -131,8 +124,8 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
 
 /** What useOrbit tells its caller (the shell) when main asks it to show something (a link, the menu bar). */
 export interface OrbitHooks {
-  /** A session was asked for: it shows over anything covering the view, Settings included. */
-  onSession?(): void
+  /** An explicit visit dismisses Settings. Restoring a view or filing a held reply preserves it. */
+  onVisit?(): void
   /** A Settings page was asked for (Release notes, from the menu bar; the page a sending notice names), by its section. */
   onSettings?(section: string): void
 }
@@ -146,6 +139,8 @@ export interface OrbitHooks {
 const NONE_LEFT: readonly string[] = []
 
 export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
+  const hooksLatest = useRef(hooks)
+  hooksLatest.current = hooks
   const [ready, setReady] = useState(false)
   /** Main's launch has finished (bridge.launched): from then on a session's thread can be read. */
   const [launched, setLaunched] = useState(false)
@@ -175,16 +170,16 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Why main's launch failed. Kept apart too: the board's lists still answer then, and their refresh must not clear it.
   const [launchError, setLaunchError] = useState<string | null>(null)
-  const [outside, setOutside] = useState<OutsideRow[]>([])
-  /** Runs Orbit drives as board rows (kind 'run'). */
-  const [sessionRows, setSessionRows] = useState<OutsideRow[]>([])
+  const [projection] = useState(() => createBoardProjection(Date.now(), !document.hidden))
+  const boardRevision = useSyncExternalStore(projection.subscribe, projection.revision)
+  const outside = projection.source('outside')
+  const sessionRows = projection.source('run')
+  const boardLayout = projection.layout
   const refreshRunningRows = useRef<() => Promise<string[]>>()
   const [followUps, setFollowUps] = useState<{ todos: Todo[]; suggestions: TodoSuggestion[] }>({ todos: [], suggestions: [] })
   /** The live task groups and this week's screen pass rate. */
   const [tasks, setTasks] = useState<{ groups: TaskGroup[]; passRate: TaskPassRate }>({ groups: [], passRate: { ready: 0, screened: 0 } })
   const [forYouPaused, setForYouPaused] = useState<string | null>(null)
-  /** Chad's groups and pins on the board. */
-  const [boardLayout, setBoardLayout] = useState<BoardLayout>(EMPTY_LAYOUT)
   /**
    * Worktrees cards marked done left behind because removing them would lose work, with each card's row, oldest first.
    * The confirm asks about the first; a card marked done while it is open waits its turn.
@@ -251,7 +246,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       reads.request(load)
       return load
     }
-    const rowLoader = (list: (ids?: string[]) => Promise<OutsideRow[]>, setRows: typeof setOutside) => {
+    const rowLoader = (list: (ids?: string[]) => Promise<OutsideRow[]>, kind: OutsideRow['kind']) => {
       // Apply reads in order. While one is in flight, collect every changed run for one follow-up read.
       // A broad change or a failed read needs a complete snapshot before applying patches again.
       let reading: symbol | undefined
@@ -284,6 +279,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
           try {
             const rows = await list(changed && [...changed])
             if (!live || request !== reading) return
+            if (document.hidden) return defer()
             // A finished shift may age off an untouched card even while this read is in flight.
             if (changed && Date.now() >= linkExpiry) {
               full = true
@@ -291,7 +287,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
             }
             if (!changed) linkExpiry = Infinity
             for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
-            setRows((old) => changed ? patchRows(old, changed, rows) : shareRows(old, rows))
+            projection.updateRows(kind, rows, changed, Date.now())
             settle(readers, null)
           } catch (err) {
             if (!live || request !== reading) return
@@ -307,8 +303,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       }
       return { load, dispose: () => settle(waiting.length, null) }
     }
-    const { load: loadOutside, dispose: disposeOutside } = rowLoader((ids) => bridge.outside.list(ids), setOutside)
-    const { load: loadSessions, dispose: disposeSessions } = rowLoader((ids) => bridge.sessions.list(ids), setSessionRows)
+    const { load: loadOutside, dispose: disposeOutside } = rowLoader((ids) => bridge.outside.list(ids), 'outside')
+    const { load: loadSessions, dispose: disposeSessions } = rowLoader((ids) => bridge.sessions.list(ids), 'run')
     refreshRunningRows.current = async () => {
       const errors: string[] = []
       try {
@@ -336,7 +332,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     })
     const loadTaskGroups = listReader(() => bridge.tasks.groups(), (next) => setTasks((old) => keep(old, next)))
     const loadForYou = listReader(() => bridge.foryou.status(), (status) => setForYouPaused(status.paused))
-    const loadBoard = listReader(() => bridge.board.layout(), (next) => setBoardLayout((old) => keep(old, next)))
+    const loadBoard = listReader(() => bridge.board.layout(), (next) => projection.updateLayout(next, Date.now()))
     // While main launches, the lists above hold what the last quit left; its change events at the end of the launch
     // read them again, like any change.
     void bridge.launched().then(
@@ -374,7 +370,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       refreshRunningRows.current = undefined
       off()
     }
-  }, [bridge])
+  }, [bridge, projection])
 
   // Standing agents are read on every view, so the Agents tab's count holds what runs: what main holds when the window
   // opens (held(), which reads no store: asking for the list sooner than the first session scan would make main read
@@ -516,6 +512,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         setHistory((old) => moveVisits(old, from, key))
         if (selected.current !== from) return
       } else {
+        if (source !== 'replace') hooksLatest.current.onVisit?.()
         setHistory((old) => {
           if (typeof source === 'number') return { ...old, at: source }
           return source === 'replace' ? replaceVisit(old, key) : visit(old, key)
@@ -568,8 +565,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   // selectLatest keeps that to one take per load rather than one per selection change.
   const selectLatest = useRef(select)
   selectLatest.current = select
-  const hooksLatest = useRef(hooks)
-  hooksLatest.current = hooks
   useEffect(() => {
     if (!ready) return
     const take = (): void =>
@@ -583,7 +578,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         }
         const ref = sessionFromKey(key)
         if (ref) {
-          hooksLatest.current.onSession?.()
           await selectLatest.current(sessionView(ref))
         } else console.warn(`[orbit] ignored a link to ${key}: not a session key`)
       })
@@ -669,7 +663,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
 
   return {
     // Apply the stored layout and pane preferences before showing the restored view.
-    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready && threadWidth.ready && sessionSidebar.ready,
+    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready &&
+      (view.kind !== 'session' || (threadWidth.ready && sessionSidebar.ready)),
     /** Main's launch has finished; until then a session's thread is not read. */
     launched,
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
@@ -679,6 +674,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     remoteLeft,
     outside,
     sessionRows,
+    projection,
+    boardRevision,
     todos: followUps.todos,
     suggestions: followUps.suggestions,
     /** The live task groups, oldest first. */

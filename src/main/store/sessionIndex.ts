@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { hasTrigram } from '../../shared/search'
 import type { Provider, RunStatus } from '../../shared/types'
-import { stmt, transaction } from './db'
+import { stmt, transaction } from './sqlite'
 import { RUN_SESSION_JOIN } from './external'
 import { getSetting, setSetting } from './settings'
 

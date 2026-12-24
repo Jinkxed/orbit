@@ -1,7 +1,7 @@
 import { InputControlItem, Text, type TextTone } from '@orbit/design-system'
 import type { ReactNode } from 'react'
 import { HOST_COLOR, HostMark, type HostKey } from './board/brands'
-import styles from './Settings.module.css'
+import styles from './settings/Settings.module.css'
 
 /**
  * The row heading a band in Settings > Providers (an agent CLI's, or OpenRouter's): its mark in its host's colour, its

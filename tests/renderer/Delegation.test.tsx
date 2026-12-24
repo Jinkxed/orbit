@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { DelegationPanel } from '../../src/renderer/DelegationSettings'
+import { DelegationPanel } from '../../src/renderer/settings/DelegationSettings'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { everyAgent } from '../../src/shared/agents'
 import { DELEGATION_KEY, delegationRunKey, parseDelegation } from '../../src/shared/delegation'

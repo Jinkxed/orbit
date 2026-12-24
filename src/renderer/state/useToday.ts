@@ -17,23 +17,30 @@ const untilMidnight = (now: Date) => new Date(now.getFullYear(), now.getMonth(),
 export function useToday(): string {
   const [today, setToday] = useState(() => todayLocal())
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let backstop: ReturnType<typeof setInterval> | undefined
     const check = () => {
+      if (document.hidden) return
       setToday(todayLocal())
       clearTimeout(timer)
       timer = setTimeout(check, untilMidnight(new Date()))
     }
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') check()
-    }
-    timer = setTimeout(check, untilMidnight(new Date()))
-    const backstop = setInterval(check, BACKSTOP_MS)
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', check)
-    return () => {
+    const stop = () => {
       clearTimeout(timer)
       clearInterval(backstop)
-      document.removeEventListener('visibilitychange', onVisible)
+    }
+    const onVisibility = () => {
+      stop()
+      if (document.hidden) return
+      check()
+      backstop = setInterval(check, BACKSTOP_MS)
+    }
+    onVisibility()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', check)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('focus', check)
     }
   }, [])
