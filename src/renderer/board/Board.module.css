@@ -16,6 +16,8 @@
   gap: var(--padding-2xl);
   min-width: 0;
   overflow-x: auto;
+  /* Home owns vertical scrolling. A Done animation at the bottom must not open a second scrollbar. */
+  overflow-y: hidden;
 }
 
 /* The board scrolls sideways and therefore clips vertically. Leave room for session actions even on a short board. */
@@ -33,6 +35,7 @@
 
 .stripButton {
   display: flex;
+  min-width: var(--size-height-standard-xs);
   flex-direction: column;
   align-items: center;
   gap: var(--gap-lg);
@@ -162,6 +165,11 @@
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
   outline-offset: var(--border-width-thick);
   border-radius: var(--border-radius-2xs);
+}
+
+/* The strip sits against the scroll edge, so keep its keyboard ring inside the button. */
+.stripButton:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-thick));
 }
 
 /* Every card's title is one line; the full text is its tooltip. It never outgrows the button or row holding it: in a
@@ -587,6 +595,8 @@
 }
 
 .folded {
+  /* Keep both counts out of the grid's width calculation, even when another digit appears. */
+  width: var(--size-height-standard-xs);
   display: flex;
   flex-direction: column;
   gap: var(--padding-xl);

@@ -1,7 +1,7 @@
 import { Button, HoverTooltip, Tag, Text, VisuallyHidden } from '@orbit/design-system'
 import { Check, PanelLeftClose, PanelLeftOpen, Pin } from 'lucide-react'
 import { useId } from 'react'
-import type { ReactNode } from 'react'
+import type { MouseEventHandler, ReactNode, Ref } from 'react'
 import { rowTitle, type BoardColumn, type Placement } from '../../shared/outside'
 import type { OutsideApprovalResult } from '../../shared/outsideApproval'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
@@ -166,15 +166,15 @@ export function DoneCheck({
 export function FoldButton({
   label,
   folded = false,
-  autoFocus,
+  buttonRef,
   className,
   onClick,
 }: {
   label: string
   folded?: boolean
-  autoFocus?: boolean
+  buttonRef?: Ref<HTMLButtonElement>
   className?: string
-  onClick(): void
+  onClick: MouseEventHandler<HTMLButtonElement>
 }) {
   return (
     // `className` places the wrapper, so the tooltip opens where the button sits.
@@ -186,7 +186,7 @@ export function FoldButton({
         startIcon={folded ? <PanelLeftOpen /> : <PanelLeftClose />}
         aria-label={label}
         aria-expanded={!folded}
-        autoFocus={autoFocus}
+        ref={buttonRef}
         onClick={onClick}
       />
     </HoverTooltip>
@@ -287,20 +287,20 @@ export function ColumnHead({
 /**
  * A board column folded to a strip at the left: its expand icon, icon and count stacked, then its name turned to run
  * up the strip, and nothing else. The whole strip is one button that unfolds it; the column keeps its region name and
- * the button describes itself by the count. autoFocus takes the keyboard when the strip replaces the collapse button.
+ * the button describes itself by the count.
  */
 export function FoldedColumn({
   icon,
   label,
   count,
-  autoFocus,
+  buttonRef,
   onExpand,
 }: {
   icon: ReactNode
   label: string
   count: number
-  autoFocus?: boolean
-  onExpand(): void
+  buttonRef?: Ref<HTMLButtonElement>
+  onExpand: MouseEventHandler<HTMLButtonElement>
 }) {
   const expand = `Expand ${label}`
   const countId = useId()
@@ -313,7 +313,7 @@ export function FoldedColumn({
           aria-label={expand}
           aria-describedby={countId}
           aria-expanded={false}
-          autoFocus={autoFocus}
+          ref={buttonRef}
           onClick={onExpand}
         >
           <PanelLeftOpen size={14} aria-hidden />

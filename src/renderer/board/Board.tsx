@@ -1,7 +1,7 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { History, ListTodo } from 'lucide-react'
 import { HoverTooltip, Text } from '@orbit/design-system'
-import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { arrangeBoard, EMPTY_LAYOUT, groupCardKey, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
@@ -150,11 +150,23 @@ export function Board({
 }: BoardProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   const previousFolded = fold?.collapsed === true
-  // After Chad folds or unfolds, the control that replaces the one he pressed takes the keyboard, so focus is not lost.
-  const [refocus, setRefocus] = useState(false)
-  const setFolded = (next: boolean) => {
-    setRefocus(true)
-    fold?.onChange(next)
+  // A click chooses whether to transfer focus. On rollback, follow focus only if its drawer disappears.
+  const foldButton = useRef<HTMLButtonElement | null>(null)
+  const refocus = useRef<boolean | null>(null)
+  const foldRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) {
+      const drawer = foldButton.current?.closest(`.${styles.folded}, .${styles.column}`)
+      refocus.current ??= drawer?.contains(document.activeElement) ?? false
+    } else {
+      if (refocus.current) button.focus()
+      refocus.current = null
+    }
+    foldButton.current = button
+  }, [])
+  const toggleFold = (event: MouseEvent<HTMLButtonElement>, showTasks = false) => {
+    refocus.current = event.detail === 0
+    if (previousFolded) tasks?.select(showTasks)
+    fold?.onChange(!previousFolded)
   }
   // Filter whole families before grouping, using the same ownership mark as the session card.
   const ownHostFilter = useHostFilter()
@@ -251,16 +263,12 @@ export function Board({
           const drawer = previous ? tasks : undefined
           const label = drawer?.selected ? 'Tasks' : col.label
           if (previous && previousFolded) {
-            const expand = (showTasks: boolean) => {
-              drawer?.select(showTasks)
-              setFolded(false)
-            }
             return (
               <div key={col.column} className={styles.folded}>
                 <FoldedColumn icon={<ColumnIcon column="previous" />} label={col.label} count={inColumn.length}
-                  autoFocus={refocus && !drawer?.selected} onExpand={() => expand(false)} />
+                  buttonRef={drawer?.selected ? undefined : foldRef} onExpand={toggleFold} />
                 {drawer && <FoldedColumn icon={<ListTodo size={14} aria-hidden />} label="Tasks" count={drawer.count}
-                  autoFocus={refocus && drawer.selected} onExpand={() => expand(true)} />}
+                  buttonRef={drawer.selected ? foldRef : undefined} onExpand={(event) => toggleFold(event, true)} />}
               </div>
             )
           }
@@ -269,7 +277,7 @@ export function Board({
             i === BOARD_COLUMNS.length - 1 ? (
               <AgentFilters {...filters} />
             ) : fold && previous ? (
-              <FoldButton label={`Collapse ${label}`} autoFocus={refocus} onClick={() => setFolded(true)} />
+              <FoldButton label={`Collapse ${label}`} buttonRef={foldRef} onClick={toggleFold} />
             ) : undefined
           return (
             <section key={col.column} aria-label={label} className={styles.column}>

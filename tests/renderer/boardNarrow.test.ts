@@ -22,6 +22,11 @@ const board = read('Board.module.css')
 const side = read('sideSessions.module.css')
 
 describe('board cards stay inside their column track', () => {
+  it('keeps the grid width steady through the Done animation and folded count changes', () => {
+    expect(rule(board, '.board')).toMatch(/overflow-y:\s*hidden/)
+    expect(rule(board, '.folded')).toMatch(/^\s*width:\s*var\(--size-height-standard-xs\)/m)
+  })
+
   it('reserves room for the scrollbar before side sessions expand', () => {
     expect(rule(read('../App.module.css'), '.boardScroll:has(> [data-home-board])')).toMatch(/scrollbar-gutter:\s*stable/)
   })

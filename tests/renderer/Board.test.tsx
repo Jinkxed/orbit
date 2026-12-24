@@ -1314,8 +1314,8 @@ describe('Board folds Previous work away', () => {
     outsideRow({ id: 'dm', title: 'Data migration', lastTurn: 'in_progress', processRunning: true }),
   ]
   // The shell holds the fold (usePreviousFold) and hands it to the board; this stands in for the shell.
-  function Folding({ settings }: { settings: ReturnType<typeof memorySettings> }) {
-    return <BoardOf outside={rows} fold={usePreviousFold(settings)} />
+  function Folding({ settings, tasks }: { settings: ReturnType<typeof memorySettings>; tasks?: BoardProps['tasks'] }) {
+    return <BoardOf outside={rows} fold={usePreviousFold(settings)} tasks={tasks} />
   }
 
   it('shares the column without another read, closes a task in place and opens either view from the strip', async () => {
@@ -1503,6 +1503,20 @@ describe('Board folds Previous work away', () => {
     expect(within(previous()).getByRole('button', { name: 'Collapse Previous work' })).toHaveFocus()
   })
 
+  it('does not transfer focus on pointer clicks, even after a keyboard fold', async () => {
+    const bridge = createFixtureBridge({ outside: rows, settings: { 'ui.selected': 'board' } })
+    render(<App bridge={bridge} />)
+    const button = (name: string) => screen.getByRole('button', { name })
+    fireEvent.click(await screen.findByRole('button', { name: 'Collapse Previous work' }), { detail: 0 })
+    expect(button('Expand Previous work')).toHaveFocus()
+    for (const label of ['Tasks', 'Previous work']) {
+      fireEvent.click(button(`Expand ${label}`), { detail: 1 })
+      expect(button(`Collapse ${label}`)).not.toHaveFocus()
+      fireEvent.click(button(`Collapse ${label}`), { detail: 1 })
+      expect(button(`Expand ${label}`)).not.toHaveFocus()
+    }
+  })
+
   it('a fold picked before the stored setting arrives is kept', async () => {
     let answer: (v: string | null) => void = () => {}
     const settings = memorySettings()
@@ -1514,14 +1528,27 @@ describe('Board folds Previous work away', () => {
     expect(within(previous()).getByRole('button', { name: 'Expand Previous work' })).toBeInTheDocument()
   })
 
-  it('a failed save puts the column back as it was and says so', async () => {
-    const settings = memorySettings()
-    settings.set.mockRejectedValueOnce(new Error('disk full'))
-    render(<Folding settings={settings} />)
-    await waitFor(() => expect(settings.get).toHaveBeenCalled())
-    fireEvent.click(within(previous()).getByRole('button', { name: 'Collapse Previous work' }))
+  it.each([
+    ['Collapse Previous work', 'Expand Previous work'],
+    ['Collapse Previous work', 'Expand Tasks'],
+    ['Collapse Previous work', 'Elsewhere'],
+    ['Expand Tasks', 'Show Tasks'],
+  ] as const)('a failed %s preserves keyboard focus from %s', async (action, target) => {
+    const expanding = action === 'Expand Tasks'
+    const settings = memorySettings(expanding ? { 'ui.board.previousCollapsed': '1' } : {})
+    let fail!: (error: Error) => void
+    settings.set.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject }))
+    const tasks = { selected: expanding, select: vi.fn(), count: 1, content: null }
+    render(<><Folding settings={settings} tasks={tasks} /><button>Elsewhere</button></>)
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    expect(screen.getByRole('button', { name: expanding ? 'Collapse Tasks' : 'Expand Previous work' })).toHaveFocus()
+    const focused = screen.getByRole('button', { name: target })
+    focused.focus()
+    fail(new Error('disk full'))
     expect(await screen.findByRole('alert')).toHaveTextContent('disk full')
-    expect(within(previous()).getByRole('button', { name: 'Collapse Previous work' })).toBeInTheDocument()
+    const restored = screen.getByRole('button', { name: action })
+    expect(restored).toBeInTheDocument()
+    expect(target === 'Elsewhere' ? focused : restored).toHaveFocus()
   })
 })
 
