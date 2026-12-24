@@ -1,12 +1,14 @@
 import { connector as profile } from '../main/plugins/sampleConnector'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { Profiler } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import sample from '../../examples/session-shortcut/manifest.json'
 import { officialPlugins, type PluginCatalog } from '../../src/shared/plugins/catalog'
 import { pluginKey, type InstalledPlugin, type PluginPreview } from '../../src/shared/plugins/install'
 import type { PluginSettingsBridge } from '../../src/shared/plugins/install'
 import { PluginSettings } from '../../src/renderer/plugins/PluginSettings'
 import { PROJECT_GRANTS } from '../../src/shared/plugins/manifest'
+import type { ChangeEvent } from '../../src/shared/types'
 
 const initial = {
   source: { repositoryId: '31', ownerId: '73', pluginId: sample.id },
@@ -22,7 +24,7 @@ const version2 = {
 }
 const installed: InstalledPlugin = { ...initial, enabled: true, rollbackVersion: null, hasSavedConnectorData: false }
 
-function setup(list: InstalledPlugin[] = [], catalog: PluginCatalog = { releases: {}, failed: [] }) {
+function setup(list: InstalledPlugin[] = [], catalog: PluginCatalog = { releases: {}, failed: [] }, rendered = vi.fn()) {
   const plugins: PluginSettingsBridge = {
     list: vi.fn(async () => list),
     inspectRelease: vi.fn(async () => ({ ...initial, token: 'review-one', action: 'install' as const })),
@@ -37,8 +39,19 @@ function setup(list: InstalledPlugin[] = [], catalog: PluginCatalog = { releases
     rollback: vi.fn(async () => [installed]),
     remove: vi.fn(async () => []),
   }
-  const bridge = { plugins, onChange: () => () => {} }
-  return { plugins, ...render(<PluginSettings bridge={bridge} />) }
+  let listener: ((event: ChangeEvent) => void) | undefined
+  const bridge = {
+    plugins,
+    onChange(callback: (event: ChangeEvent) => void) {
+      listener = callback
+      return () => { listener = undefined }
+    },
+  }
+  return {
+    plugins,
+    emit: (event: ChangeEvent) => listener?.(event),
+    ...render(<Profiler id="plugin-settings" onRender={rendered}><PluginSettings bridge={bridge} /></Profiler>),
+  }
 }
 
 describe('Settings → Plugins', () => {
@@ -289,4 +302,125 @@ it('requires the reviewed release to match the official catalog identity', async
   expect(await screen.findByRole('alert')).toHaveTextContent(/does not match/)
   expect(plugins.cancel).toHaveBeenCalledTimes(1)
   expect(plugins.confirm).not.toHaveBeenCalled()
+})
+
+describe('plugin purpose finder', () => {
+  const official = officialPlugins[0]
+  const officialKey = pluginKey(official.source)
+  const linear: InstalledPlugin = {
+    ...installed,
+    source: official.source,
+    manifest: { ...installed.manifest, id: official.source.pluginId, name: 'Guest title', connector: profile, grants: PROJECT_GRANTS },
+    details: { summary: 'Guest summary', description: 'Guest description' },
+    trust: { status: 'local', changes: [] },
+  }
+
+  const search = (value: string) => {
+    const input = screen.getByRole('searchbox', { name: 'Find a plugin by purpose' })
+    input.focus()
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value } })
+    return within(screen.getByRole('list', { name: 'Matching plugins' }))
+  }
+
+  it('finds an official plugin with no installations and keeps install review explicit', async () => {
+    const { plugins } = setup([], { releases: { [officialKey]: { version: '1.0.0', url: initial.url } }, failed: [] })
+    vi.mocked(plugins.inspectRelease).mockResolvedValueOnce({ ...linear, token: 'catalog-review', action: 'install' })
+    await screen.findByText('No plugins installed.')
+    const matches = search('link issue')
+    expect(matches.getByRole('listitem')).toHaveTextContent('Available to review')
+    expect(matches.getByRole('listitem')).toHaveTextContent('Link a session to a Linear issue from Home.')
+    expect(plugins.list).toHaveBeenCalledTimes(1)
+    expect(plugins.catalog).toHaveBeenCalledExactlyOnceWith()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
+    const show = matches.getByRole('button', { name: 'Show plugin Linear for Orbit' })
+    show.focus()
+    expect(show).toHaveFocus()
+    fireEvent.click(show, { detail: 0 })
+    const card = within(screen.getByRole('region', { name: 'Linear for Orbit' }))
+    expect(card.getByRole('button', { name: /^Linear for Orbit/ })).toHaveFocus()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
+    fireEvent.click(card.getByRole('button', { name: /Review install/ }))
+    expect(await screen.findByRole('region', { name: 'Release review' })).toBeVisible()
+    expect(plugins.confirm).not.toHaveBeenCalled()
+  })
+
+  it('prefers an enabled match, keeps connector access unverified and uses official copy', async () => {
+    const privatePlugin: InstalledPlugin = {
+      ...installed,
+      source: { ...installed.source, repositoryId: '37' },
+      manifest: { ...installed.manifest, name: 'Private shortcut' },
+      privateRelease: true,
+    }
+    const { plugins, emit } = setup([{ ...linear, enabled: false }, privatePlugin, installed])
+    await screen.findByText(/1\.0\.0 · Disabled/)
+    const matches = search('plugin tab')
+    expect(matches.getAllByRole('heading').map((heading) => heading.textContent)).toEqual(['Session shortcut', official.name])
+    expect(matches.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Ready to use'),
+      expect.stringContaining('Disabled'),
+    ])
+    vi.mocked(plugins.list).mockResolvedValueOnce([linear, privatePlugin, installed])
+    await act(async () => emit({ kind: 'plugins' }))
+    expect(matches.getAllByRole('listitem')[0]).toHaveTextContent('Enabled · Connection unverified')
+    expect(matches.getAllByRole('listitem')[0]).toHaveTextContent(official.name)
+    expect(matches.queryByText(/Guest/)).toBeNull()
+    expect(plugins.setEnabled).not.toHaveBeenCalled()
+    expect(plugins.reviewInstalled).not.toHaveBeenCalled()
+    expect(plugins.inspectRelease).not.toHaveBeenCalled()
+  })
+
+  it('reports an empty release result only after the manual check finishes', async () => {
+    const { plugins } = setup()
+    const check = await screen.findByRole('button', { name: 'Check for release' })
+    let finish!: (catalog: PluginCatalog) => void
+    vi.mocked(plugins.catalog).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    fireEvent.click(check)
+    expect(check).toBeDisabled()
+    expect(screen.queryByText(/No release yet/)).toBeNull()
+    await act(async () => finish({ releases: {}, failed: [] }))
+    expect(screen.getByText(/No release yet/)).toBeVisible()
+  })
+
+  it('keeps a newer manual catalog result when an earlier broadcast finishes late', async () => {
+    const { plugins, emit } = setup([installed])
+    await screen.findByText(/1\.0\.0 · Enabled/)
+    const key = pluginKey(initial.source)
+    let finish!: (catalog: PluginCatalog) => void
+    vi.mocked(plugins.catalog).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ releases: { [key]: { version: '1.1.0', url: version2.url } }, failed: [] })
+    act(() => emit({ kind: 'pluginCatalog' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+    const update = await screen.findByRole('button', { name: /Update available · 1.1.0/ })
+    await act(async () => finish({ releases: {}, failed: [] }))
+    expect(update).toBeVisible()
+  })
+
+  it('defers hidden broadcasts and skips rendering unchanged snapshots', async () => {
+    const rendered = vi.fn()
+    const catalog = { releases: {}, failed: [] }
+    const { plugins, emit } = setup([installed], catalog, rendered)
+    await screen.findByText(/1\.0\.0 · Enabled/)
+    search('plugin tab')
+    rendered.mockClear()
+
+    vi.mocked(plugins.list).mockResolvedValueOnce(structuredClone([installed]))
+    vi.mocked(plugins.catalog).mockResolvedValueOnce(structuredClone(catalog))
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    onTestFinished(() => hidden.mockRestore())
+    await act(async () => {
+      for (let i = 0; i < 2; i++) {
+        emit({ kind: 'plugins' })
+        emit({ kind: 'pluginCatalog' })
+      }
+    })
+    expect(plugins.list).toHaveBeenCalledTimes(1)
+    expect(plugins.catalog).toHaveBeenCalledTimes(1)
+    expect(rendered).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+    expect(plugins.list).toHaveBeenCalledTimes(2)
+    expect(plugins.catalog).toHaveBeenCalledTimes(2)
+    expect(rendered).not.toHaveBeenCalled()
+  })
 })

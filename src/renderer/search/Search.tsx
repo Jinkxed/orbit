@@ -6,9 +6,10 @@ import {
   Text,
   useRefs,
 } from '@orbit/design-system'
-import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Globe, ListTodo, MessageSquare } from 'lucide-react'
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, Globe, ListTodo, MessageSquare } from 'lucide-react'
 import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import { findCapabilities, type Capability, type CapabilityDestination } from '../../shared/capabilities'
 import { dueLabel } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
 import { SECTION_SHOWN, searchLists, type SearchLists } from '../../shared/search'
@@ -48,19 +49,21 @@ export interface SearchBarProps extends Partial<SearchLists> {
   onOpenSession(session: SessionHit): void
   /** A task, site or agent result was picked. */
   onLand(target: SearchTarget): void
+  onOpenCapability?(destination: CapabilityDestination): void
 }
 
 /** The sections, in screen order. */
 const labels = { sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
 type SectionId = keyof typeof labels
+type GroupId = SectionId | 'capabilities'
 const sectionIcons = { sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
 
-function SectionHeading({ section, onScope }: { section: Section; onScope(id: SectionId): void }) {
-  const Icon = sectionIcons[section.id]
+function SectionHeading({ id, label, onScope }: { id: SectionId; label: string; onScope(id: SectionId): void }) {
+  const Icon = sectionIcons[id]
   return (
-    <button type="button" className={styles.groupHead} aria-label={`Search ${labels[section.id]}`} onClick={() => onScope(section.id)}>
+    <button type="button" className={styles.groupHead} aria-label={`Search ${labels[id]}`} onClick={() => onScope(id)}>
       <Icon size={15} aria-hidden className={styles.category} />
-      {section.label}
+      {label}
       <ChevronRight size={14} aria-hidden />
     </button>
   )
@@ -84,10 +87,11 @@ type Item =
   | { kind: 'task'; task: TaskHit; target: SearchTarget }
   | { kind: 'site'; site: SiteHit; target: SearchTarget }
   | { kind: 'agent'; agent: AgentHit; target: SearchTarget }
-  | { kind: 'more'; section: SectionId; hidden: number }
+  | { kind: 'capability'; entry: Capability }
+  | { kind: 'more'; section: GroupId; hidden: number }
 
 interface Section {
-  id: SectionId
+  id: GroupId
   label: string
   /** Every result the section has, as its items. */
   all: Item[]
@@ -107,25 +111,26 @@ interface Answer extends SearchResults {
 
 const NO_RESULTS: SearchResults = { sessions: [], tasks: [], sites: [], agents: [] }
 
+function sectionOf(id: GroupId, label: string, all: Item[], expanded: ReadonlySet<GroupId>): Section {
+  const hidden = expanded.has(id) ? 0 : Math.max(0, all.length - SECTION_SHOWN)
+  const shown = hidden > 0 ? [...all.slice(0, SECTION_SHOWN), { kind: 'more' as const, section: id, hidden }] : all
+  return { id, label, all, shown }
+}
+
 /** Each section's results as items, in screen order; a section with none is left out. */
-function sectionsOf(results: ListHits, sessions: Item[], expanded: ReadonlySet<SectionId>): Section[] {
-  const kinds: { id: SectionId; label: string; all: Item[] }[] = [
-    { id: 'sessions', label: labels.sessions, all: sessions },
-    { id: 'tasks', label: labels.tasks, all: results.tasks.map((task) => ({ kind: 'task', task, target: { view: 'for-you', key: task.id } })) },
+function sectionsOf(results: ListHits, sessions: Item[], expanded: ReadonlySet<GroupId>): Section[] {
+  const kinds: { id: SectionId; all: Item[] }[] = [
+    { id: 'sessions', all: sessions },
+    { id: 'tasks', all: results.tasks.map((task) => ({ kind: 'task', task, target: { view: 'for-you', key: task.id } })) },
     {
       id: 'sites',
-      label: labels.sites,
       all: results.sites.map((site) => ({ kind: 'site', site, target: { view: 'sites', key: site.key, provider: site.provider } })),
     },
-    { id: 'agents', label: labels.agents, all: results.agents.map((agent) => ({ kind: 'agent', agent, target: { view: 'agents', key: agent.key } })) },
+    { id: 'agents', all: results.agents.map((agent) => ({ kind: 'agent', agent, target: { view: 'agents', key: agent.key } })) },
   ]
   return kinds
     .filter((k) => k.all.length > 0)
-    .map((k) => {
-      const hidden = expanded.has(k.id) ? 0 : Math.max(0, k.all.length - SECTION_SHOWN)
-      const shown = hidden > 0 ? [...k.all.slice(0, SECTION_SHOWN), { kind: 'more' as const, section: k.id, hidden }] : k.all
-      return { ...k, shown }
-    })
+    .map(({ id, all }) => sectionOf(id, labels[id], all, expanded))
 }
 
 /** A result's first line: its mark (a host, or a task's state) in the fixed box, then its name as stored. */
@@ -192,6 +197,15 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
         count: agent.lastRunAt ? formatAgo(agent.lastRunAt, now) : '',
       }
     }
+    case 'capability': {
+      const { entry } = item
+      return {
+        label: named(<Compass size={14} aria-hidden />, entry.title),
+        description: under(entry.purpose, entry.purpose),
+        count: entry.destination === 'tasks' || entry.destination === 'sites' || entry.destination === 'agents'
+          ? labels[entry.destination] : 'Settings',
+      }
+    }
     case 'more':
       return { label: <span className={styles.under}>Show {item.hidden} more</span>, count: '' }
   }
@@ -209,6 +223,8 @@ function itemKey(item: Item): string {
       return `site:${item.site.key}`
     case 'agent':
       return `agent:${item.agent.key}`
+    case 'capability':
+      return `capability:${item.entry.id}`
     case 'more':
       return `more:${item.section}`
   }
@@ -249,7 +265,7 @@ function useRecentSessions(rows: readonly OutsideRow[] | undefined) {
 }
 
 export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function SearchBar(
-  { search, cancelSearch, today, onOpenSession, onLand, boardRows, todos, sites, standing, initialScope, onDismiss },
+  { search, cancelSearch, today, onOpenSession, onLand, onOpenCapability, boardRows, todos, sites, standing, initialScope, onDismiss },
   ref,
 ) {
   // undefined follows the opener's live scope, null explicitly widens to all of Orbit.
@@ -266,7 +282,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   // The highlighted result by its key, so a list that comes back re-sorted (sessions worked) keeps the same one lit.
   const [activeKey, setActiveKey] = useState<string | null>(null)
   // The sections whose Show more was chosen, for the text in the field; new text folds them again.
-  const [expanded, setExpanded] = useState<ReadonlySet<SectionId>>(new Set())
+  const [expanded, setExpanded] = useState<ReadonlySet<GroupId>>(new Set())
   const listId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const changeScope = (next: SectionId | null) => {
@@ -313,7 +329,11 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const recent = !text && !folder && !family
   const recentSessions = useRecentSessions(recent && (!scope || scope === 'sessions') ? boardRows : undefined)
   const live = recent || !!family || !!answered
-  const sections = useMemo(() => {
+  const capabilityQuery = onOpenCapability && focused && visible && !scope ? text : ''
+  const capabilities = useMemo<Item[]>(() => capabilityQuery
+    ? findCapabilities(capabilityQuery).map((entry) => ({ kind: 'capability', entry }))
+    : [], [capabilityQuery])
+  const recordSections = useMemo(() => {
     if (family) return conversations(family, text)
     if (recent) {
       const sessions = recentSessions.map(({ row, key }): Item => ({ kind: 'session', session: sessionHit(row), recentKey: key }))
@@ -330,11 +350,14 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     const groups = sectionsOf(results, results.sessions.map((session) => ({ kind: 'session', session })), expanded)
     return typeof scope === 'string' ? groups.filter((s) => s.id === scope) : groups
   }, [family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope])
+  const sections = useMemo(() => capabilities.length
+    ? [...recordSections, sectionOf('capabilities', 'Capabilities', capabilities, expanded)]
+    : recordSections, [recordSections, capabilities, expanded])
   // The order on screen: each section's shown rows, so the keys follow this, not the index.
-  const items = useMemo<Item[]>(() => (live ? sections.flatMap((s) => s.shown) : []), [sections, live])
+  const items = useMemo(() => sections.flatMap((s) => live || s.id === 'capabilities' ? s.shown : []), [sections, live])
   const optionId = (i: number) => `${listId}-${i}`
   const drawn = sections.length > 0
-  const open = focused && (drawn || !!answered || !!family)
+  const open = visible && focused && (drawn || !!answered || !!family)
   const choosing = open && items.length > 0
   // The first result until one is picked out, or when the one picked out has left the list.
   const at = Math.max(0, items.findIndex((item) => itemKey(item) === activeKey))
@@ -344,7 +367,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' })
     // Not on every change to the items: an answer that comes again would pull a list Chad scrolls by wheel back to the active row.
-  }, [activeId, live])
+  }, [activeId, live, text])
 
   const choose = (item: Item) => {
     if (item.kind === 'more') {
@@ -360,6 +383,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     onDismiss?.(true)
     if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
     else if (item.kind === 'session') onOpenSession(item.session)
+    else if (item.kind === 'capability') onOpenCapability?.(item.entry.destination)
     else onLand(item.target)
   }
 
@@ -385,9 +409,9 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
 
   const now = Date.now()
   let shown = -1
-  const option = (item: Item) => {
+  const option = (item: Item, enabled: boolean) => {
     // An older text's result: drawn in place, but no option to choose until the new answer comes.
-    if (!live) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, now, today)} />
+    if (!enabled) return <MenuOption key={itemKey(item)} aria-disabled {...face(item, now, today)} />
     const i = ++shown
     return (
       <MenuOption
@@ -420,13 +444,14 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         onDismiss={() => onDismiss?.(false)}
         role="combobox"
         aria-label="Search"
-        aria-keyshortcuts="Meta+K"
+        aria-keyshortcuts="Meta+K Control+K"
         aria-expanded={open && drawn}
         aria-controls={open && drawn ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={activeId ?? undefined}
         placeholder={scope ? 'Search…' : 'Search Orbit…'}
-        title={scope ? `Search ${scopeLabel(scope)}` : 'Search sessions, tasks, sites and agents (Command K)'}
+        title={scope ? `Search ${scopeLabel(scope)}` : onOpenCapability
+          ? 'Search sessions, tasks, sites, agents and capabilities (Command K)' : 'Search sessions, tasks, sites and agents (Command K)'}
         autoComplete="off"
         spellCheck={false}
         value={query}
@@ -452,8 +477,13 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
           <DropdownMenuList id={listId} role="listbox" aria-label="Results" hidden={!drawn}>
             {sections.map((section) => (
               <div key={section.id} role="group" aria-label={section.label} className={styles.group}>
-                {!scope && <SectionHeading section={section} onScope={changeScope} />}
-                {section.shown.map((item) => option(item))}
+                {section.id === 'capabilities' ? (
+                  <div className={styles.groupLabel} aria-hidden>
+                    <Compass size={15} className={styles.category} />
+                    {section.label}
+                  </div>
+                ) : !scope && <SectionHeading id={section.id} label={section.label} onScope={changeScope} />}
+                {section.shown.map((item) => option(item, live || section.id === 'capabilities'))}
               </div>
             ))}
           </DropdownMenuList>

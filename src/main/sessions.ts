@@ -13,7 +13,7 @@ import { folderList, FOLDERS_NOT_LOCAL } from '../shared/extraFolders'
 import { TERMINAL_HOLDS } from '../shared/terminal'
 import { guardedPath } from '../shared/folderAccess'
 import { runLink } from '../shared/orbitLinks'
-import { PLUGIN_CONTEXT, sessionContextOf } from '../shared/orbitContext'
+import { PLUGIN_CONTEXT, sessionContextOf, withoutDelegation } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel, modelRoute } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_QUIET_MS, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
@@ -44,7 +44,7 @@ import { readThreadRecord, threadRecordRevision, type ThreadRecord } from './out
 import { WriterHeldError, type DeliveryGuard } from './providers/types'
 import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
-import { iso } from './store/db'
+import { iso, stmt } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
 import type { ExternalSession } from './store/external'
 import { appendEvent, dotRunOf, getRun, hasNewerTurnActivity, listOpenPendingForRun, openDeliveryMessage, recentUserMessages, runInstruction, runNotices, runTurnStep, setRunExtraFolders, type SentMessage } from './store/runs'
@@ -65,7 +65,7 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 export interface SessionsDeps {
   db: DatabaseSync
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
-    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
+    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
   sources: SessionSource[]
   contextualReplies?: ContextualReplies
   /** The home folder, for folders shown from ~. */
@@ -180,7 +180,10 @@ function sentWords(w: WaitingMessage, s: SentMessage): string | null {
   if (s.inbox) return sameReply(w.text, s.text) ? parseFileLines(w.text, 'end').text : null
   if (sameReply(w.text, s.text)) return w.text
   const words = parseFileLines(w.text, 'end').text
-  return words !== w.text && sameReply(words, s.text) ? words : null
+  if (words !== w.text && sameReply(words, s.text)) return words
+  // Claude records provider-only suffixes in the queue, after the typed text and before attached paths.
+  const typed = withoutDelegation(words)
+  return typed !== words && sameReply(typed, s.text) ? typed : null
 }
 
 /**
@@ -377,16 +380,19 @@ export async function startSession(
   }, isRecorded)
 }
 
-// Append the interview instructions only on the first turn. The provider transcripts hide Orbit context.
+// The provider transcripts hide Orbit context. Keep the opening stable for sessions already in the local log.
+const INTERVIEW_OPENER = '<orbit_context>\nOrbit agent interview. '
 const INTERVIEW = [
-  '<orbit_context>',
-  'Orbit agent interview. The message and attachments describe the agent to design. Do not perform that work.',
+  INTERVIEW_OPENER + 'The message and attachments describe the agent to design. Do not perform that work.',
   'Interview me one question at a time. Ask about one missing decision per turn, in plain chat. Skip anything I already answered.',
   'Clarify what should trigger the agent, what it may read, how to decide, who gets the result and what needs approval. Do not assume a schedule, provider or access.',
-  'If I am exploring options, show a concise draft and ask before saving. For a clear request to create a new agent or migrate an external one, save once with draft_agent without asking again. For an existing Orbit Managed agent, keep its ID and use the managed agent tools.',
-  'For requested setup, use the managed agent tools and projectFolder for the intended project. Show the proposed settings for composer approval. Never run the agent during this interview.',
-  'Reserve draft_pr_reviewer for standalone private read-only reviews of newly opened GitHub pull requests. Use draft_agent for new scheduled reviewers. Use no other tools during this interview.',
-  'Omit credentials, private examples, identifiers and chat history. If the save tool is unavailable, give me the draft here. Nothing is deployed.',
+  'If orbit_capabilities is listed, use it only for guidance relevant to the design. Look up {"id":"managed-history"} for continuity between checks and {"id":"managed-schedule"} for timing and run settings. A lookup grants no access or approval.',
+  'If I am exploring options, show a concise draft and ask before saving. For a clear request to create a new agent or migrate an external one, save once with draft_agent without asking again. Saving the draft grants no approval to run it. Leave the external job and its schedule alone.',
+  'Use list_managed_agents and read_managed_agent to find the current draft or existing agent by its saved ID. Use projectFolder for the intended project.',
+  'If setup is requested and request_managed_agent_action is listed, propose the model, working folder and timing in the composer for explicit approval. Propose configuration with enable: false. If the tool is unavailable, describe the proposed settings in chat. Never enable the schedule or run the job during the interview.',
+  'A first check or a fresh session after a detach or a model or folder change may have no earlier result. Plan to use native managed history and report gaps.',
+  'Reserve draft_pr_reviewer for standalone private read-only reviews of newly opened GitHub pull requests. Use draft_agent for new scheduled reviewers. Use only the relevant capability, draft and managed agent tools described above.',
+  'Omit credentials, private examples, identifiers and chat history. If the save tool is unavailable, give me the draft here.',
   '</orbit_context>',
 ].join('\n')
 
@@ -1101,6 +1107,21 @@ async function blockedPromptly(deps: SessionsDeps, named: readonly string[], key
   return answered.filter((_, i) => kept[i]).map((f) => f.name)
 }
 
+/** The interview instructions changed over time. The first message's trailing interview block stays out of the thread. */
+function withoutInterview(text: string): string {
+  if (!text.endsWith('\n</orbit_context>')) return text
+  const start = text.lastIndexOf('<orbit_context>')
+  return start >= 0 && text.startsWith(INTERVIEW_OPENER, start) ? text.slice(0, start).trimEnd() : text
+}
+
+/** Look only at the opening prompt. This works for an interview reopened after Orbit restarts. */
+export function isAgentInterview(db: DatabaseSync, runId: string): boolean {
+  const first = stmt(db, `SELECT json_extract(payload, '$.text') AS text FROM events
+    WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+    ORDER BY seq LIMIT 1`).get(runId)
+  return typeof first?.text === 'string' && withoutInterview(first.text) !== first.text
+}
+
 /** The user items for what Orbit sent a run, oldest first. */
 const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
   recentUserMessages(db, runId, Number.MAX_SAFE_INTEGER)
@@ -1108,7 +1129,7 @@ const sentItems = (db: SessionsDeps['db'], runId: string): ThreadItem[] =>
     .map((m, i) => ({
       kind: 'user',
       id: `sent-${i}`,
-      text: i === 0 && m.text.endsWith(INTERVIEW) ? m.text.slice(0, -INTERVIEW.length).trimEnd() : m.text,
+      text: i === 0 ? withoutInterview(m.text) : m.text,
       at: iso(m.at),
       ...withFiles(m.files ?? []),
     }))
@@ -1217,7 +1238,7 @@ function undeliveredField(db: DatabaseSync, runId: string): { delivery?: Undeliv
   const open = openDeliveryMessage(db, runId)
   if (!open) return {}
   const { seq, event, message } = open
-  return { delivery: { seq, text: message?.text ?? event.text, images: message?.images ?? [], canResend: event.resend !== 'none' } }
+  return { delivery: { seq, text: withoutInterview(message?.text ?? event.text), images: message?.images ?? [], canResend: event.resend !== 'none' } }
 }
 
 function outsideContextualReply(deps: SessionsDeps, s: ExternalSession, record: ThreadRecord | null, thread: Thread | null) {

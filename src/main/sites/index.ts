@@ -26,6 +26,7 @@ function compareSites(a: Site, b: Site): number {
 export interface SitesHub {
   /** Every reader's sites now, newest first, with each failing reader's problem. Never fetches. */
   list(): Promise<SiteList>
+  collectionHint?: SiteCollectionsReader['collectionHint']
   /**
    * The last list read, for search: read again (list) only when none is held, or a change since (a fetch that found
    * something, a session that published, a title or address changed) let it go.
@@ -106,6 +107,7 @@ export function sitesHub(
   }
   return {
     list: read,
+    collectionHint: collections?.collectionHint,
     lastList: () => last ?? read(),
     async refresh(force = false) {
       const results = await Promise.all(

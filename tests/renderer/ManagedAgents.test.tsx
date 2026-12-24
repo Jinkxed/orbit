@@ -478,6 +478,17 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   await click('Templates')
   const library = screen.getByRole('region', { name: 'Agent templates' })
   expect(within(library).getByText('Sales meeting prep')).toBeVisible()
+  for (const name of ['Product', 'Sales', 'Executive']) {
+    const group = within(library).getByRole('region', { name })
+    expect(within(group).getAllByRole('button')).toHaveLength(3)
+  }
+  for (const name of ["What's different today?", 'Decisions waiting on me', "Things I've delegated"]) {
+    await click(name)
+    expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Return a private report here.')
+    expect(screen.getByLabelText('Sources and scope')).toHaveValue('')
+    expect(screen.getByText('Install as draft').closest('button')).toBeDisabled()
+    await click('Back to templates')
+  }
   await click('Project change briefing')
   expect(screen.getByText(/A proposed delay/)).toBeVisible()
   expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Compare the latest project state')

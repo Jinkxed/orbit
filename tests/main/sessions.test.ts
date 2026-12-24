@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CAPABILITY_NOTICE } from '../../src/shared/orbitContext'
 import { parseCodexThread } from '../../src/main/outside/thread/codex'
 import { HousekeeperJobs } from '../../src/main/housekeeper-jobs'
 import type { Housekeeper, HousekeepingTask } from '../../src/main/housekeeping'
@@ -29,7 +30,7 @@ import type { Found, LinearTicket } from '../../src/shared/tickets'
 import { dbPath, forYouHome, scratchRoot } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { QueueUnavailableError } from '../../src/main/providers/codex/adapter'
-import { WriterHeldError } from '../../src/main/providers/types'
+import { StoppedBeforeSendError, WriterHeldError } from '../../src/main/providers/types'
 import {
   CLAUDE_HANDOFF_BUSY,
   CLAUDE_HANDOFF_TERMINAL,
@@ -289,6 +290,43 @@ it('frames the first answer as an interview and keeps the session title free of 
   expect(first).toContain('projectFolder for the intended project')
   expect(first).toContain('draft_agent')
   expect(first).toContain('Use draft_agent for new scheduled reviewers')
+  expect(first).toContain('If orbit_capabilities is listed')
+  expect(first).toContain('{"id":"managed-history"}')
+  expect(first).toContain('{"id":"managed-schedule"}')
+  expect(first).toContain('existing agent by its saved ID')
+  expect(first).toContain('Saving the draft grants no approval to run it. Leave the external job and its schedule alone.')
+  expect(first).toContain('request_managed_agent_action is listed')
+  expect(first).toContain('in the composer for explicit approval')
+  expect(first).toContain('Propose configuration with enable: false')
+  expect(first).toContain('Never enable the schedule or run the job during the interview.')
+})
+
+it('hides current and earlier interview instructions when a failed start has only its local log', async () => {
+  claude.startError = new Error('Synthetic launch failure')
+  const text = 'Draft a morning brief from release notes'
+  const current = await startSession(deps, { ...valid(), text, agentInterview: true })
+  const earlier = await sup.startRun('claude', msg(text), {
+    folder,
+    firstMessage: text + '\n\n<orbit_context>\nOrbit agent interview. Earlier instructions.\n</orbit_context>',
+  })
+  for (const run of [current, earlier]) {
+    const view = await sessionThread(deps, { type: 'run', id: run.id })
+    expect(view.thread?.items.filter(item => item.kind === 'user')).toEqual([
+      expect.objectContaining({ text }),
+    ])
+  }
+})
+
+it('shows only the user’s draft request when interview delivery is uncertain', async () => {
+  claude.startError = new StoppedBeforeSendError()
+  const text = 'Draft a morning brief from release notes'
+  const run = await startSession(deps, { ...valid(), text, agentInterview: true })
+  const view = await sessionThread(deps, { type: 'run', id: run.id })
+  expect(view.delivery).toMatchObject({ text, canResend: true })
+  expect(listEventsForRun(db, run.id).at(-1)).toMatchObject({
+    type: 'delivery.uncertain',
+    text: expect.stringContaining('If orbit_capabilities is listed'),
+  })
 })
 
 describe('extra folders', () => {
@@ -1298,6 +1336,14 @@ describe('sessionThread', () => {
     /** A record whose queue still holds `waiting`; the fake parser reads a `{ waiting }` line as the queue. */
     const setQueued = (ref: string, waiting: WaitingMessage) =>
       writeFileSync(recordOf(ref), [...THREAD.items, { waiting: [waiting] }].map((i) => JSON.stringify(i)).join('\n') + '\n')
+
+    it('matches a queued Claude reply carrying an update without displaying the provider suffix', async () => {
+      const run = await startSession(deps, valid())
+      await sup.continueRun(run.id, msg('Review the file'))
+      const waiting = waitingAt('Review the file')
+      setQueued(run.nativeRef!, { ...waiting, text: waiting.text + '\n\n' + CAPABILITY_NOTICE })
+      expect((await sessionThread(deps, { type: 'run', id: run.id })).queued).toEqual([waiting])
+    })
 
     it("shows on a run Orbit sent it into while Orbit's turn runs, and not once nothing can take it", async () => {
       const run = await startSession(deps, valid())

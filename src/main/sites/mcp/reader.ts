@@ -4,6 +4,7 @@
  * only Codex has it). refresh() reads them all again, read() answers from the last read, or from the saved copy (store)
  * before a launch's first. Orbit holds no credential: each CLI signs in itself.
  */
+import { SITES_REFRESH_AFTER_MS } from '../../../shared/sites'
 import { errorMessage } from '../../../shared/errors'
 import { type CollectionProblem, type CollectionSite, type McpSite, newestFirst, type SiteCli, type SiteCollection } from '../../../shared/siteCollections'
 import { oneLine } from '../../../shared/text'
@@ -126,6 +127,8 @@ function view(k: Known, shared: boolean): SiteCollection {
 export interface SiteCollectionsReader {
   /** Every collection from the last read, by label. */
   read(): SiteCollection[]
+  /** A recent contract match only. Never implies access to its contents or account. */
+  collectionHint?(provider: string, connector: boolean): boolean
   /** Why an installed CLI could not be read on the last read (it may have collections Orbit could not see). */
   problems(): CollectionProblem[]
   /**
@@ -343,6 +346,14 @@ export function siteCollectionsReader({
 
   return {
     read: () => views(known),
+    collectionHint(provider, connector) {
+      const time = now().getTime()
+      return !disposed && known.some(c => {
+        if (c.cli !== provider || (connector && !c.connector) || c.error || !c.readAt) return false
+        const age = time - Date.parse(c.readAt)
+        return age >= 0 && age < SITES_REFRESH_AFTER_MS
+      })
+    },
     problems: () => problems,
     savedAt: saved?.fetchedAt ?? null,
     refresh: (force) => fetches.refresh(force),

@@ -1,0 +1,103 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { ManagedRunControls } from '../../src/renderer/agents/ManagedRunControls'
+import { resolveCapability } from '../../src/shared/capabilities'
+import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
+
+vi.mock('../../src/shared/capabilities', async (importOriginal) => {
+  const catalog = await importOriginal<typeof import('../../src/shared/capabilities')>()
+  return { ...catalog, resolveCapability: vi.fn(catalog.resolveCapability) }
+})
+
+beforeEach(() => { vi.mocked(resolveCapability).mockClear() })
+
+function setup(instructions: string, binding: ManagedState['binding'] = null) {
+  const state: ManagedState = {
+    binding,
+    models: [
+      { provider: 'codex', id: 'fixture-model', label: 'Fixture Model', efforts: [] },
+      { provider: 'gemini', id: 'sample-model', label: 'Sample Model', efforts: [] },
+    ],
+    nextAt: null, timeZone: 'UTC', runId: null, busy: false, canRun: false, status: null, lastAt: null,
+    history: [], lastAttempt: null, error: null,
+  }
+  const api: ManagedBridge = {
+    conversation: vi.fn(), answer: vi.fn(), state: vi.fn(async () => state), chooseFolder: vi.fn(),
+    reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
+  }
+  const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn(() => () => {}) }
+  const rendered = render(<ManagedRunControls {...props} />)
+  return { api, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
+}
+
+const requirements = () => within(screen.getByRole('region', { name: 'Capability requirements' }))
+
+it('uses the current instructions and selected model to distinguish setup, unverified access and unsupported Chrome', async () => {
+  const instructions = 'Use Chrome and Google Drive for weekly checks. Compare with previous reports.'
+  const { api, rerender } = setup(instructions)
+  await screen.findByRole('region', { name: 'Capability requirements' })
+  expect(requirements().getByText(/Choose a schedule time or cron expression/)).toBeVisible()
+  expect(requirements().getByText(/A new conversation may have no previous report/)).toBeVisible()
+  expect(requirements().getAllByText(/Choose an available model/)).toHaveLength(2)
+  const choose = (name: string) => {
+    fireEvent.click(screen.getByRole('button', { name: /^Provider and model:/ }))
+    fireEvent.click(screen.getByRole('option', { name }))
+  }
+  choose('ChatGPT · Fixture Model')
+  expect(requirements().getByText(/Access unverified. Enable Chrome in Providers/)).toBeVisible()
+  expect(requirements().getByText(/Access unverified. Verify the selected account/)).toBeVisible()
+  choose('Gemini · Sample Model')
+  expect(requirements().getByText(/This provider does not support this Orbit feature/)).toBeVisible()
+  rerender('Summarize the report we receive every weekday. Run this only when I click Run now.')
+  expect(requirements().getByText(/Optional for manual runs/)).toBeVisible()
+  rerender('Summarize the weekly report whenever I run this manually.')
+  expect(screen.queryByRole('region', { name: 'Capability requirements' })).toBeNull()
+  rerender('Summarize the local notes.')
+  expect(screen.queryByRole('region', { name: 'Capability requirements' })).toBeNull()
+  expect(api.state).toHaveBeenCalledTimes(1)
+  expect(api.configure).not.toHaveBeenCalled()
+  expect(api.schedule).not.toHaveBeenCalled()
+  expect(api.runNow).not.toHaveBeenCalled()
+})
+
+it('uses the saved schedule and Slack screening without claiming either ran', async () => {
+  const { api } = setup('Summarize the matching messages.', {
+    provider: 'codex', model: 'fixture-model', folder: '/fixture/project', time: '09:00',
+    slackCheck: { channelId: 'C00000000', match: 'digest' }, approved: true, enabled: true, revision: 2, token: 'saved',
+  })
+  await screen.findByRole('region', { name: 'Capability requirements' })
+  expect(requirements().getByText(/Delivery unverified/)).toBeVisible()
+  expect(requirements().getByText(/Slack screening requires an authorized Codex connection/)).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '' } })
+  expect(requirements().getByText(/Complete the schedule settings/)).toBeVisible()
+  expect(requirements().getByText(/complete the Slack screening fields/)).toBeVisible()
+  expect(api.state).toHaveBeenCalledTimes(1)
+  expect(api.configure).not.toHaveBeenCalled()
+  expect(api.schedule).not.toHaveBeenCalled()
+})
+
+it('does no repeat requirements work for unchanged or hidden inputs', async () => {
+  const { api, rerender } = setup('Use Chrome.', {
+    provider: 'codex', model: 'fixture-model', folder: '/fixture/project', time: null,
+    approved: true, enabled: false, revision: 2, token: 'saved',
+  })
+  await screen.findByRole('region', { name: 'Capability requirements' })
+  expect(resolveCapability).toHaveBeenCalledTimes(1)
+  rerender('Use Chrome.')
+  expect(resolveCapability).toHaveBeenCalledTimes(1)
+
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  try {
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    rerender('Use the browser.')
+    expect(resolveCapability).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('region', { name: 'Capability requirements' })).toBeNull()
+    visibility.mockReturnValue('visible')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(requirements().getByText(/Verify browser tools/)).toBeVisible()
+    expect(resolveCapability).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(api.state).toHaveBeenCalledTimes(1))
+  } finally {
+    visibility.mockRestore()
+  }
+})

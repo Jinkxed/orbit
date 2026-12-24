@@ -78,6 +78,19 @@ For host changes follow [the boundary and testing checklist](docs/plugin-archite
 preload, portable declarations, examples and docs in sync. Check actual archives with `node --run plugin:check -- <zip> <tag>`.
 Keep synthetic fixtures here so normal Orbit tests work without another checkout or a live account.
 
+## Capability discovery
+
+Add each native workflow to `src/shared/capabilities.ts` with a stable ID, owner, purpose, search terms,
+destination, prerequisites, limits, approval kind and related IDs. Tool IDs match their MCP names. Advance
+the entry revision when its meaning changes. Add or remove its binding and schema together in
+`src/main/sessionTools/mcp.ts`. Review Gemini Auto permissions separately. Keep provider comparisons in
+`src/shared/providerFeatures.ts` and check the public website against the bundled catalog.
+
+Resolve from the caller's run and actual bindings. Return only reviewed metadata. Missing evidence stays
+unverified. Discovery never scans history, starts a provider, refreshes a catalog, requests approval or
+executes a workflow. Recheck live scope and authorization in the action itself. Test both an unavailable
+feature and a successful lookup in `tests/main/sessionTools/capabilities.test.ts`.
+
 ## Commands
 
 - `pnpm typecheck` and `node --run test` (vitest) are the verification floor for every change. Run the suite with
@@ -150,6 +163,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
   Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
+  Feature search and agent requirements skip unchanged work. Count reads and lookups in
+  `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
+  `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
   The portfolio defers changes while hidden and skips unchanged jobs (`tests/renderer/Agents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).
@@ -178,6 +194,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
   `tests/main/sessionTools/handoffs.test.ts`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
+- **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
+  Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
+  Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
+  `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
 - **A process start is counted.** Each one costs most of a second on Chad's Mac (see Commands), so work on a timer
   or on every change event shares a start already made or skips it. One alarm covers all pending reminders and idles
   with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot

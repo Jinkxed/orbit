@@ -20,6 +20,16 @@ The breadcrumb shows your path from Home or a shift brief to the session you’r
 
 Use **←** and **→** beside Pins to go back and forward across pages and sessions, including side sessions. The shortcuts are **⌥⌘[** and **⌥⌘]**.
 
+## Find an Orbit feature
+
+Press **⌘K** and describe the outcome you want, such as “weekly checks” or “previous reports”. Choose a result under **Capabilities** to open the relevant view. In **Settings › Providers**, use **Find a feature** to check support for a provider. In **Settings › Plugins**, search by purpose, such as “link issues”, then open the plugin to review its access.
+
+You can also ask a session how to do something in Orbit. A listed tool can still require approval. **Unverified** means Orbit cannot confirm access from the information it already has. If an older session is missing a new tool, reconnect or relaunch the session to refresh its tool list.
+
+For a recurring report, open **Agents › Templates**. Choose a starting point, edit the instructions and specify which sources the agent may use. **Install as draft** creates a separate copy each time. Review its project, model and permissions before approving a revision. Running it or enabling a schedule is a separate step.
+
+To compare reports, keep the same managed conversation. The first check, or a check after detaching or changing the model or project folder, may have no previous report. Start with a dated baseline when the earlier evidence is missing.
+
 ## Connect an iPhone
 
 Install [Orbit for iPhone from the App Store](https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180) on iOS 17 or later and update Orbit on your Apple silicon Mac running macOS 26 or later. Keep your Mac awake, connected to the network and running Orbit while you use the companion. Pairing works without an Orbit account.

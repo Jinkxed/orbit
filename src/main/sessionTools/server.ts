@@ -4,15 +4,12 @@ import { isRecord } from '../../shared/guards'
 import { isRunId } from '../keeper/protocol'
 import { sessionToolsSocketPath, unixSocketPath } from '../paths'
 import { listenUnixSocket, readFirstLine } from '../unixSocket'
-import { answerMcp, type SessionToolHandlers, type ToolCalls } from './mcp'
+import { answerMcp, exposedToolNames, sessionToolsInstructions, type SessionToolHandlers, type ToolCalls } from './mcp'
 
 /** The most one relayed message may be: a tool call carries a prompt, never more than this. */
 const MAX_MESSAGE_BYTES = 1_000_000
 /** A connection that has not sent its one line within this long is closed. */
 const LINE_MS = 10_000
-
-const notReady = (): Promise<never> => Promise.reject(new Error('Orbit is still starting; try again in a moment'))
-const NOT_READY: SessionToolHandlers = { start: notReady, send: notReady, wait: notReady, read: notReady, list: notReady, cost: notReady, notify: notReady }
 
 /**
  * The other end of every run's `orbit` MCP relay (launch.ts): each connection carries one line,
@@ -22,7 +19,7 @@ const NOT_READY: SessionToolHandlers = { start: notReady, send: notReady, wait: 
  */
 export class SessionToolsServer {
   private server: Server | null = null
-  private tools = NOT_READY
+  private tools?: SessionToolHandlers
   /** Each tool call under way, so the CLI's cancelling it ends it (callKey). */
   private readonly calls = new Map<string, AbortController>()
   private readonly log: (message: string) => void
@@ -49,6 +46,11 @@ export class SessionToolsServer {
     return this.server !== null
   }
 
+  /** What an eligible new launch can request from this server, independent of provider approvals. */
+  exposed(): readonly string[] {
+    return this.listening && this.tools ? exposedToolNames(this.tools) : []
+  }
+
   async listen(path: string): Promise<void> {
     unixSocketPath(path, 'Session tools socket')
     this.server = await listenUnixSocket(
@@ -56,7 +58,16 @@ export class SessionToolsServer {
       (socket) => this.serve(socket),
       (err) => this.log(`[orbit] session tools socket: ${errorMessage(err)}`),
     )
-    if (!this.server) this.log(`[orbit] another Orbit answers the session tools socket at ${path}; this one's runs get no session tools`)
+    const server = this.server
+    if (!server) {
+      this.log(`[orbit] another Orbit answers the session tools socket at ${path}; this one's runs get no session tools`)
+      return
+    }
+  }
+
+  /** Gemini appends server guidance itself. Include discovery only while it is bound. */
+  instructions(): string {
+    return sessionToolsInstructions(this.listening ? this.tools : undefined)
   }
 
   close(): void {

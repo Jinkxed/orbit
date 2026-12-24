@@ -9,7 +9,7 @@ import { readLines } from '../../../src/main/lines'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CALL_LIMIT_S, relayWaitS, sessionToolsServer, waitBudgetMs } from '../../../src/main/sessionTools/launch'
 import { sessionToolsSocketPath } from '../../../src/main/paths'
-import type { SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { CAPABILITIES_TOOL, INSTRUCTIONS, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { readFirstLine } from '../../../src/main/unixSocket'
 import { deferred } from '../../deferred'
@@ -217,11 +217,42 @@ describe('the session tools relay and socket', () => {
     }
   })
 
-  it('before the tools are bound, a call says Orbit is still starting', async () => {
+  it('advertises no tool before binding and retains the startup refusal for calls', async () => {
     const socket = join(root, 'tools.sock')
     await server.listen(socket)
-    const [res] = await relay(socket, 'run-1', [{ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_side_sessions' } }])
-    expect(res).toEqual({ jsonrpc: '2.0', id: 5, result: { content: [{ type: 'text', text: 'Orbit is still starting; try again in a moment' }], isError: true } })
+    const replies = await relay(socket, 'run-1', [
+      { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      { jsonrpc: '2.0', id: 2, method: 'initialize' },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'list_side_sessions' } },
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'unknown_tool' } },
+    ])
+    const byId = new Map(replies.map((reply) => [reply['id'], reply]))
+    expect(byId.get(1)).toEqual({ jsonrpc: '2.0', id: 1, result: { tools: [] } })
+    expect(byId.get(2)).toMatchObject({ result: { instructions: INSTRUCTIONS } })
+    expect(byId.get(5)).toEqual({ jsonrpc: '2.0', id: 5, result: { content: [{ type: 'text', text: 'Orbit is still starting; try again in a moment' }], isError: true } })
+    expect(byId.get(6)).toMatchObject({ error: { code: -32602 } })
+  })
+
+  it('cancels a pending capability reply without waiting for discovery', async () => {
+    const socket = join(root, 'tools.sock')
+    await server.listen(socket)
+    const entered = deferred()
+    const discovery = deferred<string>()
+    server.bind({
+      ...handlers,
+      capabilities: () => {
+        entered.resolve()
+        return discovery.promise
+      },
+    })
+    const calling = relay(socket, 'run-1', [{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: CAPABILITIES_TOOL } }])
+    try {
+      await entered.promise
+      expect(await relay(socket, 'run-1', [{ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1 } }])).toEqual([])
+      expect(await calling).toMatchObject([{ id: 1, result: { isError: true, content: [{ text: expect.stringMatching(/aborted/i) }] } }])
+    } finally {
+      discovery.resolve('late capability reply')
+    }
   })
 
   it('with Orbit unreachable, a request gets an error naming why under its own id, and a notification nothing', async () => {

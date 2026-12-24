@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { answerMcp, COST_TOOL, INSTRUCTIONS, LIST_TOOL, NOTIFY_TOOL, PARENT_TOOL, READ_TOOL, SEND_TOOL, START_TOOL, WAIT_TOOL, UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, type SessionToolHandlers, type ToolCalls } from '../../../src/main/sessionTools/mcp'
+import {
+  answerMcp, CAPABILITIES_TOOL, COST_TOOL, DRAFT_TOOL, exposedToolNames, INSTRUCTIONS, LINEAR_COMPLETE_TOOL,
+  LINEAR_CREATE_TOOL, LIST_TOOL, NOTIFY_TOOL, NOT_LIVE, PARENT_TOOL, PLAN_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL,
+  SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
+  type SessionToolHandlers, type ToolCalls,
+} from '../../../src/main/sessionTools/mcp'
 
 const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers => ({
   start: vi.fn(async (runId: string, args: Record<string, unknown>) => `started for ${runId}: ${String(args['prompt'])}`),
@@ -14,6 +19,32 @@ const handlers = (over: Partial<SessionToolHandlers> = {}): SessionToolHandlers 
 })
 
 const ask = (message: unknown, tools = handlers()) => answerMcp('run-1', message, tools, '1.2.3')
+
+const init = { jsonrpc: '2.0', id: 1, method: 'initialize' }
+const listTools = { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+const callTool = (name: string, args?: unknown) => ({
+  jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args },
+})
+const baseTools = [START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL]
+const optionalTools = [
+  REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
+  'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
+]
+const trackerAndDiscovery = [
+  TRACKER_POLICY_TOOL,
+  PROJECT_APPROVAL_TOOL, LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL, CAPABILITIES_TOOL,
+]
+const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
+  reminder: vi.fn(async () => 'Reminder response'),
+  draft: vi.fn(async () => 'Draft response'),
+  managed: vi.fn(async () => 'Managed response'),
+  update: vi.fn(async () => 'Update response'),
+  trackerPolicy: vi.fn(() => 'Tracker policy'),
+  projectApproval: vi.fn(async () => 'Approval response'),
+  trackerWrite: vi.fn(async () => 'Tracker response'),
+  capabilities: vi.fn(async () => 'Capability response'),
+  ...over,
+})
 
 describe('the orbit MCP server', () => {
   it('initialize echoes a protocol version it knows, else answers its latest, with tools, its name and instructions', async () => {
@@ -41,11 +72,12 @@ describe('the orbit MCP server', () => {
   })
 
   it('lists its tools, start taking a required prompt and an optional provider, role, model, folder and wait', async () => {
-    const res = (await ask({ jsonrpc: '2.0', id: 1, method: 'tools/list' })) as {
+    const tools = boundHandlers()
+    const res = (await ask(listTools, tools)) as {
       result: { tools: { name: string; description: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[] }
     }
-    expect(res.result.tools.map((t) => t.name)).toEqual([START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL, 'set_reminder', 'draft_pr_reviewer', 'draft_agent',
-      'list_managed_agents', 'read_managed_agent', 'verify_managed_agent', 'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, PARENT_TOOL])
+    expect(res.result.tools.map((t) => t.name)).toEqual([...baseTools, ...optionalTools, PARENT_TOOL, ...trackerAndDiscovery])
+    expect(exposedToolNames(tools)).toEqual(res.result.tools.map((t) => t.name))
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
       expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })
@@ -87,6 +119,101 @@ describe('the orbit MCP server', () => {
     expect((start!.inputSchema['properties'] as Record<string, { enum?: string[] }>)['provider']!.enum).toEqual(['claude', 'codex', 'gemini'])
     expect(list!.annotations['readOnlyHint']).toBe(true)
     expect(start!.annotations['readOnlyHint']).toBe(false)
+  })
+
+  it('lists and dispatches only bound tools, including independently optional tracker tools', async () => {
+    const reminder = vi.fn(async () => 'Reminded')
+    const trackerPolicy = vi.fn(() => '')
+    const tools = handlers({ reminder, trackerPolicy })
+    const names = [...baseTools, REMINDER_TOOL, PARENT_TOOL, TRACKER_POLICY_TOOL]
+    expect(exposedToolNames(tools)).toEqual(names)
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
+    expect(listing.result.tools.map((tool) => tool.name)).toEqual(names)
+    for (const name of [...optionalTools, ...trackerAndDiscovery].filter((name) => !names.includes(name))) {
+      expect(await ask(callTool(name), tools)).toMatchObject({ error: { code: -32602, message: `Unknown tool "${name}"` } })
+    }
+    expect(await ask(init, tools)).toMatchObject({ result: { instructions: INSTRUCTIONS } })
+    expect(await ask(callTool(REMINDER_TOOL, { action: 'list' }), tools)).toMatchObject({ result: { content: [{ text: 'Reminded' }] } })
+    expect(reminder).toHaveBeenCalledWith('run-1', { action: 'list' })
+    expect(await ask(callTool(TRACKER_POLICY_TOOL), tools)).toMatchObject({ result: { content: [{ text: '' }] } })
+    expect(trackerPolicy).toHaveBeenCalledWith('run-1')
+  })
+
+  it('keeps tracker approval and writes on their existing handlers with the caller and signal', async () => {
+    const tools = boundHandlers()
+    const signal = new AbortController().signal
+    const args = { example: 'fixture' }
+    for (const name of [PROJECT_APPROVAL_TOOL, LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL]) {
+      expect(await answerMcp('run-1', callTool(name, args), tools, '1.2.3', signal)).toMatchObject({ result: { content: [{ type: 'text' }] } })
+    }
+    expect(tools.projectApproval).toHaveBeenCalledExactlyOnceWith('run-1', args, signal)
+    expect(tools.trackerWrite).toHaveBeenNthCalledWith(1, 'run-1', 'create', args, signal)
+    expect(tools.trackerWrite).toHaveBeenNthCalledWith(2, 'run-1', 'close', args, signal)
+  })
+
+  it('describes bound capability discovery and forwards the caller, input and exact exposed list', async () => {
+    const capabilities = vi.fn(async () => 'Capability response')
+    const tools = handlers({ capabilities })
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
+    const exposed = [...baseTools, PARENT_TOOL, CAPABILITIES_TOOL]
+    expect(listing.result.tools.map((tool) => tool.name)).toEqual(exposed)
+    const definition = listing.result.tools.at(-1)
+    expect(definition).toMatchObject({
+      name: CAPABILITIES_TOOL,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          topic: { type: 'string', minLength: 1, maxLength: 160 },
+          id: { type: 'string', minLength: 1, maxLength: 80 },
+          available: { type: 'boolean' },
+          alternatives: { type: 'boolean' },
+        },
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    })
+    expect(definition).not.toHaveProperty('inputSchema.required')
+    expect(await ask(init, tools)).toMatchObject({ result: { instructions: expect.stringContaining(CAPABILITIES_TOOL) } })
+    await ask(callTool(CAPABILITIES_TOOL), tools)
+    expect(capabilities).toHaveBeenLastCalledWith('run-1', {}, exposed)
+    const args = { topic: 'a'.repeat(160), id: 'b'.repeat(80), available: false, alternatives: true }
+    expect(await ask(callTool(CAPABILITIES_TOOL, args), tools)).toMatchObject({ result: { content: [{ text: 'Capability response' }] } })
+    expect(capabilities).toHaveBeenLastCalledWith('run-1', args, exposed)
+    expect(tools.start).not.toHaveBeenCalled()
+    expect(tools.notify).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [null, 'Capability arguments must be an object.'],
+    [[], 'Capability arguments must be an object.'],
+    [{ topic: '' }, 'topic must be a string of 1 to 160 characters.'],
+    [{ topic: 't'.repeat(161) }, 'topic must be a string of 1 to 160 characters.'],
+    [{ id: 'i'.repeat(81) }, 'id must be a string of 1 to 80 characters.'],
+    [{ id: 12 }, 'id must be a string of 1 to 80 characters.'],
+    [{ available: 1 }, 'available must be a boolean.'],
+    [{ alternatives: 'yes' }, 'alternatives must be a boolean.'],
+    [{ unexpected: true }, 'Unknown capability argument: unexpected'],
+  ])('refuses invalid capability arguments %j before dispatch', async (args, message) => {
+    const tools = boundHandlers()
+    expect(await ask(callTool(CAPABILITIES_TOOL, args), tools)).toMatchObject({ result: { isError: true, content: [{ text: message }] } })
+    expect(tools.capabilities).not.toHaveBeenCalled()
+  })
+
+  it('reports a capability refusal and checks stale callers and aborted connections before capability dispatch', async () => {
+    const tools = boundHandlers({
+      capabilities: vi.fn(async () => { throw new Error('Capability unavailable in this session') }),
+      live: vi.fn(async () => true),
+    })
+    const message = callTool(CAPABILITIES_TOOL, { id: 'fixture' })
+    expect(await ask(message, tools)).toMatchObject({ result: { isError: true, content: [{ text: 'Capability unavailable in this session' }] } })
+    expect(tools.live).toHaveBeenCalledExactlyOnceWith('run-1')
+    const signal = AbortSignal.abort(new Error('Call cancelled'))
+    expect(await answerMcp('run-1', message, tools, '1.2.3', signal)).toMatchObject({
+      result: { isError: true, content: [{ text: 'Call cancelled' }] },
+    })
+    const stale = { ...tools, live: async () => false }
+    expect(await ask(message, stale)).toMatchObject({ result: { isError: true, content: [{ text: NOT_LIVE }] } })
+    expect(tools.capabilities).toHaveBeenCalledTimes(1)
   })
 
   it('routes a parent handoff separately from ordinary side sessions', async () => {

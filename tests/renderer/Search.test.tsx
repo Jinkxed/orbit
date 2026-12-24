@@ -294,10 +294,11 @@ describe('Search: sessions', () => {
     expect(names[0]).toMatch(/^Anthropicwhy does login redirect twiceweb\dm ago$/)
     expect(names[1]).toMatch(/^AnthropicFix the login bugapp3\dm ago$/)
     expect(names[2]).toMatch(/^AnthropicOld pricing noteslogin-svc[A-Z][a-z]{2} \d+$/)
-    // Sessions are the whole list.
-    const all = screen.getAllByRole('option')
-    expect(all).toHaveLength(3)
-    expect(all[0]).toHaveAttribute('aria-selected', 'true')
+    // Session results keep their order and precedence when the query also matches a capability.
+    const all = screen.getAllByRole('option').map((o) => o.textContent)
+    expect(all.slice(0, 3)).toEqual(names)
+    expect(all.slice(3)).toEqual([expect.stringContaining('Check browser access')])
+    expect(within(group).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
     expect(search).toHaveBeenCalledWith('login')
   })
 
@@ -334,16 +335,16 @@ describe('Search: sessions', () => {
   it('a failed search shows the failure, and no session left over from an earlier answer is a choice', async () => {
     const { search } = withSessions()
     const input = await openSearch()
-    fireEvent.change(input, { target: { value: 'login bug' } })
+    fireEvent.change(input, { target: { value: 'bug' } })
     expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toBeInTheDocument()
     // Sessions are part of the call's answer, so a failed call has none: only why it failed.
     search.mockRejectedValue(new Error('Search index is busy'))
-    fireEvent.change(input, { target: { value: 'login bugs' } })
+    fireEvent.change(input, { target: { value: 'bugs' } })
     expect(await screen.findByRole('alert')).toHaveTextContent('Search index is busy')
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter' })
     await new Promise((r) => setTimeout(r, 50))
-    expect(input).toHaveValue('login bugs')
+    expect(input).toHaveValue('bugs')
     expect(openThread()).toBeNull()
   })
 
@@ -382,7 +383,7 @@ describe('Search: sessions', () => {
   it('a session found before the field was left is no choice on coming back, until the search has been asked again', async () => {
     const { search } = withSessions()
     const input = await openSearch()
-    fireEvent.change(input, { target: { value: 'login bug' } })
+    fireEvent.change(input, { target: { value: 'bug' } })
     expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
     // Away from the field the session is dismissed: it is no tracked session any more. The query stays.
     fireEvent.blur(input)
@@ -397,7 +398,7 @@ describe('Search: sessions', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     fireEvent.click(held)
     await waitFor(() => expect(search.mock.calls.length).toBe(askedBefore + 1))
-    expect(input).toHaveValue('login bug')
+    expect(input).toHaveValue('bug')
     expect(openThread()).toBeNull()
     // Asked again, the search no longer has it.
     answer({ ...noLists, sessions: [] })
@@ -432,12 +433,12 @@ describe('Search: sessions', () => {
     let answer!: (results: SearchResults) => void
     search.mockImplementation(() => new Promise<SearchResults>((resolve) => (answer = resolve)))
     const input = await openSearch()
-    fireEvent.change(input, { target: { value: 'login bug' } })
-    await waitFor(() => expect(search).toHaveBeenCalledWith('login bug'))
+    fireEvent.change(input, { target: { value: 'bug' } })
+    await waitFor(() => expect(search).toHaveBeenCalledWith('bug'))
     // Not answered yet: no list, and Enter opens nothing.
     expect(shownResults()).not.toBeInTheDocument()
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(input).toHaveValue('login bug')
+    expect(input).toHaveValue('bug')
     answer(found(sessions()[0]!))
     expect(await screen.findByRole('option', { name: /Fix the login bug/ })).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(input, { key: 'Enter' })

@@ -1,0 +1,49 @@
+.finder,
+.resultCopy,
+.providerSetup {
+  display: grid;
+  gap: var(--gap-sm);
+}
+
+.providerSetup {
+  gap: var(--padding-lg);
+}
+
+.controls,
+.result,
+.resultTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--gap-md);
+}
+
+.controls {
+  align-items: center;
+}
+
+.controls > :first-child {
+  flex: 1 1 16rem;
+}
+
+.result {
+  justify-content: space-between;
+  padding-block: var(--padding-md);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.resultCopy {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.results {
+  display: grid;
+  list-style: none;
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  padding: 0;
+}
+
+.finder :is(p, h3, ul) {
+  margin: 0;
+}

@@ -1,15 +1,21 @@
 import { Button, HStack, Input, Text, VStack } from '@orbit/design-system'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { gt } from 'semver'
 import { officialPlugin, officialPlugins, type PluginCatalog } from '../../shared/plugins/catalog'
 import { PluginDescription, PluginRow } from './PluginDetails'
 import css from './PluginSettings.module.css'
 import { errorMessage } from '../../shared/errors'
 import { keychainUnavailable, needsUpdateApproval, pluginKey, type InstalledPlugin, type PluginPreview } from '../../shared/plugins/install'
-import { hasOutdatedPluginGrants, ORBIT_PLUGIN_API_VERSION, type PluginManifest } from '../../shared/plugins/manifest'
+import { pluginDiscoveryState, rankPluginPurposes, type PluginDiscoveryState, type PluginPurposeMatch } from '../../shared/plugins/discovery'
+import { ORBIT_PLUGIN_API_VERSION, type PluginManifest } from '../../shared/plugins/manifest'
 import type { OrbitBridge } from '../../shared/types'
 import { SettingsError } from '../HousekeepingPicker'
+import { FeatureQuery } from '../FeatureFinder'
+import finder from '../FeatureFinder.module.css'
 import styles from '../Settings.module.css'
+import { sameData } from '../state/shareRows'
+import { latestRead } from '../state/useBridgeRead'
+import { visibleReads } from '../state/visibleReads'
 
 function connectorAccess({ connector }: PluginManifest) {
   if (!connector) return
@@ -17,8 +23,79 @@ function connectorAccess({ connector }: PluginManifest) {
   return `Read ${connector.name} through ${providers}. Discover and select workspaces and users.`
 }
 
-export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins' | 'onChange'> }) {
+const purposeStatus: Record<PluginDiscoveryState, string> = {
+  available: 'Available to review',
+  installed: 'Ready to use',
+  disabled: 'Disabled',
+  incompatible: 'Update required',
+  enabled: 'Enabled · Connection unverified',
+  setup: 'Access review required',
+  revoked: 'Access revoked',
+}
+
+const PluginPurposeFinder = memo(function PluginPurposeFinder({ installed, unavailable, cardId }: {
+  installed: InstalledPlugin[] | null
+  unavailable: boolean
+  cardId: string
+}) {
+  const input = useId()
+  const [query, setQuery] = useState('')
+  const topic = query.trim()
+  const suggestions = useMemo(() => {
+    if (!topic || !installed) return []
+    const byKey = new Map(installed.map((plugin) => [pluginKey(plugin.source), plugin]))
+    const results = new Map<string, { name: string; matches: PluginPurposeMatch[] }>()
+    for (const match of rankPluginPurposes(topic, installed)) {
+      const key = pluginKey(match.source)
+      const installation = byKey.get(key)
+      // A private installation does not make the catalog suggestion usable or supply its details.
+      if (match.state === 'available' && installation) continue
+      const name = match.official ? officialPlugin(match.source)?.name : installation?.manifest.name
+      if (!name) continue
+      const result = results.get(key)
+      if (result) result.matches.push(match)
+      else results.set(key, { name, matches: [match] })
+    }
+    return [...results]
+  }, [installed, topic])
+
+  return (
+    <section className={finder.finder} aria-labelledby={`${input}-label`}>
+      <FeatureQuery id={input} label="Find a plugin by purpose" placeholder="Try linking issues or pinned projects"
+        query={query} setQuery={setQuery} />
+      {topic && <>
+        <Text as="p" variant="body-sm" tone="secondary" role="status">
+          {unavailable ? 'Plugin status unavailable.' : !installed ? 'Checking installed plugins…' : suggestions.length
+            ? `${suggestions.length} ${suggestions.length === 1 ? 'plugin' : 'plugins'} found` : 'No matching plugins.'}
+        </Text>
+        {!!suggestions.length && <ul className={finder.results} aria-label="Matching plugins">
+          {suggestions.map(([key, { name, matches }]) => (
+            <li key={key} className={finder.result}>
+              <div className={finder.resultCopy}>
+                <div className={finder.resultTitle}>
+                  <Text as="h3" variant="body-emphasis-sm">{name}</Text>
+                  <Text variant="body-sm" tone="secondary">{purposeStatus[matches[0]!.state]}</Text>
+                </div>
+                {matches.map((match) => <Text key={match.kind} as="p" variant="body-sm">{match.summary}</Text>)}
+              </div>
+              <Button
+                size="xs"
+                hierarchy="secondary"
+                aria-label={`Show plugin ${name}`}
+                aria-controls={`${cardId}-${key}`}
+                onClick={() => document.getElementById(`${cardId}-${key}`)?.querySelector('button')?.focus()}
+              >Show plugin</Button>
+            </li>
+          ))}
+        </ul>}
+      </>}
+    </section>
+  )
+})
+
+export const PluginSettings = memo(function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins' | 'onChange'> }) {
   const api = bridge.plugins
+  const cardId = useId()
   const [installed, setInstalled] = useState<InstalledPlugin[] | null>(null)
   const [review, setReview] = useState<PluginPreview | null>(null)
   const [adding, setAdding] = useState(false)
@@ -34,37 +111,36 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
   const operation = useRef(0)
   const [removing, setRemoving] = useState<InstalledPlugin | null>(null)
 
+  const releases = useMemo(() => latestRead<PluginCatalog, { privateKey?: string }>(
+    (request) => request ? api.catalog(true, request.privateKey) : api.catalog(),
+    (value) => setCatalog((current) => sameData(current, value) ? current : value),
+    (reason) => { setChecked(false); setError(errorMessage(reason)) },
+  ), [api])
+
   useEffect(() => {
-    let mounted = true
-    let read = 0
-    const refresh = () => {
-      const id = ++read
-      void api.list().then((list) => {
-        if (mounted && read === id) setInstalled(list)
-      }, (reason: unknown) => {
-        if (mounted && read === id) setError(errorMessage(reason))
-      })
-    }
-    let catalogRead = 0
-    const refreshCatalog = () => {
-      const id = ++catalogRead
-      void api.catalog().then(value => {
-        if (mounted && id === catalogRead) setCatalog(value)
-      }, (reason: unknown) => { if (mounted) setError(errorMessage(reason)) })
-    }
+    const installations = latestRead(
+      () => api.list(),
+      (list) => setInstalled((current) => sameData(current, list) ? current : list),
+      (reason) => setError(errorMessage(reason)),
+    )
+    const refresh = installations.reread
+    const refreshCatalog = releases.reread
+    const reads = visibleReads()
     const unsubscribe = bridge.onChange((event) => {
-      if (event.kind === 'plugins') refresh()
-      if (event.kind === 'pluginCatalog') refreshCatalog()
+      if (event.kind === 'plugins') reads.request(refresh)
+      if (event.kind === 'pluginCatalog') reads.request(refreshCatalog)
     })
-    refreshCatalog()
-    refresh()
+    reads.request(refreshCatalog)
+    reads.request(refresh)
     return () => {
-      mounted = false
+      installations.dispose()
+      releases.dispose()
       operation.current++
       unsubscribe()
+      reads.dispose()
       void api.cancel().catch(() => {})
     }
-  }, [api, bridge])
+  }, [api, bridge, releases])
 
   useEffect(() => {
     if (review) reviewPanel.current?.focus()
@@ -74,14 +150,9 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
   const check = async (privateKey?: string) => {
     setChecking(true)
     setError(null)
-    try {
-      setCatalog(await api.catalog(true, privateKey))
-      setChecked(true)
-    } catch (reason) {
-      setError(errorMessage(reason))
-    } finally {
-      setChecking(false)
-    }
+    setChecked(true)
+    await releases.reread({ privateKey })
+    setChecking(false)
   }
 
   const openForm = (plugin: InstalledPlugin | null) => {
@@ -125,7 +196,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
     setBusy('change')
     void run().then((list) => {
       if (operation.current !== id) return
-      setInstalled(list)
+      setInstalled((current) => sameData(current, list) ? current : list)
       setAdding(false)
       setReview(null)
       setTarget(null)
@@ -157,6 +228,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
   const available = officialPlugins.filter(entry => !installed?.some(p => pluginKey(p.source) === pluginKey(entry.source)))
   return (
     <>
+      {!review && <PluginPurposeFinder installed={installed} unavailable={!installed && !!error} cardId={cardId} />}
       {!review && <div className={css.toolbar}>
         <Text as="h2" variant="body-emphasis-sm">Installed {installed?.length}</Text>
         <HStack gap="gap-md" wrap>
@@ -254,18 +326,18 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
           const key = pluginKey(plugin.source)
           const official = officialPlugin(plugin.source)
           const details = plugin.details ?? official
-          const { name, version, contributes, grants } = plugin.manifest
-          const outdated = hasOutdatedPluginGrants(grants)
+          const { name, version, contributes } = plugin.manifest
+          const state = pluginDiscoveryState(plugin)
+          const outdated = state === 'incompatible'
           const trust = outdated ? undefined : plugin.trust
-          const needsTrust = trust?.status === 'required' || trust?.status === 'revoked'
+          const needsTrust = state === 'setup' || trust?.status === 'required' || trust?.status === 'revoked'
           const lockedKeychain = trust?.changes.includes(keychainUnavailable)
-          const status = outdated ? 'Update required' : !plugin.enabled ? 'Disabled'
-            : trust?.status === 'revoked' ? 'Access revoked' : needsTrust ? 'Access required' : 'Enabled'
+          const status = state === 'installed' || state === 'enabled' ? 'Enabled' : purposeStatus[state]
           const access = connectorAccess(plugin.manifest)
           const useCli = plugin.privateRelease || catalog.privateChecks?.includes(key)
           const release = catalog.releases[key]
           const update = release && gt(release.version, version) ? release : null
-          return <PluginRow key={key} name={name} official={!!official}
+          return <div key={key} id={`${cardId}-${key}`} className={css.card}><PluginRow name={name} official={!!official}
             summary={details?.summary ?? `Adds the ${contributes.tabs[0].label} tab and ${contributes['home.sessionActions'][0].label} on Home.`}
             status={<Text variant="body-sm" tone="secondary">
               {version} · {status}
@@ -333,7 +405,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
                 </HStack>
               </VStack>
             )}
-          </PluginRow>
+          </PluginRow></div>
         })}
       </div>}
       {!review && installed && available.length > 0 && <>
@@ -342,7 +414,7 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
           {available.map(entry => {
             const key = pluginKey(entry.source)
             const release = catalog.releases[key]
-            return <PluginRow key={key} name={entry.name} official summary={entry.summary}
+            return <div key={key} id={`${cardId}-${key}`} className={css.card}><PluginRow name={entry.name} official summary={entry.summary}
               action={release ? <Button size="xs" hierarchy="secondary" disabled={locked} onClick={() => inspect(async () => {
                 const result = await api.inspectRelease(release.url)
                 if (pluginKey(result.source) !== key) {
@@ -352,13 +424,13 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
                 return result
               })}>Review install · {release.version}</Button> :
                 <Button size="xs" hierarchy="secondary" disabled={locked || checking} onClick={() => check()}>
-                  {checked && !catalog.failed.includes(key) ? 'No release yet · Check again' : 'Check for release'}
+                  {checked && !checking && !catalog.failed.includes(key) ? 'No release yet · Check again' : 'Check for release'}
                 </Button>}>
               <PluginDescription name={entry.name} details={entry} api={api} />
               <Text as="p" variant="body-sm" tone="secondary">
                 {entry.source.pluginId} · Review the publisher, version and requested access before installation.
               </Text>
-            </PluginRow>
+            </PluginRow></div>
           })}
         </div>
       </>}
@@ -367,4 +439,4 @@ export function PluginSettings({ bridge }: { bridge: Pick<OrbitBridge, 'plugins'
       </Text>
     </>
   )
-}
+})

@@ -75,6 +75,26 @@ afterEach(async () => {
 })
 
 describe('CommandCatalog', () => {
+  it('reuses only a recent skill hint for the exact run, folder and provider without listing again', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const commands = vi.fn(async () => [{ name: 'probe-alpha', description: 'Test skill' }])
+      adapters.claude.commands = commands
+      expect(catalog.skillHint('run-1', 'claude', folder)).toBe(false)
+      await catalog.list({ runId: 'run-1' })
+      for (let i = 0; i < 10; i++) expect(catalog.skillHint('run-1', 'claude', folder)).toBe(true)
+      expect(catalog.skillHint('run-2', 'claude', folder)).toBe(false)
+      expect(catalog.skillHint('run-1', 'claude', home)).toBe(false)
+      expect(catalog.skillHint('run-1', 'codex', folder)).toBe(false)
+      time.mockReturnValue(61_000)
+      expect(catalog.skillHint('run-1', 'claude', folder)).toBe(false)
+      expect(resolve).toHaveBeenCalledTimes(1)
+      expect(commands).toHaveBeenCalledTimes(1)
+    } finally {
+      time.mockRestore()
+    }
+  })
+
   it('refreshes Codex plugins for the open menu and skips the marketplace when sending a command', async () => {
     resolved.provider = 'codex'
     const target = { runId: 'run-1' }

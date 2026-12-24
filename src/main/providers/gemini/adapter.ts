@@ -26,6 +26,7 @@ import { AGENT_CHECK_MS, defaultToollessHome, TOOLLESS_AGENT, toollessAgentMarkd
 import { readGeminiHistory } from './transcript'
 
 export interface GeminiAdapterOptions {
+  sessionToolsInstructions?(): string
   trackerRefused?(sessionId: string): void
   /** Defaults to ORBIT_GEMINI_BIN, then the first `agy` on Orbit's PATH. */
   binPath?: string
@@ -84,14 +85,10 @@ interface PermissionToolCall {
   name?: unknown
 }
 
-/** The orbit server's instructions as agy takes an addition to a session's system prompt (sessionParams). */
-const ORBIT_INSTRUCTIONS_META = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
-
 /** agy's names for the Orbit server's tools, the ones eligible for Orbit’s Auto allowlist: `mcp_<server>_<tool>` (seen live). */
-const ORBIT_TOOLS = new Set(LOCAL_TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
+const AUTO_ORBIT_TOOLS = new Set(LOCAL_TOOL_NAMES.map((tool) => `mcp_${SESSION_TOOLS_SERVER}_${tool}`))
 
-/** Whether a permission request's tool call is one of Orbit's own session tools. */
-const isOrbitTool = (name: unknown): boolean => typeof name === 'string' && ORBIT_TOOLS.has(name)
+const isAutoOrbitTool = (name: unknown): boolean => typeof name === 'string' && AUTO_ORBIT_TOOLS.has(name)
 
 interface PermissionOption {
   name?: string
@@ -144,6 +141,8 @@ interface Turn {
   id: string
   /** Prompts sent in this turn whose session/prompt has not resolved. */
   prompts: number
+  /** Release queued delivery bookkeeping on Stop even when the provider never answers. */
+  cancelDelivery?: () => void
   /** Resolves once every prompt sent in this turn has resolved or failed. */
   settled: Promise<void>
   settle: () => void
@@ -489,7 +488,7 @@ export class GeminiAdapter implements ProviderAdapter {
     const params = {
       cwd: cfg.folder,
       mcpServers: tools ? [{ name: SESSION_TOOLS_SERVER, ...tools, env: [] }] : [],
-      ...(tools && { _meta: ORBIT_INSTRUCTIONS_META }),
+      ...(tools && { _meta: { antigravity: { systemPrompt: { append: this.opts.sessionToolsInstructions?.() ?? INSTRUCTIONS } } } }),
     }
     const dirs = await this.addedDirs(cfg)
     return dirs.length ? { ...params, additionalDirectories: dirs } : params
@@ -557,6 +556,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
   /** Ends a turn agy may still be running: its requests are answered cancelled, session/cancel goes out, and it drains. */
   private cancelTurn(session: Session, turn: Turn): void {
+    turn.cancelDelivery?.()
     this.endTurn(session, turn)
     this.cancelRequests(session.runId, turn)
     // agy resolves a cancelled prompt within milliseconds; one it never resolves stops holding the session after a while.
@@ -842,7 +842,10 @@ export class GeminiAdapter implements ProviderAdapter {
       const drained = await this.drained(session)
       // Stopped while it waited: refused, whatever else held it up. Dropped meanwhile (a failed turn, stop()): dropped.
       assertNotStopped(signal)
-      if (this.dropsOf(session.runId) !== mark) return
+      if (this.dropsOf(session.runId) !== mark) {
+        message.deliveryResult?.(Promise.resolve(false))
+        return
+      }
       // Sending now would mix the stopped turn's late output and requests into this one.
       if (!drained) throw new Error('agy has not ended the stopped Gemini turn yet; send again in a moment')
       // The child may have died while the images loaded.
@@ -868,8 +871,15 @@ export class GeminiAdapter implements ProviderAdapter {
       }
       turn.prompts++
       const current = turn
-      session.conn.rpc
-        .request('session/prompt', { sessionId: session.sessionId, prompt })
+      const request = session.conn.rpc.request('session/prompt', { sessionId: session.sessionId, prompt })
+      message.deliveryResult?.(new Promise<boolean>(resolve => {
+        current.cancelDelivery = () => resolve(false)
+        void request.then(result => {
+          const reason = (result as { stopReason?: string } | null)?.stopReason
+          resolve(reason !== 'cancelled' && reason !== 'refusal')
+        }, () => resolve(false))
+      }))
+      request
         .then(
           () => this.onPromptEnd(session, current),
           (err: unknown) => this.onPromptError(session, current, err),
@@ -1241,7 +1251,7 @@ export class GeminiAdapter implements ProviderAdapter {
     // Orbit's own session tools go through under auto without asking, as they do in Claude's and Codex's auto: they
     // start or list side sessions, on this session's permission profile and in a folder it reaches, read its cost, or
     // read the sessions within its read scope, which the handler enforces whatever was allowed here (sessionTools/tools.ts).
-    if (allowOnce && profile === 'auto' && session.cfg.sessionTools && isOrbitTool(p.toolCall?.name)) return allow(allowOnce)
+    if (allowOnce && profile === 'auto' && session.cfg.sessionTools && isAutoOrbitTool(p.toolCall?.name)) return allow(allowOnce)
     if (allowOnce && profile === 'auto' && p.toolCall?.kind === 'edit') {
       void autoAllowsEdit([session.cfg.folder, ...(session.cfg.extraFolders ?? [])], p.toolCall)
         .catch(() => false)

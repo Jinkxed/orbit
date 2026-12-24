@@ -1,11 +1,14 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createFixtureBridge, sampleModels } from '../../src/renderer/fixtures/orbit.fixture'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
 import { ModelsProvider, useModels } from '../../src/renderer/state/useModels'
-import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
-import { everyAgent } from '../../src/shared/agents'
+import { AgentsProvider } from '../../src/renderer/state/useAgents'
+import { EXPERIMENTAL, FeatureFinder, NOT_SUPPORTED, supportedFeatures, SupportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { AGENT_PREFERRED_KEY, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { findModel, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
+import * as capabilities from '../../src/shared/capabilities'
+import * as featureFacts from '../../src/shared/providerFeatures'
 
 /** The feature table's rows, header row first, each as its cells' text. */
 function rows(): string[][] {
@@ -20,6 +23,29 @@ describe('Supported features', () => {
     const [header, ...body] = rows()
     expect(header).toEqual(['Feature', 'Claude', 'ChatGPT', 'Gemini'])
     expect(body).toEqual(supportedFeatures().map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini]))
+  })
+
+  it('skips rendering the comparison when its parent updates', () => {
+    const facts = vi.spyOn(featureFacts, 'providerFeatures')
+    onTestFinished(() => facts.mockRestore())
+    const page = (status: string) => (
+      <>
+        <output>{status}</output>
+        <SupportedFeatures />
+      </>
+    )
+    const { rerender } = render(page('Idle'))
+    expect(facts).toHaveBeenCalledTimes(1)
+
+    rerender(page('Working'))
+
+    expect(screen.getByText('Working')).toBeInTheDocument()
+    expect(facts).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows read-only Orbit capability discovery on all three CLIs with session tools connected', () => {
+    const connected = 'Yes, when session tools are connected'
+    expect(rows()).toContainEqual(['Read-only Orbit capability discovery', connected, connected, connected])
   })
 
   // Pinned: what the Gemini provider does and does not do in v1, as verified on this branch.
@@ -173,4 +199,29 @@ describe('Supported features', () => {
     expect(items.map((li) => li.textContent)).toEqual(NOT_SUPPORTED)
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/effort/i)
   })
+})
+
+it('uses local provider visibility for setup and ignores unchanged evidence', async () => {
+  const resolve = vi.spyOn(capabilities, 'resolveCapability')
+  onTestFinished(() => resolve.mockRestore())
+  const bridge = createFixtureBridge({
+    agents: everyAgent('installed'),
+    settings: { [AGENT_PREFERRED_KEY]: 'claude', [HIDDEN_KEY]: '["codex"]' },
+  })
+  const detect = vi.spyOn(bridge.agents, 'detect')
+  const setup = vi.fn()
+  render(<AgentsProvider bridge={bridge}><FeatureFinder onSetup={setup} /></AgentsProvider>)
+  await act(async () => {})
+  expect(detect).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Feature provider: Claude' }))
+  fireEvent.click(screen.getByRole('option', { name: 'ChatGPT' }))
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Find a feature' }), { target: { value: 'Chrome' } })
+  expect(screen.getByRole('list', { name: 'Matching features' })).toHaveTextContent('Setup required')
+  expect(screen.getByText('Turn on Show for this provider in Settings.')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Provider setup' }))
+  expect(setup).toHaveBeenCalledExactlyOnceWith('providers')
+  resolve.mockClear()
+  await act(async () => { await bridge.settings.set(HIDDEN_KEY, '["codex"]') })
+  expect(resolve).not.toHaveBeenCalled()
+  expect(detect).toHaveBeenCalledTimes(1)
 })

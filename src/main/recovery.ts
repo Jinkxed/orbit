@@ -1,4 +1,4 @@
-import { DELEGATION_OPENER } from '../shared/orbitContext'
+import { CAPABILITY_NOTICE, DELEGATION_OPENER } from '../shared/orbitContext'
 import { ATTACHMENTS_ONLY_PROMPTS } from './providers/claude/history'
 import { HISTORY_READ_TIMEOUT_MS } from './providers/types'
 import type { ProviderAdapter, ProviderHistory, ProviderHistoryTurn, StoredTurn } from './providers/types'
@@ -12,6 +12,7 @@ export type Reconciled =
 const ELLIPSIS = '…'
 
 const normalize = (s: string): string => s.replace(/\s+/g, ' ').trim()
+const PREVIEW_SUFFIXES = [DELEGATION_OPENER, CAPABILITY_NOTICE + ' ' + DELEGATION_OPENER].map(normalize)
 
 /**
  * The provider's prompt is Orbit's message: equal after whitespace normalization, or, for a display text cut short
@@ -22,12 +23,12 @@ function sameMessage(recorded: string | null, sent: string): boolean {
   if (recorded === null) return false
   const want = normalize(sent)
   if (normalize(recorded) === want) return true
-  if (want === '') return ATTACHMENTS_ONLY_PROMPTS.has(recorded)
+  if (want === '' && ATTACHMENTS_ONLY_PROMPTS.has(recorded)) return true
   if (!recorded.endsWith(ELLIPSIS)) return false
   const prefix = normalize(recorded.slice(0, -ELLIPSIS.length))
   // A truncated Claude preview can end even inside the opening tag. Compare to the stored words first.
   const tail = prefix.slice(want.length).trimStart()
-  if (prefix.startsWith(want) && tail && normalize(DELEGATION_OPENER).startsWith(tail)) return true
+  if (prefix.startsWith(want) && tail && PREVIEW_SUFFIXES.some((suffix) => suffix.startsWith(tail))) return true
   return prefix.length > 0 && want.startsWith(prefix)
 }
 

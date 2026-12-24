@@ -30,6 +30,8 @@ export interface OutgoingMessage extends UserMessage {
   /** Check authorization before creating a native conversation, separately from dispatching its first message. */
   beforeCreate?: () => void
   beforeWrite?: () => void
+  /** An adapter that queues before acceptance supplies its eventual delivery result here. */
+  deliveryResult?: (result: Promise<boolean>) => void
 }
 
 export interface RunConfig {

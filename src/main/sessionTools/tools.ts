@@ -395,6 +395,7 @@ async function startSideSession(
   const userNamed = !!words && userNamedModel(words, choice)
   const requested = args.folder === undefined ? undefined : resolveChildProject(deps.db, args.folder, deps.home)
   const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, args.scratch ? 'scratch' : resolve(requested ?? parent.folder)])
+  let requirements = ''
   const child = await withLaunchRecovery(launchFailures, key, signal, async () => {
     // A model the user named is an ordinary side session whatever role the agent gave: delegation's policy is for
     // the agent's own choices.
@@ -409,6 +410,9 @@ async function startSideSession(
         folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent), topLevel: false,
       }, signal)
       : undefined
+    // Reject impossible requests before copying any Scratch inputs. Launch still checks the live binding.
+    if (args.scratch && args.requiredCapabilities.length)
+      deps.supervisor.checkSideCapabilities?.(choice.provider, args.requiredCapabilities)
     const scratch = args.scratch ? await prepareScratch(parent, args.prompt, args.inputs) : null
     const launch = async () => {
       const input = {
@@ -423,7 +427,7 @@ async function startSideSession(
       assertNotStopped(signal)
       assertFolder(input.folder)
       await checkWorktree(input.folder)
-      await deps.supervisor.checkSideLaunch?.(choice.provider, args.requiredCommands, args.requiredCapabilities)
+      requirements = await deps.supervisor.checkSideLaunch?.(choice.provider, args.requiredCommands, args.requiredCapabilities) ?? ''
       assertNotStopped(signal)
       const top = topOf(deps.db, parent)
       let started: Promise<Run> | null = null
@@ -463,10 +467,7 @@ async function startSideSession(
   const where = link ? ` Link: ${link}` : ''
   // Delivered, then stopped (or being stopped) at once: it got its task, but may not be working on it.
   const stopped = child.status === 'interrupted' || child.status === 'starting' || child.stopping ? ` A Stop was made on it as it started; check ${LIST_TOOL} for where it stands.` : ''
-  const capabilities = args.requiredCapabilities.length
-    ? ` Orbit could not verify access to the requested capabilities (${args.requiredCapabilities.join(', ')}).`
-    : ''
-  const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}${capabilities}`
+  const said = `Started side session "${runDisplayTitle(child)}" on ${child.provider} (${child.model}) in ${child.folder}. It runs on its own and shows under this session in Orbit.${where}${stopped}${requirements}`
   if (!args.wait) return said
   return `${said}\n\n${await waitedText(deps.db, waits, parent, child, 0, arrived, signal)}`
 }

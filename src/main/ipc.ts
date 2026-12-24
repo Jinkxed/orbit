@@ -79,6 +79,7 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { ManagedAgentConversation } from './sessionTools/managedAgents'
 import { answerTyped } from './typedAnswers'
+import { sessionCapabilities, type DiscoverySources } from './sessionTools/capabilities'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type OrbitUpdateTools, type ReadUsage, orbitUpdateHandler, sessionToolHandlers } from './sessionTools/tools'
 import type { TurnWaits } from './sessionTools/waits'
@@ -347,7 +348,12 @@ export interface IpcOptions {
    * The `orbit` MCP server's socket end, whose tools are bound here once the sessions are, and the side session waits
    * they block in, told of run changes by the supervisor's owner.
    */
-  sessionTools?: { server: Pick<SessionToolsServer, 'bind'>; waits: TurnWaits; reminders?: Reminders; updates?: OrbitUpdateTools }
+  sessionTools?: Pick<DiscoverySources, 'updater' | 'linear'> & {
+    server: Pick<SessionToolsServer, 'bind'>
+    waits: TurnWaits
+    reminders?: Reminders
+    updates?: OrbitUpdateTools
+  }
   /** Tickets confirmed by the native writer refresh just their owning sessions. */
   onTrackerTickets?(refs: import('./store/scans').SessionRef[]): void
   /** Shows a session's notification (the notify tool); without it, notify says Orbit cannot show notifications. */
@@ -357,7 +363,7 @@ export interface IpcOptions {
   /** The sessions' terminals: those in a worktree end before it is removed, and a session marked done closes its idle ones. */
   terminals?: Pick<TerminalManager, 'closeInside' | 'closeIdle'> & Partial<Pick<TerminalManager, 'roots' | 'activity'>>
   /** The composer's `/` menu, and which command Chad's typed message calls; without it, the menu is unavailable and messages are text. */
-  commands?: Pick<CommandCatalog, 'list' | 'call'>
+  commands?: Pick<CommandCatalog, 'list' | 'call'> & Partial<Pick<CommandCatalog, 'skillHint'>>
   /**
    * Records the guarded folder a path is in as granted (FolderGrants.grant), once Chad's own action got into it: a root
    * the thread view's folder check opened, a folder marking a card done read. Without it, none is.
@@ -1147,7 +1153,10 @@ export function registerIpc(
       return response === 0
     })
     sessionTools.server.bind({
-      start: (runId, args, signal) => ready.then(() => tools.start(runId, args, signal)),
+      capabilities: (runId, args, exposed) => ready.then(() => sessionCapabilities(db, runId, args, exposed, {
+        linear: sessionTools.linear, updater: sessionTools.updater, commands, sites,
+      })),
+      start: (...args) => ready.then(() => tools.start(...args)),
       send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
       wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
       read: (runId, args) => ready.then(() => tools.read(runId, args)),

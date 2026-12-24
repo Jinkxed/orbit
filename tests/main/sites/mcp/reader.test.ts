@@ -19,6 +19,23 @@ function readerOver(clis: Partial<Record<SiteCli, ReturnType<typeof standInCli> 
 }
 
 describe('siteCollectionsReader', () => {
+  it('checks only recent collection contracts for this provider and never reopens a CLI for discovery', async () => {
+    let now = NOW
+    const claude = standInCli([{ name: 'example', connector: true, stores: [{ prefix: 'demo' }] }])
+    const reader = siteCollectionsReader({ open: async cli => {
+      if (cli === 'codex') throw new Error('Other provider unavailable')
+      return cli === 'claude' ? claude.open() : null
+    }, now: () => now })
+    expect(reader.collectionHint!('claude', false)).toBe(false)
+    await reader.refresh()
+    for (let i = 0; i < 10; i++) expect(reader.collectionHint!('claude', true)).toBe(true)
+    expect(reader.collectionHint!('codex', true)).toBe(false)
+    now = new Date(NOW.getTime() + 600_000)
+    expect(reader.collectionHint!('claude', true)).toBe(false)
+    expect(claude.stats).toEqual({ opened: 1, closed: 1 })
+    await reader.dispose()
+  })
+
   it('shows nothing before a read and with no site collection installed', async () => {
     const claude = standInCli([])
     const { reader } = readerOver({ claude, codex: 'missing' })

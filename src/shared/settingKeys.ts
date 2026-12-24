@@ -107,6 +107,8 @@ const FAMILIES: { pattern: RegExp; spec: SettingSpec }[] = [
   { pattern: /^commands\.builtins\.3\.[a-z]+$/, spec: main() },
   // A session's own delegation choice (the composer's picker writes it).
   { pattern: /^delegation\.run\.[^\s]+$/, spec: win('text') },
+  // The capability version delivered to this run (sessionTools/capabilityUpdates.ts).
+  { pattern: /^capabilities\.run\.[^\s]+$/, spec: main() },
   // Each provider's scan cursor and its app's title log offset (outside/watcher.ts).
   { pattern: /^outside\.cursor\.[a-z]+(\.v\d+)?$/, spec: main() },
   { pattern: /^[a-z]+\.index\.offset$/, spec: main() },
@@ -124,6 +126,7 @@ export type WindowFamilyKey = `delegation.run.${string}`
 export type SettingKey =
   | FixedKey
   | WindowFamilyKey
+  | `capabilities.run.${string}`
   | `notifications.installed.${string}`
   | `commands.builtins.3.${Provider}`
   | `outside.cursor.${string}`

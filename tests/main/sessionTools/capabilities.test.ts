@@ -1,0 +1,149 @@
+import { StatementSync } from 'node:sqlite'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CAPABILITIES, CAPABILITY_VERSION, capabilityVersion, findCapabilities } from '../../../src/shared/capabilities'
+import { CLI_PROVIDERS } from '../../../src/shared/types'
+import { discoveryAnswer, sessionCapabilities, type DiscoverySources } from '../../../src/main/sessionTools/capabilities'
+import { answerMcp, exposedToolNames, type SessionToolHandlers } from '../../../src/main/sessionTools/mcp'
+import { openDb } from '../../../src/main/store/db'
+import { createRun } from '../../../src/main/store/runs'
+import { setSetting } from '../../../src/main/store/settings'
+import { recordTrackerRefusal, saveTrackerPolicy } from '../../../src/main/tickets/policy'
+
+const unexpected = vi.fn(async (): Promise<never> => { throw new Error('unexpected action') })
+const handlers: SessionToolHandlers = {
+  start: unexpected, send: unexpected, wait: unexpected, read: unexpected, list: unexpected, cost: unexpected, notify: unexpected,
+  trackerPolicy: () => { throw new Error('unexpected policy text') }, projectApproval: unexpected, trackerWrite: unexpected,
+  draft: unexpected, managed: unexpected, reminder: unexpected, update: unexpected, capabilities: unexpected,
+}
+
+const exposed = exposedToolNames(handlers)
+afterEach(() => {
+  expect(unexpected).not.toHaveBeenCalled()
+  vi.restoreAllMocks()
+})
+
+describe('capability registry', () => {
+  it('covers every callable tool exactly once and only links to known entries', () => {
+    const ids = CAPABILITIES.map(c => c.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(CAPABILITIES.filter(c => c.owner === 'Orbit tool').map(c => c.id).sort()).toEqual([...exposed].sort())
+    for (const entry of CAPABILITIES) {
+      expect(entry.revision).toBeGreaterThan(0)
+      for (const related of entry.related) expect(ids).toContain(related)
+    }
+    expect(capabilityVersion(CAPABILITIES.slice(1))).not.toBe(CAPABILITY_VERSION)
+    expect(capabilityVersion(CAPABILITIES.map((c, i) => i ? c : { ...c, revision: c.revision + 1 }))).not.toBe(CAPABILITY_VERSION)
+  })
+
+  it.each([
+    ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
+    ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
+  ])('ranks %s by purpose', (topic, id) => {
+    expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it.each(CLI_PROVIDERS)('resolves only relevant evidence and distinguishes unbound tools for %s', (provider) => {
+    const evidence = vi.fn()
+    const scope = { provider, exposed, evidence }
+    for (let i = 0; i < 10; i++) expect(discoveryAnswer({ id: 'notify' }, scope).matches[0]).toMatchObject({
+      supported: true, exposure: 'listed', access: 'available', approval: 'scope',
+    })
+    expect(evidence.mock.calls).toEqual(Array.from({ length: 10 }, () => ['notify']))
+    expect(discoveryAnswer({ id: 'notify' }, { ...scope, exposed: [] }).matches[0]).toMatchObject({ exposure: 'absent', access: 'setup' })
+    expect(evidence).toHaveBeenCalledTimes(10)
+    expect(discoveryAnswer({ id: 'chrome' }, scope).matches[0]?.supported).toBe(provider !== 'gemini')
+    expect(discoveryAnswer({ id: 'browser' }, scope).matches[0]?.access).toBe('unverified')
+    expect(discoveryAnswer({ id: 'missing' }, scope)).toMatchObject({ matches: [], note: expect.stringContaining('removed') })
+    expect(discoveryAnswer({ id: 'notify', alternatives: true }, scope).matches.map(m => m.id)).toEqual(['notify', 'set_reminder'])
+    expect(discoveryAnswer({ available: true }, scope).matches).toHaveLength(5)
+    expect(discoveryAnswer({ available: true }, { provider, exposed: [] }).matches).toEqual([])
+    expect(discoveryAnswer({ id: 'notify' }, { provider: 'dot', exposed: [] }).matches[0]?.supported).toBe(false)
+  })
+
+  it('calls discovery through MCP using the actual binding, without running another tool', async () => {
+    const capabilities = vi.fn(async (_id: string, args: Record<string, unknown>, names: readonly string[]) =>
+      JSON.stringify(discoveryAnswer(args, { provider: 'codex', exposed: names })))
+    const result = await answerMcp('example', {
+      method: 'tools/call', id: 8, params: { name: 'orbit_capabilities', arguments: { topic: 'reminder' } },
+    }, { ...handlers, reminder: undefined, capabilities }, '0.0.1')
+    expect(capabilities).toHaveBeenCalledTimes(1)
+    expect(capabilities.mock.calls[0]![2]).not.toContain('set_reminder')
+    expect(result).toMatchObject({ result: { content: [{ text: expect.stringContaining('"exposure":"absent"') }] } })
+  })
+
+  it('keeps bound top-level tools and delegation out of a restricted worker’s available results', () => {
+    const db = openDb(':memory:')
+    try {
+      const opts = { provider: 'codex', folder: '/workspace', model: 'fixture', instruction: 'test', permissionProfile: 'auto', effort: null } as const
+      const lead = createRun(db, { ...opts, nativeRef: 'lead' })
+      const child = createRun(db, { ...opts, nativeRef: 'worker', parentRef: 'codex:lead' })
+      db.prepare("INSERT INTO delegation_workers(run_id, lead_id, seq, role) VALUES (?, ?, 1, 'execute')").run(child.id, lead.id)
+      for (const id of ['start_side_session', 'send_to_session', 'request_project_tracker_approval', 'request_orbit_restart']) {
+        const matches = (run: string, available?: boolean) =>
+          JSON.parse(sessionCapabilities(db, run, { id, available }, exposed, { updater: () => ({ staged: true }) })).matches
+        expect(matches(child.id)[0]).toMatchObject({ id, exposure: 'listed', access: 'denied' })
+        expect(matches(child.id, true)).toEqual([])
+        expect(matches(lead.id, true)).toHaveLength(1)
+      }
+      const handoff = () => JSON.parse(sessionCapabilities(db, child.id, { id: 'start_parent_session' }, exposed, {})).matches[0]
+      expect(handoff()).toMatchObject({ exposure: 'listed', approval: 'review', access: 'unverified' })
+      db.prepare('INSERT INTO shift_items(id, task, folder, position, run_id) VALUES (?, ?, ?, ?, ?)')
+        .run('sample-shift', 'Check the export', opts.folder, 0, lead.id)
+      expect(handoff()).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Shift') })
+      const updater = vi.fn<NonNullable<DiscoverySources['updater']>>(() => undefined)
+      for (const id of ['request_orbit_restart', 'check_orbit_update']) {
+        expect(JSON.parse(sessionCapabilities(db, lead.id, { id, available: true }, exposed, { updater })).matches).toEqual([])
+      }
+      updater.mockReturnValue({ staged: false })
+      expect(JSON.parse(sessionCapabilities(db, lead.id, { id: 'request_orbit_restart' }, exposed, { updater })).matches[0].access).toBe('setup')
+      expect(updater).toHaveBeenCalledTimes(3)
+      recordTrackerRefusal(db, 'codex', 'lead')
+      const result = sessionCapabilities(db, child.id, { id: 'request_project_tracker_approval' }, exposed, {})
+      expect(JSON.parse(result).matches[0]).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Stop the tracker operation') })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('uses only caller metadata and relevant local state, honors denials, and never returns private identifiers', () => {
+    const db = openDb(':memory:')
+    try {
+      const folder = '/private-project'
+      const { id } = createRun(db, { provider: 'codex', folder, nativeRef: 'private-ref', model: 'private-model',
+        instruction: 'private-text', permissionProfile: 'auto', effort: null })
+      setSetting(db, 'codex.chrome', 'off')
+      saveTrackerPolicy(db, { folder }, { rules: { close: 'deny' }, destination: { kind: 'Linear', name: 'private-tracker' } })
+      const linear = vi.fn<NonNullable<DiscoverySources['linear']>>(() => 'setup')
+      const skillHint = vi.fn(() => true)
+      const sites = vi.fn(() => undefined)
+      const reads = vi.spyOn(StatementSync.prototype, 'get')
+      const scans = vi.spyOn(StatementSync.prototype, 'all')
+      const lookup = (key: string) => {
+        const answer = sessionCapabilities(db, id, { id: key }, exposed, { linear, commands: { skillHint }, sites })
+        expect(answer).not.toMatch(/private-|\/Users\/|secret|@|https?:\/\//)
+        return JSON.parse(answer).matches[0]
+      }
+      for (let i = 0; i < 20; i++) expect(lookup('managed-history').access).toBe('unverified')
+      expect(reads.mock.calls).toEqual(Array.from({ length: 20 }, () => [id]))
+      expect(scans).not.toHaveBeenCalled()
+      expect(linear).not.toHaveBeenCalled()
+      expect(sites).not.toHaveBeenCalled()
+      expect(skillHint).not.toHaveBeenCalled()
+      expect(lookup('chrome').access).toBe('denied')
+      expect(lookup('skills').access).toBe('unverified')
+      expect(skillHint).toHaveBeenCalledWith(id, 'codex', folder)
+      expect(lookup('linear-projects').access).toBe('setup')
+      linear.mockReturnValue('enabled')
+      expect(lookup('linear-projects').access).toBe('unverified')
+      linear.mockReturnValue('revoked')
+      expect(lookup('linear-projects').access).toBe('denied')
+      expect(lookup('complete_linear_ticket').access).toBe('denied')
+      recordTrackerRefusal(db, 'codex', 'private-ref')
+      expect(lookup('create_linear_ticket').access).toBe('denied')
+      expect(lookup('request_project_tracker_approval').access).toBe('denied')
+      expect(() => sessionCapabilities(db, 'unknown', {}, exposed, {})).toThrow(/No local/)
+    } finally {
+      db.close()
+    }
+  })
+})

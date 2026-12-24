@@ -1,4 +1,6 @@
 import { queueDelegatedReply, delegationMessage, workerStartGuard } from './sessionTools/delegation'
+import { capabilityById, resolveCapability } from '../shared/capabilities'
+import { CapabilityUpdates, providerCopy } from './sessionTools/capabilityUpdates'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -339,6 +341,8 @@ export interface SupervisorOptions {
   terminalPromptWaitMs?: number
   /** Whether runs get Orbit's session tools (RunConfig.sessionTools): only while their socket listens. Default yes. */
   sessionTools?: () => boolean
+  /** Bound server tools for explicit worker requirements only. */
+  exposedTools?: () => readonly string[]
   routerAvailable?: () => boolean
   /** A run's Chrome by its provider (RunConfig.chrome), read as each run starts or resumes. Absent: left to the provider. */
   chrome?: (provider: Provider) => boolean | undefined
@@ -439,6 +443,7 @@ export class RunSupervisor {
   private readonly remoteSends = new Map<string, { was: Run; fromSeq: number; count: number }>()
   /** continueRun's extra folder checks, one at a time per run in send order, so a later send's check never ends first. */
   private readonly folderChecks = serialByKey<string>()
+  private readonly capabilityUpdates = new CapabilityUpdates()
   private readonly recoveryStop = new AbortController()
   /** Runs whose session Orbit is taking back from a process that outlived the last Orbit (reattach), until it is done. */
   private readonly reattaching = new Set<string>()
@@ -1313,8 +1318,10 @@ export class RunSupervisor {
         // Codex preparation can finish after Stop and even after Send again has bound a new session.
         if (!creating || handle.signal.aborted) throw new StoppedBeforeSendError()
       })
-      const outgoing = cfg.sessionTools ? delegationMessage(this.db, run, message, seq, this.opts) : message
-      const { nativeRef } = await this.adapters[run.provider].start(cfg, guard || beforeWrite ? { ...outgoing, beforeWrite, beforeCreate: guard } : outgoing, handle.signal)
+      const wire = providerCopy(run, message)
+      const outgoing = cfg.sessionTools ? delegationMessage(this.db, run, wire, seq, this.opts) : wire
+      const start = (prompt: UserMessage) => this.adapters[run.provider].start(cfg, guard || beforeWrite ? { ...prompt, beforeWrite, beforeCreate: guard } : prompt, handle.signal)
+      const { nativeRef } = await (cfg.sessionTools ? this.capabilityUpdates.deliver(this.db, run, outgoing, 'launch', start) : start(outgoing))
       await this.syncLaunch(run.id, cfg)
       relink = this.requireRun(run.id).nativeRef !== nativeRef
       if (setNativeRef(this.db, run.id, nativeRef)) this.notify('onCardMoved', run)
@@ -1635,12 +1642,11 @@ export class RunSupervisor {
       // A Stop begun while the session was resumed (under way or done by now): the message must not reach the session.
       assertNotStopped(signal)
       beforeDelivery?.()
-      const prepare = run.provider !== 'dot' && (this.opts.sessionTools?.() ?? true)
-        ? () => delegationMessage(this.db, run, posted, recordedSeq, this.opts)
-        : undefined
-      if (steer && run.provider === 'codex' && prepare) await adapter.send(runId, posted, signal, prepare)
-      else {
-        const outgoing = !steer && prepare ? prepare() : posted
+      const tools = isCliProvider(run.provider) && (this.opts.sessionTools?.() ?? true)
+      const send = (prompt: UserMessage) => {
+        const prepare = () => delegationMessage(this.db, run, prompt, recordedSeq, this.opts)
+        if (steer && run.provider === 'codex' && tools) return adapter.send(runId, prompt, signal, prepare)
+        const outgoing = !steer && tools ? prepare() : prompt
         const beforeWrite = () => {
           beforeDelivery?.(true)
           beforeDelivery?.onDispatch?.(runId, recordedSeq)
@@ -1648,8 +1654,10 @@ export class RunSupervisor {
         }
         const guarded = beforeDelivery ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
           : run.provider === 'claude' ? { ...outgoing, beforeCreate: beforeResume } : outgoing
-        await adapter.send(runId, guarded, signal)
+        return adapter.send(runId, guarded, signal)
       }
+      const wire = providerCopy(run, posted)
+      await (tools ? this.capabilityUpdates.deliver(this.db, run, wire, 'send', send) : send(wire))
       if (run.nativeRef) this.appHeld.delete(run.nativeRef)
       remote?.settle()
     } catch (err) {
@@ -2350,11 +2358,34 @@ export class RunSupervisor {
   }
 
   /** Preflight for a side session's selected provider. Chrome's setting can establish a denial, not access. */
-  async checkSideLaunch(provider: Provider, commands: readonly string[], capabilities: readonly string[]): Promise<void> {
-    if (capabilities.includes('chrome') && this.opts.chrome?.(provider) === false) {
-      throw new Error(`This task requires Chrome, which is turned off for ${provider} in Orbit. Check the provider's Chrome setting before starting the task.`)
+  checkSideCapabilities(provider: Provider, capabilities: readonly string[]): string {
+    const listed: string[] = []
+    const uncertain: string[] = []
+    let exposed: readonly string[] | undefined
+    for (const name of capabilities) {
+      const entry = capabilityById(name)
+      if (entry?.owner === 'Orbit tool') {
+        exposed ??= this.opts.sessionTools?.() === false ? [] : this.opts.exposedTools?.()
+      }
+      const state = entry && resolveCapability(entry, { provider, exposed })
+      if (state && !state.supported) throw new Error(`${provider} does not support the requested Orbit capability ${name}.`)
+      if (state?.exposure === 'absent') throw new Error(`${name} is not available from Orbit in this launch. Check the session tools.`)
+      if (name === 'chrome' && this.opts.chrome?.(provider) === false) {
+        throw new Error(`This task requires Chrome, which is turned off for ${provider} in Orbit. Check the provider's Chrome setting before starting the task.`)
+      }
+      if (state?.exposure === 'listed') listed.push(name)
+      else uncertain.push(name)
     }
-    await this.adapters[provider].checkLaunch?.(commands)
+    return (listed.length ? ` Orbit tools listed: ${listed.join(', ')}. Permissions still apply.` : '') +
+      (uncertain.length ? ` Orbit could not verify access to the requested capabilities (${uncertain.join(', ')}).` : '')
+  }
+
+  async checkSideLaunch(provider: Provider, commands: readonly string[], capabilities: readonly string[]): Promise<string> {
+    const requirements = this.checkSideCapabilities(provider, capabilities)
+    const adapter = this.adapters[provider]
+    if (commands.length && !adapter.checkLaunch) throw new Error('Cannot check required commands for this provider.')
+    await adapter.checkLaunch?.(commands)
+    return (commands.length ? ` Commands found: ${commands.join(', ')}.` : '') + requirements
   }
 
   /**

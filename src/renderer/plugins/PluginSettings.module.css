@@ -16,7 +16,7 @@
   padding-inline: var(--padding-xl);
 }
 
-.item + .item, .details, .facts {
+.card + .card, .details, .facts {
   border-top: var(--border-width-thin) solid var(--border-primary);
 }
 

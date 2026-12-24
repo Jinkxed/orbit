@@ -454,7 +454,8 @@ function DraftEditor({
             </aside>
           )}
           {current && current.definition.schemaVersion === 2 && !imported && api.managed && (
-            <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
+            <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} instructions={d.instructions}
+              changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
           )}
         </>
       ) : (

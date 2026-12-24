@@ -1,7 +1,9 @@
 // @vitest-environment node
+import { CAPABILITY_NOTICE, protectQuotedNotice } from '../../../src/shared/orbitContext'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import * as detached from '../../../src/main/detached'
 import { CodexAdapter } from '../../../src/main/providers/codex/adapter'
 import { CODEX_INITIALIZE, codexServerSocket, ensureCodexServer, readCodexServerRecord, stopCodexServer } from '../../../src/main/providers/codex/server'
 import { connectWsLines, type WsLines } from '../../../src/main/providers/codex/wsLines'
@@ -26,7 +28,13 @@ const controls: { rpc: JsonRpcClient; lines: WsLines }[] = []
 beforeAll(async () => {
   home = shortOrbitHome()
   process.env['ORBIT_HOME'] = home
-  started.add((await ensureCodexServer({ bin: FAKE, args: ARGS, env: ENV })).pid)
+  // The new home has no server to adopt. A system-wide scan here can stall on unrelated processes mid-exec.
+  const scan = vi.spyOn(detached, 'processesMatching').mockResolvedValueOnce([])
+  try {
+    started.add((await ensureCodexServer({ bin: FAKE, args: ARGS, env: ENV })).pid)
+  } finally {
+    scan.mockRestore()
+  }
 })
 
 afterEach(async () => {
@@ -116,6 +124,22 @@ const waitFor = (pred: () => boolean) => waitUntil(() => expect(pred()).toBe(tru
 const reasoning = (id: string, summary: string[]) => ({ type: 'reasoning', id, summary, content: [] })
 
 describe('CodexAdapter.reattach', () => {
+  it.each(['', '\n\n'])('reattaches without duplicating a stored answer for a quoted capability notice (%j)', async separator => {
+    const text = 'Inspect.' + separator + CAPABILITY_NOTICE
+    const fake = await control()
+    const id = separator ? 'quoted-separated' : 'quoted-adjacent'
+    await fake('fake/thread', { thread: { id, status: idle, turns: [
+      turn('finished', 'completed', [user('ask', protectQuotedNotice({ text }).text), said('answer', 'Finished', 'final_answer')]),
+    ] } })
+    const { adapter, of } = launch({ [id]: [
+      { type: 'message', role: 'user', text, final: true },
+      { type: 'message', role: 'assistant', text: 'Finished', final: true, itemId: 'answer' },
+    ] })
+    await expect(adapter.reattach(cfg(id, id))).resolves.toBe('replayed')
+    expect(of(id).filter(e => e.type === 'message')).toEqual([])
+    expect(of(id)).toContainEqual(expect.objectContaining({ type: 'turn.completed', turnId: 'finished' }))
+  })
+
   it('a turn that finished while Orbit was closed lands with its final message, each item once, and the run ends idle', async () => {
     const fake = await control()
     await fake('fake/thread', {

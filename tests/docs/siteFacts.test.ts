@@ -5,7 +5,8 @@ import { TEXT_VARS, TOKEN_KINDS } from '../../src/shared/textTheme'
 import { checkThemeFile } from '../../src/shared/themes'
 import { CLI_PROVIDERS, PROVIDERS } from '../../src/shared/types'
 import { PROVIDER_NAME } from '../../src/shared/providerNames'
-import { EXPERIMENTAL, NOT_SUPPORTED, supportedFeatures } from '../../src/renderer/SupportedFeatures'
+import { providerCatalog, setDiscovered } from '../../src/shared/models'
+import { bundledProviderFeatures, EXPERIMENTAL, NOT_SUPPORTED, providerFeatures } from '../../src/shared/providerFeatures'
 import { HOUSEKEEPING_BACKENDS, MODEL_NAME } from '../../src/shared/housekeeping'
 import { PATHS } from '../../src/renderer/board/brands'
 import { COLOR_THEMES } from '../../src/renderer/theme/color'
@@ -28,7 +29,7 @@ const html = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&l
 
 function supportedBlock(): string {
   const head = `<thead><tr><th>Feature</th>${CLI_PROVIDERS.map((p) => `<th>${PROVIDER_NAME[p]}</th>`).join('')}</tr></thead>`
-  const rows = supportedFeatures().map((f) => `<tr><th scope="row">${html(f.name)}</th>${CLI_PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
+  const rows = bundledProviderFeatures().map((f) => `<tr><th scope="row">${html(f.name)}</th>${CLI_PROVIDERS.map((p) => `<td>${html(f.support[p])}</td>`).join('')}</tr>`)
   const table = ['<div class="table-wrap"><table>', head, '<tbody>', ...rows, '</tbody></table></div>']
   const list = (title: string, items: string[]) => [`<h3>${title}</h3>`, '<ul>', ...items.map((item) => `<li>${html(item)}</li>`), '</ul>']
   return [...table, ...list('Experimental', EXPERIMENTAL), ...list('Not supported', NOT_SUPPORTED)].join('\n')
@@ -84,13 +85,28 @@ describe('website', () => {
     expect(new Set(footers).size).toBe(1)
   })
 
-  it("features.html's table matches Settings > Supported features", () => {
+  it("features.html's comparison and lists use the bundled facts", () => {
     const features = page('features.html')
     const start = features.indexOf(START)
     const end = features.indexOf(END)
     expect(start, `features.html needs the line ${START}`).toBeGreaterThan(-1)
     expect(end, `features.html needs the line ${END}`).toBeGreaterThan(start)
     expect(features.slice(start + START.length, end).trim()).toBe(supportedBlock())
+  })
+
+  it('uses the same comparison as Settings before discovery and keeps the site independent of the live catalog', () => {
+    expect(bundledProviderFeatures()).toEqual(providerFeatures(providerCatalog))
+    setDiscovered({
+      gemini: [
+        { id: 'gemini-test-fast', provider: 'gemini', label: 'Fixture Fast', fast: true },
+        { id: 'gemini-test-standard', provider: 'gemini', label: 'Fixture Standard' },
+      ],
+    })
+    const fastSupport = (features: ReturnType<typeof providerFeatures>) =>
+      features.find((feature) => feature.name.startsWith('Fast mode'))?.support.gemini
+
+    expect(fastSupport(providerFeatures(providerCatalog))).toBe('Fixture Fast')
+    expect(fastSupport(bundledProviderFeatures())).toBe('No')
   })
 
   it("themes.html's example is a theme file Orbit accepts, covering all three levels", () => {

@@ -1,10 +1,13 @@
-import { useEffect, useImperativeHandle, useState, type Ref } from 'react'
+import { memo, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarClock, FolderOpen } from 'lucide-react'
+import { capabilityById, resolveCapability, type CapabilityId } from '../../shared/capabilities'
 import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
-import type { OrbitBridge } from '../../shared/types'
+import type { CliProvider, OrbitBridge } from '../../shared/types'
+import { useDocumentVisible } from '../state/attended'
+import { useCovered } from '../state/covered'
 import { useAction } from '../state/useAction'
 import boardStyles from '../board/Board.module.css'
 import styles from './ManagedAgents.module.css'
@@ -14,9 +17,10 @@ import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
 export function ManagedRunControls({
-  api, id, revision, changed, onChange, openRun, refreshRef, onDirty,
+  api, id, revision, instructions, changed, onChange, openRun, refreshRef, onDirty,
 }: Revision & {
   api: ManagedBridge
+  instructions: string
   changed: boolean
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
@@ -54,6 +58,8 @@ export function ManagedRunControls({
   const modelError = model ? managedModelError(selected, effort) : null
   const error = readError ?? settings.error ?? modelError ?? state?.error ?? launch.error
   const ready = !dirty && !changed && !stale && !formStale && !readError && !modelError
+  const scheduleState = schedule.invalid ? 'invalid' : !hasManagedSchedule(schedule.timing) ? 'missing'
+    : !ready ? 'review' : saved?.enabled ? 'enabled' : 'paused'
   return (
     <section aria-label="Local execution" className={styles.execution}>
       <strong className={boardStyles.band}>
@@ -106,6 +112,13 @@ export function ManagedRunControls({
         <Text variant="body-sm" tone="tertiary">
           Uses Auto permissions. Scheduled checks run while Orbit is open, catching up only the latest missed time today.
         </Text>
+        <CapabilityRequirements
+          instructions={instructions}
+          provider={modelError ? undefined : selected?.provider}
+          schedule={scheduleState}
+          slackScreening={!!slackCheck}
+          hasConversation={!newSession && !!state.runId}
+        />
         {changed && <span>Save your draft changes before approving this revision. {saved?.enabled && 'The approved revision remains scheduled until you save or pause.'}</span>}
         {formStale && <span>Run settings changed while you were editing. <Button hierarchy="ghost" onClick={() => setForm(undefined)}>Reload settings</Button></span>}
         {newSession && state.runId && <span>{MANAGED_SESSION_CHANGE}</span>}
@@ -159,3 +172,63 @@ export function ManagedRunControls({
     </section>
   )
 }
+
+const scheduleRequirements = {
+  missing: 'Optional for manual runs. Choose a schedule time or cron expression for automatic checks.',
+  invalid: 'Setup needed. Complete the schedule settings.',
+  review: 'Setup needed. Review and approve the current run settings before enabling.',
+  paused: 'Setup needed. The schedule is paused.',
+  enabled: 'Delivery unverified. Review the recent runs to confirm the check ran.',
+}
+
+const CapabilityRequirements = memo(function CapabilityRequirements({ instructions, provider, schedule, slackScreening, hasConversation }: {
+  instructions: string
+  provider?: CliProvider
+  schedule: keyof typeof scheduleRequirements
+  slackScreening: boolean
+  hasConversation: boolean
+}) {
+  const visible = useDocumentVisible()
+  const covered = useCovered()
+  const requirements = useMemo(() => {
+    if (!visible || covered) return []
+    const rows: { id: CapabilityId; title: string; detail: string }[] = []
+    const add = (id: CapabilityId, detail?: string) => {
+      const entry = capabilityById(id)
+      if (!entry) return
+      const resolved = detail === undefined && provider ? resolveCapability(entry, { provider }) : undefined
+      rows.push({ id, title: entry.title, detail: detail ?? (
+        !resolved ? 'Setup needed. Choose an available model to review its requirements.'
+          : resolved.supported ? 'Access unverified. ' + resolved.guidance : resolved.guidance
+      ) })
+    }
+    if (schedule !== 'missing' || /\b(?:(?:weekly|daily|monthly|recurring|scheduled) (?:checks?|runs?)|(?:run|check|repeat) (?:daily|weekly|monthly)|every (?:day|week|month|morning|weekday))\b/i.test(instructions))
+      add('managed-schedule', scheduleRequirements[schedule])
+    if (/\b(?:(?:previous|prior|earlier|last) (?:reports?|checks?|runs?|results?)|baseline)\b/i.test(instructions))
+      add('managed-history', hasConversation
+        ? 'Baseline unverified. Review the last completed check in this conversation for comparable evidence.'
+        : 'Baseline unverified. A new conversation may have no previous report.')
+    if (slackScreening)
+      add('managed-slack', schedule === 'invalid'
+        ? 'Setup needed. Set a schedule and complete the Slack screening fields.'
+        : 'Access unverified. Slack screening requires an authorized Codex connection.')
+    if (/\bchrome\b/i.test(instructions)) add('chrome')
+    else if (/\bbrows(?:er|ing)\b/i.test(instructions)) add('browser')
+    if (/\b(?:slack|gmail|email|google drive|notion|github|linear|external sources?)\b/i.test(instructions))
+      add('connectors')
+    return rows
+  }, [instructions, provider, schedule, slackScreening, hasConversation, visible, covered])
+  if (!requirements.length) return null
+  return (
+    <section aria-label="Capability requirements">
+      <Text as="h3" variant="body-emphasis-sm">Capability requirements</Text>
+      <ul>
+        {requirements.map(({ id, title, detail }) => (
+          <Text as="li" key={id} variant="body-sm" tone="secondary">
+            <strong>{title}.</strong> {detail}
+          </Text>
+        ))}
+      </ul>
+    </section>
+  )
+})

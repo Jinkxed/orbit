@@ -154,6 +154,8 @@ import { PluginInstaller } from './plugins/install'
 import { registerPluginIpc } from './plugins/ipc'
 import { PLUGIN_SCHEME } from './plugins/protocol'
 import { invalidatePluginViews } from './plugins/runtime'
+import { linearPlugin } from '../shared/plugins/catalog'
+import { officialPluginState } from './plugins/discovery'
 import { PluginStore } from './store/plugins'
 import { smokePluginView } from './plugins/smoke'
 import { pluginKey } from '../shared/plugins/install'
@@ -687,6 +689,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       route: (model) => openRouter.codexRoute(model),
     }),
     new GeminiAdapter({
+      sessionToolsInstructions: () => tools.instructions(),
       trackerRefused: (id) => recordTrackerRefusal(db, 'gemini', id),
       injectSkills: skillInjector(db, 'gemini'),
     }),
@@ -958,6 +961,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       providerShown: providerShown(db, agents),
       providersKnown,
       sessionTools: () => tools.listening,
+      exposedTools: () => tools.exposed(),
       routerAvailable,
       chrome: (provider) => (isChromeProvider(provider) ? chromeFor(getSetting(db, CHROME_KEYS[provider]), chromeInstalled()) : undefined),
     },
@@ -1227,7 +1231,12 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     held: heldReplies,
     providerShown: providerShown(db, agents),
     approvals: approvals ?? null,
-    sessionTools: { reminders, server: tools, waits: turnWaits, updates: { runningVersion: app.getVersion(), load: () => updaterLoad } },
+    sessionTools: {
+      reminders, server: tools, waits: turnWaits,
+      linear: () => officialPluginState(pluginStore, linearPlugin.source),
+      updates: { runningVersion: app.getVersion(), load: () => updaterLoad },
+      updater: () => updater && { staged: !!updater.stagedVersion },
+    },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
     showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
     pushRename: (provider, ref) => renamePush.push(provider, ref),

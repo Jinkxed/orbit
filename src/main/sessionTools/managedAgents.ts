@@ -16,6 +16,7 @@ import { projectFolder, type ManagedRuns } from '../managedRuns'
 import { isInside, orbitHome, realOrSelf } from '../paths'
 import type { PortableAgents } from '../portableAgents'
 import { belowWorktree, isProtectedFolder } from '../protectedPaths'
+import { isAgentInterview } from '../sessions'
 import { transaction } from '../store/db'
 import { getRun } from '../store/runs'
 import { resolveChildProject, userWords } from './directedChild'
@@ -270,7 +271,8 @@ export class ManagedAgentConversation {
     const words = userWords(this.db, getRun(this.db, runId)!)
     // Scheduling alone does not grant a new Slack source or remove an existing filter.
     const checkChanged = action === 'configure' && JSON.stringify(binding?.slackCheck) !== JSON.stringify(view.config?.slackCheck)
-    if (!checkChanged && words && userAskedFor(words.texts, view)) {
+    // Interview replies describe the desired setup. Only the explicit composer review applies it.
+    if (!checkChanged && words && userAskedFor(words.texts, view) && !isAgentInterview(this.db, runId)) {
       return this.apply(runId, { view, caller, project, destination, token: bindingVersion, replaceToken, finishedAttempt })
         .then(() => accepted(view) + ' The user asked for it in their message, so it applied without a separate review.')
     }

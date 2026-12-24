@@ -31,6 +31,7 @@ import { openDb } from '../../src/main/store/db'
 import { getRun } from '../../src/main/store/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { DEFAULT_MODEL } from '../../src/shared/models'
+import { discoveryAnswer } from '../../src/main/sessionTools/capabilities'
 import { INSTRUCTIONS } from '../../src/main/sessionTools/mcp'
 import type { NormalizedEvent, RequestAnswer } from '../../src/shared/types'
 
@@ -58,6 +59,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     read: async () => 'No session on this Mac matches.',
     list: async () => 'This session has no side sessions.',
     cost: async () => '$0.00 at API list prices (this session)',
+    notify: async () => { throw new Error('No notifications') },
   }
   beforeAll(async () => {
     await server.open()
@@ -107,7 +109,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     const tools = (runId: string) => of(runId).flatMap((e) => (e.type === 'tool.started' ? [e.name] : []))
     const failures = (runId: string) => of(runId).flatMap((e) => (e.type === 'run.failed' ? [e.message] : []))
     const asked = (runId: string) => of(runId).filter((e) => e.type === 'request.opened').length
-    return { ended, answer, tools, failures, unexpected, asked }
+    return { ended, answer, tools, failures, unexpected, asked, clear: () => events.clear() }
   }
 
   /**
@@ -124,6 +126,60 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     expect(String(mine[0]!.args['prompt'])).toContain(MARK)
     expect(seen.answer(runId)).toContain('DONE')
   }
+
+  it.each(['claude', 'codex', 'gemini'] as const)('%s discovers capabilities on launch and resume', { timeout: 480_000 }, async provider => {
+    const open = () => provider === 'claude' ? new ClaudeAdapter({ injectSkills: noSkills })
+      : provider === 'codex' ? new CodexAdapter({ injectSkills: noSkills })
+        : new GeminiAdapter({ sessionToolsInstructions: () => server.instructions(), injectSkills: noSkills, toollessHome: temp() })
+    let adapter = open()
+    const runId = 'live-discovery-' + provider
+    const cfg = { runId, folder: temp(), sessionTools: true as const, permissionProfile: 'auto' as const,
+      model: provider === 'claude' ? 'claude-haiku-5-5' : DEFAULT_MODEL[provider].model }
+    const observe = () => record(adapter, /^(?:mcp__orbit__|mcp_orbit_|orbit\.)orbit_capabilities$/, runId)
+    let seen = observe()
+    const lookups: unknown[] = []
+    server.bind({
+      ...recording,
+      capabilities: async (id, args, exposed) => {
+        expect(id).toBe(runId)
+        lookups.push(args.id)
+        return JSON.stringify(discoveryAnswer(args, { provider, exposed }))
+      },
+    })
+    const ask = (id: string) => ({
+      text: 'Call only the Orbit MCP tool orbit_capabilities exactly once, with id "' + id +
+        '". Do not run the workflow. Return only its title or MISSING if the tool is absent.', images: [],
+    })
+    const check = async (title: string) => {
+      await vi.waitFor(() => expect(seen.ended(runId)).toBe(true), { timeout: 200_000, interval: 500 })
+      expect(seen.failures(runId)).toEqual([])
+      expect(seen.unexpected).toEqual([])
+      expect(seen.answer(runId)).toContain(title)
+    }
+    let ref: string | undefined
+    try {
+      ref = (await adapter.start(cfg, ask('managed-history'))).nativeRef
+      await check('Compare previous reports')
+      // A live adapter may treat resume as a no-op. Reopen the native conversation in a fresh one.
+      await adapter.stop(runId)
+      await adapter.dispose()
+      adapter = open()
+      seen = observe()
+      await adapter.resume({ ...cfg, nativeRef: ref })
+      seen.clear()
+      await adapter.send(runId, ask('managed-schedule'))
+      await check('Schedule recurring checks')
+      expect(lookups).toEqual(['managed-history', 'managed-schedule'])
+    } finally {
+      await adapter.stop(runId).catch(() => {})
+      if (adapter instanceof CodexAdapter && ref) await adapter.call('thread/archive', { threadId: ref }).catch(() => {})
+      await adapter.dispose()
+      if (provider === 'codex') {
+        await stopCodexWatcher()
+        await stopCodexServer()
+      }
+    }
+  })
 
   it('claude calls start_side_session for its own run', { timeout: 240_000 }, async () => {
     const claude = new ClaudeAdapter({ injectSkills: noSkills })
@@ -242,7 +298,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
   })
 
   it('antigravity calls start_side_session for its own run', { timeout: 240_000 }, async () => {
-    const gemini = new GeminiAdapter({ injectSkills: noSkills, toollessHome: temp() })
+    const gemini = new GeminiAdapter({ sessionToolsInstructions: () => server.instructions(), injectSkills: noSkills, toollessHome: temp() })
     const seen = record(gemini)
     const runId = 'live-tools-agy'
     try {
@@ -261,9 +317,9 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
   it('antigravity reads Orbit\'s instructions, on a new session and on one resumed with the tools', { timeout: 480_000 }, async () => {
     const ask =
       'Do not call any tool. From your instructions about Orbit, quote word for word (1) the sentence that says how to ' +
-      'link a file the user should look at, and (2) the sentence that says which tickets not to add cost to. Write NONE ' +
+      'link a file the user should look at, and (2) the sentence that says whether to copy session cost into a tracker. Write NONE ' +
       'for any you do not have.'
-    const quoted = ['as a Markdown link to its absolute path', 'Do not add cost to tickets you did not create in this session']
+    const quoted = ['as a Markdown link to its absolute path', 'Never copy session cost into a tracker.']
     // Typed out, so the model is seen quoting the real text; checked against it, so a rewording fails here, not as a miss.
     for (const sentence of quoted) expect(INSTRUCTIONS).toContain(sentence)
     const expectQuoted = async (seen: ReturnType<typeof record>, run: string, label: string) => {
@@ -278,7 +334,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     const runId = 'live-tools-agy-instructions'
     const resumedRun = 'live-tools-agy-instructions-resumed'
     const base = { model: DEFAULT_MODEL.gemini.model, permissionProfile: 'auto' as const }
-    let gemini = new GeminiAdapter({ injectSkills: noSkills, toollessHome: temp() })
+    let gemini = new GeminiAdapter({ sessionToolsInstructions: () => server.instructions(), injectSkills: noSkills, toollessHome: temp() })
     try {
       const seen = record(gemini)
       await gemini.start({ ...base, runId, folder: temp(), sessionTools: true }, { text: ask, images: [] })
@@ -292,7 +348,7 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
       await vi.waitFor(() => expect(plain.ended(resumedRun)).toBe(true), { timeout: 200_000, interval: 500 })
       expect(plain.failures(resumedRun)).toEqual([])
       await gemini.dispose()
-      gemini = new GeminiAdapter({ injectSkills: noSkills, toollessHome: temp() })
+      gemini = new GeminiAdapter({ sessionToolsInstructions: () => server.instructions(), injectSkills: noSkills, toollessHome: temp() })
       await gemini.resume({ ...base, runId: resumedRun, folder, sessionTools: true, nativeRef })
       // Recorded from here, so nothing agy replays on resume can stand in for the new turn's answer.
       const resumed = record(gemini)

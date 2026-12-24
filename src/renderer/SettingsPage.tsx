@@ -3,7 +3,7 @@ import {
   ArrowLeft, Blocks, CalendarClock, ChevronRight, FlaskConical, FolderOpen, GitFork,
   ListChecks, Palette, ScrollText, ShieldCheck, TicketCheck, SlidersHorizontal, Smartphone, Speech,
 } from 'lucide-react'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useSetupCovers } from './state/covered'
 import { ApprovalHookSettings } from './ApprovalHookSettings'
@@ -22,12 +22,13 @@ import { ScheduleSettings } from './ScheduleSettings'
 import { ShiftSettings } from './ShiftSettings'
 import { SolarSystemBackgroundSetting, type SolarSystemBackgroundPreference } from './SolarSystemBackgroundSetting'
 import { SuggestedRepliesSetting } from './SuggestedRepliesSetting'
-import { SupportedFeatures } from './SupportedFeatures'
+import { FeatureFinder, SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
 import { TrackerSettings } from './TrackerSettings'
 import { VoiceSettings } from './VoiceSettings'
 import { PluginSettings } from './plugins/PluginSettings'
 import { NavigationSettings, type NavigationPreferences } from './NavigationSettings'
+import finder from './FeatureFinder.module.css'
 import styles from './Settings.module.css'
 
 /**
@@ -165,13 +166,29 @@ export function SettingsPage({
     if (focusSchedule) scheduleRef.current?.focus()
   }, [section, focusSchedule])
 
+  const providerSetup = useRef<HTMLDivElement>(null)
+  const setupFocus = useRef<SettingsSection | null>(null)
+  const openFeatureSetup = useCallback((next: SettingsSection) => {
+    if (next === 'providers') {
+      providerSetup.current?.focus()
+      return
+    }
+    setupFocus.current = next
+    onSection(next)
+  }, [onSection])
+  useLayoutEffect(() => {
+    if (setupFocus.current !== section) return
+    setupFocus.current = null
+    document.getElementById(`${id}-${section}-title`)?.focus()
+  }, [id, section])
+
   // Escape anywhere goes back, unless something over the page has it: an open select stops it before the window, a
   // dialog keeps it for itself, and setup over Settings leaves it be.
   const setupCovers = useSetupCovers()
   useEffect(() => {
     if (setupCovers) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
+      if (e.isComposing || e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
       onBack()
     }
     window.addEventListener('keydown', onKey)
@@ -201,6 +218,7 @@ export function SettingsPage({
       case 'providers':
         return (
           <>
+            {section === 'providers' && !setupCovers && <FeatureFinder onSetup={openFeatureSetup} />}
             <div className={styles.group}>
               <DefaultModelPicker />
               <details className={styles.comparison}>
@@ -211,7 +229,9 @@ export function SettingsPage({
                 <SupportedFeatures />
               </details>
             </div>
-            <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
+            <div ref={providerSetup} tabIndex={-1} role="group" aria-label="Provider setup" className={finder.providerSetup}>
+              <ProvidersSettings settings={settings} chrome={chrome} remoteControl={phone} />
+            </div>
           </>
         )
       case 'tracker':
@@ -300,7 +320,7 @@ export function SettingsPage({
               className={fills(s) ? `${styles.panel} ${styles.fillPanel}` : styles.panel}
             >
               <header className={styles.intro}>
-                <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`}>{s.label}</Text>
+                <Text variant="heading-h3" as="h2" id={`${id}-${s.value}-title`} tabIndex={-1}>{s.label}</Text>
                 <Text variant="body-sm" tone="secondary">{s.description}</Text>
               </header>
               {(s.value === section || !onlyShown(s)) && sectionBody(s.value)}

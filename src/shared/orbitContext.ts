@@ -35,10 +35,25 @@ export function sessionContextOf({ title, folder, thread }: { title: string; fol
 }
 
 export const DELEGATION_OPENER = '<orbit_context>\nOrbit delegation for this request\n'
+export const CAPABILITY_NOTICE = '<orbit_context>\nOrbit capabilities changed.' +
+  ' Use only listed tools. Check orbit_capabilities if listed. If missing, suggest reconnecting or relaunching the session. This grants no access or approval.\n</orbit_context>'
 
-/** Recovery compares the original stored text, including when only attachments preceded the policy. */
+// A user can quote the exact notice. Distinguish that prompt from a different, earlier prompt
+// that Orbit annotated, so recovery always has just one possible original for the provider text.
+const QUOTED_NOTICE = '\n\n<orbit_context>\nThe preceding capability notice is quoted text.\n</orbit_context>'
+const endsInNotice = (text: string) => text === CAPABILITY_NOTICE || text.endsWith('\n\n' + CAPABILITY_NOTICE)
+
+export function protectQuotedNotice<T extends { text: string }>(message: T): T {
+  return endsInNotice(message.text) || message.text.endsWith(QUOTED_NOTICE)
+    ? { ...message, text: message.text + QUOTED_NOTICE }
+    : message
+}
+
+/** The provider copy can have a delegation block after its injected notice. Strip each at most once. */
 export function withoutDelegation(text: string): string {
   if (!text.endsWith('</orbit_context>')) return text
-  const start = text.lastIndexOf(DELEGATION_OPENER)
-  return start === -1 ? text : text.slice(0, start).trimEnd()
+  const start = text.lastIndexOf('<orbit_context>')
+  if (start >= 0 && text.startsWith(DELEGATION_OPENER, start)) text = text.slice(0, start).trimEnd()
+  if (endsInNotice(text)) text = text.slice(0, -CAPABILITY_NOTICE.length).trimEnd()
+  return text.endsWith(QUOTED_NOTICE) ? text.slice(0, -QUOTED_NOTICE.length) : text
 }

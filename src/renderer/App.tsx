@@ -45,6 +45,7 @@ import { Sites } from './sites/Sites'
 import type { SiteSession } from '../shared/sites'
 import { SearchButton, SearchContext } from './search/SearchButton'
 import type { SearchTarget } from './search/Search'
+import type { CapabilityDestination } from '../shared/capabilities'
 import { NotificationBell } from './NotificationBell'
 import { DelegationControls, useDelegationControls } from './composer/DelegationPicker'
 import { isSettingsSection, SettingsPage, type SettingsSection } from './SettingsPage'
@@ -281,7 +282,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const { host, setHost } = hostFilter
   const { layout, view } = orbit
   // Command K opens search (in the top strip, or at the navigation row's end in the left layout).
-  const searchRef = useRef<HTMLButtonElement>(null)
+  const openSearch = useRef<() => void>(null)
   // The local day, turned at midnight even when no follow-up changes, so the count moves with the day.
   const today = useToday()
   const { select, startSession, viewSession } = orbit
@@ -551,6 +552,30 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // A task, site or agent picked in search: its tab shows, and that tab lands on its row (a new object lands again).
   const [landing, setLanding] = useState<SearchTarget | null>(null)
   const clearLanding = useCallback(() => setLanding(null), [])
+  const mainRef = useRef<HTMLElement>(null)
+  const [capabilityLanding, setCapabilityLanding] = useState<View | SettingsSection | null>(null)
+  const openCapability = useCallback((destination: CapabilityDestination) => {
+    setLanding(null)
+    if (destination === 'agents' || destination === 'tasks' || destination === 'sites') {
+      const next = viewFromKey(destination === 'tasks' ? 'for-you' : destination)
+      setCapabilityLanding(next)
+      setSettingsSection(null)
+      void select(next)
+    } else {
+      setCapabilityLanding(destination)
+      setSettingsSection(destination)
+    }
+  }, [select])
+  useEffect(() => {
+    if (!capabilityLanding) return
+    const reached = typeof capabilityLanding === 'string'
+      ? settingsSection === capabilityLanding
+      : !settingsOpen && shownKey === viewKey(capabilityLanding)
+    if (!reached) return
+    setCapabilityLanding(null)
+    // Tasks can take focus on arrival itself. Otherwise focus the surface the palette just opened.
+    if (document.activeElement === document.body) mainRef.current?.focus({ preventScroll: true })
+  }, [capabilityLanding, settingsSection, settingsOpen, shownKey])
   // Whether the landing's tab has shown since it was picked: leaving the tab after that lets a landing it never made go,
   // so a later visit does not jump to it (its list still unread, or never read).
   const landingReached = useRef(false)
@@ -728,16 +753,16 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         // Another dialog (a rename, a preview) keeps the keyboard; search waits for it to close.
-        if (e.isComposing || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
+        if (asking || e.isComposing || e.defaultPrevented || document.querySelector('[role="dialog"]')) return
         e.preventDefault()
-        searchRef.current?.click()
+        openSearch.current?.()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [asking])
 
-  const searchBar = <SearchButton buttonRef={searchRef} scope={view.kind === 'agents' ? 'agents' : undefined} />
+  const searchBar = <SearchButton openGlobalRef={openSearch} scope={view.kind === 'agents' ? 'agents' : undefined} />
 
   const controls = (
     <>
@@ -808,6 +833,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
             void viewSession({ type: session.kind, id: session.id }, session.message)
           },
           onLand: landOn,
+          onOpenCapability: openCapability,
         }}>
         {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
         <ImageViewer>
@@ -861,7 +887,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               {/* Settings covers the thread while voice stays on. Keep its notice with the navigation. */}
               <div ref={setVoiceBar} aria-live="polite" />
             </div>
-            <main className={styles.area}>
+            <main className={styles.area} ref={mainRef} tabIndex={-1}>
               {/* The view stays laid out under Settings, only unseen: its scroll, drafts and voice are as they were on Back. */}
               <Covered.Provider value={covered}>
                 <div className={styles.content} {...coverProps(covered)}>

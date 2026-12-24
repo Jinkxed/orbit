@@ -198,8 +198,27 @@ describe('registerIpc before the launch check finishes', () => {
       const waits = new TurnWaits(db, () => false)
       let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
       registerIpc(db, sup, NO_JOBS, { agents: AGENTS, ...(ready && { ready }), sessionTools: { waits, server: { bind: (tools) => { bound = tools } } } })
-      return { list: (runId: string) => listFrom(bound, runId), close: () => waits.close() }
+      return { bound, list: (runId: string) => listFrom(bound, runId), close: () => waits.close() }
     }
+
+    it('preserves the parent handoff guard through the desktop binding for a run without a composer request', async () => {
+      const { answerMcp, PARENT_TOOL } = await import('../../src/main/sessionTools/mcp')
+      const claude = new FakeAdapter('claude')
+      const sup = supervisor(claude)
+      const tools = await bindTools(sup)
+      try {
+        const folder = join(root, 'work')
+        mkdirSync(folder)
+        const run = await sup.startRun('claude', { text: 'Inspect a sample.', images: [] }, { folder })
+        const result = await answerMcp(run.id, {
+          jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: PARENT_TOOL, arguments: { prompt: 'Take over' } },
+        }, tools.bound, '9.9.9')
+        expect(result).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('direct request') }] } })
+        expect(claude.callsOf('start')).toHaveLength(1)
+      } finally {
+        tools.close()
+      }
+    })
 
     it('refuses a finished run, and an unknown one, while a live run, idle or held by its terminal, is answered', async () => {
       const claude = new FakeAdapter('claude')

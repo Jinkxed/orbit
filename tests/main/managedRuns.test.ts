@@ -10,9 +10,11 @@ import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
 import type { ProviderAdapter } from '../../src/main/providers/types'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import { startSession } from '../../src/main/sessions'
+import { promptText } from '../../src/main/providers/claude/history'
+import { replyToSession, startSession } from '../../src/main/sessions'
 import { createRun, getRun, listEventsForRun, openDeliveryMessage, setNativeRef, setRunEffort, setRunExtraFolders, setRunStopping } from '../../src/main/store/runs'
 import { macOSBlocks } from '../../src/main/folderGrant'
+import { sessionCapabilities } from '../../src/main/sessionTools/capabilities'
 import { ManagedAgentConversation } from '../../src/main/sessionTools/managedAgents'
 import { openDb, transaction } from '../../src/main/store/db'
 import { RunSupervisor } from '../../src/main/supervisor'
@@ -23,10 +25,15 @@ import { NO_TOKENS } from '../../src/main/cost/types'
 import type { ManagedConfig } from '../../src/shared/managedRuns'
 import { DEFAULT_MODEL, setDiscovered } from '../../src/shared/models'
 import { REVIEWER, type AgentPlan } from '../../src/shared/portableAgents'
+import templates from '../../src/renderer/agents/templates.json'
 
 const PLAN: AgentPlan = {
   schemaVersion: 2, name: 'Upstream release watcher',
   instructions: 'Check official release notes for changes relevant to this project. Review previous checks to avoid duplicates.',
+}
+const MORNING_BRIEF: AgentPlan = {
+  schemaVersion: 2, name: 'Morning brief',
+  instructions: 'Summarize the synthetic release notes in this conversation. Compare with the last completed check when available.',
 }
 const MODEL = DEFAULT_MODEL.claude.model
 const CODEX_MODEL = DEFAULT_MODEL.codex.model
@@ -80,8 +87,8 @@ afterEach(() => {
   setDiscovered({})
 })
 
-function approve(enabled = false) {
-  const draft = agents.save(PLAN)
+function approve(enabled = false, plan = PLAN) {
+  const draft = agents.save(plan)
   managed.configure(draft, null, config)
   if (enabled) managed.schedule(draft, managed.state(draft).binding!.token, true)
   return draft
@@ -89,7 +96,7 @@ function approve(enabled = false) {
 const token = (draft: ReturnType<typeof approve>) => managed.state(draft).binding!.token
 
 it('claims today once across concurrent ticks and restart, then continues in the same parent at the next local slot', async () => {
-  const draft = approve(true)
+  const draft = approve(true, MORNING_BRIEF)
   db.prepare("UPDATE managed_runs SET binding = json_remove(binding, '$.cadence') WHERE agent_id = ?").run(draft.id)
   expect(managed.state(draft).nextAt).toBe(local(18, 9, 15))
   await managed.tick()
@@ -101,12 +108,14 @@ it('claims today once across concurrent ticks and restart, then continues in the
   expect(provider.callsOf('start')).toHaveLength(1)
   expect(provider.callsOf('start')[0]).toMatchObject({
     cfg: { runId: id, folder: config.folder, model: MODEL, permissionProfile: 'auto' },
-    firstMessage: expect.stringContaining(PLAN.instructions),
+    firstMessage: expect.stringContaining(MORNING_BRIEF.instructions),
   })
   expect(getRun(db, id)?.effort).toBeNull()
   expect(provider.callsOf('start')[0]?.cfg.effort).toBeUndefined()
   expect(provider.callsOf('start')[0]?.firstMessage).toContain(`scheduled daily check set for 09:15 (${Intl.DateTimeFormat().resolvedOptions().timeZone})`)
   expect(provider.callsOf('start')[0]?.firstMessage).toContain('starts a new managed session')
+  expect(provider.callsOf('start')[0]?.firstMessage).toContain('report a fresh baseline')
+  expect(provider.callsOf('start')[0]?.firstMessage).toContain('{"id":"managed-history"}')
   provider.emit(id, { type: 'turn.completed' })
   const child = await startSession(sessions(), {
     provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Inspect the relevant release',
@@ -131,15 +140,52 @@ it('claims today once across concurrent ticks and restart, then continues in the
   expect(provider.callsOf('start')).toEqual([])
   expect(provider.callsOf('resume')[0]?.cfg.nativeRef).toBe(getRun(db, id)?.nativeRef)
   expect(provider.callsOf('resume')[0]?.cfg.effort).toBeUndefined()
-  expect(provider.callsOf('send')).toEqual([expect.objectContaining({ runId: id, text: expect.stringContaining(PLAN.instructions) })])
+  expect(provider.callsOf('send')).toEqual([expect.objectContaining({ runId: id, text: expect.stringContaining(MORNING_BRIEF.instructions) })])
   expect(provider.callsOf('send')[0]?.text).toContain('scheduled daily check')
-  expect(provider.callsOf('send')[0]?.text).toContain('continues the same managed session')
+  expect(provider.callsOf('send')[0]?.text).toContain('continues the same managed session. Compare with the last comparable completed check')
+  expect(provider.callsOf('send')[0]?.text).toContain('{"id":"managed-history"}')
+  expect(provider.callsOf('send')[0]?.text).not.toContain('report a fresh baseline')
   provider.emit(id, { type: 'turn.completed' })
   await managed.runNow(draft, token(draft))
   expect(provider.callsOf('send')[1]?.text).toContain('started manually with Run now')
   expect(provider.callsOf('send')[1]?.text).toContain('continues the same managed session')
+  expect(provider.callsOf('send')[1]?.text).toContain('{"id":"managed-history"}')
+  expect(agents.history(draft.id)).toEqual([draft])
   expect(db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(child.id)?.parent_ref).toContain(getRun(db, id)!.nativeRef)
   expect(listEventsForRun(db, id).filter((e) => e.type === 'message' && e.role === 'user')).toHaveLength(3)
+})
+
+it('uses native history for a template-based morning brief after detach and approved model and folder changes', async () => {
+  const template = templates.find(({ name }) => name === 'Project change briefing')!
+  const instructions = 'Sources and scope: Synthetic morning release notes.\n\n' + template.instructions
+  const draft = agents.save({ ...MORNING_BRIEF, instructions })
+  expect(managed.state(draft)).toMatchObject({ binding: null, runId: null, history: [] })
+  managed.configure(draft, null, config)
+  await managed.runNow(draft, token(draft))
+  const original = managed.state(draft).runId!
+  expect(provider.callsOf('start')[0]?.firstMessage).toContain(instructions)
+  expect(provider.callsOf('start')[0]?.firstMessage).toContain('{"id":"managed-history"}')
+  provider.emit(original, { type: 'turn.completed' })
+
+  managed.resetSession(draft, token(draft))
+  await managed.runNow(draft, token(draft))
+  const detached = managed.state(draft).runId!
+  expect(detached).not.toBe(original)
+  expect(provider.callsOf('start')[1]?.firstMessage).toContain('report a fresh baseline')
+  provider.emit(detached, { type: 'turn.completed' })
+
+  const folder = join(root, 'second-project')
+  mkdirSync(folder)
+  managed.configure(draft, token(draft), { ...config, folder, provider: 'codex', model: CODEX_MODEL })
+  await managed.runNow(draft, token(draft))
+  const moved = managed.state(draft).runId!
+  expect(codex.callsOf('start')[0]).toMatchObject({
+    cfg: { folder, runId: moved, model: CODEX_MODEL },
+    firstMessage: expect.stringContaining('report a fresh baseline'),
+  })
+  expect(codex.callsOf('start')[0]?.firstMessage).toContain('{"id":"managed-history"}')
+  expect(managed.state(draft).history.map(({ runId }) => runId)).toEqual([moved, detached, original])
+  expect(agents.history(draft.id)).toEqual([draft])
 })
 
 it('keeps managed launch origin on the Home row after restart, reset and archive', async () => {
@@ -890,6 +936,9 @@ it('keeps a bounded history across reset, isolates MCP history by project and re
   const caller = managedChat()
   const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
   const ref = { id: draft.id, revision: draft.revision }
+  const discover = (id: string) => sessionCapabilities(db, caller, { id, alternatives: true }, ['orbit_capabilities', 'read_managed_agent'], {})
+  const ids = ['managed-history', 'managed-schedule']
+  const before = ids.map(discover)
   for (let n = 0; n < 12; n++) {
     await managed.runNow(draft, token(draft))
     provider.emit(managed.state(draft).runId!, { type: 'turn.completed' })
@@ -900,6 +949,17 @@ it('keeps a bounded history across reset, isolates MCP history by project and re
     history.map(attempt => ({ ...attempt, activeMs: null, costUsd: null })),
   )
   expect(new Set(history.map(({ id }) => id)).size).toBe(10)
+  const calls = provider.calls.length
+  for (const [index, id] of ids.entries()) {
+    const result = discover(id)
+    expect(JSON.parse(result).matches[0]).toMatchObject({ id })
+    expect(result).toBe(before[index])
+    for (const detail of [draft.id, config.folder, PLAN.instructions, history[0]!.id, history[0]!.runId!]) {
+      expect(result).not.toContain(detail)
+    }
+  }
+  expect(provider.calls).toHaveLength(calls)
+  expect(JSON.parse(chat.call(caller, 'list', {}))).toEqual([{ ...ref, name: PLAN.name }])
   expect(JSON.parse(chat.call(caller, 'read', ref)).history).toEqual(history)
   expect(JSON.parse(chat.call(caller, 'verify', ref)).history).toEqual(history)
   managed.resetSession(draft, token(draft))
@@ -1099,10 +1159,11 @@ it('records a provider-reported interruption with no local Stop and leaves the s
 })
 
 it('recovers a managed completion after a prior launch could not read the provider history', async () => {
-  const draft = approve()
+  const draft = approve(false, MORNING_BRIEF)
   await managed.runNow(draft, token(draft))
   const parent = managed.state(draft).runId!
-  const text = provider.callsOf('start')[0]!.firstMessage
+  const delivered = provider.callsOf('start')[0]!.firstMessage
+  const recorded = listEventsForRun(db, parent).find(event => event.type === 'message' && event.role === 'user')
   const nativeRef = getRun(db, parent)!.nativeRef!
   const restart = () => {
     managed.dispose()
@@ -1116,8 +1177,11 @@ it('recovers a managed completion after a prior launch could not read the provid
 
   restart()
   const endedAt = new Date(Date.now() + 1000).toISOString()
+  const userText = promptText({ type: 'user', message: { content: delivered } })
+  expect(recorded).toMatchObject({ text: userText })
+  expect(userText).toContain('{"id":"managed-history"}')
   provider.history.set(nativeRef, {
-    turns: [{ turnId: 'claude-transcript-prompt', userText: text, assistantFinal: 'Synthetic result.', status: 'completed', startedAt: null, endedAt }],
+    turns: [{ turnId: 'claude-transcript-prompt', userText, assistantFinal: 'Synthetic result.', status: 'completed', startedAt: null, endedAt }],
     lastActivityAt: endedAt,
   })
   await supervisor.reconcileAfterRestart()
@@ -1509,6 +1573,42 @@ it('allows an interview at home to propose a safe project while refusing home as
   expect(managed.state({ id, revision }).binding?.folder).toBe(config.folder)
 })
 
+it('requires explicit composer approval for managed setup requested in an interview follow-up', async () => {
+  const { id } = await startSession(sessions(), {
+    provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false,
+    text: 'Draft a morning brief', agentInterview: true,
+  })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const draft = agents.save(MORNING_BRIEF, undefined, false, id)
+  provider.emit(id, { type: 'turn.completed' })
+  const text = 'Configure it for weekdays at 9:15'
+  await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+  const followUp = listEventsForRun(db, id).findLast(event => event.type === 'message' && event.role === 'user')
+  expect(followUp).toMatchObject({ text, composerRequest: text })
+  provider.emit(id, { type: 'turn.started' })
+
+  const propose = (enable: boolean) => chat.call(id, 'request', {
+    id: draft.id, revision: draft.revision, bindingVersion: null, action: 'configure',
+    provider: 'claude', model: MODEL, time: '09:15', cadence: 'weekdays', enable,
+  })
+  const forActivation = propose(true)
+  expect(managed.state(draft).binding).toBeNull()
+  const activationReview = chat.conversation(id).request!
+  expect(activationReview.enable).toBe(true)
+  await chat.answer(id, activationReview.id, false)
+  await expect(forActivation).resolves.toContain('dismissed')
+
+  const settingsOnly = propose(false)
+  expect(managed.state(draft).binding).toBeNull()
+  await chat.answer(id, chat.conversation(id).request!.id, true)
+  await expect(settingsOnly).resolves.toContain('applied')
+  expect(managed.state(draft)).toMatchObject({
+    binding: { time: '09:15', cadence: 'weekdays', approved: true, enabled: false },
+    runId: null,
+  })
+  expect(provider.callsOf('start')).toHaveLength(1)
+})
+
 it('coalesces cron ticks across sleep, concurrent polls, busy turns, restart and clock rollback', async () => {
   config = { ...config, cadence: 'cron', time: null, cron: '*/15 8-17 * * MON-FRI' }
   const draft = approve(true)
@@ -1616,10 +1716,13 @@ it('screens exactly once per half hour and starts the selected model and effort 
   const id = managed.state(draft).runId!
   codex.emit(id, { type: 'turn.completed' })
   clock = local(18, 10)
+  const callsBeforeQuietSlot = codex.calls.length
   await managed.tick()
+  expect(codex.calls).toHaveLength(callsBeforeQuietSlot)
   expect(screen.mock.calls[3]?.[1].through).toBe(local(18, 9, 30))
   expect(codex.callsOf('start')).toHaveLength(1)
   await managed.runNow(draft, token(draft))
+  expect(codex.callsOf('send')[0]?.text).toContain('{"id":"managed-history"}')
   expect(screen).toHaveBeenCalledTimes(4)
 })
 

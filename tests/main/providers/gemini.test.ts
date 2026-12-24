@@ -13,21 +13,21 @@ import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixt
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
-import { answerMcp, INSTRUCTIONS } from '../../../src/main/sessionTools/mcp'
+import { CAPABILITIES_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES } from '../../../src/main/sessionTools/mcp'
+import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { useTempOrbitHome, waitUntil } from '../../processes'
 
 useTempOrbitHome()
 
 type Json = Record<string, unknown>
 
-/** Orbit-local tools auto can allow. Native tracker writes remain provider-reviewed. */
-const ORBIT_TOOL_NAMES = await (async () => {
-  const unused = () => Promise.reject(new Error('not called'))
-  const listed = (await answerMcp('run-1', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { start: unused, send: unused, wait: unused, read: unused, list: unused, cost: unused, notify: unused, trackerPolicy: () => '', trackerWrite: unused }, '0')) as {
-    result: { tools: { name: string }[] }
-  }
-  return listed.result.tools.filter(({ name }) => name !== 'create_linear_ticket' && name !== 'complete_linear_ticket').map((tool) => `mcp_orbit_${tool.name}`)
-})()
+/** The existing Gemini Auto permission set, pinned independently of MCP tool exposure. */
+const AUTO_ORBIT_TOOLS = [
+  'start_side_session', 'send_to_session', 'wait_for_session', 'read_session', 'list_side_sessions', 'session_cost',
+  'notify', 'set_reminder', 'draft_pr_reviewer', 'draft_agent', 'list_managed_agents', 'read_managed_agent',
+  'verify_managed_agent', 'request_managed_agent_action', 'orbit_update_status', 'check_orbit_update',
+  'request_orbit_restart', 'start_parent_session', 'tracker_permissions',
+]
 
 const WRITE_AND_RUN = 'acp-write-and-run'
 const STEER = 'acp-steer'
@@ -322,22 +322,30 @@ describe('GeminiAdapter', () => {
       return { firstCard: first.params.toolCall['name'], answers: t.agent().responsesTo('1').map((r) => r['result']) }
     }
 
-    it('auto-allows Orbit-local tools only', () => {
-      expect(ORBIT_TOOL_NAMES).toEqual(['mcp_orbit_start_side_session', 'mcp_orbit_send_to_session', 'mcp_orbit_wait_for_session', 'mcp_orbit_read_session', 'mcp_orbit_list_side_sessions', 'mcp_orbit_session_cost', 'mcp_orbit_notify', 'mcp_orbit_set_reminder', 'mcp_orbit_draft_pr_reviewer', 'mcp_orbit_draft_agent', 'mcp_orbit_list_managed_agents', 'mcp_orbit_read_managed_agent', 'mcp_orbit_verify_managed_agent', 'mcp_orbit_request_managed_agent_action',
-        'mcp_orbit_orbit_update_status', 'mcp_orbit_check_orbit_update', 'mcp_orbit_request_orbit_restart', 'mcp_orbit_start_parent_session', 'mcp_orbit_tracker_permissions'])
+    it('keeps the existing Auto allowlist', () => {
+      expect(LOCAL_TOOL_NAMES).toEqual(AUTO_ORBIT_TOOLS)
     })
 
-    it.each(ORBIT_TOOL_NAMES)('%s goes through with allow_once, asking nothing', async (name) => {
+    it.each(AUTO_ORBIT_TOOLS)('%s goes through with allow_once, asking nothing', async (tool) => {
       const ws = tempDir('orbit-gemini-tools-ws-')
-      expect(await run(asTool(ws, name), true)).toEqual({ firstCard: 'run_command', answers: [ALLOWED] })
+      expect(await run(asTool(ws, `mcp_orbit_${tool}`), true)).toEqual({ firstCard: 'run_command', answers: [ALLOWED] })
     })
 
-    it('asks for one in a run not given the tools, and for another server\'s tool of the same name', async () => {
+    it('asks for an Orbit tool in a run without the server', async () => {
       const ws = tempDir('orbit-gemini-tools-ws-')
-      expect(await run(asTool(ws, 'mcp_orbit_start_side_session'), false)).toEqual({ firstCard: 'mcp_orbit_start_side_session', answers: [] })
-      expect(await run(asTool(ws, 'mcp_other_start_side_session'), true)).toEqual({ firstCard: 'mcp_other_start_side_session', answers: [] })
-      expect(await run(asTool(ws, 'mcp_orbit_request_project_tracker_approval'), true)).toEqual({ firstCard: 'mcp_orbit_request_project_tracker_approval', answers: [] })
-      expect(await run(asTool(ws, 'mcp_orbit_complete_linear_ticket'), true)).toEqual({ firstCard: 'mcp_orbit_complete_linear_ticket', answers: [] })
+      const name = 'mcp_orbit_start_side_session'
+      expect(await run(asTool(ws, name), false)).toEqual({ firstCard: name, answers: [] })
+    })
+
+    it.each([
+      'mcp_other_start_side_session',
+      'mcp_orbit_request_project_tracker_approval',
+      'mcp_orbit_create_linear_ticket',
+      'mcp_orbit_complete_linear_ticket',
+      `mcp_orbit_${CAPABILITIES_TOOL}`,
+    ])('retains provider review for %s', async (name) => {
+      const ws = tempDir('orbit-gemini-tools-ws-')
+      expect(await run(asTool(ws, name), true)).toEqual({ firstCard: name, answers: [] })
     })
   })
 
@@ -929,8 +937,10 @@ describe('GeminiAdapter', () => {
     await adapter.start(cfg(), msg('write it'))
     await waitFor(() => of('request.opened').length === 1)
     agent().handlers.set('session/prompt', () => new Reject('Invalid params: unsupported image type', -32602))
-    await adapter.send('run-1', msg('steer'))
+    let confirmed: Promise<boolean> | undefined
+    await adapter.send('run-1', { ...msg('steer'), deliveryResult: result => { confirmed = result } })
     await waitFor(() => of('run.failed').length === 1)
+    await expect(confirmed).resolves.toBe(false)
     expect(of('run.failed')[0]!.message).toBe('Gemini turn failed: Invalid params: unsupported image type')
     expect(agent().sent('session/cancel')).toHaveLength(1)
     expect(agent().responsesTo('1')).toEqual([{ jsonrpc: '2.0', id: '1', result: { outcome: { outcome: 'cancelled' } } }])
@@ -1284,6 +1294,20 @@ describe('GeminiAdapter', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(t.events.filter((x) => x.e.type === 'run.failed').map((x) => x.runId)).toEqual(['run-1'])
     await expect(t.adapter.send('run-2', msg('hi'))).rejects.toThrow(/No live Gemini session/)
+  })
+
+  it.each(['stop', 'cancelled', 'refusal', 'end_turn'])('settles queued delivery on %s without waiting for a stopped prompt', async (result) => {
+    const { adapter, agent, of, waitFor } = setup(WRITE_AND_RUN)
+    let confirmed: Promise<boolean> | undefined
+    await adapter.start(cfg(), { ...msg('write it'), deliveryResult: value => { confirmed = value } })
+    await waitFor(() => of('request.opened').length === 1)
+    const id = agent().sent('session/prompt')[0]!['id']
+    if (result === 'stop') {
+      await adapter.interrupt('run-1')
+      await expect(confirmed).resolves.toBe(false)
+    }
+    agent().emitLine({ jsonrpc: '2.0', id, result: { stopReason: result === 'stop' ? 'end_turn' : result } })
+    await expect(confirmed).resolves.toBe(result === 'end_turn')
   })
 
   it('a turn that ends with a request still open closes its card', async () => {
@@ -2323,6 +2347,31 @@ describe('Orbit\'s session tools', () => {
       _meta: appended,
       additionalDirectories: [skillsFor(WS)],
     })
+  })
+
+  it('appends capability guidance only for an exposed binding and a session with the MCP server', async () => {
+    const server = new SessionToolsServer({ version: '0.0.0-test' })
+    await server.open()
+    try {
+      expect(server.listening).toBe(true)
+      const response = async () => 'Fixture'
+      server.bind({
+        start: response, send: response, wait: response, read: response, list: response, cost: response, notify: response,
+        capabilities: response,
+      })
+      const { adapter, agent } = setup(WRITE_AND_RUN, {}, undefined, { sessionToolsInstructions: () => server.instructions() })
+      await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
+      expect(agent().sent('session/new')[0]!['params']).toMatchObject({
+        mcpServers: [orbitServer('run-7')],
+        _meta: { antigravity: { systemPrompt: { append: expect.stringContaining(CAPABILITIES_TOOL) } } },
+      })
+      await adapter.resume({ ...cfg({ runId: 'run-8' }), nativeRef: SESSION })
+      expect(agent().sent('session/resume')[0]!['params']).toEqual({
+        sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)],
+      })
+    } finally {
+      server.close()
+    }
   })
 
   it('a session made with the tools and resumed without them gets neither on resume (its instructions say to skip absent tools)', async () => {

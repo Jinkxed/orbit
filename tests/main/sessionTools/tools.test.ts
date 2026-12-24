@@ -208,6 +208,29 @@ describe('start_side_session', () => {
       .resolves.toMatch(/could not verify access.*\(chrome\)/)
   })
 
+  it('checks explicit bindings once before launch, without probing external access or changing provider', async () => {
+    const parent = await session()
+    const exposedTools = vi.fn(() => ['notify'])
+    const sup = new RunSupervisor(db, adapters, () => {}, {}, { exposedTools })
+    const launch = sessionToolHandlers({ ...deps, supervisor: sup }, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
+    const args = { provider: 'codex', prompt: 'Fixture task', requiredCommands: ['example'] }
+    const check = vi.fn(async () => {})
+    adapters.codex.checkLaunch = check
+    await expect(launch(parent.id, { ...args, requiredCapabilities: ['set_reminder'] })).rejects.toThrow(/set_reminder.*not available/)
+    expect(check).not.toHaveBeenCalled()
+    expect(runCount()).toBe(1)
+    await expect(launch(parent.id, { ...args, requiredCapabilities: ['notify', 'notify', 'browser', 'external'] }))
+      .resolves.toMatch(/Commands found: example.*Orbit tools listed: notify.*could not verify access.*\(browser, external\)/)
+    expect(exposedTools).toHaveBeenCalledTimes(2)
+    expect(check.mock.calls).toEqual([[['example']]])
+    expect(adapters.codex.callsOf('start')).toHaveLength(1)
+    expect(adapters.gemini.callsOf('start')).toHaveLength(0)
+    await expect(launch(parent.id, { ...args, workspace: 'scratch', inputs: ['missing-file'], requiredCapabilities: ['set_reminder'] }))
+      .rejects.toThrow(/set_reminder.*not available/)
+    expect(check).toHaveBeenCalledTimes(1)
+    await expect(sup.checkSideLaunch('gemini', [], ['chrome'])).rejects.toThrow(/does not support/)
+  })
+
   it('a side session a Stop kept from getting its task is reported as such: nothing reached it', async () => {
     const parent = await session()
     adapters.claude.startError = new StoppedBeforeSendError()

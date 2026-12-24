@@ -63,6 +63,16 @@ export class CommandCatalog {
   /** When this catalog's refresh of a folder last failed: it is not started again in the background for a while. */
   private readonly failedAt = new Map<string, number>()
 
+  // Keep just a short-lived existence hint from an actual menu or command resolution.
+  private readonly hints = new Map<string, { folder: string; provider: Provider; at: number }>()
+
+  skillHint(runId: string, provider: Provider, folder: string): boolean {
+    const hint = this.hints.get(runId)
+    if (!hint || provider !== hint.provider || folder !== hint.folder) return false
+    const age = Date.now() - hint.at
+    return age >= 0 && age < 60_000
+  }
+
   constructor(private readonly deps: CatalogDeps) {}
 
   async list(target: CommandTarget, refreshPlugins = false): Promise<CommandListing> {
@@ -81,6 +91,7 @@ export class CommandCatalog {
    */
   private async listing(target: CommandTarget, settle: boolean, offerPluginRefresh = false): Promise<{ listing: CommandListing; stale: boolean }> {
     const { provider, folder, runId, heldElsewhere } = await this.deps.resolve(target)
+    if (runId) this.hints.delete(runId)
     if (heldElsewhere) return { listing: { commands: [], heldElsewhere: true }, stale: false }
     // A provider that takes no slash commands or skills (the dot): a message to it is text.
     if (!PROVIDER_TRAITS[provider].commands) return { listing: { commands: [], heldElsewhere: false }, stale: false }
@@ -129,6 +140,10 @@ export class CommandCatalog {
       heldElsewhere: false,
     }
     if (offerPluginRefresh && folder && adapter.refreshPlugins) listing.canRefreshPlugins = true
+    if (runId && folder && !stale && listing.commands.some(c => c.source !== 'builtin' && c.source !== 'orbit')) {
+      this.hints.set(runId, { folder, provider, at: Date.now() })
+      if (this.hints.size > 128) this.hints.delete(this.hints.keys().next().value!)
+    }
     return { listing, stale }
   }
 

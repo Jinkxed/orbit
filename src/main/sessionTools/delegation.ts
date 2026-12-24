@@ -88,9 +88,14 @@ function repairInstructions(db: DatabaseSync, lead: Run, requestSeq: number, pla
   return `This is the same shift request and worker budget. ${route} Do not start a new executor. Verify the repair before finishing.`
 }
 
+/** Provider commands take their arguments verbatim. A Codex skill is an ordinary prompt. */
+export function providerCommand(run: Run, { command }: UserMessage): boolean {
+  return !!command && (run.provider !== 'codex' || CODEX_COMMANDS.some((c) => c.name === command.name))
+}
+
 /** Attach to the provider's copy only, on actual delivery. A steer continues the same budget. */
 export function delegationMessage(db: DatabaseSync, run: Run, message: UserMessage, seq: number, availability: Availability): UserMessage {
-  if (message.command && (run.provider !== 'codex' || CODEX_COMMANDS.some((c) => c.name === message.command?.name))) return message
+  if (providerCommand(run, message)) return message
   const child = worker(db, run.id)
   if (child) return withPolicy(message, [
     `You are the ${child.role === 'review' ? 'independent reviewer (inspect and report findings, do not change files)' : 'executor'} for a bounded assignment. Do the work yourself. Never delegate or message the lead. End with concise evidence, paths, checks and remaining gaps. The lead receives your answer.`,

@@ -582,11 +582,15 @@ export class ManagedRuns {
         this.assertRunIdle(run)
       }
 
+      // Keep this guidance in the recorded prompt: providers can strip Orbit context from history used for recovery.
       const text = [
         'Orbit Managed check for “' + plan.name + '” (revision ' + ref.revision + ').',
         trigger ? `This is a scheduled ${binding.cron || binding.cadence === 'custom' ? '' : binding.cadence === 'weekdays' ? 'weekday ' : 'daily '}check set for ${trigger.time} (${trigger.zone}).` : 'This check was started manually with Run now.',
-        run ? 'This check continues the same managed session.' : 'This check starts a new managed session.',
-        'Perform this check using the saved instructions below. Use earlier checks and child sessions as context when relevant. If approval is needed, stop and ask in this session.',
+        run
+          ? 'This check continues the same managed session. Compare with the last comparable completed check when available.'
+          : 'This check starts a new managed session. A first run or a run after a detach or a model or folder change may have no earlier result. Use scoped Orbit tools for attempt status, leave Orbit and provider storage files alone, and report a fresh baseline if no comparable result is available.',
+        'Only if you still need history guidance, look up {"id":"managed-history"} if orbit_capabilities is listed.',
+        'Follow the saved instructions below. Leave agent settings and schedules alone. Stop and ask here if approval is needed.',
         plan.instructions + source,
       ].join('\n\n')
       if (run) {
