@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Subagent } from '../../src/shared/subagents'
 import type { SessionRef, ThreadItem } from '../../src/shared/thread'
 import type { BackgroundJob, OrbitBridge } from '../../src/shared/types'
-import { SessionSubagents } from '../../src/renderer/thread/SubagentsPanel'
+import { SessionSubagents as ControlledSessionSubagents, type SessionSubagentsProps } from '../../src/renderer/thread/SubagentsPanel'
 import type { Crumb } from '../../src/renderer/tabs/Breadcrumb'
 import type { JobOpener } from '../../src/renderer/thread/TaskList'
 import { useCovered } from '../../src/renderer/state/covered'
@@ -55,6 +55,14 @@ function CoveredMark() {
 }
 
 const JOB: BackgroundJob = { id: 'a1', kind: 'agent', name: 'Survey', startedAt: at, activity: null }
+
+/** Supply the window's choice in isolation from the app settings. */
+function SessionSubagents({ initialOpen = null, ...props }: Omit<SessionSubagentsProps, 'sidebarOpen' | 'onSidebarOpenChange'> & {
+  initialOpen?: boolean | null
+}) {
+  const [open, setOpen] = useState(initialOpen)
+  return <ControlledSessionSubagents {...props} sidebarOpen={open} onSidebarOpenChange={setOpen} />
+}
 
 describe('SessionSubagents', () => {
   it('shows the session alone, with no panel, when it started no subagent', async () => {
@@ -137,6 +145,27 @@ describe('SessionSubagents', () => {
       await vi.advanceTimersByTimeAsync(16_000)
       await screen.findByRole('complementary', { name: 'Subagents' })
       expect(screen.getByRole('textbox', { name: 'Reply' })).toHaveValue('half typed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the sidebar closed when a subagent starts, and can open its job without opening the sidebar', async () => {
+    let list: Subagent[] = []
+    const { bridge } = bridgeWith(() => list)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      render(<SessionSubagents bridge={bridge} session={SESSION} provider="claude" initialOpen={false}>{SessionView(JOB)}</SessionSubagents>)
+      await vi.waitFor(() => expect(bridge.sessions.subagents).toHaveBeenCalled())
+      expect(screen.queryByRole('button', { name: 'Show subagents' })).toBeNull()
+      list = [agent('a1', 'Survey', 'working')]
+      await vi.advanceTimersByTimeAsync(16_000)
+      await screen.findByRole('button', { name: 'Show subagents' })
+      expect(screen.queryByRole('complementary')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Open job' }))
+      await screen.findByText('Answer of a1')
+      expect(screen.queryByRole('complementary')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Show subagents' })).toBeVisible()
     } finally {
       vi.useRealTimers()
     }

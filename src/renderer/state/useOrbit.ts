@@ -53,6 +53,12 @@ export const THREAD_WIDTH_KEY = 'ui.threadWidth'
 /** The stored default thread width; anything but 'wide' is the reading measure. */
 const readThreadWidth = async (settings: OrbitBridge['settings']): Promise<ThreadWidth> =>
   (await settings.get(THREAD_WIDTH_KEY)) === 'wide' ? 'wide' : 'standard'
+const SESSION_SIDEBAR_KEY = 'ui.sessionSidebar'
+/** With no explicit choice, each session follows its existing automatic display rules. */
+const readSessionSidebar = async (settings: OrbitBridge['settings']): Promise<boolean | null> => {
+  const stored = await settings.get(SESSION_SIDEBAR_KEY)
+  return stored === 'on' ? true : stored === 'off' ? false : null
+}
 export const SELECTED_KEY = 'ui.selected'
 /** How long after the last session change (a 'sessions' or 'outside' broadcast) the Sites tab reads its list again. */
 export const SITES_SESSION_READ_MS = 1_000
@@ -148,6 +154,12 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const railLabels = useSettingsChoice<NavLabels>(bridge.settings, 'text', readRailLabels)
   const railWidth = useSettingsChoice<number>(bridge.settings, RAIL_DEFAULT, readRailWidth)
   const threadWidth = useSettingsChoice<ThreadWidth>(bridge.settings, 'standard', readThreadWidth)
+  const sessionSidebar = useSettingsChoice<boolean | null>(bridge.settings, null, readSessionSidebar)
+  const writeSessionSidebar = useRef(sessionSidebar.write)
+  writeSessionSidebar.current = sessionSidebar.write
+  const setSessionSidebarOpen = useCallback((open: boolean) => {
+    writeSessionSidebar.current(open, [[SESSION_SIDEBAR_KEY, open ? 'on' : 'off']])
+  }, [])
   /** The stored view key ('board', 'for-you', a session's); see views.ts. */
   const [history, setHistory] = useState(() => initialHistory('board'))
   const currentVisit = history.entries[history.at]
@@ -656,9 +668,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   }), [bridge])
 
   return {
-    // Ready once the stored layout, labels, rail width and thread width are applied too, so the shell never shows its
-    // defaults first.
-    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready && threadWidth.ready,
+    // Apply the stored layout and pane preferences before showing the restored view.
+    ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready && threadWidth.ready && sessionSidebar.ready,
     /** Main's launch has finished; until then a session's thread is not read. */
     launched,
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
@@ -691,6 +702,9 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     /** How wide a session's thread opens, until its own toggle says otherwise; a failed save puts the stored one back. */
     threadWidth: threadWidth.value,
     threadWidthError: threadWidth.error,
+    sessionSidebarOpen: sessionSidebar.value,
+    sessionSidebarError: sessionSidebar.error,
+    setSessionSidebarOpen,
     savingNavigation: layout.saving || topLabels.saving || railLabels.saving || threadWidth.saving,
     /** What the content area shows. */
     view,

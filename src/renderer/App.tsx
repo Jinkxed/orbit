@@ -657,8 +657,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         >
           {voiceBar && createPortal(<VoiceNotice />, voiceBar)}
           <SessionSubagents
-            // Reset the panel on a new family, without remounting the thread when a parent ages off the board.
+            // Reset family-specific panel state without remounting the thread when a parent ages off the board.
             familyKey={family ? viewKey(sessionView({ type: family.row.kind, id: family.row.id })) : viewKey(view)}
+            sidebarOpen={orbit.sessionSidebarOpen}
+            onSidebarOpenChange={orbit.setSessionSidebarOpen}
             bridge={bridge}
             session={view.ref}
             provider={viewedRow?.provider ?? null}
@@ -743,6 +745,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   ), [
     bridge, view, select, viewSession, orbit.intent, orbit.consumeIntent, orbit.openedVisit, orbit.currentVisit,
     orbit.opened, orbit.threadWidth, orbit.board, orbit.boardLayout, voiceBar, sessionCrumbs, threadDrafts,
+    orbit.sessionSidebarOpen, orbit.setSessionSidebarOpen,
     family, pending, viewedRow, rememberThread, sessionTitle, backToSource, sideCosts, sideReviews, pinKey, pinGroup,
   ])
   const footer = !hasComposer(view)
@@ -791,7 +794,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // rail fold or width that could not be saved (the rail is back as it was) or read, while the rail shows or Settings
   // (with its Left nav row) does.
   const railError = layout === 'left' || settingsOpen ? (orbit.railLabelsError ?? orbit.railWidthError) : null
-  const shellError = orbit.error ?? railError ?? signals.error
+  const shellError = orbit.error ?? railError ?? signals.error ?? orbit.sessionSidebarError
   // After it, the same way, why a worktree just removed left its merged branch on the remote: news, not an error.
   const shellLines = (
     <>

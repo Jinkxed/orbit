@@ -284,6 +284,81 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: '1 side session' })).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it('keeps the right sidebar closed across families and restart, then reopens it across families', async () => {
+    const bridge = homeBridge()
+    const read = vi.spyOn(bridge.settings, 'get')
+    const write = vi.spyOn(bridge.settings, 'set')
+    const first = 'Harbor: review gate'
+    const second = 'Orbit: approval signal'
+    const panel = () => screen.queryByRole('complementary', { name: /^Side sessions/ })
+    const show = () => screen.findByRole('button', { name: /^Show side sessions/ })
+    const openFamily = async (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `Open ${name}` }))
+      await screen.findByRole('heading', { name, level: 1 })
+    }
+    const { unmount } = render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Needs you' })
+    await openFamily(first)
+    fireEvent.click(await screen.findByRole('button', { name: /^Hide side sessions/ }))
+    expect(await show()).toHaveFocus()
+    await backHome()
+    await openFamily(second)
+    await show()
+    expect(panel()).toBeNull()
+    await backHome()
+    await openFamily(first)
+    await show()
+    expect(panel()).toBeNull()
+    expect(read.mock.calls.filter(([key]) => key === 'ui.sessionSidebar')).toHaveLength(1)
+
+    const saved = await bridge.settings.get('ui.sessionSidebar')
+    expect(saved).toBe('off')
+    unmount()
+    const restarted = createFixtureBridge({
+      ...sampleSeed(),
+      settings: { ...SETTLED, 'ui.selected': 'session:outside:o13', 'ui.sessionSidebar': saved ?? '' },
+    })
+    const startup = deferred()
+    const get = restarted.settings.get
+    restarted.settings.get = async (key) => {
+      if (key === 'ui.sessionSidebar') await startup.promise
+      return get(key)
+    }
+    const subagents = restarted.sessions.subagents
+    restarted.sessions.subagents = async (ref) => {
+      const agents = await subagents(ref)
+      return ref.id === 'o16' && agents ? agents.map((agent) => ({ ...agent, status: 'finished' })) : agents
+    }
+    await act(async () => { render(<App bridge={restarted} />) })
+    expect(panel()).toBeNull()
+    await act(async () => startup.resolve())
+    await screen.findByRole('heading', { name: first, level: 1 })
+    fireEvent.click(await show())
+    expect(panel()).toBeVisible()
+    expect(await restarted.settings.get('ui.sessionSidebar')).toBe('on')
+    await backHome()
+    await openFamily(second)
+    expect(panel()).toBeVisible()
+    // An explicit reopen also applies where finished subagents alone would leave the list collapsed by default.
+    await backHome()
+    await openFamily('Orbit: agents tab gate')
+    expect(await screen.findByRole('complementary', { name: 'Subagents' })).toBeVisible()
+    expect(write.mock.calls.filter(([key]) => key === 'ui.sessionSidebar')).toEqual([['ui.sessionSidebar', 'off']])
+  })
+
+  it('restores the right sidebar and reports a failed preference write', async () => {
+    const bridge = createFixtureBridge({ ...sampleSeed(), settings: { ...SETTLED, 'ui.selected': 'session:outside:o14' } })
+    const set = bridge.settings.set
+    bridge.settings.set = async (key, value) => {
+      if (key === 'ui.sessionSidebar') throw new Error('Settings are locked')
+      return set(key, value)
+    }
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Hide side sessions/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not saved: Settings are locked')
+    expect(screen.getByRole('complementary', { name: /^Side sessions/ })).toBeVisible()
+  })
+
   it("each session's reply box keeps its own unsent text across the card's sessions, another card and another page", async () => {
     render(<App bridge={createFixtureBridge({ ...sampleSeed(), settings: SETTLED })} />)
     await screen.findByRole('region', { name: 'Needs you' })

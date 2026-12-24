@@ -104,6 +104,9 @@ export interface SessionSubagentsProps {
   /** A new explicit visit, even to the same session, closes a subagent over it. */
   visit?: object | null
   familyKey?: string
+  /** The shared preference. Null follows this family's automatic display rules. */
+  sidebarOpen: boolean | null
+  onSidebarOpenChange(open: boolean): void
   /** Its agent, once known; one whose subagents Orbit does not read (PROVIDER_TRAITS) has none read. */
   provider: Provider | null
   /** The parent has its own status, independent of any child waiting for input. */
@@ -138,9 +141,8 @@ function panelName(sides: boolean, agents: boolean): string {
  * of the conversations started under it, its side sessions and the subagents of the session on screen in one list,
  * grouped Needs you, Working, Idle (side sessions at rest, which can still be answered), then Finished (folded). A side
  * session opens its own view, composer and all, where the top session's was; a subagent opens read only over the
- * session on screen. The panel shows while the family has side sessions, or once a subagent works (or one is open), and
- * stays until the person hides it. A session with neither shows its view alone, as it always has. Its caller keys it by
- * the family's top session, so moving between the family's sessions keeps the panel as it was.
+ * session on screen. An explicit toggle sets the shared preference through the caller. Until then, the panel opens for
+ * side sessions or subagent activity. A session with neither shows its view alone.
  */
 export function SessionSubagents({
   bridge,
@@ -148,6 +150,8 @@ export function SessionSubagents({
   provider,
   visit,
   familyKey,
+  sidebarOpen,
+  onSidebarOpenChange,
   breadcrumb,
   topSession,
   sides = NO_SIDES,
@@ -164,12 +168,9 @@ export function SessionSubagents({
   if (opened && opened.over !== key) setOpened(null)
   const openId = opened?.over === key ? opened.id : null
   const setOpenId = useCallback((id: string | null) => setOpened(id === null ? null : { over: key, id }), [key])
-  // null: follow the family (shown with side sessions, or once a subagent has worked while the view is open); true or
-  // false: what the person chose.
-  const [chosen, setChosen] = useState<boolean | null>(null)
-  // Once shown for a working subagent, the panel stays as its subagents finish, so a row does not vanish as it is read.
-  const [sawWorking, setSawWorking] = useState(false)
-  if (!sawWorking && agents?.some((s) => s.status === 'working')) setSawWorking(true)
+  // Once opened automatically for work or a job, keep showing the list as its subagents finish.
+  const [autoOpen, setAutoOpen] = useState(false)
+  if (!autoOpen && agents?.some((s) => s.status === 'working')) setAutoOpen(true)
   const hasSides = sides.length > 0 || pending !== null
   const hasAgents = !!agents && agents.length > 0
   // Side sessions keep the order they were first listed in (the board lists them by activity), so rows do not swap
@@ -178,8 +179,7 @@ export function SessionSubagents({
   const firstSeen = useRef(new Map<string, number>())
   if (family !== familyKey) {
     setFamily(familyKey)
-    setChosen(null)
-    setSawWorking(false)
+    setAutoOpen(false)
     firstSeen.current = new Map()
   }
   const { groups, side, subs } = useMemo(() => {
@@ -212,7 +212,7 @@ export function SessionSubagents({
     if (!target) return undefined
     return () => {
       setOpenId(target.id)
-      setChosen(true)
+      setAutoOpen(true)
     }
   }, [setOpenId])
   // Opened from the session's own view, which then hides: focus goes to the subagent rather than being lost.
@@ -230,7 +230,7 @@ export function SessionSubagents({
     const sideId = id === null ? null : id.slice(SIDE.length)
     if (sideId !== activeSideId) onShowSession?.(sideId)
   }
-  const shown = any && (chosen ?? (hasSides || open !== undefined || sawWorking))
+  const shown = any && (sidebarOpen ?? (hasSides || open !== undefined || autoOpen))
   // Move focus to the replacement button only after an explicit toggle.
   const toggled = useRef(false)
   const toggleRef = useCallback((button: HTMLButtonElement | null) => {
@@ -241,7 +241,7 @@ export function SessionSubagents({
   }, [])
   const toggle = () => {
     toggled.current = true
-    setChosen(!shown)
+    onSidebarOpenChange(!shown)
   }
   const selected = open?.id ?? (activeSideId !== null ? SIDE + activeSideId : null)
   const name = panelName(hasSides, hasAgents)
