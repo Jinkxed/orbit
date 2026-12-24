@@ -1151,7 +1151,7 @@ struct HomeFamilyCard: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(filter == .recent ? .caption2 : .subheadline)
-                Text("\(count)").font(.subheadline.weight(.semibold)).monospacedDigit()
+                Text("\(count)").font(.subheadline.weight(selected && filter != .all ? .heavy : .semibold)).monospacedDigit()
                 if filter == .all {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption.bold()).foregroundStyle(theme.secondary)
@@ -1159,9 +1159,6 @@ struct HomeFamilyCard: View {
             }
             .foregroundStyle(color).padding(.horizontal, 5)
             .frame(minWidth: 44, minHeight: 44)
-            .overlay {
-                if selected { RoundedRectangle(cornerRadius: 10).strokeBorder(color.opacity(0.65)) }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
