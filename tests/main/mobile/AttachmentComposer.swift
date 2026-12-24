@@ -92,7 +92,9 @@ import SwiftUI
 enum PromptLayout {
     static let inset: CGFloat = 10
 
-    static func height(measured: CGFloat, lineHeight: CGFloat, window: CGFloat?, available: CGFloat?) -> CGFloat {
+    static func height(editing: Bool, measured: CGFloat, lineHeight: CGFloat,
+                       window: CGFloat?, available: CGFloat?) -> CGFloat {
+        guard editing else { return max(44, ceil(lineHeight) + 2 * inset) }
         // Round away fractional line metrics and count soft wraps as well as returns.
         let lines = ((measured - 2 * inset) / lineHeight).rounded()
         let expanded = window.map { $0 / 2 } ?? measured
@@ -224,6 +226,7 @@ private struct PromptEditor: UIViewRepresentable {
     @Environment(\.orbitTheme) private var theme
     @Environment(\.isEnabled) private var isEnabled
     let draft: MobileDraft
+    let editing: Bool
 
     final class Coordinator: NSObject, UITextViewDelegate {
         let draft: MobileDraft
@@ -249,6 +252,13 @@ private struct PromptEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        let limit = editing ? 0 : 1
+        if view.textContainer.maximumNumberOfLines != limit {
+            view.textContainer.maximumNumberOfLines = limit
+            view.textContainer.lineBreakMode = editing ? .byWordWrapping : .byTruncatingTail
+            view.isScrollEnabled = editing
+            view.invalidateIntrinsicContentSize()
+        }
         view.isEditable = isEnabled
         view.textColor = UIColor(theme.primary)
         // Only replace the text for external edits, such as inserting dictation.
@@ -263,7 +273,7 @@ private struct PromptEditor: UIViewRepresentable {
         guard let width = proposal.width, width.isFinite, width > 0, let font = view.font else { return nil }
         let fiveLines = ceil(5 * font.lineHeight) + 2 * PromptLayout.inset
         let measured = view.sizeThatFits(CGSize(width: width, height: fiveLines)).height
-        let height = PromptLayout.height(measured: measured, lineHeight: font.lineHeight,
+        let height = PromptLayout.height(editing: editing, measured: measured, lineHeight: font.lineHeight,
                                          window: view.window?.bounds.height, available: proposal.height)
         return CGSize(width: width, height: height)
     }
@@ -330,7 +340,7 @@ struct MessageComposer: View {
                     .accessibilityLabel("Add attachment")
                     .disabled(!canAdd)
                 }
-                PromptEditor(draft: draft)
+                PromptEditor(draft: draft, editing: editing.wrappedValue)
                     .focused(editing)
                     .disabled(locked)
                     .overlay(alignment: .topLeading) {

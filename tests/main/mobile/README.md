@@ -30,7 +30,7 @@ Marking a session done also completes its open linked checks. Running turns keep
 
 ### Edit a long draft
 
-The composer grows to half the screen on the fifth line, including wrapped lines. It uses less space when the keyboard or controls need room. Swipe down inside the draft to read earlier text. Tap the down chevron to hide the keyboard.
+The composer grows to half the screen on the fifth line, including wrapped lines. It uses less space when the keyboard or controls need room. Swipe down inside the draft to read earlier text. Tap the down chevron to hide the keyboard and collapse the draft to one line. Tap the draft to expand it again.
 
 ### Dictate a draft
 
@@ -142,7 +142,7 @@ node "$MOBILE_BUILD/demo.mjs" --device --verify
 ORBIT_MOBILE_LIVE=1 node --run test -- --config tests/main/mobile/config.ts
 ```
 
-- On iPhone, check both Home and a conversation with the keyboard open. Type until the fourth line wraps onto a fifth, then delete back to four. Verify the editor expands and shrinks without losing focus. Paste 30 numbered lines, swipe back to line one and let the session refresh. Check that line one stays visible, the send button remains reachable and the down chevron hides the keyboard without clearing the draft.
+- On iPhone, check both Home and a conversation with the keyboard open. Type until the fourth line wraps onto a fifth, then delete back to four. Verify the editor expands and shrinks without losing focus. Paste 30 numbered lines, swipe back to line one and let the session refresh. Check that line one stays visible, the send button remains reachable and the down chevron hides the keyboard and collapses the draft to one line. Scroll the conversation, then tap the draft and verify all 30 lines are still there.
 - Normal tests check expiry, revocation, candidate binding, retries, session scope and stale approvals. The native receipt checks cover incremental loads, refresh after board changes, search and side-session grouping across batches. They also verify that a board refresh preserves a draft and that a changed destination or attachment capability blocks the original request. The opt-in transport suite uses a temporary loopback relay and runs automatic and forced relay routes. The native windows additionally exercise QR decoding, code entry, the new gateway and reconnect. Verification mode automates consent only in a local rehearsal.
 - The live test pre-enrolls the local Swift driver and authorizes one fixed follow-up in a temporary Claude session. The only permitted approval is Bash running `touch orbit-mobile.txt`. The test verifies the file appears after approval and checks revocation. The standalone test launchers never connect to a live provider.
 - The simulated trial keeps its grants and receipts in memory. The real session tests also check restart, revocation in flight and the actual Claude writer. Test cellular handoff and device authentication on hardware.
