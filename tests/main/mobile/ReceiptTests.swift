@@ -299,6 +299,15 @@ import SwiftUI
                               detail: "", pinned: false, group: nil, parent: "parent", parentTitle: nil,
                               sideSession: true, differentFolder: nil)
         precondition(family.count(.recent) == 0 && recent.unseen == nil && recent.hostName == nil)
+        precondition(recent.sessionMark == nil)
+        for (provider, name) in [("claude", "Claude"), ("codex", "Codex"), ("gemini", "Gemini"), ("openrouter", "OpenRouter")] {
+            recent.provider = provider
+            precondition(recent.sessionMark?.asset == "host-\(provider)" && recent.sessionMark?.label == name)
+            precondition(recent.matches(name, parentTitle: nil, draftStatus: nil))
+        }
+        recent.startedByManagedAgent = true
+        precondition(recent.sessionMark?.asset == "Vortex" && recent.sessionMark?.label == "Managed by Orbit, OpenRouter")
+        recent.startedByManagedAgent = nil
         recent.unseen = true
         recent.provider = "codex"
         let mixed = HomeStack(id: family.id, primary: family.primary, children: family.children + [recent], section: family.section)

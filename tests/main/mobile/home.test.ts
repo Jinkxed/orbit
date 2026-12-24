@@ -39,6 +39,7 @@ type Board = {
     sideSession?: boolean
     differentFolder?: boolean
     provider?: CliProvider | 'openrouter'
+    startedByManagedAgent?: true
     priorityRequest?: boolean
     unseen?: boolean
     workingSince?: number
@@ -252,13 +253,15 @@ it('sends the desktop host and turn start for the live row without its step deta
     status: 'running', nativeRef: 'untimed-run', permissionProfile: 'auto',
   })
 
+  db.prepare('UPDATE runs SET started_by_managed_agent = 1 WHERE id = ?').run(parent.id)
   const cardFor = (cards: Board['cards'], id: string) => cards.find(card => card.session.startsWith(id + ':'))!
   const { cards } = await h.board()
   const live = cardFor(cards, child.id)
   expect(live).toMatchObject({ section: 'Working', provider: 'openrouter', workingSince: sentAt })
+  expect(live.startedByManagedAgent).toBeUndefined()
   expect(live.unseen).toBeUndefined()
   expect(JSON.stringify(live)).not.toMatch(/private-step\.txt|openrouter\/auto-code/)
-  expect(cardFor(cards, parent.id)).toMatchObject({ section: 'Recent · Idle', provider: 'claude', unseen: true })
+  expect(cardFor(cards, parent.id)).toMatchObject({ section: 'Recent · Idle', provider: 'claude', startedByManagedAgent: true, unseen: true })
   expect(cardFor(cards, parent.id).workingSince).toBeUndefined()
   const withoutStart = cardFor(cards, untimed.id)
   expect(withoutStart).toMatchObject({ section: 'Working', provider: 'gemini' })

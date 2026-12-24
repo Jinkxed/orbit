@@ -948,6 +948,19 @@ private func homeLaneStyle(_ section: String, theme: MobileTheme) -> (symbol: St
     }
 }
 
+private struct SessionMark: View {
+    let card: HomeCard
+    @ScaledMetric(relativeTo: .caption) private var size = 15.0
+
+    var body: some View {
+        if let mark = card.sessionMark {
+            Image(mark.asset).resizable().scaledToFit()
+                .frame(width: size, height: size)
+                .accessibilityLabel(Text(verbatim: mark.label))
+        }
+    }
+}
+
 struct HomeFamilyCard: View {
     let stack: HomeStack
     let theme: MobileTheme
@@ -1199,8 +1212,10 @@ struct HomeFamilyCard: View {
     private func metadata(_ card: HomeCard) -> some View {
         Button { open(card) } label: {
             VStack(alignment: .leading, spacing: 4) {
-                let info = [card.hostName, card.folder].compactMap { $0 }.filter { !$0.isEmpty }
-                if !info.isEmpty { Text(verbatim: info.joined(separator: " · ")) }
+                HStack(spacing: 6) {
+                    SessionMark(card: card)
+                    if !card.folder.isEmpty { Text(verbatim: card.folder) }
+                }
                 if let group = card.group, !group.isEmpty { Label(group, systemImage: "square.stack") }
                 if let status = draftStatus(card) { Text(verbatim: status.rawValue).foregroundStyle(theme.accent) }
                 if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(theme.needsYou) }
@@ -1302,14 +1317,14 @@ private struct ChildRow: View {
                               card.detail, status?.rawValue ?? ""]
                     .filter { !$0.isEmpty }
                 HStack(spacing: 4) {
+                    SessionMark(card: card).foregroundStyle(theme.secondary)
                     Text(verbatim: labels.joined(separator: " · "))
                     if let since = card.workingSince, card.section == "Working" {
                         Text(Date(timeIntervalSince1970: since / 1000), style: .timer).monospacedDigit()
                     }
                 }.font(.caption).foregroundStyle(statusColor)
-                let context = [card.hostName, card.folderLabel(relativeTo: parentFolder)].compactMap { $0 }
-                if !context.isEmpty {
-                    Text(verbatim: context.joined(separator: " · ")).font(.caption).foregroundStyle(theme.secondary)
+                if let folder = card.folderLabel(relativeTo: parentFolder) {
+                    Text(verbatim: folder).font(.caption).foregroundStyle(theme.secondary)
                 }
                 if let group = card.pin?.group {
                     Label(group, systemImage: "square.stack").font(.caption).foregroundStyle(theme.secondary)

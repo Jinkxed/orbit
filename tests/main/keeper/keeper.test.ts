@@ -887,10 +887,6 @@ describe('KeptChild', () => {
 })
 
 describe('a keeper process', () => {
-  /**
-   * The turn the spawner leaves running: 50 ms a tick, long enough that it is still running once the spawner has exited
-   * and the keeper's folder is checked, even while the whole suite loads the machine (10 ticks were not).
-   */
   const TICKS = 60
   /** spawnKept from a separate node process that then exits, as Orbit quitting leaves its keepers. */
   async function spawnFromAnotherProcess(runId: string): Promise<{ keeperPid: number; childPid: number; gen: string }> {
@@ -898,7 +894,7 @@ describe('a keeper process', () => {
       const { spawnKept } = await import(${JSON.stringify(join(ROOT, 'src/main/keeper/client.ts'))})
       const child = spawnKept(${JSON.stringify({ runId, sessionId: SESSION, title: TITLE, bin: FAKE_BIN, child: CHILD, cwd: home, jobsCheckMs: 60_000, launch: LAUNCH, env: { ...process.env, ORBIT_HOME: home, CLAUDE_PROJECTS_DIR: join(home, 'projects') } })})
       const hello = await child.ready
-      child.stdin.write(${JSON.stringify(userLine(`tick ${TICKS}`))})
+      child.stdin.write(${JSON.stringify(userLine(`handoff ${TICKS}`))})
       await new Promise((r) => child.once('out', r))
       await child.detach()
       console.log(JSON.stringify({ childPid: hello.childPid, gen: child.gen }))
@@ -915,6 +911,10 @@ describe('a keeper process', () => {
     const { childPid, gen } = JSON.parse(stdout) as { childPid: number; gen: string }
     const { keeperPid } = readMeta({ runId, gen })
     pids.push(keeperPid, childPid)
+    // The echo means the fake has armed its signal. Produce two more lines with no client connected.
+    await waitUntil(() => expect(bufferNs({ runId, gen })).toEqual([1, 2]))
+    process.kill(childPid, 'SIGUSR2')
+    await waitUntil(() => expect(bufferNs({ runId, gen })).toEqual([1, 2, 3, 4]))
     return { keeperPid, childPid, gen }
   }
 
@@ -926,7 +926,7 @@ describe('a keeper process', () => {
     expect(readMeta({ runId, gen })).toMatchObject({ keeperPid, childPid, runId, sessionId: SESSION, protocol: KEEPER_PROTOCOL })
 
     // A keeper never pins a folder: its working directory is /.
-    const { stdout } = await promisify(execFile)('lsof', ['-a', '-p', String(keeperPid), '-d', 'cwd', '-Fn'])
+    const { stdout } = await promisify(execFile)('lsof', ['-b', '-w', '-a', '-p', String(keeperPid), '-d', 'cwd', '-Fn'])
     expect(stdout.split('\n')).toContain('n/')
     // Its command line is the launch in keeper mode, naming its folder (keeperAlive's match), never the title.
     const { stdout: command } = await promisify(execFile)('ps', ['-ww', '-o', 'command=', '-p', String(keeperPid)])
@@ -940,6 +940,10 @@ describe('a keeper process', () => {
     const a = await attach({ runId, gen })
     expect(a.child.hello).toMatchObject({ busy: true, childPid })
     const closed = new Promise((r) => a.child.on('close', r))
+    await waitUntil(() => expect(a.lines).toHaveLength(4), closed)
+    expect(a.lines.every(line => line.buffered)).toBe(true)
+    expect(a.lines[3]!.m).toMatchObject({ message: { content: [{ text: 'tick 2' }] } })
+    process.kill(childPid, 'SIGUSR2')
     await waitUntil(() => expect(a.lines.at(-1)?.m).toMatchObject({ type: 'result', result: `ticked ${TICKS}` }), closed)
     // Nothing was acked, so the whole turn arrives once, in order.
     expect(a.lines.map((l) => l.n)).toEqual(Array.from({ length: TICKS + 3 }, (_, i) => i + 1))

@@ -256,7 +256,7 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
             parentTitle, sideSession: parentRef ? true : undefined,
             differentFolder: run.folder !== root.folder ? true : undefined,
             section: sections[placement.column], pinned: familyPinned || pins.has(direct), pin, completion,
-            provider: row.route ?? row.provider, priorityRequest,
+            provider: row.route ?? row.provider, startedByManagedAgent: row.startedByManagedAgent, priorityRequest,
             unseen: placement.column === 'recent' && placement.unseen ? true : undefined,
             workingSince: Number.isFinite(startedAt) ? startedAt : undefined,
             title: isRoot ? rootTitle : boardLabel(rowTitle(row), 140),

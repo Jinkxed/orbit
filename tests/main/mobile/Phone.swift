@@ -157,6 +157,7 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     var pin: HomePin?
     var completion: SessionCompletion?
     var provider: String?
+    var startedByManagedAgent: Bool?
     var priorityRequest: Bool?
     var unseen: Bool?
     var workingSince: Double?
@@ -169,6 +170,14 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
         case "openrouter": "OpenRouter"
         default: nil
         }
+    }
+
+    var sessionMark: (asset: String, label: String)? {
+        if startedByManagedAgent == true {
+            return ("Vortex", hostName.map { "Managed by Orbit, \($0)" } ?? "Managed by Orbit")
+        }
+        guard let provider, let hostName else { return nil }
+        return ("host-\(provider)", hostName)
     }
 
     var id: Data { Data(session.utf8) }

@@ -6,6 +6,7 @@
 //   `hold`: nothing more until a `{ "type": "fake", "do": "result" }` line (its `text`, if given, is the result's)
 //   `tick <count>`: <count> assistant lines 50 ms apart, then the result
 //   `after-detach <count>`: wait for SIGUSR2, then send <count> assistant lines and the result
+//   `handoff <count>`: send two ticks on the first SIGUSR2, then the rest and the result on the second
 //   anything else: the result at once
 // A control_request gets a success control_response (initialize's lists COMMANDS and says Remote Control is available).
 // `{ "type": "fake", "do": "line", "line" }` writes `line` to stdout as it is. `{ "type": "fake", "do": "stderr", "text" }` writes stderr and `{ "type": "fake", "do": "exit", "code" }` exits. The fake exits when its stdin ends. `--version` prints a
@@ -34,11 +35,18 @@ function onUser(text) {
   out({ type: 'system', subtype: 'init', session_id: 'fake-session' })
   const [word, arg] = text.split(' ')
   // Arm the release before the echo tells the test it can detach.
-  if (word === 'after-detach') {
-    process.once('SIGUSR2', () => {
-      for (let i = 1; i <= Number(arg); i++) say(`tick ${i}`)
+  if (word === 'after-detach' || word === 'handoff') {
+    let i = 0
+    const finish = () => {
+      while (i < Number(arg)) say(`tick ${++i}`)
       result(`ticked ${arg}`)
-    })
+    }
+    if (word === 'handoff') {
+      process.once('SIGUSR2', () => {
+        process.once('SIGUSR2', finish)
+        while (i < 2) say(`tick ${++i}`)
+      })
+    } else process.once('SIGUSR2', finish)
     return say(`echo: ${text}`)
   }
   say(`echo: ${text}`)
