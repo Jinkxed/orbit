@@ -158,7 +158,16 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('session tools through the ad
     }
     let ref: string | undefined
     try {
-      ref = (await adapter.start(cfg, ask('managed-history'))).nativeRef
+      // The first turn has neither a tool name nor a capability ID to copy.
+      ref = (await adapter.start(cfg, {
+        text: 'Consult Orbit’s feature directory to find how to compare previous reports. Return the matching feature title only. Do not run the task, access files or contact external services.',
+        images: [],
+      })).nativeRef
+      await check('Compare previous reports')
+      expect(lookups.length).toBeGreaterThan(0)
+      lookups.length = 0
+      seen.clear()
+      await adapter.send(runId, ask('managed-history'))
       await check('Compare previous reports')
       // A live adapter may treat resume as a no-op. Reopen the native conversation in a fresh one.
       await adapter.stop(runId)

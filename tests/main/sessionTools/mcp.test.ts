@@ -139,6 +139,32 @@ describe('the orbit MCP server', () => {
     expect(trackerPolicy).toHaveBeenCalledWith('run-1')
   })
 
+  it('limits native reporting to configured runs, including on cached calls and capability lookup', async () => {
+    const reportingBlock = vi.fn((id: string) => id === 'configured' ? undefined : 'Provider refusal. Stop the tracker operation.')
+    const tools = boundHandlers({ reportingBlock })
+    expect(exposedToolNames(tools, 'configured')).toContain(LINEAR_CREATE_TOOL)
+    expect(exposedToolNames(tools)).toContain(LINEAR_CREATE_TOOL)
+    expect(exposedToolNames(tools, 'run-1')).not.toContain(LINEAR_CREATE_TOOL)
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string }[] } }
+    const names = listing.result.tools.map(tool => tool.name)
+    expect(names).toContain(TRACKER_POLICY_TOOL)
+    for (const name of [LINEAR_CREATE_TOOL, LINEAR_COMPLETE_TOOL]) {
+      expect(names).not.toContain(name)
+      expect(await ask(callTool(name), tools)).toMatchObject({
+        result: { isError: true, content: [{ text: expect.stringContaining('Provider refusal') }] },
+      })
+    }
+    expect(tools.trackerWrite).not.toHaveBeenCalled()
+    reportingBlock.mockClear()
+    await ask(callTool(CAPABILITIES_TOOL, { topic: 'reminders' }), tools)
+    expect(tools.capabilities).toHaveBeenCalledWith('run-1', { topic: 'reminders' }, exposedToolNames(tools))
+    for (const service of ['demo', 'Équipe Notes', 'R&D Calendar (EU)', 'a'.repeat(80)]) {
+      await ask(callTool(CAPABILITIES_TOOL, { service }), tools)
+      expect(tools.capabilities).toHaveBeenCalledWith('run-1', { service }, [], undefined)
+    }
+    expect(reportingBlock).not.toHaveBeenCalled()
+  })
+
   it('keeps tracker approval and writes on their existing handlers with the caller and signal', async () => {
     const tools = boundHandlers()
     const signal = new AbortController().signal
@@ -192,6 +218,12 @@ describe('the orbit MCP server', () => {
     [{ id: 12 }, 'id must be a string of 1 to 80 characters.'],
     [{ available: 1 }, 'available must be a boolean.'],
     [{ alternatives: 'yes' }, 'alternatives must be a boolean.'],
+    [{ service: 'demo', topic: 'a' }, 'Search by service or by Orbit capability, separately.'],
+    [{ service: 'demo', page: 2 }, 'Use page with service=* only.'],
+    [{ service: '*', page: 1.1 }, 'Invalid page.'],
+    [{ service: '*', operation: 'write' }, 'Choose one service for an operation.'],
+    [{ operation: 'write' }, 'Choose one service for an operation.'],
+    [{ service: '../path' }, 'Use a service name or *.'],
     [{ unexpected: true }, 'Unknown capability argument: unexpected'],
   ])('refuses invalid capability arguments %j before dispatch', async (args, message) => {
     const tools = boundHandlers()

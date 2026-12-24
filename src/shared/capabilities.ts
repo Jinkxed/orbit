@@ -91,10 +91,10 @@ export const CAPABILITIES = [
     'Read current restrictions before writing to a tracker.', running, refusal, 'none', [PROJECT_APPROVAL_TOOL]),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'tracker',
     'Ask once for routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL]),
-  feature(LINEAR_CREATE_TOOL, tool, 'Create a Linear issue', 'file ticket tracker create task', 'tracker',
-    'Create a ticket in the configured destination.', tracker, refusal, 'tracker', [TRACKER_POLICY_TOOL, 'linear-projects']),
-  feature(LINEAR_COMPLETE_TOOL, tool, 'Complete a Linear issue', 'close ticket done tracker', 'tracker',
-    'Complete a ticket created through the native reporting workflow.', tracker, refusal, 'tracker', [TRACKER_POLICY_TOOL]),
+  feature(LINEAR_CREATE_TOOL, tool, 'Start native reporting', 'linear reporting', 'tracker',
+    'Only for a configured reporting workflow. For ordinary issues check the provider connector first.', tracker, refusal, 'tracker', [TRACKER_POLICY_TOOL, 'linear-projects'], 2),
+  feature(LINEAR_COMPLETE_TOOL, tool, 'Finish native reporting', 'linear reporting done', 'tracker',
+    'Complete a ticket created through the native reporting workflow.', tracker, refusal, 'tracker', [TRACKER_POLICY_TOOL], 2),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',
     'Read the current Orbit update status.', running, 'A staged update needs a restart.', 'none', [UPDATE_CHECK_TOOL]),
   feature(UPDATE_CHECK_TOOL, tool, 'Look for an update', 'check new releases download update', 'general',
@@ -121,9 +121,9 @@ export const CAPABILITIES = [
   feature('skills', 'Local skill', 'Find a local skill', 'slash commands skills workflows', 'providers',
     'Use the slash menu in the target folder to see commands and skills.', 'Check the current provider and working folder.',
     'The live menu may differ from a cached list.', 'scope', ['connectors']),
-  feature('connectors', 'Provider', 'Check a provider connection', 'connectors integrations sign in mcp slack email mail meetings', 'providers',
-    'Check for a provider tool before reading external sources.', 'Verify the selected account and granted scope with the provider.',
-    'A saved connection cannot prove current access. Respect refusals and revocation.', 'review', ['managed-slack', 'linear-projects']),
+  feature('connectors', 'Provider', 'Check a provider connector', 'connectors integrations sign in mcp slack email mail meetings drive gmail github notion jira gitlab linear issues issue ticket tickets comment', 'providers',
+    'Find external services through this session’s provider tools and tool search.', 'Verify the selected account and granted scope with the provider. For hints, ask orbit_capabilities about a service and operation.',
+    'A saved connection cannot prove current access. Respect refusals and revocation.', 'review', ['managed-slack', 'linear-projects'], 2),
   feature('sites', 'Orbit', 'Find published sites', 'sites website list collections hosted pages', 'sites',
     'Open Sites to review available collections.', 'Verify the source and current account in Sites.',
     'Cached listings can be stale. Changes require live verification.', 'scope', ['connectors']),
@@ -159,8 +159,14 @@ const index = CAPABILITIES.map(entry => ({
 export function findCapabilities(topic: string): Capability[] {
   const terms = new Set(words(topic.slice(0, 512)).filter(word => word.length >= 3 && !['the', 'for', 'and', 'can', 'how', 'with', 'from', 'what', 'this'].includes(word)))
   if (!terms.size) return []
+  // Ordinary issue work belongs to the provider. The reporting tools are opt-in.
+  const reporting = terms.has('native') && (terms.has('reporting') || terms.has('linear')) ||
+    terms.has('reporting') && terms.has('linear')
+  const tracker = !reporting && ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word)) &&
+    ['create', 'file', 'update', 'close', 'comment', 'complete'].some(word => terms.has(word))
   return index.map(({ entry, title, terms: aliases }) => {
-    let score = 0
+    if (!reporting && reportingTool(entry.id)) return { entry, score: 0 }
+    let score = tracker && entry.id === 'connectors' ? 3 : 0
     for (const word of terms) score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
     return { entry, score }
   }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.entry)
@@ -168,6 +174,7 @@ export function findCapabilities(topic: string): Capability[] {
 
 export type Access = 'available' | 'setup' | 'denied' | 'unverified'
 export interface Evidence {
+  hidden?: boolean
   access: Access
   guidance?: string
   approval?: Approval
@@ -179,17 +186,22 @@ export interface CapabilityScope {
   evidence?(id: string): Evidence | undefined
 }
 
+export function reportingTool(name: string) {
+  return name === LINEAR_CREATE_TOOL || name === LINEAR_COMPLETE_TOOL
+}
+
 export function resolveCapability(entry: Capability, scope: CapabilityScope) {
   const traits = PROVIDER_TRAITS[scope.provider]
   const supported = traits.local && (entry.id !== 'chrome' || isChromeProvider(scope.provider))
     && (entry.id !== 'skills' || traits.commands)
-  const exposure = entry.owner !== tool ? 'built-in' : !scope.exposed ? 'unknown'
+  const binding = entry.owner !== tool ? 'built-in' : !scope.exposed ? 'unknown'
     : scope.exposed.includes(entry.id) ? 'listed' : 'absent'
-  const evidence = supported && exposure !== 'absent' ? scope.evidence?.(entry.id) : undefined
+  const evidence = supported && (binding !== 'absent' || reportingTool(entry.id)) ? scope.evidence?.(entry.id) : undefined
+  const exposure = evidence?.hidden ? 'absent' : binding
   const access: Access = evidence?.access ?? (exposure === 'absent' ? 'setup'
     : exposure === 'listed' && entry.approval !== 'tracker' ? 'available' : 'unverified')
   const guidance = !supported ? 'This provider does not support this Orbit feature.'
-    : exposure === 'absent' ? 'Check the current tool list. Reconnect the session if the list is stale.'
-    : evidence?.guidance ?? entry.requirements
+    : evidence?.guidance ?? (exposure === 'absent' ? 'Check the current tool list. Reconnect the session if the list is stale.'
+      : entry.requirements)
   return { supported, exposure, access, approval: evidence?.approval ?? entry.approval, guidance }
 }

@@ -314,6 +314,9 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
   return out
 }
 
+export const CONNECTOR_USE_GUIDANCE = 'For connector-dependent work, verify the required operation, account and scope with your own provider before use. ' +
+  'If access is missing, unverified or refused, leave that part of the task undone and report the blocker.'
+
 /**
  * Starts a run from the board's composer, or from a thread view under that card's top session (`parent`):
  * the run is written with the parent's provider session (parent_ref), so the board folds it under that card while the
@@ -332,6 +335,8 @@ export async function startSession(
   workerSignal?: AbortSignal,
   beforeFirstWrite?: DeliveryGuard,
   pluginContext?: string,
+  /** Validated requirements supplied by the side-session tool, outside the composer input. */
+  connectorRequirements?: readonly string[],
 ): Promise<Run> {
   const s = parseNewSession(input)
   if (s.agentInterview && (s.parent || s.command || PROVIDER_TRAITS[s.provider].oneConversation))
@@ -364,6 +369,9 @@ export async function startSession(
           PLUGIN_CONTEXT + pluginContext) }),
         ...(s.agentInterview && { firstMessage: joinParagraphs(message.text, INTERVIEW) }),
         ...(fork?.kind === 'context' ? { firstMessage: joinParagraphs(message.text, fork.context) } : {}),
+        ...(connectorRequirements?.length ? { firstMessage: joinParagraphs(message.text,
+          `Required connector operations for this task: ${connectorRequirements.join(', ')}. ` +
+          'This handoff grants no access or approval. ' + CONNECTOR_USE_GUIDANCE) } : {}),
         workerSignal,
         ...(beforeFirstWrite && { beforeFirstWrite }),
         onCreated: (run) => {

@@ -94,6 +94,31 @@ beforeEach(() => {
 afterEach(() => db.close())
 
 describe('Tracker policy', () => {
+  it('keeps a parent refusal effective while a child is still attaching to the provider', async () => {
+    await connected()
+    const child = createRun(db, { provider: 'claude', folder: FOLDER, parentRef: sessionRefKey(OWN.provider, OWN.nativeRef),
+      model: 'fixture-model', instruction: 'Fixture work', effort: null, permissionProfile: 'auto' })
+    expect(runTrackerGuidance(db, child.id)).toContain('native Linear reporting')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef)
+    expect(runTrackerGuidance(db, child.id)).toContain('stop the tracker operation')
+    expect(fake.create).not.toHaveBeenCalled()
+  })
+
+  it('directs ordinary sessions to their own connector and reserves reporting for configured accounts', async () => {
+    const guidance = () => runTrackerGuidance(db, run.id)
+    const service = await connected({ rules: { create: 'allow' }, destination: { kind: 'Linear', name: 'Demo team' } })
+    expect(guidance()).toContain('provider connector')
+    expect(guidance()).toContain('ALLOW: Create tickets.')
+    saveTrackerPolicy(db, scope, project)
+    expect(guidance()).toContain('native Linear reporting')
+    service.disconnect()
+    expect(guidance()).toContain('provider connector')
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef)
+    expect(guidance()).toContain('stop the tracker operation')
+    expect(guidance()).not.toContain('provider connector')
+    expect(fake.create).not.toHaveBeenCalled()
+  })
+
   it('uses project overrides and allows a session only to restrict, without carrying permission to another folder', () => {
     saveTrackerPolicy(db, null, { rules: { create: 'allow', comment: 'allow' } })
     saveTrackerPolicy(db, scope, { ...project, rules: { comment: 'deny' } })

@@ -17,7 +17,7 @@ import { inShift } from '../store/shifts'
 import { parentOf } from '../store/runs'
 import { isDelegatedWorker } from './delegation'
 import { getSetting } from '../store/settings'
-import { effectiveTrackerPolicy } from '../tickets/policy'
+import { effectiveTrackerPolicy, hasLinearReporting, trackerBlock } from '../tickets/policy'
 
 const LIMIT = 5
 
@@ -77,20 +77,27 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
   const { provider } = row
   const folder = typeof row.folder === 'string' ? row.folder : null
   const session = typeof row.native_ref === 'string' ? { provider, nativeRef: row.native_ref } : null
+  // Exact IDs take precedence. A tracker mention must not hide other matches, e.g. a reminder.
+  const trackerTopic = args.id === undefined && typeof args.topic === 'string' &&
+    /\b(?:linear|jira|issues?|tickets?|tracker|native reporting)\b/i.test(args.topic)
+  const block = (trackerTopic || args.id === 'linear-projects') && trackerBlock(db, session, runId)
   let child: boolean | undefined
   let worker: boolean | undefined
+  let reporting: boolean | undefined
   let policy: ReturnType<typeof effectiveTrackerPolicy> | undefined
-  return JSON.stringify(discoveryAnswer(args, {
+  const answer = discoveryAnswer(args, {
     provider, exposed,
     evidence(id) {
       if (id === 'request_project_tracker_approval' || id === 'create_linear_ticket' || id === 'complete_linear_ticket') {
         policy ??= effectiveTrackerPolicy(db, folder, session, runId)
-        if (policy.refused) return { access: 'denied', guidance: 'Provider refusal. Stop the tracker operation.' }
-        if (id !== 'request_project_tracker_approval') {
+        const native = id !== 'request_project_tracker_approval'
+        if (policy.refused) return { hidden: native, access: 'denied', guidance: 'Provider refusal. Stop the tracker operation.' }
+        if (native) {
+          reporting ??= hasLinearReporting(db, policy)
           const rule = policy.rules[id === 'create_linear_ticket' ? 'create' : 'close']
-          if (rule === 'deny') return { access: 'denied', guidance: 'The current tracker policy denies this operation.' }
-          if (!policy.destination?.linear) return { access: 'setup', guidance: 'Check the native Linear destination in Tracker permissions.' }
-          return { access: 'unverified', approval: rule === 'ask' ? 'review' : 'scope', guidance: 'Verify the current account and ticket scope before use.' }
+          if (rule === 'deny') return { hidden: !reporting, access: 'denied', guidance: 'The current tracker policy denies this operation.' }
+          if (!reporting) return { hidden: true, access: 'setup', guidance: 'Native reporting is not configured. Check tracker permissions before choosing a tool.' }
+          return { access: 'unverified', approval: rule === 'ask' ? 'review' : 'scope', guidance: 'Verify the current account and ticket scope. If setup changed and the tool is missing, reconnect to refresh the list.' }
         }
       }
       if (id === 'request_orbit_restart' || id === 'request_project_tracker_approval') {
@@ -140,5 +147,10 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
       }
       return undefined
     },
-  }))
+  })
+  if (block) {
+    answer.matches = answer.matches.filter(({ id }) => id !== 'connectors' && id !== 'linear-projects')
+    answer.note = block
+  }
+  return JSON.stringify(answer)
 }

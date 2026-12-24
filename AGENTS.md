@@ -188,6 +188,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   stored mark, git reads are shared by every folder of one worktree, and the Codex watcher reads only threads that
   are active. `tests/main/outside/watcher.test.ts`, `tests/main/providers/history.test.ts`,
   `tests/main/git/progress.test.ts`, `tests/main/store/agentTurns.test.ts`, `tests/main/keeper/codexWatchIdle.test.ts`.
+  Connector discovery uses the requesting session only and starts no new provider process. Changes to the provider
+  inventory add no Orbit startup text or ordinary follow-up reads (`tests/main/sessionTools/connectorDiscovery.test.ts`,
+  `tests/main/providers/codex.connectors.test.ts`, `tests/main/providers/claude.connectors.test.ts`).
   Message search indexes new messages with their events. The initial fill pauses while hidden and resumes at its
   saved position. Fully indexed queries read only displayed excerpts. Short words are checked in cancellable
   batches of candidates (tests/main/outside/sessionSearch.test.ts).

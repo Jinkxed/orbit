@@ -13,7 +13,7 @@ import { FakeAcpAgent, fixtureConfigOptions, fixtureSessionId, HOLD, loadAcpFixt
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
 import { sessionToolsServer } from '../../../src/main/sessionTools/launch'
-import { CAPABILITIES_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES } from '../../../src/main/sessionTools/mcp'
+import { CAPABILITIES_TOOL, INSTRUCTIONS, LOCAL_TOOL_NAMES, sessionToolsInstructions } from '../../../src/main/sessionTools/mcp'
 import { SessionToolsServer } from '../../../src/main/sessionTools/server'
 import { useTempOrbitHome, waitUntil } from '../../processes'
 
@@ -99,6 +99,12 @@ const configCalls = (a: FakeAcpAgent) => a.sent('session/set_config_option').map
 const orbitServer = (runId: string) => ({ name: 'orbit', ...sessionToolsServer(runId, 'gemini'), env: [] })
 /** agy never shows its model a server's instructions, so the orbit server's own are appended to the system prompt. */
 const appended = { antigravity: { systemPrompt: { append: INSTRUCTIONS } } }
+const fixtureTool = async () => 'Fixture'
+const capabilityBindings = {
+  start: fixtureTool, send: fixtureTool, wait: fixtureTool, read: fixtureTool, list: fixtureTool, cost: fixtureTool,
+  notify: fixtureTool, capabilities: fixtureTool,
+}
+const appendedDiscovery = { antigravity: { systemPrompt: { append: expect.stringContaining(CAPABILITIES_TOOL) } } }
 
 /** Where the recorded turn wrote, in both forms agy reported it (the request's location is the /private/tmp one). */
 const RECORDED_WS = /(\/private)?\/tmp\/orbit-acp-probe\/ws/g
@@ -1880,7 +1886,9 @@ describe('GeminiAdapter', () => {
     }
 
     it('opens with session/fork from its source, with the fork\'s own folder, MCP server, instructions and skills folder, then runs its turn there', async () => {
-      const { adapter, agent, of, types, waitFor } = setup(forkTurn())
+      const { adapter, agent, of, types, waitFor } = setup(forkTurn(), {}, undefined, {
+        sessionToolsInstructions: () => sessionToolsInstructions(capabilityBindings),
+      })
       const { nativeRef } = await adapter.start(cfg({ runId: 'run-9', forkFrom: SESSION, effort: 'high', permissionProfile: 'full', sessionTools: true }), msg('go on from here'))
       expect(nativeRef).toBe(FORK)
       expect(of('run.started')).toEqual([{ type: 'run.started', nativeRef: FORK }])
@@ -1890,7 +1898,7 @@ describe('GeminiAdapter', () => {
           sessionId: SESSION,
           cwd: WS,
           mcpServers: [orbitServer('run-9')],
-          _meta: appended,
+          _meta: appendedDiscovery,
           additionalDirectories: [skillsFor(WS)],
         },
       ])
@@ -2023,14 +2031,16 @@ describe('GeminiAdapter', () => {
     })
 
     // Asked for the session tools too: a tool-less run (the Tasks session) gets no orbit server either.
-    it('a tool-less run gets no injection folder and no MCP server, on session/new, session/resume or a prompt', async () => {
-      const t = setup(toolless(), {}, resumeReports(), { toollessHome: home() })
+    it('a tool-less run skips skills, the MCP server and discovery guidance on start and resume', async () => {
+      const instructions = vi.fn(() => sessionToolsInstructions(capabilityBindings))
+      const t = setup(toolless(), {}, resumeReports(), { toollessHome: home(), sessionToolsInstructions: instructions })
       await t.adapter.start(cfg({ runId: 'none', tools: 'none', sessionTools: true }), msg('hi'))
       await t.adapter.resume({ ...cfg({ runId: 'none-2', tools: 'none', sessionTools: true }), nativeRef: SESSION })
       expect(t.agent().sent('session/new')[0]!['params']).toEqual({ cwd: WS, mcpServers: [] })
       expect(t.agent().sent('session/resume')[0]!['params']).toEqual({ sessionId: SESSION, cwd: WS, mcpServers: [] })
       expect(t.agent().sent('session/prompt')).toHaveLength(1)
       expect(t.injected).toEqual([])
+      expect(instructions).not.toHaveBeenCalled()
     })
 
     it("a resume of a session already live in the child is judged on its own report, not the earlier one", async () => {
@@ -2349,24 +2359,27 @@ describe('Orbit\'s session tools', () => {
     })
   })
 
-  it('appends capability guidance only for an exposed binding and a session with the MCP server', async () => {
+  it('appends discovery guidance on start and resume when the run gets the bound MCP tool', async () => {
     const server = new SessionToolsServer({ version: '0.0.0-test' })
     await server.open()
     try {
       expect(server.listening).toBe(true)
-      const response = async () => 'Fixture'
-      server.bind({
-        start: response, send: response, wait: response, read: response, list: response, cost: response, notify: response,
-        capabilities: response,
-      })
+      expect(server.instructions()).toBe(INSTRUCTIONS)
+      server.bind(capabilityBindings)
       const { adapter, agent } = setup(WRITE_AND_RUN, {}, undefined, { sessionToolsInstructions: () => server.instructions() })
       await adapter.start(cfg({ runId: 'run-7', sessionTools: true }), msg('hi'))
       expect(agent().sent('session/new')[0]!['params']).toMatchObject({
         mcpServers: [orbitServer('run-7')],
-        _meta: { antigravity: { systemPrompt: { append: expect.stringContaining(CAPABILITIES_TOOL) } } },
+        _meta: appendedDiscovery,
       })
-      await adapter.resume({ ...cfg({ runId: 'run-8' }), nativeRef: SESSION })
-      expect(agent().sent('session/resume')[0]!['params']).toEqual({
+      await adapter.resume({ ...cfg({ runId: 'run-8', sessionTools: true }), nativeRef: SESSION })
+      expect(agent().sent('session/resume')[0]!['params']).toMatchObject({
+        sessionId: SESSION,
+        mcpServers: [orbitServer('run-8')],
+        _meta: appendedDiscovery,
+      })
+      await adapter.resume({ ...cfg({ runId: 'run-9' }), nativeRef: SESSION })
+      expect(agent().sent('session/resume')[1]!['params']).toEqual({
         sessionId: SESSION, cwd: WS, mcpServers: [], additionalDirectories: [skillsFor(WS)],
       })
     } finally {

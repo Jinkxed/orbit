@@ -98,6 +98,22 @@ describe('capability registry', () => {
       expect(JSON.parse(sessionCapabilities(db, lead.id, { id: 'request_orbit_restart' }, exposed, { updater })).matches[0].access).toBe('setup')
       expect(updater).toHaveBeenCalledTimes(3)
       recordTrackerRefusal(db, 'codex', 'lead')
+      const topic = sessionCapabilities(db, child.id, { topic: 'create a Linear issue' }, exposed, {})
+      expect(JSON.parse(topic).note).toContain('stop the tracker operation')
+      expect(JSON.parse(topic).matches.map((m: { id: string }) => m.id)).not.toContain('connectors')
+      for (const query of ['set a reminder about a Jira ticket', 'set a reminder to buy concert tickets']) {
+        const mixed = JSON.parse(sessionCapabilities(db, child.id, { topic: query }, exposed, {}))
+        expect(mixed.matches).toContainEqual(expect.objectContaining({ id: 'set_reminder' }))
+      }
+      const exact = JSON.parse(sessionCapabilities(db, child.id, { id: 'set_reminder', topic: 'Linear' }, exposed, {}))
+      expect(exact.matches[0].id).toBe('set_reminder')
+      const close = JSON.parse(sessionCapabilities(db, child.id, { topic: 'close the issue' }, exposed, {}))
+      expect(close.note).toContain('stop the tracker operation')
+      expect(close.matches).not.toContainEqual(expect.objectContaining({ id: 'connectors' }))
+      for (const id of ['create_linear_ticket', 'complete_linear_ticket']) {
+        const hidden = sessionCapabilities(db, child.id, { id }, [], {})
+        expect(JSON.parse(hidden).matches[0]).toMatchObject({ exposure: 'absent', access: 'denied', guidance: expect.stringContaining('Stop the tracker operation') })
+      }
       const result = sessionCapabilities(db, child.id, { id: 'request_project_tracker_approval' }, exposed, {})
       expect(JSON.parse(result).matches[0]).toMatchObject({ access: 'denied', guidance: expect.stringContaining('Stop the tracker operation') })
     } finally {

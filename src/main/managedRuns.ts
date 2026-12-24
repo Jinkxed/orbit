@@ -20,7 +20,7 @@ import type { PortableAgents } from './portableAgents'
 import { DeliveryCancelledError, type DeliveryGuard } from './providers/types'
 import { sessionRefKey } from './outside/file'
 import { liveUnder } from './sessionTools/tools'
-import { heldElsewhere, sendInOrbit, startSession, type SessionsDeps } from './sessions'
+import { CONNECTOR_USE_GUIDANCE, heldElsewhere, sendInOrbit, startSession, type SessionsDeps } from './sessions'
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
 import { attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff } from './store/managedAttempts'
 import { getRun, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
@@ -591,6 +591,7 @@ export class ManagedRuns {
           : 'This check starts a new managed session. A first run or a run after a detach or a model or folder change may have no earlier result. Use scoped Orbit tools for attempt status, leave Orbit and provider storage files alone, and report a fresh baseline if no comparable result is available.',
         'Only if you still need history guidance, look up {"id":"managed-history"} if orbit_capabilities is listed.',
         'Follow the saved instructions below. Leave agent settings and schedules alone. Stop and ask here if approval is needed.',
+        ...(!run ? [CONNECTOR_USE_GUIDANCE] : []),
         plan.instructions + source,
       ].join('\n\n')
       if (run) {

@@ -40,10 +40,11 @@ import {
 } from '../../keeper/client'
 import type { KeeperLaunch } from '../../keeper/mode'
 import type { KeeperExit, KeptLine } from '../../keeper/protocol'
-import { sleep, waitAtMost } from '../../timeout'
+import { sleep, unlessAborted, waitAtMost } from '../../timeout'
 import { assertNotStopped, CLAUDE_DISPOSE_MARGIN_MS, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, ProcessAwayError, processAwayMessage, QUIT_MS, RequestGoneError, skillsFolder, StoppedBeforeSendError } from '../types'
-import type { AdapterHold, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from '../types'
+import type { AdapterHold, ConnectorHint, InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, ReattachResult, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from '../types'
 import { buildClaudeArgs, buildStopLoopArgs, keptChildOf, type ClaudeLaunch } from './args'
+import { connectorHints } from './connectors'
 import { claudeProjectsDir, findTranscript, pendingClaudeJobs, readClaudeHistory } from './history'
 import { cronIds, stopLoopAllows, stopLoopText } from './stopLoop'
 import { assertClaudeBin, claudeChildEnv, claudeSessionEnv, resolveClaudeBin } from './binary'
@@ -313,6 +314,8 @@ interface Proc {
   commands: ReportedCommand[] | null
   /** The commands its latest system/init lists as working only in the CLI's own terminal; null before the first. */
   terminalCommands: ReadonlySet<string> | null
+  /** Only the latest live init server list. Project hints on demand, never from keeper replay. */
+  connectorServers?: unknown
   /** The injected skills it loaded (Injected.loaded); null when unknown (taken back from its keeper) or tool-less. */
   skills: string | null
   /**
@@ -950,6 +953,21 @@ export class ClaudeAdapter implements ProviderAdapter {
     const session = this.sessions.get(runId)
     const proc = session?.proc
     return proc != null && !proc.gone && !proc.stopped && !proc.detached && !session!.releasing
+  }
+
+  async connectorSnapshot(runId: string, signal?: AbortSignal): Promise<readonly ConnectorHint[] | undefined> {
+    const session = this.sessions.get(runId)
+    const proc = session?.proc
+    if (!session || !proc || this.disposed || session.cfg.tools === 'none' || !this.holdsLive(runId) || !proc.child.stdin.writable) return undefined
+    // The keeper journals raw CLI reply lines. mcp_status can contain endpoint configuration and descriptions.
+    if (proc.gen !== null) return connectorHints(proc.connectorServers, false)
+    try {
+      const answer = await this.control(proc, { subtype: 'mcp_status' }, signal)
+      if (this.sessions.get(runId)?.proc !== proc || !this.holdsLive(runId) || !isRecord(answer)) return undefined
+      return connectorHints(answer['mcpServers'], true)
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -2091,16 +2109,21 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   /** Resolves with the answer's body (undefined when it has none). */
-  private control(proc: Proc, request: { subtype: string; [field: string]: unknown }): Promise<unknown> {
+  private control(proc: Proc, request: { subtype: string; [field: string]: unknown }, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(signal.reason)
     const id = `orbit-${request.subtype}-${++this.controlSeq}`
     const timeoutMs = this.opts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
-    return new Promise<unknown>((resolve, reject) => {
+    const answer = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         proc.controls.delete(id)
         reject(new Error(`claude did not acknowledge ${request.subtype} within ${timeoutMs}ms`))
       }, timeoutMs)
       proc.controls.set(id, { resolve, reject, timer })
       writeMessage(proc.child.stdin, controlRequest(id, request))
+    })
+    return unlessAborted(answer, signal, () => {
+      clearTimeout(proc.controls.get(id)?.timer)
+      proc.controls.delete(id)
     })
   }
 
@@ -2151,7 +2174,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     const runId = session.cfg.runId
     switch (m.type) {
       case 'system': {
-        if (m['subtype'] === 'commands_changed') proc.commands = claudeCommands(m['commands']) ?? proc.commands
+        if (m['subtype'] === 'commands_changed') {
+          proc.commands = claudeCommands(m['commands']) ?? proc.commands
+          if (!this.replayingKept) proc.connectorServers = undefined
+        }
         // Its Remote Control's connection, which is no turn's activity. A kept line replayed is an earlier connection's
         // news: the reattach's own initialize brings the child to the setting (attachLive).
         if (m['subtype'] === 'bridge_state') {
@@ -2163,6 +2189,7 @@ export class ClaudeAdapter implements ProviderAdapter {
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
           proc.unstarted = Math.max(0, proc.unstarted - 1)
           if (Array.isArray(m['terminal_slash_commands'])) proc.terminalCommands = new Set(m['terminal_slash_commands'].filter((n): n is string => typeof n === 'string'))
+          if (proc.gen !== null && !this.replayingKept && session.cfg.tools !== 'none') proc.connectorServers = m['mcp_servers']
           this.emit(runId, { type: 'turn.started' })
           // Judged against the speed the child launched at (proc.fast), not one Chad picked since (setFast).
           if (proc.fast) this.fastState(session, proc, m['fast_mode_state'])
@@ -2249,7 +2276,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       case 'control_response': {
         const { response } = m as Extract<StreamMessage, { type: 'control_response' }>
         // An initialize's answer (the launch's, or one asked again after a reattach) lists the commands.
-        if (response.subtype === 'success' && isRecord(response.response)) proc.commands = claudeCommands(response.response['commands']) ?? proc.commands
+        if (typeof response.request_id !== 'string') return
+        if (!response.request_id.startsWith('orbit-mcp_status-') && response.subtype === 'success' && isRecord(response.response)) {
+          proc.commands = claudeCommands(response.response['commands']) ?? proc.commands
+        }
         if (response.request_id === 'init') {
           if (response.subtype === 'error') this.fail(session, `claude failed to initialize: ${response.error ?? 'unknown error'}`)
           // A replayed answer is an earlier connection's: a child taken back is asked again (attachLive), a dead one is gone.

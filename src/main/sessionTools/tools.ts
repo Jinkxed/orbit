@@ -8,6 +8,8 @@
 import { realpath } from 'node:fs/promises'
 import { relative, resolve, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { reportingTool } from '../../shared/capabilities'
+import { connectorRestriction, effectiveTrackerPolicy, REFUSAL, reportingBlock, UNKNOWN_TRACKER_SCOPE } from '../tickets/policy'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { assertEffort, choiceForModel, findModel, type ModelInfo, startingChoice } from '../../shared/models'
 import { resolveModelName } from '../../shared/modelNames'
@@ -57,6 +59,8 @@ export const MAX_LIVE_SIDE_SESSIONS = 8
 /** The most of a side session's latest reply the list shows; the rest is one open of its link away. */
 export const REPLY_CHARS = 2000
 
+const CONNECTOR_REQUIREMENT = /^connector\.[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/
+
 /** What the agent passed to start_side_session, checked. */
 interface StartArgs {
   prompt: string
@@ -82,18 +86,22 @@ function parseStartArgs(args: Record<string, unknown>): StartArgs {
   if (workspace !== 'project' && workspace !== 'scratch') throw new Error('workspace must be project or scratch')
   if (workspace === 'scratch' && folder !== undefined) throw new Error('Omit folder for a Scratch workspace')
   if (workspace !== 'scratch' && args.inputs !== undefined) throw new Error('inputs require a Scratch workspace')
+  const requiredCapabilities = requirementNames(args.requiredCapabilities, 'requiredCapabilities')
+  if (requiredCapabilities.some((name) => /^connector(?:\.|$)/i.test(name) && !CONNECTOR_REQUIREMENT.test(name))) {
+    throw new Error('Use connector.<service>.<operation> with lowercase names in requiredCapabilities, for example connector.linear.read.')
+  }
   return {
     scratch: workspace === 'scratch', inputs: inputPaths(args.inputs),
     prompt, provider, model, folder, wait: parseWait(args),
     requiredCommands: requirementNames(args.requiredCommands, 'requiredCommands'),
-    requiredCapabilities: requirementNames(args.requiredCapabilities, 'requiredCapabilities'),
+    requiredCapabilities,
   }
 }
 
 /** Explicit declarations only: prose can mention a command or capability without requiring it. */
 function requirementNames(value: unknown, field: string): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > 16 || value.some((name) => typeof name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}$/.test(name))) {
+  if (!Array.isArray(value) || value.length > 16 || Array.from(value).some((name) => typeof name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}$/.test(name))) {
     throw new Error(`${field} must be a list of up to 16 names without paths or arguments`)
   }
   return [...new Set<string>(value)]
@@ -387,6 +395,7 @@ async function startSideSession(
 ): Promise<string> {
   const arrived = Date.now()
   const args = parseStartArgs(raw)
+  const connectorRequirements = args.requiredCapabilities.filter((name) => name.startsWith('connector.'))
   const parent = callingRun(deps.db, runId)
   const shift = !!stmt(deps.db, 'SELECT 1 FROM shift_items WHERE run_id = ?').get(parent.id)
   // The user's request this turn, while they began the live turn: naming a model and a project there approves them.
@@ -405,11 +414,36 @@ async function startSideSession(
     if (access && !args.model) throw new Error('Automatic delegation requires an explicit eligible model.')
     if (access && shift && args.scratch) throw new Error('Shift workers must use the shift workspace.')
     const project = args.scratch ? null : await childFolder(parent, choice.provider, requested, deps.home, shift && access ? 'shift' : 'side')
+    const requiresReporting = args.requiredCapabilities.some(reportingTool)
+    const checkRequirements = requiresReporting || connectorRequirements.length > 0
+    const checkTracker = () => {
+      if (!checkRequirements) return
+      const current = stmt(deps.db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(runId)
+      if (!current || !isCliProvider(current.provider) || current.provider !== parent.provider || current.native_ref !== parent.nativeRef) {
+        throw new Error(UNKNOWN_TRACKER_SCOPE)
+      }
+      const restriction = connectorRestriction(deps.db, { provider: current.provider, nativeRef: parent.nativeRef },
+        runId, parent.folder, project?.folder ?? null)
+      if (restriction && (requiresReporting || connectorRequirements.some(name => {
+        const [, service, operation] = name.split('.')
+        return restriction.blocks(service!, operation)
+      }))) throw new Error(restriction.note)
+      if (requiresReporting) {
+        const block = reportingBlock(deps.db, effectiveTrackerPolicy(deps.db, project?.folder ?? null, null))
+        if (block) throw new Error(block)
+      }
+    }
+    checkTracker()
     const directed = project?.outsideFence
       ? await directedStart(deps.db, parent, choice, words, {
         folder: project.folder, given: args.folder, home: deps.home, prompt: args.prompt, worker: !!access, lifetimeMs: budgetOf(parent), topLevel: false,
       }, signal)
       : undefined
+    // Preserve the directed launch hooks and revalidate through provider preparation and first delivery.
+    const guard = checkRequirements ? Object.assign((dispatch?: boolean) => {
+      checkTracker()
+      directed?.guard(dispatch)
+    }, directed?.guard, { requiresFreshInputs: true }) : directed?.guard
     // Reject impossible requests before copying any Scratch inputs. Launch still checks the live binding.
     if (args.scratch && args.requiredCapabilities.length)
       deps.supervisor.checkSideCapabilities?.(choice.provider, args.requiredCapabilities)
@@ -447,7 +481,7 @@ async function startSideSession(
             directed?.claim(run)
             scratch?.claim(deps.db, run)
             written()
-          }, signal, directed?.guard)
+          }, signal, guard, undefined, connectorRequirements)
           started.then(() => written(), () => written())
         }))
         return started!
@@ -480,6 +514,7 @@ async function withLaunchRecovery(failures: Map<string, string>, key: string, si
   } catch (err) {
     if (signal?.aborted) throw err
     const reason = errorMessage(err)
+    if (reason === REFUSAL || reason === UNKNOWN_TRACKER_SCOPE) throw err
     const repeated = failures.get(key) === reason
     failures.delete(key)
     failures.set(key, reason)

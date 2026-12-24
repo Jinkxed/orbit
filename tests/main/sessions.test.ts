@@ -263,6 +263,12 @@ describe('startSession', () => {
     expect(claude.callsOf('start')[0]!.cfg.forkFrom).toBeUndefined()
   })
 
+  it('keeps connector handoff requirements outside ordinary session input', async () => {
+    const text = 'Open the fixture project'
+    await startSession(deps, { ...valid(), text, requiredCapabilities: ['connector.linear.read'] })
+    expect(claude.callsOf('start')[0]!.firstMessage).toBe(text)
+  })
+
   it('writes nothing for invalid input', async () => {
     await expect(startSession(deps, { ...valid(), model: 'nope' })).rejects.toThrow('Unknown')
     expect(db.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 })

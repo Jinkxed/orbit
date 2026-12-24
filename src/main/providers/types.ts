@@ -285,7 +285,18 @@ export interface StopOutcome {
   unfinished?: boolean
 }
 
+/** Observations from one running provider session. Never a grant, a credential or a tool schema. */
+export interface ConnectorHint {
+  name: string
+  enabled?: boolean
+  callable?: boolean
+  needsAuth?: boolean
+  tools?: readonly string[]
+}
+
 export interface ProviderAdapter {
+  /** On-demand only. Missing or incomplete provider evidence is normal. */
+  connectorSnapshot?(runId: string, signal?: AbortSignal): Promise<readonly ConnectorHint[] | undefined>
   /** Only a dedicated per-session process. Never a server shared between runs. */
   previewPid?(runId: string): number | undefined
   readonly provider: Provider

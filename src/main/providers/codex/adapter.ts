@@ -1,5 +1,5 @@
 import { DEFAULT_TRACKER_GUIDANCE, isTrackerWriteTool } from '../../tickets/policy'
-import type { OutgoingMessage } from '../types'
+import type { ConnectorHint, OutgoingMessage } from '../types'
 import { resumeCommand, shellWord } from '../../../shared/runs'
 import { withoutDelegation } from '../../../shared/orbitContext'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -18,7 +18,7 @@ import { rolloutOpenTurn } from './rollout'
 import { unwrappedScript, webSearchTarget } from '../../outside/thread/codex'
 import { isoFromSeconds } from '../../../shared/dates'
 import { errorMessage } from '../../../shared/errors'
-import { canonicalJson, isRecord } from '../../../shared/guards'
+import { canonicalJson, isRecord, trimmedText } from '../../../shared/guards'
 import { effortsFor, findModel, modelRoute, replacementEffort } from '../../../shared/models'
 import { type CodexRoute, OPENROUTER_NO_KEY, OPENROUTER_PROVIDER_ID, type ResolveRoute } from '../../openrouter/route'
 import { newestHeadline } from '../../../shared/text'
@@ -52,6 +52,7 @@ import { CALL_LIMIT_S, SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessi
 import { codexConfigPath, codexLockdown, mcpServerCache } from './lockdown'
 import { chromeOffServers } from './chrome'
 import type { JsonValue } from './protocol/serde_json/JsonValue'
+import type { AppsInstalledParams } from './protocol/v2/AppsInstalledParams'
 import type { ConfigReadParams } from './protocol/v2/ConfigReadParams'
 import type { ConfigReadResponse } from './protocol/v2/ConfigReadResponse'
 import { delegationInput, unwrapDelegation } from './delegation'
@@ -324,6 +325,7 @@ const TIMED_METHODS = new Set([
   'thread/goal/get',
   'thread/compact/start',
   'review/start',
+  'app/installed',
   'mcpServerStatus/list',
   'thread/realtime/listVoices',
   'thread/realtime/start',
@@ -557,6 +559,8 @@ interface Connection {
   questionFlag: boolean
   /** Its handshake passed: the connection was up, so its end is a connection lost (onConnection). */
   up: boolean
+  /** Account or app-list changes invalidate an installed snapshot read already in flight. */
+  connectorRevision: number
   /**
    * Per thread, the thread/realtime/stop calls sent on this connection not yet answered with a requested close. A
    * stop that timed out stays counted, since the server may still answer it; a connection that ended answers none.
@@ -841,6 +845,36 @@ export class CodexAdapter implements ProviderAdapter {
     return withDeadline(rpc.request(method, params, stop), limit, message, () => giveUp.abort(new Error(message))).catch((err: unknown) => {
       throw giveUp.signal.aborted ? new CallTimeoutError(message) : err
     })
+  }
+
+  /** Read the committed connector snapshot for the turn asking, over its existing connection. */
+  async connectorSnapshot(runId: string, signal?: AbortSignal): Promise<readonly ConnectorHint[] | undefined> {
+    const session = this.sessions.get(runId)
+    const conn = this.conn
+    const turnId = session?.activeTurnId
+    if (!conn || !session || !turnId || session.tools === 'none') return
+    const { threadId } = session
+    const { connectorRevision } = conn
+    const current = () => this.conn === conn && conn.up && !conn.gone && !conn.rpc.closed &&
+      conn.connectorRevision === connectorRevision && this.sessions.get(runId) === session &&
+      this.threadToRun.get(threadId) === runId && !session.held && !session.guardedStop && session.activeTurnId === turnId
+    if (!current()) return
+
+    const params: AppsInstalledParams = { threadId, forceRefresh: false }
+    const snapshot = await this.request(conn.rpc, 'app/installed', params, undefined, signal).catch(() => undefined)
+    if (!current() || !isRecord(snapshot) || !Array.isArray(snapshot.apps)) return
+
+    const hints: ConnectorHint[] = []
+    const apps: unknown[] = snapshot.apps
+    for (const app of apps) {
+      if (!isRecord(app)) return
+      const { id, runtimeName, enabled, callable } = app
+      if (typeof id !== 'string' || (runtimeName !== null && typeof runtimeName !== 'string') ||
+          typeof enabled !== 'boolean' || typeof callable !== 'boolean') return
+      const name = trimmedText(runtimeName)
+      if (name && name !== id) hints.push({ name, enabled, callable: enabled && callable })
+    }
+    return hints
   }
 
   /**
@@ -2851,6 +2885,7 @@ export class CodexAdapter implements ProviderAdapter {
       making: true,
       gone: false,
       up: false,
+      connectorRevision: 0,
       questionFlag,
       stopsSent: new Map(),
     }
@@ -3094,8 +3129,12 @@ export class CodexAdapter implements ProviderAdapter {
       case 'remoteControl/status/changed':
         for (const cb of this.remoteControlListeners) cb(n.params)
         return
+      case 'app/list/updated':
+        conn.connectorRevision++
+        return
       case 'account/updated':
       case 'account/login/completed':
+        conn.connectorRevision++
         for (const cb of this.accountListeners) cb()
         return
       default: {

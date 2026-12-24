@@ -1,5 +1,5 @@
 import { projectApproval } from './tickets/projectApproval'
-import { parseTrackerScope, runTrackerGuidance, saveEditedPolicy, trackerPolicy } from './tickets/policy'
+import { reportingBlock, parseTrackerScope, runTrackerGuidance, runTrackerPolicy, saveEditedPolicy, trackerPolicy } from './tickets/policy'
 import { createTrackerWriter } from './tickets/writer'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
@@ -79,6 +79,7 @@ import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { ManagedAgentConversation } from './sessionTools/managedAgents'
 import { answerTyped } from './typedAnswers'
+import { discoverConnectors } from './sessionTools/connectorDiscovery'
 import { sessionCapabilities, type DiscoverySources } from './sessionTools/capabilities'
 import type { SessionToolsServer } from './sessionTools/server'
 import { type OrbitUpdateTools, type ReadUsage, orbitUpdateHandler, sessionToolHandlers } from './sessionTools/tools'
@@ -1153,9 +1154,11 @@ export function registerIpc(
       return response === 0
     })
     sessionTools.server.bind({
-      capabilities: (runId, args, exposed) => ready.then(() => sessionCapabilities(db, runId, args, exposed, {
-        linear: sessionTools.linear, updater: sessionTools.updater, commands, sites,
-      })),
+      capabilities: (runId, args, exposed, signal) => ready.then(() => args.service !== undefined
+        ? discoverConnectors(db, runId, args, (id, provider) => supervisor.connectorSnapshot(id, provider, signal), signal)
+        : sessionCapabilities(db, runId, args, exposed, {
+            linear: sessionTools.linear, updater: sessionTools.updater, commands, sites,
+          })),
       start: (...args) => ready.then(() => tools.start(...args)),
       send: (runId, args, signal) => ready.then(() => tools.send(runId, args, signal)),
       wait: (runId, args, signal) => ready.then(() => tools.wait(runId, args, signal)),
@@ -1164,6 +1167,7 @@ export function registerIpc(
       cost: (runId) => ready.then(() => tools.cost(runId)),
       projectApproval: (runId, args, signal) => ready.then(() => approveProject(runId, args, signal)),
       trackerPolicy: (runId) => runTrackerGuidance(db, runId),
+      reportingBlock: runId => reportingBlock(db, runTrackerPolicy(db, runId)),
       trackerWrite: (runId, action, args, signal) => ready.then(() => tracker.write(runId, action, args, signal)),
       draft: (runId, args, kind) =>
         ready.then(() => {

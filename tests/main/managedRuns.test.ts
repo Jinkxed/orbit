@@ -188,6 +188,31 @@ it('uses native history for a template-based morning brief after detach and appr
   expect(agents.history(draft.id)).toEqual([draft])
 })
 
+it('gives managed starts connector guidance without repeating it or probing on continuations', async () => {
+  const snapshot = vi.fn()
+  Object.assign(provider, { connectorSnapshot: snapshot })
+  const instructions = 'Read the fixture release board and summarize new items privately.'
+  const draft = approve(true, { ...PLAN, instructions })
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  provider.emit(id, { type: 'turn.completed' })
+  clock = local(18, 9, 15)
+  await managed.tick()
+
+  const first = provider.callsOf('start')[0]!.firstMessage
+  const next = provider.callsOf('send')[0]!.text
+  expect(first).toContain('For connector-dependent work, verify the required operation, account and scope with your own provider before use.')
+  expect(first).toContain('If access is missing, unverified or refused, leave that part of the task undone and report the blocker.')
+  expect(next).not.toContain('For connector-dependent work')
+  for (const text of [first, next]) {
+    expect(text).toContain('Stop and ask here if approval is needed.')
+    expect(text).toContain(instructions)
+  }
+  expect(listEventsForRun(db, id).filter((event) => event.type === 'message' && event.role === 'user'))
+    .toEqual([expect.objectContaining({ text: first }), expect.objectContaining({ text: next })])
+  expect(snapshot).not.toHaveBeenCalled()
+})
+
 it('keeps managed launch origin on the Home row after restart, reset and archive', async () => {
   const draft = approve()
   await managed.runNow(draft, token(draft))

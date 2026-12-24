@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { randomUUID } from 'node:crypto'
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
@@ -208,6 +209,36 @@ describe('start_side_session', () => {
       .resolves.toMatch(/could not verify access.*\(chrome\)/)
   })
 
+  it('checks reporting requirements against the target project and inherited refusal before launch', async () => {
+    const { recordTrackerRefusal, saveTrackerPolicy, REFUSAL } = await import('../../../src/main/tickets/policy')
+    const parent = await session()
+    const sup = new RunSupervisor(db, adapters, () => {}, {}, { exposedTools: () => ['create_linear_ticket'] })
+    const launch = sessionToolHandlers({ ...deps, supervisor: sup }, NO_USAGE_READ, new TurnWaits(db, NOTHING_ON_ITS_WAY)).start
+    const args = { prompt: 'Fixture task', requiredCapabilities: ['create_linear_ticket'] }
+    await expect(launch(parent.id, args)).rejects.toThrow(/Native reporting is unavailable/)
+    db.prepare("INSERT INTO tracker_linear_connection VALUES (1,'example','w','workspace','a','account',X'00')").run()
+    saveTrackerPolicy(db, { folder: realpathSync(folder) }, { destination: { kind: 'Linear', name: 'Example',
+      linear: { team: randomUUID(), completed: randomUUID() } }, rules: {} })
+    await expect(launch(parent.id, args)).resolves.toContain('Orbit tools listed: create_linear_ticket')
+    await expect(launch(parent.id, { ...args, workspace: 'scratch' })).rejects.toThrow(/Native reporting is unavailable/)
+    const duringLaunch = vi.fn(async () => { recordTrackerRefusal(db, 'claude', parent.nativeRef!) })
+    adapters.claude.checkModel = duringLaunch
+    await expect(launch(parent.id, args)).rejects.toThrow(new Error(REFUSAL))
+    // The next attempt is rejected before launch checks.
+    await expect(launch(parent.id, args)).rejects.toThrow(new Error(REFUSAL))
+    saveTrackerPolicy(db, { folder }, { destination: { kind: 'Other', name: 'Demo Board' }, rules: {} })
+    for (const name of ['connector.linear.create_issue', 'connector.work-linear.read', 'connector.asana.create_task', 'connector.demo-board.add_record']) {
+      await expect(launch(parent.id, { ...args, requiredCapabilities: [name] })).rejects.toThrow(new Error(REFUSAL))
+    }
+    const nested = newestRun()
+    const subfolder = join(folder, 'nested')
+    mkdirSync(subfolder)
+    db.prepare('UPDATE runs SET folder = ? WHERE id = ?').run(subfolder, nested.id)
+    await expect(launch(nested.id, { ...args, requiredCapabilities: ['connector.demo-board.add_record'] })).rejects.toThrow(new Error(REFUSAL))
+    expect(duringLaunch).toHaveBeenCalledTimes(1)
+    expect(runCount()).toBe(2)
+  })
+
   it('checks explicit bindings once before launch, without probing external access or changing provider', async () => {
     const parent = await session()
     const exposedTools = vi.fn(() => ['notify'])
@@ -229,6 +260,59 @@ describe('start_side_session', () => {
       .rejects.toThrow(/set_reminder.*not available/)
     expect(check).toHaveBeenCalledTimes(1)
     await expect(sup.checkSideLaunch('gemini', [], ['chrome'])).rejects.toThrow(/does not support/)
+  })
+
+  it('hands each side session only its explicit connector requirements on the chosen provider', async () => {
+    const parent = await session({ text: 'Parent-only context about connector.example.write' })
+    const check = vi.spyOn(deps.supervisor as RunSupervisor, 'checkSideLaunch')
+    const snapshot = vi.fn()
+    Object.assign(adapters.claude, { connectorSnapshot: snapshot })
+    Object.assign(adapters.codex, { connectorSnapshot: snapshot })
+
+    const prompt = 'Review the fixture issues'
+    await expect(start(parent.id, { prompt, provider: 'codex', requiredCapabilities: ['connector.linear.read', 'notify', 'connector.linear.read'] }))
+      .resolves.toMatch(/^Started side session/)
+    expect(check).toHaveBeenLastCalledWith('codex', [], ['connector.linear.read', 'notify'])
+    const child = newestRun()
+    expect(runDisplayTitle(child)).toBe(prompt)
+    const first = adapters.codex.callsOf('start')[0]!
+    expect(first.cfg).toMatchObject({ permissionProfile: parent.permissionProfile, folder: realpathSync(folder) })
+    expect(first.firstMessage).toContain(`${prompt}\n\nRequired connector operations for this task: connector.linear.read.`)
+    expect(first.firstMessage).toContain('verify the required operation, account and scope with your own provider before use')
+    expect(first.firstMessage).toContain('grants no access or approval')
+    expect(first.firstMessage).not.toMatch(/notify|example\.write/)
+
+    await start(child.id, {
+      prompt: 'Read the fixture notes', workspace: 'scratch', requiredCapabilities: ['connector.fixture-notes.read'],
+    })
+    expect(check).toHaveBeenLastCalledWith('codex', [], ['connector.fixture-notes.read'])
+    const nested = adapters.codex.callsOf('start')[1]!.firstMessage
+    expect(nested).toContain('Orbit Scratch workspace.')
+    expect(nested).toContain('Required connector operations for this task: connector.fixture-notes.read.')
+    expect(nested).not.toContain('connector.linear.read')
+
+    const ordinary = 'Mention connector.linear.read without requiring it'
+    await start(child.id, { prompt: ordinary })
+    expect(adapters.codex.callsOf('start')[2]!.firstMessage).toBe(ordinary)
+    expect(snapshot).not.toHaveBeenCalled()
+  })
+
+  it('rejects malformed connector requirements before preflight or side-session creation', async () => {
+    const parent = await session()
+    const check = vi.spyOn(deps.supervisor as RunSupervisor, 'checkSideCapabilities')
+    for (const requirement of [
+      'connector', 'Connector.linear.read', 'connector.linear', 'connector.Linear.read', 'connector.linear.Read',
+      'connector..read', 'connector.linear.read.extra', 'connector.linear.*', 'connector.linear/read',
+      'connector.linear.read --all', 'connector.linear.read\n', 'connector.linear.read+write',
+      `connector.${'a'.repeat(50)}.read`,
+    ]) {
+      await expect(start(parent.id, { prompt: 'Fixture task', workspace: 'scratch', requiredCapabilities: [requirement] }), requirement)
+        .rejects.toThrow(/requiredCapabilities/)
+    }
+    await expect(start(parent.id, { prompt: 'Fixture task', requiredCapabilities: Array(17).fill('connector.linear.read') }))
+      .rejects.toThrow(/requiredCapabilities/)
+    expect(check).not.toHaveBeenCalled()
+    expect(runCount()).toBe(1)
   })
 
   it('a side session a Stop kept from getting its task is reported as such: nothing reached it', async () => {

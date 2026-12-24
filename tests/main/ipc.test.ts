@@ -159,6 +159,39 @@ describe('registerIpc before the launch check finishes', () => {
     }
   })
 
+  it('keeps provider discovery separate from native reporting on a label-only project', async () => {
+    const { answerMcp } = await import('../../src/main/sessionTools/mcp')
+    const { TurnWaits } = await import('../../src/main/sessionTools/waits')
+    const { saveTrackerPolicy } = await import('../../src/main/tickets/policy')
+    const waits = new TurnWaits(db, () => false)
+    const snapshot = vi.fn(async () => [{ name: 'Demo Service', enabled: true, tools: ['read_record'] }])
+    const sup = supervisor(Object.assign(new FakeAdapter('claude'), { connectorSnapshot: snapshot }))
+    let bound!: import('../../src/main/sessionTools/mcp').SessionToolHandlers
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sessionTools: { waits, server: { bind: tools => { bound = tools } } } })
+    try {
+      const folder = join(root, 'demo')
+      mkdirSync(folder)
+      saveTrackerPolicy(db, { folder }, { destination: { kind: 'Linear', name: 'Fixture' }, rules: { create: 'allow' } })
+      const run = await call('orbit:sessions:start', {
+        provider: 'claude', model: 'claude-opus-5-5', effort: null, fast: false, permissionProfile: 'auto', text: 'Demo', folder,
+      }) as { id: string }
+      const list = await answerMcp(run.id, { id: 1, method: 'tools/list' }, bound, 'dev')
+      expect(JSON.stringify(list)).not.toMatch(/create_linear_ticket|complete_linear_ticket/)
+      expect(bound.trackerPolicy!(run.id)).toContain('provider connector')
+      const search = (args: Record<string, unknown>) => answerMcp(run.id, { id: 2, method: 'tools/call',
+        params: { name: 'orbit_capabilities', arguments: args } }, bound, 'dev')
+      const native = await search({ id: 'create_linear_ticket' })
+      expect(JSON.stringify(native)).toContain('absent')
+      await search({ topic: 'reminders' })
+      expect(snapshot).not.toHaveBeenCalled()
+      const response = await search({ service: 'demo-service', operation: 'read_record' })
+      expect(response).toMatchObject({ result: { content: [{ text: expect.stringContaining('"operation":"listed"') }] } })
+      expect(snapshot).toHaveBeenCalledExactlyOnceWith(run.id, undefined)
+    } finally {
+      waits.close()
+    }
+  })
+
   it('waits for launch before reading Orbit update status from the bound connector', async () => {
     const { createRun } = await import('../../src/main/store/runs')
     const { TurnWaits } = await import('../../src/main/sessionTools/waits')

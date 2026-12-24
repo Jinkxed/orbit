@@ -2357,6 +2357,12 @@ export class RunSupervisor {
     return this.adapters[provider].cliVersion?.() ?? Promise.resolve(null)
   }
 
+  async connectorSnapshot(runId: string, provider: Provider, signal?: AbortSignal) {
+    if (signal?.aborted || !this.agentLive(runId)) return undefined
+    const hints = await this.adapters[provider].connectorSnapshot?.(runId, signal)
+    return this.agentLive(runId) ? hints : undefined
+  }
+
   /** Preflight for a side session's selected provider. Chrome's setting can establish a denial, not access. */
   checkSideCapabilities(provider: Provider, capabilities: readonly string[]): string {
     const listed: string[] = []

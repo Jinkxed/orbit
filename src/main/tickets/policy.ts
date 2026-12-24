@@ -155,6 +155,29 @@ function trackerAncestry(db: DatabaseSync, key: string, runId?: string) {
     .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refused: number; source: string | null }
 }
 
+/** Connector hints only need the inherited refusal, never the project's rules or account. */
+function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: string, visit?: (key: string) => void) {
+  const visited = new Set<string>()
+  let key = session && 'nativeRef' in session ? sessionRefKey(session.provider, session.nativeRef) : null
+  const initialKey = key
+  if (!key && runId) {
+    // A child's MCP server can ask for tools before the provider assigns its session ID.
+    const launch = stmt(db, 'SELECT coalesce((SELECT source_key FROM parent_session_starts WHERE run_id = ?), ' +
+      '(SELECT parent_ref FROM runs WHERE id = ?)) AS source').get(runId, runId)
+    if (typeof launch?.source === 'string') key = launch.source
+  }
+  let refused = false
+  // A side session cannot regain a restriction or provider refusal by changing provider or work folder.
+  while (key && !visited.has(key) && visited.size < 32) {
+    visited.add(key)
+    visit?.(key)
+    const ancestry = trackerAncestry(db, key, key === initialKey ? runId : undefined)
+    refused ||= !!ancestry.refused
+    key = ancestry.source ?? parentOf(db, key)
+  }
+  return { refused, incomplete: !!key }
+}
+
 export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, session: TrackerScope, runId?: string) {
   // A normal subfolder/.. must still honor the project's restrictions. Never trust a lexical
   // collapse across a symlink, or a path whose actual destination cannot be established.
@@ -174,29 +197,51 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
   const destination = project?.policy.destination
   const rules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
   const revisions = [global.revision, project?.revision ?? '']
-  const visited = new Set<string>()
-  let key = session && 'nativeRef' in session ? sessionRefKey(session.provider, session.nativeRef) : null
-  const initialKey = key
-  if (!key && runId) {
-    const launch = stmt(db, 'SELECT source_key FROM parent_session_starts WHERE run_id = ?').get(runId)
-    if (launch) key = String(launch.source_key)
-  }
-  let refused = false
-  // A side session cannot regain a restriction or provider refusal by changing provider or work folder.
-  while (key && !visited.has(key) && visited.size < 32) {
-    visited.add(key)
+  const { refused, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
       const restriction = local.policy.rules[action]
       if (restriction === 'deny' || (restriction === 'ask' && rules[action] === 'allow')) rules[action] = restriction
     }
-    const ancestry = trackerAncestry(db, key, key === initialKey ? runId : undefined)
-    refused ||= !!ancestry.refused
-    key = ancestry.source ?? parentOf(db, key)
-  }
-  if (key || ambiguous) for (const action of trackerActions) rules[action] = 'deny'
+  })
+  if (incomplete || ambiguous) for (const action of trackerActions) rules[action] = 'deny'
   return { destination, rules, refused, revision: JSON.stringify(revisions) }
+}
+
+const trackerNames = new Set(TRACKER_KINDS.filter(kind => kind !== 'Other').map(kind => kind.toLowerCase()))
+
+const labelKey = (label: string) => label.trim().toLowerCase().replace(/[ _-]+/g, ' ')
+
+/** Keep custom labels local to the same ancestry that supplied the restriction, even in Scratch. */
+export function connectorRestriction(db: DatabaseSync, session: TrackerScope, runId: string, ...projects: (string | null)[]) {
+  const keys: string[] = []
+  const note = trackerBlock(db, session, runId, key => keys.push(key))
+  if (!note) return
+  const folders = new Set(projects)
+  for (const key of keys) {
+    const ref = parseCardKey(key)
+    if (ref?.kind !== 'session') continue
+    const row = stmt(db, 'SELECT folder FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1')
+      .get(ref.provider, ref.nativeRef)
+    if (typeof row?.folder === 'string') folders.add(row.folder)
+  }
+  const custom = new Set<string>()
+  for (const folder of folders) {
+    if (!folder) continue
+    const destination = effectiveTrackerPolicy(db, folder, null).destination
+    if (destination?.kind === 'Other') custom.add(labelKey(destination.name))
+  }
+  return { note, blocks(service: string, operation?: string) {
+    const name = labelKey(service)
+    const parts = name.split(/[^a-z0-9]+/)
+    if (custom.has(name) || parts.includes('linear') || parts.includes('jira') || parts.includes('asana')) return true
+    if (operation && /(?:^|[^a-z])(?:tickets?|issues?)(?:$|[^a-z])/i.test(operation)) return true
+    if (name !== 'other' && !parts.some(part => trackerNames.has(part))) return false
+    // Code hosting tools can also work on pull requests and code review.
+    if (operation && /pull[_ -]?request|merge[_ -]?request|review[_ -]?comment/i.test(operation)) return false
+    return !operation || /issue|ticket|comment|page/i.test(operation) || isTrackerWriteTool(operation, name)
+  } }
 }
 
 /** A provider can identify a denied write by its tool name even when it withholds the arguments. */
@@ -225,9 +270,27 @@ const common =
 export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
   stopAfterRefusal + ' Native tracker writes are blocked in this session.'
 
+export const UNKNOWN_TRACKER_SCOPE = 'Cannot verify tracker permissions across this session’s ancestry. Stop the tracker operation.'
+
+export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: string, visit?: (key: string) => void) {
+  const { refused, incomplete } = trackerRestrictions(db, session, runId, visit)
+  return refused ? REFUSAL : incomplete ? UNKNOWN_TRACKER_SCOPE : undefined
+}
+
 export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 
-export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>): string {
+// A destination label grants no native connection. The separate reporting workflow
+// requires both a configured team/status and an account. No connector reads here.
+export function hasLinearReporting(db: DatabaseSync, policy: ReturnType<typeof effectiveTrackerPolicy>): boolean {
+  return !policy.refused && !!policy.destination?.linear && !!nativeAccount(db)
+}
+
+export function reportingBlock(db: DatabaseSync, policy: ReturnType<typeof effectiveTrackerPolicy> | undefined) {
+  if (policy?.refused) return REFUSAL
+  if (!policy || !hasLinearReporting(db, policy)) return 'Native reporting is unavailable for this project. No write was made.'
+}
+
+export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>, reporting?: boolean): string {
   const { rules, destination } = policy
   if (policy.refused) return REFUSAL
   const context = destination
@@ -238,17 +301,28 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
   return common + context + groups.join(' ') +
-    (destination?.linear ? ' Use Orbit’s native Linear tools to create and complete tickets in this destination when available. Only Orbit may complete issues it created for this reporting workflow.' : '')
+    (reporting === undefined ? '' : destination?.linear && reporting
+      ? ' Use the listed native Linear reporting tools only for this configured workflow. Only Orbit may complete tickets created for that workflow.'
+      : ' Check this session’s provider connector before writing.')
+}
+
+export function runTrackerPolicy(db: DatabaseSync, runId: string) {
+  const row = stmt(db, 'SELECT provider, folder, native_ref FROM runs WHERE id = ?').get(runId)
+  if (!row || !isCliProvider(row.provider)) return
+  const session = typeof row.native_ref === 'string' ? { provider: row.provider, nativeRef: row.native_ref } : null
+  return effectiveTrackerPolicy(db, typeof row.folder === 'string' ? row.folder : null, session, runId)
 }
 
 export function runTrackerGuidance(db: DatabaseSync, runId: string): string {
-  const run = getRun(db, runId)
-  return run && isCliProvider(run.provider) ? trackerGuidance(effectiveTrackerPolicy(db, run.folder, run.nativeRef ? { provider: run.provider, nativeRef: run.nativeRef } : null, runId)) : DEFAULT_TRACKER_GUIDANCE
+  const policy = runTrackerPolicy(db, runId)
+  return policy ? trackerGuidance(policy, hasLinearReporting(db, policy)) : DEFAULT_TRACKER_GUIDANCE
 }
 
 export function codexTrackerGuidance(db: DatabaseSync, nativeRef: string, runId?: string): string {
   const run = runId ? getRun(db, runId) : newestRunOf(db, 'codex', nativeRef)
   const folder = run?.folder ??
     (stmt(db, "SELECT folder FROM external_sessions WHERE provider = 'codex' AND native_ref = ?").get(nativeRef)?.folder as string | null | undefined)
-  return trackerGuidance(effectiveTrackerPolicy(db, folder ?? null, { provider: 'codex', nativeRef }, run?.id))
+  const policy = effectiveTrackerPolicy(db, folder ?? null, { provider: 'codex', nativeRef }, run?.id)
+  // Keep per-turn policy and refusals current. Routing is in the server instructions and on-demand lookup.
+  return trackerGuidance(policy)
 }

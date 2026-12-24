@@ -17,6 +17,8 @@ export const canonicalJson = (value: unknown): string =>
 export const trimmedText = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const SERVICE_LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._&()+-]{0,79}$/u
+
 /** A UUID string, in any case. */
 export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
