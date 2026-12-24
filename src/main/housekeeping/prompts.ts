@@ -67,10 +67,13 @@ export const TASKS: Record<HousekeepingTask, TaskSpec> = {
   },
   waiting: {
     prompt: (input) =>
-      'Classify only what the final answer explicitly leaves for the human user. ' +
-      'This answer goes to the user. Set waiting to true if it asks for their input, decision or action, or ' +
-      'recommends a concrete next step on unresolved work. A review listing specific fixes to make counts as ' +
-      'recommended next steps even without a question and even if checks pass. ' +
+      'Classify only what the final answer explicitly leaves for the human user. Default waiting to false. ' +
+      'Set it to true when the answer asks the user for input, a decision or an action, explicitly requires ' +
+      'their intervention to proceed, or recommends a concrete next step on unresolved work. A review listing ' +
+      'specific fixes counts as recommended next steps even without a question and even if checks pass. ' +
+      'Do not infer a request from a status report. Pending releases, setup requirements and past tool failures ' +
+      'alone are not tasks for the user. “The fix is merged. Both apps need compatible versions” is false. ' +
+      '“The fix is merged. I need your approval to release it” is true. ' +
       'Set waiting to false for observations without a recommended action, routine completions, optional offers ' +
       'of extra help, answered questions, resolved or historical issues, and work the agent is already handling. ' +
       'When waiting is true or <reply_disabled/> is present, set reply to null. ' +

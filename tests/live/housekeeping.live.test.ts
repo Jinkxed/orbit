@@ -106,11 +106,19 @@ describe.skipIf(process.env['ORBIT_LIVE'] !== '1')('housekeeper (live)', () => {
     'both and I will write the design.'
   const offers = 'Done: the setting is saved and the board reads it on launch. Tests pass (142 files). Want me to also add a shortcut for it?'
   const finished = 'Merged into main as 4f2a9c1 and removed the worktree. Typecheck and tests are green.'
+  const releaseStatus = 'The export fix is merged and tests pass. The beta release is still pending. ' +
+    'Both devices need the update with sync enabled. No ticket was created because the tracker declined the request.'
 
   const historical = 'The previous release had a P2 filter reset and a P3 label mismatch. Those are part of the closed review. This release has no open findings.'
   const answered = 'You chose refresh on demand, so I implemented it and verified the setting. All checks pass.'
 
   for (const backend of ['claude', 'codex', 'gemini'] as const) {
+    it(`${backend} distinguishes release status from a human blocker`, async () => {
+      const hk = createHousekeeper(backend)
+      const blocked = releaseStatus + ' Distribution is blocked until you approve the build.'
+      expect(await Promise.all([judgeWaiting(hk, releaseStatus), judgeWaiting(hk, blocked)])).toEqual([false, true])
+    })
+
     it(`${backend} distinguishes an observation from a recommended next step`, async () => {
       const hk = createHousekeeper(backend)
       const report = 'Investigation complete. Refreshing the list resets the selected filter.'

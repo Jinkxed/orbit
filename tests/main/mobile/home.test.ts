@@ -344,6 +344,16 @@ it('honors revocation while checking a model, before creating the run', async ()
   expect(listBoardRuns(h.deps.db)).toHaveLength(1)
 })
 
+it('distinguishes an inferred follow-up from a question or approval on the same session', async () => {
+  const h = await setup()
+  setWaitsOnYou(h.deps.db, h.runId, true)
+  expect((await h.board()).cards).toMatchObject([{ section: 'Needs you', detail: 'Follow-up' }])
+  h.agent.emit(h.runId, { type: 'request.opened', providerRequestId: 'ask', kind: 'question', prompt: {} })
+  expect((await h.board()).cards).toMatchObject([{ section: 'Needs you', detail: 'Question' }])
+  h.agent.emit(h.runId, { type: 'request.opened', providerRequestId: 'approve', kind: 'approval', prompt: {} })
+  expect((await h.board()).cards).toMatchObject([{ section: 'Needs you', detail: 'Approval' }])
+})
+
 it('directs managed approvals to the Mac without offering a phone decision', async () => {
   const h = await setup()
   const review = vi.spyOn(reviews, 'hasManagedReview').mockImplementation((db, id) => db === h.deps.db && id === h.runId)

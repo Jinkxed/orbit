@@ -196,6 +196,15 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
 enum SideFilter: String, CaseIterable {
     case all, needsYou, working, recent
 
+    // The total count is the disclosure for the whole list, including filtered rows.
+    func isExpanded(_ selection: SideFilter?) -> Bool {
+        self == .all ? selection != nil : selection == self
+    }
+
+    func toggled(from selection: SideFilter?) -> SideFilter? {
+        isExpanded(selection) ? nil : self
+    }
+
     func includes(_ card: HomeCard) -> Bool {
         switch self {
         case .all: true

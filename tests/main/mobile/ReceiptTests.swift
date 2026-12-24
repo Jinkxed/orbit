@@ -177,9 +177,9 @@ import SwiftUI
 
         func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool) -> some View {
             let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)
-            return HomeFamilyCard(stack: stack, theme: theme, selection: expanded ? .all : nil, showToggle: true,
+            return HomeFamilyCard(stack: stack, theme: theme, selection: .constant(expanded ? .all : nil), showToggle: true,
                                   openDisabled: false, draftStatus: { _ in nil },
-                                  open: { _ in }, toggle: { _ in }, setPin: { _ in })
+                                  open: { _ in }, setPin: { _ in })
                 .frame(width: 340)
                 .environment(\.orbitTheme, wrongTheme)
                 .environment(\.colorScheme, wrongTheme.scheme)
@@ -290,6 +290,14 @@ import SwiftUI
         let stacks = page.stacks()
         precondition(stacks.map(\.primary?.session) == ["parent", "named", "unavailable", nil])
         let family = stacks[0]
+        for button in SideFilter.allCases {
+            let opened = button.toggled(from: nil)
+            precondition(opened == button && button.isExpanded(opened))
+            precondition(button.toggled(from: opened) == nil)
+            precondition(SideFilter.all.isExpanded(opened) && SideFilter.all.toggled(from: opened) == nil)
+        }
+        precondition(SideFilter.working.toggled(from: .recent) == .working)
+        precondition(SideFilter.recent.toggled(from: .all) == .recent)
         precondition(family.section == "Needs you" && family.review?.session == "review")
         precondition(family.count(.all) == 2 && family.count(.needsYou) == 0, "A lone request has a direct shortcut")
         precondition(family.rows(.working).map(\.session) == ["working"])

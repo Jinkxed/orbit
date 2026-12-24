@@ -5,7 +5,7 @@ import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../s
 import { isRecord } from '../../shared/guards'
 import { defaultEffort, effortsFor, listedModels, visibleChoice } from '../../shared/models'
 import { activityAt, familyMembers, isLive, markHolds, rowTitle } from '../../shared/outside'
-import { isActive, runWaitingReason } from '../../shared/status'
+import { isActive, NEEDS_YOU_LABEL, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
 import { CLI_PROVIDERS, type Provider, type Run } from '../../shared/types'
 import { boardRows, boardRunTitle, firstLine, runActivity, runRows } from '../outside/file'
@@ -262,7 +262,7 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
             title: isRoot ? rootTitle : boardLabel(rowTitle(row), 140),
             folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
             group: label === undefined ? undefined : boardLabel(label, 80),
-            detail: row.managedReview ? 'Review on Mac' : placement.reason ? (placement.reason === 'approval' ? 'Approval' : 'Question') : '',
+            detail: row.managedReview ? 'Review on Mac' : placement.reason ? NEEDS_YOU_LABEL[placement.reason] : '',
           }
           // Idle parents can be on another page than their working children. Hold
           // both lanes, leaving requests in priority order and Previous newest first.

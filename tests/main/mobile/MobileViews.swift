@@ -555,13 +555,13 @@ private struct Board: View {
 
     private func familyCard(_ stack: HomeStack) -> some View {
         let interactive = stack.primary != nil && query.isEmpty && !page.pinnedOnly
-        let selected = interactive ? sideFilters[stack.id] : .all
+        let selected = interactive ? $sideFilters[stack.id] : .constant(.all)
         return HomeFamilyCard(stack: stack, theme: theme, selection: selected, showToggle: interactive,
                               openDisabled: device.session.busy || device.pendingStart != nil,
                               draftStatus: device.draftStatus(for:), open: { card in
             if position?.id != stack.id { position = (stack.id, .center) }
             Task { await device.openThread(card.session) }
-        }, toggle: { sideFilters[stack.id] = $0 }, setPin: { card in
+        }, setPin: { card in
             Task { await device.setPin(card) }
         }, setCompletion: { card, completion, choice in
             Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
@@ -964,12 +964,11 @@ private struct SessionMark: View {
 struct HomeFamilyCard: View {
     let stack: HomeStack
     let theme: MobileTheme
-    let selection: SideFilter?
+    @Binding var selection: SideFilter?
     let showToggle: Bool
     let openDisabled: Bool
     let draftStatus: (HomeCard) -> HomeDraftStatus?
     let open: (HomeCard) -> Void
-    let toggle: (SideFilter?) -> Void
     @Environment(\.dynamicTypeSize) private var type
     var setPin: ((HomeCard) -> Void)? = nil
     var setCompletion: ((HomeCard, SessionCompletion, SessionCompletionChoice) -> Void)? = nil
@@ -1065,6 +1064,7 @@ struct HomeFamilyCard: View {
 
     private func countButton(_ filter: SideFilter, _ count: Int) -> some View {
         let selected = selection == filter
+        let expanded = filter.isExpanded(selection)
         let (icon, color, suffix): (String, Color, String) = switch filter {
         case .all: ("square.stack", theme.primary, "")
         case .needsYou: ("exclamationmark.triangle", theme.needsYou, " awaiting you")
@@ -1073,13 +1073,13 @@ struct HomeFamilyCard: View {
         }
         let label = (count == 1 ? "1 side session" : "\(count) side sessions") + suffix
         return Button {
-            toggle(selected ? nil : filter)
+            selection = filter.toggled(from: selection)
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(filter == .recent ? .caption2 : .subheadline)
                 Text("\(count)").font(.subheadline.weight(.semibold)).monospacedDigit()
                 if filter == .all {
-                    Image(systemName: selected ? "chevron.down" : "chevron.right")
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption.bold()).foregroundStyle(theme.secondary)
                 }
             }
@@ -1093,7 +1093,7 @@ struct HomeFamilyCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(selected ? "Expanded" : "Collapsed")
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("home.sides.\(filter.rawValue)")
     }
 
