@@ -1,6 +1,5 @@
 import { activeTheme, onThemeChange } from '../theme/core'
 import { readingPosition, restoreReadingPosition } from './readingPosition'
-import { ConversationPicker } from '../AppearanceButton'
 import { TrackerSessionSettings } from '../TrackerSettings'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { SearchButton } from '../search/SearchButton'
@@ -826,7 +825,6 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, searchMessage, 
                 onClick={() => setTerminalOpen(!terminalOpen)}
               />
             </HoverTooltip>
-            <ConversationPicker settings={bridge.settings} />
             <HoverTooltip content={wide ? 'Standard width' : 'Wide'} focusable={false}>
               <Button
                 hierarchy="ghost"

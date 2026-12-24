@@ -1,12 +1,9 @@
 import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, Text, useDropdown } from '@orbit/design-system'
-import { ChevronDown, List, MessageSquare, Palette, Terminal } from 'lucide-react'
+import { Palette } from 'lucide-react'
 import { memo, useId } from 'react'
 import type { OrbitBridge } from '../shared/types'
 import { useAppearanceChoices } from './useAppearanceChoices'
 import { SettingsError } from './HousekeepingPicker'
-import { useTheme } from './theme/core'
-import { useThemeWrite } from './theme/core/appearance'
-import { conversationStyles } from './theme/conversation'
 import dialog from './dialog.module.css'
 import styles from './AppearanceButton.module.css'
 
@@ -34,8 +31,6 @@ export const AppearanceButton = memo(function AppearanceButton({ settings }: Pro
   )
 })
 
-const icons = { chat: MessageSquare, shell: Terminal, trace: List }
-
 function QuickAppearance({ settings }: Props) {
   const { levels, pick, error } = useAppearanceChoices(settings)
   return (
@@ -55,25 +50,3 @@ function QuickAppearance({ settings }: Props) {
     </div>
   )
 }
-
-/** A native select can open outside the thread toolbar's scroll clip. The choice is shared with Appearance. */
-export const ConversationPicker = memo(function ConversationPicker({ settings }: Props) {
-  const theme = useTheme('conversation')
-  const { pick, pending, error } = useThemeWrite(settings)
-  const selected = pending.conversation?.id ?? theme?.id
-  const current = conversationStyles.find(t => t.id === selected) ?? conversationStyles[0]
-  const Icon = icons[current.id]
-  return (
-    <>
-      <label className={styles.inline} title="Conversation style for all sessions">
-        <Icon size={14} aria-hidden />
-        {current.label}
-        <ChevronDown size={12} aria-hidden />
-        <select aria-label="Conversation style" value={current.id} onChange={event => pick('conversation', event.target.value)}>
-          {conversationStyles.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
-        </select>
-      </label>
-      {error && <SettingsError error={error} />}
-    </>
-  )
-})

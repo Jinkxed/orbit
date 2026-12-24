@@ -1,3 +1,4 @@
+import { AppearanceButton } from '../../src/renderer/AppearanceButton'
 import { applyAppearance } from '../../src/renderer/theme/core'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
@@ -3955,7 +3956,12 @@ it('switches the transcript style without a history read, losing draft text or c
   Object.assign(bridge, { settings: { get: vi.fn(async () => JSON.stringify({ text: 'paper' })), set } })
   applyAppearance({ text: 'paper' })
   try {
-    render(<ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
+    render(
+      <>
+        <AppearanceButton settings={bridge.settings} />
+        <ThreadView bridge={bridge} sessionRef={RUN_REF} onShow={vi.fn()} />
+      </>,
+    )
     const list = await screen.findByRole('list', { name: 'Thread' })
     const message = list.querySelector('[data-thread-message="u1"]')!
     expect(message).toHaveAttribute('data-clock', new Date(at).toTimeString().slice(0, 8))
@@ -3966,6 +3972,8 @@ it('switches the transcript style without a history read, losing draft text or c
     fireEvent.change(box, { target: { value: 'Keep my draft' } })
     const width = screen.getByRole('button', { name: 'Wide' }).getAttribute('aria-pressed')
     const reads = fake.sessions.thread.mock.calls.length
+    expect(screen.queryByRole('combobox', { name: 'Conversation style' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }))
     const picker = screen.getByRole('combobox', { name: 'Conversation style' })
     for (const conversation of ['trace', 'shell', 'chat']) {
       fireEvent.change(picker, { target: { value: conversation } })

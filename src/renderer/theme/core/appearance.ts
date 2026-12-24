@@ -20,7 +20,7 @@ async function readAppearance(settings: Bridge['settings'], repair = false) {
   }
 }
 
-// The three pickers share one settings row. Serialize their edits per bridge and merge at write
+// Settings and the Appearance menu share one settings row. Serialize their edits per bridge and merge at write
 // time, even if an earlier setting change has not been delivered to the renderer yet.
 type Pending = Partial<Record<ThemeLevel, { id: string }>>
 function writeQueue() {

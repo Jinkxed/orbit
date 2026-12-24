@@ -1,6 +1,6 @@
 import { registerLevel, registerThemes } from './core'
 
-export const conversationStyles = [
+const conversationStyles = [
   { id: 'chat', label: 'Chat' },
   { id: 'shell', label: 'Shell' },
   { id: 'trace', label: 'Trace' },

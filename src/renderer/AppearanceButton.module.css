@@ -29,34 +29,6 @@
   cursor: pointer;
 }
 
-.inline {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-sm);
-  padding: 0 var(--padding-sm);
-  height: var(--size-height-standard-xs);
-  color: var(--fg-secondary);
-  border-radius: var(--border-radius-sm);
-  font-size: var(--type-body-sm-size);
-  font-weight: 500;
-}
-
-.inline select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.inline:hover {
-  background: var(--bg-interactive-ghost-hover);
-  color: var(--fg-primary);
-}
-
-.inline:has(:focus-visible),
 .row select:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
 }
