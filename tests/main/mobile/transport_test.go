@@ -23,6 +23,7 @@ import (
 
 func TestRequestLimits(t *testing.T) {
 	upload := `{"action":"reply","images":[{"data":"` + strings.Repeat("A", 40*1024) + `"}]}`
+	queue := strings.Replace(upload, "reply", "queue", 1)
 	for _, c := range []struct {
 		name, frame     string
 		paired, allowed bool
@@ -30,7 +31,10 @@ func TestRequestLimits(t *testing.T) {
 		{"small read", `{"action":"read"}`, false, true},
 		{"paired upload", upload, true, true},
 		{"bootstrap upload", upload, false, false},
+		{"paired queued upload", queue, true, true},
+		{"bootstrap queued upload", queue, false, false},
 		{"large read", strings.Replace(upload, "reply", "read", 1), true, false},
+		{"large steer", strings.Replace(upload, "reply", "steer", 1), true, false},
 		{"oversized upload", upload + strings.Repeat(" ", pairedRequestLimit), true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

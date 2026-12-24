@@ -19,7 +19,8 @@ import { failed } from '../../../src/main/usage/parse'
 import { createUsageService } from '../../../src/main/usage/service'
 import type { GetAccountRateLimitsResponse } from '../../../src/main/providers/codex/protocol/v2/GetAccountRateLimitsResponse'
 import { retryingLookup } from '../../../src/main/providers/common'
-import { killAll } from '../../processes'
+import { deferred } from '../../deferred'
+import { alive, killAll, waitForPid } from '../../processes'
 
 /** Every child runCli started, so a test can look at the pipes it held. */
 const spawned = vi.hoisted((): ChildProcess[] => [])
@@ -77,31 +78,6 @@ const notFound = (message: string) =>
   })
 const claudeBin = found('/fake/claude')
 const agyBin = found('/fake/agy')
-
-/** Waits until `check` holds, polling, for at most 5 s. */
-async function waitFor(check: () => boolean): Promise<void> {
-  const until = Date.now() + 5_000
-  while (!check()) {
-    if (Date.now() > until) throw new Error('waited 5 s')
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
-
-/** Whether a process with this pid still runs. */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** The pid a script wrote to `file`, once it has. */
-async function pidIn(file: string): Promise<number> {
-  await waitFor(() => existsSync(file) && readFileSync(file, 'utf8').endsWith('\n'))
-  return Number(readFileSync(file, 'utf8').trim())
-}
 
 /** Claude's project folder name for a scratch folder: its real path with every other character a dash. */
 const projectName = (scratch: string) => realpathSync(scratch).replace(/[^A-Za-z0-9]/g, '-')
@@ -450,13 +426,13 @@ describe('runCli', () => {
     expect(Date.now() - started).toBeLessThan(5_000)
   })
 
-  it('SIGKILLs a process that ignores SIGTERM, and rejects only once it has exited', { timeout: 10_000 }, async () => {
+  it('SIGKILLs a process that ignores SIGTERM, and rejects only once it has exited', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-test-stubborn-'))
     try {
       const pidFile = join(dir, 'pid')
       const controller = new AbortController()
       const running = runCli('/bin/sh', ['-c', `trap '' TERM; echo $$ > '${pidFile}'; exec /bin/sleep 30`], { ...opts(30_000), signal: controller.signal })
-      const pid = await pidIn(pidFile)
+      const pid = await waitForPid(pidFile, running)
       const started = Date.now()
       controller.abort()
       await expect(running).rejects.toMatchObject({ code: 'ABORTED' })
@@ -528,7 +504,7 @@ describe('runCli', () => {
         signal: controller.signal,
       })
       const child = spawned.at(-1)!
-      const grandchild = await pidIn(pidFile)
+      const grandchild = await waitForPid(pidFile, running)
       controller.abort()
       await expect(running).rejects.toMatchObject({ code: 'ABORTED' })
       expect(alive(grandchild)).toBe(true)
@@ -554,7 +530,7 @@ describe('runCli', () => {
 })
 
 describe('stopping the usage service', () => {
-  it('settles only once a CLI ignoring SIGTERM was SIGKILLed and its scratch folder and project folder are gone', { timeout: 10_000 }, async () => {
+  it('settles only once a CLI ignoring SIGTERM was SIGKILLed and its scratch folder and project folder are gone', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-test-stubborn-'))
     try {
       const pidFile = join(dir, 'pid')
@@ -573,17 +549,18 @@ describe('stopping the usage service', () => {
         ].join('\n') + '\n',
         { mode: 0o755 },
       )
+      const finished = deferred()
       const service = createUsageService({
         visible: () => ['claude'],
         fetchers: {
-          claude: (signal) => fetchClaudeUsage(signal, runCli, found(script)),
+          claude: (signal) => fetchClaudeUsage(signal, runCli, found(script)).finally(finished.resolve),
           codex: async () => failed('none'),
           gemini: async () => failed('none'),
         },
         onChange: () => {},
       })
       service.start()
-      const pid = await pidIn(pidFile)
+      const pid = await waitForPid(pidFile, finished.promise)
       const cwd = readFileSync(cwdFile, 'utf8').trim()
       expect(readdirSync(projects)).toHaveLength(1)
       const started = Date.now()

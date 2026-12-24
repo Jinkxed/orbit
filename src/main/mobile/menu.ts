@@ -62,7 +62,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
         const detail = [
           'Your iPhone can pin cards, mark sessions done or reopen them, search conversations, preview changes and receive private status updates until you disable controls.',
           'It can add and complete tasks, review shifts and start agents on this Mac.',
-          'It can also queue messages, steer or stop sessions, answer questions and approve supported actions once. Agents can change files or run commands.',
+          'It can also change a session’s model and effort, queue messages with attachments, steer or stop sessions, answer questions and approve supported actions once. Agents can change files or run commands.',
         ].join('\n\n')
         if (await confirm(shown, 'Allow session controls on this iPhone?', detail, 'Allow controls')) await host.setControls(true)
       }

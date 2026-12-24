@@ -624,6 +624,18 @@ describe('GeminiAdapter', () => {
     expect(configCalls(agent()).at(-1)).toEqual(['thought_level', 'low'])
   })
 
+  it('rechecks a guarded settings change after waiting behind another provider operation', async () => {
+    const { adapter, agent } = setup(WRITE_AND_RUN)
+    await adapter.start(cfg({ effort: 'high', permissionProfile: 'full' }), msg('write it'))
+    const before = configCalls(agent())
+    let enabled = true
+    const guard = () => { if (!enabled) throw new Error('Access changed') }
+    const change = adapter.setEffort('run-1', 'low', guard)
+    enabled = false
+    await expect(change).rejects.toThrow('Access changed')
+    expect(configCalls(agent())).toEqual(before)
+  })
+
   it('going back to the level a session is at, while a change away from it is still out, is not skipped', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-gemini-img-'))
     const path = join(dir, 'a.png')

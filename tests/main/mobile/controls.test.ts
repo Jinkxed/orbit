@@ -1,17 +1,23 @@
 // @vitest-environment node
 import { mkdtempSync, rmSync } from 'node:fs'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES } from '../../../src/shared/attachments'
 import type { CliProvider, NormalizedEvent } from '../../../src/shared/types'
+import * as attachments from '../../../src/main/attachments'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
-import { getRun, setRunDone } from '../../../src/main/store/runs'
+import { getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
+import { deferred } from '../../deferred'
 import { msg } from '../helpers'
+
+const queuedFile = { mediaType: 'text/plain', name: 'totals.txt', data: 'dGVzdA==' }
 
 class BoundFake extends FakeAdapter {
   private turn?: string
@@ -80,6 +86,7 @@ it('requires an opted-in Home card, an authenticated peer and the same confirmed
   const single = mobileRun(h.deps, h.target, 'phone', () => true)
   expect(await single('phone', { ...request, session: h.run.id })).toEqual({ status: 'denied' })
   expect(await single('phone', { action: 'read' })).not.toHaveProperty('controls')
+  expect(await single('phone', { action: 'read' })).not.toHaveProperty('queueAttachments')
   expect(await h.send({ ...request, confirmed: false })).toEqual({ status: 'invalid' })
   h.emit({ type: 'turn.completed' })
   h.emit({ type: 'turn.started', turnId: 'turn-b' })
@@ -107,16 +114,74 @@ it('queues a single text follow-up behind the named turn and tracks final delive
   expect(h.agent.callsOf('send')).toEqual([{ method: 'send', runId: h.run.id, text: request.text }])
 })
 
+it('advertises queued attachments with controls and saves an attachment-only follow-up at dispatch', async () => {
+  const h = await setup()
+  const bytes = Buffer.alloc(12 * 1024, 1)
+  const image = { mediaType: 'image/png', data: bytes.toString('base64') }
+  const request = { action: 'queue', id: 'uploads', generation: await h.read(), text: '', images: [image, queuedFile] }
+  expect(await h.send({ action: 'read' })).toMatchObject({ queueAttachments: true, controls: { queue: true } })
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  expect(await h.send({ ...request, images: [image, { ...queuedFile, data: 'YQ==' }] })).toEqual({ status: 'conflict' })
+  expect(await h.send({ ...request, images: [image, { ...queuedFile, name: 'renamed.txt' }] })).toEqual({ status: 'conflict' })
+  await expect(readdir(join(h.root, 'attachments'))).rejects.toHaveProperty('code', 'ENOENT')
+  h.emit({ type: 'turn.completed' })
+  await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'accepted' }))
+  expect(await h.send(request)).toEqual({ status: 'accepted' })
+  expect(h.agent.callsOf('send')).toMatchObject([{ text: '', images: [
+    { mediaType: 'image/png' }, { mediaType: 'text/plain', name: queuedFile.name },
+  ] }])
+  const [sentImage, sentFile] = h.agent.callsOf('send')[0]!.images!
+  expect(await readFile(sentImage!.path)).toEqual(bytes)
+  expect(await readFile(sentFile!.path, 'utf8')).toBe('test')
+  expect(await h.send({ action: 'read' })).not.toHaveProperty('queueAttachments')
+})
+
+it('rejects invalid queued uploads before reserving or saving anything', async () => {
+  const h = await setup()
+  const request = { action: 'queue', id: 'invalid-uploads', generation: await h.read(), text: 'Check this file' }
+  const payloads = [
+    { text: ' ', images: [] },
+    { text: '/command', images: [queuedFile] },
+    { images: [queuedFile], confirmed: true },
+    { images: [queuedFile], generation: 'x'.repeat(8192) },
+    { images: [{ ...queuedFile, path: '/private/host.txt' }] },
+    { images: [{ ...queuedFile, data: 'bad!' }] },
+    { images: Array.from({ length: MAX_ATTACHMENTS + 1 }, () => queuedFile) },
+    { images: [{ mediaType: 'image/png', data: Buffer.alloc(MAX_IMAGE_BYTES + 1).toString('base64') }] },
+    { images: [queuedFile, { ...queuedFile, data: Buffer.alloc(MAX_MESSAGE_FILE_BYTES).toString('base64') }] },
+  ]
+  for (const payload of payloads) expect(await h.send({ ...request, ...payload })).toEqual({ status: 'invalid' })
+  expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'missing' })
+  await expect(readdir(join(h.root, 'attachments'))).rejects.toHaveProperty('code', 'ENOENT')
+})
+
+it.each(['before recording', 'after recording', 'after dispatch'] as const)('handles the saved queued attachment when delivery fails %s', async when => {
+  const h = await setup()
+  if (when === 'before recording') h.agent.checkMessage = () => { h.optOut() }
+  else if (when === 'after recording') h.agent.beforeResume = async () => { h.optOut() }
+  else h.agent.sendError = new Error('No acknowledgement')
+  const request = { action: 'queue', id: 'cleanup', generation: await h.read(), text: '', images: [queuedFile] }
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  h.emit({ type: 'turn.completed' })
+  const status = when === 'after dispatch' ? 'unknown' : 'dropped'
+  await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status }))
+  expect(h.agent.callsOf('send')).toHaveLength(when === 'after dispatch' ? 1 : 0)
+  if (when !== 'after dispatch') expect(openDelivery(h.deps.db, h.run.id)).toBeNull()
+  expect(await readdir(join(h.root, 'attachments'))).toHaveLength(when === 'before recording' ? 0 : 1)
+})
+
 it('does not reuse a later controls grant for a waiting follow-up', async () => {
   const h = await setup()
   let revision = 1
   h.deps.controlRevision = () => revision
   const generation = await h.read()
-  expect(await h.send({ action: 'queue', id: 'old', generation, text: 'Old grant' })).toEqual({ status: 'queued' })
+  expect(await h.send({ action: 'queue', id: 'old', generation, text: 'Old grant', images: [queuedFile] })).toEqual({ status: 'queued' })
   revision += 2
   h.emit({ type: 'turn.completed' })
   await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: 'old' })).toEqual({ status: 'dropped' }))
   expect(h.agent.callsOf('send')).toHaveLength(0)
+  await expect(readdir(join(h.root, 'attachments'))).rejects.toHaveProperty('code', 'ENOENT')
 })
 
 it.each(['stop', 'opt-out', 'replacement'] as const)('drops a queued follow-up after %s', async reason => {
@@ -144,6 +209,7 @@ it('rechecks the turn and authorization in the strict native steer and reserves 
     throw new Error('No provider receipt')
   })
   h.deps.steer = { current: (_id, _ref, turn) => turn === 'turn-a', send }
+  expect(await h.send({ ...input, images: [queuedFile] })).toEqual({ status: 'invalid' })
   expect(await h.send(input)).toEqual({ status: 'unknown' })
   expect(await h.send(input)).toEqual({ status: 'unknown' })
   expect(send).toHaveBeenCalledTimes(1)
@@ -296,4 +362,120 @@ it('keeps a dropped follow-up receipt accessible after archiving its card', asyn
   expect(h.agent.callsOf('send')).toHaveLength(0)
   h.revoke()
   expect(await h.home('phone', receipt)).toEqual({ status: 'denied' })
+})
+
+it('changes only the offered session model and effort while working and idle, once per request', async () => {
+  const h = await setup()
+  const read = async () => {
+    const page = await h.send({ action: 'read' })
+    if (!('settings' in page) || !page.settings) throw new Error('Missing session settings')
+    return page.settings
+  }
+  const defaults = vi.fn(() => h.run)
+  h.deps.startingChoice = defaults
+  const initial = await read()
+  expect(defaults).not.toHaveBeenCalled()
+  expect(initial.model).toBe(h.run.model)
+  const model = initial.models.find(m => m.id !== initial.model)!.id
+  const request = { action: 'sessionSetting', id: 'switch', generation: initial.generation, model }
+  const change = vi.fn()
+  h.agent.setModel = change
+  for (const extra of [{ model: 'unlisted' }, { effort: 'low' }, { images: [] }, { text: 'send' }]) {
+    expect(await h.send({ ...request, ...extra })).toEqual({ status: 'invalid' })
+  }
+  expect(await h.send(request, 'stranger')).toEqual({ status: 'denied' })
+  expect(await h.send(request)).toEqual({ status: 'updated' })
+  expect(await h.send(request)).toEqual({ status: 'updated' })
+  expect(await h.send({ ...request, model: initial.model })).toEqual({ status: 'conflict' })
+  expect(change).toHaveBeenCalledExactlyOnceWith(h.run.id, model, expect.any(Function))
+  expect(await h.send({ ...request, id: 'old' })).toEqual({ status: 'stale' })
+  h.emit({ type: 'turn.completed' })
+  const next = await read()
+  expect(next.model).toBe(model)
+  const effort = next.efforts.find(level => level !== next.effort)!
+  const pick = { action: 'sessionSetting', generation: next.generation, id: 'level', effort }
+  expect(await h.send({ ...pick, effort: 'invalid' })).toEqual({ status: 'invalid' })
+  expect(await h.send(pick)).toEqual({ status: 'updated' })
+  expect(getRun(h.deps.db, h.run.id)).toMatchObject({ model, effort, provider: h.run.provider, nativeRef: h.run.nativeRef })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  h.optOut()
+  expect(await h.send({ action: 'read' })).not.toHaveProperty('settings')
+  expect(await h.send(pick)).toEqual({ status: 'denied' })
+})
+
+it('rechecks access after an earlier model change and restores the model on provider refusal', async () => {
+  const h = await setup()
+  const page = await h.send({ action: 'read' })
+  if (!('settings' in page) || !page.settings) throw new Error('Missing settings')
+  const model = page.settings.models.find(m => m.id !== h.run.model)!.id
+  const request = { action: 'sessionSetting', id: 'model', generation: page.settings.generation, model }
+  h.agent.setModel = () => { throw new Error('Refused') }
+  expect(await h.send(request)).toEqual({ status: 'refused' })
+  expect(getRun(h.deps.db, h.run.id)?.model).toBe(h.run.model)
+  const hold = deferred()
+  h.agent.setModel = () => hold.promise
+  const changing = h.supervisor.setModel(h.run.id, model)
+  const current = await h.send({ action: 'read' })
+  if (!('settings' in current) || !current.settings) throw new Error('Missing settings')
+  const waiting = h.send({ ...request, id: 'pending', generation: current.settings.generation, model: h.run.model })
+  h.optOut()
+  hold.resolve()
+  await changing
+  expect(await waiting).toEqual({ status: 'stale' })
+  expect(getRun(h.deps.db, h.run.id)?.model).toBe(model)
+})
+
+it.each(['opt-out', 'gateway restart', 'expiry'])('drops the follow-up and removes files after %s during a save', async reason => {
+  const h = await setup()
+  const restored = mobileRun(h.deps, h.target, 'phone', () => true, 'opaque-card')
+  const clock = vi.spyOn(Date, 'now')
+  const save = attachments.saveAttachments
+  const spy = vi.spyOn(attachments, 'saveAttachments').mockImplementationOnce(async files => {
+    const saved = await save(files)
+    if (reason === 'opt-out') h.optOut()
+    else if (reason === 'gateway restart') h.revoke()
+    else clock.mockReturnValue(Date.now() + 30 * 60_000)
+    return saved
+  })
+  onTestFinished(() => {
+    clock.mockRestore()
+    spy.mockRestore()
+  })
+  const request = { action: 'queue', id: 'revoked', generation: await h.read(), text: '', images: [queuedFile] }
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  h.emit({ type: 'turn.completed' })
+  const receipt = { action: 'receipt', id: request.id, session: 'opaque-card' }
+  await vi.waitFor(async () => expect(await restored('phone', receipt)).toEqual({ status: 'dropped' }))
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  expect(await readdir(join(h.root, 'attachments'))).toEqual([])
+})
+
+it('reports a dropped follow-up if the attachment store fails before dispatch', async () => {
+  const h = await setup()
+  await writeFile(join(h.root, 'attachments'), 'not a directory')
+  const request = { action: 'queue', id: 'unsaved', generation: await h.read(), text: '', images: [queuedFile] }
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  h.emit({ type: 'turn.completed' })
+  await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'dropped' }))
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+})
+
+it('keeps the gateway available for Stop while a model change awaits its provider', async () => {
+  const h = await setup()
+  const page = await h.send({ action: 'read' })
+  if (!('settings' in page) || !page.settings || !page.controls) throw new Error('Missing settings')
+  const model = page.settings.models.find(m => m.id !== h.run.model)!.id
+  const request = { action: 'sessionSetting', id: 'slow', generation: page.settings.generation, model }
+  const receipt = { action: 'receipt', id: request.id }
+  const hold = deferred()
+  h.agent.setModel = () => hold.promise
+  try {
+    expect(await h.send(request)).toEqual({ status: 'updating' })
+    expect(await h.send(receipt)).toEqual({ status: 'updating' })
+    expect(await h.send({ action: 'stop', id: 'stop', generation: page.controls.generation, confirmed: true }))
+      .toEqual({ status: 'stopRequested' })
+  } finally {
+    hold.resolve()
+  }
+  await vi.waitFor(async () => expect(await h.send(receipt)).toEqual({ status: 'updated' }))
 })

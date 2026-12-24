@@ -53,7 +53,7 @@ import Observation
         let speech = TestSpeech()
         let dictation = MobileDictation(source: speech)
         let file = MobileAttachment(mediaType: "image/png", name: "Diagram", data: Data([1, 2, 3]))
-        let image = MobileDraft.Item(file: file, preview: nil)
+        let image = MobileDraft.Item(file: file)
         let draft = MobileDraft(text: "Look at this", items: [image])
         let otherDraft = MobileDraft(text: "Other session")
 

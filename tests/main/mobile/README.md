@@ -46,7 +46,7 @@ Dismiss the keyboard and tap **Play assistant reply** on a message. Pause, resum
 
 On the Mac, choose **Settings → Mobile → Enable controls** and review the access change. If you enabled controls on an earlier version, choose **Enable Work** to review the additional access. Your existing pairing works. Choose **Disable controls** to return to standard access.
 
-- [Active sessions and approvals](../../../docs/mobile-controls.md) — Queue one text follow-up with the arrow. Where supported, type a message and tap **Send now** to steer the running turn. Check the target before stopping a turn or answering a request.
+- [Active sessions and approvals](../../../docs/mobile-controls.md) — Tap the model above the message field to change model or effort. Queue one follow-up with the arrow, including photos or files. Where supported, type a message and tap **Send now** to steer the running turn. Check the target before stopping a turn or answering a request.
 - [History, Activity and Files](../../../docs/mobile-explore.md) — Tap the list icon in a conversation. Use Home search to open sessions, projects or older messages beyond the current page.
 - [Updates](../../../docs/mobile-updates.md) — Choose **Settings → Notifications & Live Activity**. Enable Smart Notifications or a Live Activity independently. iOS chooses when to refresh in the background. No push setup is required.
 
@@ -64,7 +64,7 @@ Tap **Open session** to continue a linked conversation that’s available on the
 
 Open **Settings** in the bottom row on Home or use the gear in a conversation or on the connection screen. Choose **Color theme** to set any of the 16 built-in themes just for this iPhone, or choose **Follow Mac** to sync your Mac’s active colors when Home or a conversation refreshes. Before connecting or with an older Mac build, Follow Mac uses Default dark. **Settings** also shows the connection status and has **Forget Mac** for a saved pairing.
 
-In a reply or new session, tap **+** to choose Photos (including screenshots), Files or Paste. The iOS paste control accepts images and file URLs. Use the remove button on a preview to take it out of the draft. You can send attachments on their own. A message can carry up to 10 attachments and 10 MB total, with up to 5 MB per inline image. Both the iPhone app and Mac gateway need the attachment-capable build.
+In a reply, queued follow-up or new session, tap **+** to choose Photos (including screenshots), Files or Paste. The iOS paste control accepts images and file URLs. Use the remove button on a preview to take it out of the draft. You can send attachments on their own. A message can carry up to 10 attachments and 10 MB total, with up to 5 MB per inline image. Both the iPhone app and Mac gateway need the attachment-capable build.
 
 If a start is unconfirmed, tap **Check delivery**. Orbit opens the new conversation when the Mac confirms it. **Retry same request** appears when the Mac has no receipt and the original options are still valid. If the Mac cannot determine the outcome, check Home on the Mac before choosing **I checked the Mac. Edit draft**. Pending request IDs and drafts on the phone last while the app remains open. The Mac keeps receipts across restarts. The phone authenticates after backgrounding and before a decision.
 

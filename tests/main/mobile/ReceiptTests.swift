@@ -21,7 +21,7 @@ import SwiftUI
         approval.command = "npm test"
         approval.generation = "generation"
         let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("contents".utf8))
-        let draft = MobileDraft(text: "Check this", items: [.init(file: file, preview: nil)])
+        let draft = MobileDraft(text: "Check this", items: [.init(file: file)])
         session.thread.composer = draft
         let reply = PendingWrite(request: Request(action: "reply", id: "reply", session: page.session,
                                                   text: draft.text, images: draft.images),
@@ -542,7 +542,7 @@ import SwiftUI
                      "A stale send tap must not use the replacement options")
 
         let attachmentOnly = StartDraft(try HomePage(board).startOptions,
-                                        message: MobileDraft(items: [.init(file: file, preview: nil)]))
+                                        message: MobileDraft(items: [.init(file: file)]))
         let upload = attachmentOnly.submission(revision: "v2")!.request
         precondition(upload.text == "" && upload.images?.first?.data == file.data)
         board.attachments = false

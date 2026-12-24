@@ -27,12 +27,29 @@ struct Request: Codable, Sendable {
         ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
     }
 
-    var isControl: Bool { ["queue", "steer", "stop", "allowOnce", "denyRequest", "answer"].contains(action) }
+    var isControl: Bool { ["sessionSetting", "queue", "steer", "stop", "allowOnce", "denyRequest", "answer"].contains(action) }
 }
 
 struct MobileChoice: Codable, Sendable {
     var choices: [Int] = []
     var text = ""
+}
+
+struct SessionSettings: Codable, Sendable {
+    struct Model: Codable, Sendable {
+        let id, label: String
+    }
+    let generation, model: String
+    let models: [Model]
+    let effort: String?
+    let efforts: [String]
+    let fast: Bool
+
+    var label: String {
+        let name = models.first { $0.id == model }?.label ?? model
+        return [name, efforts.isEmpty ? nil : effort?.capitalized ?? "Default", fast ? "Fast" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
 }
 
 struct TurnControls: Codable, Sendable {
@@ -353,6 +370,8 @@ struct ResultPage: Codable, Sendable {
     var roles: [String]?
     var details: [MessageDetail?]?
     var attachments: Bool?
+    var queueAttachments: Bool?
+    var settings: SessionSettings?
     var blocked: String?
     var generation: String?
     var command: String?
@@ -472,7 +491,9 @@ actor Phone {
         let data = try encoder.encode(request)
         let uploading = request.images?.isEmpty == false
         let timeout: Duration = uploading ? .seconds(90) : .seconds(10)
-        let fits = request.isControl ? !uploading && data.count < 8192 : data.count <= (uploading ? 14 * 1024 * 1024 : 8192)
+        let fits = uploading
+            ? ["start", "reply", "queue"].contains(request.action) && data.count <= 14 * 1024 * 1024
+            : (request.isControl ? data.count < 8192 : data.count <= 8192)
         guard fits else { throw PilotError.oversized }
         if let permitted, !(await permitted()) { throw PilotError.inactive }
         try Task.checkCancellation()

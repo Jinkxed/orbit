@@ -13,10 +13,13 @@ struct WriteTarget: Equatable {
     let turnGeneration: String?
     let promptGeneration: String?
     let answers: [MobileChoice]?
+    enum Setting { case model(String), effort(String) }
+    let setting: Setting?
+    let settingsGeneration: String?
 
     init(_ page: ResultPage) { self.init(page, answers: nil) }
 
-    init(_ page: ResultPage, answers: [MobileChoice]?) {
+    init(_ page: ResultPage, answers: [MobileChoice]? = nil, setting: Setting? = nil) {
         session = page.session
         title = page.title
         folder = page.folder
@@ -25,6 +28,8 @@ struct WriteTarget: Equatable {
         turnGeneration = page.controls?.generation
         promptGeneration = page.prompt?.generation
         self.answers = answers
+        self.setting = setting
+        settingsGeneration = page.settings?.generation
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -56,10 +61,14 @@ struct PendingWrite {
     func matches(_ page: ResultPage, mode: SessionMode) -> Bool {
         guard pins(page) else { return false }
         if request.isControl {
-            guard mode == .home, target == WriteTarget(page) else { return false }
+            guard mode == .home else { return false }
+            if request.action == "sessionSetting" {
+                return request.generation != nil && request.generation == page.settings?.generation
+            }
+            guard target == WriteTarget(page) else { return false }
             switch request.action {
-            case "queue": return page.controls?.queue == true
-            case "steer": return page.controls?.steer == true
+            case "queue": return page.controls?.queue == true && (request.images == nil || page.queueAttachments == true)
+            case "steer": return page.controls?.steer == true && request.images == nil
             case "stop": return page.controls?.stop == true
             case "allowOnce": return page.prompt?.allow == true
             case "denyRequest": return page.prompt?.deny == true
@@ -85,9 +94,32 @@ struct PendingWrite {
         var notice = ""
         var pending: PendingWrite?
         var queued: PendingWrite?
+        var updating: String?
         var replyOutcomeUnknown = false
         var decided: WriteTarget?
         var refreshNeeded = false
+
+        static func waitingForDelivery(_ status: String) -> Bool {
+            status == "queued" || status == "sending"
+        }
+
+        mutating func applyQueueReceipt(_ status: String) {
+            guard let queued, !Self.waitingForDelivery(status) else { return }
+            switch status {
+            case "accepted":
+                notice = "Follow-up delivered."
+            case "dropped":
+                composer.restoreIfEmpty(queued.request)
+                notice = "The queued follow-up was dropped."
+            default:
+                if pending == nil {
+                    pending = queued
+                    replyOutcomeUnknown = true
+                }
+                notice = "Check the queued follow-up on your Mac before sending again."
+            }
+            self.queued = nil
+        }
     }
 
     var macTheme: MobileTheme?
@@ -127,6 +159,10 @@ struct PendingWrite {
             return
         }
         switch status {
+        case "invalid" where !pending.isDecision:
+            self.pending = nil
+            thread.replyOutcomeUnknown = false
+            notice = "The Mac couldn’t accept this message. Your draft is ready to edit."
         case "missing" where !pending.isDecision && !thread.replyOutcomeUnknown:
             self.pending = nil
             notice = "The Mac has no receipt for this message. Your draft is ready to edit."
@@ -154,6 +190,13 @@ struct PendingWrite {
         case "accepted":
             if let text = write.request.text, draft.utf8.elementsEqual(text.utf8) { clearDraft() }
             notice = "Message delivered."
+        case "updating":
+            thread.updating = write.request.id
+            notice = ""
+        case "updated":
+            notice = ""
+        case "refused":
+            notice = "The Mac couldn’t change this setting."
         case "answered":
             decided = write.target
             notice = ""
@@ -177,27 +220,6 @@ struct PendingWrite {
         }
         pending = nil
         thread.replyOutcomeUnknown = false
-    }
-
-    func applyQueueReceipt(_ status: String) {
-        guard let queued = thread.queued else { return }
-        switch status {
-        case "accepted":
-            notice = "Follow-up delivered."
-        case "dropped":
-            if !composer.hasContent, let text = queued.request.text { draft = text }
-            notice = "The queued follow-up was dropped."
-        case "queued", "sending":
-            return
-        default:
-            if pending == nil {
-                pending = queued
-                thread.replyOutcomeUnknown = true
-            }
-            notice = "Check the queued follow-up on your Mac before sending again."
-            if pending?.request.id != queued.request.id { return }
-        }
-        thread.queued = nil
     }
 
     func refresh(using phone: Phone, mode: SessionMode,
@@ -461,13 +483,13 @@ struct Conversation: View {
                     .textSelection(.enabled)
             }
             if let controls = page.controls {
-                let canSteer = showsComposer && controls.steer && session.composer.hasContent
+                let canSteer = showsComposer && controls.steer && session.composer.hasContent && session.composer.items.isEmpty
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
-                        workingActions(controls, canSteer: canSteer, target: target)
+                        workingActions(page, controls, canSteer: canSteer, target: target)
                     }
                     VStack(alignment: .leading, spacing: 0) {
-                        workingActions(controls, canSteer: canSteer, target: target)
+                        workingActions(page, controls, canSteer: canSteer, target: target)
                     }
                 }
             }
@@ -510,16 +532,20 @@ struct Conversation: View {
         }
     }
 
-    @ViewBuilder private func workingActions(_ controls: TurnControls, canSteer: Bool, target: WriteTarget) -> some View {
-        Label(controls.queued ? "Follow-up queued" : "Working",
-              systemImage: controls.queued ? "clock" : "waveform")
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(theme.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private func workingActions(_ page: ResultPage, _ controls: TurnControls, canSteer: Bool, target: WriteTarget) -> some View {
+        if let settings = page.settings, session.pending == nil, page.prompt == nil, page.command == nil {
+            settingsMenu(settings, page: page)
+        } else {
+            Label(controls.queued ? "Follow-up queued" : "Working",
+                  systemImage: controls.queued ? "clock" : "waveform")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
         if canSteer {
             dockAction("Send now") { submit("steer", target) }
-                .disabled(!session.composer.canSend || !session.composer.items.isEmpty)
+                .disabled(!session.composer.canSend)
                 .accessibilityHint("Sends your message into the current turn instead of queuing it.")
         }
         if controls.stop {
@@ -550,11 +576,59 @@ struct Conversation: View {
         .disabled(controlsDisabled)
     }
 
+    private func settingsMenu(_ settings: SessionSettings, page: ResultPage) -> some View {
+        let queued = page.controls?.queued == true
+        let working = page.controls != nil
+        return Menu {
+            Section("Model") {
+                ForEach(settings.models, id: \.id) { model in
+                    Button {
+                        submit("sessionSetting", WriteTarget(page, setting: .model(model.id)))
+                    } label: {
+                        if model.id == settings.model { Label(model.label, systemImage: "checkmark") }
+                        else { Text(verbatim: model.label) }
+                    }.disabled(model.id == settings.model)
+                }
+            }
+            if !settings.efforts.isEmpty {
+                Section("Effort") {
+                    ForEach(settings.efforts, id: \.self) { effort in
+                        Button {
+                            submit("sessionSetting", WriteTarget(page, setting: .effort(effort)))
+                        } label: {
+                            if effort == settings.effort { Label(effort.capitalized, systemImage: "checkmark") }
+                            else { Text(verbatim: effort.capitalized) }
+                        }.disabled(effort == settings.effort)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: queued ? "clock" : working ? "waveform" : "cpu")
+                Text(verbatim: queued ? "Queued · " + settings.label : settings.label).lineLimit(1).truncationMode(.middle)
+                if session.thread.updating != nil { ProgressView().controlSize(.small) }
+                else { Image(systemName: "chevron.down").font(.caption2) }
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(theme.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(queued ? "Follow-up queued. Model and effort" : working ? "Working. Model and effort" : "Model and effort")
+        .accessibilityValue(settings.label)
+        .accessibilityHint("Changes the session’s next message.")
+        .disabled(controlsDisabled || session.refreshNeeded || session.thread.updating != nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func composer(_ page: ResultPage, target: WriteTarget) -> some View {
         let controls = page.controls
         let blocked = mode.isLive && page.blocked != nil && controls == nil
         return VStack(alignment: .leading, spacing: 4) {
-            if controls != nil && !session.composer.items.isEmpty {
+            if controls == nil, let settings = page.settings {
+                settingsMenu(settings, page: page)
+            }
+            if controls != nil && page.queueAttachments != true && !session.composer.items.isEmpty {
                 Text("Remove attachments to send while the session is working.")
                     .font(.footnote).foregroundStyle(theme.secondary)
             }
@@ -562,9 +636,9 @@ struct Conversation: View {
                             prompt: controls == nil ? (mode.isLive ? "Message the session" : "Message the test agent") : (controls?.queued == true ? "Draft a message" : "Queue a follow-up"),
                             sendLabel: controls == nil ? "Send message" : "Queue follow-up",
                             editing: $composing, locked: session.busy,
-                            supportsAttachments: controls == nil && page.attachments == true,
+                            supportsAttachments: page.attachments == true && (controls == nil || page.queueAttachments == true),
                             macTakesAttachments: page.attachments == true,
-                            sendAllowed: !controlsDisabled && !blocked && (controls?.queue ?? true)) {
+                            sendAllowed: !controlsDisabled && !blocked && session.thread.updating == nil && (controls?.queue ?? true)) {
                 submit(controls == nil ? "reply" : "queue", target)
             }.id(ObjectIdentifier(session.composer))
         }

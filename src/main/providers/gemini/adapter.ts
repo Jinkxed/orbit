@@ -3,7 +3,7 @@ import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { isFile, withFileLines, type UserMessage } from '../../../shared/attachments'
-import { geminiModelId } from '../../../shared/models'
+import { geminiEffort, geminiModelId } from '../../../shared/models'
 import type { ReportedCommand } from '../../../shared/commands'
 import { GEMINI_PERMISSION_METHOD, geminiOption } from '../../../shared/pendingPrompt'
 import { acpEditPath } from '../../../shared/toolTarget'
@@ -272,9 +272,6 @@ export function offered(options: ConfigOption[] | undefined, id: string): string
   const opt = options?.find((o) => o.id === id)
   return opt?.options ? opt.options.map((o) => o.value) : null
 }
-
-/** Older Orbit could persist the thinking level as part of the model ID. */
-const configuredEffort = (cfg: RunConfig): RunConfig['effort'] => geminiModelId(cfg.model) === cfg.model ? cfg.effort : 'max'
 
 /**
  * Drives the Antigravity CLI (`agy acp`) over the Agent Client Protocol: one long-lived child per Orbit process, one ACP
@@ -726,7 +723,7 @@ export class GeminiAdapter implements ProviderAdapter {
    */
   private async configure(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig, signal?: AbortSignal): Promise<ConfigOption[] | undefined> {
     const model = geminiModelId(cfg.model)
-    const effort = configuredEffort(cfg)
+    const effort = geminiEffort(cfg.model, cfg.effort)
     options = await this.setOption(conn, sessionId, options, 'model', model, 'model', signal)
     if (effort) options = await this.setOption(conn, sessionId, options, 'thought_level', effort, 'effort', signal)
     return this.setOption(conn, sessionId, options, 'mode', this.sessionMode(cfg), 'mode', signal)
@@ -769,8 +766,8 @@ export class GeminiAdapter implements ProviderAdapter {
    * no way to name none, and Orbit does not know agy's default for the model. A new or resumed session names none, so
    * agy's own default applies there.
    */
-  setEffort(runId: string, effort: string | null): Promise<void> {
-    return effort === null ? Promise.resolve() : this.setLive(runId, 'effort', 'thought_level', effort)
+  setEffort(runId: string, effort: string | null, beforeWrite?: () => void): Promise<void> {
+    return effort === null ? Promise.resolve() : this.setLive(runId, 'effort', 'thought_level', effort, beforeWrite)
   }
 
   /**
@@ -778,17 +775,18 @@ export class GeminiAdapter implements ProviderAdapter {
    * messages sent to it, as for effort (setEffort). A model agy does not offer, or refuses, rejects and the session keeps
    * its model. With no live session, a no-op: the next start or resume configures the run's model.
    */
-  setModel(runId: string, model: string): Promise<void> {
-    return this.setLive(runId, 'model', 'model', model)
+  setModel(runId: string, model: string, beforeWrite?: () => void): Promise<void> {
+    return this.setLive(runId, 'model', 'model', model, beforeWrite)
   }
 
   /** Sets the live session's `configId` to the run's new `field` value, in order with its messages (setEffort, setModel). */
-  private async setLive(runId: string, field: 'effort' | 'model', configId: string, value: string): Promise<void> {
+  private async setLive(runId: string, field: 'effort' | 'model', configId: string, value: string, beforeWrite?: () => void): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session) return
     await this.inOrder(session, async () => {
       if (this.sessions.get(runId) !== session || session.cfg[field] === value) return
       const wireValue = field === 'model' ? geminiModelId(value) : value
+      beforeWrite?.()
       session.options = await this.setOption(session.conn, session.sessionId, session.options, configId, wireValue, field)
       session.cfg = { ...session.cfg, [field]: value }
     })
@@ -812,7 +810,7 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 
   private addSession(conn: Connection, cfg: RunConfig, sessionId: string, options: ConfigOption[] | undefined): Session {
-    const session: Session = { runId: cfg.runId, sessionId, conn, cfg: { ...cfg, effort: configuredEffort(cfg) }, options, turn: null, sending: Promise.resolve(), draining: null }
+    const session: Session = { runId: cfg.runId, sessionId, conn, cfg: { ...cfg, effort: geminiEffort(cfg.model, cfg.effort) }, options, turn: null, sending: Promise.resolve(), draining: null }
     this.hub.forget(cfg.runId)
     this.sessions.set(cfg.runId, session)
     this.sessionToRun.set(sessionId, cfg.runId)

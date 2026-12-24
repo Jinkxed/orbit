@@ -4,19 +4,21 @@ import { isRecord } from '../../shared/guards'
 import { isObserved, markHolds } from '../../shared/outside'
 import type { SessionRef } from '../../shared/thread'
 import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
-import { isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
+import { discardAttachments, isRecorded, saveAttachments, sendOrDiscard } from '../attachments'
 import type { BoardProjection } from '../boardProjection'
 import type { ClaudeAdapter } from '../providers/claude/adapter'
 import type { ManagedRuns } from '../managedRuns'
 import { userInput } from '../providers/codex/adapter'
 import type { TurnSteerParams } from '../providers/codex/protocol/v2/TurnSteerParams'
 import type { TurnSteerResponse } from '../providers/codex/protocol/v2/TurnSteerResponse'
+import type { DeliveryGuard } from '../providers/types'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
 import { runActivity } from '../outside/file'
+import { waitAtMost } from '../timeout'
 import { stmt, transaction } from '../store/db'
 import { appendEvent, getRun, listOpenPendingForRun, openDelivery, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
-import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, type MobilePrompt } from './controls'
+import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, messageDetail, messageExcerpt, mobileAttachmentSupport, mobileMessage, type MessageDetail } from './message'
 import { mobileTheme } from './theme'
 
@@ -33,7 +35,7 @@ interface MobileRequestSource {
 export interface MobileDeps extends SessionsDeps {
   displayBoard?: BoardProjection
   supervisor: SessionsDeps['supervisor'] & Pick<RunSupervisor, 'continueRun' | 'answer' | 'terminalHolds' | 'folderChangeBusy'> &
-    Partial<Pick<RunSupervisor, 'currentStopTurn' | 'interruptCurrentTurn' | 'heldFor'>>
+    Partial<Pick<RunSupervisor, 'currentStopTurn' | 'interruptCurrentTurn' | 'heldFor' | 'setModel' | 'setEffort'>>
   startingChoice?: () => AgentChoice
   claude: Pick<ClaudeAdapter, 'currentRequest'>
   codex?: MobileRequestSource
@@ -100,7 +102,8 @@ export interface SessionCompletion {
 }
 
 function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
-  controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt, completion?: SessionCompletion) {
+  controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt, completion?: SessionCompletion,
+  settings?: ReturnType<typeof sessionSettings>) {
   const messages: string[] = []
   const roles: string[] = []
   const details: (MessageDetail | null)[] = []
@@ -108,7 +111,8 @@ function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<t
     status: 'ok' as const, session, title: mobileTitle(run), messages, roles, details,
     lastMessage: null as string | null, ...mobileAttachmentSupport, theme: mobileTheme(db),
     folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
-    ...(controls ? { controls } : {}),
+    ...(settings ? { settings } : {}),
+    ...(controls ? { controls, queueAttachments: true as const } : {}),
     ...(completion ? { completion } : {}),
     ...(prompt ? { prompt } : {}),
     ...(completion?.done ? { blocked: 'Reopen this session to send a message.' }
@@ -138,7 +142,11 @@ function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<t
   return page
 }
 
+// Persist 'unknown' until the provider confirms. Only a live operation can still be updating.
+const changing = new WeakMap<DatabaseSync, Set<string>>()
+
 function receiptStatus(db: DatabaseSync, runId: string, id: string, status: unknown) {
+  if (status === 'unknown' && changing.get(db)?.has(id)) return 'updating'
   const queued = queuedFor(db, runId) === id
   return status === 'queued' && !queued ? 'dropped' : status === 'unknown' && queued ? 'sending' : status
 }
@@ -150,6 +158,21 @@ export function mobileHomeReceipt(db: DatabaseSync, card: string, operation: unk
   const id = card + ':' + operation
   const prior = stmt(db, 'SELECT status FROM mobile_receipts WHERE id = ?').get(id)
   return { status: String(receiptStatus(db, match[1]!, id, prior?.status) ?? 'missing') }
+}
+
+async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNullable<ReturnType<typeof mobileMessage>>, guard: DeliveryGuard) {
+  const images = await saveAttachments(message.images).catch(() => undefined)
+  if (!images) return false // No send was attempted. A queued draft can safely be restored.
+  try {
+    guard()
+  } catch {
+    await discardAttachments(images)
+    return false
+  }
+  const stored = { text: message.text, images }
+  await sendOrDiscard(stored, () =>
+    sendInOrbit(deps, run, stored, Object.assign(guard, { existingSessionOnly: true })), isRecorded)
+  return true
 }
 
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
@@ -172,7 +195,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     if (action === 'read') return snapshot(db, run, session, ask, busy,
       interactive() && !completedRead ? controlledTurn(run)?.wire : undefined,
       interactive() && !completedRead && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
-      completion)
+      completion, interactive() && !completedRead ? sessionSettings(deps, run) : undefined)
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
@@ -183,28 +206,68 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       // A later opt-in must never authorize an earlier pending write.
       const revision = deps.controlRevision?.()
       const interactiveRun = () => interactive() && deps.controlRevision?.() === revision ? current() : undefined
-      if (raw.images !== undefined || Buffer.byteLength(JSON.stringify(raw)) >= 8192) return { status: 'invalid' }
-      const field = action === 'stop' ? 'confirmed' : action === 'answer' ? 'answers'
-        : action === 'queue' || action === 'steer' ? 'text' : undefined
-      if (Object.keys(raw).some(key => !['action', 'id', 'session', 'generation'].includes(key) && key !== field)) return { status: 'invalid' }
-      const hash = createHash('sha256').update(JSON.stringify([session, action, generation, text, raw.answers, raw.confirmed])).digest('hex')
+      const fields = action === 'sessionSetting' ? ['model', 'effort'] : action === 'queue' ? ['text', 'images'] : action === 'steer' ? ['text']
+        : action === 'stop' ? ['confirmed'] : action === 'answer' ? ['answers'] : []
+      if (Object.keys(raw).some(key => !['action', 'id', 'session', 'generation'].includes(key) && !fields.includes(key))) return { status: 'invalid' }
+      // The control envelope keeps its limit. mobileMessage applies the attachment budget separately.
+      const { images, ...envelope } = raw
+      if (Buffer.byteLength(JSON.stringify(envelope)) >= 8192) return { status: 'invalid' }
+      const queuedMessage = action === 'queue' ? mobileMessage(text, images) : undefined
+      if (action === 'queue' && (!queuedMessage || (images !== undefined && !queuedMessage.images.length))) return { status: 'invalid' }
+      const hash = createHash('sha256').update(JSON.stringify([session, action, generation, text, raw.answers, raw.confirmed,
+        ...(action === 'sessionSetting' ? [raw.model, raw.effort] : []),
+        ...(queuedMessage ? attachmentHashInput(queuedMessage.images) : [])])).digest('hex')
       if (prior) return { status: prior.hash === hash ? String(priorStatus) : 'conflict' }
+      if (action === 'sessionSetting') {
+        const settings = sessionSettings(deps, run)
+        if (!settings || settings.generation !== generation) return { status: 'stale' }
+        const { model, effort } = raw
+        const change = typeof model === 'string' && effort === undefined && settings.models.some(m => m.id === model)
+          ? (check: () => () => void) => supervisor.setModel!(run.id, model, check)
+          : typeof effort === 'string' && model === undefined && settings.efforts.includes(effort)
+            ? (check: () => () => void) => supervisor.setEffort!(run.id, effort, check) : undefined
+        if (!change) return { status: 'invalid' }
+        stmt(db, "INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,'unknown')").run(id, hash)
+        const pending = changing.get(db) ?? new Set<string>()
+        changing.set(db, pending)
+        pending.add(id)
+        let status = 'stale'
+        const apply = async () => {
+          try {
+            // Wait behind earlier desktop picks before validating. A provider can also wait behind a send.
+            await change(() => {
+              const latest = interactiveRun()
+              if (!latest || sessionSettings(deps, latest)?.generation !== generation) throw new Error('Settings changed')
+              status = 'refused'
+              return () => {
+                if (!interactiveRun()) throw new Error('Mobile access changed')
+              }
+            })
+            status = 'updated'
+          } catch { /* A provider refusal rolls the change back in the supervisor. */ }
+          pending.delete(id)
+          if (active()) stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+        }
+        // The gateway handles one request at a time. Leave it free for Stop during a slow provider update.
+        const settled = await waitAtMost(apply(), 250)
+        return active() ? { status: settled ? status : 'updating' } : denied
+      }
       const turn = controlledTurn(run)
       const prompt = ask === undefined ? mobilePrompt(deps, run) : undefined
       const control = action === 'queue' || action === 'steer' || action === 'stop'
       if (typeof generation !== 'string' || generation !== (control ? turn?.wire.generation : prompt?.wire.generation)) {
         return { status: 'stale' }
       }
-      const message = action === 'queue' || action === 'steer' ? mobileMessage(text, undefined) : undefined
+      const message = action === 'steer' ? mobileMessage(text, undefined) : undefined
       const answer = prompt && mobileAnswer(prompt, action, raw.answers)
-      if ((action === 'stop' && raw.confirmed !== true) || ((action === 'queue' || action === 'steer') && !message) ||
+      if ((action === 'stop' && raw.confirmed !== true) || (action === 'steer' && !message) ||
           (!control && !answer)) return { status: 'invalid' }
       if (action === 'queue' && (!turn?.wire.queue || supervisor.heldFor?.(run.id).length)) return { status: 'busy' }
       if (action === 'steer' && !turn?.wire.steer) return { status: 'stale' }
       stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, action === 'queue' ? 'queued' : 'unknown')
-      if (action === 'queue' && turn && message) {
+      if (queuedMessage && turn) {
         queueFollowUp(deps, run.id, id, turn.start, active, interactiveRun, (next, guard) =>
-          sendInOrbit(deps, next, { text: message.text, images: [] }, Object.assign(guard, { existingSessionOnly: true })))
+          deliverMobileMessage(deps, next, queuedMessage, guard))
         return { status: 'queued' }
       }
       const sameTurn = () => {
@@ -259,15 +322,10 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     let status = 'unknown'
     try {
       if (message) {
-        const guard = Object.assign(() => {
+        const sent = await deliverMobileMessage(deps, run, message, () => {
           if (!current() || listOpenPendingForRun(db, run.id).length) throw new Error('Mobile session unavailable')
-        }, { existingSessionOnly: true })
-        const stored = { text: message.text, images: await saveAttachments(message.images) }
-        await sendOrDiscard(stored, () => {
-          guard()
-          return sendInOrbit(deps, run, stored, guard)
-        }, isRecorded)
-        status = 'accepted'
+        })
+        status = sent ? 'accepted' : 'invalid'
       } else if (ask) {
         const result = await supervisor.answer(ask.id, { kind: 'approval', decision: action === 'allow' ? 'accept' : 'decline' }, {
           generation: ask.generation,

@@ -952,6 +952,16 @@ describe('CodexAdapter', () => {
     expect(server().sent('model/list')).toEqual([])
   })
 
+  it('checks permission immediately before each live settings write', async () => {
+    const { adapter, server, types, waitFor } = setup('simple')
+    await adapter.start(cfg({ model: 'gpt-6.2-sol', effort: 'medium' }), msg('first'))
+    await waitFor(() => types().includes('turn.completed'))
+    const revoked = () => { throw new Error('Revoked') }
+    await expect(adapter.setModel('run-1', 'gpt-6.2-astra', revoked)).rejects.toThrow('Revoked')
+    await expect(adapter.setEffort('run-1', 'high', revoked)).rejects.toThrow('Revoked')
+    expect(server().sent('thread/settings/update')).toEqual([])
+  })
+
   it('a model the thread refuses rejects, and the next turn names none', async () => {
     const { adapter, server, types, waitFor } = setup('simple')
     await adapter.start(cfg({ model: 'gpt-6.2-sol' }), msg('first'))

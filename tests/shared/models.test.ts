@@ -17,6 +17,7 @@ import {
   fastUnavailable,
   findModel,
   listedModels,
+  listedRunModels,
   modelKey,
   modelRoute,
   modelShown,
@@ -523,6 +524,8 @@ describe('Claude models offered through Gemini', () => {
 
     setDiscovered({ gemini: [{ ...legacy, retired: true }] })
     expect(findModel(legacy.id, 'gemini')).toMatchObject({ id, retired: true })
+    const run = { provider: 'gemini', model: legacy.id, origin: 'orbit', outside: null } as const
+    expect(listedRunModels(run, { [cloudKey]: false }).map(m => m.id)).toContain(id)
     expect(opusRows({})).toEqual([id])
   })
 

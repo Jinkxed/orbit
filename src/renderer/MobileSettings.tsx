@@ -52,7 +52,7 @@ export function MobileSettings({ bridge }: { bridge: Pick<OrbitBridge, 'mobile' 
         <div className={styles.card}>
           <div className={styles.status}>
             <Text as="h3" variant="body-emphasis-md">Session controls</Text>
-            <Text variant="body-sm" tone="secondary">Manage tasks, review shifts and run agents. Pin cards, search conversations, preview changes, get status updates, queue messages, steer or stop work and answer requests.</Text>
+            <Text variant="body-sm" tone="secondary">Manage tasks, review shifts and run agents. Pin cards, search conversations, preview changes, get status updates, change model and effort, queue messages with attachments, steer or stop work and answer requests.</Text>
           </div>
           {status.interactive && status.workEnabled === false && (
             <Button hierarchy="primary" disabled={busy} onClick={act('enableControls')}>Enable Work</Button>

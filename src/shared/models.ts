@@ -93,6 +93,10 @@ const isGeminiClaude = (id: string, provider: Provider) => provider === 'gemini'
 /** Older Orbit versions could store a Max thinking level as a separate Antigravity model. */
 export const geminiModelId = (id: string): string => (id.startsWith('claude-') ? id.replace(/-max$/, '') : id)
 
+/** Older Antigravity sessions encoded Max in the model ID, overriding any saved effort. */
+export const geminiEffort = <T extends string | null | undefined>(model: string, effort: T): T | 'max' =>
+  geminiModelId(model) === model ? effort : 'max'
+
 /** A picker and preference key. Keep existing keys except for the Antigravity route to a Claude model. */
 export const modelKey = (id: string, provider: Provider): string => (isGeminiClaude(id, provider) ? `gemini:${geminiModelId(id)}` : id)
 
@@ -389,6 +393,13 @@ export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'> 
   return [...top, ...more].map((m) => m.id)
 }
 
+/** Settings for an existing session retain its current model, including a hidden or legacy choice. */
+export function listedRunModels(run: Pick<Run, 'model' | 'origin' | 'provider' | 'outside'>, shown: Record<string, boolean>): ModelInfo[] {
+  const current = findModel(run.model, run.provider)
+  const models = switchableModels(run).flatMap(id => findModel(id, run.provider) ?? [])
+  return listedIn(models, shown, current)
+}
+
 /**
  * Picking a model picks its provider and that model's default effort (defaultEffort). The effort of the choice it was
  * picked from (`from`) carries over, to another provider's model too (Opus at High to a Codex model stays at High),
@@ -484,8 +495,7 @@ export function availableDefault(provider: Provider): string {
 export function startingChoice(provider: Provider, saved: AgentDefault | null = null, fast = false): AgentChoice {
   const model = saved && findModel(saved.model, provider)
   if (!model || model.retired) return choiceForModel(availableDefault(provider), fast, undefined, provider)
-  // The old Antigravity list called Max a separate model, even if the composer saved another effort beside it.
-  const effort = provider === 'gemini' && saved.model !== geminiModelId(saved.model) ? 'max' : saved.effort
+  const effort = provider === 'gemini' ? geminiEffort(saved.model, saved.effort) : saved.effort
   return choiceForModel(model.id, fast || saved.fast, { effort }, provider)
 }
 

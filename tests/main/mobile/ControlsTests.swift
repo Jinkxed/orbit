@@ -19,14 +19,52 @@ import Foundation
         precondition(session.pending?.request.id == "queue" && session.thread.replyOutcomeUnknown)
         session.applyReceipt("sending", mode: .home)
         precondition(session.pending == nil && session.thread.queued?.request.id == "queue")
-        session.applyQueueReceipt("dropped")
+        session.thread.applyQueueReceipt("dropped")
         session.pending = queue
         session.applyReceipt("queued", mode: .home)
         precondition(session.pending == nil && session.thread.queued?.request.id == "queue" && session.draft.isEmpty)
-        session.applyQueueReceipt("sending")
+        session.thread.applyQueueReceipt("sending")
         precondition(session.thread.queued?.request.id == "queue")
-        session.applyQueueReceipt("dropped")
+        session.thread.applyQueueReceipt("dropped")
         precondition(session.thread.queued == nil && session.draft == "Follow up")
+
+        let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("example".utf8))
+        let upload = PendingWrite(request: Request(action: "queue", id: "file", session: page.session, text: "",
+                                                   generation: page.controls?.generation, images: [file]), target: WriteTarget(page))
+        page.attachments = true
+        precondition(!upload.matches(page, mode: .home))
+        page.queueAttachments = true
+        precondition(upload.matches(page, mode: .home))
+        session.applyControlReceipt("queued", write: upload)
+        session.thread.applyQueueReceipt("dropped")
+        precondition(session.composer.images?.first?.data == file.data && session.composer.canSend)
+        session.pending = PendingWrite(request: Request(action: "reply", id: "reply", session: page.session, text: "",
+                                                        images: [file]), target: WriteTarget(page))
+        session.applyReceipt("invalid", mode: .home)
+        precondition(session.pending == nil && session.composer.images?.first?.data == file.data)
+        session.clearDraft()
+        session.applyControlReceipt("queued", write: upload)
+        session.pending = stop
+        session.thread.applyQueueReceipt("unknown")
+        precondition(session.thread.queued == nil && session.pending?.request.id == "stop")
+        session.pending = nil
+        session.applyControlReceipt("queued", write: upload)
+        session.draft = "Follow up"
+        session.thread.applyQueueReceipt("dropped")
+        precondition(session.draft == "Follow up" && session.composer.items.isEmpty)
+        page.settings = SessionSettings(generation: "settings", model: "one", models: [.init(id: "one", label: "First")],
+                                        effort: "high", efforts: ["low", "high"], fast: false)
+        let pick = PendingWrite(request: Request(action: "sessionSetting", id: "pick", session: page.session,
+                                                 generation: "settings", effort: "low"), target: WriteTarget(page))
+        precondition(pick.matches(page, mode: .home) && !pick.matches(page, mode: .live))
+        var idle = page
+        idle.controls = nil
+        precondition(pick.matches(idle, mode: .home) && !upload.matches(idle, mode: .home))
+        session.pending = pick
+        session.applyReceipt("updated", mode: .home)
+        precondition(session.pending == nil && session.draft == "Follow up")
+        page.settings = nil
+        precondition(!pick.matches(page, mode: .home))
 
         page.controls = TurnControls(generation: "turn-b", queue: true, steer: false, stop: true, queued: false)
         precondition(!stop.matches(page, mode: .home))

@@ -211,7 +211,7 @@ struct StartSubmission {
     private var parkedQueues: [Data] = []
     struct FollowUpRecovery {
         let id: String
-        let text: String
+        let request: Request
         let dropped: Bool
     }
     private var followUpRecoveries: [FollowUpRecovery] = []
@@ -497,11 +497,22 @@ struct StartSubmission {
             return
         }
         if let threadID {
+            var settingStatus: String?
+            if let id = session.thread.updating {
+                let receipt = try await send(Request(action: "receipt", id: id, session: threadID), via: phone)
+                try Task.checkCancellation()
+                guard self.threadID == threadID else { return }
+                settingStatus = receipt.status
+            }
             let result = try await send(Request(action: "read", session: threadID, includeDone: true), via: phone)
             // Home can cancel a background read while its response is in flight.
             try Task.checkCancellation()
             if result.status != "unavailable" {
                 try session.apply(result, mode: mode, requestedSession: threadID)
+                if let settingStatus, settingStatus != "updating" {
+                    session.thread.updating = nil
+                    if settingStatus != "updated" { session.notice = "Check the model and effort before sending." }
+                }
                 return
             }
             let notice = "This session is unavailable."
@@ -546,14 +557,14 @@ struct StartSubmission {
     }
 
     #if os(iOS)
-    var canPrefillWorkTask: Bool {
+    var canPrefillHomeDraft: Bool {
         guard let draft = startDraft else { return false }
         return pendingStart == nil && !draft.message.hasContent && !draft.message.loading &&
             !draft.message.isDictating && !draft.choices.projects.isEmpty && !draft.choices.models.isEmpty
     }
 
     func prefillWorkTask(_ task: WorkTask) async -> Bool {
-        guard canPrefillWorkTask, !session.busy, threadID == nil, let draft = startDraft else {
+        guard canPrefillHomeDraft, !session.busy, threadID == nil, let draft = startDraft else {
             work.notice = "Finish any Home draft and check the available session options."
             return false
         }
@@ -561,7 +572,7 @@ struct StartSubmission {
         defer { session.busy = false }
         do {
             let result = try await mobileRead(Request(action: "workTaskDraft", generation: task.generation, workTarget: task.id))
-            guard result.status == "ok", let text = result.workDraft, canPrefillWorkTask, startDraft === draft else {
+            guard result.status == "ok", let text = result.workDraft, canPrefillHomeDraft, startDraft === draft else {
                 // Controls turned off on the Mac after Work loaded.
                 work.notice = result.status == "locked" ? MobileWorkState.controlsInstructions
                     : "This task is unavailable. Refresh Work and try again."
@@ -670,9 +681,9 @@ struct StartSubmission {
     }
 
     private func recoverFollowUp(_ write: PendingWrite, dropped: Bool) {
-        guard let id = write.request.id, let text = write.request.text,
+        guard let id = write.request.id, write.request.text != nil,
               !followUpRecoveries.contains(where: { $0.id == id }) else { return }
-        followUpRecoveries.append(.init(id: id, text: text, dropped: dropped))
+        followUpRecoveries.append(.init(id: id, request: write.request, dropped: dropped))
     }
 
     func dismissFollowUpRecovery(copy: Bool) {
@@ -680,13 +691,30 @@ struct StartSubmission {
         if copy {
             #if os(iOS)
             guard phase == .active, unlocked else { return }
-            UIPasteboard.general.setItems([["public.utf8-plain-text": recovery.text]], options: [.localOnly: true])
+            if recovery.request.images != nil {
+                guard canPrefillHomeDraft, let draft = startDraft, !session.busy else { return }
+                draft.message.restoreIfEmpty(recovery.request)
+                startNotice = "Review the recovered draft and session options before starting."
+            } else if let text = recovery.request.text {
+                UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+            }
             #else
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(recovery.text, forType: .string)
+            NSPasteboard.general.setString(recovery.request.text ?? "", forType: .string)
             #endif
         }
         followUpRecoveries.removeFirst()
+    }
+
+    private func updateRecovery(_ write: PendingWrite, status: String, finished: Bool = false) {
+        guard write.request.action == "queue" else { return }
+        if status == "accepted" || status == "dropped" {
+            followUpRecoveries.removeAll { $0.id == write.request.id }
+            if status == "dropped" { recoverFollowUp(write, dropped: true) }
+        } else if finished {
+            // Preserve an uncertain follow-up even when a different pending write needs the receipt UI.
+            recoverFollowUp(write, dropped: false)
+        }
     }
 
     private func checkThreadReceipt(via phone: Phone) async throws {
@@ -694,7 +722,7 @@ struct StartSubmission {
         guard mode.isLive, let pending = session.pending else { return }
         let request = Request(action: "receipt", id: pending.request.id, session: pending.request.session)
         let receipt = try await send(request, via: phone)
-        if pending.request.action == "queue", receipt.status == "dropped" { recoverFollowUp(pending, dropped: true) }
+        updateRecovery(pending, status: receipt.status)
         session.applyReceipt(receipt.status, mode: mode)
     }
 
@@ -703,9 +731,9 @@ struct StartSubmission {
         let request = Request(action: "receipt", id: queued.request.id, session: queued.request.session)
         let receipt = try await send(request, via: phone)
         try Task.checkCancellation()
-        guard session.thread.queued?.request.id == queued.request.id else { return }
-        if receipt.status == "dropped" { recoverFollowUp(queued, dropped: true) }
-        session.applyQueueReceipt(receipt.status)
+        guard session.thread.queued?.request.id == queued.request.id, !Session.ThreadState.waitingForDelivery(receipt.status) else { return }
+        session.thread.applyQueueReceipt(receipt.status)
+        updateRecovery(queued, status: receipt.status, finished: true)
     }
 
     private func checkParkedQueueReceipt(via phone: Phone) async throws {
@@ -714,23 +742,13 @@ struct StartSubmission {
         try Task.checkCancellation()
         guard parkedQueues.first == key, var state = threadStates[key], state.queued?.request.id == queued.request.id else { return }
         parkedQueues.removeFirst()
-        switch receipt.status {
-        case "queued", "sending":
+        if Session.ThreadState.waitingForDelivery(receipt.status) {
             parkedQueues.append(key)
-        case "accepted", "dropped":
-            state.queued = nil
-            state.notice = receipt.status == "accepted" ? "Follow-up delivered." : "The queued follow-up was dropped."
-            threadStates[key] = state
-            if receipt.status == "dropped" { recoverFollowUp(queued, dropped: true) }
-        default:
-            state.queued = nil
-            if state.pending == nil {
-                state.pending = queued
-                state.replyOutcomeUnknown = true
-            }
-            threadStates[key] = state
-            recoverFollowUp(queued, dropped: false)
+            return
         }
+        state.applyQueueReceipt(receipt.status)
+        threadStates[key] = state
+        updateRecovery(queued, status: receipt.status, finished: true)
     }
 
     func reconnect() async {
@@ -1141,6 +1159,7 @@ struct StartSubmission {
             return
         }
 
+        if session.thread.updating != nil, ["sessionSetting", "reply", "queue"].contains(action) { return }
         let previous = session.pending
         if action == "check", mode.isLive, let previous, !previous.isDecision || previous.request.isControl {
             do {
@@ -1153,9 +1172,7 @@ struct StartSubmission {
         }
         if action == "edit", let previous, (!previous.isDecision || previous.request.isControl), previous.target == shown,
            session.thread.replyOutcomeUnknown || (page.attachments != true && previous.request.images != nil) {
-            if previous.request.action == "queue", !session.composer.hasContent, let text = previous.request.text {
-                session.draft = text
-            }
+            if previous.request.action == "queue" { session.composer.restoreIfEmpty(previous.request) }
             session.pending = nil
             session.thread.replyOutcomeUnknown = false
             return
@@ -1166,16 +1183,22 @@ struct StartSubmission {
             write = previous
         } else {
             var request = Request(action: action, id: UUID().uuidString, session: page.session, generation: page.generation)
-            guard previous == nil, !session.refreshNeeded, WriteTarget(page) == shown,
+            guard previous == nil, !session.refreshNeeded, action == "sessionSetting" ? page.session == shown?.session : WriteTarget(page) == shown,
                   request.isControl ? mode == .home : ["reply", "allow", "deny"].contains(action) else { return }
             let draft = ["reply", "queue", "steer"].contains(action) ? session.composer : nil
             if let draft {
                 guard draft.canSend, draft.items.isEmpty || page.attachments == true else { return }
-                if request.isControl && !draft.items.isEmpty { return }
                 request.text = draft.text
                 request.images = draft.images
             }
-            if request.isControl {
+            if action == "sessionSetting" {
+                guard let setting = shown?.setting else { return }
+                request.generation = shown?.settingsGeneration
+                switch setting {
+                case let .model(id): request.model = id
+                case let .effort(level): request.effort = level
+                }
+            } else if request.isControl {
                 request.generation = ["allowOnce", "denyRequest", "answer"].contains(action)
                     ? page.prompt?.generation : page.controls?.generation
                 request.answers = action == "answer" ? shown?.answers : nil
@@ -1391,12 +1414,23 @@ struct DeviceView: View {
             }
         }
         .alert(device.followUpRecovery?.dropped == true ? "Follow-up dropped" : "Follow-up delivery unconfirmed",
-               isPresented: $showFollowUpRecovery, presenting: device.followUpRecovery) { _ in
+               isPresented: $showFollowUpRecovery, presenting: device.followUpRecovery) { recovery in
+            #if os(iOS)
+            if recovery.request.images != nil {
+                Button("Copy to Home draft") { device.dismissFollowUpRecovery(copy: true) }
+                    .disabled(!device.canPrefillHomeDraft || device.session.busy)
+                Button("Later") {}
+            } else {
+                Button("Copy draft") { device.dismissFollowUpRecovery(copy: true) }
+            }
+            #else
             Button("Copy draft") { device.dismissFollowUpRecovery(copy: true) }
+            #endif
             Button("Dismiss", role: .cancel) { device.dismissFollowUpRecovery(copy: false) }
         } message: { recovery in
-            Text(recovery.dropped ? "You can copy the draft here." :
-                 "Check the original session on your Mac. You can copy the draft from here.")
+            Text((recovery.dropped ? "" : "Check the original session on your Mac. ") +
+                 (recovery.request.images == nil ? "You can copy the draft here." :
+                    "Copy the message and attachments to an empty Home draft."))
         }
         .onChange(of: phase) { _, value in if value != .active { showFollowUpRecovery = false } }
         #if os(iOS)

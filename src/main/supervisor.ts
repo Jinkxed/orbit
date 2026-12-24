@@ -2164,12 +2164,12 @@ export class RunSupervisor {
    * it rejects, and the run goes back to its effort before. Orbit must drive the session on a catalog model that
    * takes the requested effort.
    */
-  setEffort(runId: string, effort: string): Promise<void> {
+  setEffort(runId: string, effort: string, beforeChange?: () => () => void): Promise<void> {
     // One model or effort change at a time per run (a pick, or the post-start sync), in the order asked
     // (Outbox.inOrder), so a refused one goes back to the settings in force when it began, never to another still on its
     // way. At once when none is under way, so a pick is stored before anything else runs (a start or resume reads it). A
     // send waits for those asked before it, so it runs at the last pick.
-    return this.outbox.inOrder(runId, () => this.changeEffort(runId, effort))
+    return this.outbox.inOrder(runId, async () => this.changeEffort(runId, effort, beforeChange?.()))
   }
 
   /**
@@ -2183,11 +2183,11 @@ export class RunSupervisor {
    * order with effort picks (Outbox.inOrder). Refused on a run Orbit does not control (controllable) and on a model
    * outside its provider's.
    */
-  setModel(runId: string, model: string): Promise<void> {
-    return this.outbox.inOrder(runId, () => this.changeModel(runId, model))
+  setModel(runId: string, model: string, beforeChange?: () => () => void): Promise<void> {
+    return this.outbox.inOrder(runId, async () => this.changeModel(runId, model, beforeChange?.()))
   }
 
-  private async changeEffort(runId: string, effort: string): Promise<void> {
+  private async changeEffort(runId: string, effort: string, beforeWrite?: () => void): Promise<void> {
     const run = this.requireRun(runId)
     if (!effortChangeable(run)) throw new Error(`Effort is not available on ${run.model}`)
     assertEffort(run.model, effort, run.provider)
@@ -2197,7 +2197,7 @@ export class RunSupervisor {
     // Commit the base ID with a newly picked effort in a legacy Max run, so resuming honors the new level.
     this.storeSettings(run, { effort, ...(renamed ? { model } : {}) })
     try {
-      await this.adapters[run.provider].setEffort?.(run.id, effort)
+      await this.adapters[run.provider].setEffort?.(run.id, effort, beforeWrite)
     } catch (err) {
       const current = getRun(this.db, run.id)
       if (current?.effort === effort && current.model === model) {
@@ -2207,7 +2207,7 @@ export class RunSupervisor {
     }
   }
 
-  private async changeModel(runId: string, model: string): Promise<void> {
+  private async changeModel(runId: string, model: string, beforeWrite?: () => void): Promise<void> {
     const run = this.requireRun(runId)
     if (!switchableModels(run).includes(model)) {
       const target = findModel(model, run.provider)
@@ -2224,10 +2224,10 @@ export class RunSupervisor {
     const adapter = this.adapters[run.provider]
     let modelTold = false
     try {
-      await adapter.setModel?.(runId, model)
+      await adapter.setModel?.(runId, model, beforeWrite)
       modelTold = true
       if (next.fast !== run.fast) adapter.setFast?.(runId, next.fast)
-      if (next.effort !== run.effort) await adapter.setEffort?.(runId, next.effort)
+      if (next.effort !== run.effort) await adapter.setEffort?.(runId, next.effort, beforeWrite)
     } catch (err) {
       if (modelTold) await this.revertSwitch(run, next, next.fast !== run.fast)
       else this.undoSwitch(run, next)

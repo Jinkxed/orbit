@@ -3,7 +3,7 @@ import { CircleHelp, Gauge, Zap } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
-import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, modelLabel, modelShown, supportsFast, switchableModels } from '../../shared/models'
+import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedRunModels, modelLabel, supportsFast } from '../../shared/models'
 import type { OrbitBridge, Provider, Run } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
@@ -39,17 +39,12 @@ export type RunSettingChanges = Pick<OrbitBridge['runs'], 'setFast' | 'setEffort
 export function runAgent(run: Run | null | undefined, changes: RunSettingChanges, shown: Record<string, boolean> = {}): RunAgent | undefined {
   if (!run || !controllable(run)) return undefined
   const { provider } = run
-  const own = findModel(run.model, provider)
-  const listed = (id: string) => {
-    const model = findModel(id, provider)
-    return model !== undefined && (model === own || modelShown(model, shown))
-  }
   return {
     provider,
     model: run.model,
     fast: run.fast,
     effort: run.effort,
-    models: switchableModels(run).filter(listed),
+    models: listedRunModels(run, shown).map(m => m.id),
     onFast: (f) => changes.setFast(run.id, f),
     onEffort: (e) => changes.setEffort(run.id, e),
     onModel: (m) => changes.setModel(run.id, m),

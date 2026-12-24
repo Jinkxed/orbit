@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord } from '../../shared/guards'
-import { defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
+import { defaultEffort, effortsFor, listedModels, visibleChoice } from '../../shared/models'
 import { activityAt, familyMembers, isLive, markHolds, rowTitle } from '../../shared/outside'
 import { isActive, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
@@ -18,6 +18,7 @@ import { getSetting } from '../store/settings'
 import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { mobileModelVisibility } from './controls'
 import { mobileTheme } from './theme'
 import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
 import { mobileWork } from './work'
@@ -40,11 +41,9 @@ function boardLabel(text: string, limit: number) {
 }
 
 function choices(deps: MobileDeps) {
-  const { db } = deps
   const saved = deps.startingChoice?.()
   const available = (provider: Provider) => deps.providerShown?.(provider) !== false
-  const shown = effectiveModelVisibility(parseShown(getSetting(db, MODELS_SHOWN_KEY)),
-    !available('claude'), !available('gemini'), saved?.provider === 'gemini' ? saved.model : undefined)
+  const shown = mobileModelVisibility(deps, saved)
   const preferred = saved && visibleChoice(saved, shown, available)
   const options = CLI_PROVIDERS.flatMap(provider => {
     if (!available(provider)) return []

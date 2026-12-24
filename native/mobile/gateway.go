@@ -130,7 +130,12 @@ func readRequest(r io.Reader, paired bool) json.RawMessage {
 	}
 	if len(data) > smallRequestLimit {
 		var header struct{ Action string }
-		if json.Unmarshal(data, &header) != nil || (header.Action != "reply" && header.Action != "start") {
+		if json.Unmarshal(data, &header) != nil {
+			return nil
+		}
+		switch header.Action {
+		case "reply", "start", "queue":
+		default:
 			return nil
 		}
 	}

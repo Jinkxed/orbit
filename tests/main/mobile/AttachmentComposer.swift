@@ -2,10 +2,14 @@ import CoreGraphics
 import SwiftUI
 
 @MainActor @Observable final class MobileDraft {
-    struct Item: Identifiable {
+    final class Item: Identifiable {
         let id = UUID()
         let file: MobileAttachment
-        let preview: CGImage?
+        #if os(iOS)
+        private(set) lazy var preview = file.isInlineImage ? thumbnail(file.data) : nil
+        #endif
+
+        init(file: MobileAttachment) { self.file = file }
     }
 
     // Match the Mac's JavaScript trim() when checking whether a task has text.
@@ -54,6 +58,12 @@ import SwiftUI
     var canSend: Bool { hasContent && !loading && !isDictating && textWarning == nil }
     var images: [MobileAttachment]? { items.isEmpty ? nil : items.map(\.file) }
 
+    func restoreIfEmpty(_ request: Request) {
+        guard !hasContent, !loading, !isDictating, let text = request.text else { return }
+        self.text = text
+        items = (request.images ?? []).map(Item.init)
+    }
+
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
         problem = nil
@@ -74,9 +84,9 @@ import SwiftUI
             do {
                 let remaining = MobileAttachment.totalLimit - items.reduce(0) { $0 + $1.file.data.count }
                 let file = try await source.read(remaining)
-                let preview = file.isInlineImage ? thumbnail(file.data) : nil
-                guard !file.isInlineImage || preview != nil else { throw AttachmentReadError.unreadable }
-                items.append(Item(file: file, preview: preview))
+                let item = Item(file: file)
+                guard !file.isInlineImage || item.preview != nil else { throw AttachmentReadError.unreadable }
+                items.append(item)
             } catch AttachmentReadError.oversized {
                 problem = "Check the 5 MB image and 10 MB total limits."
             } catch is CancellationError {

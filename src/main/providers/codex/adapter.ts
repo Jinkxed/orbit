@@ -1320,8 +1320,8 @@ export class CodexAdapter implements ProviderAdapter {
    * A switch to a model the catalog has a default for names that default instead (main's choiceForModel), so null is
    * rare.
    */
-  setEffort(runId: string, effort: string | null): Promise<void> {
-    if (effort !== null) return this.setLive(runId, 'effort', effort)
+  setEffort(runId: string, effort: string | null, beforeWrite?: () => void): Promise<void> {
+    if (effort !== null) return this.setLive(runId, 'effort', effort, beforeWrite)
     const session = this.sessions.get(runId)
     if (session) session.effort = null
     return Promise.resolve()
@@ -1332,18 +1332,18 @@ export class CodexAdapter implements ProviderAdapter {
    * (thread/settings/update), as for effort (setEffort). A refusal rejects and the session keeps its model. With no live
    * thread, a no-op: the next resume names the run's model.
    */
-  setModel(runId: string, model: string): Promise<void> {
-    return this.setLive(runId, 'model', model)
+  setModel(runId: string, model: string, beforeWrite?: () => void): Promise<void> {
+    return this.setLive(runId, 'model', model, beforeWrite)
   }
 
   /** Names `value` as the live thread's `field` from its next turn, and tells the thread; a refusal puts it back (setEffort, setModel). */
-  private async setLive(runId: string, field: 'effort' | 'model', value: string): Promise<void> {
+  private async setLive(runId: string, field: 'effort' | 'model', value: string, beforeWrite?: () => void): Promise<void> {
     const session = this.sessions.get(runId)
     if (!session || session[field] === value) return
     const before = session[field]
     session[field] = value
     try {
-      await this.updateThread(session.threadId, { [field]: value })
+      await this.updateThread(session.threadId, { [field]: value }, beforeWrite)
     } catch (err) {
       if (session[field] === value) session[field] = before
       throw err
@@ -1366,7 +1366,7 @@ export class CodexAdapter implements ProviderAdapter {
     }
     try {
       if (!effort || thread === effort) return
-      await this.updateThread(cfg.nativeRef, { effort }, signal)
+      await this.updateThread(cfg.nativeRef, { effort }, () => signal?.throwIfAborted())
     } catch (err) {
       if (signal?.aborted) return
       console.warn(`[orbit] could not set the effort of codex thread ${cfg.nativeRef} to ${effort ?? 'its model default'}: ${errorMessage(err)}`)
@@ -1374,8 +1374,8 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   /** Sets the live thread's defaults for its turns from the next, however they start (thread/settings/update). */
-  private async updateThread(threadId: string, change: Pick<ThreadSettingsUpdateParams, 'effort' | 'model' | 'approvalsReviewer'>, signal?: AbortSignal): Promise<void> {
-    await this.call('thread/settings/update', { threadId, ...change } satisfies ThreadSettingsUpdateParams, () => signal?.throwIfAborted())
+  private async updateThread(threadId: string, change: Pick<ThreadSettingsUpdateParams, 'effort' | 'model' | 'approvalsReviewer'>, beforeWrite?: () => void): Promise<void> {
+    await this.call('thread/settings/update', { threadId, ...change } satisfies ThreadSettingsUpdateParams, beforeWrite)
   }
 
   /** A run that asked for fast mode on a thread Codex does not run on the priority tier hears it runs at standard speed. */

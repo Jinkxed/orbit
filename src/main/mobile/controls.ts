@@ -3,16 +3,44 @@ import type { DatabaseSync } from 'node:sqlite'
 import { toUSVString } from 'node:util'
 import { isRecord } from '../../shared/guards'
 import { codexCommandDecision, describePending, GEMINI_PERMISSION_METHOD } from '../../shared/pendingPrompt'
-import { type Run, type RequestAnswer } from '../../shared/types'
+import { effectiveModelVisibility, effortsFor, findModel, geminiEffort, listedRunModels, MODELS_SHOWN_KEY, parseShown } from '../../shared/models'
+import { type AgentChoice, type Run, type RequestAnswer } from '../../shared/types'
 import { QUESTION_METHOD, requestKey } from '../providers/codex/requests'
+import { DeliveryCancelledError, type DeliveryGuard } from '../providers/types'
+import { getSetting } from '../store/settings'
 import { stmt } from '../store/db'
 import { listOpenPendingForRun, openDelivery } from '../store/runs'
 import type { MobileDeps } from './run'
 
-export const controlActions: ReadonlySet<unknown> = new Set(['queue', 'steer', 'stop', 'allowOnce', 'denyRequest', 'answer'])
+export const controlActions: ReadonlySet<unknown> = new Set(['sessionSetting', 'queue', 'steer', 'stop', 'allowOnce', 'denyRequest', 'answer'])
 const questionKey = (key: string) => !['__proto__', 'constructor', 'prototype'].includes(key)
 const displayText = (value: string) => toUSVString(value) === value && !/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)
 const digest = (parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+
+export function mobileModelVisibility(deps: MobileDeps, saved: AgentChoice | undefined) {
+  return effectiveModelVisibility(parseShown(getSetting(deps.db, MODELS_SHOWN_KEY)),
+    deps.providerShown?.('claude') === false, deps.providerShown?.('gemini') === false,
+    saved?.provider === 'gemini' ? saved.model : undefined)
+}
+
+// A session keeps its provider and route. Always include its current model, even when hidden on Home.
+export function sessionSettings(deps: MobileDeps, run: Run) {
+  const { supervisor } = deps
+  if (!supervisor.setModel || !supervisor.setEffort) return
+  const current = findModel(run.model, run.provider)
+  if (!current) return
+  // Only the Claude and Gemini catalogs share models. Codex polls need no Home defaults.
+  const shown = run.provider === 'codex' ? parseShown(getSetting(deps.db, MODELS_SHOWN_KEY))
+    : mobileModelVisibility(deps, deps.startingChoice?.())
+  const models = listedRunModels(run, shown)
+    .sort((a, b) => Number(b === current) - Number(a === current)).slice(0, 16)
+    .map(({ id, label }) => ({ id, label }))
+  if (!models.length) return
+  const effort = run.provider === 'gemini' ? geminiEffort(run.model, run.effort) : run.effort
+  const options = { models, model: current.id, efforts: effortsFor(current.id, run.provider), effort, fast: run.fast }
+  if (Buffer.byteLength(JSON.stringify(options)) > 8192) return
+  return { ...options, generation: digest([run.id, run.nativeRef, run.folder, run.provider, deps.controlRevision?.(), options]) }
+}
 
 type Question = { text: string; header: string; options: { label: string; description: string }[]; freeText: boolean; multiSelect: boolean }
 type PromptBody =
@@ -161,7 +189,7 @@ export function dropWaitingFollowUps(db: DatabaseSync) {
 }
 
 export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, start: number,
-  active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: () => void) => Promise<void>) {
+  active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: DeliveryGuard) => Promise<boolean>) {
   const { db, supervisor } = deps
   const waiting = queues.get(db) ?? new Map<string, QueuedFollowUp>()
   queues.set(db, waiting)
@@ -170,6 +198,7 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
   const deadline = Date.now() + 30 * 60_000
   const update = (status: string) => stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, receipt)
   const finish = (status: string) => {
+    if (waiting.get(runId) !== entry) return
     waiting.delete(runId)
     if (active()) update(status)
   }
@@ -186,18 +215,19 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
         setTimeout(() => void tick(), 500).unref()
         return
       }
-      const guard = () => {
-        if (!current()) throw new Error('Mobile access changed')
+      const guard: DeliveryGuard = dispatch => {
+        if (waiting.get(runId) !== entry || Date.now() >= deadline || !current()) throw new DeliveryCancelledError('Queued follow-up expired or access changed')
         const latest = turnEvents(db, runId)
         if (latest.start !== start || latest.end !== events.end || listOpenPendingForRun(db, runId).length) {
-          throw new Error('Queued follow-up no longer available')
+          throw new DeliveryCancelledError('Queued follow-up no longer available')
         }
+        // The adapter calls the guard with true immediately before writing. Until then a
+        // lost connection or expiry can safely return the draft to the phone.
+        if (dispatch) update('unknown')
       }
-      update('unknown')
-      await send(run, guard)
-      finish('accepted')
+      finish(await send(run, guard) ? 'accepted' : 'dropped')
     } catch {
-      waiting.delete(runId) // The reserved receipt stays unknown if delivery was attempted.
+      if (waiting.get(runId) === entry) waiting.delete(runId) // Keep a reserved receipt unknown.
     }
   }
   setTimeout(() => void tick(), 500).unref()

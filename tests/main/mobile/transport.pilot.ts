@@ -1,3 +1,4 @@
+import { waitUntil } from '../../processes'
 import { readFile } from 'node:fs/promises'
 import { mobileRun, targetOf } from '../../../src/main/mobile/run'
 import { getRun } from '../../../src/main/store/runs'
@@ -72,7 +73,7 @@ for (const relay of [false, true]) {
   })
 }
 
-it('carries an attachment beyond the original frame limit from the paired Swift client', async () => {
+async function pairedTransport(card?: string) {
   const host = await pilot()
   const children = helpers()
   onTestFinished(() => host.dispose())
@@ -82,18 +83,52 @@ it('carries an attachment beyond the original frame limit from the paired Swift 
   const gateway = children.start('gateway', { peer: key })
   phone.write((await gateway.read()).address)
   const target = targetOf(getRun(host.deps.db, host.runId)!)!
-  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined } }, target, key, () => true)
-  const bytes = Buffer.alloc(48 * 1024, 255) // Exercises base64 slashes and binary preservation.
-  const request = { action: 'reply', id: 'upload', session: target.id, text: '',
-    images: [{ name: 'fixture.bin', mediaType: 'application/octet-stream', data: bytes.toString('base64') }] }
-  for (const response of ['drop', 'accepted']) {
-    phone.write(JSON.stringify(request))
-    const frame = await gateway.read()
-    const receipt = await handle(frame.peer, frame.request)
-    expect(receipt.status).toBe('accepted')
-    gateway.write(response === 'drop' ? 'drop' : JSON.stringify(receipt))
-    expect((await phone.read()).status).toBe(response === 'drop' ? 'unknown' : 'accepted')
+  const handle = mobileRun({ ...host.deps, claude: { currentRequest: () => undefined }, interactive: () => !!card },
+    target, key, () => true, card)
+  async function send(request: object, drop = false) {
+    phone.write(JSON.stringify({ session: card ?? target.id, ...request }))
+    const response = phone.read()
+    const frame = await Promise.race([
+      gateway.read(),
+      response.then(() => { throw new Error('Phone answered before the gateway forwarded the request') }),
+      phone.done.then(() => { throw new Error('Phone exited before forwarding the request') }),
+    ])
+    const result = await handle(frame.peer, frame.request)
+    if (drop) expect(result.status).toBe('accepted')
+    gateway.write(drop ? 'drop' : JSON.stringify(result))
+    return response
   }
+  return { host, send, exited: Promise.race([phone.done, gateway.done]) }
+}
+
+it('carries an attachment beyond the original frame limit from the paired Swift client', async () => {
+  const { host, send } = await pairedTransport()
+  const bytes = Buffer.alloc(48 * 1024, 255) // Exercises base64 slashes and binary preservation.
+  const request = { action: 'reply', id: 'upload', text: '',
+    images: [{ name: 'fixture.bin', mediaType: 'application/octet-stream', data: bytes.toString('base64') }] }
+  expect((await send(request, true)).status).toBe('unknown')
+  expect((await send(request)).status).toBe('accepted')
+  expect(host.agent.callsOf('send')).toHaveLength(1)
+  const [file] = host.agent.callsOf('send')[0]!.images!
+  expect(await readFile(file!.path)).toEqual(bytes)
+})
+
+it('changes a working session’s model and queues a file from the paired Swift client', async () => {
+  const { host, send, exited } = await pairedTransport('fixture')
+  host.agent.emit(host.runId, { type: 'turn.started', turnId: 'working' })
+  const { settings, controls, queueAttachments } = await send({ action: 'read' })
+  expect(queueAttachments).toBe(true)
+  const model = settings.models.find((m: { id: string }) => m.id !== settings.model).id
+  expect((await send({ action: 'sessionSetting', generation: settings.generation, model, id: 'model' })).status).toBe('updated')
+  expect((await send({ action: 'read' })).settings.model).toBe(model)
+  const bytes = Buffer.alloc(48 * 1024, 255)
+  const upload = { action: 'queue', id: 'queued-upload', generation: controls.generation, text: '',
+    images: [{ name: 'fixture.bin', mediaType: 'application/octet-stream', data: bytes.toString('base64') }] }
+  expect((await send(upload)).status).toBe('queued')
+  expect(host.agent.callsOf('send')).toHaveLength(0)
+  host.agent.emit(host.runId, { type: 'turn.completed' })
+  await waitUntil(() => expect(host.agent.callsOf('send')).toHaveLength(1), exited)
+  expect((await send({ action: 'receipt', id: upload.id })).status).toBe('accepted')
   expect(host.agent.callsOf('send')).toHaveLength(1)
   const [file] = host.agent.callsOf('send')[0]!.images!
   expect(await readFile(file!.path)).toEqual(bytes)
