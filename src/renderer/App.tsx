@@ -837,7 +837,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         }}>
         {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
         <ImageViewer>
-        <div className={styles.shell} data-layout={layout}>
+        <div className={styles.shell} data-layout={layout} data-show-footer={viewReady && !covered || undefined}>
           <div className={styles.strip} {...inertWhen(asking)}>
             <NavTabs
               // A session's thread is the board's child: the Home tab stays lit while it shows. No tab is lit under

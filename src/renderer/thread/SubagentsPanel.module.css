@@ -16,6 +16,7 @@
 }
 
 .layout > :where(aside, .rail) {
+  anchor-name: --session-side-panel;
   /* A session sharing its prompt with the terminal can have a dock without a usage band. */
   inset: 0 0 anchor(--usage-band top, anchor(--prompt-dock bottom, 0px)) auto;
   width: var(--session-panel);

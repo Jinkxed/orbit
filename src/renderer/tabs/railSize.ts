@@ -4,7 +4,7 @@
  */
 export const RAIL_MIN = 180
 export const RAIL_MAX = 400
-export const RAIL_DEFAULT = 248
+export const RAIL_DEFAULT = 184
 /** The icon rail's width (the window's traffic lights take the first 80px), and the step of a resize by keyboard. */
 export const RAIL_ICONS = 80
 export const RAIL_STEP = 16

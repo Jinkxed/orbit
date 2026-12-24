@@ -115,19 +115,32 @@
   min-width: 0;
 }
 
-/* Left rail: a column ruled off from the content. Its width is its style (railSize.ts): as wide as Chad dragged it, or
-   folded to icons, a narrow column with room for a tab's icon and its count. */
+/* Keep the rail's width in the shell's layout. Its body shares the shell as a containing block so it can
+   anchor to the adjacent pane's footer. */
 .rail {
-  position: relative;
+  flex: none;
+}
+
+.railBody {
+  position: absolute;
+  inset: 0 auto var(--left-rail-bottom, 0px) 0;
+  width: inherit;
   display: flex;
   flex-direction: column;
   gap: var(--padding-md);
   box-sizing: border-box;
-  flex: none;
-  height: 100%;
   padding: var(--padding-4xl) var(--padding-md) var(--padding-lg);
   border-right: var(--border-width-thin) solid var(--border-primary);
   -webkit-app-region: drag;
+}
+
+.rail::after {
+  content: '';
+  position: absolute;
+  inset: var(--left-rail-footer-top, 100%) auto 0 0;
+  width: inherit;
+  background: var(--footer-bg);
+  pointer-events: none;
 }
 
 /* The fold button. Named, the rail's top right, level with the window's traffic lights; folded, centered under them. */
@@ -152,9 +165,9 @@
   position: absolute;
   top: var(--padding-4xl);
   bottom: 0;
-  right: calc(-1 * var(--padding-xs));
+  right: calc(-1 * var(--gap-md));
   z-index: 2;
-  width: var(--padding-sm);
+  width: var(--padding-md);
   cursor: col-resize;
   touch-action: none;
   -webkit-app-region: no-drag;
@@ -192,6 +205,27 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+
+.vertical > [role='tab'] > :has(> .title) {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xl);
+  width: 100%;
+}
+
+.vertical .title {
+  margin-inline-end: auto;
+}
+
+.rail[data-labels='text'] .vertical :is(.attention, .count) {
+  flex: none;
+  margin-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.rail[data-labels='text'] .vertical .attention {
+  gap: var(--gap-md);
 }
 
 .railFoot {

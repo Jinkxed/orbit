@@ -2,6 +2,7 @@
    Otherwise the empty frame anchors the corner at the bottom of the content area. */
 .frame,
 .footer {
+  anchor-name: --usage-footer;
   position: relative;
   flex: none;
   container-type: inline-size;

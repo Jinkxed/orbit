@@ -37,8 +37,11 @@ const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
 const edge = () => screen.getByRole('separator', { name: 'Resize left nav' })
 const tabsIn = (name: string) => within(screen.getByRole('tablist', { name })).getAllByRole('tab')
 /** A pointer event on the rail's edge: jsdom has no PointerEvent, and its stand-in would drop the position. */
-const onEdge = (type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture', clientX = 0) =>
-  fireEvent(edge(), new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }))
+const onEdge = (type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture', clientX = 0, pointerId = 1) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX })
+  Object.defineProperty(event, 'pointerId', { value: pointerId })
+  fireEvent(edge(), event)
+}
 /** Presses the rail's edge and moves it `dx` px, still held. */
 const dragEdge = (dx: number) => {
   onEdge('pointerdown', 500)
@@ -139,11 +142,25 @@ describe('The left rail', () => {
     expect(edge()).toHaveAttribute('aria-valuemax', String(RAIL_MAX))
     expect(edge()).toHaveAttribute('aria-valuenow', '260')
     dragEdge(60)
+    expect(edge()).toHaveFocus()
     expect(rail()).toHaveStyle({ width: '320px' })
     expect(onWidth).not.toHaveBeenCalled()
     onEdge('pointerup')
     expect(onWidth).toHaveBeenCalledExactlyOnceWith(320)
     expect(rail()).toHaveStyle({ width: '320px' })
+  })
+
+  it('only the pointer holding the splitter can move or finish the drag', () => {
+    const onWidth = vi.fn()
+    render(<Rail width={260} onWidth={onWidth} />)
+    dragEdge(60)
+    onEdge('pointerdown', 530, 2)
+    onEdge('pointermove', 540, 2)
+    onEdge('pointerup', 540, 2)
+    expect(rail()).toHaveStyle({ width: '320px' })
+    expect(onWidth).not.toHaveBeenCalled()
+    onEdge('pointerup', 560)
+    expect(onWidth).toHaveBeenCalledExactlyOnceWith(320)
   })
 
   it('stops at its widest and narrowest named widths', () => {
@@ -282,6 +299,13 @@ describe('The left rail', () => {
 })
 
 describe('The left rail in the app', () => {
+  it('uses the compact default without saving a custom width', async () => {
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left' } })
+    render(<App bridge={bridge} />)
+    expect(await screen.findByRole('navigation', { name: 'Main navigation' })).toHaveStyle({ width: '184px' })
+    expect(await bridge.settings.get('ui.railWidth')).toBeNull()
+  })
+
   it('its width and fold are saved and come back after a restart', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.layout': 'left', 'ui.railWidth': '290' } })
     const first = render(<App bridge={bridge} />)

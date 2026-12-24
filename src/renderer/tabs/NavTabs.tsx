@@ -86,8 +86,6 @@ export function NavTabs({
   const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
   const iconOnly = shownLabels === 'icons'
   const fold = onRailLabels && ((folded: boolean) => onRailLabels(folded ? 'icons' : 'text'))
-  /** A tab's tooltip: its name, needed only when the name does not show. */
-  const tip = (name: string) => (iconOnly ? name : undefined)
   return layout === 'top' ? (
     <div className={styles.strip} data-labels={labels}>
       <TopTabs tabs={tabs} current={current} counts={counts} iconOnly={iconOnly} onSelect={(key) => onSelect(viewFromKey(key))} />
@@ -101,33 +99,35 @@ export function NavTabs({
     </div>
   ) : (
     <nav className={styles.rail} aria-label="Main navigation" data-labels={shownLabels} style={{ width: iconOnly ? RAIL_ICONS : railWidth }}>
-      {/* As Previous work's: named, at the rail's top right beside the window's traffic lights; folded, under them. */}
-      {fold && (
-        <FoldButton
-          label={iconOnly ? 'Expand left nav' : 'Collapse left nav'}
-          folded={iconOnly}
-          className={styles.fold}
-          onClick={() => fold(!iconOnly)}
+      <div className={styles.railBody}>
+        {/* Named beside the window's traffic lights; folded under them. */}
+        {fold && (
+          <FoldButton
+            label={iconOnly ? 'Expand left nav' : 'Collapse left nav'}
+            folded={iconOnly}
+            className={styles.fold}
+            onClick={() => fold(!iconOnly)}
+          />
+        )}
+        <VerticalTabs
+          aria-label="Navigation"
+          className={styles.vertical}
+          value={current}
+          onValueChange={(v) => onSelect(viewFromKey(v))}
+          items={tabs.map((t) => ({
+            value: viewKey(t.view),
+            label: <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} />,
+            tooltip: iconOnly || t.view.kind === 'plugin' ? t.name : undefined,
+          }))}
         />
-      )}
-      <VerticalTabs
-        aria-label="Navigation"
-        className={styles.vertical}
-        value={current}
-        onValueChange={(v) => onSelect(viewFromKey(v))}
-        items={tabs.map((t) => ({
-          value: viewKey(t.view),
-          label: <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} />,
-          tooltip: tip(t.name),
-        }))}
-      />
-      <div className={styles.railFoot}>
-        {notice}
-        {controls}
+        <div className={styles.railFoot}>
+          {notice}
+          {controls}
+        </div>
+        {onRailWidth && fold && (
+          <RailEdge folded={labels === 'icons'} width={railWidth} onPreview={setDragFolded} onWidth={onRailWidth} onFold={fold} />
+        )}
       </div>
-      {onRailWidth && fold && (
-        <RailEdge folded={labels === 'icons'} width={railWidth} onPreview={setDragFolded} onWidth={onRailWidth} onFold={fold} />
-      )}
     </nav>
   )
 }
@@ -229,7 +229,7 @@ function FixedLabel({
           {name}
         </Text>
       ) : (
-        name
+        <span className={styles.title}>{name}</span>
       )}
       {attention > 0 && (
         <span className={styles.attention} title="Needs you" role="img"

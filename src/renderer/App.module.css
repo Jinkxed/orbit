@@ -7,6 +7,13 @@
 
 .shell[data-layout='left'] {
   flex-direction: row;
+  position: relative;
+}
+
+/* Match the right slide-out when it shows. Otherwise stop at the prompt or usage row. */
+.shell[data-layout='left'][data-show-footer] {
+  --left-rail-bottom: anchor(--session-side-panel bottom, anchor(--prompt-dock top, anchor(--usage-footer top, 0px)));
+  --left-rail-footer-top: min(anchor(--usage-band top, 100%), anchor(--usage-footer top, 100%));
 }
 
 /* The pinned row over the view; in the left layout, the column beside the rail. */

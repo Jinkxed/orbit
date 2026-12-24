@@ -25,7 +25,7 @@ export function RailEdge({
   onWidth(width: number): void
   onFold(folded: boolean): void
 }) {
-  const drag = useRef<{ rail: HTMLElement; from: number; start: number; at: number | null | undefined } | null>(null)
+  const drag = useRef<{ rail: HTMLElement; pointerId: number; from: number; start: number; at: number | null | undefined } | null>(null)
   // A rail gone mid-drag (the layout went back to the top strip) leaves no preview behind on the tabs that stay.
   useEffect(
     () => () => {
@@ -45,16 +45,17 @@ export function RailEdge({
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const rail = e.currentTarget.parentElement
-    if (e.button !== 0 || !rail) return
+    const rail = e.currentTarget.closest('nav')
+    if (e.button !== 0 || drag.current || !rail) return
     e.preventDefault()
+    e.currentTarget.focus({ preventScroll: true })
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { rail, from: e.clientX, start: folded ? RAIL_ICONS : width, at: undefined }
+    drag.current = { rail, pointerId: e.pointerId, from: e.clientX, start: folded ? RAIL_ICONS : width, at: undefined }
   }
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = drag.current
-    if (!d) return
+    if (!d || d.pointerId !== e.pointerId) return
     const at = railAt(d.start + e.clientX - d.from)
     const wasFolded = d.at === undefined ? folded : d.at === null
     d.at = at
@@ -63,10 +64,10 @@ export function RailEdge({
     if (at !== null) d.rail.style.width = `${at}px`
   }
 
-  const end = (keep: boolean) => {
+  const end = (e: ReactPointerEvent<HTMLDivElement>, keep: boolean) => {
     const d = drag.current
+    if (!d || d.pointerId !== e.pointerId) return
     drag.current = null
-    if (!d) return
     // A cancelled drag that drew a width goes back to the one the rail renders with. Otherwise React draws the end:
     // a kept width is what was drawn, and a fold was rendered when the drag crossed into it.
     if (!keep && typeof d.at === 'number') d.rail.style.width = `${folded ? RAIL_ICONS : width}px`
@@ -76,6 +77,7 @@ export function RailEdge({
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (drag.current) return
     let at: number | null
     switch (e.key) {
       case 'Enter':
@@ -114,11 +116,11 @@ export function RailEdge({
       className={styles.edge}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={() => end(true)}
-      onPointerCancel={() => end(false)}
+      onPointerUp={(e) => end(e, true)}
+      onPointerCancel={(e) => end(e, false)}
       // Capture lost with no pointerup (the window lost the pointer) ends the drag, so later hovers move nothing; after
       // a pointerup it finds the drag already over.
-      onLostPointerCapture={() => end(false)}
+      onLostPointerCapture={(e) => end(e, false)}
       onKeyDown={onKeyDown}
     />
   )
