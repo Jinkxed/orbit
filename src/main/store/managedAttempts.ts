@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { ManagedAttempt, ManagedProject } from '../../shared/managedRuns'
+import { stripVTControlCharacters } from 'node:util'
+import type { ManagedAttempt, ManagedConfig, ManagedProject } from '../../shared/managedRuns'
+import { maskCredentials } from '../../shared/contextualReply'
+import { oneLine } from '../../shared/text'
 import { runLink } from '../../shared/orbitLinks'
 import type { Provider } from '../../shared/types'
 import { sessionRefKey } from '../../shared/board'
@@ -8,13 +11,21 @@ import { costOfSession } from './costs'
 import { afterCommit, stmt } from './sqlite'
 
 const HISTORY_LIMIT = 10
+const FAILURE_LIMIT = 500
+
+function failureText(message: string | null | undefined): string | null {
+  if (!message) return null
+  const text = maskCredentials(stripVTControlCharacters(message)).replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+  return oneLine(text, FAILURE_LIMIT) || null
+}
 
 export function claimManagedAttempt(
-  db: DatabaseSync, agentId: string, folder: string, folderId: string | undefined,
+  db: DatabaseSync, agentId: string, binding: Pick<ManagedConfig, 'folder' | 'provider' | 'model'> & { folderId?: string },
   attempt: Pick<ManagedAttempt, 'id' | 'at' | 'trigger'>,
 ) {
-  stmt(db, `INSERT INTO managed_attempts (id, agent_id, folder, folder_id, at, trigger, outcome)
-    VALUES (?, ?, ?, ?, ?, ?, 'starting')`).run(attempt.id, agentId, folder, folderId ?? null, attempt.at, attempt.trigger)
+  const { folder, folderId, provider, model } = binding
+  stmt(db, `INSERT INTO managed_attempts (id, agent_id, folder, folder_id, provider, model, at, trigger, outcome)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'starting')`).run(attempt.id, agentId, folder, folderId ?? null, provider, model, attempt.at, attempt.trigger)
   stmt(db, `DELETE FROM managed_attempts WHERE rowid IN
     (SELECT rowid FROM managed_attempts WHERE agent_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)`)
     .run(agentId, HISTORY_LIMIT)
@@ -35,10 +46,11 @@ export function dispatchManagedAttempt(db: DatabaseSync, id: string, runId: stri
     .run(runId, seq, afterSeq, id)
 }
 
-export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'handed_off' | 'failed' | 'quiet' | 'filtered') {
+export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'handed_off' | 'failed' | 'quiet' | 'filtered', error?: string) {
   // A fast provider can end the turn before its send call returns.
-  stmt(db, `UPDATE managed_attempts SET outcome = ?, message_seq = CASE WHEN ? = 'failed' THEN NULL ELSE message_seq END
-    WHERE id = ? AND outcome = 'starting'`).run(outcome, outcome, id)
+  stmt(db, `UPDATE managed_attempts SET outcome = ?, failure = ?,
+    message_seq = CASE WHEN ? = 'failed' THEN NULL ELSE message_seq END
+    WHERE id = ? AND outcome = 'starting'`).run(outcome, outcome === 'failed' ? failureText(error) : null, outcome, id)
 }
 
 type EndEvidence = {
@@ -46,6 +58,7 @@ type EndEvidence = {
   requestId?: string
   replayed?: true
   completedAt?: string
+  message?: string | null
 }
 
 /** Settle only the prompt that still owns the turn. Unmatched replay evidence leaves it eligible for a later end. */
@@ -81,8 +94,9 @@ export function finishManagedTurn(
     } else {
       if (starts.length > 1 || (replayedAt !== undefined && replayedAt < attempt.at)) continue
     }
-    stmt(db, `UPDATE managed_attempts SET outcome = ?,
-      message_seq = CASE WHEN ? THEN message_seq ELSE NULL END WHERE id = ?`).run(outcome, retryRecovery ? 1 : 0, attempt.id)
+    stmt(db, `UPDATE managed_attempts SET outcome = ?, failure = ?,
+      message_seq = CASE WHEN ? THEN message_seq ELSE NULL END WHERE id = ?`)
+      .run(outcome, outcome === 'failed' ? failureText(evidence.message) : null, retryRecovery ? 1 : 0, attempt.id)
     if (onSettled) afterCommit(db, () => onSettled(attempt.agentId, runId))
   }
 }
@@ -92,12 +106,23 @@ type HistoryRow = Omit<ManagedAttempt, 'sessionLink'> & {
   nativeRef: string | null
   afterSeq?: number | null
   notDispatched?: number
+  folder?: string
+  folderId?: string | null
+  attemptRunId?: string | null
+  attemptProvider?: Provider | null
+  attemptModel?: string | null
+  failure?: string | null
 }
 
-function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject | null, portfolio = false): HistoryRow[] {
+export type PortfolioMode = 'status' | 'details' | 'investigate'
+
+function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject | null, portfolio?: PortfolioMode) {
   if (project === null) return []
   return stmt(db, `SELECT a.id, a.at, a.trigger, a.outcome, r.id AS runId, r.provider, r.native_ref AS nativeRef
-    ${portfolio ? ', a.after_seq IS NULL AS notDispatched, CASE WHEN a.folder = r.folder THEN a.after_seq END AS afterSeq' : ''}
+    ${portfolio ? ', a.after_seq IS NULL AS notDispatched' : ''}
+    ${portfolio === 'investigate' ? ', a.provider AS attemptProvider, a.model AS attemptModel' : ''}
+    ${portfolio && portfolio !== 'status' ? `, CASE WHEN a.folder = r.folder THEN a.after_seq END AS afterSeq,
+      a.folder, a.folder_id AS folderId, a.run_id AS attemptRunId, a.failure` : ''}
     FROM managed_attempts a LEFT JOIN runs r ON r.id = a.run_id AND (?2 IS NULL OR r.folder = ?2)
     WHERE a.agent_id = ?1 AND (?2 IS NULL OR (a.folder = ?2 AND a.folder_id = ?3)) ORDER BY a.rowid DESC LIMIT ?4`)
     .all(agentId, project?.folder ?? null, project?.folderId ?? null, HISTORY_LIMIT) as HistoryRow[]
@@ -115,13 +140,28 @@ export function managedHistory(db: DatabaseSync, agentId: string, preparing: str
   return historyRows(db, agentId, project).map(row => attempt(row, preparing))
 }
 
-export function managedPortfolioHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, metrics = true) {
-  return historyRows(db, agentId, undefined, true).map(row => {
+type LegacyFailure = { at: number; error: string; folder: string; folderId?: string; runId: string | null }
+
+export function managedPortfolioHistory(
+  db: DatabaseSync, agentId: string, preparing: string | undefined, mode: PortfolioMode, legacy?: LegacyFailure,
+) {
+  return historyRows(db, agentId, undefined, mode).map((row, index) => {
     const { afterSeq, runId, provider, nativeRef } = row
-    const turn = metrics && row.outcome === 'completed' && afterSeq != null && runId && provider && nativeRef
+    const turn = mode === 'details' && row.outcome === 'completed' && afterSeq != null && runId && provider && nativeRef
       ? managedTurn(db, runId, afterSeq, provider, nativeRef) : null
+    const failed = mode !== 'status' && row.outcome === 'failed'
+    let failure = failed ? row.failure : null
+    if (failed && failure === null && index === 0 && legacy?.at === row.at &&
+        legacy.folder === row.folder && (legacy.folderId ?? null) === row.folderId) {
+      // Before dispatch the attempt may have no run yet, or the binding may have dropped a refused first run.
+      if (legacy.runId === row.attemptRunId || (row.notDispatched && (!legacy.runId || !row.attemptRunId)))
+        failure = failureText(legacy.error)
+    }
     return {
       ...attempt(row, preparing),
+      ...(failed && { folder: row.folder }),
+      ...(failed && mode === 'investigate' && { folderId: row.folderId, attemptProvider: row.attemptProvider, attemptModel: row.attemptModel }),
+      ...(failure && { failure }),
       // A busy conversation can be linked before it refuses a new check.
       ...(row.notDispatched ? { notDispatched: true as const } : {}),
       activeMs: turn?.activeMs ?? null,

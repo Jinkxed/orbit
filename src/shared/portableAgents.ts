@@ -37,7 +37,14 @@ export type DraftList = {
     /** The current conversation can outlive ten quiet checks. */
     runId?: string | null
     needsApproval?: boolean
-    history: (ManagedAttempt & { notDispatched?: true; costUsd: number | null; activeMs: number | null })[]
+    history: (ManagedAttempt & {
+      /** The failed attempt's own project and, when available, its reason. */
+      folder?: string
+      failure?: string
+      notDispatched?: true
+      costUsd: number | null
+      activeMs: number | null
+    })[]
   }>
 }
 export type { PortableBridge } from './agentBridge'

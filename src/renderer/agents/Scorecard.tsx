@@ -1,6 +1,7 @@
 import { Button, Input, Table, Text } from '@orbit/design-system'
 import { ArrowDown, ArrowUp, ArrowUpDown, Clock3, Folder, SlidersHorizontal, Check, Circle } from 'lucide-react'
 import { useState } from 'react'
+import { FailureDetails, type useInvestigation } from './FailureDetails'
 import { ManagedRunHistory } from './ManagedRunHistory'
 import { folderName } from '../../shared/folders'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
@@ -100,15 +101,20 @@ export function Assumptions({ rows, controls }: { rows: Summary[]; controls: Con
   </>
 }
 
-export function AgentSummary({ row, controls, timeZone, schedule, openRun, assumptions }: {
+export function AgentSummary({ row, controls, timeZone, schedule, openRun, assumptions, investigation, failureId, showFailure }: {
+  investigation: ReturnType<typeof useInvestigation>; failureId?: string; showFailure(id: string): void
   row: Summary; controls: Controls; timeZone: string; schedule: string; openRun(id: string): void; assumptions(): void
 }) {
   const { snapshot, draft } = row
   const [expanded, expand] = useState(false)
   if (!draft) return null
+  const selected = failureId ? snapshot?.history.find(a => a.id === failureId) : snapshot?.history[0]
+  const failure = selected?.outcome === 'failed' ? selected : undefined
   const instructions = draft.definition.instructions
   const long = instructions.length > 155 || instructions.split('\n').length > 3
   return <>
+    {snapshot && failure && <FailureDetails draft={draft} snapshot={snapshot} attempt={failure}
+      timeZone={timeZone} investigation={investigation} />}
     <div className={styles.identity}>
       {snapshot && <div className={styles.context}>
         <span style={{ color: HOST_COLOR[snapshot.provider] }} title={HOST[snapshot.provider]}><HostMark provider={snapshot.provider} size={14} /></span>
@@ -141,6 +147,7 @@ export function AgentSummary({ row, controls, timeZone, schedule, openRun, assum
         </div>
       </section>
       <ManagedRunHistory state={{ history: snapshot.history, timeZone, lastAt: null, lastAttempt: null }} openRun={openRun}
+        showFailure={showFailure} failureId={failure?.id}
         review={(id, date) => {
           const attempt = row.attempts.find(a => a.id === id && a.outcome === 'completed')
           if (!attempt) return null

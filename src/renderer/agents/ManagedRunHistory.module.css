@@ -35,3 +35,12 @@
   font-size: var(--type-body-xs-size);
 }
 .date svg { color: var(--fg-tertiary); }
+.failed {
+  background: none;
+  padding: 0;
+  border: 0;
+  color: var(--status-needs-you);
+  font: inherit;
+  cursor: pointer;
+}
+.failed:hover, .failed[aria-pressed=true] { text-decoration: underline; text-underline-offset: 2px; }

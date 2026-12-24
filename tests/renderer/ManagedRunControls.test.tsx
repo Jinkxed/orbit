@@ -24,7 +24,7 @@ function setup(instructions: string, binding: ManagedState['binding'] = null) {
   }
   const api: ManagedBridge = {
     conversation: vi.fn(), answer: vi.fn(), state: vi.fn(async () => state), chooseFolder: vi.fn(),
-    reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
+    reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
   const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn<OrbitBridge['onChange']>(() => () => {}) }
   const rendered = render(<ManagedRunControls {...props} />)

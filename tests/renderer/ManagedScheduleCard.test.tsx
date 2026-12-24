@@ -29,7 +29,7 @@ function mount(drafts = [draft]) {
     conversation: vi.fn(async () => ({ ...conversation })),
     state: vi.fn(async () => ({ ...state })),
     answer: vi.fn(async () => {}),
-    chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => project), configure: vi.fn(async () => {}), schedule: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
+    chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => project), configure: vi.fn(async () => {}), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
   const bar = document.createElement('div')
   const { container } = render(<ManagedScheduleCard reviewSlot={bar} api={api} runId="run" openRun={vi.fn()} onChange={(listener) => {

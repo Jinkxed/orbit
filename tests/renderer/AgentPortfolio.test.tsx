@@ -67,13 +67,14 @@ function mount() {
   }
   const standing = { agents: [external], problems: [] }
   const onGoTo = vi.fn()
+  const investigation = vi.fn(async () => {})
   const byRun = new Map<string, OutsideRow>()
   const managedWork = { active: new Map<string, outside.SessionFamily>(), running: [] }
   const view = (focus?: { key: string }, at = now) => <Agents bridge={bridge} timeZone="America/New_York" focus={focus ?? null}
-    standing={standing}
+    standing={standing} onInvestigate={investigation}
     errors={[]} running={[]} now={at} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={onGoTo} byRun={byRun} managedWork={managedWork} />
   const { rerender } = render(view())
-  return { list, data, onGoTo, byRun, managedWork, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
+  return { list, data, onGoTo, investigation, byRun, managedWork, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
 }
 
 it('combines Home filters, reviews only results since local Monday and recalculates with local assumptions', async () => {
@@ -438,4 +439,65 @@ it('keeps a refused check out of runs and opens a live conversation during revis
   expect(screen.getByText('Review revision')).toBeVisible()
   fireEvent.click(screen.getByText('Open session'))
   expect(onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'older' } })
+})
+
+it('opens a failure without a session, starts a separate diagnosis and keeps the chosen attempt distinct', async () => {
+  const { data, investigation, emit, list, onGoTo } = mount()
+  await screen.findByText('Reviewer')
+  const agent = data.portfolio!.a!
+  agent.history = [
+    { ...attempt, outcome: 'failed', runId: null, notDispatched: true, folder: snapshot.folder,
+      failure: 'The selected model is unavailable.' },
+    { ...attempt, id: 'earlier', trigger: 'manual', at: monday - 1, outcome: 'failed',
+      folder: '/Projects/River', failure: 'Upload refused.', sessionLink: 'orbit://session/codex/earlier' },
+  ]
+  await emit({ kind: 'managed', agentId: 'a' })
+  const card = within(screen.getByRole('listitem', { name: 'Reviewer' }))
+  fireEvent.click(card.getByRole('button', { name: /^Failed/ }))
+  const details = () => within(screen.getByRole('region', { name: 'Failure details' }))
+  expect(details().getByText('The selected model is unavailable.')).toBeVisible()
+  expect(details().getByRole('heading', { name: 'Failed' })).toBeVisible()
+  expect(details().queryByText(/test-model/)).toBeNull()
+  expect(investigation).not.toHaveBeenCalled()
+  const pending = deferred()
+  investigation.mockReturnValueOnce(pending.promise)
+  const investigate = () => details().getByRole('button', { name: 'Investigate' })
+  await act(async () => fireEvent.click(investigate()))
+  fireEvent.click(screen.getByRole('button', { name: /Failed manual run/ }))
+  fireEvent.click(card.getByRole('button', { name: /^Failed/ }))
+  expect(details().getByRole('button')).toBeDisabled()
+  expect(investigation).toHaveBeenCalledTimes(1)
+  expect(investigation).toHaveBeenCalledWith({ id: 'a', revision: 1 }, 'one')
+  await act(async () => pending.reject(new Error('Cannot start this model.')))
+  expect(details().getByRole('alert')).toHaveTextContent('Cannot start this model.')
+  fireEvent.click(screen.getByRole('button', { name: /Failed manual run/ }))
+  expect(details().queryByRole('alert')).toBeNull()
+  expect(details().getByText('Upload refused.')).toBeVisible()
+  await act(async () => fireEvent.click(investigate()))
+  expect(investigation).toHaveBeenLastCalledWith({ id: 'a', revision: 1 }, 'earlier')
+  fireEvent.click(card.getByRole('button', { name: /^Failed/ }))
+  expect(details().getByText('The selected model is unavailable.')).toBeVisible()
+  expect(onGoTo).not.toHaveBeenCalled()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a selected failure across new results and handles older failures with no saved error', async () => {
+  const { data, investigation, emit } = mount()
+  await screen.findByText('Reviewer')
+  data.portfolio!.a!.history.push({ ...attempt, id: 'previous', at: monday - 2, outcome: 'failed',
+    folder: snapshot.folder, notDispatched: true, sessionLink: 'orbit://session/codex/unrelated' })
+  await emit({ kind: 'managed', agentId: 'a' })
+  fireEvent.click(screen.getByText('Reviewer'))
+  expect(screen.queryByText('Investigate')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /Failed scheduled run/ }))
+  expect(screen.getByText(/didn’t record an error/)).toBeVisible()
+  await act(async () => fireEvent.click(screen.getByText('Investigate')))
+  expect(investigation).toHaveBeenCalledWith({ id: 'a', revision: 1 }, 'previous')
+  data.portfolio!.a!.history.unshift({ ...attempt, id: 'new', outcome: 'failed', failure: 'New failure' })
+  await emit({ kind: 'managed', agentId: 'a' })
+  const card = within(screen.getByRole('listitem', { name: 'Reviewer' }))
+  fireEvent.click(card.getByRole('button', { name: /^Failed/ }))
+  data.portfolio!.a!.history.unshift({ ...attempt, id: 'subsequent' })
+  await emit({ kind: 'managed', agentId: 'a' })
+  expect(screen.getByText('New failure')).toBeVisible()
 })

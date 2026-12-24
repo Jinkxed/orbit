@@ -237,6 +237,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Continue; the tab strip waits under it.
   const agents = useAgents()
   const startChoice = useStartingChoice()
+  const investigate = bridge.portable?.managed?.investigate
   const setup = setupState(agents.detected, agents.stored)
   const setupShown = setupPage(setup, agents.detected, agents.onboarded)
   const asking = setupShown !== null
@@ -1014,6 +1015,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       <AgentPortfolio
                         bridge={bridge}
                         onDraft={draftAgent}
+                        onInvestigate={investigate && (async (ref, id) => {
+                          openRun(await investigate(ref, id, startChoice))
+                        })}
                         standing={orbit.standing}
                         errors={orbit.standingErrors}
                         byRun={byRun}

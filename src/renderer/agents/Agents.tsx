@@ -1,3 +1,4 @@
+import { useInvestigation, type Investigate } from './FailureDetails'
 import { weekBounds } from '../../shared/schedule'
 import { groups, groupOf, groupOrder, sessionReader, type Group } from './overview'
 import type { AgentCards } from './cardState'
@@ -28,6 +29,7 @@ import styles from './Agents.module.css'
 const orbitMark = <OrbitManagedMark size={20} />
 
 export interface AgentsProps {
+  onInvestigate?: Investigate
   onDraft?: DraftMigration
   timeZone?: string
   bridge?: Pick<OrbitBridge, 'portable' | 'onChange'>
@@ -71,7 +73,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -92,7 +94,12 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
   const [roi, setROI] = useState(false)
-  const [selected, select] = useState<string | null>(null)
+  const [selected, select] = useState<{ id: string; attempt?: string } | null>(null)
+  const investigationAction = useInvestigation(onInvestigate)
+  const panelRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (panelRef.current) panelRef.current.scrollTop = 0
+  }, [selected])
   const [assumptions, showAssumptions] = useState(false)
   const start = useMemo(() => weekBounds(now, timeZone).start, [now, timeZone])
   const controls = useAssumptions(start)
@@ -147,9 +154,13 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   ]))
   const rows = [...drafts, ...byAgent.values()]
   const showingROI = roi && !reveal
-  const current = rows.find(row => row.id === selected)
+  const current = rows.find(row => row.id === selected?.id)
   const expanded = !!current || assumptions
-  const choose = useCallback((row: Summary) => { select(row.id); showAssumptions(false) }, [])
+  const choose = useCallback((row: Summary) => {
+    const latest = row.snapshot?.history[0]
+    select({ id: row.id, attempt: latest?.outcome === 'failed' ? latest.id : undefined })
+    showAssumptions(false)
+  }, [])
   const adjust = () => { select(null); setROI(true); showAssumptions(true) }
   const changeView = (v: string) => {
     select(null)
@@ -273,7 +284,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
         </div>
       </div>
       {!editing && (expanded ?
-        <aside className={`${panel.panel} ${styles.panel}`} aria-label={current?.name ?? 'Assumptions'} key={current?.id ?? 'assumptions'}>
+        <aside ref={panelRef} className={`${panel.panel} ${styles.panel}`} aria-label={current?.name ?? 'Assumptions'} key={current?.id ?? 'assumptions'}>
           <div className={`${panel.header} ${styles.panelHead}`}>
             {current?.external ? <HostMark provider={current.external.provider} size={16} /> :
               current ? orbitMark : <SlidersHorizontal size={16} />}
@@ -284,7 +295,8 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
           </div>
           {current ? <>
             {!current.external && <AgentSummary row={current} timeZone={timeZone} controls={controls} openRun={openRun}
-              schedule={scheduleLabel(list.localSchedules?.[current.id])} assumptions={adjust} />}
+              schedule={scheduleLabel(list.localSchedules?.[current.id])} assumptions={adjust}
+              investigation={investigationAction} failureId={selected?.attempt} showFailure={attempt => select({ id: current.id, attempt })} />}
             {current.external && <ul className={styles.rows}><AgentRow agent={current.external} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} onDraft={onDraft} summary={current} detail /></ul>}
             {current.external && <Text as="div" variant="body-sm" tone="secondary">Provider history includes activity only. Time saved and cost are unavailable.</Text>}
           </> : <Assumptions controls={controls} rows={drafts} />}

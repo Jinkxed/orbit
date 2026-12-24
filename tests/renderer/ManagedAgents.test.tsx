@@ -191,7 +191,7 @@ function localExecution(onRefresh?: () => Promise<void>) {
     reviewFolder: vi.fn(),
     configure: vi.fn(async () => {}),
     schedule: vi.fn(async () => {}),
-    runNow: vi.fn(async () => {}),
+    investigate: vi.fn(), runNow: vi.fn(async () => {}),
     resetSession: vi.fn(async () => {}),
   }
   return { state, managed, ...mount(managed, onRefresh) }

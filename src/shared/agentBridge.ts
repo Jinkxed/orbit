@@ -1,3 +1,4 @@
+import type { AgentChoice } from './types'
 import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
 import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, Revision, TestResult } from './portableAgents'
 
@@ -9,6 +10,7 @@ export interface ManagedBridge {
   reviewFolder(folder: string): Promise<ManagedProject>
   configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject?: ManagedProject): Promise<void>
   schedule(draft: Revision, token: string, enabled: boolean): Promise<void>
+  investigate(draft: Revision, attemptId: string, choice: AgentChoice): Promise<string>
   runNow(draft: Revision, token: string): Promise<void>
   resetSession(draft: Revision, token: string): Promise<void>
 }

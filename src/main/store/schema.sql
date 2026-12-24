@@ -110,7 +110,10 @@ CREATE TABLE IF NOT EXISTS managed_attempts (
   outcome TEXT NOT NULL,
   run_id TEXT,
   message_seq INTEGER,
-  after_seq INTEGER
+  after_seq INTEGER,
+  failure TEXT,
+  provider TEXT,
+  model TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_agent ON managed_attempts(agent_id);
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_cost ON managed_attempts(run_id) WHERE after_seq = 1 AND outcome = 'completed';

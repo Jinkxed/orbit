@@ -324,7 +324,7 @@ export interface IpcOptions {
   scanOutside?: () => Promise<unknown>
   sessions: SessionsDeps
   managed: {
-    runs: Pick<ManagedRuntime['runs'], 'configure' | 'listDetails' | 'resetSession' | 'runNow' | 'schedule' | 'state'>
+    runs: Pick<ManagedRuntime['runs'], 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'schedule' | 'state'>
     conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState'>
     portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list'>
     saveAgent: ManagedRuntime['saveAgent']
@@ -958,6 +958,7 @@ export function registerIpc(
     return managed.configure(ref, token, config, { folder: project.folder, folderId: project.folderId })
   })
   handle('orbit:managed:schedule', (_e, ref: Revision, token: unknown, enabled: unknown) => managed.schedule(ref, token, enabled))
+  handle('orbit:managed:investigate', (_e, ref: Revision, attemptId: string, choice: unknown) => managed.investigate(ref, attemptId, choice))
   handle('orbit:managed:run', (_e, ref: Revision, token: unknown) => managed.runNow(ref, token))
   handle('orbit:managed:reset', (_e, ref: Revision, token: unknown) => managed.resetSession(ref, token))
   const withModel = <T>(

@@ -3,6 +3,9 @@ import { START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
+  feature('managed-failure', 'Orbit', 'Investigate a failed agent run', 'failure error diagnosis troubleshoot recent runs', 'agents',
+    'See the recorded error and start a separate investigation session.', 'In Agents, choose Failed on an Orbit Managed card or in Recent runs, then Investigate.',
+    'Older attempts may have no recorded reason. Investigation does not retry the job.', 'review', ['managed-history', 'managed-schedule']),
   feature('navigation', 'Orbit', 'Customize navigation', 'general sidebar rail layout tabs icons', 'general',
     'Choose the top or left navigation and show text or icons.', 'Open Settings → General.',
     'The two layouts remember their label choices separately.', 'none', ['conversation-style']),

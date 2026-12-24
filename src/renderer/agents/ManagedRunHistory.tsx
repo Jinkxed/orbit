@@ -24,7 +24,9 @@ const LEGACY_OUTCOME: Record<NonNullable<ManagedState['lastAttempt']>, string> =
   interrupted: 'Interrupted',
 }
 
-export function ManagedRunHistory({ state, openRun, review }: {
+export function ManagedRunHistory({ state, openRun, review, showFailure, failureId }: {
+  showFailure?: (id: string) => void
+  failureId?: string
   state: Pick<ManagedState, 'history' | 'timeZone' | 'lastAt' | 'lastAttempt'>
   review?: (id: string, date: string) => ReactNode
   openRun?: (id: string) => void
@@ -57,7 +59,9 @@ export function ManagedRunHistory({ state, openRun, review }: {
               {review ? <span className={styles.date} title={source + ' · ' + OUTCOME[outcome] + ' · ' + date}>
                 {trigger === 'scheduled' ? <CalendarClock size={14} /> : <Play size={13} />}
                 <time dateTime={new Date(at).toISOString()}>{compact?.format(at)}</time>
-                {outcome !== 'completed' && <span>{OUTCOME[outcome]}</span>}
+                {outcome === 'failed' && showFailure ? <button className={styles.failed}
+                  aria-label={`Failed ${source.toLowerCase()} run on ${date}`} aria-pressed={id === failureId}
+                  onClick={() => showFailure(id)}>Failed</button> : outcome !== 'completed' && <span>{OUTCOME[outcome]}</span>}
               </span> : <div>
                 <Text variant="body-sm" tone="primary" as="div">{source} · {OUTCOME[outcome]}</Text>
                 <Text variant="body-sm" tone="secondary" as="div">

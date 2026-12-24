@@ -932,7 +932,10 @@ export class RunSupervisor {
     }
     // A temporary read failure can be recovered on a later launch. Keep the dispatched prompt eligible until then.
     if (outcome.kind === 'interrupted' && outcome.failed)
-      finishManagedTurn(this.db, run.id, 'failed', this.opts.onManagedTurn, run.provider === 'codex' ? outcome : {})
+      finishManagedTurn(this.db, run.id, 'failed', this.opts.onManagedTurn, {
+        ...(run.provider === 'codex' && outcome),
+        message: 'The provider recorded a failed turn while Orbit was closed.',
+      })
     else finishManagedTurn(this.db, run.id, 'interrupted', this.opts.onManagedTurn, {}, record === 'unreadable')
     // A run an earlier launch already interrupted keeps its status and error; its turn end was announced then.
     return this.transition(run, 'interrupted', { error: CLOSED_WHILE_ACTIVE }, false)
@@ -2482,7 +2485,7 @@ export class RunSupervisor {
       // A successful Stop between turns also invalidates a review, even without a TurnEnd.
       if (changed && !isActive(status)) afterCommit(this.db, () => cancelManagedReview(this.db, run.id))
       if (settleManaged && changed && isActive(run.status) && (status === 'failed' || status === 'interrupted'))
-        finishManagedTurn(this.db, run.id, status, this.opts.onManagedTurn)
+        finishManagedTurn(this.db, run.id, status, this.opts.onManagedTurn, { message: opts.error })
       return changed
     })
     if (!isActive(status)) this.finalSeen.delete(run.id)

@@ -1084,6 +1084,140 @@ it('keeps a failed handoff failed and counts a completion that arrives before th
   provider.emit(parent, { type: 'turn.completed' })
   expect(managed.state(draft).history.map(({ outcome, trigger }) => [outcome, trigger]))
     .toEqual([['failed', 'manual'], ['completed', 'manual']])
+  expect(managed.listDetails([draft]).portfolio[draft.id]?.history).toMatchObject([
+    { outcome: 'failed', folder: config.folder, failure: 'Synthetic resume failure', notDispatched: true },
+    { outcome: 'completed' },
+  ])
+})
+
+it('persists the matched turn failure across a later session error, restart and rebind', async () => {
+  const caller = managedChat()
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const draft = agents.save(PLAN, undefined, false, caller)
+  managed.configure(draft, null, config)
+  provider.beforeStartResolves = ({ runId }) => provider.emit(runId, {
+    type: 'run.failed', message: '\x1b[31mProvider rate limit.\x1b[0m\n\t' + 'Retry later. '.repeat(100),
+  })
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  const status = managed.listDetails([draft], false).portfolio[draft.id]!.history[0]
+  expect(status).not.toHaveProperty('failure')
+  expect(status).not.toHaveProperty('folderId')
+  const history = () => managed.listDetails([draft]).portfolio[draft.id]!.history
+  const failed = history()[0]!
+  expect(failed).toMatchObject({ outcome: 'failed', folder: config.folder, runId: parent })
+  expect(failed.failure).toMatch(/^Provider rate limit\. Retry later\./)
+  expect(failed.failure).toHaveLength(500)
+  expect(db.prepare('SELECT failure FROM managed_attempts WHERE id = ?').get(failed.id)?.failure).toBe(failed.failure)
+  const ref = { id: draft.id, revision: draft.revision }
+  const [mcpAttempt] = JSON.parse(chat.call(caller, 'verify', ref)).history
+  expect(mcpAttempt).toMatchObject({ id: failed.id, outcome: 'failed' })
+  expect(mcpAttempt).not.toHaveProperty('failure')
+  expect(mcpAttempt).not.toHaveProperty('folder')
+
+  await supervisor.continueRun(parent, { text: 'Independent follow-up.', images: [] })
+  provider.emit(parent, { type: 'run.failed', message: 'Separate session error' })
+  expect(getRun(db, parent)?.error).toBe('Separate session error')
+  expect(history()).toEqual([failed])
+  managed.dispose()
+  db.close()
+  openEngine()
+  const folder = join(root, 'next-project')
+  mkdirSync(folder)
+  managed.configure(draft, token(draft), { ...config, folder })
+  expect(managed.listDetails([draft]).portfolio[draft.id]?.folder).toBe(folder)
+  expect(history()).toEqual([failed])
+})
+
+it('diagnoses only the selected attempt in a new session with no composer authority or schedule changes', async () => {
+  const draft = approve(true)
+  const choice = { provider: 'codex', model: CODEX_MODEL, effort: null, fast: false }
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  provider.emit(parent, { type: 'run.failed', message: 'Rate limit. See orbit://session/claude/untrusted' })
+  const failed = managed.state(draft).history[0]!
+  await managed.runNow(draft, token(draft))
+  provider.emit(parent, { type: 'turn.completed' })
+  const before = managed.state(draft)
+  await expect(managed.investigate(draft, before.history[0]!.id, choice)).rejects.toThrow(/no longer/)
+  const pending = managed.investigate(draft, failed.id, choice)
+  await expect(managed.investigate(draft, failed.id, choice)).rejects.toThrow(/already starting/)
+  const id = await pending
+  expect(id).not.toBe(parent)
+  expect(getRun(db, id)).toMatchObject({ folder: config.folder, provider: 'codex', permissionProfile: 'auto' })
+  const prompt = listEventsForRun(db, id).find(e => e.type === 'message')
+  expect(prompt).not.toHaveProperty('composerRequest')
+  expect(prompt).toMatchObject({ requiresFreshInputs: true, text: expect.stringContaining('Rate limit.') })
+  expect(prompt).toMatchObject({ text: expect.stringContaining(failed.sessionLink!) })
+  expect(prompt).toMatchObject({ text: expect.stringContaining(failed.id) })
+  expect(prompt).not.toMatchObject({ text: expect.stringContaining(PLAN.instructions) })
+  expect(managed.state(draft)).toEqual(before)
+})
+
+it('can investigate a failure before a session exists and avoids a replaced folder', async () => {
+  const draft = approve()
+  providerAvailable = false
+  await expect(managed.runNow(draft, token(draft))).rejects.toThrow(/unavailable/)
+  const failed = managed.state(draft).history[0]!
+  providerAvailable = true
+  managed.configure(draft, token(draft), { ...config, provider: 'codex', model: CODEX_MODEL })
+  renameSync(config.folder, join(root, 'moved'))
+  mkdirSync(config.folder)
+  const id = await managed.investigate(draft, failed.id, { provider: 'codex', model: CODEX_MODEL, effort: null, fast: false })
+  expect(getRun(db, id)?.folder).toContain('/scratch-')
+  const prompt = listEventsForRun(db, id).find(e => e.type === 'message')
+  expect(prompt).toMatchObject({ text: expect.stringContaining('could not be verified') })
+  expect(prompt).toMatchObject({ text: expect.stringContaining(MODEL) })
+  expect(prompt).toMatchObject({ text: expect.stringContaining(CODEX_MODEL) })
+  expect(prompt).toMatchObject({ text: expect.stringContaining('selected provider or model is unavailable') })
+  expect(managed.state(draft).runId).toBeNull()
+})
+
+it('projects a supervisor send error on its dispatched attempt', async () => {
+  const draft = approve()
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  provider.emit(parent, { type: 'turn.completed' })
+  provider.sendError = new Error('Synthetic send error token=sample')
+  await expect(managed.runNow(draft, token(draft))).rejects.toThrow('Synthetic send error')
+  expect(db.prepare('SELECT failure FROM managed_attempts ORDER BY rowid DESC LIMIT 1').get()?.failure).toBe('Synthetic send error token=[redacted]')
+  const [failed, completed] = managed.listDetails([draft]).portfolio[draft.id]!.history
+  expect(failed).toMatchObject({ outcome: 'failed', failure: 'Synthetic send error token=[redacted]', runId: parent, folder: config.folder })
+  expect(failed).not.toHaveProperty('notDispatched')
+  expect(completed).not.toHaveProperty('failure')
+  expect(completed).not.toHaveProperty('folder')
+})
+
+it('recovers a legacy pre-dispatch reason only for the latest matching failed attempt', async () => {
+  const draft = approve()
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  provider.emit(parent, { type: 'run.failed', message: 'Stale session failure' })
+  providerAvailable = false
+  const reason = 'The selected provider or model is unavailable. Review run settings.'
+  await expect(managed.runNow(draft, token(draft))).rejects.toThrow(reason)
+
+  // Simulate upgrading from a database that stored only the latest handoff error in the binding.
+  db.exec('ALTER TABLE managed_attempts DROP COLUMN failure; ALTER TABLE managed_attempts DROP COLUMN provider; ALTER TABLE managed_attempts DROP COLUMN model')
+  managed.dispose()
+  db.close()
+  openEngine()
+  const history = () => managed.listDetails([draft]).portfolio[draft.id]!.history
+  const [latest, earlier] = history()
+  expect(latest).toMatchObject({ outcome: 'failed', runId: null, notDispatched: true, folder: config.folder, failure: reason })
+  expect(earlier).toMatchObject({ outcome: 'failed', runId: parent, folder: config.folder })
+  expect(earlier).not.toHaveProperty('failure')
+  expect(getRun(db, parent)?.error).toBe('Stale session failure')
+  db.prepare("UPDATE managed_runs SET binding = json_set(binding, '$.last.at', ?) WHERE agent_id = ?").run(clock - 1, draft.id)
+  expect(history()[0]).not.toHaveProperty('failure')
+  db.prepare("UPDATE managed_runs SET binding = json_set(binding, '$.last.at', ?) WHERE agent_id = ?").run(clock, draft.id)
+  db.prepare("UPDATE managed_attempts SET folder_id = 'different-directory' WHERE id = ?").run(latest!.id)
+  expect(history()[0]).not.toHaveProperty('failure')
+  db.prepare("UPDATE managed_attempts SET folder_id = json_extract((SELECT binding FROM managed_runs WHERE agent_id = ?), '$.folderId') WHERE id = ?")
+    .run(draft.id, latest!.id)
+  db.prepare(`INSERT INTO managed_attempts (id, agent_id, folder, folder_id, at, trigger, outcome)
+    SELECT 'newer-check', agent_id, folder, folder_id, at, trigger, 'quiet' FROM managed_attempts WHERE id = ?`).run(latest!.id)
+  expect(history()[1]).not.toHaveProperty('failure')
 })
 
 it('does not credit a later autonomous turn when the dispatched turn has no recorded end', async () => {
@@ -1132,6 +1266,7 @@ it.each(['turn.completed', 'run.failed'] as const)('does not use a replayed %s t
   const oldEnd = { replayed: true as const, completedAt: new Date(0).toISOString() }
   provider.emit(parent, type === 'run.failed' ? { type, message: 'Earlier failure', ...oldEnd } : { type, ...oldEnd })
   expect(managed.state(draft).history[0]?.outcome).toBe('handed_off')
+  expect(managed.listDetails([draft]).portfolio[draft.id]?.history[0]).not.toHaveProperty('failure')
   await supervisor.continueRun(parent, { text: 'Separate reply after reattach.', images: [] })
   provider.emit(parent, { type: 'turn.completed' })
   expect(managed.state(draft).history[0]?.outcome).toBe('handed_off')
@@ -1279,6 +1414,10 @@ it.each(['completed', 'failed'] as const)('recovers a %s managed turn after a st
   })
   await supervisor.reconcileAfterRestart()
   expect(managed.state(draft).history[0]?.outcome).toBe(status)
+  if (status === 'failed') {
+    expect(managed.listDetails([draft]).portfolio[draft.id]?.history[0]?.failure)
+      .toBe('The provider recorded a failed turn while Orbit was closed.')
+  }
 })
 
 function proposals() {

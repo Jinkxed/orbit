@@ -54,6 +54,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
       : latest.outcome === 'completed' ? 'Completed' : OUTCOME[latest.outcome]
   )
   const age = (at: number) => agoWords(new Date(at).toISOString(), now)
+  const signal = result + (when !== undefined ? ' · ' + age(when) : '')
   return <li ref={ref} className={styles.item} aria-label={row.name} data-land-key={row.id}>
     <div className={`${styles.card} ${styles.tile}`} data-state={group} data-selected={selected}>
       <div className={boardStyles.band}>
@@ -67,9 +68,12 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
       </div>
       <span className={styles.goal}>{draft.definition.instructions}</span>
       <div className={styles.summary}>
-        <span className={styles.signal} title={when !== undefined ? result + ' · ' + managedDate(when, timeZone) : undefined}>
-          {result}{when !== undefined && ' · ' + age(when)}
-        </span>
+        {result === 'Failed' && latest ? <button className={`${styles.signal} ${styles.failed}`}
+          title={'Show failure · ' + managedDate(latest.at, timeZone)} onClick={() => open(row)}>
+          {signal} <ArrowRight size={12} />
+        </button> : <span className={styles.signal} title={when !== undefined ? result + ' · ' + managedDate(when, timeZone) : undefined}>
+          {signal}
+        </span>}
         {snapshot.needsApproval ? <button className={styles.latest} onClick={() => edit(draft)}>
           Review revision <ArrowRight size={13} />
         </button> : row.partial ? <span>Partial history</span> : row.runs > 0 && <Headline row={row} controls={controls} />}

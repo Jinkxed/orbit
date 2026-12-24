@@ -385,3 +385,27 @@
   .workspace > .panel { width: min(100%, 390px); z-index: 1; box-shadow: var(--shadow-raised); }
   .scroll { margin-right: 34px; }
 }
+
+.failed {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  font: inherit;
+  background: none;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+.failed:hover { text-decoration: underline; text-underline-offset: 2px; }
+.failure {
+  display: grid;
+  gap: var(--gap-md);
+  border-left: 2px solid var(--status-needs-you);
+  padding-left: var(--padding-md);
+  line-height: 1.5;
+}
+.failureHead { display: flex; align-items: center; gap: var(--gap-md); flex-wrap: wrap; }
+.failure h3 { display: flex; align-items: center; gap: var(--gap-md); color: var(--status-needs-you); }
+.reason { user-select: text; }
+.failure .latest { font-size: var(--type-body-xs-size); }

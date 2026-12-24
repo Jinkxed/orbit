@@ -215,6 +215,7 @@ const orbit: OrbitBridge = {
       reviewFolder: (folder) => ipcRenderer.invoke('orbit:managed:reviewFolder', folder),
       configure: (ref, token, config, expectedProject) => ipcRenderer.invoke('orbit:managed:configure', ref, token, config, expectedProject),
       schedule: (ref, token, enabled) => ipcRenderer.invoke('orbit:managed:schedule', ref, token, enabled),
+      investigate: (ref, attemptId, choice) => ipcRenderer.invoke('orbit:managed:investigate', ref, attemptId, choice),
       runNow: (ref, token) => ipcRenderer.invoke('orbit:managed:run', ref, token),
       resetSession: (ref, token) => ipcRenderer.invoke('orbit:managed:reset', ref, token),
     },
