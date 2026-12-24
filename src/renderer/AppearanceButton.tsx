@@ -1,4 +1,4 @@
-import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, Text, ToggleGroup, useDropdown } from '@orbit/design-system'
+import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, Text, useDropdown } from '@orbit/design-system'
 import { ChevronDown, List, MessageSquare, Palette, Terminal } from 'lucide-react'
 import { memo, useId } from 'react'
 import type { OrbitBridge } from '../shared/types'
@@ -35,22 +35,13 @@ export const AppearanceButton = memo(function AppearanceButton({ settings }: Pro
 })
 
 const icons = { chat: MessageSquare, shell: Terminal, trace: List }
-const options = conversationStyles.map(({ id, label }) => {
-  const Icon = icons[id]
-  return { value: id, label, icon: <Icon /> }
-})
 
 function QuickAppearance({ settings }: Props) {
   const { levels, pick, error } = useAppearanceChoices(settings)
   return (
     <div className={styles.choices}>
       <Text variant="body-emphasis-md">Appearance</Text>
-      {levels.map(({ level, label, listed, chosen, shown }) => level === 'conversation' ? (
-        <div key={level} className={styles.conversation}>
-          <Text variant="body-sm" tone="secondary">{label}</Text>
-          <ToggleGroup aria-label={label} items={options} value={shown} onValueChange={id => pick(level, id)} />
-        </div>
-      ) : (
+      {levels.filter(({ level }) => level !== 'icon').map(({ level, label, listed, chosen, shown }) => (
         <label className={styles.row} key={level}>
           <Text variant="body-sm" tone="secondary" as="span">{label}</Text>
           <select value={chosen ?? shown} onChange={event => pick(level, event.target.value)}>

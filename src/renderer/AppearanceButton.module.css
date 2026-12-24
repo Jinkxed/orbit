@@ -1,27 +1,18 @@
 .panel {
-  width: 316px;
-}
-
-.choices,
-.conversation {
-  display: flex;
-  flex-direction: column;
-  gap: var(--padding-md);
+  width: 360px;
 }
 
 .choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--padding-md);
   padding: var(--padding-md) var(--padding-lg);
-}
-
-.conversation {
-  border-top: var(--border-width-thin) solid var(--border-primary);
-  padding-top: var(--padding-md);
-  gap: var(--padding-sm);
 }
 
 .row {
   display: grid;
-  grid-template-columns: 1fr 2fr;
+  grid-template-columns: 2fr 3fr;
+  gap: var(--gap-md);
   align-items: center;
 }
 
@@ -68,8 +59,4 @@
 .inline:has(:focus-visible),
 .row select:focus-visible {
   outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
-}
-
-.conversation [role='radio'] {
-  flex: 1;
 }
