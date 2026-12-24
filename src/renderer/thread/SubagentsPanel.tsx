@@ -173,8 +173,7 @@ export function SessionSubagents({
   if (!autoOpen && agents?.some((s) => s.status === 'working')) setAutoOpen(true)
   const hasSides = sides.length > 0 || pending !== null
   const hasAgents = !!agents && agents.length > 0
-  // Side sessions keep the order they were first listed in (the board lists them by activity), so rows do not swap
-  // places under the pointer as sessions work.
+  // Keep first-seen order within each group so activity updates do not swap rows under the pointer.
   const [family, setFamily] = useState(familyKey)
   const firstSeen = useRef(new Map<string, number>())
   if (family !== familyKey) {
@@ -299,8 +298,8 @@ export function SessionSubagents({
               {topSession && (
                 <SessionIcon title={rowTitle(topSession.row)} look={sideLook(topSession.ownPlacement)} current={selected === null} onClick={() => onOpen(null)} />
               )}
-              {[...side, ...subs.filter((row) => row.look === 'working' || row.id === selected)].map((row) => (
-                <SessionIcon key={row.id} title={row.title} look={row.look} detail={row.latestLine} current={selected === row.id} onClick={() => onOpen(row.id)} />
+              {railRows(groups, selected).map((row, index) => (
+                <SessionIcon key={row.id} title={row.title} look={row.look} detail={row.latestLine} current={selected === row.id} index={index} onClick={() => onOpen(row.id)} />
               ))}
             </nav>
           </div>
@@ -310,17 +309,29 @@ export function SessionSubagents({
   )
 }
 
-function SessionIcon({ title, look, detail, current, onClick }: Pick<PanelRow, 'title' | 'look'> & {
+/** Keep the panel's order and every side session, but only working or open subagents. */
+function railRows(groups: PanelGroup[], selected: string | null) {
+  const visible: PanelRow[] = []
+  for (const group of groups) {
+    for (const row of group.rows) {
+      if (row.id.startsWith(SIDE) || row.look === 'working' || row.id === selected) visible.push(row)
+    }
+  }
+  return visible
+}
+
+function SessionIcon({ title, look, detail, current, index, onClick }: Pick<PanelRow, 'title' | 'look'> & {
   detail?: string | null
   current: boolean
+  index?: number
   onClick(): void
 }) {
   const state = look === 'ready' ? detail ?? 'Idle' : look === 'ready_to_review' ? 'Idle · New output' : STATUS_LABEL[look]
   const label = `${title} · ${state}`
-  const { trigger, tooltip } = useHoverTooltip<HTMLButtonElement>(label, { placement: 'left', describes: false })
+  const { trigger, tooltip } = useHoverTooltip<HTMLButtonElement>(label, { placement: 'left', describes: false, triggerIndex: index })
   useEffect(() => {
     if (current) trigger.ref.current?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
-  }, [current, trigger.ref])
+  }, [current, index, trigger.ref])
   return (
     <button {...trigger} type="button" className={styles.icon} aria-label={label} aria-current={current || undefined} onClick={onClick}>
       <StatusIcon status={look} size={16} />

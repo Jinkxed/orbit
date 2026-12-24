@@ -352,6 +352,11 @@ describe('SessionSubagents', () => {
       // Side sessions carry the mark; subagents do not.
       expect(within(panel).getAllByRole('img', { name: 'Side session' })).toHaveLength(4)
       expect(within(panel).getByRole('button', { name: /^Survey/ })).not.toHaveTextContent('Side session')
+      fireEvent.click(within(panel).getByRole('button', { name: 'Hide side sessions and subagents' }))
+      const rail = within(screen.getByRole('navigation', { name: 'Side sessions and subagents' }))
+      expect(rail.getAllByRole('button').map(tooltipOf)).toEqual([
+        'Asks a question · Needs you', 'Runs the tests · Working', 'Survey · Working', 'Resting reply · Idle · New output', 'Closed out · Done',
+      ])
     })
 
     it('a side row shows that session in place of the top one; Session goes back; the one on screen is marked open', async () => {
@@ -447,7 +452,7 @@ describe('SessionSubagents', () => {
         <SessionSubagents bridge={bridge} session={SESSION} provider={null} topSession={topSession} sides={sides}
           activeSideId={activeSideId} onShowSession={onShowSession}>{SessionView(JOB)}</SessionSubagents>
       )
-      const { rerender } = render(view(SIDES, null))
+      const { rerender } = render(view(SIDES.toReversed(), null))
       fireEvent.click(screen.getByRole('button', { name: 'Hide side sessions' }))
       const rail = within(screen.getByRole('navigation', { name: 'Side sessions' }))
       const buttons = rail.getAllByRole('button')
@@ -457,6 +462,19 @@ describe('SessionSubagents', () => {
       expect(buttons[0]).toHaveAttribute('aria-current', 'true')
       fireEvent.click(buttons[2]!)
       expect(onShowSession).toHaveBeenCalledWith('c2')
+      rerender(view(SIDES, 'c2'))
+      const scroll = vi.fn()
+      buttons[2]!.scrollIntoView = scroll
+      const changed = [side('c3', 'Resting reply', place('working')), side('c2', 'Runs the tests', place('recent')), SIDES[0]!]
+      rerender(view(changed, 'c2'))
+      expect(rail.getAllByRole('button').map(tooltipOf)).toEqual([
+        'Parent task · Idle', 'Asks a question · Needs you', 'Resting reply · Working', 'Runs the tests · Idle',
+      ])
+      expect(rail.getAllByRole('button')[3]).toBe(buttons[2])
+      expect(buttons[2]).toHaveAttribute('aria-current', 'true')
+      expect(scroll).toHaveBeenCalledTimes(1)
+      rerender(view(changed.toReversed(), 'c2'))
+      expect(scroll).toHaveBeenCalledTimes(1)
       rerender(view([side('c2', 'Runs the tests', place('recent')), SIDES[0]!], 'c2'))
       expect(rail.getAllByRole('button')[2]).toBe(buttons[2])
       expect(buttons[2]).toHaveAttribute('aria-current', 'true')
@@ -464,6 +482,22 @@ describe('SessionSubagents', () => {
       fireEvent.click(buttons[0]!)
       expect(onShowSession).toHaveBeenLastCalledWith(null)
       expect(screen.getByRole('button', { name: 'Show side sessions' })).toBeInTheDocument()
+    })
+
+    it('moves an open tooltip with its icon when another session changes groups', () => {
+      const { bridge } = bridgeWith(() => [])
+      const view = (sides: typeof SIDES) => (
+        <SessionSubagents bridge={bridge} session={SESSION} provider={null} sides={sides} initialOpen={false}>{SessionView(JOB)}</SessionSubagents>
+      )
+      const { rerender } = render(view([SIDES[2]!, SIDES[1]!]))
+      const idle = screen.getByRole('button', { name: /Resting reply/ })
+      const bounds = vi.spyOn(idle, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 80, 24, 24))
+      fireEvent.mouseEnter(idle)
+      const tip = screen.getByRole('tooltip')
+      const top = parseFloat(tip.style.top)
+      bounds.mockReturnValue(new DOMRect(500, 54, 24, 24))
+      rerender(view([SIDES[2]!, side('c2', 'Runs the tests', place('recent'))]))
+      expect(parseFloat(tip.style.top)).toBe(top - 26)
     })
 
     it('keeps an open subagent in view across collapse and lets the parent icon return to the draft', async () => {

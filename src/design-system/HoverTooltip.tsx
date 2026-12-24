@@ -49,6 +49,8 @@ const SPACE = 8
 export interface HoverTooltipOptions {
   /** Prefer the space to the left for controls stacked along the right edge. */
   placement?: 'auto' | 'left'
+  /** Reposition an open tooltip when its trigger moves within a list. */
+  triggerIndex?: number
   /** How long the pointer rests before it opens. Focus opens it at once. */
   hoverDelayMs?: number
   /**
@@ -104,7 +106,7 @@ export function useHoverTooltip<T extends HTMLElement>(content: ReactNode, optio
 export function useHoverTooltip<T extends HTMLElement>(content: ReactNode, options?: HoverTooltipOptions): HoverTooltipState<FocusTrigger<T>>
 export function useHoverTooltip<T extends HTMLElement>(
   content: ReactNode,
-  { hoverDelayMs = 0, describes = true, focus = true, armWhenEmpty = false, placement }: HoverTooltipOptions = {},
+  { hoverDelayMs = 0, describes = true, focus = true, armWhenEmpty = false, placement, triggerIndex }: HoverTooltipOptions = {},
 ): HoverTooltipState<PointerTrigger<T> | FocusTrigger<T>> {
   const id = useId()
   const shown = content != null && content !== false
@@ -158,7 +160,7 @@ export function useHoverTooltip<T extends HTMLElement>(
     const top = below + tip.height > window.innerHeight - SPACE ? trigger.top - SPACE - tip.height : below
     const left = Math.min(Math.max(trigger.left, SPACE), window.innerWidth - tip.width - SPACE)
     setPlace({ top, left })
-  }, [visible, content, placement])
+  }, [visible, content, placement, triggerIndex])
 
   // A fixed tooltip would drift from a trigger that scrolls; listened for only while one shows or is about to.
   useEffect(() => {
