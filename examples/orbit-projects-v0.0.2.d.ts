@@ -7,8 +7,18 @@ export type Snapshot = {
   families: Array<{
     root: string
     openTarget: string
+    openLabel?: string
+    waitingLabel?: string | undefined
+    stepLine?: string | undefined
     members: Array<{ ref: string; title: string; provider: string }>
   }>
+}
+export type CardChanges = { reset: Snapshot } | {
+  identity: Identity
+  revision: number
+  changed: Snapshot['families']
+  /** When supplied, replace the root order, dropping any roots no longer present. */
+  order?: string[]
 }
 export type Destination =
   | { primary: string; directProjectId: null }
@@ -50,6 +60,10 @@ export type ProjectCall =
   | [method: 'changeConnection']
   /** Requires view.cache. Upsert an opaque string, or delete its key with null. */
   | [method: 'cache', input: { key: string; value: string | null }]
+  /** Requires sessions.changes. One pending wake per view. No card data in the wake. */
+  | [method: 'waitCards']
+  /** Requires sessions.changes. Returns CardChanges against the last delivered revision. */
+  | [method: 'cardChanges', input: { revision: number }]
   | [method: 'connect' | 'snapshot' | 'beginContext' | 'close']
   | [method: 'read' | 'contextRead', input: ConnectorRequest]
   | [method: 'save', input: SavedRecords]

@@ -5,12 +5,9 @@ import {
   type Capability, type CapabilityScope, type Evidence,
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
-import { linearPlugin } from '../../shared/plugins/catalog'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
-import { pluginKey } from '../../shared/plugins/install'
 import { PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
-import { isCliProvider, type CliProvider } from '../../shared/types'
-import { savedRoute } from '../plugins/connections'
+import { isCliProvider } from '../../shared/types'
 import type { CommandCatalog } from '../skills/catalog'
 import type { SitesHub } from '../sites'
 import { stmt } from '../store/db'
@@ -52,7 +49,7 @@ export interface DiscoverySources {
   sites?: () => SitesHub | undefined
 }
 
-function linearEvidence(db: DatabaseSync, provider: CliProvider, state: PluginDiscoveryState): Evidence {
+function linearEvidence(state: PluginDiscoveryState): Evidence {
   switch (state) {
     case 'available': return { access: 'setup', guidance: 'Available in Settings → Plugins. Review the release before installing.' }
     case 'disabled': return { access: 'setup', guidance: 'Disabled. Review the plugin in Settings → Plugins before enabling.' }
@@ -60,14 +57,7 @@ function linearEvidence(db: DatabaseSync, provider: CliProvider, state: PluginDi
     case 'installed': return { access: 'setup', guidance: 'Installed without connector access. Check the release and its permissions.' }
     case 'revoked': return { access: 'denied', guidance: 'Plugin approval was revoked. Stop and respect that decision.' }
     case 'setup': return { access: 'setup', guidance: 'Review the pending plugin setup in Settings → Plugins.' }
-    case 'enabled': {
-      try {
-        if (savedRoute(db, pluginKey(linearPlugin.source)).provider === provider) {
-          return { access: 'unverified', guidance: 'Plugin enabled. A saved connection still needs account and access verification in the Linear tab.' }
-        }
-      } catch { /* No usable saved route for this provider. */ }
-      return { access: 'unverified', guidance: 'Plugin enabled. Open the Linear tab to check the connection and account.' }
-    }
+    case 'enabled': return { access: 'unverified', guidance: 'Plugin enabled. Open the Linear tab to verify the connection and account for linked work.' }
   }
 }
 
@@ -128,13 +118,12 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
           }
           break
         case 'sites':
-        case 'connectors':
-          if (sources.sites?.()?.collectionHint?.(provider, id === 'connectors')) {
+          if (sources.sites?.()?.collectionHint?.(provider, false)) {
             return { access: 'unverified', guidance: 'Sites recently listed a collection for this provider. Verify account and access before use.' }
           }
           break
         case 'linear-projects':
-          if (sources.linear) return linearEvidence(db, provider, sources.linear())
+          if (sources.linear) return linearEvidence(sources.linear())
           break
       }
       return undefined

@@ -164,6 +164,7 @@ import { officialPluginState } from './plugins/discovery'
 import { PluginStore } from './store/plugins'
 import { smokePluginView } from './plugins/smoke'
 import { pluginKey } from '../shared/plugins/install'
+import { pluginCardEvents } from './plugins/cardUpdates'
 import { registerPluginSurfaces } from './plugins/surface'
 import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
@@ -956,6 +957,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         // even when no other change flushes the renderer's silent ids.
         const event = { kind: 'sessions' as const, runIds: [id] }
         board.changed(event)
+        cardEvents.changed(event)
         menuBar?.changed(event)
       },
       heldChanged: (runId) => {
@@ -1054,8 +1056,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const pluginRows = boardReader((only, ids) => boardRows(db, sources, {
     ...desktopRows(), only, runIds: only === 'runs' ? ids : undefined, outsideIds: only === 'outside' ? ids : undefined,
   }))
+  const cardEvents = pluginCardEvents(pluginRows.changed)
   invalidateSurfaceData = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
-    { db, rows: pluginRows.read, binary: codexBinary, claude: claudeConnector(() => installedClaudeBin(claudeChildEnv()), waitForView) })
+    { db, rows: pluginRows.read, onChange: cardEvents.subscribe, binary: codexBinary, claude: claudeConnector(() => installedClaudeBin(claudeChildEnv()), waitForView) })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
   // Its updates watch the board's rows and hear every broadcast change; its Agents entry is read again
   // when its run or its state changes.
@@ -1075,7 +1078,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // A Codex sign-in change (signed in, out, or as someone else) decides the dot again: the account may have its own dot.
   const stopBroadcasts = onBroadcast((e) => {
     board.changed(e)
-    pluginRows.changed(e)
+    cardEvents.changed(e)
     dotParts.onChange(e)
   })
   const stopAccountChanges = codexAdapter.onAccountChange(() => dotParts.accountChanged())

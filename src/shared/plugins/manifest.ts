@@ -36,7 +36,7 @@ export type PluginViewEntry =
   | { kind: 'tab'; theme: PluginTheme }
   | { kind: 'action'; theme: PluginTheme; token: string }
 
-export type ProjectMethod = 'connect' | 'changeConnection' | 'read' | 'snapshot' | 'save' | 'open' | 'external'
+export type ProjectMethod = 'connect' | 'changeConnection' | 'read' | 'snapshot' | 'waitCards' | 'cardChanges' | 'save' | 'open' | 'external'
   | 'beginContext' | 'contextRead' | 'labels' | 'compose' | 'close' | 'cache'
 
 export interface PluginApi {

@@ -4,6 +4,7 @@ import type { WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 import { openDb } from '../../../src/main/store/db'
 import { homePublications } from '../../../src/main/plugins/homeReferences'
+import { pluginCardEvents } from '../../../src/main/plugins/cardUpdates'
 import { projectActivation, type ProjectHost, type ProjectNavigation } from '../../../src/main/plugins/projects'
 import { redeemDraft } from '../../../src/main/plugins/drafts'
 import { createViewCache } from '../../../src/main/plugins/viewCache'
@@ -66,7 +67,7 @@ const rpc = vi.fn(async (method: string, { tool, arguments: args }: { tool: stri
 })
 
 const source = '1:2:sample'
-function fixture(claude?: ProjectHost['claude']) {
+function fixture(claude?: ProjectHost['claude'], onChange?: ProjectHost['onChange']) {
   identity = account
   approval = () => 'revision'
   businessCursor = 'initial'
@@ -79,7 +80,7 @@ function fixture(claude?: ProjectHost['claude']) {
   const choose = vi.fn(async () => 0)
   const rows = vi.fn(() => [outsideRow({ id: 'conversation' })])
   const binary = vi.fn(async (): Promise<string | null> => 'fixture')
-  const host = { db, claude, rows, binary }
+  const host = { db, claude, rows, binary, onChange }
   const navigation: ProjectNavigation = new Map()
   const home = homePublications(undefined, () => true, () => {})
   const notices: ProjectNotice[] = []
@@ -353,4 +354,147 @@ it('discards cached pages after an unavailable connection even if the same accou
     expect(await restored.call('connect', undefined)).toHaveProperty('viewCache', {})
     restored.dispose()
   } finally { db.close() }
+})
+
+it('coalesces card wakes, patches the last delivered view and recovers missed revisions', async () => {
+  const mark = vi.fn()
+  const { changed: wake, subscribe } = pluginCardEvents(mark)
+  const stop = vi.fn()
+  const { db, rows, activate } = fixture(undefined, callback => {
+    const unsubscribe = subscribe(callback)
+    return () => { unsubscribe(); stop() }
+  })
+  const view = activate()
+  const original = Array.from({length: 100}, (_, index) => outsideRow({ id: 'example-' + index }))
+  rows.mockReturnValue(original)
+  try {
+    const connection = await view.call('connect', undefined) as Connection
+    expect(connection.capabilities).toContain('sessions.changes')
+    const { revision, families } = connection.sessions
+    const providerCalls = rpc.mock.calls.length
+    wake({ kind: 'dot' })
+    expect(mark).not.toHaveBeenCalled()
+    const wait = view.call('waitCards', undefined)
+    await expect(view.call('waitCards', undefined)).rejects.toThrow('conflict')
+    for (let i = 0; i < 20; i++) wake({ kind:'outside', outsideIds:['example-1'] })
+    expect(await wait).toBe(true)
+    expect(mark).toHaveBeenCalledTimes(20)
+    expect(rows).toHaveBeenCalledTimes(1)
+    const next = original.slice()
+    next[1] = { ...original[1]!, title: 'Changed' }
+    rows.mockReturnValue(next)
+    const patch = await view.call('cardChanges', {revision}) as { revision: number; changed: unknown[] }
+    expect(patch.changed).toHaveLength(1)
+    expect(patch.changed[0]).toMatchObject({root:families[1]!.root, members:[{title:'Changed'}]})
+    expect(patch).not.toHaveProperty('order')
+    expect(patch.revision).toBeGreaterThan(revision)
+    expect(await view.call('cardChanges', {revision})).toMatchObject({reset:{revision:patch.revision}})
+    expect(await view.call('cardChanges', {revision:patch.revision})).toMatchObject({changed:[]})
+    expect(rows).toHaveBeenCalledTimes(2)
+    expect(rpc).toHaveBeenCalledTimes(providerCalls)
+    rows.mockReturnValue([original[0]!])
+    wake({kind:'outside', outsideIds:original.slice(1).map(row => row.id)})
+    expect(await view.call('waitCards', undefined)).toBe(true)
+    expect(await view.call('cardChanges', {revision:patch.revision})).toMatchObject({changed:[],order:[families[0]!.root]})
+    const waiting = view.call('waitCards', undefined)
+    view.dispose()
+    await expect(waiting).rejects.toThrow('denied')
+    expect(stop).toHaveBeenCalledTimes(1)
+  } finally { view.dispose(); db.close() }
+})
+
+it('verifies an idle account before further delivery without rebuilding the board', async () => {
+  const { db, rows, activate } = fixture(undefined, () => () => {})
+  const view = activate()
+  try {
+    const { sessions } = await view.call('connect', undefined) as Connection
+    vi.useFakeTimers()
+    const wait = view.call('waitCards', undefined)
+    await vi.advanceTimersByTimeAsync(60_001)
+    expect(await wait).toBe(true)
+    expect(rows).toHaveBeenCalledTimes(1)
+    identity = { ...account, userId: randomUUID() }
+    await expect(view.call('cardChanges', {revision:sessions.revision})).rejects.toThrow('denied')
+    expect(rows).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers(); view.dispose(); db.close() }
+})
+
+it('rechecks quiet accounts without reading cards and reprojects after a clock rollback', async () => {
+  const { db, rows, activate } = fixture(undefined, () => () => {})
+  const view = activate()
+  try {
+    const { sessions } = await view.call('connect', undefined) as Connection
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 61_000)
+    const input = { revision: sessions.revision }
+    expect(await view.call('cardChanges', input)).toMatchObject({ changed: [] })
+    expect(rows).toHaveBeenCalledTimes(1)
+    vi.setSystemTime(Date.now() - 62_000)
+    await view.call('read', { operation: 'get_name', args: {} })
+    await view.call('cardChanges', input)
+    expect(rows).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers(); view.dispose(); db.close() }
+})
+
+it('loads receipts only for new run rows and reloads account visibility when link revisions change', async () => {
+  const { db, rows, activate } = fixture(undefined, () => () => {})
+  const view = activate()
+  const run = outsideRow({ id: 'launch', kind: 'run' })
+  const other = outsideRow({ id: 'other' })
+  rows.mockReturnValue([run, other])
+  const prepare = vi.spyOn(db, 'prepare')
+  const reads = (table: string) => prepare.mock.calls.filter(([sql]) => sql.includes(table))
+  try {
+    const { sessions } = await view.call('connect', undefined) as Connection
+    const root = sessions.families[0]!.root
+    expect(reads('FROM plugin_launches')).toHaveLength(1)
+    expect(reads('SELECT payload FROM plugin_records')).toHaveLength(1)
+    prepare.mockClear()
+    rows.mockReturnValue([run, { ...other, title: 'Changed' }])
+    await view.call('snapshot', undefined)
+    expect(reads('FROM plugin_launches')).toHaveLength(0)
+    expect(reads('SELECT payload FROM plugin_records')).toHaveLength(0)
+    db.prepare('INSERT INTO plugin_records VALUES (?,?,?,?,?,?)')
+      .run(source, source, 'different', 'other', 1, JSON.stringify({ book: { entries: { [root]: {} } } }))
+    const next = await view.call('snapshot', undefined) as Connection['sessions']
+    expect(next.families.map(family => family.root)).not.toContain(root)
+    expect(next.families).toHaveLength(1)
+  } finally { prepare.mockRestore(); view.dispose(); db.close() }
+})
+
+it('does not signal the timing of activity excluded by another account', async () => {
+  const mark = vi.fn()
+  const events = pluginCardEvents(mark)
+  const { db, rows, activate } = fixture(undefined, events.subscribe)
+  const view = activate()
+  try {
+    db.prepare('INSERT INTO plugin_records VALUES (?,?,?,?,?,?)')
+      .run(source, source, 'other', 'foreign', 1, JSON.stringify({ book: { entries: {} } }))
+    await view.call('connect', undefined)
+    vi.useFakeTimers()
+    const resolved = vi.fn()
+    const wait = view.call('waitCards', undefined).then(resolved)
+    const heartbeat = { kind: 'sessions' as const, runIds: ['launch'] }
+    events.changed(heartbeat)
+    expect(mark).toHaveBeenCalledWith(heartbeat)
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(resolved).not.toHaveBeenCalled()
+    expect(rows).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await wait
+    expect(resolved).toHaveBeenCalledOnce()
+    events.changed({kind:'sessions', runIds:['second'], heartbeatIds:['launch']})
+    expect(mark).toHaveBeenLastCalledWith({kind:'sessions', runIds:['second']})
+    // The first request consumes the dirty flag. The second is quiet.
+    for (let i = 0; i < 2; i++) {
+      const delivered = vi.fn()
+      const read = view.call('cardChanges', {revision:1}).then(delivered)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(delivered).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await read
+      expect(delivered).toHaveBeenCalledOnce()
+    }
+    expect(rows).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers(); view.dispose(); db.close() }
 })

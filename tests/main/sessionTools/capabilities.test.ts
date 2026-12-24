@@ -41,6 +41,7 @@ describe('capability registry', () => {
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
+    ['link a session to a Linear issue', 'linear-projects'], ['tracker operations', 'connectors'],
     ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
@@ -114,9 +115,15 @@ describe('capability registry', () => {
       expect(JSON.parse(sessionCapabilities(db, lead.id, { id: 'request_orbit_restart' }, exposed, { updater })).matches[0].access).toBe('setup')
       expect(updater).toHaveBeenCalledTimes(3)
       recordTrackerRefusal(db, 'codex', 'lead')
-      const topic = sessionCapabilities(db, child.id, { topic: 'create a Linear issue' }, exposed, {})
-      expect(JSON.parse(topic).note).toContain('stop the tracker operation')
-      expect(JSON.parse(topic).matches.map((m: { id: string }) => m.id)).not.toContain('connectors')
+      const topic = JSON.parse(sessionCapabilities(db, child.id, { topic: 'create a Linear issue', alternatives: true }, exposed, {}))
+      expect(topic.note).toContain('stop the tracker operation')
+      for (const id of ['connectors', 'linear-projects']) {
+        expect(topic.matches).not.toContainEqual(expect.objectContaining({ id }))
+      }
+      const plugin = JSON.parse(sessionCapabilities(db, child.id, { id: 'linear-projects', alternatives: true }, exposed, {}))
+      expect(plugin.note).toContain('stop the tracker operation')
+      expect(plugin.matches).not.toContainEqual(expect.objectContaining({ id: 'linear-projects' }))
+      expect(plugin.matches).not.toContainEqual(expect.objectContaining({ id: 'connectors' }))
       for (const query of ['set a reminder about a Jira ticket', 'set a reminder to buy concert tickets']) {
         const mixed = JSON.parse(sessionCapabilities(db, child.id, { topic: query }, exposed, {}))
         expect(mixed.matches).toContainEqual(expect.objectContaining({ id: 'set_reminder' }))
@@ -163,9 +170,21 @@ describe('capability registry', () => {
       expect(lookup('chrome').access).toBe('denied')
       expect(lookup('skills').access).toBe('unverified')
       expect(skillHint).toHaveBeenCalledWith(id, 'codex', folder)
-      expect(lookup('linear-projects').access).toBe('setup')
+      reads.mockClear()
+      expect(lookup('linear-projects')).toMatchObject({ access: 'setup', guidance: expect.stringContaining('Settings → Plugins') })
+      const setupReads = reads.mock.calls.slice()
+      reads.mockClear()
       linear.mockReturnValue('enabled')
-      expect(lookup('linear-projects').access).toBe('unverified')
+      expect(lookup('linear-projects')).toMatchObject({
+        access: 'unverified', guidance: expect.stringContaining('Linear tab to verify the connection and account'),
+        limitation: expect.stringContaining('For tracker operations, check this session’s provider tools'),
+      })
+      expect(reads.mock.calls).toEqual(setupReads)
+      expect(scans).not.toHaveBeenCalled()
+      expect(lookup('connectors')).toMatchObject({
+        access: 'unverified', guidance: expect.stringContaining('this session’s provider tools and tool search'),
+      })
+      expect(sites).not.toHaveBeenCalled()
       linear.mockReturnValue('revoked')
       expect(lookup('linear-projects').access).toBe('denied')
       expect(lookup('tracker_permissions')).toMatchObject({ access: 'available', approval: 'none' })

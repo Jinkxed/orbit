@@ -103,6 +103,8 @@ In `plugins/linear/src/orbit/`, see `reader.ts` for bounded reads, `records.ts` 
 | `connect` | No input. Returns `provider` (`codex` or `claude`), identity, sessions, record revision, book, optional preferences and anchor, and capabilities. A tab with `view.cache` receives `viewCache`. A Home action supplies `sessionRef`. A return from a session can supply a one-use `returnKey`. |
 | `changeConnection` | No input. Call from a user gesture in the tab when `connections.change` is advertised. Orbit owns the chooser. Results are `unchanged`, `unavailable` or `changed`. A change replaces the view. |
 | `cache` | With `view.cache`, pass `{ key, value }` to upsert a serialized string or delete the key with `null`. Returns `true` for an accepted write or delete and `false` for an invalid or oversized entry. |
+| `waitCards` | With `sessions.changes`, leave one call pending while visible. It resolves to `true` on a board change, a placement deadline or a periodic account check. An installation with records from multiple accounts wakes on a fixed schedule so activity times stay private. No session data is returned. |
+| `cardChanges` | With `sessions.changes`, pass `{ revision }` from the last update. Replace the families in `changed` by root. If `order` is present it is the complete ordered list of surviving roots. On `reset`, replace the entire snapshot. Check identity on every reply. |
 | `snapshot` | No input. Returns the current session families with their own revision. Use a family’s `root` for links and labels. Members include individual refs. |
 | `read` | `{ operation, args }` with the unprefixed operation name. Returns only projected fields. Continue a page by adding its one-use token to `args.cursor` on the same query. |
 | `save` | `{ revision, book: { entries }, preferences?, anchor? }` returns the new numeric record revision. See the rules below. |
@@ -119,6 +121,12 @@ Call it promptly. A second action requires another gesture. Dispose subscription
 replies. Bound concurrency below the host ceiling of 16 in-flight calls and leave room for user actions.
 
 ### Reuse tab data
+
+The optional card subscription uses the same approved card fields as the initial snapshot.
+Start with `connect`, wait for a wake, fetch one update and rearm the wait. While hidden, ignore
+late responses. On return, request changes with the last applied revision before waiting again.
+A full snapshot remains available for older hosts. Navigation and Send still verify the live
+target independently. See the [project scope and acceptance criteria](plugin-card-updates.md).
 
 After a verified tab connection, look for `view.cache` before using the optional `viewCache` dictionary or
 calling `cache`. Older hosts and Home actions omit the capability. The existing Projects grants cover it.
