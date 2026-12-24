@@ -72,49 +72,25 @@ struct MobileRoot: View {
                                filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
                                select: selectTab, showSettings: { showingSettings = true })
                     .id(browsing.tab)
-            } else if device.mode == .home, device.threadID == nil, let home = device.home {
-                Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
-                      collapsed: $browsing.collapsed, sideFilters: $browsing.sideFilters,
-                      showHistory: { explore = $0 }, tab: browsing.tab, select: selectTab) {
-                    showingSettings = true
-                }
-            } else {
-                HStack {
-                    if device.mode == .home {
-                        Button {
-                            device.backToHome()
-                        } label: {
-                            Label(browsing.tab.rawValue, systemImage: "chevron.left")
-                                .lineLimit(1).frame(minHeight: 44)
-                        }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
-                    } else {
-                        Text("Orbit").font(.headline)
-                    }
-                    Spacer()
-                    if let id = device.threadID, let page = device.session.page {
-                        if let completion = page.completion {
-                            ThreadCompletionButton(device: device, id: id, completion: completion,
-                                                   identifier: "thread.checkmark")
-                                .font(.title3)
+            } else if device.mode == .home, let home = device.home, browsing.tab == .home {
+                // Keep the actual scroll view (including its lazy row measurements) on the stack.
+                NavigationStack {
+                    board(home)
+                        .background(theme.canvas.ignoresSafeArea())
+                        .toolbar(.hidden, for: .navigationBar)
+                        .navigationDestination(isPresented: Binding(
+                            get: { device.threadID != nil },
+                            set: { if !$0 && device.threadID != nil { device.backToHome() } }
+                        )) {
+                            thread
+                                .background(theme.canvas.ignoresSafeArea())
+                                .toolbar(.hidden, for: .navigationBar)
                         }
-                        Button {
-                            explore = ExploreRoute(session: id)
-                        } label: {
-                            Image(systemName: "list.bullet.rectangle")
-                                .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel("Session details")
-                    }
-                    settingsButton
-                }.padding(.horizontal)
-                if device.session.page == nil {
-                    ProgressView("Opening session…").frame(maxHeight: .infinity)
-                } else {
-                    Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
-                        Task { await device.submit(action, shown: target) }
-                    }
-                    .modifier(SessionSwipe(back: device.backToHome))
-                    .id(device.threadID.map { Data($0.utf8) })
                 }
+            } else if device.mode == .home, device.threadID == nil, let home = device.home {
+                board(home)
+            } else {
+                thread
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -140,6 +116,55 @@ struct MobileRoot: View {
             MobileSettings(device: device, colorTheme: $colorTheme) {
                 device.forget()
                 browsing = HomeBrowsing()
+            }
+        }
+    }
+
+    private func board(_ home: HomePage) -> some View {
+        Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
+              collapsed: $browsing.collapsed, sideFilters: $browsing.sideFilters,
+              showHistory: { explore = $0 }, tab: browsing.tab, select: selectTab) {
+            showingSettings = true
+        }
+    }
+
+    private var thread: some View {
+        VStack(spacing: 0) {
+            HStack {
+                if device.mode == .home {
+                    Button {
+                        device.backToHome()
+                    } label: {
+                        Label(browsing.tab.rawValue, systemImage: "chevron.left")
+                            .lineLimit(1).frame(minHeight: 44)
+                    }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
+                } else {
+                    Text("Orbit").font(.headline)
+                }
+                Spacer()
+                if let id = device.threadID, let page = device.session.page {
+                    if let completion = page.completion {
+                        ThreadCompletionButton(device: device, id: id, completion: completion,
+                                               identifier: "thread.checkmark")
+                            .font(.title3)
+                    }
+                    Button {
+                        explore = ExploreRoute(session: id)
+                    } label: {
+                        Image(systemName: "list.bullet.rectangle")
+                            .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Session details")
+                }
+                settingsButton
+            }.padding(.horizontal)
+            if device.session.page == nil {
+                ProgressView("Opening session…").frame(maxHeight: .infinity)
+            } else {
+                Conversation(session: device.session, mode: device.mode, checking: device.checking) { action, target in
+                    Task { await device.submit(action, shown: target) }
+                }
+                .modifier(SessionSwipe(back: device.backToHome))
+                .id(device.threadID.map { Data($0.utf8) })
             }
         }
     }
@@ -378,6 +403,11 @@ private struct Lane {
     let stacks: [HomeStack]
 }
 
+private extension Device {
+    // While a conversation covers Home, its sends should not invalidate the list or start composer.
+    var boardBusy: Bool { threadID != nil || session.busy }
+}
+
 private struct Board: View {
     let device: Device
     let page: HomePage
@@ -393,11 +423,12 @@ private struct Board: View {
     @FocusState private var searching: Bool
     @FocusState private var editingStart: Bool
     @State private var nearbyOffset: Int?
+    @State private var restoredPosition = false
 
     private var showingSearch: Bool { tab == .search }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canLoadMore: Bool {
-        !device.session.busy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
+        !device.boardBusy && device.pendingStart == nil && device.session.pending == nil && !device.session.refreshNeeded
     }
 
     private var lanes: [Lane] {
@@ -418,7 +449,7 @@ private struct Board: View {
                     Text("Pinned").tag(true)
                 }
                 .pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 6)
-                .accessibilityIdentifier("home.sessions").disabled(device.session.busy)
+                .accessibilityIdentifier("home.sessions").disabled(device.boardBusy)
             }
             if !device.homeNotice.isEmpty {
                 Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
@@ -428,6 +459,9 @@ private struct Board: View {
             ScrollViewReader { proxy in
                 if query.isEmpty {
                     cards.onAppear {
+                        // A pop reappears with its exact offset. Only a new board needs the fallback.
+                        guard showingSearch || !restoredPosition else { return }
+                        restoredPosition = true
                         if let position { proxy.scrollTo(position.id, anchor: position.anchor) }
                     }
                 } else {
@@ -445,12 +479,14 @@ private struct Board: View {
                     if next == .search && showingSearch { searching = true }
                     else if next == .home && page.pinnedOnly { selectPins(false) }
                     else { select(next) }
-                }, showSettings: showSettings).disabled(device.session.busy)
+                }, showSettings: showSettings).disabled(device.boardBusy)
             }
         }
         // A completed card can move out of view before the Mac replies.
         .overlay(alignment: .top) {
-            SessionDoneFeedback(session: device.session, badge: true).padding(.top, 8)
+            if device.threadID == nil {
+                SessionDoneFeedback(session: device.session, badge: true).padding(.top, 8)
+            }
         }
         .onChange(of: page, initial: true) { _, page in
             // A lane may be collapsed or off screen when its last match disappears.
@@ -566,16 +602,18 @@ private struct Board: View {
     private func familyCard(_ stack: HomeStack) -> some View {
         let interactive = stack.primary != nil && query.isEmpty && !page.pinnedOnly
         let selected = interactive ? $sideFilters[stack.id] : .constant(.all)
-        return HomeFamilyCard(stack: stack, theme: theme, selection: selected, showToggle: interactive,
-                              openDisabled: device.session.busy || device.pendingStart != nil,
-                              draftStatus: device.draftStatus(for:), open: { card in
-            if position?.id != stack.id { position = (stack.id, .center) }
-            Task { await device.openThread(card.session) }
-        }, setPin: { card in
-            Task { await device.setPin(card) }
-        }, setCompletion: { card, completion, choice in
-            Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
-        })
+        return HomeDraftBadges(device: device, stack: stack) { badges in
+            HomeFamilyCard(stack: stack, theme: theme, selection: selected, showToggle: interactive,
+                           openDisabled: device.boardBusy || device.pendingStart != nil,
+                           draftStatus: { badges[$0.id] }, open: { card in
+                if position?.id != stack.id { position = (stack.id, .center) }
+                Task { await device.openThread(card.session) }
+            }, setPin: { card in
+                Task { await device.setPin(card) }
+            }, setCompletion: { card, completion, choice in
+                Task { await device.setSessionCompletion(completion, choice: choice, id: card.session, fromThread: false) }
+            })
+        }
     }
 
     private func openSearchResult(_ id: String, anchor: String?, current: @escaping () -> Bool) {
@@ -619,6 +657,33 @@ private struct Board: View {
         Task {
             if await device.showPinned(pinnedOnly) { position = nil }
         }
+    }
+}
+
+// Keep each visible family's height while a conversation covers the list.
+// Reading the live drafts here would redraw hidden cards on delivery updates.
+private struct HomeDraftBadges<Content: View>: View {
+    let device: Device
+    let stack: HomeStack
+    let content: ([Data: HomeDraftStatus]) -> Content
+    @State private var displayed: [Data: HomeDraftStatus] = [:]
+
+    private var current: [Data: HomeDraftStatus]? {
+        guard device.threadID == nil else { return nil }
+        var badges: [Data: HomeDraftStatus] = [:]
+        if let primary = stack.primary, let status = device.draftStatus(for: primary) { badges[primary.id] = status }
+        for child in stack.children {
+            if let status = device.draftStatus(for: child) { badges[child.id] = status }
+        }
+        return badges
+    }
+
+    var body: some View {
+        let badges = current
+        content(badges ?? displayed)
+            .onChange(of: badges, initial: true) { _, badges in
+                if let badges, badges != displayed { displayed = badges }
+            }
     }
 }
 
@@ -682,7 +747,7 @@ private struct StartComposer: View {
 
     var body: some View {
         let revision = draft.choices.revision
-        let locked = device.session.busy || device.pendingStart != nil
+        let locked = device.boardBusy || device.pendingStart != nil
         VStack(alignment: .leading, spacing: 4) {
             if needsTarget || editing || reviewingTarget {
                 // Keep dismissal reachable when the expanded editor leaves one row for options.
@@ -762,7 +827,7 @@ private struct StartComposer: View {
                     layout { modelAndEffort(pending) }
                 }
             }
-            .disabled(device.session.busy && pending == nil)
+            .disabled(device.boardBusy && pending == nil)
             HStack(spacing: 4) {
                 Label {
                     Text(verbatim: pending?.permissions ?? draft.choices.permissions)
@@ -777,7 +842,7 @@ private struct StartComposer: View {
                         Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).foregroundStyle(theme.secondary)
                         .accessibilityLabel("Discard draft").accessibilityIdentifier("home.discardDraft")
-                        .disabled(device.session.busy)
+                        .disabled(device.boardBusy)
                 }
             }
         }
@@ -919,7 +984,7 @@ private struct StartComposer: View {
     }
 
     @ViewBuilder private var recovery: some View {
-        if device.session.busy {
+        if device.boardBusy {
             ProgressView("Contacting Mac…").font(.footnote)
         } else {
             recoveryButton("Check delivery") { Task { await device.checkStartDelivery() } }
