@@ -2,6 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import styles from '../../src/renderer/board/Board.module.css'
 import { partitionCards } from '../../src/renderer/board/boardCards'
 import { savedLap, useVictoryLap } from '../../src/renderer/board/useVictoryLap'
 import { arrangeBoard, boardFamilies, EMPTY_LAYOUT } from '../../src/shared/board'
@@ -211,12 +212,42 @@ describe('Home Victory lap', () => {
     await waitFor(() => expect(next.previousElementSibling).toHaveAttribute('data-victory-lap'))
     const animation = findLap()!
     expect(animation.parentElement).toBe(list)
+    expect(animation.querySelector('[aria-label="Mark Harbor outline done"]')).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.animationEnd(animation)
+    expect(animation).toBeEmptyDOMElement()
+    expect(animation.nextElementSibling).toBe(next)
+    expect(animation).toHaveClass(styles.closing)
     fireEvent.animationEnd(animation)
     expect(list.firstElementChild).toBe(next)
     expect(findLap()).toBeNull()
   })
 
-  it('closes overlapping slots together so the second lap stays still', async () => {
+  it('keeps the slot until an undo from Previous work restores the live card', async () => {
+    const older = outsideRow({ id: 'next', firstMessage: 'Next ask', lastActivityAt: new Date(Date.now() - 60_000).toISOString() })
+    const bridge = createFixtureBridge({ outside: [top, older] })
+    render(<App bridge={bridge} />)
+    const next = await screen.findByRole('listitem', { name: 'Next ask' })
+    fireEvent.click(await doneButton())
+    const saved = await previousCard()
+    const animation = next.previousElementSibling!
+    expect(animation).toHaveAttribute('data-victory-lap')
+    const save = bridge.outside.setDone
+    let release!: () => void
+    vi.spyOn(bridge.outside, 'setDone').mockImplementationOnce((id, done) => new Promise((resolve) => {
+      release = () => resolve(save(id, done))
+    }))
+    fireEvent.click(within(saved).getByRole('button', { name: 'Mark Harbor outline done' }))
+    expect(next.previousElementSibling).toBe(animation)
+    await act(async () => release())
+    await waitFor(() => expect(next.previousElementSibling).toHaveAttribute('data-card-key', top.cardKey))
+    expect(animation).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['First', 'Second', 'separate'],
+    ['Second', 'First', 'separate'],
+    ['First', 'Second', 'batched'],
+  ])('closes adjacent slots together after %s then %s (%s updates)', async (a, b, updates) => {
     const outside = ['First', 'Second', 'Last'].map((name, i) => outsideRow({
       id: name, firstMessage: name, lastActivityAt: new Date(Date.now() - i * 60_000).toISOString(),
     }))
@@ -224,17 +255,42 @@ describe('Home Victory lap', () => {
     render(<App bridge={bridge} />)
     const last = await screen.findByRole('listitem', { name: 'Last' })
     const list = last.parentElement!
-    click('Mark First done')
-    await waitFor(() => expect(list.querySelectorAll(laps)).toHaveLength(1))
-    click('Mark Second done')
+    click(`Mark ${a} done`)
+    if (updates === 'separate') await waitFor(() => expect(list.querySelectorAll(laps)).toHaveLength(1))
+    click(`Mark ${b} done`)
     await waitFor(() => expect(list.querySelectorAll(laps)).toHaveLength(2))
-    const [first, second] = list.querySelectorAll(laps)
+    const slots = [...list.querySelectorAll(laps)]
+    expect(slots.map((slot) => slot.getAttribute('data-title'))).toEqual(['First', 'Second'])
+    const [first, second] = a === 'First' ? slots : [slots[1], slots[0]]
     fireEvent.animationEnd(first!)
     expect(first).toBeEmptyDOMElement()
-    expect(second!.previousElementSibling).toBe(first)
+    expect(first).not.toHaveClass(styles.closing)
+    expect(slots[1]!.previousElementSibling).toBe(slots[0])
+    expect(last.previousElementSibling).toBe(slots[1])
     fireEvent.animationEnd(second!)
+    expect(second).toBeEmptyDOMElement()
+    for (const slot of slots) expect(slot).toHaveClass(styles.closing)
+    for (const slot of slots) fireEvent.animationEnd(slot)
     expect(list.children).toHaveLength(1)
     expect(list.firstElementChild).toBe(last)
+  })
+
+  it.each(['session', 'group'])('holds three places when the middle finishes first and the third is a %s', async (kind) => {
+    const outside = ['Above', 'First', 'Middle', 'Third', 'Below'].map((name, i) => outsideRow({
+      id: name, firstMessage: name, lastActivityAt: new Date(Date.now() - i * 60_000).toISOString(),
+    }))
+    const board = kind === 'group'
+      ? { groups: [{ id: 'third', label: 'Third group' }], groupOf: { [outside[3]!.cardKey]: 'third' }, pinned: [] }
+      : undefined
+    const bridge = createFixtureBridge({ outside, board, settings: { 'ui.board.previousCollapsed': '1' } })
+    render(<App bridge={bridge} />)
+    const list = (await screen.findByRole('listitem', { name: 'Below' })).parentElement!
+    click('Mark Middle done')
+    click('Mark First done')
+    click('Mark Third done')
+    await waitFor(() => expect(list.querySelectorAll(laps)).toHaveLength(3))
+    expect([...list.children].map((item) => item.getAttribute('data-title') ?? item.getAttribute('aria-label')))
+      .toEqual(['Above', 'First', 'Middle', board ? 'Third group' : 'Third', 'Below'])
   })
 
   it('clears a running lap when the window hides and does not replay it when shown', async () => {

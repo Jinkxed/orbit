@@ -500,6 +500,15 @@
   flex: none;
 }
 
+.cards > .victoryLap.closing {
+  animation: closeSlot 200ms ease-out forwards;
+}
+
+/* The flex gap disappears along with the empty slot. */
+@keyframes closeSlot {
+  to { height: 0; margin-bottom: calc(-1 * var(--padding-sm)); }
+}
+
 .departed > .card {
   position: absolute;
   inset: 0;

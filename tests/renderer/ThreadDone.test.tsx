@@ -91,6 +91,29 @@ describe('Mark done from a session thread', () => {
     expect(document.querySelector(lap)).toBeNull()
   })
 
+  it.each(['0', '1'])('keeps the next card visible through a Home reflow (Previous work folded %s)', async (folded) => {
+    const outside = ['Above', 'Middle', 'Below'].map((name, i) => outsideRow({
+      id: name, firstMessage: name, lastActivityAt: new Date(Date.now() - i * 60_000).toISOString(),
+    }))
+    const bridge = createFixtureBridge({ settings: { 'ui.board.previousCollapsed': folded }, outside })
+    render(<App bridge={bridge} />)
+    const middle = await screen.findByRole('listitem', { name: 'Middle' })
+    vi.spyOn(middle, 'getBoundingClientRect').mockReturnValue(new DOMRect(438, 237, 286, 84))
+    fireEvent.click(within(middle).getByRole('button', { name: 'Open Middle' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark done' }))
+    const below = await screen.findByRole('listitem', { name: 'Below' })
+    await waitFor(() => expect(below.previousElementSibling).toHaveAttribute('data-victory-lap'))
+    const animation = below.previousElementSibling!
+    expect(animation.previousElementSibling).toHaveAttribute('aria-label', 'Above')
+    expect(animation).toHaveTextContent('Middle')
+    expect(animation).toHaveStyle({ height: '84px' })
+    fireEvent.animationEnd(animation)
+    expect(animation).toBeEmptyDOMElement()
+    expect(below.previousElementSibling).toBe(animation)
+    fireEvent.animationEnd(animation)
+    expect(below.previousElementSibling).toHaveAttribute('aria-label', 'Above')
+  })
+
   it('shows the completed title when returning to folded Previous work without unfolding it', async () => {
     const bridge = createFixtureBridge({
       settings: { 'ui.selected': 'session:outside:t', 'ui.board.previousCollapsed': '1' }, outside: [top],

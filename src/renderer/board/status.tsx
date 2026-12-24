@@ -151,6 +151,7 @@ export function DoneCheck({
         startIcon={icon}
         aria-label={label}
         aria-pressed={done}
+        data-done-check=""
         className={[done ? styles.marked : accent && ACCENT_ICON, className].filter(Boolean).join(' ') || undefined}
         disabled={disabled}
         onClick={onToggle}

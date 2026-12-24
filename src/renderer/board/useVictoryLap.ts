@@ -23,6 +23,8 @@ export interface VictoryLap {
   column?: BoardColumn
 }
 
+const slotKey = (element: Element | null) => element?.getAttribute('data-card-key') ?? element?.getAttribute('data-lap-key')
+
 // The real card can move or unmount before Done is acknowledged. Keep only its
 // appearance, without React handlers, a second live card key or focus targets.
 export function captureCard(card: HTMLElement) {
@@ -35,7 +37,13 @@ export function captureCard(card: HTMLElement) {
   copy.querySelectorAll('[data-victory-lap], iframe, webview').forEach((element) => element.remove())
   const fragment = document.createDocumentFragment()
   fragment.append(copy)
-  return { bounds: card.getBoundingClientRect(), fragment, nextKey: card.nextElementSibling?.getAttribute('data-card-key') }
+  return {
+    bounds: card.getBoundingClientRect(),
+    fragment,
+    column: card.parentElement?.dataset.boardColumn,
+    previousKey: slotKey(card.previousElementSibling),
+    nextKey: slotKey(card.nextElementSibling),
+  }
 }
 
 type Completion = VictoryLap & { detachedAt?: number }
@@ -85,16 +93,38 @@ function createLap(tag: 'span' | 'li') {
   return lap
 }
 
-// Hold the space until the lap ends if the next card has moved up into it.
-// A changed layout must not shift unrelated cards just to show a celebration.
-function nextInSlot(page: HTMLElement, { nextKey, bounds }: ReturnType<typeof captureCard>) {
-  if (!nextKey) return
-  const next = cardElement(page, nextKey)
-  const rect = next?.getBoundingClientRect()
-  if (rect && rect.top === bounds.top && rect.left === bounds.left && rect.width === bounds.width) return next
+// Home can reflow while a thread is open. Use neighbors in the original
+// column instead of comparing screen coordinates.
+function sourceSlot(
+  page: HTMLElement,
+  { previousKey, nextKey, column }: ReturnType<typeof captureCard>,
+  origins: ReadonlyMap<string, VictoryLap['origin']>,
+) {
+  if (!column) return
+  const list = page.querySelector(`[data-board-column="${column}"]`)
+  if (!list?.firstElementChild) return
+  const find = (key: string) => list.querySelector(`${cardSelector({ cardKey: key })}, [data-lap-key="${CSS.escape(key)}"]`)
+  // A shared refresh can remove adjacent cards before their slots exist.
+  // Follow just those pending saves to the next surviving card or slot.
+  for (let left = origins.size; nextKey && left >= 0; left--) {
+    const next = find(nextKey)
+    if (next) return { list, before: next }
+    const neighbor: VictoryLap['origin'] = origins.get(nextKey)
+    if (neighbor?.column !== column) break
+    nextKey = neighbor.nextKey
+  }
+  const previous = previousKey && find(previousKey)
+  if (previous) return { list, before: previous.nextElementSibling }
+  if (!previousKey) return { list, before: list.firstElementChild }
 }
 
-function playLap(page: HTMLElement, target: string, title: string, { origin, column }: VictoryLap) {
+function playLap(
+  page: HTMLElement,
+  target: string,
+  title: string,
+  { origin, column, target: sourceKey }: VictoryLap,
+  origins: ReadonlyMap<string, VictoryLap['origin']>,
+) {
   const destination = cardElement(page, target)
   const viewport = page.parentElement?.getBoundingClientRect()
   // Home scrolls vertically, but the grid inside its padding scrolls horizontally.
@@ -104,7 +134,11 @@ function playLap(page: HTMLElement, target: string, title: string, { origin, col
     source.right > board.left && source.left < board.right))
   // Without a visible source (e.g. opened via search), reveal the finished card.
   if (!visible) destination?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
-  const bounds = destination?.getBoundingClientRect()
+  // Pinned cards can stay in place. Only reserve a slot for a card that left.
+  const slot = visible && origin && destination?.parentElement?.dataset.boardColumn !== origin.column
+    ? sourceSlot(page, origin, origins) : null
+  // When nothing followed the card, a visible destination can still host the effect.
+  const bounds = slot && origin?.nextKey ? null : destination?.getBoundingClientRect()
   if (destination && bounds && viewport && board &&
       bounds.bottom >= viewport.top && bounds.top <= viewport.bottom &&
       bounds.right >= board.left && bounds.left <= board.right) {
@@ -113,11 +147,14 @@ function playLap(page: HTMLElement, target: string, title: string, { origin, col
     return lap
   }
 
-  const next = visible && origin ? nextInSlot(page, origin) : null
-  const lap = createLap(next ? 'li' : 'span')
+  const lap = createLap(slot ? 'li' : 'span')
   lap.classList.add(styles.departed)
   lap.dataset.title = title
   if (origin) {
+    origin.fragment.querySelectorAll('[data-done-check]').forEach((check) => {
+      check.setAttribute('aria-pressed', 'true')
+      check.classList.add(styles.marked)
+    })
     lap.append(origin.fragment)
   } else {
     // Restored threads and filtered-out cards have no Home snapshot.
@@ -128,8 +165,9 @@ function playLap(page: HTMLElement, target: string, title: string, { origin, col
   }
   const { left, top, width, height, right, bottom } = visible ? source : columnBounds(page, viewport, column, source?.height)
   lap.style.height = `${height}px`
-  if (next) {
-    next.before(lap)
+  if (slot) {
+    lap.dataset.lapKey = sourceKey
+    slot.list.insertBefore(lap, slot.before)
   } else {
     if (viewport) {
       const edges = [viewport.top - top, right - viewport.right, bottom - viewport.bottom, viewport.left - left]
@@ -147,7 +185,7 @@ function removeLap(active: Map<string, HTMLElement>, key: string, finished = fal
   const lap = active.get(key)
   if (!lap) return
   const list = lap.tagName === 'LI' ? lap.parentElement : null
-  if (finished && list) {
+  if (finished && list && lap.hasAttribute('data-victory-lap')) {
     lap.replaceChildren()
     lap.removeAttribute('data-victory-lap')
   } else {
@@ -155,12 +193,9 @@ function removeLap(active: Map<string, HTMLElement>, key: string, finished = fal
     active.delete(key)
   }
   if (!list) return
-  const slots = [...active].filter(([, element]) => element.parentElement === list)
-  if (slots.some(([, element]) => element.hasChildNodes())) return
-  for (const [target, slot] of slots) {
-    slot.remove()
-    active.delete(target)
-  }
+  const slots = [...active.values()].filter((element) => element.parentElement === list)
+  if (slots.some((slot) => slot.hasAttribute('data-victory-lap'))) return
+  for (const slot of slots) slot.classList.add(styles.closing)
 }
 
 /** Play on the rendered destination card, after both the write and its board refresh. */
@@ -207,6 +242,11 @@ export function useVictoryLap(
   // Try both without forcing a board render just to start a CSS animation.
   const playReady = useCallback(() => {
     if (!page.current || !pending.current.size) return
+    // A group's displayed key differs from the member whose save is pending.
+    const origins = new Map<string, VictoryLap['origin']>()
+    if (pending.current.size > 1) {
+      for (const { target, origin } of pending.current.values()) origins.set(target, origin)
+    }
     for (const [key, completion] of pending.current) {
       const { id, target: original, marked, detachedAt } = completion
       if (detachedAt !== undefined && performance.now() - detachedAt > REKEY_GRACE_MS) {
@@ -246,7 +286,7 @@ export function useVictoryLap(
       const target = card.key
       if (group?.some((f) => f.children.some((child) => !child.placement.done))) continue
       removeLap(active.current, target)
-      const lap = playLap(page.current, target, cardTitle(card), completion)
+      const lap = playLap(page.current, target, cardTitle(card), completion, origins)
       lap.addEventListener('animationend', (event) => {
         if (event.target === lap && active.current.get(target) === lap) removeLap(active.current, target, true)
       })
@@ -257,6 +297,8 @@ export function useVictoryLap(
   useLayoutEffect(() => {
     for (const [key, lap] of active.current) {
       if (!lap.isConnected) active.current.delete(key)
+      // On undo, release the space in the same paint that brings the live card back.
+      else if (lap.tagName === 'LI' && cards.byKey.get(key)?.done === false) removeLap(active.current, key)
     }
   })
 
@@ -273,7 +315,7 @@ export function useVictoryLap(
     const target = boardCardKey(layout, key)
     if (!done) {
       pending.current.delete(key)
-      removeLap(active.current, target)
+      if (active.current.get(target)?.tagName !== 'LI') removeLap(active.current, target)
     }
     // Even a checked parent can still offer Mark all done for its children.
     const source = cardElement(page.current, target)
