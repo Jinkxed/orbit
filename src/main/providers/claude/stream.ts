@@ -48,7 +48,7 @@ export type StreamMessage =
       response: { subtype: 'success' | 'error'; request_id: string; response?: unknown; error?: string }
     }
   | { type: 'control_cancel_request'; request_id: string }
-  | { type: 'result'; subtype: string; is_error: boolean; result?: string; errors?: string[] }
+  | { type: 'result'; subtype: string; is_error: boolean; permission_denials?: unknown; result?: string; errors?: string[] }
   | { type: 'rate_limit_event' | 'stream_event' | string; [key: string]: unknown }
 
 /** A permission rule: `Tool` alone, or `Tool(ruleContent)`. */

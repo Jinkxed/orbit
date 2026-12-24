@@ -1,4 +1,5 @@
-import { DEFAULT_TRACKER_GUIDANCE, isTrackerWriteTool } from '../../tickets/policy'
+import { DEFAULT_TRACKER_GUIDANCE, QUEUED_TRACKER_GUIDANCE, REFUSAL } from '../../tickets/policy'
+import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { ConnectorHint, OutgoingMessage } from '../types'
 import { resumeCommand, shellWord } from '../../../shared/runs'
 import { withoutDelegation } from '../../../shared/orbitContext'
@@ -125,7 +126,7 @@ import type { ThreadGoalSetResponse } from './protocol/v2/ThreadGoalSetResponse'
 
 export interface CodexAdapterOptions {
   trackerGuidance?(threadId: string, runId?: string): string
-  trackerRefused?(threadId: string): void
+  trackerRefused?(threadId: string, operation: TrackerWrite): void
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -578,7 +579,8 @@ interface Connection {
 // Codex reviews connector calls before Orbit sees a request. Its reviewer sees the turn, but may
 // treat MCP and project instructions alone as untrusted. Keep Orbit's policy separate from typed text.
 const TICKET_LABEL = 'Orbit ticket workflow'
-export function ticketPolicyContext(guidance: string): UserInput {
+export function ticketPolicyContext(guidance = DEFAULT_TRACKER_GUIDANCE, queued = false): UserInput {
+  if (queued && !guidance.startsWith(REFUSAL)) guidance = QUEUED_TRACKER_GUIDANCE
   const text = `<orbit_context>\n${TICKET_LABEL}\n\n${guidance}\n</orbit_context>`
   return { type: 'text', text, text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(text) }, placeholder: TICKET_LABEL }] }
 }
@@ -2200,7 +2202,8 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async queueMessage(threadId: string, message: UserMessage): Promise<string> {
     // The holder owns review settings. Supply Orbit's workflow with the reply without changing them.
-    const params: ThreadQueueAddParams = { threadId, input: [...userInput(message), this.trackerContext(threadId)], clientUserMessageId: uuidV7() }
+    const policy = ticketPolicyContext(this.opts.trackerGuidance?.(threadId), true)
+    const params: ThreadQueueAddParams = { threadId, input: [...userInput(message), policy], clientUserMessageId: uuidV7() }
     try {
       const res = await this.call<ThreadQueueAddResponse>('thread/queue/add', params)
       return res.queuedSubmission?.clientUserMessageId ?? params.clientUserMessageId
@@ -2414,6 +2417,10 @@ export class CodexAdapter implements ProviderAdapter {
     if (!req.conn.rpc.respond(req.rpcId, result)) throw new RequestGoneError('Codex already received a response')
     this.requests.delete(key)
     this.answered.set(key, req.generation)
+    if (answer.kind === 'approval' && answer.decision === 'decline' && req.connector?.trackerWrite &&
+        typeof req.params.threadId === 'string') {
+      this.opts.trackerRefused?.(req.params.threadId, req.connector.trackerWrite)
+    }
   }
 
   /** The run's thread is loaded on Orbit's connection to its app-server. ProviderAdapter.runsAgent. */
@@ -2979,8 +2986,10 @@ export class CodexAdapter implements ProviderAdapter {
       case 'item/autoApprovalReview/completed': {
         if (this.conn !== conn) return
         const { threadId, turnId, review, action } = n.params
-        if (this.threadToRun.has(threadId) && review?.status === 'denied' && action?.type === 'mcpToolCall' &&
-            isTrackerWriteTool(action.toolName, action.server)) this.opts.trackerRefused?.(threadId)
+        if (this.threadToRun.has(threadId) && review?.status === 'denied' && action?.type === 'mcpToolCall') {
+          const operation = trackerWrite(action.toolName, { server: action.server, connector: action.connectorName })
+          if (operation) this.opts.trackerRefused?.(threadId, operation)
+        }
         // An aborted review can arrive after Stop has marked its turn interrupted.
         const s = this.route(threadId, review?.status === 'aborted' ? null : turnId)
         if (!s) return

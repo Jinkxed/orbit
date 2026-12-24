@@ -13,7 +13,9 @@ const services = [
 const key = (name: string) => name.trim().toLowerCase().replace(/[ _-]+/g, ' ')
 const labels = new Map(services.map(name => [key(name), name]))
 const pageSize = 5
-const unknown = 'Unknown here. Check the current provider’s tools and deferred tool search. Never infer access from another session.'
+const verify = 'Unverified means incomplete evidence, neither permission nor refusal. ' +
+  'Use this session’s provider tools and tool search for the exact operation. Where allowed, use read-only checks for the account and scope. ' +
+  'A successful read cannot prove write access. Respect known refusals and never retry a refused operation.'
 
 export type ConnectorSource = (runId: string, provider: CliProvider) => Promise<readonly ConnectorHint[] | undefined>
 
@@ -61,6 +63,7 @@ export async function discoverConnectors(
     return {
       service: labels.get(name) ?? 'Requested service',
       observed: grouped.has(name),
+      evidence: hint === null ? 'ambiguous' : !hint ? 'none' : hint.tools ? 'tools' : 'service',
       enabled: hint?.enabled ?? null,
       needsAuth: hint?.needsAuth ?? null,
       anyToolCallable: hint?.callable ?? null,
@@ -72,7 +75,8 @@ export async function discoverConnectors(
     provider, matches,
     nextPage: start + pageSize < names.length ? page + 1 : undefined,
     trackerRestriction: restriction?.note,
-    note: !hints || !matches.some(m => m.observed) ? unknown
-      : 'Partial provider snapshot. Check the exact tool, account and permissions at use. A listed tool grants no access. Respect refusals.',
+    note: !list && matches[0]?.access === 'setup'
+      ? 'This connector needs setup or has no callable tools. Check the provider’s configuration. Respect any refusal.'
+      : verify,
   })
 }

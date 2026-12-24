@@ -1,4 +1,4 @@
-import { isTrackerWriteTool } from '../../tickets/policy'
+import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -27,7 +27,7 @@ import { readGeminiHistory } from './transcript'
 
 export interface GeminiAdapterOptions {
   sessionToolsInstructions?(): string
-  trackerRefused?(sessionId: string): void
+  trackerRefused?(sessionId: string, operation: TrackerWrite): void
   /** Defaults to ORBIT_GEMINI_BIN, then the first `agy` on Orbit's PATH. */
   binPath?: string
   env?: NodeJS.ProcessEnv
@@ -598,7 +598,10 @@ export class GeminiAdapter implements ProviderAdapter {
     req.conn.permissionDeliveries.delete(req.rpcId)
     const sessionId = this.sessions.get(runId)?.sessionId
     const params = req.request.params as { toolCall?: PermissionToolCall }
-    if (sessionId && answer.decision === 'decline' && isTrackerWriteTool(params.toolCall?.name)) this.opts.trackerRefused?.(sessionId)
+    if (sessionId && answer.decision === 'decline') {
+      const operation = trackerWrite(params.toolCall?.name)
+      if (operation) this.opts.trackerRefused?.(sessionId, operation)
+    }
     settle(req.conn.rpc, req.rpcId, option ? selected(option) : CANCELLED)
     this.emit(runId, { type: 'request.closed', providerRequestId })
   }

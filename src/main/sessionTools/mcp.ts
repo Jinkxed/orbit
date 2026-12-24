@@ -171,7 +171,7 @@ function updateTool(definition: ToolDefinition & { name: OrbitUpdateTool }) {
 
 const CAPABILITY_PROPERTIES = {
   service: { type: 'string', minLength: 1, maxLength: 80, description: 'Provider service name or * for available hints. Use alone or with operation or page.' },
-  operation: { type: 'string', minLength: 1, maxLength: 80, description: 'Exact provider tool name to check when known. Recheck scope at execution.' },
+  operation: { type: 'string', minLength: 1, maxLength: 80, description: 'Exact bare tool name, if the provider reports names. A service-only snapshot cannot verify it.' },
   page: { type: 'integer', minimum: 1, maximum: 1000, description: 'Page of recognized services for service=*.' },
   topic: { type: 'string', minLength: 1, maxLength: 160, description: 'A capability topic or search term.' },
   id: { type: 'string', minLength: 1, maxLength: 80, description: 'An exact capability ID.' },
@@ -534,7 +534,7 @@ const TOOLS = [
   sessionTool('capabilities', {
     name: CAPABILITIES_TOOL,
     title: 'Discover Orbit capabilities',
-    description: 'Read what Orbit supports, what is available in this session, and which alternatives Orbit can describe. Search by task. For provider connections specify service and optionally operation, or service=* for a page of recognized services. No lookup authorizes execution.',
+    description: 'Read what Orbit supports, what is available in this session, and which alternatives Orbit can describe. Search by task. For provider connections specify service and optionally operation, or service=* for a page of recognized services. Unverified means the inventory lacks proof. Check the provider’s actual tools. No lookup authorizes execution.',
     inputSchema: { type: 'object', properties: CAPABILITY_PROPERTIES, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (capabilities, { runId, args, signal, tools }) => {

@@ -11,7 +11,7 @@ const SETTINGS = 'Use Settings → Tracker permissions to change the existing de
 const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
 /** Only a live top-level session can propose a destination for its own folder. The dialog is the grant. */
-export function projectApproval(db: DatabaseSync, live: (id: string) => boolean, confirm: (detail: string, signal?: AbortSignal) => Promise<boolean>) {
+export function projectApproval(db: DatabaseSync, live: (id: string) => boolean, confirm: (detail: string, signal?: AbortSignal) => Promise<boolean>, changed?: (folder: string) => void) {
   const pending = new Set<string>()
   return async (runId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> => {
     signal?.throwIfAborted()
@@ -48,14 +48,17 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
     }
     const needsApproval = prior ? requested.filter((action) => initial.rules[action] !== 'allow') : requested
     if (!needsApproval.length) return trackerGuidance(initial)
+    if (requested.some(action => initial.inheritedAsks.has(action))) {
+      throw new Error('Session restrictions require one-time approval. A standing grant in Settings cannot override them.')
+    }
+    const { rules } = trackerPolicy(db, scope)
     if (!prior) {
       // Saving a first destination can activate inherited grants when current preferences change.
-      const { standingRules } = effectiveTrackerPolicy(db, folder, null)
-      if (trackerActions.some(action => standingRules[action] === 'allow' && !actions.includes(action))) throw new Error(SETTINGS)
+      const global = trackerPolicy(db, null)
+      if (trackerActions.some(action => (rules[action] ?? global.rules[action]) === 'allow' && !actions.includes(action))) {
+        throw new Error(SETTINGS)
+      }
     }
-    const local = trackerPolicy(db, session)
-    if (requested.some(action => local.rules[action])) throw new Error(SETTINGS)
-    const { rules } = trackerPolicy(db, scope)
     for (const action of needsApproval) rules[action] = 'allow'
     const detail = [
       'Project folder', folder, '', 'Tracker', destination.kind + ' · ' + JSON.stringify(destination.name), '',
@@ -77,6 +80,7 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
         throw new Error('The session or tracker settings changed. Nothing was saved.')
       }
       saveTrackerPolicy(db, scope, { destination: prior ?? destination, rules }, identity)
+      changed?.(folder)
       return runTrackerGuidance(db, runId)
     } finally {
       pending.delete(folder)

@@ -201,6 +201,7 @@ export function migrate(db: DatabaseSync): void {
     db.exec('DROP TABLE agent_background; DELETE FROM agent_turn_reads')
   }
   db.exec(schema)
+  addMissingColumns(db, 'tracker_provider_refusals', [{ column: 'operation', decl: 'TEXT' }])
   addMissingColumns(db, 'linear_tickets', [{ column: 'uuid', decl: 'TEXT' }, { column: 'key_at', decl: 'INTEGER' }])
   db.exec('CREATE INDEX IF NOT EXISTS idx_linear_tickets_uuid ON linear_tickets(uuid) WHERE uuid IS NOT NULL')
   // Older scans kept only eight days. Provider records can restore turns, but not Orbit-only waits.

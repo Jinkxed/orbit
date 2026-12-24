@@ -248,7 +248,7 @@ export function SettingsPage({
           </>
         )
       case 'tracker':
-        return tracker && chooseTrackerFolder ? <TrackerSettings bridge={tracker} chooseFolder={chooseTrackerFolder} /> : null
+        return tracker && chooseTrackerFolder ? <TrackerSettings bridge={tracker} chooseFolder={chooseTrackerFolder} onChange={onChange} /> : null
       case 'delegation':
         return <DelegationPanel key={version('delegation')} settings={detailed.settings} />
       case 'shifts': {

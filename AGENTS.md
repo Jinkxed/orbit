@@ -168,7 +168,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
   Reviewed preferences refresh only the affected editors. Unchanged schedules stay idle and muted alerts
-  skip session titles (`tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).
+  skip session titles (`tests/renderer/TrackerSettings.test.tsx`, `tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).
   Feature search and agent requirements skip unchanged work. Count reads and lookups in
   `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.

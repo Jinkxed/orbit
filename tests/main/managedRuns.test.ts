@@ -202,6 +202,7 @@ it('gives managed starts connector guidance without repeating it or probing on c
   const first = provider.callsOf('start')[0]!.firstMessage
   const next = provider.callsOf('send')[0]!.text
   expect(first).toContain('For connector-dependent work, verify the required operation, account and scope with your own provider before use.')
+  expect(first).toContain('An unverified Orbit hint alone is inconclusive.')
   expect(first).toContain('If access is missing, unverified or refused, leave that part of the task undone and report the blocker.')
   expect(next).not.toContain('For connector-dependent work')
   for (const text of [first, next]) {

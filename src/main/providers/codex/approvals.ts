@@ -1,3 +1,4 @@
+import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import { maskCredentials } from '../../../shared/contextualReply'
 import { isRecord } from '../../../shared/guards'
 import type { DetailLine } from '../../../shared/pendingPrompt'
@@ -18,7 +19,7 @@ interface ConnectorView {
   sessionScope?: string
 }
 
-export type ConnectorApproval = { view: ConnectorView; alwaysScope?: string } & (
+export type ConnectorApproval = { view: ConnectorView; alwaysScope?: string; trackerWrite?: TrackerWrite } & (
   | { question?: undefined }
   | { question: { id: string; allow: string; deny: string; session?: string; always?: string } }
 )
@@ -112,6 +113,7 @@ export function connectorApproval(req: ServerRequest): ConnectorApproval | undef
       ? `Computer Use may take other actions in ${app ?? 'this app'}`
       : `Future calls to ${view.tool ?? 'this tool'}${view.connector ? ` on ${view.connector}` : ''} may use different inputs`
     return {
+      trackerWrite: trackerWrite(meta.tool_name, { server: serverName, connector: meta.connector_name, input: meta.tool_params }),
       view: { ...view, ...(modes.includes('session') ? { sessionScope: scope } : {}) },
       ...(modes.includes('always') ? { alwaysScope: scope } : {}),
     }

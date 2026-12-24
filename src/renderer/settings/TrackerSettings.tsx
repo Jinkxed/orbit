@@ -1,8 +1,10 @@
 import { Button, DropdownSelect, HStack, Input, Text, VStack } from '@orbit/design-system'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ShieldCheck } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
-import type { CliProvider } from '../../shared/types'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { latestRead } from '../state/useBridgeRead'
+import { visibleReads } from '../state/visibleReads'
+import type { CliProvider, OrbitBridge } from '../../shared/types'
 import { errorMessage } from '../../shared/errors'
 import {
   isTrackerDecision, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions,
@@ -25,8 +27,9 @@ function Failure({ error }: { error: string | null }) {
   return error ? <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text> : null
 }
 
-export function TrackerSettings({ bridge, chooseFolder }: { bridge: TrackerBridge; chooseFolder(): Promise<string | null> }) {
+export function TrackerSettings({ bridge, chooseFolder, onChange }: { bridge: TrackerBridge; chooseFolder(): Promise<string | null>; onChange?: OrbitBridge['onChange'] }) {
   const [folder, setFolder] = useState<string | null>(null)
+  const scope = useMemo(() => folder ? { folder } : null, [folder])
   const folderPick = useAction()
   return (
     <VStack gap="padding-xl">
@@ -46,7 +49,7 @@ export function TrackerSettings({ bridge, chooseFolder }: { bridge: TrackerBridg
         </div>
         <Failure error={folderPick.error} />
       </div>
-      <PolicyEditor key={folder ?? 'global'} bridge={bridge} scope={folder ? { folder } : null} />
+      <PolicyEditor key={folder ?? 'global'} bridge={bridge} onChange={onChange} scope={scope} />
     </VStack>
   )
 }
@@ -72,25 +75,42 @@ export function TrackerSessionSettings({ bridge, provider, nativeRef }: { bridge
   )
 }
 
-function PolicyEditor({ bridge, scope, onSaved }: { bridge: TrackerBridge; scope: TrackerScope; onSaved?(): void }) {
+function PolicyEditor({ bridge, scope, onSaved, onChange }: { bridge: TrackerBridge; scope: TrackerScope; onSaved?(): void; onChange?: OrbitBridge['onChange'] }) {
   const [policy, setPolicy] = useState<TrackerPolicy | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    let active = true
-    void bridge.policy(scope).then((value) => {
-      if (active) setPolicy(value)
-    }, (err: unknown) => {
-      if (active) setError(errorMessage(err))
+    const read = latestRead(() => bridge.policy(scope), value => {
+      setPolicy(value)
+      setError(null)
+    }, err => setError(errorMessage(err)))
+    void read.reread()
+    if (!onChange || !scope || !('folder' in scope)) return read.dispose
+    const visible = visibleReads()
+    const off = onChange(event => {
+      if (event.kind === 'trackerPermissions' && event.folder === scope.folder) {
+        visible.request(read.reread)
+      }
     })
-    return () => { active = false }
-  }, [bridge, scope])
+    return () => { off(); visible.dispose(); read.dispose() }
+  }, [bridge, scope, onChange])
   if (!policy) return error ? <Failure error={error} /> : <Text variant="body-sm" role="status">Loading permissions…</Text>
-  return <PolicyForm bridge={bridge} scope={scope} initial={policy} onSaved={onSaved} />
+  return <>
+    <Failure error={error} />
+    <PolicyForm bridge={bridge} scope={scope} saved={policy} onSaved={next => { setPolicy(next); onSaved?.() }} />
+  </>
 }
 
-function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge; scope: TrackerScope; initial: TrackerPolicy; onSaved?(): void }) {
-  const [policy, setPolicy] = useState(initial)
-  const [saved, setSaved] = useState(initial)
+function PolicyForm({ bridge, scope, saved, onSaved }: { bridge: TrackerBridge; scope: TrackerScope; saved: TrackerPolicy; onSaved(next: TrackerPolicy): void }) {
+  const [draft, setDraft] = useState<{ original: TrackerPolicy; value: TrackerPolicy }>()
+  const policy = draft?.value ?? saved
+  const conflict = !!draft && JSON.stringify(draft.original) !== JSON.stringify(saved)
+  const setPolicy = (update: (value: TrackerPolicy) => TrackerPolicy) => {
+    setDraft(previous => {
+      const original = previous?.original ?? saved
+      const value = update(previous?.value ?? saved)
+      return JSON.stringify(value) === JSON.stringify(original) ? undefined : { original, value }
+    })
+  }
   const project = scope && 'folder' in scope
   const restricted = scope && 'nativeRef' in scope
   const options = [
@@ -98,15 +118,14 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
     ...(restricted ? decisions.slice(1) : decisions),
   ]
   const save = useAction()
-  const dirty = JSON.stringify(saved) !== JSON.stringify(policy)
   return (
     <form onSubmit={(e) => {
       e.preventDefault()
+      if (!draft || conflict || save.busy) return
       void save.run(async () => {
-        const next = await bridge.savePolicy(scope, policy, saved)
-        setSaved(next)
-        setPolicy(next)
-        onSaved?.()
+        const next = await bridge.savePolicy(scope, draft.value, draft.original)
+        setDraft(undefined)
+        onSaved(next)
       })
     }}>
       <div className={styles.group}>
@@ -132,8 +151,10 @@ function PolicyForm({ bridge, scope, initial, onSaved }: { bridge: TrackerBridge
               ? 'Applies to sessions started in this folder.'
               : 'Standing permissions apply to configured project destinations. Provider connectors also apply their own approvals.'}
           </Text>
-          <Button type="submit" size="sm" hierarchy="primary" disabled={!dirty || save.busy}>Save permissions</Button>
+          {conflict ? <Button type="button" size="sm" disabled={save.busy} onClick={() => setDraft(undefined)}>Discard edits and reload</Button>
+            : <Button type="submit" size="sm" hierarchy="primary" disabled={!draft || save.busy}>Save permissions</Button>}
         </div>
+        {conflict && <Failure error="Project permissions changed while you were editing. Your edits have been kept." />}
         <Failure error={save.error} />
       </div>
     </form>

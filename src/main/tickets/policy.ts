@@ -1,3 +1,4 @@
+import { codeReviewOperation, trackerWrite, verifiedOperation, type TrackerWrite } from './trackerWrite'
 import { isDeepStrictEqual } from 'node:util'
 import { realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -168,11 +169,11 @@ export function saveEditedPolicy(db: DatabaseSync, scope: TrackerScope, raw: unk
 function trackerAncestry(db: DatabaseSync, key: string, runId?: string) {
   const card = parseCardKey(key)
   const session = card?.kind === 'session' ? card : null
-  return stmt(db, `SELECT EXISTS(SELECT 1 FROM tracker_provider_refusals WHERE session_key = ?) AS refused,
+  return stmt(db, `SELECT (SELECT coalesce(operation, '') FROM tracker_provider_refusals WHERE session_key = ?) AS refusal,
     coalesce((SELECT source_key FROM parent_session_starts WHERE run_id = ?),
       (SELECT s.source_key FROM runs r JOIN parent_session_starts s ON s.run_id = r.id
        WHERE r.provider = ? AND r.native_ref = ? LIMIT 1)) AS source`)
-    .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refused: number; source: string | null }
+    .get(key, runId ?? null, session?.provider ?? null, session?.nativeRef ?? null) as { refusal: string | null; source: string | null }
 }
 
 /** Connector hints only need the inherited refusal, never the project's rules or account. */
@@ -186,16 +187,16 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
       '(SELECT parent_ref FROM runs WHERE id = ?)) AS source').get(runId, runId)
     if (typeof launch?.source === 'string') key = launch.source
   }
-  let refused = false
-  // A side session cannot regain a restriction or provider refusal by changing provider or work folder.
+  let refusal: string | null = null
+  // Follow restrictions across provider and folder changes.
   while (key && !visited.has(key) && visited.size < 32) {
     visited.add(key)
     visit?.(key)
     const ancestry = trackerAncestry(db, key, key === initialKey ? runId : undefined)
-    refused ||= !!ancestry.refused
+    refusal ??= ancestry.refusal
     key = ancestry.source ?? parentOf(db, key)
   }
-  return { refused, incomplete: !!key }
+  return { refused: refusal !== null, refusedOperation: verifiedOperation(refusal), incomplete: !!key }
 }
 
 export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, session: TrackerScope, runId?: string) {
@@ -216,12 +217,14 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
   const project = folder && validProject(folder) ? policyRow(db, scopeKey({ folder }), runId ?? (session ? null : undefined), global.policy.rules) : null
   const destination = project?.policy.destination
   const standingRules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
+  const inheritedAsks = new Set<TrackerAction>()
   const revisions = [global.revision, project?.revision ?? '']
-  const { refused, incomplete } = trackerRestrictions(db, session, runId, key => {
+  const { refused, refusedOperation, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
       const restriction = local.policy.rules[action]
+      if (restriction === 'ask') inheritedAsks.add(action)
       if (restriction === 'deny' || (restriction === 'ask' && standingRules[action] === 'allow')) standingRules[action] = restriction
     }
   })
@@ -239,8 +242,12 @@ export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, 
   const perWriteApproval = ROUTINE_ACTIONS.filter(action => mode === 'ask' || (action === 'close' && completion === 'ask'))
   for (const action of perWriteApproval) if (rules[action] === 'allow') rules[action] = 'ask'
   if (completion === 'open') rules.close = 'deny'
-  if (mode === 'off') for (const action of ROUTINE_ACTIONS) rules[action] = 'deny'
-  return { destination, rules, standingRules, mode, completion, perWriteApproval, refused, revision: JSON.stringify(revisions) }
+  if (mode === 'off') for (const action of trackerActions) rules[action] = 'deny'
+  // A first destination would activate these grants even if a session or preference temporarily masks them.
+  const requiresSettings = !destination && trackerActions.some(action =>
+    (project?.policy.rules[action] ?? global.policy.rules[action]) === 'allow' &&
+    (!ROUTINE_ACTIONS.some(routine => routine === action) || rules[action] !== 'allow'))
+  return { destination, rules, standingRules, mode, completion, perWriteApproval, inheritedAsks, requiresSettings, refused, refusedOperation, revision: JSON.stringify(revisions) }
 }
 
 const trackerNames = new Set(TRACKER_KINDS.filter(kind => kind !== 'Other').map(kind => kind.toLowerCase()))
@@ -252,49 +259,42 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
   const keys: string[] = []
   const note = trackerBlock(db, session, runId, key => keys.push(key))
   if (!note) return
-  const folders = new Set(projects)
-  for (const key of keys) {
-    const ref = parseCardKey(key)
-    if (ref?.kind !== 'session') continue
-    const row = stmt(db, 'SELECT folder FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1')
-      .get(ref.provider, ref.nativeRef)
-    if (typeof row?.folder === 'string') folders.add(row.folder)
-  }
-  const custom = new Set<string>()
-  for (const folder of folders) {
-    if (!folder) continue
-    const destination = effectiveTrackerPolicy(db, folder, null).destination
-    if (destination?.kind === 'Other') custom.add(labelKey(destination.name))
+  let custom: Set<string> | undefined
+  function customLabels() {
+    if (custom) return custom
+    custom = new Set<string>()
+    const folders = new Set(projects)
+    for (const key of keys) {
+      const ref = parseCardKey(key)
+      if (ref?.kind !== 'session') continue
+      const row = stmt(db, 'SELECT folder FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1')
+        .get(ref.provider, ref.nativeRef)
+      if (typeof row?.folder === 'string') folders.add(row.folder)
+    }
+    for (const folder of folders) {
+      if (!folder) continue
+      const destination = effectiveTrackerPolicy(db, folder, null).destination
+      if (destination?.kind === 'Other') custom.add(labelKey(destination.name))
+    }
+    return custom
   }
   return { note, blocks(service: string, operation?: string) {
     const name = labelKey(service)
     const parts = name.split(/[^a-z0-9]+/)
-    if (custom.has(name) || parts.includes('linear') || parts.includes('jira') || parts.includes('asana')) return true
+    if (parts.includes('linear') || parts.includes('jira') || parts.includes('asana')) return true
     if (operation && /(?:^|[^a-z])(?:tickets?|issues?)(?:$|[^a-z])/i.test(operation)) return true
-    if (name !== 'other' && !parts.some(part => trackerNames.has(part))) return false
-    // Code hosting tools can also work on pull requests and code review.
-    if (operation && /pull[_ -]?request|merge[_ -]?request|review[_ -]?comment/i.test(operation)) return false
-    return !operation || /issue|ticket|comment|page/i.test(operation) || isTrackerWriteTool(operation, name)
+    // Only look up custom destinations when the built-in rules haven't already blocked the operation.
+    if (name === 'other' || parts.some(part => trackerNames.has(part))) {
+      if (!operation) return true
+      if (!codeReviewOperation(operation, service) && (/issue|ticket|comment|page/i.test(operation) || trackerWrite(operation, { server: name }))) return true
+    }
+    return customLabels().has(name)
   } }
 }
 
-// Older sessions can still name these removed tools in a denial or a worker requirement.
-export function retiredTrackerTool(name: string): boolean {
-  return /^(?:mcp__orbit__|mcp_orbit_|orbit\.)?(?:create_linear_ticket|complete_linear_ticket)$/i.test(name)
-}
-
-/** A provider can identify a denied write by its tool name even when it withholds the arguments. */
-export function isTrackerWriteTool(name: unknown, server?: unknown): boolean {
-  if (typeof name !== 'string') return false
-  const tool = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()
-  if (retiredTrackerTool(tool) || /^(?:mcp__orbit__|mcp_orbit_)?(?:request_project_tracker_approval|session_cost)$/.test(tool)) return true
-  const namespace = typeof server === 'string' ? server.toLowerCase() + '/' + tool : tool
-  return /(?:^|[_/.-])(?:linear|jira|notion|github|gitlab)(?:[_/.-]|$)/.test(namespace) &&
-    /(?:create|save|update|comment|close|complete|delete|transition|write|add)[_ -].*(?:ticket|issue|comment|page)|(?:issue|ticket|comment)[_ -].*(?:create|save|update|close|delete|write|add)/.test(tool)
-}
-
-export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, nativeRef: string): void {
-  stmt(db, 'INSERT OR IGNORE INTO tracker_provider_refusals (session_key) VALUES (?)').run(sessionRefKey(provider, nativeRef))
+export function recordTrackerRefusal(db: DatabaseSync, provider: CliProvider, nativeRef: string, operation?: TrackerWrite): void {
+  stmt(db, 'INSERT OR IGNORE INTO tracker_provider_refusals (session_key, operation) VALUES (?, ?)').run(
+    sessionRefKey(provider, nativeRef), operation ?? null)
 }
 
 const stopAfterRefusal =
@@ -318,6 +318,12 @@ export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: str
 
 export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 
+// Another app owns the queue and can consume it after a revocation. Never enqueue a grant.
+export const QUEUED_TRACKER_GUIDANCE = common +
+  'Queued turn. Before any tracker write or disclosure, read tracker_permissions at execution if listed. ' +
+  'Without current Orbit policy, do not write or disclose. Report the missing check. ' +
+  'Follow the current policy even if the queued message includes approval. If permitted, close only tickets associated with this work.'
+
 const modeGuidance = {
   automatic: 'Handle routine ticket work when the user’s task or the project workflow calls for it and permissions allow the action.',
   ask: 'Ask the user for explicit approval before each routine ticket write. A standing project approval does not replace this confirmation.',
@@ -333,23 +339,27 @@ const completionGuidance = {
 
 export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy>): string {
   const { rules, destination, mode, completion } = policy
-  if (policy.refused) return REFUSAL
+  if (policy.refused) return policy.refusedOperation ? REFUSAL + ' Recorded operation: ' + policy.refusedOperation + '.' : REFUSAL
   let context = destination
     ? `The configured project tracker is ${destination.kind} at ${JSON.stringify(destination.name)}. Standing permission applies only there, for work the user asked for or the project workflow requires. Do not ask again for allowed actions. `
     : 'No project tracker is saved here. '
   if (!destination && mode !== 'off') {
-    if (mode === 'ask') context += 'Require explicit destination and action approval before each ticket write. '
+    if (policy.requiresSettings) context += 'Review inherited grants in Settings → Tracker permissions before saving a first destination. '
+    else if (mode === 'ask') context += 'Require explicit destination and action approval before each ticket write. '
     else {
       context += 'For a standing project workflow with a known destination, use request_project_tracker_approval when available to ask once in Orbit for the required routine actions. Otherwise require explicit destination and action approval. '
       if (completion === 'ask' || completion === 'open') context += 'Exclude completion from requests for standing project approval. '
     }
   }
+  const restricted = ROUTINE_ACTIONS.filter(action => policy.inheritedAsks.has(action) && rules[action] === 'ask')
+  if (restricted.length) context += 'Session restrictions require one-time approval for ' +
+    restricted.map(action => TRACKER_ACTIONS[action]).join(', ') + '. Do not request standing approval for these actions. '
   const groups = (['allow', 'ask', 'deny'] as const).flatMap((decision) => {
     const actions = trackerActions.filter((action) => (destination || rules[action] !== 'allow' ? rules[action] : 'ask') === decision).map((action) => TRACKER_ACTIONS[action])
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
   const behavior = [mode && modeGuidance[mode], completion && completionGuidance[completion]].filter(Boolean)
-  return common + context + [...groups, ...behavior, 'Check this session’s provider connector before writing.'].join(' ')
+  return common + context + [...groups, ...behavior, 'Check this session’s provider connector before writing. Unverified discovery alone is inconclusive. Use permitted read-only checks for account and scope. A read cannot authorize a write or clear a refusal.'].join(' ')
 }
 
 export function runTrackerGuidance(db: DatabaseSync, runId: string): string {

@@ -7,7 +7,7 @@ import { isMissing } from '../../fsErrors'
 import { allPages } from './pages'
 import type { ThreadQueueListResponse } from './protocol/v2/ThreadQueueListResponse'
 import { JsonRpcError, type JsonRpcClient } from '../jsonrpc'
-import { ticketContext, ticketPolicyContext, userInput, uuidV7 } from './adapter'
+import { ticketPolicyContext, userInput, uuidV7 } from './adapter'
 import { codexHome } from './lockdown'
 import { checkConnection, loadedThreadIds, timedRequest, trustedCodexSocket } from './server'
 import type { ThreadReadResponse } from './protocol/v2/ThreadReadResponse'
@@ -109,7 +109,6 @@ async function sendInput(rpc: JsonRpcClient, threadId: string, state: TerminalSt
   if (state === 'waiting') throw new Error(CODEX_WAITING)
   if (state === 'readonly') throw new Error(CODEX_MOVED)
   if (message.command) throw new Error('Run slash commands in the shared Codex terminal.')
-  const params = { threadId, clientUserMessageId: uuidV7(), input: [...userInput(message), trackerGuidance ? ticketPolicyContext(trackerGuidance(threadId)) : ticketContext] }
   let expectedTurnId: string | undefined
   if (state === 'active') {
     const { data } = await timedRequest<ThreadTurnsListResponse>(rpc, 'thread/turns/list', {
@@ -118,6 +117,7 @@ async function sendInput(rpc: JsonRpcClient, threadId: string, state: TerminalSt
     if (data[0]?.status !== 'inProgress' || !data[0].id) throw new Error(CODEX_MOVED)
     expectedTurnId = data[0].id
   }
+  const params = { threadId, clientUserMessageId: uuidV7(), input: [...userInput(message), ticketPolicyContext(trackerGuidance?.(threadId), !expectedTurnId)] }
   try {
     if (expectedTurnId) {
       const result = await timedRequest<TurnSteerResponse>(rpc, 'turn/steer', { ...params, expectedTurnId }, 30_000)

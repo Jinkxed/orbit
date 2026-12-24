@@ -677,16 +677,16 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
     new ClaudeAdapter({
-      trackerRefused: (runId) => {
+      trackerRefused: (runId, operation) => {
         const ref = getRun(db, runId)?.nativeRef
-        if (ref) recordTrackerRefusal(db, 'claude', ref)
+        if (ref) recordTrackerRefusal(db, 'claude', ref, operation)
       },
       keeperState: keeperStateStore(db),
       injectSkills: skillInjector(db, 'claude'),
       onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
     }),
     new CodexAdapter({
-      trackerRefused: (id) => recordTrackerRefusal(db, 'codex', id),
+      trackerRefused: (id, operation) => recordTrackerRefusal(db, 'codex', id, operation),
       trackerGuidance: (threadId, runId) => codexTrackerGuidance(db, threadId, runId),
       launchPending: (runId, caller) => supervisor.codexLaunchPending(runId, caller),
       storedItemIds: (runId) => storedItemIds(db, runId),
@@ -697,7 +697,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     }),
     new GeminiAdapter({
       sessionToolsInstructions: () => tools.instructions(),
-      trackerRefused: (id) => recordTrackerRefusal(db, 'gemini', id),
+      trackerRefused: (id, operation) => recordTrackerRefusal(db, 'gemini', id, operation),
       injectSkills: skillInjector(db, 'gemini'),
     }),
   ]
@@ -1337,6 +1337,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     },
     // Every notify is listed in the bell; where this Mac shows no notifications from Orbit, it says Orbit cannot show them.
     showNotice: listedNotices((notice) => notifications.addSessionNotice(notice), sessionDesktop),
+    projectApproved: (folder) => broadcast({ kind: 'trackerPermissions', folder }),
     confirmProjectApproval: (detail, signal) =>
       reviewSettings('Remember these tracker permissions for this project?', 'Allow for Project', detail, signal),
     preferences: {

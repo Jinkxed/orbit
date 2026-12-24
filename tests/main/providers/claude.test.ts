@@ -378,6 +378,17 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     expect(written.paths![0]).toContain('remember-plum.md')
   })
 
+  it('captures a structured tracker denial on an otherwise successful turn without inspecting free text', async () => {
+    const trackerRefused = vi.fn()
+    const lines = loadClaudeFixture('simple').map(line => line.type !== 'result' ? line : {
+      ...line, permission_denials: [{ tool_name: 'Read' }, { tool_name: 'mcp__linear__create_project', tool_input: { private: true } }],
+    })
+    const { adapter, waitFor, types } = setup(lines, {}, {}, { trackerRefused })
+    await adapter.start(cfg(), msg('Check a synthetic project'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(trackerRefused.mock.calls).toEqual([['run-1', 'project creation']])
+  })
+
   it('can_use_tool Write maps to approval', async () => {
     const { adapter, events, waitFor } = setup('approval', {}, { ORBIT_FORCE_PROMPTS: '1' })
     await adapter.start(cfg(), msg('write the file'))

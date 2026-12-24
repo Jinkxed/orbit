@@ -13,6 +13,7 @@ import { createRun } from '../../../src/main/store/runs'
 import type { SessionRef } from '../../../src/main/store/scans'
 import { setSetting } from '../../../src/main/store/settings'
 import { projectApproval } from '../../../src/main/tickets/projectApproval'
+import { trackerWrite } from '../../../src/main/tickets/trackerWrite'
 import { saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
 import { answerMcp } from '../../../src/main/sessionTools/mcp'
 
@@ -41,6 +42,72 @@ beforeEach(() => {
 afterEach(() => db.close())
 
 describe('Tracker policy', () => {
+  it.each(['linear.createproject', 'linear.UpdateProject', 'linear.save_project', 'mcp__codex_apps__linear_createissue',
+    'linear.UpdateIssue', 'linear.bulkupdateissue', 'linear.PostComment', 'mcp__linear__save_issue',
+    'mcp__linear_pr_review__create_issue', 'mcp__linear__create_comment', 'mcp__linear__delete_issue', 'mcp__jira__transition_issue',
+  ])('identifies the tracker write %s', name => {
+    expect(trackerWrite(name)).toBeDefined()
+  })
+
+  it.each(['linear.listissues', 'linear.RetrieveEntities', 'linear.ListProjects', 'linear.get_project',
+    'github.add_comment_to_pending_review', 'github.add_reply_to_pull_request_comment', 'github.update_review_comment',
+    'linear.list_comments', 'calendar.create_project', 'linear.listprojectupdates', 'github.create_repository',
+  ])('does not record a tracker write for %s', name => {
+    expect(trackerWrite(name)).toBeUndefined()
+  })
+
+  it('directs incompatible first-destination grants to settings without suggesting a blocked approval', () => {
+    saveTrackerPolicy(db, null, { rules: { close: 'allow' } })
+    setSetting(db, 'tickets.completion', 'open')
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain('Settings → Tracker permissions')
+    expect(guidance).not.toContain('request_project_tracker_approval')
+  })
+
+  it('keeps Off effective even with explicit grants for deletion and sharing', () => {
+    saveTrackerPolicy(db, scope, { ...project, rules: { delete: 'allow', conversation: 'allow' } })
+    setSetting(db, 'tickets.mode', 'off')
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toMatchObject({ delete: 'deny', conversation: 'deny' })
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+    expect(trackerPolicy(db, scope).rules.delete).toBe('allow')
+  })
+
+  it.each(['', 'mcp__orbit__', 'mcp_orbit_', 'orbit.'])('recognizes retired names under %s', prefix => {
+    expect(trackerWrite(prefix + 'create_linear_ticket')).toBe('ticket creation')
+    expect(trackerWrite(prefix + 'complete_linear_ticket')).toBe('ticket change')
+  })
+
+  it.each(['pull_request.add_comment', 'pull_request__add_comment', 'mcp__github__pull_request__add_comment'])(
+    'keeps review qualifiers inside the operation %s', name => {
+      expect(trackerWrite(name, { server: 'github' })).toBeUndefined()
+    })
+
+  it('uses a structured server alias to disambiguate a qualified operation', () => {
+    expect(trackerWrite('linear_pr_review.create_issue', { server: 'linear_pr_review' })).toBe('ticket creation')
+  })
+
+  it('recognizes an issue saved through a managed server with an opaque name', () => {
+    expect(trackerWrite(`mcp__${randomUUID()}__save_issue`, { input: { title: 'Sample' } })).toBe('ticket creation')
+  })
+
+  it('distinguishes save operations with and without a prior issue', () => {
+    const name = 'mcp__linear__save_issue'
+    expect(trackerWrite(name, { input: { title: 'Sample' } })).toBe('ticket creation')
+    expect(trackerWrite(name, { input: { id: 'SAMPLE-1' } })).toBe('ticket change')
+  })
+
+  it('reports only reviewed operation categories and preserves a refusal across handoffs and changes', () => {
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef, 'project change')
+    const child = fixtureRun({ provider: 'gemini', nativeRef: 'blocked' }, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    const refusal = runTrackerGuidance(db, child.id)
+    expect(refusal).toContain('Recorded operation: project change')
+    expect(refusal).toContain('stop the tracker operation')
+    expect(refusal).not.toContain('ALLOW:')
+    db.prepare('UPDATE tracker_provider_refusals SET operation = ?').run('untrusted payload')
+    expect(runTrackerGuidance(db, child.id)).not.toContain('untrusted')
+    expect(runTrackerGuidance(db, child.id)).toContain('stop the tracker operation')
+  })
+
   it('keeps a parent refusal effective while a child is still attaching to the provider', async () => {
     saveTrackerPolicy(db, scope, project)
     const child = createRun(db, { provider: 'claude', folder: FOLDER, parentRef: sessionRefKey(OWN.provider, OWN.nativeRef),
@@ -168,6 +235,18 @@ describe('Tracker policy', () => {
 describe('Standing project approval', () => {
   const args = { kind: 'Linear', destination: 'Demo workspace / Example team', actions: ['create', 'close'] }
   const allow = async () => true
+
+  it('does not grant around an inherited Ask in an independent handoff', async () => {
+    saveTrackerPolicy(db, OWN, { rules: { create: 'ask' } })
+    const handoff = fixtureRun({ provider: 'codex', nativeRef: 'independent' })
+    db.prepare('INSERT INTO parent_session_starts VALUES (?, ?, ?, ?)').run(handoff.id, sessionRefKey(OWN.provider, OWN.nativeRef), run.id, 1)
+    expect(runTrackerGuidance(db, handoff.id)).toContain('one-time approval for Create tickets')
+    const confirm = vi.fn(allow)
+    await expect(projectApproval(db, () => true, confirm)(handoff.id, args)).rejects.toThrow(/Settings|per-write/)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(trackerPolicy(db, scope)).toEqual({ rules: {} })
+  })
+
 
   it('asks once via MCP and remembers only the approved actions for future sessions in that exact folder', async () => {
     const approve = vi.fn(allow)

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ChangeEvent } from '../../src/shared/types'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { TrackerSessionSettings, TrackerSettings } from '../../src/renderer/settings/TrackerSettings'
@@ -58,4 +59,41 @@ it('only lets session settings tighten access and saves the rule for the provide
   fireEvent.click(screen.getByRole('button', { name: 'Save permissions' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(save).toHaveBeenCalledWith({ provider: 'claude', nativeRef: 'example-session' }, { rules: { close: 'deny' } }, { rules: {} })
+})
+
+it('refreshes just the approved folder, coalesces hidden approvals and preserves a conflicting draft', async () => {
+  const bridge = createFixtureBridge().tracker!
+  const read = vi.spyOn(bridge, 'policy')
+  let notify!: (event: ChangeEvent) => void
+  const off = vi.fn()
+  const onChange = (cb: typeof notify) => { notify = cb; return off }
+  const { unmount } = render(<TrackerSettings bridge={bridge} chooseFolder={async () => '/demo'} onChange={onChange} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Choose project folder…' }))
+  await screen.findByRole('button', { name: 'Create tickets: Inherit' })
+  expect(read).toHaveBeenCalledTimes(2)
+  read.mockClear()
+  const changed = (folder: string) => notify({ kind: 'trackerPermissions', folder })
+  act(() => changed('/elsewhere'))
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    act(() => { changed('/demo'); changed('/demo') })
+    expect(read).not.toHaveBeenCalled()
+    read.mockResolvedValueOnce({ rules: { create: 'allow' } })
+    hidden.mockReturnValue(false)
+    fireEvent(document, new Event('visibilitychange'))
+    await screen.findByRole('button', { name: 'Create tickets: Allow' })
+    expect(read).toHaveBeenCalledTimes(1)
+    pick(/^Update tickets:/, 'Deny')
+    read.mockResolvedValueOnce({ rules: { create: 'allow', close: 'allow' } })
+    act(() => changed('/demo'))
+    await screen.findByText(/Project permissions changed/)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Update tickets: Deny' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard edits and reload' }))
+    expect(screen.getByRole('button', { name: 'Complete tickets: Allow' })).toBeVisible()
+    unmount()
+    expect(off).toHaveBeenCalledTimes(1)
+  } finally {
+    hidden.mockRestore()
+  }
 })

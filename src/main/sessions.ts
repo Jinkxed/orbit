@@ -315,6 +315,7 @@ export function parseNewSession(v: unknown): Omit<NewSession, 'text' | 'images'>
 }
 
 export const CONNECTOR_USE_GUIDANCE = 'For connector-dependent work, verify the required operation, account and scope with your own provider before use. ' +
+  'An unverified Orbit hint alone is inconclusive. Check your listed tools, tool search and permitted read-only account checks first. Never retry a refused operation. ' +
   'If access is missing, unverified or refused, leave that part of the task undone and report the blocker.'
 
 /**

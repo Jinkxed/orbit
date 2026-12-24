@@ -27,6 +27,7 @@ export interface SessionToolOptions extends DiscoverySources {
   saveAgent: ManagedRuntime['saveAgent']
   conversation: Pick<ManagedRuntime['conversation'], 'call'>
   preferences?: PreferenceReview
+  projectApproved?(folder: string): void
   confirmProjectApproval(detail: string, signal?: AbortSignal): Promise<boolean>
 }
 
@@ -38,7 +39,7 @@ export function bindSessionTools(sessions: SessionsDeps, options: SessionToolOpt
   const update = options.updates && orbitUpdateHandler(db, options.updates)
   const reminder = tools.reminder
   const request = options.preferences && preferenceRequest(db, id => supervisor.agentLive(id), options.preferences)
-  const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), options.confirmProjectApproval)
+  const approveProject = projectApproval(db, (id) => supervisor.agentLive(id), options.confirmProjectApproval, options.projectApproved)
   options.server.bind({
     capabilities: (runId, args, exposed, signal) => ready.then(() => args.service !== undefined
       ? discoverConnectors(db, runId, args, (id, provider) => supervisor.connectorSnapshot(id, provider, signal), signal)

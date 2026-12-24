@@ -123,15 +123,16 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
           }
           break
         case 'linear-projects':
+          if (trackerRestriction()) return { access: 'denied', guidance: restriction }
           if (sources.linear) return linearEvidence(sources.linear())
           break
       }
       return undefined
     },
   })
-  if (block) {
-    answer.matches = answer.matches.filter(({ id }) => id !== 'connectors' && id !== 'linear-projects')
-    answer.note = block
+  if (restriction) {
+    answer.matches = answer.matches.filter(({ id }) => id !== 'linear-projects' && !(block && id === 'connectors'))
+    answer.note = restriction
   }
   return JSON.stringify(answer)
 }

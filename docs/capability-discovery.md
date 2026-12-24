@@ -16,6 +16,10 @@ For an external action, start with the current provider's tools and deferred too
 
 Only reviewed service labels can appear in a listing. A named lookup can check another service without returning its private name. A response omits account names, identifiers, credentials, descriptions and schemas. A missing match, an incomplete snapshot or a duplicate label cannot establish access. An enabled app can have no usable tools. A callable app may expose only a read tool. Check scope for the actual operation at execution.
 
+A match reports the evidence available to Orbit. `service` covers the app or server only. `tools` means the snapshot includes some operation names. `ambiguous` means more than one label matched and `none` means no match. None of these proves permission. When a match says `unverified`, check this session’s provider tools and search. Use permitted read-only operations to confirm the account and destination. A successful read establishes only that read. Never test access with an extra write.
+
+A response with no matches and a tracker stop instruction takes precedence, including when Orbit cannot verify session ancestry. Respect any applicable earlier refusal even when the current snapshot contains no record of it. Report the specific decision when known. If a prerequisite remains unknown, say what is missing.
+
 ## Provider behavior
 
 - Codex uses the active thread's committed app snapshot without forcing a refresh or starting another server. This reports app-level availability. Use its tool search for individual operations.
@@ -28,7 +32,9 @@ A side session can receive exact requirements such as `requiredCapabilities: ["c
 
 Orbit stores a project’s tracker destination and approved actions. Each session uses its provider’s connector and verifies the account, operation and permissions before acting. Ticket recognition and card links work independently. The optional Linear plugin has separate setup and access checks.
 
-A missing setup, a permission prompt and a provider refusal are separate conditions. A genuine refusal stops the operation, including through a child or handoff. Do not retry elsewhere.
+For replies queued in another Codex app or terminal, Orbit leaves saved grants out of the queue. The holder must check current tracker permissions at execution and leave writes and disclosures undone when it cannot read them. Immediate replies use the current settings.
+
+A missing setup, a permission prompt and a provider refusal are separate conditions. A genuine refusal stops the operation, including through a child or handoff. Do not retry elsewhere. For structured tracker denials that Orbit can identify, it retains a session restriction and a reviewed operation category. Older records may lack the category. Free-form errors, including connector validation failures, do not reliably identify a permission decision. Sessions must respect explicit refusals directly even when Orbit cannot classify them.
 
 ## Verification
 

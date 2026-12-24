@@ -277,6 +277,7 @@ describe('start_side_session', () => {
     const first = adapters.codex.callsOf('start')[0]!
     expect(first.cfg).toMatchObject({ permissionProfile: parent.permissionProfile, folder: realpathSync(folder) })
     expect(first.firstMessage).toContain(`${prompt}\n\nRequired connector operations for this task: connector.linear.read.`)
+    expect(first.firstMessage).toContain('An unverified Orbit hint alone is inconclusive.')
     expect(first.firstMessage).toContain('verify the required operation, account and scope with your own provider before use')
     expect(first.firstMessage).toContain('grants no access or approval')
     expect(first.firstMessage).not.toMatch(/notify|example\.write/)

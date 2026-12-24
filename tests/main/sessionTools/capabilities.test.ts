@@ -42,7 +42,8 @@ describe('capability registry', () => {
     ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
     ['link a session to a Linear issue', 'linear-projects'], ['tracker operations', 'connectors'],
-    ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
+    ['create a Linear project', 'connectors'], ['update Linear projects', 'connectors'],
+    ['browse Linear projects', 'linear-projects'], ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
   })
@@ -120,6 +121,11 @@ describe('capability registry', () => {
       for (const id of ['connectors', 'linear-projects']) {
         expect(topic.matches).not.toContainEqual(expect.objectContaining({ id }))
       }
+      const linear = vi.fn(() => 'enabled' as const)
+      const generic = JSON.parse(sessionCapabilities(db, child.id, { id: 'connectors', alternatives: true }, exposed, { linear }))
+      expect(generic.note).toContain('stop the tracker operation')
+      expect(generic.matches).not.toContainEqual(expect.objectContaining({ id: 'linear-projects' }))
+      expect(linear).not.toHaveBeenCalled()
       const plugin = JSON.parse(sessionCapabilities(db, child.id, { id: 'linear-projects', alternatives: true }, exposed, {}))
       expect(plugin.note).toContain('stop the tracker operation')
       expect(plugin.matches).not.toContainEqual(expect.objectContaining({ id: 'linear-projects' }))

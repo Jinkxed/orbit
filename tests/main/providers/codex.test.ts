@@ -10,7 +10,7 @@ import { msg } from '../helpers'
 import { openDb } from '../../../src/main/store/db'
 import { appendEvent, createRun, finalAnswerSince } from '../../../src/main/store/runs'
 import { setSetting } from '../../../src/main/store/settings'
-import { codexTrackerGuidance, DEFAULT_TRACKER_GUIDANCE } from '../../../src/main/tickets/policy'
+import { codexTrackerGuidance, DEFAULT_TRACKER_GUIDANCE, QUEUED_TRACKER_GUIDANCE } from '../../../src/main/tickets/policy'
 import { CALL_LIMIT_S, sessionToolsServer } from '../../../src/main/sessionTools/launch'
 import { setDiscovered } from '../../../src/shared/models'
 import { useTempOrbitHome } from '../../processes'
@@ -22,11 +22,15 @@ useTempOrbitHome()
 
 type Json = Record<string, unknown>
 
-const ticketText = `<orbit_context>\nOrbit ticket workflow\n\n${DEFAULT_TRACKER_GUIDANCE}\n</orbit_context>`
-const ticketContext = {
-  type: 'text', text: ticketText,
-  text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(ticketText) }, placeholder: 'Orbit ticket workflow' }],
+function expectedTicketContext(guidance: string) {
+  const text = `<orbit_context>\nOrbit ticket workflow\n\n${guidance}\n</orbit_context>`
+  return {
+    type: 'text', text,
+    text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(text) }, placeholder: 'Orbit ticket workflow' }],
+  }
 }
+const ticketContext = expectedTicketContext(DEFAULT_TRACKER_GUIDANCE)
+const queuedContext = expectedTicketContext(QUEUED_TRACKER_GUIDANCE)
 
 const cfg = (over: Partial<RunConfig> = {}): RunConfig => ({
   runId: 'run-1',
@@ -179,7 +183,7 @@ describe('CodexAdapter', () => {
       [{ type: 'text', text: delegated }, ticketContext],
       [{ type: 'localImage', path: '/tmp/example.png' }, ticketContext],
       [{ type: 'text', text: quoted }],
-      [{ type: 'localImage', path: '/tmp/example.png' }, { type: 'text', text: ticketText, text_elements: [] }],
+      [{ type: 'localImage', path: '/tmp/example.png' }, { type: 'text', text: ticketContext.text, text_elements: [] }],
     ]
     const { adapter } = setup('simple', {}, (server) => serveThreadHistory(server, () => ({ thread: {
       id: threadId, status: { type: 'idle' }, createdAt: 1, updatedAt: 3,
@@ -302,6 +306,39 @@ describe('CodexAdapter', () => {
       ? { kind: 'approval', decision: 'acceptAlways', generation: providerRequestId }
       : { kind: 'approval', decision: 'acceptForSession' })
     expect(server().responsesTo(48)[0]?.result).toEqual({ action: 'accept', content: null, _meta: { persist: mode } })
+  })
+
+  it('records only a delivered explicit connector decline with a structured tracker operation', async () => {
+    const trackerRefused = vi.fn()
+    const { adapter, server, waitFor, events } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' }, undefined, { trackerRefused })
+    await adapter.start(cfg(), msg('Check project'))
+    const params = {
+      threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), mode: 'form', serverName: 'codex_apps',
+      requestedSchema: { type: 'object', properties: {} }, message: 'Save project?',
+      _meta: { codex_approval_kind: 'mcp_tool_call', connector_name: 'Linear', tool_name: 'CreateProject' },
+    }
+    server().emitLine({ id: 55, method: 'mcpServer/elicitation/request', params })
+    const opened = () => events.flatMap(({ e }) => e.type === 'request.opened' ? [e] : [])
+    await waitFor(() => opened().length === 1)
+    expect(trackerRefused).not.toHaveBeenCalled()
+    await adapter.answer('run-1', opened()[0]!.providerRequestId, { kind: 'approval', decision: 'decline' })
+    server().emitLine({ id: 56, method: 'mcpServer/elicitation/request', params: {
+      ...params, _meta: { ...params._meta, connector_name: 'GitHub', tool_name: 'add_comment_to_pending_review' },
+    } })
+    await waitFor(() => opened().length === 2)
+    await adapter.answer('run-1', opened()[1]!.providerRequestId, { kind: 'approval', decision: 'decline' })
+    expect(server().responsesTo(56)[0]?.['result']).toMatchObject({ action: 'decline' })
+    for (const [id, input] of [[57, { title: 'Example' }], [58, { id: 'EXAMPLE-2' }]] as const) {
+      const count = opened().length
+      server().emitLine({ id, method: 'mcpServer/elicitation/request', params: {
+        ...params, _meta: { ...params._meta, tool_name: 'linear_save_issue', tool_params: input },
+      } })
+      await waitFor(() => opened().length === count + 1)
+      await adapter.answer('run-1', opened().at(-1)!.providerRequestId, { kind: 'approval', decision: 'decline' })
+    }
+    expect(trackerRefused.mock.calls).toEqual([
+      [params.threadId, 'project creation'], [params.threadId, 'ticket creation'], [params.threadId, 'ticket change'],
+    ])
   })
 
   it.each(['auto', 'forced'] as const)('opens separate one-time connector approvals (%s)', async (mode) => {
@@ -443,7 +480,15 @@ describe('CodexAdapter', () => {
       review: { status: 'denied' }, action: { type: 'mcpToolCall', server: 'linear', toolName: 'create_comment' },
     } })
     await waitFor(() => trackerRefused.mock.calls.length === 1)
-    expect(trackerRefused).toHaveBeenCalledWith(fixtureThreadId('simple'))
+    expect(trackerRefused).toHaveBeenCalledWith(fixtureThreadId('simple'), 'comment')
+    for (const status of ['aborted', 'timedOut', 'approved', 'denied']) {
+      server().emitLine({ method: 'item/autoApprovalReview/completed', params: {
+        threadId: fixtureThreadId('simple'), turnId: fixtureTurnId('simple'), reviewId: 'project-' + status,
+        review: { status }, action: { type: 'mcpToolCall', server: 'codex_apps', connectorName: 'Linear', toolName: 'UpdateProject' },
+      } })
+    }
+    await waitFor(() => trackerRefused.mock.calls.length === 2)
+    expect(trackerRefused).toHaveBeenLastCalledWith(fixtureThreadId('simple'), 'project change')
   })
 
   it('keeps tracker destinations out of tool-less prompts', async () => {
@@ -796,7 +841,7 @@ describe('CodexAdapter', () => {
     )
     const clientId = await adapter.queueMessage(id, msg('Also the tests'))
     const params = server().sent('thread/queue/add')[0]!['params'] as Json
-    expect(params).toEqual({ threadId: id, input: [{ type: 'text', text: 'Also the tests', text_elements: [] }, ticketContext], clientUserMessageId: clientId })
+    expect(params).toEqual({ threadId: id, input: [{ type: 'text', text: 'Also the tests', text_elements: [] }, queuedContext], clientUserMessageId: clientId })
     expect(clientId).toMatch(V7)
     // Nothing resumed or started a turn beside the holder.
     expect(server().sent('thread/resume')).toHaveLength(0)
@@ -2373,7 +2418,7 @@ describe('CodexAdapter images', () => {
       s.handlers.set('thread/queue/add', (p) => ({ queuedSubmission: { id: 'q1', input: p['input'], clientUserMessageId: p['clientUserMessageId'], responsesapiClientMetadata: null } })),
     )
     await adapter.queueMessage(id, { text: 'See these', images: images })
-    expect((server().sent('thread/queue/add')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'See these', text_elements: [] }, ticketContext])
+    expect((server().sent('thread/queue/add')[0]!['params'] as Json)['input']).toEqual([...local, { type: 'text', text: 'See these', text_elements: [] }, queuedContext])
   })
 })
 

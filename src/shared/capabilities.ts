@@ -71,7 +71,7 @@ export const CAPABILITIES = [
     'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
     'Requires confirmation on this Mac. Tracker permissions are separate.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL]),
   feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket', 'tracker',
-    'Read ticket handling and completion preferences and restrictions before working with a tracker.', running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 3),
+    'Read ticket handling and completion preferences and restrictions before working with a tracker.', running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 4),
   feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'tracker',
     'Ask once for routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL]),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',
@@ -82,7 +82,7 @@ export const CAPABILITIES = [
     'Request a restart when idle.', 'Use the exact staged version from an active top-level session.',
     'Wait for confirmation and verify the running version after reopening.', 'review', [UPDATE_STATUS_TOOL]),
   feature(CAPABILITIES_TOOL, tool, 'Find Orbit features', 'discover what can orbit do availability alternatives', 'general',
-    'Look up a workflow by topic or ID.', running, 'Only use tools in the current list. Reconnect if it is stale. Discovery grants no access.', 'none', [PLAN_TOOL, 'managed-history'], 2),
+    'Look up a workflow by topic or ID.', running, 'Only use tools in the current list. Reconnect if it is stale. Discovery grants no access.', 'none', [PLAN_TOOL, 'managed-history'], 3),
   feature('recovery', 'Orbit', 'Recover after a restart', 'reconnect resume interrupted delivery retry restore', 'export',
     'Reopen a session and check the last delivery before continuing.', 'Use a recorded Orbit session.',
     'Verify uncertain delivery before resending work.', 'scope', [READ_TOOL]),
@@ -107,7 +107,7 @@ export const CAPABILITIES = [
   feature('connectors', 'Provider', 'Check a provider connector', 'connectors integrations sign in mcp slack email mail meetings drive gmail github notion jira gitlab linear tracker operations issues issue ticket tickets comment', 'providers',
     'Find tools for external services and tracker operations in the current session.',
     'Verify the selected account and scope. Check this session’s provider tools and tool search for the requested operation. Ask orbit_capabilities about a service and operation for hints.',
-    'A saved connection cannot prove current access. Respect refusals and revocation.', 'review', ['managed-slack', 'linear-projects'], 3),
+    'Unverified discovery grants no permission and records no refusal. Use permitted read-only checks. Respect refusals and revocation.', 'review', ['managed-slack', 'linear-projects'], 4),
   feature('sites', 'Orbit', 'Find published sites', 'sites website list collections hosted pages', 'sites',
     'Open Sites to review available collections.', 'Verify the source and current account in Sites.',
     'Cached listings can be stale. Changes require live verification.', 'scope', ['connectors']),
@@ -144,11 +144,12 @@ const index = CAPABILITIES.map(entry => ({
 export function findCapabilities(topic: string): Capability[] {
   const terms = new Set(words(topic.slice(0, 512)).filter(word => word.length >= 3 && !['the', 'for', 'and', 'can', 'how', 'with', 'from', 'what', 'this'].includes(word)))
   if (!terms.size) return []
-  // Issue writes belong to the provider.
-  const tracker = ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word)) &&
+  // A provider project write is separate from browsing linked work or granting project access.
+  const project = terms.has('linear') && (terms.has('project') || terms.has('projects'))
+  const tracker = (project || ['issue', 'issues', 'ticket', 'tickets'].some(word => terms.has(word))) &&
     ['create', 'file', 'update', 'close', 'comment', 'complete'].some(word => terms.has(word))
   return index.map(({ entry, title, terms: aliases }) => {
-    let score = tracker && entry.id === 'connectors' ? 3 : 0
+    let score = tracker && entry.id === 'connectors' ? 4 : 0
     for (const word of terms) score += title.has(word) ? 3 : aliases.has(word) ? 2 : 0
     return { entry, score }
   }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.entry)

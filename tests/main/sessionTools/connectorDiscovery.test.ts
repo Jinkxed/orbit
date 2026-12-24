@@ -1,3 +1,4 @@
+import { StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openDb } from '../../../src/main/store/db'
 import { createRun } from '../../../src/main/store/runs'
@@ -31,6 +32,34 @@ it('distinguishes an exact operation from app availability and checks only the c
   expect(source.mock.calls).toEqual([[parent, 'codex'], [child, 'claude'], [child, 'claude'], [child, 'claude']])
 })
 
+it('routes an incomplete inventory to permitted verification without treating a hint as a verdict', async () => {
+  const source = vi.fn<ConnectorSource>(async () => [{ name: 'Linear', enabled: true, callable: true }])
+  const query = { service: 'Linear', operation: 'linear.CreateProject' }
+  const lookup = async () => JSON.parse(await discoverConnectors(db, parent, query, source))
+  const app = await lookup()
+  expect(app.matches[0]).toMatchObject({ evidence: 'service', operation: 'unverified', access: 'unverified' })
+  expect(app.note).toContain('neither permission nor refusal')
+  expect(app.note).toContain('tool search')
+  expect(app.note).toContain('read-only')
+  expect(app.note).toContain('never retry')
+  source.mockResolvedValueOnce([{ name: 'Linear', enabled: true, tools: ['list_projects'] }])
+  expect((await lookup()).matches[0]).toMatchObject({ evidence: 'tools', operation: 'unverified' })
+  source.mockResolvedValueOnce([{ name: 'Linear' }, { name: 'Linear' }])
+  expect((await lookup()).matches[0]).toMatchObject({ evidence: 'ambiguous', enabled: null })
+  source.mockResolvedValueOnce(undefined)
+  expect((await lookup()).matches[0]).toMatchObject({ evidence: 'none', observed: false })
+  source.mockResolvedValueOnce([{ name: 'Linear', needsAuth: true }])
+  const setup = await lookup()
+  expect(setup.matches[0].access).toBe('setup')
+  expect(setup.note).not.toContain('read-only')
+  recordTrackerRefusal(db, 'codex', 'parent')
+  const denied = await lookup()
+  expect(denied.matches).toEqual([])
+  expect(denied.access).toBe('denied')
+  expect(denied.note).not.toContain('tool search')
+  expect(source).toHaveBeenCalledTimes(5)
+})
+
 it('keeps labels, account details and tools private, bounds pages and treats duplicates as ambiguous', async () => {
   const names = ['Zoom', 'Gmail', 'Private Account', 'Notion', 'Slack', 'Figma', 'Google Drive', 'Gmail']
   const source = async () => names.map(name => ({ name, enabled: true, tools: ['internal_tool'] }))
@@ -45,6 +74,20 @@ it('keeps labels, account details and tools private, bounds pages and treats dup
   expect(page.matches[1].enabled).toBeNull()
   expect((await list(2)).matches).toEqual([expect.objectContaining({ service: 'Zoom' })])
   expect(await discoverConnectors(db, parent, { service: 'Private Account' }, source)).not.toContain('Private')
+})
+
+it('stops a known tracker before loading custom project labels', async () => {
+  recordTrackerRefusal(db, 'codex', 'parent')
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  const source = vi.fn<ConnectorSource>()
+  try {
+    expect(JSON.parse(await discoverConnectors(db, child, { service: 'Linear' }, source)).access).toBe('denied')
+    expect(JSON.parse(await discoverConnectors(db, child, { service: 'Notion', operation: 'update_page' }, source)).access).toBe('denied')
+    expect(reads.mock.calls.flat()).not.toContain('global')
+    expect(source).not.toHaveBeenCalled()
+  } finally {
+    reads.mockRestore()
+  }
 })
 
 it('honors an inherited refusal before and during a lookup without suggesting another route', async () => {
@@ -67,7 +110,7 @@ it('honors an inherited refusal before and during a lookup without suggesting an
     expect(JSON.parse(await discoverConnectors(db, child, { service, operation }, source)).access).toBe('denied')
   }
   expect(source).toHaveBeenCalledTimes(1)
-  for (const operation of ['list_branches', 'list_pull_request_review_comments']) {
+  for (const operation of ['list_branches', 'list_pull_request_review_comments', 'add_comment_to_pending_review', 'pull_request.add_comment', 'pull_request__add_comment']) {
     const code = await discoverConnectors(db, child, { service: 'GitHub', operation }, async () => [
       { name: 'GitHub', tools: [operation] },
     ])
