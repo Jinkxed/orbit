@@ -221,6 +221,14 @@ struct HomeStack: Identifiable {
     let children: [HomeCard]
     let section: String
 
+    // A lazy stack can reuse the old lane's card when it moves to Previous work.
+    // Keep expansion keyed by family, but identify a rendered card by its lane too.
+    struct Location: Hashable {
+        let family: Data
+        let section: String
+    }
+    var location: Location { Location(family: id, section: section) }
+
     // Updated Macs select the request before sorting pins. Older Macs send only display labels.
     var review: HomeCard? {
         guard let primary else { return nil }

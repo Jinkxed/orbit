@@ -933,11 +933,15 @@ struct StartSubmission {
     }
 
     func threadCompletion(for id: String) async -> SessionCompletion? {
-        guard mode == .home, online, !navigating, threadID == id,
+        guard mode == .home, online, !connecting, !session.busy, threadID == id,
               let shown = session.page?.completion, let phone = session.phone, permits(phone) else { return nil }
         do {
             let result = try await send(Request(action: "sessionDoneOptions", session: id), via: phone)
-            guard threadID == id, session.page?.completion == shown, !Task.isCancelled else { return nil }
+            guard threadID == id, !Task.isCancelled else { return nil }
+            guard session.page?.completion == shown else {
+                session.notice = "This session changed. Review its current state before trying again."
+                return nil
+            }
             switch result.status {
             case "ok": return result.completion
             case "unavailable":
@@ -957,7 +961,7 @@ struct StartSubmission {
 
     func setSessionCompletion(_ completion: SessionCompletion, choice: SessionCompletionChoice,
                               id: String, fromThread: Bool) async {
-        guard mode == .home, online, !navigating, pendingStart == nil,
+        guard mode == .home, online, !connecting, !session.busy, pendingStart == nil,
               fromThread ? (threadID == id && session.pending == nil && !session.refreshNeeded) : threadID == nil,
               let request = completion.request(session: id, choice: choice),
               let phone = session.phone, permits(phone) else { return }
@@ -973,20 +977,41 @@ struct StartSubmission {
         do {
             if fromThread { try await refresh(phone) }
             if !fromThread || threadID == id { try await readHome(via: phone) }
-            let notice: String
-            switch result?.status {
-            case "ok": notice = ""
-            case "stale": notice = "This session changed. Review its current state before trying again."
-            case "denied": notice = "Enable interactive controls in Orbit’s Mobile settings on your Mac."
-            case "unavailable": notice = "This session is unavailable."
-            case nil: notice = "Couldn’t confirm the change. Session state was refreshed from your Mac."
-            default: notice = "Couldn’t update the session. Try again."
-            }
-            if fromThread, threadID == id { session.notice = notice }
-            else if !notice.isEmpty || !fromThread { homeNotice = notice }
+            applyCompletionResult(result?.status, choice: choice, id: id, fromThread: fromThread)
         } catch {
             connectionLost(phone)
         }
+    }
+
+    // A refresh alone can reflect a change from the Mac, or follow a lost acknowledgement.
+    // Only a confirmed mark from this phone should trigger the animation.
+    func applyCompletionResult(_ status: String?, choice: SessionCompletionChoice, id: String, fromThread: Bool) {
+        let notice: String
+        switch status {
+        case "ok":
+            notice = ""
+            if choice != .reopen && stillDone(id, fromThread: fromThread) {
+                session.completionCount += 1
+                #if os(iOS)
+                AccessibilityNotification.Announcement("Session marked done").post()
+                #endif
+            }
+        case "stale": notice = "This session changed. Review its current state before trying again."
+        case "denied": notice = "Enable interactive controls in Orbit’s Mobile settings on your Mac."
+        case "unavailable": notice = "This session is unavailable."
+        case nil: notice = "Couldn’t confirm the change. Session state was refreshed from your Mac."
+        default: notice = "Couldn’t update the session. Try again."
+        }
+        if fromThread, threadID == id { session.notice = notice }
+        else if !notice.isEmpty || !fromThread { homeNotice = notice }
+    }
+
+    private func stillDone(_ id: String, fromThread: Bool) -> Bool {
+        if fromThread && (session.page?.session != id || session.page?.completion?.done != true) { return false }
+        // Home was read last. A mark can move a card beyond the loaded pages,
+        // but a card still in view must agree, even if controls just changed.
+        guard let card = home?.cards.first(where: { $0.session == id }) else { return true }
+        return card.completion?.done == true
     }
 
     func discardDraft(_ draft: StartDraft) {

@@ -759,6 +759,14 @@ describe('claude adapter through a keeper', () => {
     const b = r.make()
     for (const run of [busy, asking, jobs]) expect(await b.reattach({ ...run, nativeRef: refs.get(run.runId)! })).toBe('attached')
     expect(kinds(r.events[0]!)).not.toContain('run.failed')
+
+    // The second adapter owns the surviving children now. Stop them through
+    // those connections instead of leaving three live keepers for PID cleanup.
+    await Promise.all([busy, asking, jobs].map(async ({ runId }) => {
+      await b.stop(runId)
+      await r.keeperExit(runId)
+      expect(alive(pid.get(runId)!)).toBe(false)
+    }))
   })
 
   it('a later send on a reattached idle run with jobs running uses the kept child, not a second --resume', async () => {

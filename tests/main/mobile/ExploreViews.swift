@@ -227,13 +227,11 @@ struct ExploreThread: View {
                     HStack {
                         Text(completion.done ? "Session done" : "Session completion")
                         Spacer()
-                        SessionCompletionButton(completion: completion, title: device.session.page?.title ?? "Session",
-                                                 identifier: "thread.sessionCompletion", load: {
-                            await device.threadCompletion(for: route.session)
-                        }) { value, choice in
-                            Task { await device.setSessionCompletion(value, choice: choice, id: route.session, fromThread: true) }
-                        }.disabled(device.navigating || device.session.pending != nil || device.session.refreshNeeded)
-                    }.padding(.horizontal, 16)
+                        ThreadCompletionButton(device: device, id: route.session, completion: completion,
+                                               identifier: "thread.sessionCompletion")
+                    }
+                    .overlay { SessionDoneFeedback(session: device.session) }
+                    .padding(.horizontal, 16)
                 }
                 if current, !device.session.notice.isEmpty {
                     Text(verbatim: device.session.notice)

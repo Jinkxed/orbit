@@ -84,13 +84,19 @@ struct MobileRoot: View {
                         Button {
                             device.backToHome()
                         } label: {
-                            Label(browsing.tab.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
+                            Label(browsing.tab.rawValue, systemImage: "chevron.left")
+                                .lineLimit(1).frame(minHeight: 44)
                         }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
                     } else {
                         Text("Orbit").font(.headline)
                     }
                     Spacer()
-                    if let id = device.threadID, device.session.page != nil {
+                    if let id = device.threadID, let page = device.session.page {
+                        if let completion = page.completion {
+                            ThreadCompletionButton(device: device, id: id, completion: completion,
+                                                   identifier: "thread.checkmark")
+                                .font(.title3)
+                        }
                         Button {
                             explore = ExploreRoute(session: id)
                         } label: {
@@ -442,6 +448,10 @@ private struct Board: View {
                 }, showSettings: showSettings).disabled(device.session.busy)
             }
         }
+        // A completed card can move out of view before the Mac replies.
+        .overlay(alignment: .top) {
+            SessionDoneFeedback(session: device.session, badge: true).padding(.top, 8)
+        }
         .onChange(of: page, initial: true) { _, page in
             // A lane may be collapsed or off screen when its last match disappears.
             guard !page.pinnedOnly, !sideFilters.isEmpty else { return }
@@ -495,7 +505,7 @@ private struct Board: View {
                         header
                     }
                     if !hidden {
-                        ForEach(lane.stacks) { stack in
+                        ForEach(lane.stacks, id: \.location) { stack in
                             familyCard(stack).id(stack.id)
                                 // Starting a new session or locking the phone also removes the board.
                                 .onGeometryChange(for: UnitPoint?.self, of: Self.homeAnchor) { anchor in
@@ -975,9 +985,8 @@ struct HomeFamilyCard: View {
     @Environment(\.displayScale) private var displayScale
 
     private struct Appearance: Hashable {
-        let family: Data
+        let location: HomeStack.Location
         let theme: MobileTheme
-        let section: String
     }
 
     var body: some View {
@@ -1019,7 +1028,7 @@ struct HomeFamilyCard: View {
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(theme.border).allowsHitTesting(false))
         // Refresh the rendered family together when its palette or lane changes.
         // The board's outer stack ID still anchors scrolling and expansion.
-        .id(Appearance(family: stack.id, theme: theme, section: stack.section))
+        .id(Appearance(location: stack.location, theme: theme))
     }
 
     private var separator: some View {
@@ -1234,6 +1243,71 @@ struct HomeFamilyCard: View {
     }
 }
 
+#if os(iOS)
+struct ThreadCompletionButton: View {
+    let device: Device
+    let id: String
+    let completion: SessionCompletion
+    let identifier: String
+
+    var body: some View {
+        SessionCompletionButton(completion: completion, title: device.session.page?.title ?? "Session",
+                                identifier: identifier, load: {
+            await device.threadCompletion(for: id)
+        }) { value, choice in
+            Task { await device.setSessionCompletion(value, choice: choice, id: id, fromThread: true) }
+        }
+        .disabled(device.connecting || device.session.busy || device.session.pending != nil || device.session.refreshNeeded)
+        .id(id)
+    }
+}
+
+struct SessionDoneFeedback: View {
+    @Environment(\.orbitTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: Session
+    var badge = false
+
+    var body: some View {
+        KeyframeAnimator(initialValue: 0.0, trigger: session.completionCount) { progress in
+            if progress > 0 && progress < 1 {
+                if badge {
+                    Label("Done", systemImage: "checkmark.circle.fill")
+                        .font(.headline).foregroundStyle(theme.primary)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                        .overlay { if !reduceMotion { lap(progress) } }
+                        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                } else if !reduceMotion {
+                    lap(progress)
+                }
+            }
+        } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(1, duration: 1.06)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    // Match the Mac's 900 ms lap, with each trailing particle starting 1/80 of a lap later.
+    private func lap(_ progress: Double) -> some View {
+        ZStack {
+            ForEach(0..<14, id: \.self) { index in
+                let distance = min(1, max(0, progress * 1.06 / 0.9 - Double(index) / 80))
+                let color: Color = index == 0 ? .white : index.isMultiple(of: 3) ? .cyan : .mint
+                RoundedRectangle(cornerRadius: 14)
+                    .trim(from: max(0, distance - 0.002), to: distance)
+                    .stroke(color, style: StrokeStyle(lineWidth: index == 0 ? 6 : 4 - CGFloat(index) * 0.22, lineCap: .round))
+                    .shadow(color: .mint, radius: 3)
+                    .opacity(distance > 0 && distance < 1 ? 1 - Double(index) * 0.065 : 0)
+            }
+        }
+        .opacity(min(1, progress * 20, (1 - progress) * 6))
+    }
+}
+#endif
+
 struct SessionCompletionButton: View {
     let completion: SessionCompletion
     let title: String
@@ -1262,8 +1336,10 @@ struct SessionCompletionButton: View {
                 present(completion)
             }
         } label: {
-            Image(systemName: completion.done ? "checkmark.circle.fill" : "checkmark.circle")
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Group {
+                if loading { ProgressView() }
+                else { Image(systemName: completion.done ? "checkmark.circle.fill" : "checkmark.circle") }
+            }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(loading)

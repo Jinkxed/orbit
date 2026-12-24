@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_QUESTION } from '../../src/renderer/setup/SetupPage'
 import { activeTheme, applyAppearance } from '../../src/renderer/theme/core'
 import { type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
@@ -16,9 +16,9 @@ import { openSettingsSection } from './settingsPage'
 const TWO: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
 const NONE: DetectedAgents = everyAgent('missing')
 
-/** The sample app with these agents found and these settings (no preferred agent unless given). */
+/** First run has no session history. The dialog test opens a sample site during detection. */
 function bridgeWith(agents: DetectedAgents, settings: Record<string, string> = {}) {
-  const bridge = createFixtureBridge({ ...sampleSeed(), settings, agents })
+  const bridge = createFixtureBridge({ sites: sampleSites(), settings, agents })
   bridge.openExternal = vi.fn(async () => {})
   return bridge
 }
@@ -34,16 +34,19 @@ const back = () => fireEvent.click(screen.getByRole('button', { name: 'Back' }))
 const defaults = () => screen.findByRole('group', { name: 'Navigation and sessions' })
 const workSchedule = () => screen.findByRole('heading', { name: 'Set your work schedule' })
 
+// Flush the fixture's settings promises before querying the next step. Otherwise
+// each transition searches and formats the outgoing page while React is still saving.
 async function goToSchedule() {
-  next()
+  await act(async () => { next() })
   await defaults()
-  next()
+  await act(async () => { next() })
   await workSchedule()
 }
 
 async function continueFromSchedule() {
-  await waitFor(() => expect(continueButton()).toBeEnabled())
-  next()
+  const button = continueButton()
+  await waitFor(() => expect(button).toBeEnabled())
+  await act(async () => { fireEvent.click(button) })
   await colorList()
 }
 
@@ -54,7 +57,7 @@ async function goToTheme() {
 
 async function continueFirstRun() {
   await goToTheme()
-  next()
+  await act(async () => { next() })
 }
 
 // The theme core is the page's: each test starts with no color theme applied.

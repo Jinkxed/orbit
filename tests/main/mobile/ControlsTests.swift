@@ -105,5 +105,39 @@ import Foundation
         page.blocked = "Reopen this session to send a message."
         try session.apply(page, mode: .home, requestedSession: "opaque-card")
         precondition(session.draft == "Follow up" && session.page?.completion?.done == true)
+
+        let device = Device()
+        try device.session.apply(page, mode: .home)
+        precondition(device.session.completionCount == 0, "Reading a completed session is not a local completion")
+        for status in [nil, "stale", "denied", "unavailable", "failed"] {
+            device.applyCompletionResult(status, choice: .mark, id: "opaque-card", fromThread: true)
+        }
+        device.applyCompletionResult("ok", choice: .reopen, id: "opaque-card", fromThread: true)
+        device.applyCompletionResult("ok", choice: .mark, id: "another-card", fromThread: true)
+        precondition(device.session.completionCount == 0)
+        device.applyCompletionResult("ok", choice: .mark, id: "opaque-card", fromThread: true)
+        device.applyCompletionResult("ok", choice: .family, id: "opaque-card", fromThread: true)
+        precondition(device.session.completionCount == 2)
+        page.completion = open
+        try device.session.apply(page, mode: .home)
+        device.applyCompletionResult("ok", choice: .mark, id: "opaque-card", fromThread: true)
+        precondition(device.session.completionCount == 2, "New activity overtook the mark")
+        page.completion = complete
+        try device.session.apply(page, mode: .home)
+        var card = HomeCard(session: "opaque-card", title: "Fixture", folder: "/tmp", section: "Working", detail: "",
+                            pinned: false, group: nil, parent: nil, parentTitle: nil, sideSession: nil,
+                            differentFolder: nil, completion: open)
+        for state in [open, nil, complete] {
+            card.completion = state
+            device.applyHome(try HomePage(ResultPage(status: "ok", cards: [card], projects: [], models: [],
+                                                     permissions: "Auto", revision: "1")))
+            for fromThread in [false, true] {
+                device.applyCompletionResult("ok", choice: .mark, id: card.session, fromThread: fromThread)
+            }
+            precondition(device.session.completionCount == (state == complete ? 4 : 2),
+                         "A later board refresh can show a reopened session or revoked controls")
+        }
+        device.applyCompletionResult("ok", choice: .mark, id: "off-page", fromThread: false)
+        precondition(device.session.completionCount == 5, "A Home mark can move the card out of view")
     }
 }

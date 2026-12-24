@@ -174,6 +174,8 @@ import SwiftUI
         let working = try family(in: "Working")
         let idle = try family(in: "Recent · Idle")
         precondition(idle.id == working.id && idle.section != working.section && idle.children.count == 24)
+        let previous = try family(in: "Previous work")
+        precondition(idle.id == previous.id && idle.location != previous.location)
 
         func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool) -> some View {
             let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)

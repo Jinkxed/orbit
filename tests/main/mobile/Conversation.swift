@@ -149,6 +149,7 @@ struct PendingWrite {
         set { thread.refreshNeeded = newValue }
     }
     var busy = false
+    var completionCount = 0
     var route = ""
     var phone: Phone?
 
@@ -287,6 +288,7 @@ struct Conversation: View {
                     header(page)
                     PlaybackControls(playback: playback, allowed: playbackAllowed)
                 }
+                .overlay { SessionDoneFeedback(session: session).padding(.horizontal, 6) }
                 Divider()
                 transcript(page, target: target)
                     .id(page.session.map { Data($0.utf8) })
