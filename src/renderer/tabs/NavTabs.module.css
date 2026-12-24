@@ -201,7 +201,20 @@
   gap: var(--padding-sm);
 }
 
-/* The count of due and overdue follow-ups on the Tasks tab. */
+.attention {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  color: var(--status-needs-you);
+  font-weight: 600;
+}
+
+/* The folded rail has room for one number. Keep both in its accessible name. */
+.rail[data-labels='icons'] .count[data-running] {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
 .count {
   margin-left: var(--gap-sm);
   color: var(--fg-secondary);

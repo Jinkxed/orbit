@@ -71,7 +71,7 @@ export interface StandingHub {
    * Reads `source` again; when what it read differs from its last read, or it is the source's first read, the windows
    * are told once (onChange).
    */
-  invalidate(source: StandingSourceId): Promise<void>
+  invalidate(source: StandingSourceId, mode?: 'if-unread'): Promise<void>
   /**
    * On a click, also calls manualRefresh for stores otherwise updated by scans or subscriptions.
    * Fetches the network sources again (the readers with a refresh), each only when `force` or its last fetch is older
@@ -183,12 +183,14 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
       return held()
     },
     held: async () => held(),
-    invalidate(source) {
+    invalidate(source, mode) {
       // A first read the store prompted (a scan's end, a watch) tells the windows too, even when a list() began it: a
       // window holding no list (it asked held() before any read) reads it then, the nav's Agents count. A first read a
       // list() alone asks for answers that list, and tells no one.
       const entry = entries.get(source)
+      if (mode === 'if-unread' && entry?.result) return Promise.resolve()
       if (entry && entry.text === null) entry.changed = true
+      if (mode === 'if-unread' && entry?.reading) return entry.reading
       return read(source)
     },
     async refresh(force = false) {
@@ -229,6 +231,9 @@ export function standingHub(readers: StandingReader[], { onChange, now = Date.no
 export function invalidateAfterScan(hub: Pick<StandingHub, 'invalidate'>, claudeRead: boolean): void {
   if (claudeRead) void hub.invalidate('claude-desktop')
   void hub.invalidate('codex-app')
+  // A window can open after the first scan's broadcasts. Include saved failures in held()
+  // even then, without fetching from the provider or repeating the local read on later scans.
+  void hub.invalidate('claude-cloud', 'if-unread')
 }
 
 /** A string the renderer sent, checked: non-empty and at most STANDING_ID_MAX characters. */

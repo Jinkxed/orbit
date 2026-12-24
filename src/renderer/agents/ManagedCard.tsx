@@ -13,7 +13,7 @@ import boardStyles from '../board/Board.module.css'
 import side from '../board/sideSessions.module.css'
 import { managedDate } from './ManagedScheduleFields'
 import { OUTCOME } from './ManagedRunHistory'
-import type { Group, RecentSession } from './overview'
+import { attentionReason, type Group, type RecentSession } from './overview'
 import { activity, dollars, hours, outcomes, type Controls, type Summary } from './weekly'
 import { agoWords } from './words'
 import styles from './Agents.module.css'
@@ -33,7 +33,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   const { draft, snapshot } = row
   if (!draft) return null
   const title = <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
-  if (!snapshot) return <li ref={ref} className={styles.item} aria-label={row.name}>
+  if (!snapshot) return <li ref={ref} className={styles.item} aria-label={row.name} data-land-key={row.id}>
     <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state="needs-you" onClick={() => edit(draft)}>
       <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
       <span className={styles.goal}>{draft.definition.instructions}</span>
@@ -48,14 +48,13 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   const openSession = (s: RecentSession) => onGoTo({ ref: s.waitingOn
     ? { type: s.waitingOn.kind, id: s.waitingOn.id } : { type: 'run', id: s.runId } })
   const when = waiting?.at ?? (snapshot.needsApproval ? undefined : latest?.at)
-  const result = waiting?.waiting ?? (
-    snapshot.needsApproval ? 'Awaiting approval'
-      : group === 'running' && latest?.outcome !== 'starting' ? 'Running'
+  const result = attentionReason(row, waiting?.waiting) ?? (
+    group === 'running' && latest?.outcome !== 'starting' ? 'Running'
       : !latest ? 'No runs this week'
       : latest.outcome === 'completed' ? 'Completed' : OUTCOME[latest.outcome]
   )
   const age = (at: number) => agoWords(new Date(at).toISOString(), now)
-  return <li ref={ref} className={styles.item} aria-label={row.name}>
+  return <li ref={ref} className={styles.item} aria-label={row.name} data-land-key={row.id}>
     <div className={`${styles.card} ${styles.tile}`} data-state={group} data-selected={selected}>
       <div className={boardStyles.band}>
         <OrbitManagedMark size={16} alt="Orbit Managed" />

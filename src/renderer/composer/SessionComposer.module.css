@@ -160,7 +160,7 @@
 }
 
 /* Extend the decoration into the editor's padding while keeping the mirrored text width and origin. */
-.markdownDraft > :is([data-markdown-block='code'], [data-markdown-block='quote'], [data-markdown-block='list']) {
+.markdownDraft > :is([data-markdown-block='code'], [data-markdown-block='quote']) {
   margin-inline: -3px;
   padding-inline: 3px;
 }
@@ -177,10 +177,6 @@
 
 .markdownDraft > [data-markdown-block='heading'] {
   box-shadow: inset 0 -1px var(--text-heading);
-}
-
-.markdownDraft > [data-markdown-block='list'] {
-  box-shadow: -1px 0 var(--text-list-marker);
 }
 
 .markdownDraft > [data-markdown-block='rule'] {

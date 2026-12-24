@@ -210,7 +210,7 @@ export class ManagedRuns {
     return { folder, folderId, schedule: { enabled, time, cadence, days, cron } }
   }
 
-  listDetails(drafts: AgentDraft[]) {
+  listDetails(drafts: AgentDraft[], metrics = true) {
     const rows = stmt(this.sessions.db, 'SELECT agent_id, binding FROM managed_runs WHERE agent_id IN (SELECT value FROM json_each(?))')
       .all(JSON.stringify(drafts.map(d => d.id))) as { agent_id: string; binding: string }[]
     const byId = new Map(rows.map((row) => [row.agent_id, row.binding]))
@@ -232,7 +232,7 @@ export class ManagedRuns {
         localSchedules[draft.id] = managedTiming({ ...b })
       portfolio[draft.id] = {
         folder: b.folder, provider: b.provider, runId: b.runId, needsApproval,
-        history: managedPortfolioHistory(this.sessions.db, draft.id, this.preparing.get(draft.id)),
+        history: managedPortfolioHistory(this.sessions.db, draft.id, this.preparing.get(draft.id), metrics),
       }
     }
     return { localSchedules, portfolio }

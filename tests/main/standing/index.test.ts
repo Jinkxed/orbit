@@ -393,6 +393,20 @@ describe('standingHub refresh', () => {
 })
 
 describe('invalidateAfterScan', () => {
+  it('holds saved routine failures for late windows after one local read, without fetching', async () => {
+    const failure = agent('claude-cloud', 'report', 'failed')
+    const refresh = vi.fn(async () => {})
+    const cloud = reader('claude-cloud', [failure], { refresh })
+    const { hub } = hubOf([cloud])
+    invalidateAfterScan(hub, false)
+    invalidateAfterScan(hub, true)
+    await waitUntil(async () => expect((await hub.held()).agents).toEqual([failure]))
+    invalidateAfterScan(hub, false)
+    expect(cloud.read).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+
   it("reads the Codex app's automations again at every scan's end, and Claude desktop's tasks when the scan read Claude", async () => {
     const desktop = reader('claude-desktop', [])
     const local = reader('codex-app', [])

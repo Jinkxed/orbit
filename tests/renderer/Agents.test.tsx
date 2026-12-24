@@ -8,13 +8,15 @@ import { sessionFamilies } from '../../src/shared/outside'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/orbit.fixture'
+import * as overview from '../../src/renderer/agents/overview'
 import * as jobs from '../../src/shared/jobs'
 import { jobLabel } from '../../src/shared/jobs'
 import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
 import type { StandingAgent, StandingList } from '../../src/shared/standing'
+import type { DraftList, PortableBridge } from '../../src/shared/portableAgents'
 import type { BackgroundJob } from '../../src/shared/types'
 import { deferred } from '../deferred'
-import { outsideRow, run } from './helpers'
+import { broadcasts, outsideRow, run } from './helpers'
 
 const NOW = Date.parse('2026-12-04T15:00:00')
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString()
@@ -601,6 +603,10 @@ it('counts live managed families and follows a side session waiting for approval
   const work = managedActivity(sessionFamilies([...rows, child], NOW))
   expect(work.running.map(j => j.ref.id)).toEqual(['active'])
   expect(work.active.get('ended')?.waitingOn).toBe(child)
+  const byRun = new Map(rows.map(row => [row.id, row]))
+  const lookup = vi.spyOn(byRun, 'get')
+  expect(overview.linkedWaits(new Set(['ended', 'waiting']), byRun, work.active, NOW)).toEqual({ ended: 'Approval', waiting: 'Needs you' })
+  expect(lookup).toHaveBeenCalledTimes(2)
   const stillWorking = managedActivity(sessionFamilies([active, { ...child, parentId: 'active' }], NOW))
   expect(stillWorking.running.map(j => j.ref.id)).toEqual(['active'])
   renderAgents({ managedWork: work })
@@ -644,6 +650,98 @@ describe('liveRunningAgents', () => {
 })
 
 describe('the Agents tab in the app', () => {
+  it('shares live attention across navigation and the bell before visiting Agents and lands on the right card', async () => {
+    const seed = sampleSeed()
+    seed.standing = { agents: [agent({
+      key: 'brief', name: 'Morning brief', state: 'failed', source: 'claude-cloud', freshness: { kind: 'as-of', at: ago(180) },
+    })], problems: [] }
+    const bridge = createFixtureBridge({ ...seed, notifications: [], update: undefined })
+    // At startup the hub is empty until the first scan broadcasts and list() fills unread sources.
+    bridge.standing.held = async () => ({ agents: [], problems: [] })
+    const data: DraftList = {
+      drafts: ['Summary', 'Checks'].map((name, i) => ({
+        id: String(i), revision: 1, updatedAt: ago(0), definition: { schemaVersion: 2, name, instructions: 'Review work' },
+      })),
+      portfolio: { '1': { folder: '/Project', provider: 'claude', history: [
+        { id: 'first', trigger: 'manual', at: NOW, outcome: 'handed_off', runId: 'linked', sessionLink: null, activeMs: null, costUsd: null },
+      ] } },
+      model: null, problems: [],
+    }
+    const list = vi.fn(async () => structuredClone(data))
+    bridge.portable = { list } as unknown as PortableBridge
+    const emit = broadcasts(bridge)
+    render(<App bridge={bridge} />)
+    const tab = await screen.findByRole('tab', { name: /Agents 1 needs you/ })
+    await emit({ kind: 'standing' })
+    expect(tab).toHaveAccessibleName(/Agents 2 need you/)
+    expect(list).toHaveBeenCalledExactlyOnceWith(undefined, 'status')
+    const project = vi.spyOn(overview, 'agentNotices')
+    try {
+      await act(async () => { await bridge.sessions.rename({ type: 'run', id: 'p1' }, 'Renamed report') })
+      expect(await screen.findByText('Renamed report')).toBeVisible()
+      await act(async () => {
+        expect(await bridge.pending.answer('pend-push', { kind: 'approval', decision: 'decline' })).toEqual({ ok: true })
+      })
+      expect(project).not.toHaveBeenCalled()
+    } finally { project.mockRestore() }
+    await emit({ kind: 'managed-coverage', agentIds: ['1'] })
+    await emit({ kind: 'sessions', runIds: ['other'] })
+    await emit({ kind: 'sessions', runIds: ['linked'] })
+    expect(list).toHaveBeenCalledTimes(1)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      data.portfolio!['1']!.history[0]!.outcome = 'failed'
+      await emit({ kind: 'sessions', runIds: ['linked'], settledAgentIds: ['1'] })
+      await emit({ kind: 'sessions', runIds: ['linked'], settledAgentIds: ['1'] })
+      expect(list).toHaveBeenCalledTimes(1)
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(list).toHaveBeenCalledTimes(2)
+      expect(list).toHaveBeenLastCalledWith(['1'], 'status')
+    } finally { hidden.mockRestore() }
+    expect(tab).toHaveAccessibleName(/Agents 3 need you/)
+    // A failed background read must not consume the next landing before the detailed read finishes.
+    list.mockRejectedValueOnce(new Error('Status unavailable'))
+    await emit({ kind: 'managed', agentId: '1' })
+    expect(list).toHaveBeenCalledTimes(3)
+    const bell = () => fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }))
+    const notices = () => within(screen.getByRole('list', { name: 'Agents needing you' }))
+    bell()
+    expect(notices().getAllByRole('button')).toHaveLength(3)
+    expect(notices().getByRole('button', { name: /Morning brief.*Failed · as of/ })).toBeVisible()
+    expect(screen.queryByText('No notifications')).toBeNull()
+    fireEvent.click(notices().getByRole('button', { name: /Summary.*Review draft/ }))
+    const draft = await screen.findByRole('listitem', { name: 'Summary' })
+    expect(draft).toHaveAttribute('data-flash')
+    expect(list).toHaveBeenCalledTimes(4)
+    expect(list).toHaveBeenLastCalledWith()
+    const coverage = vi.spyOn(overview, 'agentNotices')
+    try {
+      data.portfolio!['1']!.history[0]!.costUsd = 1
+      await emit({ kind: 'managed-coverage', agentIds: ['1'] })
+      expect(list).toHaveBeenLastCalledWith(['1'])
+      expect(coverage).not.toHaveBeenCalled()
+    } finally { coverage.mockRestore() }
+    fireEvent.click(within(draft).getByRole('button'))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved changes' } })
+    bell()
+    fireEvent.click(notices().getByRole('button', { name: /Checks.*Failed/ }))
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved changes')
+    expect(screen.getByText(/Close the editor to see Checks/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    expect(screen.getByRole('listitem', { name: 'Checks' })).toHaveAttribute('data-flash')
+    data.portfolio!['1']!.history[0]!.outcome = 'completed'
+    await emit({ kind: 'managed', agentId: '1' })
+    expect(tab).toHaveAccessibleName(/Agents 2 need you/)
+    fireEvent.click(screen.getByRole('button', { name: 'Managed by Orbit' }))
+    expect(screen.queryByText('Morning brief')).toBeNull()
+    bell()
+    expect(notices().getAllByRole('button')).toHaveLength(2)
+    fireEvent.click(notices().getByRole('button', { name: /Morning brief/ }))
+    expect(screen.getByRole('listitem', { name: 'Morning brief' })).toHaveAttribute('data-flash')
+  })
+
   it('shows what runs as a count on its tab before the tab is opened: the board’s jobs and live standing runs', async () => {
     const seed = sampleSeed()
     seed.outside = []

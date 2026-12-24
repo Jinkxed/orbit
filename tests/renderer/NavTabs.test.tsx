@@ -312,6 +312,15 @@ describe('NavTabs', () => {
     expect(screen.getByRole('tab', { name: /Sites/ }).textContent).toBe('Sites')
   })
 
+  it.each(['top', 'left'] as const)('distinguishes agents needing attention from running work (%s)', layout => {
+    const view = render(<NavTabs layout={layout} {...base} agentsCount={2} agentsNeedingYou={5} />)
+    const tab = screen.getByRole('tab', { name: /Agents 5 need you 2/ })
+    expect(within(tab).getByTitle('Needs you')).toHaveTextContent('5')
+    expect(within(tab).getByTitle('Running')).toHaveTextContent('2')
+    view.rerender(<NavTabs layout={layout} {...base} agentsNeedingYou={0} />)
+    expect(tab).toHaveAccessibleName('Agents')
+  })
+
   it('Tasks is a persisted selection that survives a restart and never reads as Home', async () => {
     // The stored strings stay 'board', 'for-you', 'agents', 'sites' or a session's.
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'for-you' } })

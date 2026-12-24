@@ -34,6 +34,8 @@ import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
 import { HomeTasks } from './board/HomeTasks'
 import { ForYou } from './foryou/ForYou'
+import { useManagedList } from './agents/ManagedAgents'
+import { agentNotices, linkedWaits } from './agents/overview'
 import { Agents, type AgentsProps } from './agents/Agents'
 import { managedActivity, liveRunningAgents, runningNow, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
@@ -275,7 +277,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }), [bridge, threadDrafts])
   // The host filter, kept here so the board, Sites and a search landing share it.
   const hostFilter = useHostFilter()
-  const [host, setHost] = hostFilter
+  const { host, setHost } = hostFilter
   const { layout, view } = orbit
   // Command K opens search (in the top strip, or at the navigation row's end in the left layout).
   const searchRef = useRef<HTMLButtonElement>(null)
@@ -324,8 +326,22 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // A minute tick, so cards (and their pinned tabs) age into their next column with nothing else changing.
   const [tick, setTick] = useState(0)
   useEffect(() => {
-    const timer = setInterval(() => setTick((t) => t + 1), 60_000)
-    return () => clearInterval(timer)
+    const advance = () => setTick(t => t + 1)
+    let timer: ReturnType<typeof setInterval> | undefined
+    const schedule = () => {
+      clearInterval(timer)
+      if (!document.hidden) timer = setInterval(advance, 60_000)
+    }
+    const onVisibility = () => {
+      schedule()
+      if (!document.hidden) advance()
+    }
+    schedule()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [])
   // The board's families, computed once for the board, the pinned tabs and a viewed session's card. Pinned sessions
   // stay on the board past 30 days, so their cards keep their tabs too.
@@ -349,8 +365,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }
   // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use,
   // and every shift item at work. The tab also counts live standing agents and Orbit Managed turns.
+  const managedList = useManagedList(bridge, view.kind === 'agents')
+  const { attention } = managedList
+  const noticeRuns = useMemo(() => new Set(Object.values(attention).flatMap(agent => agent.runs)), [attention])
   const managedWork = useMemo(() => managedActivity(families), [families])
   const running = useMemo(() => [...runningNow(boardRows, now), ...shiftWorkers(byRun, shifts?.active ?? [])], [boardRows, now, byRun, shifts])
+  const waitingAgents = useSharedData(useMemo(() => linkedWaits(noticeRuns, byRun, managedWork.active, now),
+    [noticeRuns, byRun, managedWork.active, now]))
+  const notices = useSharedData(useMemo(() => agentNotices(attention, orbit.standing, waitingAgents),
+    [attention, orbit.standing, waitingAgents]))
   const agentsCount = managedWork.running.length + running.length + liveRunningAgents(orbit.standing, running)
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
@@ -531,6 +554,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     setLanding(target)
     void select(viewFromKey(target.view))
   }, [select])
+  const openAgent = useCallback((key: string) => showTarget({ view: 'agents', key }), [showTarget])
   const openTask = useCallback((key: string) => showTarget({ view: 'for-you', key }), [showTarget])
   const landOn = (target: SearchTarget) => {
     // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
@@ -716,7 +740,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         </Tag>
       )}
       {/* The bell sits between the update arrow (the strip's notice, before these) and the gear. */}
-      <NotificationBell bridge={bridge} onAllReleaseNotes={openReleaseNotes} onSettings={setSettingsSection} onSessionOpened={dismissSettings} onInstallUpdate={orbit.installUpdate} />
+      <NotificationBell bridge={bridge} agents={notices} onAgent={openAgent} onAllReleaseNotes={openReleaseNotes} onSettings={setSettingsSection} onSessionOpened={dismissSettings} onInstallUpdate={orbit.installUpdate} />
       {/* The gear opens Settings, or, while Settings shows, goes back. */}
       <Button
         ref={gearRef}
@@ -789,6 +813,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               plugins={plugins?.map((plugin) => ({ key: pluginKey(plugin.source), label: plugin.manifest.contributes.tabs[0].label }))}
               forYouCount={taskCounts.due}
               agentsCount={agentsCount}
+              agentsNeedingYou={notices.length}
               layout={layout}
               labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
               railWidth={orbit.railWidth}
@@ -937,6 +962,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         errors={orbit.standingErrors}
                         byRun={byRun}
                         managedWork={managedWork}
+                        managedList={managedList}
                         running={running}
                         now={now}
                         onRefresh={refreshAgents}

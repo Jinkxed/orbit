@@ -49,11 +49,13 @@ const sessions = () => ({
 })
 const service = () => new ManagedRuns(agents, sessions(), vi.fn(), () => quitting, () => clock)
 
+const onManagedTurn = vi.fn()
 function openEngine() {
+  onManagedTurn.mockClear()
   db = openDb(join(root, 'orbit.db'))
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, { onManagedTurn })
   managed = service()
 }
 
@@ -930,11 +932,15 @@ it('attributes completed active time to each dispatch and only prices a verified
     recordWait(db, `claude:${ref}`, 'approval', false, clock)
     clock += 3000
     provider.emit(id, { type: 'turn.completed' })
+    expect(onManagedTurn).toHaveBeenCalledExactlyOnceWith(draft.id, id)
     const prepares = vi.spyOn(db, 'prepare')
     const accountingReads = () => prepares.mock.calls.filter(([sql]) => /agent_waits|agent_turn_reads|usage_scans/.test(sql))
     try {
       expect(managed.state(draft).history[0]?.outcome).toBe('completed')
       expect(managed.mobileList(10).drafts).toEqual([draft])
+      expect(managed.listDetails([draft], false).portfolio[draft.id]?.history).toMatchObject([
+        { runId: id, outcome: 'completed', activeMs: null, costUsd: null },
+      ])
       expect(accountingReads()).toHaveLength(0)
       expect(history()).toMatchObject([{ outcome: 'completed', activeMs: 4000, costUsd: null }])
       expect(accountingReads()).toHaveLength(2)

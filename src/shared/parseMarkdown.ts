@@ -55,11 +55,10 @@ function headingOf(line: string) {
 }
 export const RULE_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
 export const QUOTE_RE = /^ {0,3}> ?/
-const ITEM_PREFIX_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(\s+|$)/
+const ITEM_PREFIX_RE = /^( {0,3})([-*+]|\d{1,9}[.)])(?:\s+|$)/
 interface ListItem {
   marker: string
   indent: number
-  hasSeparator: boolean
   text: string
 }
 
@@ -70,7 +69,7 @@ export function listItemOf(line: string): ListItem | null {
   const text = line.slice(prefix[0].length)
   if (/[\r\n\u2028\u2029]/.test(text)) return null
   // Orbit allows continuations and sublists two spaces deeper than the marker.
-  return { marker: prefix[2]!, indent: prefix[1]!.length + 2, hasSeparator: Boolean(prefix[3]), text }
+  return { marker: prefix[2]!, indent: prefix[1]!.length + 2, text }
 }
 /** A table's delimiter row: dashes between pipes, with at least one pipe. */
 const DELIMITER_RE = /^(?=[^|]*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/

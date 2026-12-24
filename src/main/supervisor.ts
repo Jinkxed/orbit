@@ -315,6 +315,8 @@ export const RECORD_RETRIES = 10
 export const APP_HELD_MS = 60_000
 
 export interface SupervisorOptions {
+  /** A managed attempt settled, including a recovered end that did not move its session. */
+  onManagedTurn?: (agentId: string, runId: string) => void
   /** A heartbeat advanced this row's activity. Include it the next time the board refreshes. */
   onHeartbeat?: (runId: string) => void
   /** Default AWAY_RECHECK_MS; tests shorten it. */
@@ -902,7 +904,7 @@ export class RunSupervisor {
     if (outcome.kind === 'recovered') {
       // Read from the record at launch, not seen live: replayed, as observe.ts marks the answers it imports.
       appendEvent(this.db, run.id, { type: 'message', role: 'assistant', text: outcome.assistantFinal, final: true, recovered: true, replayed: true })
-      finishManagedTurn(this.db, run.id, 'completed', run.provider === 'codex' ? outcome : {})
+      finishManagedTurn(this.db, run.id, 'completed', this.opts.onManagedTurn, run.provider === 'codex' ? outcome : {})
       this.transition(run, 'idle', { error: null, hasOutput: true, allowTerminal: true })
       // The turn those requests belonged to is over, and the CLI that held them is gone: they can never be answered.
       expirePending(this.db, run.id)
@@ -917,8 +919,8 @@ export class RunSupervisor {
     }
     // A temporary read failure can be recovered on a later launch. Keep the dispatched prompt eligible until then.
     if (outcome.kind === 'interrupted' && outcome.failed)
-      finishManagedTurn(this.db, run.id, 'failed', run.provider === 'codex' ? outcome : {})
-    else finishManagedTurn(this.db, run.id, 'interrupted', {}, record === 'unreadable')
+      finishManagedTurn(this.db, run.id, 'failed', this.opts.onManagedTurn, run.provider === 'codex' ? outcome : {})
+    else finishManagedTurn(this.db, run.id, 'interrupted', this.opts.onManagedTurn, {}, record === 'unreadable')
     // A run an earlier launch already interrupted keeps its status and error; its turn end was announced then.
     return this.transition(run, 'interrupted', { error: CLOSED_WHILE_ACTIVE }, false)
   }
@@ -2435,7 +2437,7 @@ export class RunSupervisor {
       // A successful Stop between turns also invalidates a review, even without a TurnEnd.
       if (changed && !isActive(status)) afterCommit(this.db, () => cancelManagedReview(this.db, run.id))
       if (settleManaged && changed && isActive(run.status) && (status === 'failed' || status === 'interrupted'))
-        finishManagedTurn(this.db, run.id, status)
+        finishManagedTurn(this.db, run.id, status, this.opts.onManagedTurn)
       return changed
     })
     if (!isActive(status)) this.finalSeen.delete(run.id)
@@ -2650,9 +2652,9 @@ export class RunSupervisor {
     appendEvent(this.db, runId, e)
     // A replay can report several ends. An earlier unmatched end can move the session's status without settling this prompt.
     if (e.type === 'turn.completed') {
-      finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', e)
+      finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', this.opts.onManagedTurn, e)
     } else if (e.type === 'run.failed') {
-      finishManagedTurn(this.db, runId, 'failed', e)
+      finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)
     }
     // What a child the run has moved on from said: part of the log, but neither the current turn's nor its status.
     if ((e.type === 'message' || e.type === 'tool.started') && e.historical) return null

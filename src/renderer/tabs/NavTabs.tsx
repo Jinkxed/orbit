@@ -1,11 +1,11 @@
 import { Text, TooltipButton, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, Globe, House, ListTodo, MoonStar, Puzzle, type LucideIcon } from 'lucide-react'
+import { Bot, Globe, House, ListTodo, MoonStar, Puzzle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
 import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
-import { FoldButton } from '../board/status'
+import { ColumnIcon, FoldButton } from '../board/status'
 import { RailEdge } from './RailEdge'
 import { RAIL_DEFAULT, RAIL_ICONS } from './railSize'
 
@@ -30,6 +30,7 @@ export interface NavTabsProps {
   forYouCount?: number
   /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
   agentsCount?: number
+  agentsNeedingYou?: number
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
   /** A notice (the update badge): before the controls at the strip's end, or heading the rail's foot, where appearing pushes no tab. */
@@ -52,10 +53,7 @@ const FIXED = [
 ]
 type FixedTab = (typeof FIXED)[number]
 
-/** Each fixed tab's count by its view key: Tasks' due follow-ups, Agents' running count; the others have none. */
-type TabCounts = Partial<Record<string, number>>
-
-const fixedCount = (tab: FixedTab, counts: TabCounts) => counts[viewKey(tab.view)] ?? 0
+type TabCounts = Partial<Record<string, { count: number; attention?: number }>>
 
 /** The tabs as a top strip or a left rail. Same order and selection in both. */
 export function NavTabs({
@@ -69,6 +67,7 @@ export function NavTabs({
   plugins = [],
   forYouCount = 0,
   agentsCount = 0,
+  agentsNeedingYou = 0,
   controls,
   notice,
   search,
@@ -78,7 +77,10 @@ export function NavTabs({
   const tabs: FixedTab[] = [...FIXED, ...plugins.map(({ key, label }) => ({
     view: { kind: 'plugin', plugin: key } as View, name: label, Icon: Puzzle,
   }))]
-  const counts: TabCounts = { [viewKey(FOR_YOU)]: forYouCount, [viewKey(AGENTS)]: agentsCount }
+  const counts: TabCounts = {
+    [viewKey(FOR_YOU)]: { count: forYouCount },
+    [viewKey(AGENTS)]: { count: agentsCount, attention: agentsNeedingYou },
+  }
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
   const shownLabels: NavLabels = dragFolded === null ? labels : dragFolded ? 'icons' : 'text'
@@ -115,7 +117,7 @@ export function NavTabs({
         onValueChange={(v) => onSelect(viewFromKey(v))}
         items={tabs.map((t) => ({
           value: viewKey(t.view),
-          label: <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} />,
+          label: <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} />,
           tooltip: tip(t.name),
         }))}
       />
@@ -190,7 +192,7 @@ function TopTabs({
             className={styles.tab}
             onClick={() => onSelect(value)}
           >
-            <FixedLabel tab={t} iconOnly={iconOnly} count={fixedCount(t, counts)} emphasis />
+            <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} emphasis />
           </TooltipButton>
         )
       })}
@@ -204,12 +206,14 @@ function TopTabs({
  */
 function FixedLabel({
   tab: { name, Icon },
+  attention = 0,
   iconOnly,
   count = 0,
   emphasis = false,
 }: {
-  tab: { name: string; Icon: LucideIcon }
+  tab: FixedTab
   iconOnly: boolean
+  attention?: number
   count?: number
   emphasis?: boolean
 }) {
@@ -227,8 +231,16 @@ function FixedLabel({
       ) : (
         name
       )}
+      {attention > 0 && (
+        <span className={styles.attention} title="Needs you" role="img"
+          aria-label={`${attention} ${attention === 1 ? 'needs' : 'need'} you`}>
+          {!iconOnly && <ColumnIcon column="needs_you" />}
+          {attention}
+        </span>
+      )}
       {count > 0 && (
-        <Text variant="body-sm" tone="inherit" as="span" className={styles.count}>
+        <Text variant="body-sm" tone="inherit" as="span" className={styles.count} title={attention ? 'Running' : undefined}
+          role={attention ? 'img' : undefined} aria-label={attention ? `${count} running` : undefined} data-running={attention > 0 || undefined}>
           {count}
         </Text>
       )}

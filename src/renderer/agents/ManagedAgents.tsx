@@ -28,6 +28,7 @@ import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
 import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
 import { AgentTemplates, type AgentTemplate } from './AgentTemplates'
+import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
@@ -38,85 +39,145 @@ export const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>
     : schedule.cron ? cronLabel(schedule.cron)
     : (schedule.cadence === 'custom' || schedule.cadence === 'weekdays' ? managedDaysLabel(schedule) : 'Daily') + ' at ' + schedule.time
 
-export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined, openRun: (id: string) => void) {
+type ManagedList = ReturnType<typeof useManagedList>
+const emptyList: DraftList = { drafts: [], problems: [], model: null }
+
+/** Navigation and the portfolio share one subscription. Only the open portfolio needs usage and turn coverage. */
+export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined, details: boolean) {
   const api = bridge?.portable
   const onChange = bridge?.onChange
-  const [list, setList] = useState<DraftList>({ drafts: [], problems: [], model: null })
-  const [view, setView] = useState<Editing | 'templates' | null>(null)
-  const editing = view === 'templates' ? null : view
-  const { busy, error, run } = useAction()
+  const [list, setList] = useState<DraftList | null>(null)
+  const [attention, setAttention] = useState<ManagedAttention>({})
   const refreshList = useRef<() => Promise<void>>()
-  const refreshRun = useRef<() => Promise<void>>(null)
-  const refresh = async () => {
-    await Promise.all([refreshList.current?.(), refreshRun.current?.()])
-  }
+  const detailed = useRef(details)
+  const enter = useRef<() => void>()
+  useEffect(() => {
+    detailed.current = details
+    if (details) enter.current?.()
+    else setList(null)
+  }, [details])
   useEffect(() => {
     if (!api || !onChange) return
     const reads = visibleReads()
     // Until the winning read lands it must include every pending id. A full refresh also
     // discovers new bindings and dominates any patches requested while it is in flight.
     let full = true
+    // A hidden invalidation queues a read without starting it. An older reply must not
+    // clear its dirty IDs (including a second change to the same agent) or full refresh.
+    let queued = false
+    const request = () => {
+      queued = true
+      reads.request(reread)
+    }
     const dirty = new Set<string>()
     const linked = new Map<string, string>()
     let configured = new Set<string>()
     const { reread, refresh, dispose } = latestRead(async () => {
+      queued = false
       const ids = full ? undefined : [...dirty]
-      return { ids, next: ids ? await api.list(ids) : await api.list() }
-    }, ({ ids, next }) => {
-      if (!ids) {
-        linked.clear()
-        configured = new Set(Object.keys(next.portfolio ?? {}))
-      } else {
-        for (const [run, id] of linked) if (dirty.has(id)) linked.delete(run)
+      const metrics = detailed.current
+      const next = !metrics ? await api.list(ids, 'status') : ids ? await api.list(ids) : await api.list()
+      return { ids, next, metrics }
+    }, ({ ids, next, metrics }) => {
+      if (queued) return
+      if (!ids) configured = new Set(Object.keys(next.portfolio ?? {}))
+      full = false
+      dirty.clear()
+      setAttention(previous => updateAttention(previous, next, ids))
+      // Only a detailed read can populate the portfolio and its usage links.
+      if (!metrics || !detailed.current) return
+      if (!ids) linked.clear()
+      else {
+        const changed = new Set(ids)
+        for (const [run, id] of linked) if (changed.has(id)) linked.delete(run)
       }
       for (const [id, agent] of Object.entries(next.portfolio ?? {})) {
         for (const attempt of agent.history) {
           if (attempt.runId && (attempt.outcome === 'handed_off' || attempt.outcome === 'completed')) linked.set(attempt.runId, id)
         }
       }
-      full = false
-      dirty.clear()
       if (!ids) setList(next)
-      else setList(prev => ({ ...prev, portfolio: { ...prev.portfolio, ...next.portfolio } }))
+      else setList(prev => prev && ({ ...prev, portfolio: { ...prev.portfolio, ...next.portfolio } }))
     }, (err) => {
+      if (queued) return
       full = true
-      setList((prev) => ({ ...prev, problems: ["Couldn't read Orbit Managed agents: " + errorMessage(err)] }))
+      if (detailed.current) setList(prev => ({ ...(prev ?? emptyList), problems: ["Couldn't read Orbit Managed agents: " + errorMessage(err)] }))
     })
     const off = onChange((event) => {
       if (event.kind === 'portable' && event.archivedId) {
-        configured.delete(event.archivedId)
-        setView((edit) => edit !== 'templates' && edit?.current?.id === event.archivedId ? null : edit)
-        setList((prev) => ({ ...prev, drafts: prev.drafts.filter((d) => d.id !== event.archivedId) }))
+        const id = event.archivedId
+        configured.delete(id)
+        setAttention(previous => {
+          const next = { ...previous }
+          delete next[id]
+          return next
+        })
+        setList(prev => prev && ({ ...prev, drafts: prev.drafts.filter(d => d.id !== id) }))
       }
       if (event.kind === 'sessions') {
-        if (!linked.size) return
-        const ids = event.runIds ? event.runIds.map(run => linked.get(run)) : [...linked.values()]
-        if (!ids.some(Boolean)) return
-        for (const id of ids) if (id) dirty.add(id)
+        // Settled attempts matter everywhere. The open portfolio also needs the linked runs' usage.
+        const ids = event.settledAgentIds?.filter(id => configured.has(id)) ?? []
+        if (detailed.current && linked.size) {
+          if (!event.runIds) ids.push(...linked.values())
+          else for (const run of event.runIds) {
+            const id = linked.get(run)
+            if (id) ids.push(id)
+          }
+        }
+        if (!ids.length) return
+        for (const id of ids) dirty.add(id)
       } else if (event.kind === 'managed' && event.agentId) {
         if (!configured.has(event.agentId)) return
         dirty.add(event.agentId)
       } else if (event.kind === 'managed-coverage') {
+        if (!detailed.current) return
         const known = event.agentIds.filter(id => configured.has(id))
         if (!known.length) return
         for (const id of known) dirty.add(id)
-      } else if (event.kind === 'portable' || (event.kind === 'settings' && housekeepingSetting(event.key)) ||
+      } else if (event.kind === 'portable' || (detailed.current && event.kind === 'settings' && housekeepingSetting(event.key)) ||
           (event.kind === 'managed' && configured.size)) full = true
       else return
-      reads.request(reread)
+      request()
     })
+    enter.current = () => {
+      full = true
+      request()
+    }
     refreshList.current = () => {
       full = true
       return refresh()
     }
-    reads.request(reread)
+    request()
     return () => {
       reads.dispose()
       dispose()
+      enter.current = undefined
       refreshList.current = undefined
       off()
     }
   }, [api, onChange])
+  return { list: list ?? emptyList, loading: !!api && !list, attention, refresh: () => refreshList.current?.() }
+}
+
+export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined, openRun: (id: string) => void, shared?: ManagedList) {
+  const api = bridge?.portable
+  const onChange = bridge?.onChange
+  const [view, setView] = useState<Editing | 'templates' | null>(null)
+  const editing = view === 'templates' ? null : view
+  const { busy, error, run } = useAction()
+  const local = useManagedList(shared ? undefined : bridge, true)
+  const source = shared ?? local
+  const { list } = source
+  useEffect(() => {
+    if (!editing?.current || !onChange) return
+    return onChange(event => {
+      if (event.kind === 'portable' && event.archivedId === editing.current?.id) setView(null)
+    })
+  }, [editing, onChange])
+  const refreshRun = useRef<() => Promise<void>>(null)
+  const refresh = async () => {
+    await Promise.all([source.refresh(), refreshRun.current?.()])
+  }
   const edit = useCallback((draft: AgentDraft) => setView({ definition: draft.definition, current: draft }), [])
   const model = list.model
   // The draft and its schedule may both contain unsaved edits. Keep the editor pinned to its base

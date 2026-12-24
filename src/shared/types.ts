@@ -91,7 +91,7 @@ export type ChangeEvent =
   | { kind: 'todos' }
   | { kind: 'foryou' }
   /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */
-  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[] }
+  | { kind: 'sessions'; runIds?: string[]; heartbeatIds?: string[]; settledAgentIds?: string[] }
   /** The watched record of one session (`sessionKey`) was written. */
   /**
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and

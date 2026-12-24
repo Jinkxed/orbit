@@ -1,6 +1,9 @@
-import { sessionPlacement, rowTitle, type SessionFamily } from '../../shared/outside'
+import { sessionPlacement, rowTitle, type Placement, type SessionFamily } from '../../shared/outside'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
+import type { DraftList } from '../../shared/portableAgents'
+import type { StandingList } from '../../shared/standing'
 import type { OutsideRow } from '../../shared/types'
+import { sameData } from '../state/shareRows'
 import type { Summary } from './weekly'
 
 export const groups = {
@@ -19,6 +22,30 @@ export type RecentSession = {
   waiting?: string
   waitingOn?: OutsideRow | null
   running: boolean
+}
+
+function waitingLabel(placement: Placement | null | undefined) {
+  return placement?.column === 'needs_you'
+    ? (placement.reason ? NEEDS_YOU_LABEL[placement.reason] : 'Needs you') : undefined
+}
+
+function* linkedRuns(snapshot: NonNullable<Summary['snapshot']>) {
+  for (const { runId, at } of snapshot.history) if (runId) yield { runId, at }
+  if (snapshot.runId) yield { runId: snapshot.runId, at: undefined }
+}
+
+/** Look up linked runs only. Managed parents inherit a waiting side session through their family. */
+export function linkedWaits(ids: ReadonlySet<string>, byRun: ReadonlyMap<string, OutsideRow>,
+  active: ReadonlyMap<string, SessionFamily>, now: number) {
+  const waits: Record<string, string> = Object.create(null)
+  for (const id of ids) {
+    const family = active.get(id)
+    const row = byRun.get(id)
+    if (!family && !row?.needsYou && !row?.managedReview) continue
+    const reason = waitingLabel(family?.placement ?? (row && sessionPlacement(row, now)))
+    if (reason) waits[id] = reason
+  }
+  return waits
 }
 
 /** A persistent conversation can cover several turns. Quiet checks have no session at all.
@@ -54,29 +81,69 @@ export function sessionReader(now: number) {
       linked.set(runId, { row: run, family })
       if (at === undefined && !run) return
       const placement = family?.placement ?? (run && sessionPlacement(run, now))
-      const waiting = placement?.column === 'needs_you'
-        ? (placement.reason ? NEEDS_YOU_LABEL[placement.reason] : 'Needs you') : undefined
+      const waiting = waitingLabel(placement)
       sessions.push({
         runId, at: at ?? Date.parse(run!.lastActivityAt), title: run && rowTitle(run),
         waiting, waitingOn: family?.waitingOn, running: placement?.column === 'working',
       })
     }
-    for (const attempt of snapshot.history) add(attempt.runId, attempt.at)
-    add(snapshot.runId)
+    for (const { runId, at } of linkedRuns(snapshot)) add(runId, at)
     cache.set(snapshot, { linked, sessions })
     return sessions
   }
 }
 
+/** Both the global indicators and Overview use this rule, independent of filters and weekly ROI. */
+export function attentionReason({ external, snapshot }: Pick<Summary, 'external' | 'snapshot'>, waiting?: string) {
+  if (external) return external.state === 'failed' ? 'Failed' : external.state === 'needs-you' ? 'Review run' : null
+  if (!snapshot) return 'Review draft'
+  if (waiting) return waiting
+  if (snapshot.needsApproval) return 'Awaiting approval'
+  const last = snapshot.history[0]?.outcome
+  return last === 'failed' ? 'Failed' : last === 'interrupted' ? 'Interrupted' : null
+}
+
 export function groupOf(row: Summary, sessions: RecentSession[] = []): Group {
-  if (row.external) {
-    const state = row.external.state
-    if (state === 'failed' || state === 'needs-you') return 'needs-you'
-    if (state === 'running') return 'running'
-  } else {
-    const last = row.snapshot?.history[0]?.outcome
-    if (!row.snapshot || row.snapshot.needsApproval || last === 'failed' || last === 'interrupted' || sessions.some(s => s.waiting)) return 'needs-you'
-    if (last === 'starting' || sessions.some(s => s.running)) return 'running'
-  }
+  if (attentionReason(row, sessions.find(s => s.waiting)?.waiting)) return 'needs-you'
+  if (row.external ? row.external.state === 'running'
+    : row.snapshot?.history[0]?.outcome === 'starting' || sessions.some(s => s.running)) return 'running'
   return row.runs ? 'ran' : 'idle'
+}
+
+export type AgentNotice = { key: string; name: string; reason: string; asOf?: string }
+
+export type ManagedAttention = Record<string, { name: string; reason: string | null; runs: string[] }>
+
+/** Select only fields that can change a notice. A coverage patch checks just its own agents. */
+export function updateAttention(previous: ManagedAttention, next: DraftList, ids?: string[]): ManagedAttention {
+  let result: ManagedAttention = ids ? previous : {}
+  function update(id: string, name: string) {
+    const snapshot = next.portfolio?.[id]
+    const runs = snapshot ? [...linkedRuns(snapshot)].map(link => link.runId) : []
+    const value = { name, reason: attentionReason({ snapshot }), runs }
+    if (ids && sameData(previous[id], value)) return
+    if (result === previous) result = { ...previous }
+    result[id] = value
+  }
+  if (ids) {
+    for (const id of ids) if (previous[id] && next.portfolio?.[id]) update(id, previous[id].name)
+  } else for (const draft of next.drafts) update(draft.id, draft.definition.name)
+  return result
+}
+
+export function agentNotices(managed: ManagedAttention, standing: StandingList | null, waiting: Record<string, string>) {
+  const notices: AgentNotice[] = []
+  for (const [key, agent] of Object.entries(managed)) {
+    const run = agent.runs.find(id => waiting[id])
+    const reason = run ? waiting[run] : agent.reason
+    if (reason) notices.push({ key, name: agent.name, reason })
+  }
+  for (const external of standing?.agents ?? []) {
+    const reason = attentionReason({ external })
+    if (reason) notices.push({
+      key: external.key, name: external.name, reason,
+      asOf: external.freshness.kind === 'as-of' ? external.freshness.at : undefined,
+    })
+  }
+  return notices
 }

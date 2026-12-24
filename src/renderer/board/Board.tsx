@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, use
 import { arrangeBoard, EMPTY_LAYOUT, groupCardKey, steadyOrder } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
-import type { BoardGroup, BoardLayout, OrbitBridge, OutsideRow, Provider } from '../../shared/types'
+import type { BoardGroup, BoardLayout, OrbitBridge, OutsideRow } from '../../shared/types'
 import { BOARD_COLUMNS, placementLook } from './look'
 import { SettingsError } from '../HousekeepingPicker'
 import { useAction } from '../state/useAction'
@@ -14,7 +14,7 @@ import { useFocusFlash } from '../state/useFocusFlash'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import styles from './Board.module.css'
 import { GroupCard } from './GroupCard'
-import { HostFilter, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
+import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { SessionCard, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
@@ -111,8 +111,8 @@ export function usePreviousFold(settings: OrbitBridge['settings']): PreviousFold
   return { collapsed: value, onChange: (next) => write(next, [[FOLD_KEY, next ? '1' : '0']]), error }
 }
 
-/** The order a board last showed its cards in, per host filter (null for every host), for steadyOrder. */
-export type BoardOrder = Map<Provider | null, BoardCard[]>
+/** The order a board last showed its cards in, per ownership and host combination, for steadyOrder. */
+export type BoardOrder = Map<string, BoardCard[]>
 
 /** A BoardOrder that lasts as long as the component holding it. */
 export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Map())[0]
@@ -153,9 +153,12 @@ export function Board({
     setRefocus(true)
     fold?.onChange(next)
   }
-  // Show only one host's work: sessions by their provider.
+  // Filter whole families before grouping, using the same ownership mark as the session card.
   const ownHostFilter = useHostFilter()
-  const [host, setHost] = hostFilter ?? ownHostFilter
+  const filters = hostFilter ?? ownHostFilter
+  const { host, setHost, managed, setManagedOnly } = filters
+  const filtered = managed || host !== null
+  const orderKey = (managed ? 'managed:' : '') + (host ?? 'all')
   // Drops: one at a time, their error shown over the columns.
   const { run, error } = useAction()
   // The group a drop just made, until its label field closes.
@@ -174,16 +177,16 @@ export function Board({
     // Search and pins can open a session outside the filter. Pick up its
     // family and group during the existing filter pass for a possible fallback.
     const arriving: SessionFamily[] = []
-    const group = host && victoryLap && victoryLap.target !== victoryLap.key
+    const group = filtered && victoryLap && victoryLap.target !== victoryLap.key
       ? layout.groups.find((g) => groupCardKey(g.id) === victoryLap.target)?.id
       : undefined
-    const visible = host === null ? families : families.filter((f) => {
+    const visible = !filtered ? families : families.filter((f) => {
       if (victoryLap && (f.row.id === victoryLap.id || f.row.cardKey === victoryLap.key ||
         (group !== undefined && layout.groupOf[f.row.cardKey] === group))) arriving.push(f)
-      return matchesHost(host, f.row.provider)
+      return (!managed || f.row.startedByManagedAgent) && matchesHost(host, f.row.provider)
     })
-    return { cards: steadyOrder(shown.get(host) ?? [], arrangeBoard(visible, layout)), arriving }
-  }, [families, layout, host, shown, victoryLap])
+    return { cards: steadyOrder(shown.get(orderKey) ?? [], arrangeBoard(visible, layout)), arriving }
+  }, [families, layout, host, managed, filtered, orderKey, shown, victoryLap])
   const index = useMemo(() => partitionCards(cards), [cards])
   const prepareLap = useVictoryLap(pageRef, families, index, layout, victoryLap, arriving)
   // Session rows survive incremental refreshes. Their callbacks can change even then
@@ -205,7 +208,7 @@ export function Board({
     onApprove: (approval) => latest.current.onApprove!(approval),
     onViewShift: (id) => latest.current.onViewShift!(id),
   }) satisfies Partial<SessionCardProps>, [])
-  useEffect(() => void shown.set(host, cards), [shown, host, cards])
+  useEffect(() => void shown.set(orderKey, cards), [shown, orderKey, cards])
   // A focused card hidden by the host filter or a folded Previous work is shown first. A card the filter shows sits where
   // the filtered board puts it (a group by its matching members only), so its column unfolds and the filter stays; a
   // card the filter hides brings back every host, and then sits where the whole board puts it. The flash waits until its
@@ -214,9 +217,12 @@ export function Board({
   const focusShown = !!focused && !(focused.column === 'previous' && (previousFolded || tasks?.selected))
   useEffect(() => {
     if (!focus || focusShown) return
-    const card = focused ?? (host === null ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
+    const card = focused ?? (!filtered ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
     if (!card) return onFocused()
-    if (!focused) setHost(null)
+    if (!focused) {
+      if (host) setHost(null)
+      if (managed) setManagedOnly(false)
+    }
     if (card.column === 'previous') {
       if (tasks?.selected) tasks.select(false)
       if (previousFolded) fold?.onChange(false)
@@ -258,7 +264,7 @@ export function Board({
           const space = drag.target({ kind: 'column', column: col.column })
           const action =
             i === BOARD_COLUMNS.length - 1 ? (
-              <HostFilter host={host} onChange={setHost} />
+              <AgentFilters {...filters} />
             ) : fold && previous ? (
               <FoldButton label={`Collapse ${label}`} autoFocus={refocus} onClick={() => setFolded(true)} />
             ) : undefined

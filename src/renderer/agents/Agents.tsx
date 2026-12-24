@@ -3,13 +3,13 @@ import { groups, groupOf, groupOrder, sessionReader, type Group } from './overvi
 import type { AgentCards } from './cardState'
 import { ManageButton, ManagedCard } from './ManagedCard'
 import type { OrbitBridge, OutsideRow, Provider } from '../../shared/types'
-import { HostFilter, matchesHost } from '../board/HostFilter'
+import { AgentFilters, matchesHost } from '../board/HostFilter'
 import { HostMark, HOST_COLOR, HOST, OrbitManagedMark } from '../board/brands'
 import { Assumptions, AgentSummary, Scorecard } from './Scorecard'
 import { summarize, activity, useAssumptions, type Entry, type Summary } from './weekly'
 import panel from '../thread/ConversationPanel.module.css'
 import rail from '../thread/SubagentsPanel.module.css'
-import { useManagedAgents, scheduleLabel } from './ManagedAgents'
+import { useManagedAgents, scheduleLabel, type useManagedList } from './ManagedAgents'
 import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
 import { RefreshCw, FileUp, Library, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
 import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
@@ -38,6 +38,7 @@ export interface AgentsProps {
   /** Background jobs running now across the board's sessions (runningNow). */
   running: RunningJob[]
   byRun?: ReadonlyMap<string, OutsideRow>
+  managedList?: ReturnType<typeof useManagedList>
   managedWork?: ReturnType<typeof managedActivity>
   now: number
   /** Refreshes standing agents and Running now, returning any read errors that belong to this click. */
@@ -70,7 +71,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -87,7 +88,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   const [refreshErrors, setRefreshErrors] = useState<string[]>([])
   const refreshes = useRef(0)
   const openRun = useCallback((id: string) => actions.onGoTo({ ref: { type: 'run', id } }), [actions])
-  const managed = useManagedAgents(bridge, openRun)
+  const managed = useManagedAgents(bridge, openRun, managedList)
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
   const [roi, setROI] = useState(false)
@@ -106,7 +107,9 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
   useEffect(() => {
     if (focus) { reset(); setROI(false); select(null); showAssumptions(false) }
   }, [focus])
-  useLandOn(pageRef, focus, standing !== null, onFocused)
+  const managedTarget = focus && managed.list.drafts.find(d => d.id === focus.key)
+  const awaitingDetails = focus && managedList?.attention[focus.key] && managedList.loading
+  useLandOn(pageRef, focus, !awaitingDetails && (managedTarget ? !editing : standing !== null), onFocused)
   const refresh = async () => {
     const asked = ++refreshes.current
     setRefreshing(true)
@@ -192,7 +195,7 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
       if (!linked?.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) addJob(job, true)
     }
   }
-  const empty = standing && !rows.length && !sourceErrors.length && !cards.running.length
+  const empty = standing && !managedList?.loading && !rows.length && !sourceErrors.length && !cards.running.length
   const result = editing && agents.find(a => a.key === (focus?.key ?? editorResult))
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
@@ -205,11 +208,9 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
                 value={showingROI ? 'roi' : 'overview'} onValueChange={changeView} />
               <div className={styles.filters}>
                 <Text as="span" variant="body-sm" tone="secondary" title={`Since Monday at midnight · ${timeZone}`}>This week</Text>
-                <HoverTooltip content={native ? 'Show all agents' : 'Managed by Orbit'} focusable={false}>
-                  <Button hierarchy="ghost" size="sm" iconOnly startIcon={orbitMark} aria-label="Managed by Orbit" aria-pressed={native}
-                    onClick={() => { select(null); setNative(!native) }} />
-                </HoverTooltip>
-                <HostFilter host={host} onChange={next => { select(null); setHost(next) }} />
+                <AgentFilters host={host} managed={native}
+                  setManagedOnly={next => { select(null); setNative(next) }}
+                  setHost={next => { select(null); setHost(next) }} />
               </div>
               {bridge?.portable && (
                 <Button hierarchy="secondary" size="sm" startIcon={<Library />} disabled={managed.busy}
@@ -231,6 +232,9 @@ export function Agents({ bridge, onDraft, timeZone = Intl.DateTimeFormat().resol
           {result && <ul className={styles.rows} aria-label="Search result">
             <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} summary={byAgent.get(result)!} onDraft={onDraft} />
           </ul>}
+          {editing && managedTarget && <Text variant="body-sm" role="status">
+            Close the editor to see {managedTarget.definition.name} in Overview.
+          </Text>}
           {editor}
           {!editing && <>
             {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>

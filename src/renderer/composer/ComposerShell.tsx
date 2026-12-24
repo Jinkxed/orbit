@@ -19,7 +19,7 @@ import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
 import { updateDraft, useDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
-import { composing } from './keys'
+import { composing, continueList } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import type { SessionComposerProps, ShiftTarget } from './SessionComposer'
 import styles from './SessionComposer.module.css'
@@ -459,7 +459,11 @@ function ComposerInput({
         return
       }
     }
-    if (e.key !== 'Enter' || e.shiftKey) return
+    if (e.key !== 'Enter') return
+    if (e.shiftKey) {
+      if (!typingShell && !e.altKey && !e.ctrlKey && !e.metaKey && continueList(e.currentTarget)) e.preventDefault()
+      return
+    }
     e.preventDefault()
     if (e.repeat || confirmSend) return
     if (useHint) {

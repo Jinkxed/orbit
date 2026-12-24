@@ -1,12 +1,12 @@
-import { expect, it } from 'vitest'
-import { composerMarkdown } from '../../src/renderer/composer/composerMarkdown'
+import { describe, expect, it } from 'vitest'
+import { composerMarkdown, listLineBreak } from '../../src/renderer/composer/composerMarkdown'
 
 it('recognizes the composer block markers with the same spellings as the thread', () => {
   expect(composerMarkdown('```')).toEqual([{ kind: 'code', text: '```' }])
   expect(composerMarkdown('>\n>example\n > \n## \n- \n+ \n* \n12. \n13) \n- - -')).toEqual([
     { kind: 'quote', text: '>\n>example\n > ' },
     { kind: 'heading', text: '## ' },
-    { kind: 'list', text: '- \n+ \n* \n12. \n13) ' },
+    { kind: undefined, text: '- \n+ \n* \n12. \n13) ' },
     { kind: 'rule', text: '- - -' },
   ])
 })
@@ -38,8 +38,7 @@ it('ends an unclosed item fence when editing moves back to the outer block', () 
 
 it('keeps a parent list active after a sublist so its open fence stops at an outside heading', () => {
   expect(composerMarkdown('- Parent\n  - Child\n\n  ```js\n  example()\n# Outside')).toEqual([
-    { kind: 'list', text: '- Parent\n  - Child' },
-    { kind: undefined, text: '' },
+    { kind: undefined, text: '- Parent\n  - Child\n' },
     { kind: 'code', text: '  ```js\n  example()' },
     { kind: 'heading', text: '# Outside' },
   ])
@@ -95,4 +94,46 @@ it('keeps quoted or listed examples inside a fence literal until a matching clos
     { kind: 'quote', text: '> Outside' },
     { kind: undefined, text: '' },
   ])
+})
+
+it('keeps list-only drafts in the plain textarea', () => {
+  expect(composerMarkdown('1. Review the outline\n2. next\n- plain\n  + nested')).toBeNull()
+})
+
+describe('listLineBreak', () => {
+  // The bar marks the caret before and after the edit, including when it splits an item.
+  it.each([
+    ['1. First|', '1. First\n2. |'],
+    ['9. Ninth|\nFollowing text', '9. Ninth\n10. |\nFollowing text'],
+    ['009) Ninth|', '009) Ninth\n010) |'],
+    ['- First|Second', '- First\n- |Second'],
+    ['+ Bullet|', '+ Bullet\n+ |'],
+    ['* Bullet|', '* Bullet\n* |'],
+    ['- Parent\n  - Child\n    1. Nested|', '- Parent\n  - Child\n    1. Nested\n    2. |'],
+    ['- Parent\n\t- Child|', '- Parent\n\t- Child\n\t- |'],
+    ['1. First\n2.   |', '1. First\n|'],
+    ['1.|', '|'],
+    ['- |\nFollowing text', '|\nFollowing text'],
+    ['```\n- literal\n```\n- real|', '```\n- literal\n```\n- real\n- |'],
+  ])('continues or ends the current list item in %j', (before, after) => {
+    const caret = before.indexOf('|')
+    const source = before.replace('|', '')
+    const edit = listLineBreak(source, caret)!
+    expect(source.slice(0, edit.start) + edit.text + '|' + source.slice(caret)).toBe(after)
+  })
+
+  it.each([
+    '1.|2 is a decimal',
+    '1. |Before the body',
+    '- - -|',
+    '> - Quoted|',
+    '\\- Escaped|',
+    '    - Indented code|',
+    '```md\n- Fenced code|',
+    '- ```md|',
+    '- ```md\n  - Code inside a list|',
+    '999999999. Last valid ordinal|',
+  ])('leaves the newline to the textarea in %j', (before) => {
+    expect(listLineBreak(before.replace('|', ''), before.indexOf('|'))).toBeNull()
+  })
 })

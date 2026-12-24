@@ -5,7 +5,7 @@ import type { Provider } from '../../shared/types'
 import { sessionRefKey } from '../../shared/board'
 import { managedTurn } from './agentTurns'
 import { costOfSession } from './costs'
-import { stmt } from './db'
+import { afterCommit, stmt } from './db'
 
 const HISTORY_LIMIT = 10
 
@@ -51,19 +51,19 @@ type EndEvidence = {
 /** Settle only the prompt that still owns the turn. Unmatched replay evidence leaves it eligible for a later end. */
 export function finishManagedTurn(
   db: DatabaseSync, runId: string, outcome: 'completed' | 'failed' | 'interrupted',
-  evidence: EndEvidence = {}, retryRecovery = false,
+  onSettled: ((agentId: string, runId: string) => void) | undefined, evidence: EndEvidence = {}, retryRecovery = false,
 ) {
   const replayedAt = evidence.replayed ? Date.parse(evidence.completedAt ?? '') : undefined
   const untimed = replayedAt !== undefined && !Number.isFinite(replayedAt)
   // A follow-up steered into this turn can be the last prompt recovered. Only a new turn supersedes the attempt.
-  const attempts = stmt(db, `SELECT a.id, a.after_seq AS afterSeq,
+  const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq,
     msg.at, json_extract(msg.payload, '$.requestId') AS requestId
     FROM managed_attempts a JOIN events msg ON msg.run_id = a.run_id AND msg.seq = a.message_seq
     WHERE a.run_id = ?1 AND a.message_seq IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM events WHERE run_id = a.run_id AND seq > a.message_seq AND type = 'message'
         AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.steer') IS NULL
         AND json_extract(payload, '$.historical') IS NULL
-    )`).all(runId) as { id: string; afterSeq: number; at: number; requestId: string | null }[]
+    )`).all(runId) as { id: string; agentId: string; afterSeq: number; at: number; requestId: string | null }[]
   for (const attempt of attempts) {
     const starts = stmt(db, `SELECT json_extract(payload, '$.turnId') AS turnId, json_extract(payload, '$.replayed') AS replayed
       FROM events WHERE run_id = ? AND seq > ? AND type = 'turn.started' ORDER BY seq LIMIT 2`)
@@ -83,6 +83,7 @@ export function finishManagedTurn(
     }
     stmt(db, `UPDATE managed_attempts SET outcome = ?,
       message_seq = CASE WHEN ? THEN message_seq ELSE NULL END WHERE id = ?`).run(outcome, retryRecovery ? 1 : 0, attempt.id)
+    if (onSettled) afterCommit(db, () => onSettled(attempt.agentId, runId))
   }
 }
 
@@ -114,10 +115,10 @@ export function managedHistory(db: DatabaseSync, agentId: string, preparing: str
   return historyRows(db, agentId, project).map(row => attempt(row, preparing))
 }
 
-export function managedPortfolioHistory(db: DatabaseSync, agentId: string, preparing: string | undefined) {
+export function managedPortfolioHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, metrics = true) {
   return historyRows(db, agentId, undefined, true).map(row => {
     const { afterSeq, runId, provider, nativeRef } = row
-    const turn = row.outcome === 'completed' && afterSeq != null && runId && provider && nativeRef
+    const turn = metrics && row.outcome === 'completed' && afterSeq != null && runId && provider && nativeRef
       ? managedTurn(db, runId, afterSeq, provider, nativeRef) : null
     return {
       ...attempt(row, preparing),

@@ -1099,10 +1099,10 @@ export function registerIpc(
       if (!hk || !model || hk.modelFor?.(task) !== model) throw new Error('Preview model changed or unavailable. Reopen Agents.')
       return fn(hk)
     })
-  handle('orbit:portable:list', (_e, ids?: string[]) => {
+  handle('orbit:portable:list', (_e, ids?: string[], mode?: 'status') => {
     if (ids !== undefined && !isStrings(ids)) throw new Error('Invalid agent IDs.')
     const list = ids ? { drafts: [...new Set(ids)].map(id => portable.get(id)), problems: [] } : portable.list()
-    return { ...list, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts) }
+    return { ...list, model: previewModel(jobs.housekeeper()), ...managed.listDetails(list.drafts, mode !== 'status') }
   })
   handle('orbit:portable:save', (_e, raw: unknown, previous?: Revision, imported?: unknown) => saveAgent(raw, previous, imported === true))
   handle('orbit:portable:history', (_e, id: string) => portable.history(id))

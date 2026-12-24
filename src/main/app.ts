@@ -801,13 +801,17 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       }
     },
   })
+  // An attempt ending and its session changing share a batch, even if recovery only settled the attempt.
+  const settledAgents = new Set<string>()
   // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
   // that just started writes its first).
   const { change: throttledSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
     // A native ref change can remove an outside card and reparent children on either list.
     // Folder grants can expose worktree badges across both lists, including aliases.
     if (!runIds) broadcast({ kind: 'outside', pairedWithSessions: true })
-    broadcast(runIds ? { kind: 'sessions', runIds, heartbeatIds } : { kind: 'sessions' })
+    const settledAgentIds = settledAgents.size ? [...settledAgents] : undefined
+    settledAgents.clear()
+    broadcast(runIds ? { kind: 'sessions', runIds, heartbeatIds, settledAgentIds } : { kind: 'sessions', settledAgentIds })
     watches?.refresh()
   }, RUN_BROADCAST_MS)
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
@@ -935,6 +939,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
+      onManagedTurn: (agentId, runId) => {
+        settledAgents.add(agentId)
+        throttledSessions(runId)
+      },
       onHeartbeat: (id) => {
         includeHeartbeat(id)
         // A heartbeat may be the only activity for minutes. Keep local readers current

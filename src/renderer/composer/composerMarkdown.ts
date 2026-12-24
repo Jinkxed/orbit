@@ -1,6 +1,6 @@
 import { HEADING_RE, QUOTE_RE, RULE_RE, fenceOf, isClosingFence, leadingWhitespace, listItemOf, startsNonHeadingBlock } from '../../shared/parseMarkdown'
 
-type BlockKind = 'code' | 'quote' | 'heading' | 'list' | 'rule'
+type BlockKind = 'code' | 'quote' | 'heading' | 'rule'
 interface Run {
   kind: BlockKind | undefined
   text: string
@@ -9,10 +9,21 @@ interface Run {
 /** Decoration runs preserve the source and its line breaks for textarea wrapping. */
 export function composerMarkdown(text: string): Run[] | null {
   const runs: Run[] = []
+  let styled = false
+  for (const { line, kind, continuesCode } of markdownLines(text)) {
+    styled ||= kind !== undefined
+    const previous = runs.at(-1)
+    const joins = kind === 'code' ? continuesCode : kind !== 'heading' && kind !== 'rule'
+    if (joins && previous && previous.kind === kind) previous.text += '\n' + line
+    else runs.push({ kind, text: line })
+  }
+  return styled ? runs : null
+}
+
+function* markdownLines(text: string) {
   let fence: string | undefined
   const listIndents: number[] = []
   let listBodyBlank = false
-  let styled = false
 
   const lines = text.split(/\r\n?|\n/)
   for (const [index, line] of lines.entries()) {
@@ -37,6 +48,7 @@ export function composerMarkdown(text: string): Run[] | null {
     }
     const continuesCode = Boolean(fence)
     let kind: BlockKind | undefined
+    let item = null
     if (fence) {
       kind = 'code'
       if (isClosingFence(syntax, fence)) fence = undefined
@@ -45,24 +57,42 @@ export function composerMarkdown(text: string): Run[] | null {
       fence = fenceOf(content)?.mark
       kind = fence ? 'code' : lineMarker(content)
       if (!kind) {
-        const item = listItemOf(content)
+        item = listItemOf(content)
         if (item) {
           listIndents.push(listIndent + item.indent)
           listBodyBlank = !item.text
           fence = fenceOf(item.text)?.mark
           if (fence) kind = 'code'
-          else if (item.hasSeparator) kind = 'list'
         }
       }
     }
 
-    styled ||= kind !== undefined
-    const previous = runs.at(-1)
-    const joins = kind === 'code' ? continuesCode : kind !== 'heading' && kind !== 'rule'
-    if (joins && previous && previous.kind === kind) previous.text += '\n' + line
-    else runs.push({ kind, text: line })
+    yield { line, kind, continuesCode, item: kind ? null : item }
   }
-  return styled ? runs : null
+}
+
+/** The textarea supplies LF line breaks. With a selection, the browser replaces it with a normal newline. */
+export function listLineBreak(text: string, caret: number) {
+  const start = caret === 0 ? 0 : text.lastIndexOf('\n', caret - 1) + 1
+  const newline = text.indexOf('\n', caret)
+  const end = newline === -1 ? text.length : newline
+  const line = text.slice(start, end)
+  const indent = line.match(/^[ \t]*/)![0]
+  if (!listItemOf(line.slice(indent.length))) return null
+
+  // Use the same list and fence context as the decorations, including fences inside list items.
+  let item = null
+  for (const entry of markdownLines(text.slice(0, end))) item = entry.item
+  if (!item) return null
+  if (!item.text) return caret === end ? { start, text: '' } : null
+  if (!text.slice(start + indent.length + item.marker.length, caret).trim()) return null
+
+  const { marker } = item
+  if (marker.length === 1) return { start: caret, text: `\n${indent}${marker} ` }
+  const digits = marker.slice(0, -1)
+  const number = String(Number(digits) + 1).padStart(digits.length, '0')
+  const next = number + marker.at(-1)
+  return listItemOf(next) ? { start: caret, text: `\n${indent}${next} ` } : null
 }
 
 function lineMarker(line: string): BlockKind | undefined {

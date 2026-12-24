@@ -130,7 +130,6 @@
 .page { max-width: 1280px; margin-inline: auto; }
 .head, .filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-lg); }
 .filters { margin-left: auto; }
-.filters [aria-pressed='true'] { background: var(--bg-interactive-ghost-focus); }
 .page { gap: var(--padding-lg); }
 .section .rows {
   display: grid;

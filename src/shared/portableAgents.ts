@@ -43,7 +43,7 @@ export type DraftList = {
 export interface PortableBridge {
   managed?: ManagedBridge
   /** Omit ids to discover drafts. A run update reads only its known agents. */
-  list(ids?: string[]): Promise<DraftList>
+  list(ids?: string[], mode?: 'status'): Promise<DraftList>
   save(definition: PortableDefinition, previous?: Revision, imported?: true): Promise<AgentDraft>
   history(id: string): Promise<AgentDraft[]>
   archive(previous: Revision): Promise<void>

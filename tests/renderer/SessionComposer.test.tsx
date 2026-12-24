@@ -126,6 +126,54 @@ describe('SessionComposer', () => {
     await waitFor(() => expect(block('code')).toBeNull())
   })
 
+  it('continues plain Markdown lists through textarea edits and sends the resulting draft on Enter', async () => {
+    const draft = newDraft()
+    const mode = startMode()
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    const input = box() as HTMLTextAreaElement
+    input.focus()
+    const first = '1. Review the outline'
+    const nextLine = () => fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+
+    // jsdom has no editing commands. Emit the input event Chromium fires when the edit succeeds.
+    const execCommand = vi.fn((_command: string, _showUI?: boolean, inserted = '') => {
+      const start = input.selectionStart
+      fireEvent.input(input, { target: {
+        value: input.value.slice(0, start) + inserted + input.value.slice(input.selectionEnd),
+        selectionStart: start + inserted.length,
+        selectionEnd: start + inserted.length,
+      } })
+      return true
+    })
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand })
+    try {
+      type(first)
+      expect(input.parentElement!.querySelector('[data-markdown-block]')).toBeNull()
+      input.setSelectionRange(3, 6, 'backward')
+      expect(nextLine()).toBe(true)
+      expect(execCommand).not.toHaveBeenCalled()
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([3, 6, 'backward'])
+
+      input.setSelectionRange(first.length, first.length)
+      expect(nextLine()).toBe(false)
+      expect(execCommand).toHaveBeenLastCalledWith('insertText', false, '\n2. ')
+      expect(draft.text).toBe(first + '\n2. ')
+      expect(input.selectionStart).toBe(draft.text.length)
+      expect(nextLine()).toBe(false)
+      expect(execCommand).toHaveBeenLastCalledWith('delete')
+      expect(draft.text).toBe(first + '\n')
+      expect(input.selectionStart).toBe(draft.text.length)
+      expect(mode.onStart).not.toHaveBeenCalled()
+
+      type(first + '\nDone')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: first + '\nDone' })))
+    } finally {
+      Reflect.deleteProperty(document, 'execCommand')
+    }
+  })
+
   it('keeps edits made while a shell command is starting', async () => {
     let finish!: () => void
     const onShell = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

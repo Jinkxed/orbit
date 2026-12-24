@@ -1123,6 +1123,28 @@ describe('Board host filter', () => {
     expect(titles()).toHaveLength(5)
   })
 
+  it('combines Orbit ownership with a host, restores the combination and reveals a hidden pinned card', () => {
+    const rows = sessions.map((s, i): OutsideRow => i < 2 ? { ...s, kind: 'run', startedByManagedAgent: true } : s)
+    const board = (focus?: { cardKey: string }) => <BoardOf outside={rows} now={NOW} focus={focus} />
+    render(board())
+    const orbit = () => screen.getByRole('button', { name: 'Managed by Orbit' })
+    fireEvent.click(orbit())
+    expect(titles()).toHaveLength(2)
+    expect(shown('Claude session')).toBe(true)
+    expect(shown('Codex session')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
+    expect(titles()).toHaveLength(1)
+    expect(shown('Codex session')).toBe(true)
+    cleanup()
+    const view = render(board())
+    expect(orbit()).toHaveAttribute('aria-pressed', 'true')
+    expect(titles()).toHaveLength(1)
+    view.rerender(board({ cardKey: rows[2]!.cardKey }))
+    expect(orbit()).toHaveAttribute('aria-pressed', 'false')
+    expect(titles()).toHaveLength(5)
+    expect(shown('Second Claude session')).toBe(true)
+  })
+
   it('remembers the host across a restart, and starts unfiltered when storage fails', () => {
     show()
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
@@ -1289,6 +1311,21 @@ describe('Board folds Previous work away', () => {
     expect(await screen.findByRole('listitem', { name: /^After the update/ })).toHaveAttribute('data-flash')
     fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
     expect(await screen.findByRole('button', { name: 'Show Tasks' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reveals a filtered previous card targeted while Tasks is selected', () => {
+    const select = vi.fn()
+    const tasks = { selected: true, select, count: 0, content: null }
+    const { rerender } = render(<BoardOf outside={rows} tasks={tasks} />)
+    const orbit = screen.getByRole('button', { name: 'Managed by Orbit' })
+    fireEvent.click(orbit)
+    expect(orbit).toHaveAttribute('aria-pressed', 'true')
+    const focus = { cardKey: rows[0]!.cardKey }
+    rerender(<BoardOf outside={rows} tasks={tasks} focus={focus} />)
+    expect(select).toHaveBeenCalledWith(false)
+    expect(orbit).toHaveAttribute('aria-pressed', 'false')
+    rerender(<BoardOf outside={rows} tasks={{ ...tasks, selected: false }} focus={focus} />)
+    expect(within(previous()).getByRole('listitem', { name: 'Pricing archive' })).toHaveAttribute('data-flash')
   })
 
   it('reveals a previous card targeted while Tasks is selected', () => {

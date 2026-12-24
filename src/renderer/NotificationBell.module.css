@@ -14,6 +14,11 @@
   width: 360px;
 }
 
+.agentHeading {
+  padding: var(--padding-sm) var(--padding-lg);
+  color: var(--status-needs-you);
+}
+
 .items {
   display: flex;
   flex-direction: column;

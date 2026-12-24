@@ -150,6 +150,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
   The portfolio defers changes while hidden and skips unchanged jobs (`tests/renderer/Agents.test.tsx`).
+  The Agents count and bell share a status read and skip accounting outside Agents
+  (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).
   The Mac pairing mark stops while its window is hidden and resumes once per return
   (`tests/main/mobile/PairingTests.swift`).
   The Home sky stops behind another view or a hidden window and draws a still scene for reduced motion

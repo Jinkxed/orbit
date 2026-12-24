@@ -3,9 +3,10 @@ import { Bell } from 'lucide-react'
 import { memo, useCallback, useEffect, useId } from 'react'
 import { addDays, dayLabel, todayLocal } from '../shared/dates'
 import { UNTITLED_SESSION } from '../shared/runs'
-import { formatAgo } from '../shared/status'
+import { formatAgo, formatWhen } from '../shared/status'
 import { noticeTone, type OrbitNotification, type PluginUpdateNotification, type ReleaseNotification, type SendingNotification, type SessionNotification, shownThrough, type UpdateNotification } from '../shared/notifications'
 import type { OrbitBridge } from '../shared/types'
+import type { AgentNotice } from './agents/overview'
 import { ReleaseNoteLines } from './ReleaseNoteLines'
 import { useAttended } from './state/attended'
 import { useAction } from './state/useAction'
@@ -39,12 +40,16 @@ function sentLabel(at: string, now: number): string {
  */
 export const NotificationBell = memo(function NotificationBell({
   bridge,
+  agents,
+  onAgent,
   onAllReleaseNotes,
   onSettings,
   onSessionOpened,
   onInstallUpdate,
 }: {
   bridge: Pick<OrbitBridge, 'notifications' | 'onChange' | 'openLink'>
+  agents?: AgentNotice[]
+  onAgent?(key: string): void
   onAllReleaseNotes(): void
   /** Opens the Settings page for a sending notice or a plugin update. */
   onSettings(section: SettingsNotice['section']): void
@@ -58,6 +63,7 @@ export const NotificationBell = memo(function NotificationBell({
   const { run, error } = useAction()
   const attended = useAttended()
   const panelId = useId()
+  const hasAgents = !!agents?.length && !!onAgent
   const unread = list.filter((n) => !n.read).length
   // What it lists: marking read stops there, so what arrived since stays unread.
   const { sessions, update } = shownThrough(list)
@@ -98,11 +104,25 @@ export const NotificationBell = memo(function NotificationBell({
       {menu.open && (
         <DropdownMenu id={panelId} className={styles.panel} role="group" aria-label="Notifications">
           <DropdownMenuList>
+            {hasAgents && <>
+              <Text variant="body-emphasis-sm" className={styles.agentHeading}>Agents that need you</Text>
+              <ul className={styles.items} aria-label="Agents needing you">
+                {agents.map(agent => (
+                  <li key={agent.key}>
+                    <button type="button" className={`${styles.item} ${styles.open}`} data-tone="needs-you"
+                      onClick={() => { close(); onAgent(agent.key) }}>
+                      <Head title={agent.name} when={agent.asOf
+                        ? `${agent.reason} · as of ${formatWhen(agent.asOf, Date.now())}` : agent.reason} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>}
             {readError ? (
               <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.empty}>
                 {`Could not read notifications: ${readError}`}
               </Text>
-            ) : list.length === 0 ? (
+            ) : list.length === 0 ? !hasAgents && (
               <Text variant="body-sm" tone="tertiary" className={styles.empty}>
                 No notifications
               </Text>

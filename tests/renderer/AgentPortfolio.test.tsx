@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import * as outside from '../../src/shared/outside'
+import { deferred } from '../deferred'
 import { outsideRow } from './helpers'
 import { Scorecard } from '../../src/renderer/agents/Scorecard'
 import { Agents } from '../../src/renderer/agents/Agents'
@@ -127,7 +128,7 @@ it('coalesces hidden changes, patching only linked sessions even when pricing ar
     await emit({ kind: 'sessions', runIds: ['elsewhere'] })
     expect(list).toHaveBeenCalledTimes(2)
     data.portfolio!.a!.history[0]!.outcome = 'completed'
-    await emit({ kind: 'sessions', runIds: ['r'] })
+    await emit({ kind: 'sessions', runIds: ['r'], settledAgentIds: ['a'] })
     expect(list).toHaveBeenCalledTimes(3)
     expect(list).toHaveBeenLastCalledWith(['a'])
     data.portfolio!.a!.history[0]!.costUsd = 6
@@ -138,6 +139,31 @@ it('coalesces hidden changes, patching only linked sessions even when pricing ar
     await emit({ kind: 'managed', agentId: 'a' })
     expect(list).toHaveBeenCalledTimes(5)
     expect(list).toHaveBeenLastCalledWith(['a'])
+  } finally { hidden.mockRestore() }
+})
+
+it.each(['resolves', 'rejects'])('keeps a hidden update pending when an older read %s before the window returns', async result => {
+  const { list, data, emit } = mount()
+  await screen.findByText('Reviewer')
+  const stale = structuredClone(data)
+  const pending = deferred<DraftList>()
+  list.mockReturnValueOnce(pending.promise)
+  await emit({ kind: 'managed', agentId: 'a' })
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    data.portfolio!.a!.history[0] = { ...attempt, costUsd: 8 }
+    await emit({ kind: 'managed-coverage', agentIds: ['a'] })
+    await act(async () => {
+      if (result === 'resolves') pending.resolve(stale)
+      else pending.reject(new Error('Superseded read'))
+    })
+    expect(screen.queryByText(/Superseded read/)).toBeNull()
+    expect(list).toHaveBeenCalledTimes(2)
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(list).toHaveBeenLastCalledWith(['a'])
+    expect(screen.getByText('$8.00 API est.')).toBeVisible()
   } finally { hidden.mockRestore() }
 })
 
