@@ -97,6 +97,13 @@ struct MobileRoot: View {
         .foregroundStyle(theme.primary)
         .background(theme.canvas.ignoresSafeArea())
         .tint(theme.accent)
+        // Keep the animation mounted across the pop, even when the card leaves the board.
+        .overlay(alignment: .top) {
+            SessionDoneFeedback(count: device.completionFeedback.count).padding(.top, 8)
+        }
+        .onChange(of: device.completionFeedback) { _, feedback in
+            if feedback.fromThread { selectTab(.home) }
+        }
         .disabled(showingSettings || explore != nil || alerts.unavailable)
         .alert("Allow sharing with AI services?", isPresented: $device.showingAIConsent) {
             Button("Allow") { device.allowsAISharing = true }
@@ -480,12 +487,6 @@ private struct Board: View {
                     else if next == .home && page.pinnedOnly { selectPins(false) }
                     else { select(next) }
                 }, showSettings: showSettings).disabled(device.boardBusy)
-            }
-        }
-        // A completed card can move out of view before the Mac replies.
-        .overlay(alignment: .top) {
-            if device.threadID == nil {
-                SessionDoneFeedback(session: device.session, badge: true).padding(.top, 8)
             }
         }
         .onChange(of: page, initial: true) { _, page in
@@ -1324,25 +1325,20 @@ struct ThreadCompletionButton: View {
     }
 }
 
-struct SessionDoneFeedback: View {
+private struct SessionDoneFeedback: View {
     @Environment(\.orbitTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let session: Session
-    var badge = false
+    let count: Int
 
     var body: some View {
-        KeyframeAnimator(initialValue: 0.0, trigger: session.completionCount) { progress in
+        KeyframeAnimator(initialValue: 0.0, trigger: count) { progress in
             if progress > 0 && progress < 1 {
-                if badge {
-                    Label("Done", systemImage: "checkmark.circle.fill")
-                        .font(.headline).foregroundStyle(theme.primary)
-                        .padding(.horizontal, 18).padding(.vertical, 10)
-                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
-                        .overlay { if !reduceMotion { lap(progress) } }
-                        .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                } else if !reduceMotion {
-                    lap(progress)
-                }
+                Label("Done", systemImage: "checkmark.circle.fill")
+                    .font(.headline).foregroundStyle(theme.primary)
+                    .padding(.horizontal, 18).padding(.vertical, 10)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay { if !reduceMotion { lap(progress) } }
+                    .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
             }
         } keyframes: { _ in
             MoveKeyframe(0)

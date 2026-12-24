@@ -24,7 +24,7 @@ To change pins on iPhone, enable controls on the Mac as described below. Tap the
 
 ### Finish or reopen a session
 
-Update Orbit on both devices and enable controls on the Mac. For an older pairing, choose **Enable Work** if offered. Tap the checkmark at the top of a conversation, beside a session on **Home** or **Pinned**, or in **Session details**. Confirm the change. A checkmark lights up when your Mac confirms completion. For a parent, **Parent only** leaves its side sessions open. **Mark all done** also includes the available open side sessions shown in the confirmation.
+Update Orbit on both devices and enable controls on the Mac. For an older pairing, choose **Enable Work** if offered. Tap the checkmark at the top of a conversation, beside a session on **Home** or **Pinned**, or in **Session details**. Confirm the change. When your Mac confirms completion, the conversation closes and a **Done** checkmark appears on Home. For a parent, **Parent only** leaves its side sessions open. **Mark all done** also includes the available open side sessions shown in the confirmation.
 
 Marking a session done also completes its open linked checks. Running turns keep working. New activity brings a session back to the board. Find a completed session in **Previous work**, **Pinned** or **Search** and tap the filled checkmark to reopen it before replying. Reopening restores the checks closed by that mark.
 

@@ -230,7 +230,6 @@ struct ExploreThread: View {
                         ThreadCompletionButton(device: device, id: route.session, completion: completion,
                                                identifier: "thread.sessionCompletion")
                     }
-                    .overlay { SessionDoneFeedback(session: device.session) }
                     .padding(.horizontal, 16)
                 }
                 if current, !device.session.notice.isEmpty {

@@ -107,37 +107,59 @@ import Foundation
         precondition(session.draft == "Follow up" && session.page?.completion?.done == true)
 
         let device = Device()
+        let id = "opaque-card"
+        device.selectThread(id)
+        device.session.busy = true
+        device.session.draft = "Keep this thought"
         try device.session.apply(page, mode: .home)
-        precondition(device.session.completionCount == 0, "Reading a completed session is not a local completion")
+        precondition(device.completionFeedback.count == 0, "Reading a completed session is not a local completion")
         for status in [nil, "stale", "denied", "unavailable", "failed"] {
-            device.applyCompletionResult(status, choice: .mark, id: "opaque-card", fromThread: true)
+            device.applyCompletionResult(status, choice: .mark, id: id, fromThread: true)
+            precondition(device.threadID == id && !device.session.notice.isEmpty)
         }
-        device.applyCompletionResult("ok", choice: .reopen, id: "opaque-card", fromThread: true)
+        device.applyCompletionResult("ok", choice: .reopen, id: id, fromThread: true)
         device.applyCompletionResult("ok", choice: .mark, id: "another-card", fromThread: true)
-        precondition(device.session.completionCount == 0)
-        device.applyCompletionResult("ok", choice: .mark, id: "opaque-card", fromThread: true)
-        device.applyCompletionResult("ok", choice: .family, id: "opaque-card", fromThread: true)
-        precondition(device.session.completionCount == 2)
+        precondition(device.completionFeedback.count == 0 && device.threadID == id)
+        for choice in [SessionCompletionChoice.mark, .family] {
+            device.applyCompletionResult("ok", choice: choice, id: id, fromThread: true)
+            precondition(device.threadID == nil && device.session.page == nil && device.completionFeedback.fromThread)
+            device.selectThread(id)
+            try device.session.apply(page, mode: .home)
+            precondition(device.session.draft == "Keep this thought" && device.session.notice.isEmpty)
+        }
+        precondition(device.completionFeedback.count == 2)
         page.completion = open
         try device.session.apply(page, mode: .home)
-        device.applyCompletionResult("ok", choice: .mark, id: "opaque-card", fromThread: true)
-        precondition(device.session.completionCount == 2, "New activity overtook the mark")
+        device.applyCompletionResult("ok", choice: .mark, id: id, fromThread: true)
+        precondition(device.threadID == id && device.completionFeedback.count == 2, "New activity overtook the mark")
+        device.selectThread(nil)
         page.completion = complete
-        try device.session.apply(page, mode: .home)
-        var card = HomeCard(session: "opaque-card", title: "Fixture", folder: "/tmp", section: "Working", detail: "",
+        var card = HomeCard(session: id, title: "Fixture", folder: "/tmp", section: "Working", detail: "",
                             pinned: false, group: nil, parent: nil, parentTitle: nil, sideSession: nil,
                             differentFolder: nil, completion: open)
         for state in [open, nil, complete] {
             card.completion = state
             device.applyHome(try HomePage(ResultPage(status: "ok", cards: [card], projects: [], models: [],
                                                      permissions: "Auto", revision: "1")))
-            for fromThread in [false, true] {
-                device.applyCompletionResult("ok", choice: .mark, id: card.session, fromThread: fromThread)
-            }
-            precondition(device.session.completionCount == (state == complete ? 4 : 2),
+            device.applyCompletionResult("ok", choice: .mark, id: id, fromThread: false)
+            device.selectThread(id)
+            try device.session.apply(page, mode: .home)
+            device.applyCompletionResult("ok", choice: .mark, id: id, fromThread: true)
+            precondition(device.threadID == (state == complete ? nil : id))
+            if device.threadID != nil { device.selectThread(nil) }
+            precondition(device.completionFeedback.count == (state == complete ? 4 : 2),
                          "A later board refresh can show a reopened session or revoked controls")
         }
+        card.completion = SessionCompletion(generation: "parent-done", done: true, family: open.family)
+        device.applyHome(try HomePage(ResultPage(status: "ok", cards: [card], projects: [], models: [],
+                                                 permissions: "Auto", revision: "2")))
+        device.selectThread(id)
+        try device.session.apply(page, mode: .home)
+        device.applyCompletionResult("ok", choice: .family, id: id, fromThread: true)
+        precondition(device.threadID == nil && device.completionFeedback.count == 5,
+                     "A new side session does not undo the confirmed parent mark")
         device.applyCompletionResult("ok", choice: .mark, id: "off-page", fromThread: false)
-        precondition(device.session.completionCount == 5, "A Home mark can move the card out of view")
+        precondition(!device.completionFeedback.fromThread && device.completionFeedback.count == 6,
+                     "A Home mark can move the card out of view")
     }
 }

@@ -185,6 +185,11 @@ struct StartSubmission {
 @MainActor @Observable final class Device {
     enum StartDelivery { case unconfirmed, missing, unknown }
 
+    struct CompletionFeedback: Equatable {
+        var count = 0
+        var fromThread = false
+    }
+
     let session = Session()
     var credential: Credential?
     var scanID: UUID?
@@ -202,6 +207,7 @@ struct StartSubmission {
     private(set) var loadingMoreHome = false
     private(set) var homeLoadFailed = false
     private(set) var threadID: String?
+    private(set) var completionFeedback = CompletionFeedback()
     private(set) var homeNotice = ""
     private(set) var startDraft: StartDraft?
     private(set) var startNotice = ""
@@ -489,7 +495,7 @@ struct StartSubmission {
         #endif
     }
 
-    private func refresh(_ phone: Phone) async throws {
+    private func refresh(_ phone: Phone, homeAlreadyRead: Bool = false) async throws {
         guard mode == .home else {
             try await session.refresh(using: phone, mode: mode) { [weak self] in
                 self?.permits(phone) == true
@@ -528,7 +534,7 @@ struct StartSubmission {
             #endif
             selectThread(nil)
         }
-        try await readHome(via: phone)
+        if !homeAlreadyRead { try await readHome(via: phone) }
     }
 
     private func send(_ request: Request, via phone: Phone) async throws -> ResultPage {
@@ -659,7 +665,7 @@ struct StartSubmission {
         }
     }
 
-    private func selectThread(_ id: String?, fromWork: Bool = false) {
+    func selectThread(_ id: String?, fromWork: Bool = false) {
         #if os(iOS)
         threadOpenedFromWork = id != nil && fromWork
         #endif
@@ -975,8 +981,10 @@ struct StartSubmission {
         let result = try? await send(request, via: phone)
         guard permits(phone) else { return }
         do {
-            if fromThread { try await refresh(phone) }
-            if !fromThread || threadID == id { try await readHome(via: phone) }
+            try await readHome(via: phone)
+            // A filtered or paginated board can omit this session. Read the conversation
+            // last so a reopen during the board refresh keeps it open.
+            if fromThread { try await refresh(phone, homeAlreadyRead: true) }
             applyCompletionResult(result?.status, choice: choice, id: id, fromThread: fromThread)
         } catch {
             connectionLost(phone)
@@ -991,10 +999,17 @@ struct StartSubmission {
         case "ok":
             notice = ""
             if choice != .reopen && stillDone(id, fromThread: fromThread) {
-                session.completionCount += 1
+                if fromThread {
+                    // The write still holds the busy guard. Park the draft just as Back does.
+                    session.notice = ""
+                    selectThread(nil)
+                }
+                homeNotice = ""
+                completionFeedback = CompletionFeedback(count: completionFeedback.count + 1, fromThread: fromThread)
                 #if os(iOS)
                 AccessibilityNotification.Announcement("Session marked done").post()
                 #endif
+                return
             }
         case "stale": notice = "This session changed. Review its current state before trying again."
         case "denied": notice = "Enable interactive controls in Orbit’s Mobile settings on your Mac."
@@ -1007,10 +1022,12 @@ struct StartSubmission {
     }
 
     private func stillDone(_ id: String, fromThread: Bool) -> Bool {
-        if fromThread && (session.page?.session != id || session.page?.completion?.done != true) { return false }
-        // Home was read last. A mark can move a card beyond the loaded pages,
-        // but a card still in view must agree, even if controls just changed.
+        if fromThread {
+            guard threadID == id, session.page?.session == id, session.page?.completion?.done == true else { return false }
+        }
+        // A mark can move a card beyond the loaded pages. A visible card must agree.
         guard let card = home?.cards.first(where: { $0.session == id }) else { return true }
+        // The Mac confirmed the selected batch. A new side session can join after that write.
         return card.completion?.done == true
     }
 
