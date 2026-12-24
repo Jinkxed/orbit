@@ -1,5 +1,6 @@
 import { createContext } from 'react'
 import { PROVIDER_NAME } from '../shared/providerNames'
+import type { OrbitBridge } from '../shared/types'
 import type { OrbitLink } from '../shared/orbitLinks'
 import { oneLine } from '../shared/text'
 
@@ -8,6 +9,9 @@ import { oneLine } from '../shared/text'
  * card key, `provider:nativeRef`), null when the board lists no such session. The shell provides the board's names.
  */
 export const SessionNames = createContext<(link: OrbitLink) => string | null>(() => null)
+
+// Dismissed outside sessions remain addressable even though they never appear on the board.
+export const SessionLinkCheck = createContext<OrbitBridge['isDismissedSessionLink'] | null>(null)
 
 /** The most characters a session link's name shows in a sentence (an untitled session's name is its first message). */
 const SESSION_LINK_MAX = 60

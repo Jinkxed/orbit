@@ -21,6 +21,8 @@ describe('the orbit MCP server', () => {
     expect(known).toMatchObject({ jsonrpc: '2.0', id: 0 })
     expect(known.result).toMatchObject({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'orbit', version: '1.2.3' } })
     expect(known.result['instructions']).toMatch(/start_side_session/)
+    expect(known.result['instructions']).toContain('Use only native orbit:// session links returned by Orbit.')
+    expect(known.result['instructions']).toContain('Otherwise give the task title as plain text.')
     // Files the user should look at come as Markdown links to their absolute paths, which Orbit shows as images.
     expect(known.result['instructions']).toMatch(/Markdown link to its absolute path: Orbit shows linked images in the thread\. /)
     expect(known.result['instructions']).toContain('Before any ticket write, read current Orbit settings with tracker_permissions')

@@ -117,6 +117,23 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  it('checks the exact native session without opening it or treating a private task worker as a session', async () => {
+    const openSession = vi.fn()
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, openSession })
+    const check = (href: unknown) => call('orbit:isDismissedSessionLink', href)
+    db.prepare("INSERT INTO for_you_session(provider, model, native_ref, started_at) VALUES ('codex', 'demo', 'worker', 1)").run()
+    expect(await check('orbit://session/codex/worker')).toBe(false)
+    expect(await check(null)).toBe(false)
+    const { upsertExternalSession, markDismissed } = await import('../../src/main/store/external')
+    const { id } = upsertExternalSession(db, { provider: 'codex', nativeRef: 'visible', folder: root, title: 'Example', firstMessage: 'Hello', lastActivityAt: 1 })
+    // Never latch an active row that the watcher could remove before the next board refresh.
+    expect(await check('orbit://session/codex/visible')).toBe(false)
+    markDismissed(db, id)
+    expect(await check('orbit://session/claude/visible')).toBe(false)
+    expect(await check('orbit://session/codex/visible')).toBe(true)
+    expect(openSession).not.toHaveBeenCalled()
+  })
+
   it('binds set_reminder through the live session tool server and validates notification text', async () => {
     const { answerMcp } = await import('../../src/main/sessionTools/mcp')
     const { TurnWaits } = await import('../../src/main/sessionTools/waits')

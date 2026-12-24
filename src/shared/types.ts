@@ -991,6 +991,8 @@ export interface OrbitBridge {
   cancelSearch?(): Promise<boolean>
   /** Opens an http(s) URL in the default browser; any other URL is rejected. */
   openExternal(url: string): Promise<void>
+  /** Whether a link names a dismissed outside session that still opens without a board row. */
+  isDismissedSessionLink(href: string): Promise<boolean>
   /**
    * Opens a link in an agent's message: a web link in the browser; a local file (absolute, `~/`, `file:`, or relative
    * to `folder`) as a document or source file in its default app, anything that could run on opening revealed in Finder.

@@ -13,7 +13,7 @@ import { Board, useBoardOrder, usePreviousFold } from './board/Board'
 import { useHomeSky } from './board/HomeSky'
 import { useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
-import { SessionNames } from './sessionNames'
+import { SessionLinkCheck, SessionNames } from './sessionNames'
 import type { OrbitLink } from '../shared/orbitLinks'
 import { ImageViewer } from './thread/LocalImages'
 import { ClaudeVersionProvider } from './composer/claudeVersion'
@@ -310,10 +310,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const boardRows = useMemo(() => oneRowPerCard([...orbit.outside, ...orbit.sessionRows]), [orbit.outside, orbit.sessionRows])
   // A session's orbit:// link in a message shows the board's name for it, found by its card key (`provider:nativeRef`).
   const { sessionName, byRun } = useMemo(() => {
-    const names = new Map<string, string | null>()
+    const names = new Map<string, string>()
     const byRun = new Map<string, OutsideRow>()
     for (const row of boardRows) {
-      names.set(row.cardKey, rowTitle(row).trim() || null)
+      names.set(row.cardKey, rowTitle(row).trim())
       if (row.kind === 'run') byRun.set(row.id, row)
     }
     const sessionName = (link: OrbitLink) => names.get(sessionCardKey(link.provider, link.ref)) ?? null
@@ -753,6 +753,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     <OpenLink.Provider value={orbit.openLink}>
     <DelegationControls.Provider value={delegation}>
     <Signals.Provider value={signals.value}>
+    <SessionLinkCheck.Provider value={bridge.isDismissedSessionLink}>
     <SessionNames.Provider value={sessionName}>
       {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
       <SetupCovers.Provider value={asking}>
@@ -1040,6 +1041,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         </SearchContext.Provider>
       </SetupCovers.Provider>
     </SessionNames.Provider>
+    </SessionLinkCheck.Provider>
     </Signals.Provider>
     </DelegationControls.Provider>
     </OpenLink.Provider>

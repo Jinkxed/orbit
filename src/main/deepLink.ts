@@ -11,11 +11,21 @@ import { stmt } from './store/db'
  */
 export const linkInArgv = (argv: readonly string[]): string | null => argv.find((arg) => arg.startsWith(`${ORBIT_SCHEME}://`)) ?? null
 
+function outsideTarget(db: DatabaseSync, link: OrbitLink) {
+  return stmt(db, 'SELECT id, state FROM external_sessions WHERE provider = ? AND native_ref = ?').get(link.provider, link.ref) as
+    | { id: string; state: string }
+    | undefined
+}
+
+/** A dismissed outside row stays addressable without a card. Active rows must follow the board, including removals. */
+export function isDismissedSessionLink(db: DatabaseSync, href: unknown): boolean {
+  const link = typeof href === 'string' && parseOrbitUrl(href)
+  return !!link && outsideTarget(db, link)?.state === 'dismissed'
+}
+
 /** The board session a link names: its outside row when Orbit lists one, else the newest run on that ref; null when neither. */
 export function resolveLink(db: DatabaseSync, link: OrbitLink): SessionRef | null {
-  const outside = stmt(db, 'SELECT id FROM external_sessions WHERE provider = ? AND native_ref = ?').get(link.provider, link.ref) as
-    | { id: string }
-    | undefined
+  const outside = outsideTarget(db, link)
   if (outside) return { type: 'outside', id: outside.id }
   const run = stmt(db, 'SELECT id FROM runs WHERE provider = ? AND native_ref = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(
     link.provider,

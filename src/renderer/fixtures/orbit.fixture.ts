@@ -1788,6 +1788,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       if (!/^https?:\/\//.test(url)) throw new Error('Only http and https links open externally')
       window.open(url, '_blank', 'noopener')
     },
+    isDismissedSessionLink: async () => false,
     openLink: async (href) => {
       const kind = linkKind(href)
       if (kind === 'session') throw new Error('A browser preview has no sessions to open')

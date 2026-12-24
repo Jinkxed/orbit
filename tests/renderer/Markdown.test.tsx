@@ -1,7 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { Markdown } from '../../src/renderer/thread/Markdown'
-import { SessionNames } from '../../src/renderer/sessionNames'
+import { SessionLinkCheck, SessionNames } from '../../src/renderer/sessionNames'
 import type { OrbitLink } from '../../src/shared/orbitLinks'
 
 const RULINGS = '<details><summary>Rulings I made, in order</summary>\n\n1. First **item**\n2. Second item\n   - a detail\n</details>'
@@ -116,14 +116,81 @@ describe('Markdown session links', () => {
     expect(words.endsWith('…')).toBe(true)
   })
 
-  it('names a session the board does not list by its provider and id, and keeps a link its own words', () => {
-    render(
-      <SessionNames.Provider value={names}>
-        <Markdown text={`Started \`orbit://session/codex/019a7c3e-55d1-7f20\`; see [the fork](${url}).`} />
-      </SessionNames.Provider>,
+  it('defers a hidden reply’s lookup until visible and drops it if the reply goes away', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const check = vi.fn(async () => true)
+    try {
+      const reply = (href: string) => (
+        <SessionLinkCheck.Provider value={check}>
+          <Markdown text={href} />
+        </SessionLinkCheck.Provider>
+      )
+      const view = render(reply('orbit://session/codex/old'))
+      view.rerender(reply(url))
+      expect(check).not.toHaveBeenCalled()
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(check).toHaveBeenCalledExactlyOnceWith(url)
+      expect(screen.getByRole('link').getAttribute('href')).toBe(url)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it('keeps a dismissed session clickable and only checks board misses', async () => {
+    const check = vi.fn(async () => true)
+    const hidden = 'orbit://session/codex/019a7c3e-55d1-7f20'
+    const message = (suffix: string) => (
+      <SessionLinkCheck.Provider value={check}>
+        <SessionNames.Provider value={names}>
+          <Markdown text={`Started \`${hidden}\`; see [the fork](${url}). ${suffix}`} />
+        </SessionNames.Provider>
+      </SessionLinkCheck.Provider>
     )
-    expect(screen.getByRole('link', { name: 'ChatGPT session 019a7c3e' }).getAttribute('title')).toBe('orbit://session/codex/019a7c3e-55d1-7f20')
+    const view = render(message(''))
+    expect((await screen.findByRole('link', { name: 'ChatGPT session 019a7c3e' })).getAttribute('title')).toBe(hidden)
     expect(screen.getByRole('link', { name: 'the fork' }).getAttribute('title')).toBe(url)
+    view.rerender(message('More text'))
+    expect(check).toHaveBeenCalledExactlyOnceWith(hidden)
+  })
+
+  it('leaves unavailable links as plain words, including bare and backticked links, until the session appears', async () => {
+    const check = vi.fn(async () => false)
+    const open = vi.fn()
+    const message = (listed: boolean) => (
+      <SessionLinkCheck.Provider value={check}>
+        <SessionNames.Provider value={() => listed ? 'Now listed' : null}>
+          <Markdown text={`[Orbit **follow-up**](${url}) ${url} \`${url}\``} onOpenLink={open} />
+        </SessionNames.Provider>
+      </SessionLinkCheck.Provider>
+    )
+    const view = render(message(false))
+    await act(async () => {})
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(view.container.textContent).toBe('Orbit follow-up Session unavailable Session unavailable')
+    expect(view.container.innerHTML).not.toContain(REF)
+    fireEvent.click(screen.getByText('follow-up'))
+    expect(open).not.toHaveBeenCalled()
+    view.rerender(message(true))
+    fireEvent.click(screen.getByRole('link', { name: 'Orbit follow-up' }))
+    expect(open).toHaveBeenCalledExactlyOnceWith(url, null)
+    view.rerender(message(false))
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('cannot reuse an earlier success for a different URL or a failed check', async () => {
+    const check = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('offline'))
+    const message = (href: string) => (
+      <SessionLinkCheck.Provider value={check}>
+        <Markdown text={`[Follow-up](${href})`} />
+      </SessionLinkCheck.Provider>
+    )
+    const view = render(message(url))
+    await screen.findByRole('link')
+    view.rerender(message('orbit://session/codex/worker'))
+    expect(screen.queryByRole('link')).toBeNull()
+    await act(async () => {})
+    expect(screen.queryByRole('link')).toBeNull()
   })
 })
 

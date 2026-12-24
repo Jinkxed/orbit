@@ -61,6 +61,7 @@ import { isOrbitPage, openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import { clearSessionNotices, type Notifications } from './notifications'
 import { runLink } from '../shared/orbitLinks'
+import { isDismissedSessionLink } from './deepLink'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { indexingMessages } from './store/messageIndex'
@@ -1556,6 +1557,7 @@ export function registerIpc(
     })
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))
+  handle('orbit:isDismissedSessionLink', (_e, href: unknown) => isDismissedSessionLink(db, href))
   handle('orbit:openLink', (_e, href: unknown, folder: unknown) =>
     openLink(href, folder, {
       home: homedir(),

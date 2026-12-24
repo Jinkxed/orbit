@@ -275,6 +275,7 @@ const orbit: OrbitBridge = {
   cancelSearch: () => ipcRenderer.invoke('orbit:search:cancel'),
   search: (query, folder) => ipcRenderer.invoke('orbit:search', query, folder),
   openExternal: (url) => ipcRenderer.invoke('orbit:openExternal', url),
+  isDismissedSessionLink: (href) => ipcRenderer.invoke('orbit:isDismissedSessionLink', href),
   openLink: (href, folder) => ipcRenderer.invoke('orbit:openLink', href, folder),
   revealLink: (href, folder) => ipcRenderer.invoke('orbit:revealLink', href, folder),
   openPrivacySettings: () => ipcRenderer.invoke('orbit:openPrivacySettings'),

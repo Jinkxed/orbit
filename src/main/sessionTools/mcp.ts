@@ -118,6 +118,8 @@ export const INSTRUCTIONS =
   `${READ_TOOL} reads a session's latest answer or its transcript, by its orbit:// link or by words from its title: ` +
   'on its own, the sessions on this session\'s card and those in its folders; any other only when the user names it ' +
   'in their message this turn, by its link or its title. ' +
+  'Use only native orbit:// session links returned by Orbit. Never build one from a provider thread ID or an internal task worker ID. ' +
+  'For a task, link its confirmed source conversation when available. Otherwise give the task title as plain text. ' +
   'When you make or point to a file the user should look at (an image, a page, a document), link it in your message ' +
   `as a Markdown link to its absolute path: Orbit shows linked images in the thread. Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
   `Use ${REMINDER_TOOL} for a one-time reminder like “remind me on Monday to look at this”. List first for the local date, pending reminders and related tasks. ` +
