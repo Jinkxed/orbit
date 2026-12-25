@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { memo } from 'react'
 import { formatElapsed } from '../../shared/jobs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
-import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/standing'
+import type { AgentRunResult, StandingAgent } from '../../shared/standing'
 import type { LinearTicket } from '../../shared/tickets'
 import { activity, type Summary } from './weekly'
 import { STANDING_SOURCES, scheduleInWords } from '../../shared/standing'
@@ -64,11 +64,13 @@ function RunningCell({ startedAt, now, title }: { startedAt: string | null; now:
  * listed under its agent, whose time leads its line). A running run is timed only when `started` (its source records
  * when it started); a source known as of a fetch records its last update there, so it reads "Running" alone.
  */
-function RunResult({ run, now, started, ago = true }: { run: AgentRun; now: number; started: boolean; ago?: boolean }) {
+function RunResult({ run, now, started, ago = true }: {
+  run: { result: AgentRunResult; at?: string }; now: number; started: boolean; ago?: boolean
+}) {
   const { label } = RESULT_LOOK[run.result]
-  const title = ago ? formatWhen(run.at, now) : undefined
-  if (run.result === 'running') return <RunningCell startedAt={started ? run.at : null} now={now} title={title} />
-  const when = ago ? agoWords(run.at, now) : null
+  const title = ago && run.at ? formatWhen(run.at, now) : undefined
+  if (run.result === 'running') return <RunningCell startedAt={started && run.at ? run.at : null} now={now} title={title} />
+  const when = ago && run.at ? agoWords(run.at, now) : null
   if (run.result === 'needs-you') {
     return (
       <span className={styles.result}>
@@ -164,6 +166,8 @@ export const AgentRow = memo(function AgentRow({
   const asOf = agent.freshness.kind === 'as-of' ? agent.freshness.at : null
   const paused = agent.enabled === false
   const group = groupOf(summary)
+  // Live activity can arrive before the first timestamped message.
+  const result = agent.lastRun ?? (agent.state === 'running' || agent.state === 'needs-you' ? { result: agent.state } : null)
   const latest = agent.runs.find(r => r.opens && r.id === agent.lastRun?.id)
   const name = (
     <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={agent.name}>
@@ -191,7 +195,7 @@ export const AgentRow = memo(function AgentRow({
           {agent.enabled !== null && <span className={paused ? styles.paused : styles.on}>{paused ? 'Paused' : 'On'}</span>}
         </div>
         <div className={styles.summary}>
-          {agent.lastRun ? <RunResult run={agent.lastRun} now={now} started={asOf === null} /> : <span>Not run yet</span>}
+          {result ? <RunResult run={result} now={now} started={asOf === null} /> : <span>Not run yet</span>}
           {summary.count > 0 && !agent.session && <span>{activity(summary, 'run')}</span>}
         </div>
         <div className={styles.footer}>

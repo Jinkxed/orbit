@@ -41,6 +41,13 @@ function agent(partial: Partial<StandingAgent> & Pick<StandingAgent, 'key' | 'na
   }
 }
 
+function dotAgent(over: Partial<StandingAgent> = {}) {
+  return agent({
+    key: 'dot:room-pip', name: 'Pip', provider: 'dot', source: 'dot', schedule: null, enabled: null,
+    state: 'idle', session: { type: 'run', id: 'dot-pip' }, ...over,
+  })
+}
+
 const job = (over: Partial<RunningJob> & Pick<RunningJob, 'key' | 'label'>): RunningJob => ({
   provider: 'claude',
   kind: 'agent',
@@ -370,20 +377,43 @@ describe('Agents', () => {
     expect(within(row).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
   })
 
+  it('keeps a recently active assistant out of the weekly count and hides its section when filtered', () => {
+    const dot = dotAgent()
+    const task = agent({ key: 'claude-desktop:brief', name: 'Brief' })
+    renderAgents({ standing: { agents: [dot, task], problems: [] } })
+    expect(rowNames('Personal Assistants')).toEqual(['Pip'])
+    expect(rowNames('Ran this week')).toEqual(['Brief'])
+    expect(within(region('Ran this week')).getByText('1')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
+    expect(screen.queryByRole('region', { name: 'Personal Assistants' })).toBeNull()
+    expect(rowNames('Ran this week')).toEqual(['Brief'])
+  })
+
+  it('preserves status order in a saved group and returns an idle assistant to its own section on removal', async () => {
+    const dot = dotAgent({ lastRun: null })
+    const task = agent({ key: 'claude-desktop:brief', name: 'Brief' })
+    localStorage.setItem('orbit.agents.groups.v1', JSON.stringify([{ id: 'g', label: 'Daily', members: [dot.key, task.key] }]))
+    renderAgents({ standing: { agents: [dot, task], problems: [] } })
+    expect(rowNames('Daily')).toEqual(['Brief', 'Pip'])
+    expect(screen.queryByRole('region', { name: 'Personal Assistants' })).toBeNull()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove Pip from group' })))
+    expect(rowNames('Personal Assistants')).toEqual(['Pip'])
+    expect(rowNames('Ran this week')).toEqual(['Brief'])
+  })
+
+  it.each([['running', 'Running'], ['needs-you', 'Needs you']] as const)(
+    'shows a %s assistant before the first timestamp arrives', (state, label) => {
+      const dot = dotAgent({ state, lastRun: null })
+      renderAgents({ standing: { agents: [dot], problems: [] } })
+      const section = within(region('Personal Assistants'))
+      expect(section.getByText(label)).toBeVisible()
+      expect(section.queryByText('Not run yet')).toBeNull()
+    },
+  )
+
   it('the ChatGPT dot is marked as a cloud agent, says where it stands, and goes to its session in Orbit rather than opening an app', () => {
     const latest = { id: 'latest', at: ago(5), result: 'running' as const, opens: false }
-    const dot = agent({
-      key: 'dot:room-pip',
-      name: 'Pip',
-      provider: 'dot',
-      source: 'dot',
-      schedule: null,
-      enabled: null,
-      state: 'running',
-      lastRun: latest,
-      runs: [latest],
-      session: { type: 'run', id: 'dot-pip' },
-    })
+    const dot = dotAgent({ state: 'running', lastRun: latest, runs: [latest] })
     const session = outsideRow({
       id: 'dot-pip', kind: 'run', provider: 'dot',
       tickets: [{ id: 'DEMO-43', title: 'Check the morning summary', description: null, url: null, status: null, statusType: null, updatedAt: null }],
@@ -393,8 +423,8 @@ describe('Agents', () => {
       standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] },
       byRun: new Map([[session.id, session]]),
     })
-    expect(rowNames('Running')).toEqual(['Pip'])
-    const row = within(region('Running')).getByRole('listitem', { name: 'Pip' })
+    expect(screen.queryByRole('region', { name: 'Running' })).toBeNull()
+    const row = within(region('Personal Assistants')).getByRole('listitem', { name: 'Pip' })
     expect(within(row).getByRole('img', { name: 'In the cloud' })).toBeVisible()
     expect(row).toHaveTextContent('Running 5m')
     expect(within(row).getByRole('button', { name: 'Linear ticket DEMO-43, state unknown' })).toBeVisible()

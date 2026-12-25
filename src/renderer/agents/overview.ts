@@ -9,11 +9,13 @@ import type { Summary } from './weekly'
 export const groups = {
   'needs-you': { label: 'Needs you', column: 'needs_you' },
   running: { label: 'Running', column: 'working' },
+  assistants: { label: 'Personal Assistants', column: null },
   ran: { label: 'Ran this week', column: 'recent' },
   idle: { label: 'Idle', column: 'previous' },
 } as const
-export type Group = keyof typeof groups
-export const groupOrder = Object.keys(groups) as Group[]
+type OverviewSection = keyof typeof groups
+export type Group = Exclude<OverviewSection, 'assistants'>
+export const sectionOrder = Object.keys(groups) as OverviewSection[]
 
 export type RecentSession = {
   runId: string

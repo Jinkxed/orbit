@@ -23,6 +23,7 @@ import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system
 import { RefreshCw, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
 import { useId, useImperativeHandle, useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
 import type { ReactNode, Ref } from 'react'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList } from '../../shared/standing'
 import { errorMessage } from '../../shared/errors'
@@ -249,6 +250,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
         const row = byAgent.get(agent)!
         cards[groupOf(row)].push({
           id: row.id,
+          assistant: PROVIDER_TRAITS[agent.provider].oneConversation,
           card: <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
             onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={onDraft}
             tickets={standingTickets(agent)} />,

@@ -1,5 +1,5 @@
 import { Button, HoverTooltip, Text } from '@orbit/design-system'
-import { CircleMinus } from 'lucide-react'
+import { Bot, CircleMinus } from 'lucide-react'
 import { createContext, useContext, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { checkGroupLabel } from '../../shared/board'
 import { isRecord, isStrings } from '../../shared/guards'
@@ -9,7 +9,7 @@ import board from '../board/Board.module.css'
 import { GroupSection } from '../grouping/GroupSection'
 import { defaultGroupLabel, onCard, useGroupDrag } from '../grouping/useGroupDrag'
 import { useAction } from '../state/useAction'
-import { groupOrder, groups, type Group } from './overview'
+import { sectionOrder, groups, type Group } from './overview'
 import type { Summary } from './weekly'
 import styles from './Agents.module.css'
 
@@ -104,7 +104,7 @@ export function AgentItem({ row, itemRef, detail, children }: {
   </li>
 }
 
-export type OverviewCards = Record<Group, { id?: string; card: ReactNode }[]>
+export type OverviewCards = Record<Group, { id?: string; assistant?: boolean; card: ReactNode }[]>
 
 export function AgentSections({ cards, list, loading }: { cards: OverviewCards; list: DraftList; loading: boolean }) {
   const grouping = useAgentGroups(list, loading)
@@ -112,24 +112,27 @@ export function AgentSections({ cards, list, loading }: { cards: OverviewCards; 
   // Partition in status order once per data or layout change, never on drag-over.
   const { members, ungrouped } = useMemo(() => {
     const members = new Map(layout.map(g => [g.id, [] as ReactNode[]]))
-    const ungrouped = groupOrder.map(status => {
+    const assistants: ReactNode[] = []
+    const ungrouped = sectionOrder.map(section => {
+      if (section === 'assistants') return { section, items: assistants }
       const items: ReactNode[] = []
-      for (const { id, card } of cards[status]) {
+      for (const { id, assistant, card } of cards[section]) {
         const groupId = id && membership.get(id)
         if (groupId) members.get(groupId)!.push(card)
+        else if (assistant) assistants.push(card)
         else items.push(card)
       }
-      return { status, items }
+      return { section, items }
     })
     return { members, ungrouped }
   }, [cards, layout, membership])
-  const sections = ungrouped.map(({ status, items }) => {
+  const sections = ungrouped.map(({ section, items }) => {
     if (!items.length) return null
-    const { label, column } = groups[status]
-    const drop = drag.section(status)
-    return <section key={status} aria-label={label} {...drop.props} className={drop.active ? `${styles.section} ${board.dropSpace}` : styles.section}>
-      <ColumnHead icon={<ColumnIcon column={column} spin={status === 'running'} />} label={label}
-        count={items.length} className={styles.columnHead} />
+    const { label, column } = groups[section]
+    const drop = drag.section(section)
+    return <section key={section} aria-label={label} {...drop.props} className={drop.active ? `${styles.section} ${board.dropSpace}` : styles.section}>
+      <ColumnHead icon={column ? <ColumnIcon column={column} spin={section === 'running'} /> : <Bot size={14} aria-hidden />}
+        label={label} count={items.length} className={styles.columnHead} />
       <ul className={styles.rows}>{items}</ul>
     </section>
   })
