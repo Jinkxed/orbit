@@ -74,7 +74,7 @@ function mount() {
     standing={standing} onInvestigate={investigation}
     errors={[]} running={[]} now={at} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={onGoTo} byRun={byRun} managedWork={managedWork} />
   const { rerender } = render(view())
-  return { list, data, onGoTo, investigation, byRun, managedWork, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
+  return { list, data, standing, minute: () => rerender(view(undefined, now + 60000)), onGoTo, investigation, byRun, managedWork, boardChange: () => rerender(view(undefined, now + 10)), focus: (key?: string) => rerender(view(key ? { key } : undefined)), emit: (event: ChangeEvent) => act(async () => change(event)) }
 }
 
 it('combines Home filters, reviews only results since local Monday and recalculates with local assumptions', async () => {
@@ -100,6 +100,25 @@ it('combines Home filters, reviews only results since local Monday and recalcula
   expect(table.getByText('15m')).toBeVisible()
   click('Reset assumptions')
   expect(table.getByText('Set minutes saved')).toBeVisible()
+})
+
+it('leaves a removed selection closed and skips summaries while browsing templates', async () => {
+  const { standing, boardChange, minute } = mount()
+  fireEvent.click(await screen.findByText('Brief'))
+  expect(screen.getByRole('complementary', { name: 'Brief' })).toBeVisible()
+  standing.agents = []
+  boardChange()
+  standing.agents = [external]
+  boardChange()
+  expect(screen.queryByRole('complementary')).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: 'Templates' }))
+  const summaries = vi.spyOn(weekly, 'summarize')
+  summaries.mockClear()
+  minute()
+  expect(summaries).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
+  expect(summaries).toHaveBeenCalled()
+  summaries.mockRestore()
 })
 
 it('keeps a search result visible alongside the unsaved editor after consuming the landing', async () => {
@@ -205,7 +224,7 @@ it('opens the provider card independently of its app link and closes its detail 
 it('keeps assumptions closed on entry to ROI until explicitly opened', async () => {
   mount()
   await screen.findByText('Reviewer')
-  const view = (name: string) => fireEvent.click(screen.getByRole('radio', { name }))
+  const view = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
   const panel = () => screen.queryByRole('complementary', { name: 'Assumptions' })
   view('ROI')
   expect(panel()).toBeNull()
@@ -219,7 +238,7 @@ it('keeps assumptions closed on entry to ROI until explicitly opened', async () 
 it('opens the agent panel from both a metric and the name button in the ROI row', async () => {
   mount()
   await screen.findByText('Reviewer')
-  fireEvent.click(screen.getByRole('radio', { name: 'ROI' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
   const row = within(screen.getByRole('row', { name: /Reviewer/ }))
   fireEvent.click(row.getByRole('cell', { name: '2m' }))
   expect(screen.getByRole('complementary', { name: 'Reviewer' })).toBeVisible()
@@ -233,7 +252,7 @@ it('opens the panel from the activity cell of an unconfigured ROI draft', async 
   await screen.findByText('Reviewer')
   delete data.portfolio!.a
   await emit({ kind: 'portable' })
-  fireEvent.click(screen.getByRole('radio', { name: 'ROI' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
   fireEvent.click(screen.getByRole('cell', { name: 'No attempts this week' }))
   const panel = within(screen.getByRole('complementary', { name: 'Reviewer' }))
   expect(panel.getByText('Review new work.')).toBeVisible()
@@ -243,7 +262,7 @@ it('opens the panel from the activity cell of an unconfigured ROI draft', async 
 it('groups ROI by manager and keeps activity-only provider rows out of the return calculation', async () => {
   mount()
   await screen.findByText('Reviewer')
-  fireEvent.click(screen.getByRole('radio', { name: 'ROI' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
   const managed = within(screen.getByRole('region', { name: 'Orbit Managed' }))
   expect(managed.getByRole('table')).toHaveTextContent('Reviewer')
   expect(managed.getByRole('table')).not.toHaveTextContent('Brief')

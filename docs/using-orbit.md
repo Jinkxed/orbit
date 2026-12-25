@@ -26,6 +26,10 @@ Press **⌘K** and describe the outcome you want, such as “weekly checks” or
 
 You can also ask a session how to do something in Orbit. A listed tool can still require approval. **Unverified** means Orbit cannot confirm access from the information it already has. If an older session is missing a new tool, reconnect or relaunch the session to refresh its tool list.
 
+In **Agents**, switch between **Overview**, **Templates** and **ROI**. Open an agent, then select **Agents** next to the navigation arrows to return to the same tab and filters. The main Agents icon returns to Overview.
+
+To import an agent, paste its exported JSON by itself into the Agents composer and press Enter. Review the definition locally and choose **Save draft** to keep it. This does not start an interview or enable a schedule.
+
 For a recurring report, open **Agents › Templates**. Choose a starting point, edit the instructions and specify which sources the agent may use. **Install as draft** creates a separate copy each time. Review its project, model and permissions before approving a revision. Running it or enabling a schedule is a separate step.
 
 To compare reports, keep the same managed conversation. The first check, or a check after detaching or changing the model or project folder, may have no previous report. Start with a dated baseline when the earlier evidence is missing.

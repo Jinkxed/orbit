@@ -32,6 +32,8 @@ const SHELL_NOTE = "Runs as a shell command in this session's folder; your next 
 
 /** What a send resolves to when it was held back without going (the folder check): the box keeps the message. */
 export const HELD = Symbol('held')
+/** Accepted locally without sending a prompt. Clear the input but keep it out of shared history. */
+export const LOCAL = Symbol('local')
 /** How a composer's send went: it went, a start was held back (HELD), or it failed and its error shows. */
 type Submitted = 'sent' | 'held' | 'failed'
 
@@ -252,7 +254,7 @@ export function ComposerShell({
     // Typed prompts only: Up recalls what was typed, never dictation.
     void submit(text.trim(), async (m, images) => {
       const result = await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
-      if (result !== HELD) recordSent(m, sentStore)
+      if (result !== HELD && result !== LOCAL) recordSent(m, sentStore)
       return result
     })
   }

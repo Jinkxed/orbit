@@ -7,14 +7,17 @@ import type { RunningJob } from '../../src/renderer/agents/running'
 import { sessionFamilies } from '../../src/shared/outside'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed, sampleStanding, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
+import { dotDisplayName } from '../../src/shared/dot'
+import { createFixtureBridge, sampleSeed, sampleStanding, withAgentPreview, DOT_PREVIEWS, withDotPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import * as ticketChip from '../../src/renderer/board/TicketChip'
 import * as overview from '../../src/renderer/agents/overview'
 import * as jobs from '../../src/shared/jobs'
 import { jobLabel } from '../../src/shared/jobs'
 import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
 import type { StandingAgent, StandingList } from '../../src/shared/standing'
-import type { DraftList, PortableBridge } from '../../src/shared/portableAgents'
+import { submittedDefinition } from '../../src/renderer/agents/ManagedAgents'
+import { sentPrompts } from '../../src/renderer/composer/promptHistory'
+import { REVIEWER, type DraftList, type PortableBridge } from '../../src/shared/portableAgents'
 import type { BackgroundJob } from '../../src/shared/types'
 import { deferred } from '../deferred'
 import { broadcasts, outsideRow, run } from './helpers'
@@ -862,6 +865,78 @@ describe('the Agents tab in the app', () => {
     fireEvent.click(tab)
     expect(await screen.findByRole('listitem', { name: 'Morning brief' })).toBeVisible()
     expect(within(region('Needs you')).getByText('Report')).toBeVisible()
+  })
+
+  it('recognizes exported definitions without intercepting interview questions', () => {
+    const json = JSON.stringify(REVIEWER)
+    expect(submittedDefinition(json)).toEqual(REVIEWER)
+    expect(submittedDefinition(json.replace('schemaVersion', 'schema\\u0056ersion'))).toEqual(REVIEWER)
+    expect(submittedDefinition('```json\n' + json + '\n```')).toEqual(REVIEWER)
+    expect(submittedDefinition(json + ' Can you adapt this?')).toBeUndefined()
+    expect(submittedDefinition(json + ' Adapt to {summary}')).toBeUndefined()
+    expect(submittedDefinition(json + ', can you adapt this?')).toBeUndefined()
+    expect(submittedDefinition('{"schemaVersion":2,}\nHow can I fix this?')).toBeUndefined()
+    expect(() => submittedDefinition(json + '\n' + json)).toThrow(/JSON/)
+    expect(() => submittedDefinition('{"schema\\u0056ersion":2')).toThrow(/JSON/)
+    expect(() => submittedDefinition(json.slice(0, -1))).toThrow(/JSON/)
+    expect(() => submittedDefinition('{"schemaVersion":2,"instructions":"{project}"')).toThrow(/JSON/)
+    expect(submittedDefinition('{"nested":' + json + '}')).toBeUndefined()
+    expect(() => submittedDefinition('{"schemaVersion":2,')).toThrow(/JSON/)
+  })
+
+  it('can review an export when the selected provider cannot start interviews', async () => {
+    const bridge = createFixtureBridge(withDotPreview(withAgentPreview(sampleSeed(), 'tickets'), 'ready'))
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
+    fireEvent.click(await screen.findByRole('option', { name: dotDisplayName(DOT_PREVIEWS.ready!) }))
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'Start a report' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    fireEvent.change(box, { target: { value: JSON.stringify(REVIEWER) } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByLabelText('Name')).toHaveValue(REVIEWER.name)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('reviews a submitted agent definition locally and keeps invalid input and unsaved work', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    bridge.portable = {
+      list: async () => ({ drafts: [], problems: [], model: null }),
+      save: vi.fn(), generate: vi.fn(), preview: vi.fn(), openHost: vi.fn(), archive: vi.fn(),
+      importFile: vi.fn(), exportFile: vi.fn(), history: vi.fn(),
+    }
+    const start = vi.spyOn(bridge.sessions, 'start')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: /^Agents/ }))
+    const box = await screen.findByRole('combobox', { name: 'Message' })
+    await screen.findByRole('button', { name: /^Folder: (?!Choose)/ })
+    const send = (value: string) => {
+      fireEvent.change(box, { target: { value } })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    }
+    const bad = '{"schemaVersion":2}'
+    send(bad)
+    await screen.findByText(/Expected an agent name/)
+    expect(box).toHaveValue(bad)
+    const definition = { schemaVersion: 2, name: 'Weekly digest', instructions: 'Review project notes' }
+    send(JSON.stringify(definition))
+    expect(await screen.findByLabelText('Name')).toHaveValue(definition.name)
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(sentPrompts()).not.toContain(JSON.stringify(definition))
+    fireEvent.click(screen.getByRole('button', { name: 'Navigate back' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Name')).toHaveValue(definition.name)
+    send('Start another interview')
+    await screen.findByText(/Save or close the current draft/)
+    expect(box).toHaveValue('Start another interview')
+    send(JSON.stringify({ ...definition, name: 'Replacement' }))
+    await screen.findByText(/Close the editor before importing/)
+    expect(screen.getByLabelText('Name')).toHaveValue(definition.name)
+    expect(start).not.toHaveBeenCalled()
+    expect(bridge.portable.save).not.toHaveBeenCalled()
+    expect(bridge.portable.importFile).not.toHaveBeenCalled()
   })
 
   it('interviews from its own composer, preserving Home and opening the conversation even with background starts', async () => {

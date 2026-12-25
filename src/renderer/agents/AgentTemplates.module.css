@@ -1,19 +1,7 @@
 .library {
   width: 100%;
-  max-width: 960px;
-  margin: var(--padding-xl) auto;
 }
 
-.title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--gap-lg);
-  margin-bottom: var(--padding-md);
-}
-
-.title h2,
 .columns h3 {
   margin: 0;
 }

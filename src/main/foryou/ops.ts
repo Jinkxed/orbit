@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { objectSpans } from '../../shared/objectSpans'
 import { isRecord } from '../../shared/guards'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkDate, checkKind, foldText as fold } from '../../shared/todos'
@@ -31,23 +32,6 @@ function asReply(text: string, needOps: boolean): Reply | null {
   const { reply = null, ops = [] } = value as { reply?: unknown; ops?: unknown }
   if ((reply !== null && typeof reply !== 'string') || !Array.isArray(ops)) return null
   return { reply, ops }
-}
-
-/** Each balanced top-level {...} span in the text, in order; braces inside JSON strings are skipped. */
-function* objectSpans(text: string): Generator<string> {
-  let depth = 0
-  let start = -1
-  let inString = false
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (inString) {
-      if (c === '\\') i++
-      else if (c === '"') inString = false
-    } else if (c === '"' && depth > 0) inString = true
-    else if (c === '{') {
-      if (depth++ === 0) start = i
-    } else if (c === '}' && depth > 0 && --depth === 0) yield text.slice(start, i + 1)
-  }
 }
 
 /**

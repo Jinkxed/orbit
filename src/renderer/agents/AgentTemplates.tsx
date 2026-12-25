@@ -1,23 +1,13 @@
-import { useImperativeHandle, type Ref } from 'react'
-import { Button, Text } from '@orbit/design-system'
-import { ArrowLeft, ChevronRight } from 'lucide-react'
+import { Text } from '@orbit/design-system'
+import { ChevronRight } from 'lucide-react'
 import templates from './templates.json'
 import styles from './AgentTemplates.module.css'
 
 export type AgentTemplate = (typeof templates)[number]
 
-export function AgentTemplates({ choose, close, homeRef }: {
-  choose(template: AgentTemplate): void
-  close(): void
-  homeRef?: Ref<() => void>
-}) {
-  useImperativeHandle(homeRef, () => close)
+export function AgentTemplates({ choose }: { choose(template: AgentTemplate): void }) {
   return (
     <section className={styles.library} aria-label="Agent templates">
-      <div className={styles.title}>
-        <Text as="h2" variant="heading-h3">Agent templates</Text>
-        <Button hierarchy="ghost" size="sm" startIcon={<ArrowLeft />} onClick={close}>Back to agents</Button>
-      </div>
       <Text variant="body-sm" tone="secondary">
         Choose a starting point to inspect and personalize. Each install creates a local draft you own.
         Template updates never change your copies.

@@ -35,8 +35,10 @@ import { SCHEDULE_KEY } from '../shared/schedule'
 import { joinParagraphs } from '../shared/text'
 import { HomeTasks } from './board/HomeTasks'
 import { ForYou } from './foryou/ForYou'
-import { useManagedList } from './agents/ManagedAgents'
+import { submittedDefinition, useManagedList } from './agents/ManagedAgents'
 import { agentNotices, linkedWaits } from './agents/overview'
+import type { PortableDefinition } from '../shared/portableAgents'
+import { LOCAL } from './composer/ComposerShell'
 import { Agents, type AgentsProps } from './agents/Agents'
 import { activeShiftWorkers, linkedShiftWorkers, managedActivity, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
@@ -262,7 +264,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
   const [agentDraft] = useState(newDraft)
-  const agentsHome = useRef<() => void>(null)
+  const editorBlocked = useRef(false)
+  const reviewDefinition = useRef<(definition: PortableDefinition) => void>(null)
+  const agentsHome = useRef<(after?: () => void) => void>(null)
+  const leaveAgents = (go: () => void) => {
+    if (agentsHome.current) agentsHome.current(go)
+    else go()
+  }
   const agentDock = useRef<HTMLDivElement>(null)
   // Distinct jobs can have identical safe descriptions. Keep their keys out of the prompt.
   const lastMigration = useRef<string | null>(null)
@@ -322,7 +330,17 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const interviewMode = useMemo(() => ({
     kind: 'start',
     interview: true,
-    onStart: (input, voice) => startSession({ ...input, agentInterview: true }, voice),
+    onStart: async (input, voice) => {
+      const definition = !input.images?.length && submittedDefinition(input.text)
+      if (definition) {
+        if (!reviewDefinition.current) throw new Error('Open Agents to review this definition.')
+        reviewDefinition.current(definition)
+        return LOCAL
+      }
+      if (!PROVIDER_TRAITS[input.provider].local) throw new Error('Choose Claude, Codex or Gemini to start an interview.')
+      if (editorBlocked.current) throw new Error('Save or close the current draft before starting an interview.')
+      return startSession({ ...input, agentInterview: true }, voice)
+    },
     folders,
     chooseFolder,
     settings: bridge.settings,
@@ -484,6 +502,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const findPlugin = (key: string) => plugins?.find(plugin => pluginKey(plugin.source) === key)
   const selectedPlugin = view.kind === 'plugin' ? findPlugin(view.plugin) : undefined
   const pluginAvailable = (key: string) => !!findPlugin(key)
+  const back = orbit.navigate(-1, pluginAvailable)
+  const forward = orbit.navigate(1, pluginAvailable)
+  const history = useRef({ back, forward })
+  useLayoutEffect(() => { history.current = { back, forward } })
   const returnHome = useCallback((source: 'visit' | 'replace' = 'visit') => {
     void orbit.select(BOARD, null, source).then(() => requestAnimationFrame(() => {
       document.querySelector<HTMLElement>('[aria-label="Navigation"] [role="tab"][aria-selected="true"]')?.focus()
@@ -880,7 +902,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   agentsHome.current?.()
                   return
                 }
-                void orbit.select(next)
+                leaveAgents(() => void orbit.select(next))
               }}
               controls={controls}
               notice={<UpdateBadge bridge={bridge} onInstall={orbit.installUpdate} />}
@@ -894,16 +916,16 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               <PinnedRow
                 start={
                   <HistoryButtons
-                    back={settingsOpen ? dismissSettings : orbit.navigate(-1, pluginAvailable)}
-                    forward={settingsOpen ? null : orbit.navigate(1, pluginAvailable)}
+                    back={settingsOpen ? dismissSettings : back && (() => leaveAgents(() => history.current.back?.()))}
+                    forward={settingsOpen ? null : forward && (() => leaveAgents(() => history.current.forward?.()))}
                     blocked={asking}
                   />
                 }
                 pins={pins}
                 blocked={asking}
-                trail={view.kind === 'session' && !covered && <div ref={setSessionCrumbs} className={styles.strip} />}
+                trail={(view.kind === 'session' || view.kind === 'agents') && !covered && <div ref={setSessionCrumbs} className={styles.strip} />}
                 selected={settingsOpen ? null : pinnedSelected}
-                onOpen={openPinned}
+                onOpen={key => leaveAgents(() => openPinned(key))}
                 onMove={(key, beforeKey) => void orbit.movePin(key, beforeKey)}
                 onUnpin={(key) => void orbit.unpin(key)}
                 // The top strip holds search in the top layout; the rail has no room for it, so it stays here.
@@ -1015,6 +1037,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     >
                       <AgentPortfolio
                         homeRef={agentsHome}
+                        trail={sessionCrumbs}
+                        reviewRef={reviewDefinition}
+                        blockedRef={editorBlocked}
                         bridge={bridge}
                         onDraft={draftAgent}
                         onInvestigate={investigate && (async (ref, id) => {

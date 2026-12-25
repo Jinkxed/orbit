@@ -21,8 +21,8 @@ import { useDot } from '../state/useDot'
 import { useSettingsChoice } from '../state/useSettingsChoice'
 import type { VoiceStart } from '../views'
 import { useEndSessionVoice } from '../voice/VoiceProvider'
-import { ComposerShell, HELD, type ShellProps, type ShellShift } from './ComposerShell'
-import { updateDraft, useDraftHolder, useDraftValue } from './drafts'
+import { ComposerShell, HELD, LOCAL, type ShellProps, type ShellShift } from './ComposerShell'
+import { updateDraft, useDraftHolder, useDraftSnapshot, useDraftValue } from './drafts'
 import { DelegationPicker } from './DelegationPicker'
 import { FolderPicker } from './FolderPicker'
 import { NO_FOLDERS, useExtraFolders, useRecentFolders } from './FolderSet'
@@ -73,7 +73,6 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
   // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
   const traits = PROVIDER_TRAITS[picks.choice.provider]
-  const interviewBlock = mode.interview && !traits.local ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
   const dot = useDot().status
   // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
   const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
@@ -83,6 +82,10 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // for a switch back, and sends none. Main refuses any it will not take, the main folder among them, at the start. A
   // list back to the box's own (none, or a child's top session's) is no pick, so the draft holds nothing to keep.
   const kept = useDraftHolder(draft)
+  // Definition review runs locally even when the selected provider cannot start interviews.
+  const localReview = useDraftSnapshot(kept, () => !!mode.interview && !traits.local &&
+    !kept.files.length && /^\s*(?:\{|```)/.test(kept.text))
+  const interviewBlock = mode.interview && !traits.local && !localReview ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
   const delegation = useDraftValue(kept, 'delegation')
   const own = child?.defaults.extraFolders ?? NO_FOLDERS
   const extras = useDraftValue(kept, 'extraFolders') ?? own
@@ -107,7 +110,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A session started takes the draft's folders with it, as the box's text goes.
   const start = async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
     const started = await folderCheck.start(input, said)
-    if (started !== HELD) updateDraft(kept, { extraFolders: null, delegation: undefined })
+    if (started !== HELD && started !== LOCAL) updateDraft(kept, { extraFolders: null, delegation: undefined })
     return started
   }
   // Add to a shift: the box's words to Night shift, in its folder (Scratch is none), on the model picked here (none
@@ -131,7 +134,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       confirmSend={mode.pluginDraft ? 'Send with context' : undefined}
       draft={kept}
       action={action}
-      blocked={blocked ?? (mode.pluginDraft && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? dotReason ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
+      blocked={blocked ?? (mode.pluginDraft && !traits.local ? 'Choose a local provider.' : null) ?? interviewBlock ?? (localReview ? null : dotReason) ?? (traits.local && picks.ready && !picks.folder ? 'Choose a folder to start in' : null)}
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}

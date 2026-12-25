@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ClaudeVersionProvider } from '../../src/renderer/composer/claudeVersion'
+import { LOCAL } from '../../src/renderer/composer/ComposerShell'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode, ShiftTarget } from '../../src/renderer/composer/SessionComposer'
 import { NO_TELL_FOLDER } from '../../src/renderer/composer/TellComposer'
@@ -72,6 +73,21 @@ describe('SessionComposer', () => {
       }),
     )
     await waitFor(() => expect(box()).toHaveValue(''))
+  })
+
+  it('reviews locally without a project and preserves interview choices', async () => {
+    const draft = newDraft()
+    draft.extraFolders = ['/Users/me/notes']
+    draft.delegation = 'balanced'
+    const mode = startMode({ interview: true, folders: async () => [], onStart: vi.fn(async () => LOCAL) })
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: Scratch' })
+    type('{"schemaVersion":2,"name":"Digest","instructions":"Summarize updates"}')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(box()).toHaveValue(''))
+    expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ folder: 'scratch' }))
+    expect(draft.extraFolders).toEqual(['/Users/me/notes'])
+    expect(draft.delegation).toBe('balanced')
   })
 
   it('keeps the latest edit on Home and sends it immediately from the button', async () => {

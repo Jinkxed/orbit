@@ -1,3 +1,4 @@
+import { createRef } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
@@ -37,10 +38,12 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>) {
     listeners.add(cb)
     return () => void listeners.delete(cb)
   }
-  render(<Agents bridge={{ portable: api, onChange }} standing={null} errors={[]} running={[]} now={0}
+  const reviewRef = createRef<(definition: AgentDraft['definition']) => void>()
+  render(<Agents reviewRef={reviewRef} bridge={{ portable: api, onChange }} standing={null} errors={[]} running={[]} now={0}
     onRefresh={onRefresh ?? vi.fn()} onOpen={vi.fn()} onGoTo={({ ref }) => openRun(ref.id)} />)
   return {
     api,
+    review: (definition: AgentDraft['definition']) => act(() => reviewRef.current!(definition)),
     openRun,
     refresh: () => act(async () => change({ kind: 'managed' })),
     async scheduleRow(time: string | null) {
@@ -87,8 +90,8 @@ it('opens a chat draft, sends only on request, clears stale results and keeps th
 })
 
 it('keeps diff lines separate when editing an imported example', async () => {
-  const { api } = mount()
-  fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  const { api, review } = mount()
+  review(REVIEWER)
   await screen.findByLabelText('Example 1')
   const diff = '@@ login @@\n-validateExpiry()\n+return session'
   fireEvent.change(screen.getByLabelText('Example 1'), { target: { value: diff } })
@@ -101,10 +104,9 @@ it('keeps diff lines separate when editing an imported example', async () => {
 })
 
 it('edits and exports an interview draft without inventing a trigger, host or reviewer tests', async () => {
-  const { api } = mount()
+  const { api, review } = mount()
   const plan = { schemaVersion: 2 as const, name: 'Escalations', instructions: 'Summarize each escalation for me.' }
-  vi.mocked(api.importFile).mockResolvedValueOnce(plan)
-  fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  review(plan)
   const input = await screen.findByLabelText('Instructions')
   expect(screen.queryByText('Examples')).toBeNull()
   expect(screen.queryByText('Compare hosts')).toBeNull()
@@ -119,9 +121,8 @@ it('edits and exports an interview draft without inventing a trigger, host or re
 })
 
 it('preserves unsupported imports for inspection without preview or setup and asks before discarding', async () => {
-  const { api } = mount()
-  vi.mocked(api.importFile).mockResolvedValueOnce({ ...REVIEWER, continuity: 'persistent' })
-  fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+  const { api, review } = mount()
+  review({ ...REVIEWER, continuity: 'persistent' })
   await screen.findByText('Compare hosts')
   expect(screen.queryByText('Test examples')).toBeNull()
   await click('Compare hosts')
@@ -570,7 +571,7 @@ it('keeps a failed install editable and discards changes without mutating the te
   expect(screen.getByLabelText('Instructions')).toHaveValue(initial)
   expect(screen.getByLabelText('Sources and scope')).toHaveValue('')
   await click('Back to templates')
-  await click('Back to agents')
+  await click('Overview')
   expect(api.save).toHaveBeenCalledTimes(1)
 })
 

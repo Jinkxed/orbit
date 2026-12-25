@@ -1,3 +1,8 @@
+import { createPortal } from 'react-dom'
+import { Breadcrumb } from '../tabs/Breadcrumb'
+import { rovingFocus } from '../tabs/rovingFocus'
+import { AgentTemplates } from './AgentTemplates'
+import type { PortableDefinition } from '../../shared/portableAgents'
 import { useInvestigation, type Investigate } from './FailureDetails'
 import { weekBounds } from '../../shared/schedule'
 import { groups, groupOf, groupOrder, sessionReader, type Group } from './overview'
@@ -13,9 +18,9 @@ import { summarize, activity, useAssumptions, type Entry, type Summary } from '.
 import panel from '../thread/ConversationPanel.module.css'
 import rail from '../thread/SubagentsPanel.module.css'
 import { useManagedAgents, scheduleLabel, type useManagedList } from './ManagedAgents'
-import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
-import { RefreshCw, FileUp, Library, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
-import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
+import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
+import { RefreshCw, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
+import { useId, useImperativeHandle, useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList } from '../../shared/standing'
@@ -28,10 +33,15 @@ import type { RunningJob, managedActivity } from './running'
 import { AgentRow, RunningRow, SourceIcon, type DraftMigration } from './AgentRow'
 import styles from './Agents.module.css'
 
+const views = ['Overview', 'Templates', 'ROI'] as const
+type AgentsView = typeof views[number]
 const orbitMark = <OrbitManagedMark size={20} />
 
 export interface AgentsProps {
-  homeRef?: Ref<() => void>
+  homeRef?: Ref<(after?: () => void) => void>
+  trail?: HTMLElement | null
+  blockedRef?: Ref<boolean>
+  reviewRef?: Ref<(definition: PortableDefinition) => void>
   onInvestigate?: Investigate
   onDraft?: DraftMigration
   timeZone?: string
@@ -79,7 +89,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -98,7 +108,9 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
   const openRun = useCallback((id: string) => actions.onGoTo({ ref: { type: 'run', id } }), [actions])
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
-  const [roi, setROI] = useState(false)
+  const [view, setView] = useState<AgentsView>('Overview')
+  const panelId = useId()
+  const exitRef = useRef<(after?: () => void) => void>(null)
   const [selected, select] = useState<{ id: string; attempt?: string } | null>(null)
   const investigationAction = useInvestigation(onInvestigate)
   const panelRef = useRef<HTMLElement>(null)
@@ -110,25 +122,36 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
   const controls = useAssumptions(start)
   const reset = () => { setHost(null); setNative(false) }
   const [editorResult, setEditorResult] = useState<string>()
-  const changeView = (v: string) => {
+  const changeView = (v: AgentsView) => {
     select(null)
-    setROI(v === 'roi')
+    setView(v)
     showAssumptions(false)
   }
-  const overview = () => { reset(); changeView('overview') }
-  const managed = useManagedAgents(bridge, openRun, managedList, homeRef, () => {
+  const overview = () => { reset(); changeView('Overview') }
+  const home = () => {
     overview()
     if (focus) onFocused?.()
-  }, investigationAction)
+  }
+  const managed = useManagedAgents(bridge, openRun, managedList, exitRef, blockedRef, investigationAction)
   const editing = !!managed.editor
+  useImperativeHandle(homeRef, () => (after = home) => {
+    if (exitRef.current) exitRef.current(after)
+    else after()
+  })
+  useImperativeHandle(reviewRef, () => definition => {
+    if (!bridge?.portable) throw new Error('Agent import is unavailable.')
+    managed.review(definition)
+    select(null)
+    showAssumptions(false)
+  })
   useEffect(() => {
     if (!editing) setEditorResult(undefined)
     else if (focus) setEditorResult(focus.key)
   }, [editing, focus])
   const reveal = !!focus
   useEffect(() => {
-    if (focus) overview()
-  }, [focus])
+    if (focus && !editing) overview()
+  }, [focus, editing])
   const managedTarget = focus && managed.list.drafts.find(d => d.id === focus.key)
   const awaitingDetails = focus && managedList?.attention[focus.key] && managedList.loading
   useLandOn(pageRef, focus, !awaitingDetails && (managedTarget ? !editing : standing !== null), onFocused)
@@ -145,9 +168,13 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
     setRefreshing(false)
   }
   const { list, editor } = managed
+  const active = reveal ? 'Overview' : view
+  const showingROI = active === 'ROI'
+  const templates = active === 'Templates'
   const visible = (provider: Provider) => reveal || (!native && matchesHost(host, provider))
-  const agents = standing?.agents.filter(a => visible(a.provider)) ?? []
-  const sourceErrors = editing ? [] : standing?.problems.map(p => `Couldn't read ${STANDING_SOURCES[p.source].name}: ${p.message}`) ?? []
+  const agents = editing ? standing?.agents.filter(a => a.key === (focus?.key ?? editorResult)) ?? []
+    : templates ? [] : standing?.agents.filter(a => visible(a.provider)) ?? []
+  const sourceErrors = editing || templates ? [] : standing?.problems.map(p => `Couldn't read ${STANDING_SOURCES[p.source].name}: ${p.message}`) ?? []
   // A scoped patch keeps all other draft and snapshot objects. Reuse their summaries
   // until the week, clock, or assumptions change.
   const minute = Math.floor(now / 60000)
@@ -161,24 +188,33 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
     cache.set(key, next)
     return next
   }
-  const drafts = list.drafts.map(draft => summary({
+  const drafts = editing || templates ? [] : list.drafts.map(draft => summary({
     id: draft.id, name: draft.definition.name, draft, snapshot: list.portfolio?.[draft.id],
   })).filter(row => reveal || !host || (row.snapshot && matchesHost(host, row.snapshot.provider)))
   const byAgent = new Map(agents.map(external => [
     external, summary({ id: external.key, name: external.name, external }),
   ]))
-  const rows = [...drafts, ...byAgent.values()]
-  const showingROI = roi && !reveal
-  const current = rows.find(row => row.id === selected?.id)
+  const current = selected && [...drafts, ...byAgent.values()].find(row => row.id === selected.id)
+  useEffect(() => {
+    if (selected && !current && standing && !managedList?.loading) select(null)
+  }, [selected, current, standing, managedList?.loading])
+  const name = managed.name ?? current?.name
+  const backToList = () => {
+    const focusTab = () => requestAnimationFrame(() => {
+      pageRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+    })
+    if (editing) exitRef.current?.(focusTab)
+    else { select(null); focusTab() }
+  }
   const expanded = !!current || assumptions
   const choose = useCallback((row: Summary) => {
     const latest = row.snapshot?.history[0]
     select({ id: row.id, attempt: latest?.outcome === 'failed' ? latest.id : undefined })
     showAssumptions(false)
   }, [])
-  const adjust = () => { select(null); setROI(true); showAssumptions(true) }
+  const adjust = () => { select(null); setView('ROI'); showAssumptions(true) }
   const readSessions = useMemo(() => sessionReader(cardNow), [cardNow])
-  const sources = editing ? [] : STANDING_SECTIONS.map(({ label, cloud, order }) => ({
+  const sources = editing || templates ? [] : STANDING_SECTIONS.map(({ label, cloud, order }) => ({
     label, cloud, items: order(agents.filter(a => STANDING_SOURCES[a.source].cloud === cloud)),
   }))
   const [cardState] = useState<AgentCards>(() => new Map())
@@ -194,7 +230,7 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
     }
   }
   const cards: Record<Group, ReactNode[]> = { 'needs-you': [], running: [], ran: [], idle: [] }
-  if (!showingROI && !editing) {
+  if (active === 'Overview' && !editing) {
     const linked = managedWork?.running.length ? new Set<string>() : null
     for (const row of drafts.sort((a, b) => (b.snapshot?.history[0]?.at ?? 0) - (a.snapshot?.history[0]?.at ?? 0))) {
       const sessions = readSessions(row, byRun, managedWork?.active)
@@ -232,37 +268,36 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
       if (!linked?.has(job.ref.id) && (reveal || matchesHost(host, job.provider))) addJob(job, true)
     }
   }
-  const empty = standing && !managedList?.loading && !rows.length && !sourceErrors.length && !cards.running.length
-  const result = editing && agents.find(a => a.key === (focus?.key ?? editorResult))
+  const empty = standing && !managedList?.loading && !drafts.length && !agents.length && !sourceErrors.length && !cards.running.length
+  const result = editing && agents[0]
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
+      {trail && createPortal(<Breadcrumb levels={name
+        ? [{ label: 'Agents', onOpen: backToList }, { label: name }]
+        : [{ label: 'Agents' }]} />, trail)}
       <div className={styles.scroll}>
         <div className={styles.page} data-editing={editing || undefined}>
+          <VisuallyHidden role="heading" aria-level={1}>Agents</VisuallyHidden>
           <div className={styles.head}>
-            <Text variant="heading-h3" as="h1">Agents</Text>
-            {!editing && <>
-              <ToggleGroup aria-label="Agents view" items={[{ value: 'overview', label: 'Overview' }, { value: 'roi', label: 'ROI' }]}
-                value={showingROI ? 'roi' : 'overview'} onValueChange={changeView} />
-              <div className={styles.filters}>
-                <Text as="span" variant="body-sm" tone="secondary" title={`Since Monday at midnight · ${timeZone}`}>This week</Text>
-                <AgentFilters host={host} managed={native}
-                  setManagedOnly={next => { select(null); setNative(next) }}
-                  setHost={next => { select(null); setHost(next) }} />
-              </div>
-              {bridge?.portable && (
-                <Button hierarchy="secondary" size="sm" startIcon={<Library />} disabled={managed.busy}
-                  onClick={() => { overview(); managed.browse() }}>
-                  Templates
-                </Button>
-              )}
-              {bridge?.portable && <HoverTooltip content="Import agent" focusable={false}>
-                <Button hierarchy="ghost" iconOnly size="sm" startIcon={<FileUp />} aria-label="Import" disabled={managed.busy} onClick={() => void managed.importFile()} />
-              </HoverTooltip>}
-            </>}
+            {!editing && <div role="tablist" aria-label="Agents view" className={styles.tabs} onKeyDown={rovingFocus}>
+              {views.map(label => (label !== 'Templates' || bridge?.portable) && (
+                <button key={label} id={panelId + label} role="tab" className={styles.tab}
+                  aria-selected={active === label} aria-controls={panelId} tabIndex={active === label ? 0 : -1}
+                  onClick={() => changeView(label)}>
+                  <Text as="span" variant="body-emphasis-sm" tone="inherit">{label}</Text>
+                </button>
+              ))}
+            </div>}
             <HoverTooltip content="Refresh" focusable={false}>
               <Button hierarchy="ghost" size="sm" iconOnly startIcon={<RefreshCw className={refreshing ? boardStyles.spin : undefined} />}
                 aria-label="Refresh agents" aria-busy={refreshing} onClick={() => void refresh()} />
             </HoverTooltip>
+            {!editing && <fieldset className={styles.filters} disabled={templates} aria-label="Agent filters"
+              title={templates ? 'Templates work with any provider' : undefined}>
+              <AgentFilters host={host} managed={native}
+                setManagedOnly={next => { select(null); setNative(next) }}
+                setHost={next => { select(null); setHost(next) }} />
+            </fieldset>}
           </div>
           {[...new Set([...errors, ...refreshErrors, ...managed.errors, ...sourceErrors, ...(controls.failed ? ['Could not save assumptions on this device.'] : [])])].map(error =>
             <Text key={error} variant="body-sm" tone="system-destructive" role="alert">{error}</Text>)}
@@ -274,43 +309,45 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
             Close the editor to see {managedTarget.definition.name} in Overview.
           </Text>}
           {editor}
-          {!editing && <>
-            {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
-              : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
-            {!showingROI ? groupOrder.map(group => {
-              const items = cards[group]
-              if (!items.length) return null
-              const { label, column } = groups[group]
-              return <Section key={group} label={label} icon={<ColumnIcon column={column} spin={group === 'running'} />} count={items.length}>
-                <ul className={styles.rows}>{items}</ul>
-              </Section>
-            }) : <>
-              {drafts.length > 0 && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length}>
-                <Scorecard rows={drafts} select={choose} />
-              </Section>}
-              {agents.length > 0 && !drafts.length &&
-                <Text variant="body-sm" tone="secondary">Only Orbit Managed agents can report ROI. Providers share activity only.</Text>}
-              {sources.map(({ label, cloud, items }) => items.length > 0 && (
-                <Section key={label} label={label} icon={<SourceIcon cloud={cloud} />} count={items.length} note="Activity only">
-                  <ul className={styles.rows}>
-                    {items.map(a => {
-                      const summary = byAgent.get(a)!
-                      return <li key={a.key}>
-                        <button className={styles.providerActivity} onClick={() => choose(summary)}>
-                          <span style={{ color: HOST_COLOR[a.provider] }} title={HOST[a.provider]}><HostMark provider={a.provider} size={15} /></span>
-                          <strong title={a.name}>{a.name}</strong>
-                          {activity(summary)}
-                        </button>
-                      </li>
-                    })}
-                  </ul>
+          {!editing && <div id={panelId} role="tabpanel" aria-labelledby={panelId + active} className={styles.content}>
+            {templates ? <AgentTemplates choose={managed.chooseTemplate} /> : <>
+              {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
+                : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
+              {!showingROI ? groupOrder.map(group => {
+                const items = cards[group]
+                if (!items.length) return null
+                const { label, column } = groups[group]
+                return <Section key={group} label={label} icon={<ColumnIcon column={column} spin={group === 'running'} />} count={items.length}>
+                  <ul className={styles.rows}>{items}</ul>
                 </Section>
-              ))}
+              }) : <>
+                {drafts.length > 0 && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length} note="Since Monday">
+                  <Scorecard rows={drafts} select={choose} />
+                </Section>}
+                {agents.length > 0 && !drafts.length &&
+                  <Text variant="body-sm" tone="secondary">Only Orbit Managed agents can report ROI. Providers show activity since Monday.</Text>}
+                {sources.map(({ label, cloud, items }) => items.length > 0 && (
+                  <Section key={label} label={label} icon={<SourceIcon cloud={cloud} />} count={items.length} note="Activity only">
+                    <ul className={styles.rows}>
+                      {items.map(a => {
+                        const summary = byAgent.get(a)!
+                        return <li key={a.key}>
+                          <button className={styles.providerActivity} onClick={() => choose(summary)}>
+                            <span style={{ color: HOST_COLOR[a.provider] }} title={HOST[a.provider]}><HostMark provider={a.provider} size={15} /></span>
+                            <strong title={a.name}>{a.name}</strong>
+                            {activity(summary)}
+                          </button>
+                        </li>
+                      })}
+                    </ul>
+                  </Section>
+                ))}
+              </>}
             </>}
-          </>}
+          </div>}
         </div>
       </div>
-      {!editing && (expanded ?
+      {!editing && !templates && (expanded ?
         <aside ref={panelRef} className={`${panel.panel} ${styles.panel}`} aria-label={current?.name ?? 'Assumptions'} key={current?.id ?? 'assumptions'}>
           <div className={`${panel.header} ${styles.panelHead}`}>
             {current?.external ? <HostMark provider={current.external.provider} size={16} /> :

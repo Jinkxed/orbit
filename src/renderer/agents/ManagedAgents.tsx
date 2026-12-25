@@ -1,3 +1,4 @@
+import { objectSpans } from '../../shared/objectSpans'
 import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
@@ -12,6 +13,7 @@ import {
   unsupportedRequirements,
   setupText,
   parseAgentDefinition,
+  parsePortableDefinition,
   type AgentDefinition,
   type PortableDefinition,
   type AgentDraft,
@@ -29,9 +31,29 @@ import { visibleReads } from '../state/visibleReads'
 import { useAction } from '../state/useAction'
 import styles from './ManagedAgents.module.css'
 import { cronLabel, managedDaysLabel } from './ManagedScheduleFields'
-import { AgentTemplates, type AgentTemplate } from './AgentTemplates'
+import type { AgentTemplate } from './AgentTemplates'
 import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
+
+/** A standalone exported definition goes to local review. Prose around an example is an interview. */
+export function submittedDefinition(message: string) {
+  const text = message.trim()
+  const json = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text)?.[1]?.trim() ?? text
+  if (!json.startsWith('{')) return
+  let raw: unknown
+  try {
+    raw = JSON.parse(json)
+  } catch {
+    // A question can contain an example, including an invalid one. Truncated or repeated
+    // exports without a question must stay local, even with escaped JSON property names.
+    const first = objectSpans(json).next().value
+    if (first && /^[\s,.:;!?–—-]*\p{L}/u.test(json.slice(first.length))) return
+    const decoded = json.replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    if (!/"schemaVersion"\s*:/.test(decoded)) return
+    throw new Error('Check the JSON in the agent definition.')
+  }
+  if (raw && typeof raw === 'object' && Object.hasOwn(raw, 'schemaVersion')) return parsePortableDefinition(raw)
+}
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
 type Panel = 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }
@@ -174,53 +196,45 @@ export function useManagedAgents(
   bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined,
   openRun: (id: string) => void,
   shared: ManagedList | undefined,
-  homeRef: Ref<() => void> | undefined,
-  onHome: () => void,
+  exitRef: Ref<(after?: () => void) => void>,
+  blockedRef?: Ref<boolean>,
   investigation?: ReturnType<typeof useInvestigation>,
 ) {
   const api = bridge?.portable
   const onChange = bridge?.onChange
-  const [view, setView] = useState<Editing | 'templates' | null>(null)
-  const editing = view === 'templates' ? null : view
-  const home = () => {
-    setView(null)
-    onHome()
-  }
-  const { busy, error, run } = useAction()
+  const [editing, setEditing] = useState<Editing | null>(null)
   const local = useManagedList(shared ? undefined : bridge, true)
   const source = shared ?? local
   const { list } = source
   useEffect(() => {
     if (!editing?.current || !onChange) return
     return onChange(event => {
-      if (event.kind === 'portable' && event.archivedId === editing.current?.id) setView(null)
+      if (event.kind === 'portable' && event.archivedId === editing.current?.id) setEditing(null)
     })
   }, [editing, onChange])
   const refreshRun = useRef<() => Promise<void>>(null)
   const refresh = async () => {
     await Promise.all([source.refresh(), refreshRun.current?.()])
   }
-  const edit = useCallback((draft: AgentDraft) => setView({ definition: draft.definition, current: draft }), [])
+  const edit = useCallback((draft: AgentDraft) => setEditing({ definition: draft.definition, current: draft }), [])
   const model = list.model
   // The draft and its schedule may both contain unsaved edits. Keep the editor pinned to its base
   // revision and make a change in another window visible without silently replacing either form.
   const current = editing?.current
   const latest = current && list.drafts.find((draft) => draft.id === current.id)
   return {
-    list, refresh, busy,
-    errors: [...list.problems, ...(!editing && error ? [error] : [])],
-    edit,
-    browse: () => setView('templates'),
-    importFile: () => run(async () => {
-      const definition = await api?.importFile()
-      if (definition) setView({ definition, imported: true })
+    list, refresh, edit,
+    errors: list.problems,
+    name: editing?.definition.name,
+    review(definition: PortableDefinition) {
+      if (editing) throw new Error('Close the editor before importing another agent.')
+      setEditing({ definition, imported: true })
+    },
+    chooseTemplate: (template: AgentTemplate) => setEditing({
+      template,
+      definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
     }),
-    editor: view === 'templates' ? (
-      <AgentTemplates homeRef={homeRef} close={home} choose={template => setView({
-        template,
-        definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
-      })} />
-    ) : editing && api && onChange && (
+    editor: editing && api && onChange && (
       <section aria-label="Edit agent" className={styles.frame} key={current?.id}>
         {current && latest && latest.revision !== current.revision && (
           <Text variant="body-sm" role="alert" tone="system-destructive">
@@ -229,7 +243,7 @@ export function useManagedAgents(
         )}
         <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
           snapshot={current && list.portfolio?.[current.id]} investigation={investigation}
-          homeRef={homeRef} home={home} installed={edit} close={() => setView(editing.template ? 'templates' : null)} />
+          exitRef={exitRef} blockedRef={blockedRef} installed={edit} close={() => setEditing(null)} />
       </section>
     ),
   }
@@ -244,8 +258,8 @@ function DraftEditor({
   refreshRun,
   installed,
   snapshot, investigation,
-  homeRef,
-  home,
+  exitRef,
+  blockedRef,
   close,
 }: {
   api: PortableBridge
@@ -257,8 +271,8 @@ function DraftEditor({
   snapshot?: NonNullable<DraftList['portfolio']>[string]
   investigation?: ReturnType<typeof useInvestigation>
   installed: (draft: AgentDraft) => void
-  homeRef?: Ref<() => void>
-  home: () => void
+  exitRef: Ref<(after?: () => void) => void>
+  blockedRef?: Ref<boolean>
   close: () => void
 }) {
   const [d, set] = useState(editing.definition)
@@ -269,7 +283,7 @@ function DraftEditor({
   const results = preview?.model === model ? preview.results : []
   const menu = useDropdown()
   const [archiving, setArchiving] = useState(false)
-  const [discard, setDiscard] = useState<'close' | 'home' | false>(false)
+  const [discard, setDiscard] = useState<'close' | { after?: () => void } | false>(false)
   const [scheduleDirty, setScheduleDirty] = useState(false)
   const { busy, error, run } = useAction()
   const current = editing.current
@@ -279,10 +293,15 @@ function DraftEditor({
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
   const unsaved = changed || !!scope || scheduleDirty
-  useImperativeHandle(homeRef, () => () => {
+  useImperativeHandle(blockedRef, () => busy || unsaved, [busy, unsaved])
+  const leave = (after?: () => void) => {
+    close()
+    after?.()
+  }
+  useImperativeHandle(exitRef, () => after => {
     if (busy) return
-    if (unsaved) setDiscard('home')
-    else home()
+    if (unsaved) setDiscard({ after })
+    else leave(after)
   })
   function update(next: PortableDefinition) {
     set(next)
@@ -361,7 +380,7 @@ function DraftEditor({
   )
   return (
     <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion === 2 || undefined}>
-      {discard === 'home' && <DiscardConfirm keep={() => setDiscard(false)} discard={home} />}
+      {discard && discard !== 'close' && <DiscardConfirm keep={() => setDiscard(false)} discard={() => leave(discard.after)} />}
       {panel === 'edit' ? (
         <>
           <div className={styles.draft}>
@@ -378,7 +397,7 @@ function DraftEditor({
               </span>
               <label>
                 Name
-                <Input value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
+                <Input autoFocus={editing.imported} value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
               </label>
             </>}
             {d.schemaVersion === 1 && (
@@ -555,7 +574,7 @@ function DiscardConfirm({ keep, discard }: { keep(): void; discard(): void }) {
           <VStack gap="padding-2xl">
             <Dialog.Title asChild><Text variant="heading-h3" as="h2">Discard changes?</Text></Dialog.Title>
             <Dialog.Description asChild>
-              <Text variant="body-sm">Returning to Agents will discard your unsaved changes.</Text>
+              <Text variant="body-sm">Leaving the editor will discard your unsaved changes.</Text>
             </Dialog.Description>
             <HStack gap="gap-lg" justify="end">
               <Dialog.Close asChild><Button hierarchy="ghost">Keep editing</Button></Dialog.Close>
