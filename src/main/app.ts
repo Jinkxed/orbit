@@ -1859,11 +1859,13 @@ function openMenuBar({
       },
       settings: (section) => deepLinks.showPlace(settingsPlace(section)),
       // The menu lists the update only once one is downloaded; a failure to restart is logged, and Orbit shown.
-      installUpdate: () => {
+      installUpdate: async () => {
         try {
           const current = updater()
           if (current) {
-            current.install()
+            // Focusing Orbit would cancel an already confirmed restart when idle.
+            if (current.restartRequestedVersion) return
+            await current.install()
             return
           }
           console.warn('[orbit] the menu bar could not restart into the update: updates are off in this launch')

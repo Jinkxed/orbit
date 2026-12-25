@@ -527,7 +527,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * packaged app).
      */
     check(): Promise<UpdateState>
-    /** Quits Orbit and installs the downloaded update; rejects until one is downloaded. */
+    /** Rechecks for newer releases and waits for the latest to be staged before restarting Orbit. */
     install(): Promise<void>
   }
   /** Orbit's own notifications (the bell): what a newly installed version brought, and what sessions sent. */

@@ -228,6 +228,39 @@ describe('connector restarts', () => {
     expect(updater.installOnQuit()).toBe(false)
   })
 
+  it('keeps a manual refresh separate from an exact connector restart in either order', async () => {
+    const { confirmRestart } = wireConnector()
+    await settle()
+    const pending = deferred<Check>()
+    fake.nextCheck = () => pending.promise
+    const manual = updater.install()
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('restart in progress')
+    expect(confirmRestart).not.toHaveBeenCalled()
+    pending.resolve(finds('0.2.0'))
+    await manual
+    updater.cancelRestart()
+    expect(await updater.requestRestart('0.2.0')).toBe(true)
+    await expect(updater.install()).rejects.toThrow('restart in progress')
+    expect(updater.restartRequestedVersion).toBe('0.2.0')
+  })
+
+  it('keeps native staging authoritative when a cache write fails after handoff', async () => {
+    const { confirmRestart } = wireConnector()
+    await settle()
+    fake.newest = '0.3.0'
+    const transfer = deferred()
+    fake.downloadUpdate = () => transfer.promise
+    await updater.checkNow()
+    fake.emit('update-downloaded', { version: '0.3.0' })
+    transfer.reject(new Error('cache write failed'))
+    await settle()
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('downloading or staging')
+    expect(confirmRestart).not.toHaveBeenCalled()
+    staging.emit('update-downloaded')
+    expect(updater.stagedVersion).toBe('0.3.0')
+    await expect(updater.requestRestart('0.2.0')).rejects.toThrow('staged update')
+  })
+
   it('refuses to use a previously staged offer after a native error, until it is staged again', async () => {
     const { confirmRestart } = wireConnector()
     fake.newest = '0.2.0'
@@ -319,9 +352,199 @@ describe('Updater', () => {
     fake.finishDownload()
     await settle()
     expect(updater.state()).toEqual({ ready: '0.1.19', downloading: null, failed: null })
-    updater.install()
+    await updater.install()
     expect(updater.installOnQuit()).toBe(true)
     expect(fake.installs).toBe(1)
+  })
+
+  it('starts a fresh check after a background check that selected its release before the click', async () => {
+    const background = deferred<Check>()
+    fake.nextCheck = () => background.promise
+    updater.start()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    const restart = updater.install()
+    expect(fake.checks).toBe(1)
+    fake.nextCheck = async () => finds(fake.newest)
+    background.resolve(finds('0.2.1'))
+    await settle()
+    expect(fake.checks).toBe(2)
+    expect(fake.downloads).toBe(1)
+    expect(updater.state().downloading).toBe('0.3.0')
+    expect(quits).toBe(0)
+    fake.finishDownload()
+    await restart
+    expect(updater.stagedVersion).toBe('0.3.0')
+    expect(quits).toBe(1)
+  })
+
+  it('releases every caller on cancellation and ignores a late check error', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    const pending = deferred<Check>()
+    fake.nextCheck = () => pending.promise
+    const first = updater.install()
+    const second = updater.install()
+    updater.cancelRestart()
+    await Promise.all([first, second])
+    pending.reject(new Error('offline'))
+    await settle()
+    expect(quits).toBe(0)
+    expect(updater.installOnQuit()).toBe(false)
+  })
+
+  it('preserves the background download when a restart supersedes a check and is then canceled', async () => {
+    const prior = deferred<Check>()
+    fake.nextCheck = () => prior.promise
+    updater.start()
+    downloaded('0.2.0')
+    const fresh = deferred<Check>()
+    fake.nextCheck = () => fresh.promise
+    const restart = updater.install()
+    prior.resolve(finds('0.2.1'))
+    await settle()
+    expect(fake.checks).toBe(2)
+    expect(fake.downloads).toBe(0)
+    updater.cancelRestart()
+    await restart
+    fake.newest = '0.3.0'
+    fresh.resolve(finds(fake.newest))
+    await settle()
+    expect(fake.downloads).toBe(1)
+    fake.finishDownload()
+    expect(updater.stagedVersion).toBe('0.3.0')
+    expect(quits).toBe(0)
+  })
+
+  it('keeps a newer release spotted by an independent check during another download after cancel', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    await updater.checkNow()
+    fake.newest = '0.4.0'
+    const check = updater.checkNow()
+    const restart = updater.install()
+    await check
+    updater.cancelRestart()
+    await restart
+    fake.finishDownload()
+    await settle()
+    expect(updater.state().downloading).toBe('0.4.0')
+    expect(fake.downloads).toBe(2)
+    expect(quits).toBe(0)
+  })
+
+  it('cancels a restart during staging without losing the download or quitting later', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    const restart = updater.install()
+    await settle()
+    updater.cancelRestart()
+    await restart
+    fake.finishDownload()
+    expect(quits).toBe(0)
+    expect(updater.installOnQuit()).toBe(false)
+    expect(updater.stagedVersion).toBe('0.3.0')
+    await updater.install()
+    expect(quits).toBe(1)
+  })
+
+  it('can replace a failed download with a release published while it was in flight', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    await updater.checkNow()
+    const restart = updater.install()
+    fake.newest = '0.4.0'
+    fake.failDownload('withdrawn')
+    await settle()
+    expect(updater.state().downloading).toBe('0.4.0')
+    expect(quits).toBe(0)
+    fake.finishDownload()
+    await restart
+    expect(updater.stagedVersion).toBe('0.4.0')
+    expect(quits).toBe(1)
+  })
+
+  it('refreshes a ready update at restart, even within the focus gap, and waits for native staging', async () => {
+    fake.newest = '0.1.292'
+    updater.start()
+    await settle()
+    fake.finishDownload()
+    fake.newest = '0.1.293'
+    const restart = updater.install()
+    const duplicate = updater.install()
+    await settle()
+    expect(quits).toBe(0)
+    expect(fake.checks).toBe(2)
+    expect(fake.downloads).toBe(2)
+    fake.fetchDownload()
+    await settle()
+    expect(quits).toBe(0)
+    expect(updater.installOnQuit()).toBe(false)
+    staging.emit('update-downloaded')
+    await Promise.all([restart, duplicate])
+    expect(fake.checks).toBe(3)
+    expect(updater.stagedVersion).toBe('0.1.293')
+    expect(quits).toBe(1)
+    expect(updater.installOnQuit()).toBe(true)
+    expect(fake.installs).toBe(1)
+  })
+
+  it.each(['resolves', 'rejects'])('waits for an earlier transfer that %s after native staging', async (outcome) => {
+    const transfer = deferred()
+    const download = fake.downloadUpdate.bind(fake)
+    fake.downloadUpdate = vi.fn(download).mockImplementationOnce(() => transfer.promise)
+    fake.newest = '0.2.0'
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    const restart = updater.install()
+    await settle()
+    expect(fake.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(quits).toBe(0)
+    // An explicit check can replace the library's selected release while it finishes the old transfer.
+    fake.newest = '0.4.0'
+    const concurrent = updater.checkNow()
+    await settle()
+    if (outcome === 'resolves') transfer.resolve()
+    else transfer.reject(new Error('cache write failed'))
+    expect((await concurrent).downloading).toBe('0.4.0')
+    expect(fake.downloadUpdate).toHaveBeenCalledTimes(2)
+    fake.finishDownload()
+    await restart
+    expect(updater.stagedVersion).toBe('0.4.0')
+    expect(quits).toBe(1)
+  })
+
+  it('joins a download and picks up a release published while it was staging', async () => {
+    fake.newest = '0.2.0'
+    updater.start()
+    await settle()
+    downloaded('0.1.9')
+    fake.fetchDownload()
+    const restart = updater.install()
+    vi.advanceTimersByTime(CHECK_INTERVAL_MS)
+    updater.checkIfStale()
+    expect(fake.checks).toBe(1)
+    fake.newest = '0.3.0'
+    await updater.checkNow()
+    staging.emit('update-downloaded')
+    await settle()
+    expect(quits).toBe(0)
+    expect(fake.downloads).toBe(2)
+    expect(updater.state().downloading).toBe('0.3.0')
+    fake.finishDownload()
+    await restart
+    expect(fake.checks).toBe(4)
+    expect(updater.stagedVersion).toBe('0.3.0')
+    expect(quits).toBe(1)
   })
 
   it('skips releases in between: a check finds the newest, not the next one', async () => {
@@ -408,20 +631,74 @@ describe('Updater', () => {
     expect(updater.state()).toEqual({ ready: '0.1.20', downloading: null, failed: null })
   })
 
-  it('a newer download failing while a restart waits on the quit guard keeps the restart into the update on offer', async () => {
+  it('keeps Orbit open when a newer download fails, then lets a retry install it', async () => {
     fake.newest = '0.1.19'
     updater.start()
     await settle()
     fake.finishDownload()
     fake.newest = '0.1.20'
     await updater.checkNow()
-    updater.install()
+    const restart = updater.install()
     fake.failDownload('net::ERR_CONNECTION_RESET')
-    await settle()
+    await expect(restart).rejects.toThrow('ERR_CONNECTION_RESET')
     expect(abandoned).toBe(0)
     expect(updater.state().ready).toBe('0.1.19')
+    expect(quits).toBe(0)
+    expect(updater.installOnQuit()).toBe(false)
+    const retry = updater.install()
+    await settle()
+    fake.finishDownload()
+    await retry
+    expect(updater.stagedVersion).toBe('0.1.20')
     expect(updater.installOnQuit()).toBe(true)
     expect(fake.installs).toBe(1)
+  })
+
+  it.each(['0.2.0', '0.1.9'])('keeps the staged release after a failed release rolls back to %s', async (latest) => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    await updater.checkNow()
+    fake.failDownload('missing zip')
+    await settle()
+    fake.newest = latest
+    await updater.install()
+    expect(updater.state()).toEqual({ ready: '0.2.0', downloading: null, failed: null })
+    expect(quits).toBe(1)
+  })
+
+  it('never quits into an older offer after a failed check or native staging error', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.nextCheck = async () => { throw new Error('offline') }
+    await expect(updater.install()).rejects.toThrow('offline')
+    fake.newest = '0.3.0'
+    fake.nextCheck = async () => finds(fake.newest)
+    const restart = updater.install()
+    await settle()
+    fake.fetchDownload()
+    staging.emit('error', new Error('validation failed'))
+    await expect(restart).rejects.toThrow('validation failed')
+    expect(quits).toBe(0)
+    expect(updater.installOnQuit()).toBe(false)
+    expect(fake.installs).toBe(0)
+  })
+
+  it('stops waiting for staging when disposed, without restarting or checking again', async () => {
+    updater.start()
+    await settle()
+    downloaded('0.2.0')
+    fake.newest = '0.3.0'
+    const restart = updater.install()
+    await settle()
+    updater.dispose()
+    await restart
+    fake.finishDownload()
+    expect(quits).toBe(0)
+    expect(fake.checks).toBe(2)
+    expect(updater.installOnQuit()).toBe(false)
   })
 
   it('looks no more once disposed (Orbit quitting)', async () => {
@@ -487,29 +764,29 @@ describe('Updater', () => {
   it('fetches nothing over a restart into the update that is under way', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     fake.newest = '0.3.0'
     vi.advanceTimersByTime(CHECK_INTERVAL_MS + FOCUS_CHECK_GAP_MS)
     updater.checkIfStale()
     expect(await updater.checkNow()).toEqual({ ready: '0.2.0', downloading: null, failed: null })
-    expect(fake.checks).toBe(1)
+    expect(fake.checks).toBe(2)
     expect(fake.downloads).toBe(0)
   })
 
-  it('restarts only into a downloaded update, by quitting through the quit guard first, not by installing at once', () => {
+  it('restarts only into a downloaded update, by quitting through the quit guard first, not by installing at once', async () => {
     updater.start()
-    expect(() => updater.install()).toThrow('No update is downloaded yet')
+    await expect(updater.install()).rejects.toThrow('No update is downloaded yet')
     expect(quits).toBe(0)
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(quits).toBe(1)
     expect(fake.installs).toBe(0)
   })
 
-  it('installs once a quit the guard held goes ahead; the install’s own quit then goes ahead too', () => {
+  it('installs once a quit the guard held goes ahead; the install’s own quit then goes ahead too', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(updater.installOnQuit()).toBe(true)
     expect(fake.installs).toBe(1)
     // The install closes the windows and quits again: that quit is not held, and not installed twice, and coming back
@@ -526,10 +803,10 @@ describe('Updater', () => {
     expect(fake.installs).toBe(0)
   })
 
-  it('quits plainly when Chad came back to Orbit before the held quit went ahead, and keeps the update', () => {
+  it('quits plainly when Chad came back to Orbit before the held quit went ahead, and keeps the update', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     updater.cancelRestart()
     expect(updater.installOnQuit()).toBe(false)
     expect(fake.installs).toBe(0)
@@ -548,7 +825,7 @@ describe('Updater', () => {
     })
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(guard.holds()).toBe(true)
     await settle()
     turns = 0
@@ -572,7 +849,7 @@ describe('Updater', () => {
     })
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(guard.holds()).toBe(true)
     // Cmd-Tab away and back to the dialog: Orbit becomes active again (did-become-active).
     guard.activated()
@@ -595,14 +872,19 @@ describe('Updater', () => {
       ask: async () => 'hide',
       hide: () => {},
       quit: () => steps.push('quit'),
-      prepare: () => new Promise<void>((resolve) => (letGo = resolve)).then(() => void steps.push('let go')),
+      prepare: () => {
+        updater.dispose() // prepareQuit stops update checks before the guard releases the quit.
+        return new Promise<void>((resolve) => (letGo = resolve)).then(() => void steps.push('let go'))
+      },
       quitDropped: () => updater.cancelRestart(),
     })
     fake.quitAndInstall = () => void steps.push('install')
+    updater = new Updater(fake, staging, { ...noDeps, quit: () => { expect(guard.holds()).toBe(true) } })
     updater.start()
     downloaded('0.2.0')
-    updater.install()
-    // before-quit: held while the runs are let go, so installOnQuit is not reached yet.
+    await updater.install()
+    // The first before-quit is held while the runs are let go.
+    expect(guard.quitting).toBe(true)
     expect(guard.holds()).toBe(true)
     expect(steps).toEqual([])
     letGo()
@@ -626,7 +908,7 @@ describe('Updater', () => {
     }
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(guard.holds()).toBe(true)
     await settle()
     expect(guard.holds()).toBe(false)
@@ -640,13 +922,13 @@ describe('Updater', () => {
     expect(updater.installOnQuit()).toBe(false)
   })
 
-  it('says why when the install throws, without standing the quit guard down (its quit was prepared); the update stays ready', () => {
+  it('says why when the install throws, without standing the quit guard down (its quit was prepared); the update stays ready', async () => {
     updater.start()
     downloaded('0.2.0')
     fake.quitAndInstall = () => {
       throw new Error('Squirrel is not ready')
     }
-    updater.install()
+    await updater.install()
     expect(updater.installOnQuit()).toBe(true)
     expect(failed).toEqual(['Squirrel is not ready'])
     expect(abandoned).toBe(0)
@@ -672,10 +954,10 @@ describe('Updater', () => {
     expect(updater.state().ready).toBe('0.2.0')
   })
 
-  it('drops a restart still waiting on the quit guard when the update fails: stands the guard down without saying an install failed', () => {
+  it('drops a restart still waiting on the quit guard when the update fails: stands the guard down without saying an install failed', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     staging.emit('error', new Error('staged update removed'))
     expect(failed).toEqual([])
     expect(abandoned).toBe(1)
@@ -684,13 +966,13 @@ describe('Updater', () => {
     expect(updater.installOnQuit()).toBe(false)
     expect(fake.installs).toBe(0)
     vi.advanceTimersByTime(CHECK_INTERVAL_MS)
-    expect(fake.checks).toBe(2)
+    expect(fake.checks).toBe(3)
   })
 
-  it('says why when the install fails after it started, without standing the quit guard down', () => {
+  it('says why when the install fails after it started, without standing the quit guard down', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(updater.installOnQuit()).toBe(true)
     staging.emit('error', new Error('Code signature did not pass validation'))
     expect(failed).toEqual(['Code signature did not pass validation'])
@@ -700,10 +982,10 @@ describe('Updater', () => {
     expect(fake.installs).toBe(1)
   })
 
-  it('offers the newer version when a later download replaces a failed one', () => {
+  it('offers the newer version when a later download replaces a failed one', async () => {
     updater.start()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     expect(updater.installOnQuit()).toBe(true)
     staging.emit('error', new Error('Code signature did not pass validation'))
     vi.advanceTimersByTime(CHECK_INTERVAL_MS)
@@ -712,29 +994,17 @@ describe('Updater', () => {
     expect(ready).toEqual(['0.2.0', null, '0.3.0'])
   })
 
-  it('a check failing while a restart waits on the quit guard keeps the restart into the update', async () => {
+  it('keeps the restart through updater errors before and after the install starts', async () => {
     updater.start()
     await settle()
     downloaded('0.2.0')
-    updater.install()
+    await updater.install()
     fake.emit('error', new Error('net::ERR_INTERNET_DISCONNECTED'))
     expect(abandoned).toBe(0)
     expect(updater.state().ready).toBe('0.2.0')
     expect(updater.installOnQuit()).toBe(true)
     expect(fake.installs).toBe(1)
-  })
-
-  it('a newer download failing once the install started does not say the install failed', async () => {
-    fake.newest = '0.1.19'
-    updater.start()
-    await settle()
-    fake.finishDownload()
-    fake.newest = '0.1.20'
-    await updater.checkNow()
-    updater.install()
-    expect(updater.installOnQuit()).toBe(true)
-    fake.failDownload('net::ERR_CONNECTION_RESET')
-    await settle()
+    fake.emit('error', new Error('net::ERR_CONNECTION_RESET'))
     expect(failed).toEqual([])
     expect(fake.installs).toBe(1)
   })
