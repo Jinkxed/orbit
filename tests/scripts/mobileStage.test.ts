@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -23,7 +23,13 @@ interface ProjectObject {
   exceptions?: string[]
 }
 
-it('stages all production Swift files in their Xcode targets alongside generated inputs', async () => {
+async function readPlist(path: string) {
+  const parsed = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', path])
+  expect(parsed.status, parsed.stderr).toBe(0)
+  return JSON.parse(parsed.stdout)
+}
+
+it('stages the iPhone app metadata and production Swift files in their Xcode targets', async () => {
   const temp = mkdtempSync(join(tmpdir(), 'orbit-mobile-stage-'))
   onTestFinished(() => rmSync(temp, { recursive: true, force: true }))
   const app = join(temp, 'iPhone')
@@ -43,10 +49,12 @@ it('stages all production Swift files in their Xcode targets alongside generated
   const stage = await run('/bin/bash', [join(root, 'tests/main/mobile/stage.sh'), app, tailcat, themes])
   expect(stage.status, stage.stderr).toBe(0)
 
+  const config = readFileSync(join(app, 'Config/App.xcconfig'), 'utf8')
+  const plist = config.match(/^INFOPLIST_FILE\s*=\s*(\S+)/m)![1]
+  expect(await readPlist(join(app, plist))).toMatchObject({ ITSAppUsesNonExemptEncryption: false })
+
   const project = join(app, 'OrbitMobile.xcodeproj')
-  const parsed = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', join(project, 'project.pbxproj')])
-  expect(parsed.status, parsed.stderr).toBe(0)
-  const { objects } = JSON.parse(parsed.stdout) as { objects: Record<string, ProjectObject> }
+  const { objects } = await readPlist(join(project, 'project.pbxproj')) as { objects: Record<string, ProjectObject> }
 
   const shared = swiftFiles(join(ios, 'Shared')).map(file => join('Shared', file))
   const appFiles = swiftFiles(join(ios, 'App'))

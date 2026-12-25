@@ -120,6 +120,8 @@ bash tests/main/mobile/build.sh --stage-only "$MOBILE_BUILD"
 
 Open `$MOBILE_BUILD/iPhone/OrbitMobile.xcodeproj` and use the shared **OrbitMobile** scheme. Run uses Debug and Archive uses Release. In the generated project, set the signing team for both the app and its Live Activity extension. For an App Store archive, use the current team that owns the App Store Connect record. For a command-line archive, pass `DEVELOPMENT_TEAM`, `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` as Xcode build-setting overrides. Both bundles inherit the same version and build number from `iPhone/Config/Project.xcconfig`, which also contains the local defaults.
 
+The app declares `ITSAppUsesNonExemptEncryption` as false in its Info.plist. Recheck that declaration whenever encryption, linked libraries or distribution territories change. Verify the Boolean in the exported app before uploading.
+
 Use the maintainer’s iOS release workflow to validate and upload the archive, optionally test the build through TestFlight, and submit it for review in App Store Connect. The automatic GitHub release workflow distributes the Mac app separately.
 
 If the signing team changes, verify the signed app and extension use the expected team and test an upgrade from the previous distributed build. A change to the app identifier prefix can leave the legacy Keychain pairing unreadable, even when the bundle ID stays the same. If pairing is lost after updating or moving from a development build to the App Store build, follow [Reconnect or replace a pairing](#reconnect-or-replace-a-pairing). See [Apple’s app transfer guidance](https://developer.apple.com/help/app-store-connect/transfer-an-app/overview-of-app-transfer/).
