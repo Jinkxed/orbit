@@ -3,6 +3,7 @@ import { ArrowUpRight, CalendarClock, Cloud, CircleMinus, CircleX, Clock3, Arrow
 import type { LucideIcon } from 'lucide-react'
 import { memo } from 'react'
 import { formatElapsed } from '../../shared/jobs'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/standing'
 import { activity, type Summary } from './weekly'
 import { STANDING_SOURCES, scheduleInWords } from '../../shared/standing'
@@ -108,6 +109,11 @@ function GoToButton({ label, onClick }: { label: string; onClick(): void }) {
 
 export type DraftMigration = (text: string, sourceKey: string) => void
 
+// A built-in personal agent and its work belong to the provider's own conversation.
+function canMigrate(item: StandingAgent | RunningJob) {
+  return !PROVIDER_TRAITS[item.provider].oneConversation
+}
+
 /** Background labels can contain raw commands or prompt previews. Only use the kind and time. */
 function migrationText(item: StandingAgent | RunningJob) {
   const target = 'a paused Orbit Managed agent'
@@ -187,7 +193,7 @@ export const AgentRow = memo(function AgentRow({
           {asOf ? <span title={agent.nextRunAt ? `Next run ${formatWhen(agent.nextRunAt, now)}` : undefined}>as of {agoWords(asOf, now)}</span>
             : agent.nextRunAt ? <><Clock3 size={13} /><span>Next {nextWords(agent.nextRunAt, now)}</span></>
             : agent.schedule ? <span>{STANDING_SOURCES[agent.source].name}</span> : null}
-          {onDraft && <Migrate item={agent} onDraft={onDraft} />}
+          {onDraft && canMigrate(agent) && <Migrate item={agent} onDraft={onDraft} />}
         </div>
         {(agent.session || (!detail && (latest || folds))) && <div className={styles.sessionBar}>
           {folds && <FoldToggle text="Recent runs" open={open} onToggle={toggle} aria-label={`Runs of ${agent.name}`} />}
@@ -270,7 +276,7 @@ export const RunningRow = memo(function RunningRow({ job, managed, now, onGoTo, 
           </Button>
         )}
       </div>
-      {onDraft && !managed && job.kind !== 'shift' && (
+      {onDraft && !managed && job.kind !== 'shift' && canMigrate(job) && (
         <div className={styles.sessionBar}>
           <Migrate item={job} onDraft={onDraft} />
         </div>

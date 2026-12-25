@@ -146,13 +146,16 @@
   box-sizing: border-box;
   height: calc(var(--band-height) + 8em + var(--padding-xs));
   min-width: 0;
-  padding-bottom: var(--padding-sm);
-  gap: 0;
   border-color: color-mix(in srgb, var(--agent-color) 13%, var(--border-cards));
   background: color-mix(in srgb, var(--agent-color) 3%, var(--bg-base));
   color: var(--fg-secondary);
   font-size: var(--type-body-sm-size);
   font-variant-numeric: tabular-nums;
+}
+/* Keep the session link inside the fixed height even when Home's card styles load last. */
+.card.tile {
+  padding-bottom: var(--padding-sm);
+  gap: 0;
 }
 .tile:hover, .tile[data-selected=true] {
   border-color: color-mix(in srgb, var(--agent-color) 70%, var(--border-cards));

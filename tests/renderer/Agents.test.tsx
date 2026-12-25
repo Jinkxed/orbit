@@ -105,9 +105,7 @@ describe('Agents', () => {
     const agents = [
       agent({ key: 'weekly', name: 'Report', state: 'paused', enabled: false }),
       agent({ key: 'once', name: 'One-time task', schedule: null }),
-      agent({ key: 'cloud', name: 'Cloud task', source: 'codex-cloud', schedule: null, enabled: null }),
-      agent({ key: 'dot', name: 'Helper', source: 'dot', provider: 'dot', schedule: null, enabled: null,
-        session: { type: 'run', id: 'my-session' } }),
+      agent({ key: 'cloud', name: 'Cloud task', source: 'codex-cloud', provider: 'codex', schedule: null, enabled: null }),
     ]
     const { onOpen, onGoTo } = renderAgents({ standing: { agents, problems: [] }, onDraft })
     for (const { name, schedule } of agents) {
@@ -124,11 +122,11 @@ describe('Agents', () => {
     expect(onOpen).not.toHaveBeenCalled()
     expect(onGoTo).not.toHaveBeenCalled()
     const fromCard = onDraft.mock.lastCall![0]
-    fireEvent.click(screen.getByText('Helper'))
-    const panel = within(screen.getByRole('complementary', { name: 'Helper' }))
+    fireEvent.click(screen.getByText('Cloud task'))
+    const panel = within(screen.getByRole('complementary', { name: 'Cloud task' }))
     fireEvent.click(panel.getByRole('button', { name: 'Migrate to Orbit' }))
-    expect(onDraft).toHaveBeenCalledTimes(5)
-    expect(onDraft).toHaveBeenLastCalledWith(fromCard, 'dot')
+    expect(onDraft).toHaveBeenCalledTimes(4)
+    expect(onDraft).toHaveBeenLastCalledWith(fromCard, 'cloud')
   })
 
   it('offers migration on external jobs without copying commands or loop prompts or duplicating managed work', () => {
@@ -139,6 +137,7 @@ describe('Agents', () => {
       job({ key: 'workflow', kind: 'workflow', label: 'Collect results' }),
       job({ key: 'shell', kind: 'shell', label: 'Command text' }),
       job({ key: 'loop', kind: 'loop', label: 'Prompt text' }),
+      job({ key: 'personal', label: 'Personal task', provider: 'dot' }),
       job({ key: 'child', label: 'Managed work', ref: { type: 'run', id: managed.id } }),
       job({ key: 'shift', kind: 'shift', label: 'Night shift', shift: { shiftRunId: 's', state: 'Working' } }),
     ] })
@@ -380,16 +379,21 @@ describe('Agents', () => {
       runs: [latest],
       session: { type: 'run', id: 'dot-pip' },
     })
-    const props = renderAgents({ standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] } })
+    const props = renderAgents({ onDraft: vi.fn(), standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] } })
     expect(rowNames('Running')).toEqual(['Pip'])
     const row = within(region('Running')).getByRole('listitem', { name: 'Pip' })
     expect(within(row).getByRole('img', { name: 'In the cloud' })).toBeVisible()
     expect(row).toHaveTextContent('Running 5m')
     expect(within(row).queryByRole('button', { name: 'Open Pip' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: 'Migrate to Orbit' })).toBeNull()
     fireEvent.click(within(row).getByRole('button', { name: 'Go to Pip' }))
     expect(props.onGoTo).toHaveBeenCalledExactlyOnceWith({ ref: { type: 'run', id: 'dot-pip' } })
     expect(props.onOpen).not.toHaveBeenCalled()
     expect(screen.getByText("Couldn't read your ChatGPT dot: unused")).toBeInTheDocument()
+    fireEvent.click(within(row).getByRole('button', { name: 'Pip' }))
+    const panel = within(screen.getByRole('complementary', { name: 'Pip' }))
+    expect(panel.queryByRole('button', { name: 'Migrate to Orbit' })).toBeNull()
+    expect(panel.getByRole('button', { name: 'Go to Pip' })).toBeVisible()
   })
 
   it('Refresh fetches the cloud sources again, and a failed read shows above the sections', () => {
