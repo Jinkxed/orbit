@@ -1412,8 +1412,14 @@ describe('ThreadView', () => {
       expect(composer).toHaveFocus()
       expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
 
+      // The browser must see the old highlight cleared at scroll time to replay the same match.
+      into.mockImplementationOnce(() => {
+        expect(highlighted).not.toHaveAttribute('data-search-match')
+        return undefined
+      })
       view.rerender(<ThreadView {...props} searchMessage={{ ...searchMessage }} />)
       expect(into.mock.contexts).toEqual([highlighted, highlighted])
+      expect(highlighted).toHaveAttribute('data-search-match')
       expect(scroller).toHaveFocus()
     })
 

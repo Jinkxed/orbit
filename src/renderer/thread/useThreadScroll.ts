@@ -116,8 +116,9 @@ export function useThreadScroll(
     followedAt.current = null
     replyPosition.current = null
     scroller.removeAttribute('data-follow-end')
-    target.setAttribute('data-search-match', '')
     target.scrollIntoView({ block: 'start', container: 'nearest' } as ScrollIntoViewOptions)
+    // Scroll with the previous mark cleared so picking the same message restarts the flash.
+    target.setAttribute('data-search-match', '')
     scroller.focus({ preventScroll: true })
     savePosition()
   }, [savePosition])

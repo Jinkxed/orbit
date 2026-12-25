@@ -31,6 +31,12 @@
   container: transcript / inline-size;
 }
 
+/* Search moves focus here for keyboard scrolling. Mark the edge without boxing the whole page. */
+.scroll:focus-visible:not([data-pointer-focus]) {
+  outline: none;
+  box-shadow: inset var(--border-width-thick) 0 var(--fg-secondary);
+}
+
 /* Keep pointer hit testing outside a long transcript off its thousands of descendants during edits.
    Only promote the scroller once history spans multiple pages. */
 .scroll:has([data-thread-page]) {
@@ -172,16 +178,23 @@
   contain: layout;
 }
 
-.items [data-search-match] {
+.assistant,
+.user,
+.replySection[data-queued-message] {
   scroll-margin-block: var(--padding-md);
 }
 
-.replySection[data-search-match] .userMessage,
-.items [data-search-match]:not(.user),
-.items [data-search-match] > .userMessage {
-  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
-  outline-offset: var(--gap-xs);
-  border-radius: var(--border-radius-md);
+/* A search landing is temporary. Tint the text bubble itself, leaving the rest of its row alone. */
+.assistant[data-search-match],
+.user[data-search-match] .userText,
+.replySection[data-search-match] > .user .userText {
+  animation: searchMatch 1.6s ease-out;
+}
+
+@keyframes searchMatch {
+  from, 40% {
+    background-color: color-mix(in srgb, var(--fg-accent-blue) 15%, var(--bg-base));
+  }
 }
 
 /* Chad's messages sit to the right on the composer's surface (.userText), so the agent's answers own the left edge and
