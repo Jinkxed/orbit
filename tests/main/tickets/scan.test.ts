@@ -13,6 +13,7 @@ import { storedRoutines } from '../../../src/main/store/routines'
 import { scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { ticketsBySession } from '../../../src/main/store/tickets'
+import { linearEvent } from './linearFixtures'
 import { PENDING_HOLD_MS } from '../../../src/main/tickets/parse'
 import {
   RECORD_SCAN_VERSION,
@@ -706,7 +707,7 @@ describe('Claude artifacts', () => {
     // Scanned to its end by a scan that did not read artifacts yet.
     setSetting(db, RECORD_SCAN_VERSION_KEY, '1')
     setScan(db, 'ticket_scans', 'claude', s.nativeRef, path, Buffer.byteLength(readFileSync(path, 'utf8')), NOW - 30_000)
-    expect(RECORD_SCAN_VERSION).toBe(4)
+    expect(RECORD_SCAN_VERSION).toBe(5)
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })
     expect(storedArtifacts(db).map((a) => a.title)).toEqual(['Board brief'])
@@ -716,6 +717,13 @@ describe('Claude artifacts', () => {
 describe('a new record scan version', () => {
   const size = (path: string) => Buffer.byteLength(readFileSync(path, 'utf8'))
   const codexScan = (ref: string) => scansOf(db, 'ticket_scans', 'codex', ref)[0]?.scannedTo
+  const rolloutLine = (type: string, payload: object, at: number) =>
+    JSON.stringify({ type, timestamp: new Date(at).toISOString(), payload }) + '\n'
+  const linearCompleted = (
+    row: OutsideSession, tool: 'linear.CreateIssue' | 'linear.RetrieveEntities', structuredContent: object, at: number,
+  ) => linearEvent(row.nativeRef, new Date(at).toISOString(), tool, {
+    isError: false, structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+  }) + '\n'
 
   it("catches up both providers once when upgrading from before the Claude routine scan", async () => {
     const paths = new Map<string, string>()
@@ -827,6 +835,93 @@ describe('a new record scan version', () => {
     expect(disk.bytes).toBe(Buffer.byteLength(lines + copied))
     await scanSessionTickets(db, sources, { now: () => NOW + 2000 })
     expect(disk.bytes).toBe(Buffer.byteLength(lines + copied))
+  })
+
+  it('recovers a scripted Codex creation for its own thread on upgrade from v4 and reads the records once', async () => {
+    const paths = new Map<string, string>()
+    const row = session({ provider: 'codex', lastActivityAt: NOW - 1000 })
+    const fork = session({ provider: 'codex', lastActivityAt: NOW - 500 })
+    const sources = [fakeSource('codex', { recordPath: async ref => paths.get(ref) ?? null })]
+    const receipt = { id: crypto.randomUUID(), identifier: 'SAMPLE-835', title: 'Label sample drawers' }
+    const url = `https://linear.app/demo/issue/${receipt.identifier}`
+    const script = [
+      'const run = async (tool) => await tool({});',
+      'await run(tools.mcp__codex_apps__linear_createissue);',
+      'await run(tools.mcp__codex_apps__linear_retrieveentities);',
+      'text("Finished labeling");',
+    ].join('\n')
+    const call = { call_id: 'call_labels', name: 'exec' }
+    const lines = rolloutLine('response_item', { ...call, type: 'custom_tool_call', input: script }, NOW - 4000) +
+      linearCompleted(row, 'linear.CreateIssue', { issue: receipt }, NOW - 3000) +
+      linearCompleted(row, 'linear.RetrieveEntities', { entities: [
+        { ...receipt, entityName: 'Issue', type: 'Issue', url, status: 'Done' },
+      ] }, NOW - 2000) +
+      rolloutLine('response_item', { ...call, type: 'custom_tool_call_output', output: [
+        { type: 'input_text', text: 'Script completed\nWall time 2 seconds\nOutput:\nFinished labeling' },
+      ] }, NOW - 1000)
+
+    // Both v4 cursors are at EOF. The newer copy has its own header and replays the original thread's events.
+    let bytes = 0
+    for (const s of [row, fork]) {
+      const content = rolloutLine('session_meta', { id: s.nativeRef }, NOW - 5000) + lines
+      const path = add(s, content, paths)
+      const end = Buffer.byteLength(content)
+      setScan(db, 'ticket_scans', 'codex', s.nativeRef, path, end, NOW)
+      bytes += end
+    }
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '4')
+
+    disk.bytes = 0
+    expect((await scanSessionTickets(db, sources, { now: () => NOW + 1000 })).tickets).toBe(true)
+    expect(getSetting(db, RECORD_SCAN_VERSION_KEY)).toBe('5')
+    const linked = ticketsBySession(db)
+    expect([...linked.keys()]).toEqual([`codex:${row.nativeRef}`])
+    expect(linked.get(`codex:${row.nativeRef}`)).toMatchObject([
+      { id: receipt.identifier, title: receipt.title, url, status: 'Done' },
+    ])
+    expect(disk.bytes).toBe(bytes)
+    expect((await scanSessionTickets(db, sources, { now: () => NOW + 2000 })).tickets).toBe(false)
+    expect(disk.bytes).toBe(bytes)
+  })
+
+  it.each([true, false])('links a compact Codex receipt across restart using only the appended event (title selected %s)', async withTitle => {
+    const paths = new Map<string, string>()
+    const row = session({ provider: 'codex', lastActivityAt: NOW - 1000 })
+    const sources = [fakeSource('codex', { recordPath: async ref => paths.get(ref) ?? null })]
+    const scan = (at: number) => scanSessionTickets(db, sources, { now: () => at })
+    const receipt = { id: crypto.randomUUID(), identifier: 'SAMPLE-836', title: 'Sort sample labels' }
+    const content = linearCompleted(row, 'linear.CreateIssue', { issue: receipt }, NOW - 2000) +
+      rolloutLine('response_item', { type: 'message', role: 'assistant', content: [
+        { type: 'output_text', text: 'x'.repeat(4 * 1024 * 1024) },
+      ] }, NOW - 1000)
+    const path = add(row, content, paths)
+
+    expect((await scan(NOW)).tickets).toBe(false)
+    expect(ids('codex', row.nativeRef)).toEqual([])
+    expect(codexScan(row.nativeRef)).toBe(Buffer.byteLength(content))
+    const saved = () => scansOf(db, 'ticket_scans', 'codex', row.nativeRef)[0]?.state
+    const state = saved()
+    expect(state?.receipts).toMatchObject([{ id: receipt.identifier, uuid: receipt.id }])
+    expect(JSON.stringify(state)).not.toContain(receipt.title)
+
+    db.close()
+    db = openDb(join(root, 'orbit.db'))
+    expect(saved()).toEqual(state)
+    disk.bytes = 0
+    expect((await scan(NOW + 1000)).tickets).toBe(false)
+    expect(disk.bytes).toBe(0)
+
+    const lookup = linearCompleted(row, 'linear.RetrieveEntities', { entities: [
+      { ...receipt, title: withTitle ? receipt.title : undefined, entityName: 'Issue', type: 'Issue',
+        url: `https://linear.app/demo/issue/${receipt.identifier}`, status: 'Done' },
+    ] }, NOW + 2000)
+    appendFileSync(path, lookup)
+    upsertExternalSession(db, { ...row, lastActivityAt: NOW + 2000 })
+    expect((await scan(NOW + 3000)).tickets).toBe(true)
+    expect(ids('codex', row.nativeRef)).toEqual([receipt.identifier])
+    expect(ticketsBySession(db).get(`codex:${row.nativeRef}`)?.[0].title).toBe(withTitle ? receipt.title : receipt.identifier)
+    expect(saved()).toBeUndefined()
+    expect(disk.bytes).toBe(Buffer.byteLength(lookup))
   })
 
   it("never moves a ticket's state backwards when a record is read again from its start", async () => {

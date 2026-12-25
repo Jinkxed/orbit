@@ -8,7 +8,7 @@ import { BACKGROUND_STALE_AFTER_MS } from '../../../src/shared/status'
 import type { Found, LinearTicket } from '../../../src/shared/tickets'
 import type { Provider } from '../../../src/shared/types'
 import { dbPath } from '../../../src/main/paths'
-import { openDb } from '../../../src/main/store/db'
+import { migrate, openDb } from '../../../src/main/store/db'
 import { markDismissed, upsertExternalSession } from '../../../src/main/store/external'
 import { forgetScans, keepScans, scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
 import { applyTicketStates, openTickets, recordTickets as storeTickets, ticketsBySession, ticketsForSession } from '../../../src/main/store/tickets'
@@ -116,6 +116,47 @@ describe('ticket store', () => {
     if (first) observe()
     storeTickets(db, 'codex', PARENT, { created: [{ ticket: ticket(), uuid, at: 100, createdAt: null }], seen: [] }, 100)
     if (!first) observe()
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([ticket()])
+  })
+
+  it.each([true, false])('a sparse verified lookup never supersedes a real title (creation first %s)', first => {
+    const uuid = crypto.randomUUID()
+    const full = ticket({ title: 'Renamed' })
+    const sparse = ticket({ title: first ? full.id : 'Old title', status: 'Done', statusType: 'completed',
+      updatedAt: '2026-11-15T10:00:00.000Z', description: 'Latest details', url: full.url + '-new' })
+    const observe = () => storeTickets(db, 'codex', FORK, { created: [],
+      seen: [{ ticket: full, uuid, at: 100, createdAt: null }] }, 100)
+    if (!first) observe()
+    const creation = { ticket: sparse, uuid, at: 200, createdAt: 50, fallbackTitle: true as const }
+    storeTickets(db, 'codex', PARENT, { created: [creation], seen: [] }, 200)
+    expect(ticketsForSession(db, 'codex', PARENT)[0]).toMatchObject({ title: first ? full.id : full.title, status: 'Done' })
+    if (first) observe()
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...sparse, title: full.title }])
+    const laterRename = { ...full, title: 'Renamed again', updatedAt: '2026-11-12T10:00:00.000Z' }
+    recordTickets(db, 'codex', FORK, { created: [], seen: [laterRename] }, 300)
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...sparse, title: laterRename.title }])
+  })
+
+  it.each(['123', '132', '213', '231', '312', '321'])('keeps the latest observed fields in replay order %s', order => {
+    const uuid = crypto.randomUUID()
+    const initial = ticket()
+    const edited = ticket({ title: 'New name', description: 'New details', updatedAt: '2026-11-12T10:00:00.000Z' })
+    const link = ticket({ title: initial.id, description: null, url: initial.url + '-new', updatedAt: '2026-11-15T10:00:00.000Z' })
+    for (const index of order) {
+      const result = [initial, edited, link][Number(index) - 1]!
+      const entry = { ticket: result, uuid, at: Date.parse(result.updatedAt!), createdAt: null }
+      const finds = result === link ? { created: [{ ...entry, fallbackTitle: true as const }], seen: [] } : { created: [], seen: [entry] }
+      storeTickets(db, 'codex', PARENT, finds, 200)
+    }
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...link, title: edited.title, description: edited.description }])
+  })
+
+  it('preserves the field dates of a ticket saved before sparse lookups were supported', () => {
+    recordTickets(db, 'codex', PARENT, { created: [ticket()], seen: [] }, 100)
+    db.exec('ALTER TABLE linear_tickets DROP COLUMN title_updated_at; ALTER TABLE linear_tickets DROP COLUMN description_updated_at')
+    migrate(db)
+    const older = ticket({ title: 'Old name', description: 'Old details', updatedAt: '2026-11-09T10:00:00.000Z' })
+    recordTickets(db, 'codex', FORK, { created: [], seen: [older] }, 200)
     expect(ticketsForSession(db, 'codex', PARENT)).toEqual([ticket()])
   })
 

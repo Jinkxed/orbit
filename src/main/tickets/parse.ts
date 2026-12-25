@@ -56,6 +56,8 @@ const LINEAR_TOOL_MARK = '_issue'
 const CODEX_LINEAR_TOOL_MARK = /linear_(?:createissue|retrieveentities)|CreateIssue|RetrieveEntities/
 
 type CodexLinearTool = 'create' | 'retrieve'
+const CREATE_ISSUE = 'linear.CreateIssue'
+const RETRIEVE_ENTITIES = 'linear.RetrieveEntities'
 
 const codexLinearNamespace = (namespace: unknown): boolean =>
   namespace == null || namespace === '' || namespace === 'linear' ||
@@ -65,9 +67,9 @@ function codexLinearTool(name: string, namespace?: unknown): CodexLinearTool | u
   if (!codexLinearNamespace(namespace)) return
   switch (name) {
     case 'mcp__codex_apps__linear_createissue':
-    case 'linear.CreateIssue': return 'create'
+    case CREATE_ISSUE: return 'create'
     case 'mcp__codex_apps__linear_retrieveentities':
-    case 'linear.RetrieveEntities': return 'retrieve'
+    case RETRIEVE_ENTITIES: return 'retrieve'
     case 'CreateIssue': return namespace === 'linear' ? 'create' : undefined
     case 'RetrieveEntities': return namespace === 'linear' ? 'retrieve' : undefined
   }
@@ -429,6 +431,8 @@ interface PendingCall {
   artifact?: ArtifactCall
   /** A current Codex Linear tool, with a result attributed to this call. */
   linear?: CodexLinearTool
+  /** Overlapping forwarding scripts may share candidates, but each result has only one copy. */
+  forwarded?: { records: Record<string, unknown>[]; used: boolean }[]
   /** Arguments to a direct creation call, checked only to exclude echoed identities. */
   input?: string
   /** A Codex exec call's script, used to rule out echoed issue identifiers. */
@@ -484,6 +488,8 @@ function callCreated({ creates, script }: PendingCall, found: FoundIssue, at: nu
 export class ToolCallLineReader {
   private readonly pending = new Map<string, PendingCall>()
   private readonly compact = new Map<string, CompactCreation>()
+  // A lookup in this read may omit the title. Never persist it with the pending identity.
+  private nativeTitles?: WeakMap<CompactCreation, string>
   private forkAt?: number
   private inherited = false
   private readonly created: Found[] = []
@@ -572,6 +578,7 @@ export class ToolCallLineReader {
     if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK) || namesArtifactTool(line)) return true
     if (this.provider === 'codex') {
       if (line.includes('"session_meta"') || (this.inherited && line.includes('"thread_id"'))) return true
+      if (line.includes('"McpToolCall"') && (line.includes(CREATE_ISSUE) || line.includes(RETRIEVE_ENTITIES))) return true
       if ((line.includes('"function_call"') || line.includes('"custom_tool_call"')) && CODEX_LINEAR_TOOL_MARK.test(line)) return true
     }
     for (const id of this.pending.keys()) if (line.includes(id)) return true
@@ -606,8 +613,12 @@ export class ToolCallLineReader {
       if (!this.nativeRef || payload.thread_id !== this.nativeRef) return
       this.inherited = false
     }
-    if (obj.type !== 'response_item' || (this.forkAt !== undefined && at < this.forkAt) ||
-        (this.nativeRef && payload.thread_id && payload.thread_id !== this.nativeRef)) return
+    if (this.forkAt !== undefined && at < this.forkAt) return
+    if (obj.type === 'event_msg' && payload.type === 'item_completed') {
+      if (this.nativeRef && payload.thread_id === this.nativeRef) this.completedLinearCall(payload.item, start, at)
+      return
+    }
+    if (obj.type !== 'response_item' || (this.nativeRef && payload.thread_id && payload.thread_id !== this.nativeRef)) return
     // A second call using the same ID makes the first call's evidence ambiguous.
     if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') &&
         typeof payload.call_id === 'string' && this.pending.delete(payload.call_id)) return
@@ -620,6 +631,19 @@ export class ToolCallLineReader {
         (typeof payload.name === 'string' && (call.script ? payload.name !== 'exec' : codexLinearTool(payload.name, payload.namespace ?? 'linear') !== call.linear)))
       this.result(payload.call_id, payload.output, at, this.nativeRef ?? null, mismatched || failedIssueResult(payload, call?.linear))
     }
+  }
+
+  /** Codex records the actual connector response separately from whatever an exec script printed. */
+  private completedLinearCall(item: unknown, start: number, at: number): void {
+    if (!isRecord(item) || item.type !== 'McpToolCall' || item.server !== 'codex_apps' ||
+        (item.appName != null && item.appName !== 'Linear') || item.status !== 'completed' ||
+        !str(item.id) || !Number.isFinite(at) || !isRecord(item.arguments)) return
+    if (item.tool !== CREATE_ISSUE && item.tool !== RETRIEVE_ENTITIES) return
+    const tool = codexLinearTool(item.tool)
+    if (!tool || failedIssueResult(item, tool) || !isRecord(item.result) || item.result.isError !== false ||
+        !isRecord(item.result.structuredContent)) return
+    const input = tool === 'create' ? JSON.stringify(item.arguments) : undefined
+    this.codexLinearResult({ start, input, native: true }, tool, item.result, at)
   }
 
   private call(id: unknown, name: unknown, args: unknown, start: number, at: number, namespace?: unknown): void {
@@ -685,7 +709,8 @@ export class ToolCallLineReader {
     }
   }
 
-  private codexLinearResult(call: PendingCall, tool: CodexLinearTool, content: unknown, at: number): void {
+  private codexLinearResult(call: Pick<PendingCall, 'start' | 'script' | 'input' | 'forwarded'> & { native?: true },
+    tool: CodexLinearTool, content: unknown, at: number): void {
     if (call.script && Array.isArray(content)) {
       const first = content[0]
       if (isRecord(first) && !failedIssueResult(first, tool) && typeof first.text === 'string' &&
@@ -693,6 +718,19 @@ export class ToolCallLineReader {
     }
     const records = codexIssueRecords(content, tool, UNWRAP_DEPTH + 1)
     if (!records) return
+    if (call.native && this.pending.size) {
+      // Match both the operation and returned identities. A separate direct call still counts.
+      const candidate = { records, used: false }
+      for (const pending of this.pending.values()) {
+        if (pending.script && pending.linear === tool) (pending.forwarded ??= []).push(candidate)
+      }
+    } else if (call.forwarded) {
+      const copy = call.forwarded.find(c => !c.used && agreesWithText(c.records, records))
+      if (copy) {
+        copy.used = true
+        return
+      }
+    }
     if (tool === 'create') {
       if (records.length !== 1) return
       const evidence = issueEvidence(records[0], tool)
@@ -701,6 +739,7 @@ export class ToolCallLineReader {
       const input = call.script ?? call.input
       if (input && (namesId(input, id) || (uuid && input.toLowerCase().includes(uuid)))) return
       if (!Number.isNaN(createdAt) && !Number.isNaN(at) && !createdNear(createdAt, at)) return
+      if (call.native && !uuid) return
       if (url !== null) {
         const found = toFound(records[0], evidence, tool)
         if (found) this.created.push(asFound(found, at))
@@ -709,10 +748,16 @@ export class ToolCallLineReader {
         // An unanswered call can rewind between the two receipts. Keep the first position
         // so replaying only the second cannot turn an ambiguous key into a match.
         const conflict = prior && at <= prior.at + PENDING_HOLD_MS
-        this.compact.set(id, {
+        const receipt = {
           id, uuid: conflict ? null : uuid, createdAt: Number.isFinite(createdAt) ? createdAt : null,
           start: conflict ? Math.min(prior.start, call.start) : call.start, at,
-        })
+        }
+        this.compact.set(id, receipt)
+        const title = call.native && !conflict && str(records[0].title)
+        if (title) {
+          this.nativeTitles ??= new WeakMap()
+          this.nativeTitles.set(receipt, cap(title, TICKET_TITLE_MAX))
+        }
       }
       return
     }
@@ -726,10 +771,9 @@ export class ToolCallLineReader {
       if (uuid) counts.set(uuid, (counts.get(uuid) ?? 0) + 1)
     }
     for (const record of records) {
-      const found = toFound(record, issueEvidence(record, tool), tool)
-      if (!found) continue
-      const { id, url } = found.ticket
-      const { uuid } = found
+      const evidence = issueEvidence(record, tool)
+      if (!evidence) continue
+      const { id, url, uuid } = evidence
       if (counts.get(id) !== 1 || (uuid && counts.get(uuid) !== 1)) continue
       let receipt = this.compact.get(id)
       // A changed key needs explicit move evidence, not just a different identifier.
@@ -739,15 +783,22 @@ export class ToolCallLineReader {
       }
       // A competing UUID cannot claim a key for which this read has creation evidence.
       if (receipt && (!receipt.uuid || uuid !== receipt.uuid)) continue
+      const createdAt = Number.isNaN(evidence.createdAt) ? receipt?.createdAt ?? NaN : evidence.createdAt
+      const matched = receipt && url && at >= receipt.at && at <= receipt.at + PENDING_HOLD_MS &&
+        (Number.isNaN(createdAt) || createdNear(createdAt, receipt.at)) ? receipt : undefined
+      // After a scan boundary the ID is still verified, but the title is deliberately gone.
+      const title = matched && call.native && !('title' in record) ? this.nativeTitles?.get(matched) ?? id : undefined
+      const found = toFound(title ? { ...record, title } : record, evidence, tool)
+      if (!found) continue
       if (!url) {
         if (uuid) this.seen.push({ ...asFound(found, at), onlyIfKnown: true })
         continue
       }
-      const createdAt = Number.isNaN(found.createdAt) ? receipt?.createdAt ?? NaN : found.createdAt
-      if (receipt && at >= receipt.at && at <= receipt.at + PENDING_HOLD_MS &&
-          (Number.isNaN(createdAt) || createdNear(createdAt, receipt.at))) {
-        this.compact.delete(receipt.id)
-        this.created.push(asFound({ ...found, createdAt }, at, receipt.at))
+      if (matched) {
+        this.compact.delete(matched.id)
+        const creation = asFound({ ...found, createdAt }, at, matched.at)
+        if (title) creation.fallbackTitle = true
+        this.created.push(creation)
       } else this.seen.push(asFound(found, at))
     }
   }

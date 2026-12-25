@@ -34,15 +34,21 @@ const fromRow = (r: TicketRow): LinearTicket => ({
   updatedAt: r.updated_at,
 })
 
-/** A stored ticket and the time its state held (epoch ms; null until a state was taken). */
-type Stored = LinearTicket & { stateAt: number | null }
+/** A link lookup can omit either field. Keep the date Linear gave each one. */
+type DatedTicket = LinearTicket & { titleUpdatedAt: string | null; descriptionUpdatedAt: string | null }
+/** The time its state held (epoch ms, null until a state was taken). */
+type Stored = DatedTicket & { stateAt: number | null }
 type TicketRecord = Stored & { uuid: string | null; keyAt: number | null; refreshedAt: number | null }
 
 const storedTicket = (db: DatabaseSync, id: string): TicketRecord | null => {
   const row = stmt(db, 'SELECT * FROM linear_tickets WHERE id = ?').get(id) as
-    | (TicketRow & { state_at: number | null; uuid: string | null; key_at: number | null; refreshed_at: number | null })
+    | (TicketRow & { title_updated_at: string | null; description_updated_at: string | null; state_at: number | null;
+        uuid: string | null; key_at: number | null; refreshed_at: number | null })
     | undefined
-  return row ? { ...fromRow(row), stateAt: row.state_at, uuid: row.uuid, keyAt: row.key_at, refreshedAt: row.refreshed_at } : null
+  return row ? {
+    ...fromRow(row), titleUpdatedAt: row.title_updated_at, descriptionUpdatedAt: row.description_updated_at,
+    stateAt: row.state_at, uuid: row.uuid, keyAt: row.key_at, refreshedAt: row.refreshed_at,
+  } : null
 }
 
 const aliasFor = (db: DatabaseSync, id: string): string | undefined =>
@@ -51,34 +57,34 @@ const aliasFor = (db: DatabaseSync, id: string): string | undefined =>
 /** The fields a ticket shows, for telling whether a write changed anything. */
 const shown = (t: LinearTicket): string => JSON.stringify([t.title, t.description, t.url, t.status, t.statusType, t.updatedAt])
 
-const olderThan = (a: string | null, b: string | null): boolean => a !== null && b !== null && Date.parse(a) < Date.parse(b)
+// Undated content only fills gaps in a dated record.
+const olderThan = (a: string | null, b: string | null): boolean => b !== null && (a === null || Date.parse(a) < Date.parse(b))
 const later = (a: number | null, b: number | null): number | null => a === null ? b : b === null ? a : Math.max(a, b)
 
 function saveTicket(db: DatabaseSync, t: TicketRecord): void {
-  stmt(db, `INSERT INTO linear_tickets (id, uuid, title, description, url, status, status_type, updated_at, state_at, key_at, refreshed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET uuid = excluded.uuid,
+  stmt(db, `INSERT INTO linear_tickets (id, uuid, title, description, url, status, status_type, updated_at,
+      title_updated_at, description_updated_at, state_at, key_at, refreshed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET uuid = excluded.uuid,
     title = excluded.title, description = excluded.description, url = excluded.url, status = excluded.status,
-    status_type = excluded.status_type, updated_at = excluded.updated_at, state_at = excluded.state_at,
+    status_type = excluded.status_type, updated_at = excluded.updated_at, title_updated_at = excluded.title_updated_at,
+    description_updated_at = excluded.description_updated_at, state_at = excluded.state_at,
     key_at = excluded.key_at, refreshed_at = excluded.refreshed_at`).run(
-    t.id, t.uuid, t.title, t.description, t.url, t.status, t.statusType, t.updatedAt, t.stateAt, t.keyAt, t.refreshedAt,
+    t.id, t.uuid, t.title, t.description, t.url, t.status, t.statusType, t.updatedAt,
+    t.titleUpdatedAt, t.descriptionUpdatedAt, t.stateAt, t.keyAt, t.refreshedAt,
   )
 }
 
 /**
- * What a result said about a ticket over what is stored, under two clocks. Content (title, description, url) follows
- * Linear's updatedAt: an older result only fills what is still missing (a creation read after a newer get_issue gives
- * the url), and a field a result lacks keeps the stored one. State (status, statusType) follows its own time,
- * `stateAt`: a state is taken unless the stored one held later. A state of unknown time (`stateAt` null) only fills a
- * ticket with no state yet. A new status named without a type clears the stored type rather than pairing it with
- * another status.
+ * Use each field's latest observed value by Linear's updatedAt. An earlier result can still
+ * fill a missing URL or description. State follows stateAt, so an undated state only fills a ticket
+ * with no state yet. A new status named without a type clears the stored type.
  */
-function merge(t: LinearTicket, stored: Stored | null, stateAt: number | null): Stored {
+function merge(t: DatedTicket, stored: Stored | null, stateAt: number | null): Stored {
   const namesState = t.status !== null || t.statusType !== null
   if (!stored) return { ...t, stateAt: namesState ? stateAt : null }
-  // An undated result is no newer than dated content: it only fills what is missing there too.
-  const content = olderThan(t.updatedAt, stored.updatedAt) || (t.updatedAt === null && stored.updatedAt !== null)
-    ? { title: stored.title, description: stored.description ?? t.description, url: stored.url ?? t.url, updatedAt: stored.updatedAt }
-    : { title: t.title, description: t.description ?? stored.description, url: t.url ?? stored.url, updatedAt: t.updatedAt ?? stored.updatedAt }
+  const titleSource = olderThan(t.titleUpdatedAt, stored.titleUpdatedAt) ? stored : t
+  const details = t.description === null || olderThan(t.descriptionUpdatedAt, stored.descriptionUpdatedAt) ? stored : t
+  const [latest, previous] = olderThan(t.updatedAt, stored.updatedAt) ? [stored, t] : [t, stored]
   const takes =
     stateAt === null ? stored.status === null && stored.statusType === null : stored.stateAt === null || stateAt >= stored.stateAt
   const state =
@@ -89,7 +95,11 @@ function merge(t: LinearTicket, stored: Stored | null, stateAt: number | null): 
           stateAt,
         }
       : { status: stored.status, statusType: stored.statusType, stateAt: stored.stateAt }
-  return { id: t.id, ...content, ...state }
+  return {
+    id: t.id, title: titleSource.title, titleUpdatedAt: titleSource.titleUpdatedAt,
+    description: details.description, descriptionUpdatedAt: details.descriptionUpdatedAt,
+    url: latest.url ?? previous.url, updatedAt: latest.updatedAt, ...state,
+  }
 }
 
 // Keys are workspace-local. Without two matching stable IDs, conflicting workspace
@@ -107,7 +117,7 @@ function conflicts(stored: TicketRecord | null, uuid: string | null | undefined,
  * Stores what a result said about a ticket (merge), its state as of Linear's updatedAt, else as of the result line's
  * time, else of unknown time. Returns the stored key and whether a displayed field changed.
  */
-function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown }: Found, updatedRows?: SessionRef[]): { id: string; changed: boolean } | null {
+function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown, fallbackTitle }: Found, updatedRows?: SessionRef[]): { id: string; changed: boolean } | null {
   const updated = ticket.updatedAt ? Date.parse(ticket.updatedAt) : NaN
   const observedAt = Number.isNaN(updated) ? at : updated
   const keyObservedAt = at ?? observedAt
@@ -136,14 +146,21 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown }: Found,
   }
   const id = stored?.id ?? ticket.id
   const t = id === ticket.id ? ticket : { ...ticket, id, url: stored?.url ? null : movedUrl(ticket, id) }
+  const content = {
+    ...t,
+    title: fallbackTitle && stored ? stored.title : t.title,
+    titleUpdatedAt: fallbackTitle ? stored?.titleUpdatedAt ?? null : t.updatedAt,
+    descriptionUpdatedAt: t.description === null ? null : t.updatedAt,
+  }
   const next: TicketRecord = {
-    ...merge(t, stored, observedAt),
+    ...merge(content, stored, observedAt),
     uuid: uuid ?? stored?.uuid ?? null,
     keyAt: later(stored?.keyAt ?? null, id === ticket.id ? keyObservedAt : null),
     refreshedAt: stored?.refreshedAt ?? null,
   }
   const changed = moved || !stored || shown(next) !== shown(stored)
-  if (changed || next.stateAt !== stored?.stateAt || next.keyAt !== stored?.keyAt || next.uuid !== stored?.uuid) saveTicket(db, next)
+  if (changed || next.titleUpdatedAt !== stored?.titleUpdatedAt || next.descriptionUpdatedAt !== stored?.descriptionUpdatedAt ||
+      next.stateAt !== stored?.stateAt || next.keyAt !== stored?.keyAt || next.uuid !== stored?.uuid) saveTicket(db, next)
   if (changed) noteOwner(db, id, updatedRows)
   return { id, changed }
 }

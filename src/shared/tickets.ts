@@ -53,6 +53,8 @@ export interface Found {
   uuid?: string
   /** A lookup without workspace evidence can refresh only an already verified matching identity. */
   onlyIfKnown?: true
+  /** A verified link whose lookup omitted the title. Keep any name already on file. */
+  fallbackTitle?: true
   /** The result line's time (epoch ms); null when the line had none. A state without Linear's updatedAt holds from it. */
   at: number | null
   /** When Linear created the issue (epoch ms), else the result line's time; null when neither is known. */

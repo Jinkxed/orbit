@@ -33,10 +33,11 @@ export const TICKET_WIDE_READ_STEPS = 4
 
 /**
  * What the scan finds in a record, as a number: raised whenever it learns to find something new (1: Claude cloud
- * routines; 2: Claude artifacts; 3: routine create confirmations; 4: current Codex Linear calls), so previously scanned records can be read again
+ * routines; 2: Claude artifacts; 3: routine create confirmations; 4: current Codex Linear calls;
+ * 5: nested Codex connector completions), so previously scanned records can be read again
  * (rescanForNewFinds).
  */
-export const RECORD_SCAN_VERSION = 4
+export const RECORD_SCAN_VERSION = 5
 /** The setting holding the RECORD_SCAN_VERSION the stored scans were made with (none: before versions, 0). */
 export const RECORD_SCAN_VERSION_KEY = 'scan.records.version'
 /**
@@ -75,7 +76,7 @@ function rescanForNewFinds(db: DatabaseSync, now: number): void {
   const previous = Number(getSetting(db, RECORD_SCAN_VERSION_KEY)) || 0
   if (previous >= RECORD_SCAN_VERSION) return
   transaction(db, () => {
-    // Earlier discoveries were Claude-only. Upgrades from version 3 need only the Codex scan.
+    // Earlier discoveries were Claude-only. Upgrades from versions 3 and 4 need only the Codex scan.
     rewindTicketScans(db, previous < 3 ? ['claude', 'codex'] : ['codex'], now - RESCAN_ACTIVE_WITHIN_MS)
     setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION))
   })

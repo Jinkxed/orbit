@@ -267,13 +267,13 @@ CREATE TABLE IF NOT EXISTS weekly_hours (
 );
 
 -- Linear tickets sessions created or any of their Linear calls returned, read from the sessions' own tool calls and
--- results (Orbit has no Linear connection). Two clocks: title, description and url are guarded by updated_at, Linear's
--- updatedAt as a result gave it (ISO text); status and status_type by state_at, the time that state held (a result's
+-- results (Orbit has no Linear connection). Linear's updatedAt guards the link. Lookups can omit title and
+-- description, so each keeps its own last observed updatedAt. These three dates are ISO text.
+-- Status and status_type are guarded by state_at, the time that state held (a result's
 -- updatedAt, else its result line's time; for the refresh lookup, when the lookup started; null when unknown, and a
 -- state of unknown time only fills a ticket with none). url is null until a result names it (get_issue and list_issues
 -- results carry none). key_at is when the current key was observed. refreshed_at is when the refresh lookup last
--- asked about it, found or not. Times other than
--- updated_at are epoch ms.
+-- asked about it, found or not. All other times are epoch ms.
 CREATE TABLE IF NOT EXISTS linear_tickets (
   id TEXT PRIMARY KEY,
   uuid TEXT,
@@ -283,6 +283,8 @@ CREATE TABLE IF NOT EXISTS linear_tickets (
   status TEXT,
   status_type TEXT,
   updated_at TEXT,
+  title_updated_at TEXT,
+  description_updated_at TEXT,
   state_at INTEGER,
   key_at INTEGER,
   refreshed_at INTEGER

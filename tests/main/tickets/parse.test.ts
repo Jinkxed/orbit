@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { issuesFromResult, resultTexts, TICKET_STATUS_MAX, TICKET_TITLE_MAX, ToolCallLineReader } from '../../../src/main/tickets/parse'
 import { TICKET_DESCRIPTION_MAX } from '../../../src/shared/tickets'
+import { linearEvent } from './linearFixtures'
 
 const NOW = Date.parse('2026-12-02T12:00:00.000Z')
 const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString()
@@ -329,6 +330,82 @@ describe('ToolCallLineReader: current Codex Linear connector', () => {
   ].map(([key, field]) => '  ' + key + ': ' + field).join('\n')
   const entitiesText = 'entities:\n' + entityText()
   const envelope = (text: string, structuredContent?: unknown) => ({ content: textBlocks(text), structuredContent, isError: false })
+
+  describe('native results for calls inside Codex scripts', () => {
+    const thread = crypto.randomUUID()
+    const read = (...lines: string[]) => {
+      const reader = new ToolCallLineReader('codex', () => NOW, thread)
+      feedAll(reader, lines)
+      return reader.finds()
+    }
+    const event = (tool: string, result: unknown, item = {}, payload = {}) =>
+      linearEvent(thread, iso(tool === 'linear.CreateIssue' ? 2_000 : 0), tool, result,
+        { arguments: tool === 'linear.CreateIssue' ? args : retrieveArgs, ...item }, payload)
+    const create = envelope(issueText, { issue: receipt })
+    const lookup = envelope(entitiesText, { entities: [entity] })
+    const created = event('linear.CreateIssue', create)
+    const retrieved = event('linear.RetrieveEntities', lookup)
+
+    it('uses completed tool results even when the enclosing script prints only a summary', () => {
+      const result = read(execCall('outer', 'await callConnector()'), created, retrieved, execOutput('outer', ['Saved']))
+      expect(result).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }], seen: [] })
+      expect(read(retrieved)).toMatchObject({ created: [], seen: [{ uuid: UUID }] })
+    })
+
+    it('pairs a receipt only once when the script also forwards the same response', () => {
+      const result = read(execCall('outer', 'text(await tools.' + CREATE + '({}))'), created,
+        execOutput('outer', [create], iso(1_000)), execCall('lookup', 'text(await tools.' + RETRIEVE + '({}))'),
+        retrieved, execOutput('lookup', [lookup]))
+      expect(result.created.map(f => f.ticket.id)).toEqual([ID])
+      expect(result.seen).toEqual([])
+    })
+
+    it('uses the creation title when the matching lookup selects only the link and status', () => {
+      const page = { ...entity, title: undefined }
+      const link = event('linear.RetrieveEntities', envelope(entitiesText.replace('  title: ' + TITLE + '\n', ''), { entities: [page] }))
+      expect(read(created, link).created).toMatchObject([{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }])
+      expect(read(link).created).toEqual([])
+      const stale = event('linear.RetrieveEntities', envelope(entitiesText, { entities: [{ ...page, createdAt: iso(30 * 60_000) }] }))
+      expect(read(created, stale)).toEqual({ created: [], seen: [] })
+    })
+
+    it('keeps independent calls ambiguous but allows a new receipt after expiry', () => {
+      const direct = [createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000))]
+      expect(read(...direct, ...direct, retrieved).created).toEqual([])
+      expect(read(created, ...direct, retrieved).created).toEqual([])
+      expect(read(direct[0], created, direct[1], retrieved).created).toEqual([])
+      const old = linearEvent(thread, iso(20 * 60_000), 'linear.CreateIssue', create)
+      expect(read(old, created, retrieved).created.map(f => f.ticket.id)).toEqual([ID])
+    })
+
+    it('matches each nested completion to at most one overlapping forwarder', () => {
+      const forward = (id: string, tool: string) => execCall(id, 'text(await tools.' + tool + '({}))')
+      const repeated = read(forward('a', CREATE), forward('b', CREATE), created,
+        execOutput('a', [create]), execOutput('b', [create]), retrieved)
+      expect(repeated.created).toEqual([])
+      const second = { ...entity, id: OTHER_UUID, identifier: 'SAMPLE-899', url: URL.replace(ID, 'SAMPLE-899') }
+      const other = envelope('entities:\n' + entityText(second), { entities: [second] })
+      const pair = read(forward('a', RETRIEVE), forward('b', RETRIEVE), retrieved,
+        event('linear.RetrieveEntities', other), execOutput('a', [lookup]), execOutput('b', [other]))
+      expect(pair.seen.map(f => f.uuid)).toEqual([UUID, OTHER_UUID])
+    })
+
+    it.each([
+      { server: 'other' }, { tool: 'linear.UpdateIssue' }, { type: 'CommandExecution' }, { appName: 'Other' },
+      { status: 'failed' }, { status: 'inProgress' }, { error: { message: 'No' } },
+      { result: { ...create, isError: true } }, { result: { ...create, structuredContent: null } },
+      { result: envelope(issueText, { issue: { ...receipt, id: OTHER_UUID } }) },
+    ])('rejects an invalid provider completion %j', item => {
+      expect(read(event('linear.CreateIssue', create, item), retrieved).created).toEqual([])
+    })
+
+    it.each([{ type: 'item_started' }, { thread_id: crypto.randomUUID() }, { thread_id: null }])(
+      'rejects a missing or foreign completion scope on either half %j', payload => {
+        expect(read(event('linear.CreateIssue', create, {}, payload), retrieved).created).toEqual([])
+        expect(read(created, event('linear.RetrieveEntities', lookup, {}, payload)).created).toEqual([])
+      },
+    )
+  })
 
   it('ignores nested lookup descriptions and label IDs without accepting embedded ticket evidence', () => {
     const reader = codexReader()
