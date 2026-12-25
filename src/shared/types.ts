@@ -74,6 +74,7 @@ export type ChangeEvent =
    * A session's record changed. When a reply Orbit held for it went out: `movedTo` is the session it continues in, and
    * `sent` the text delivered (every held message, joined as one reply).
    */
+  | { kind: 'mcpProgress'; runId: string }
   | { kind: 'thread'; key: string; movedTo?: SessionRef; sent?: string; replyError?: string }
   /** The shell commands Chad ran in a session's thread view (`!cmd`) changed. Output-only updates include just the running commands. */
   | { kind: 'shells'; key: string; shells: ShellRun[]; outputOnly?: boolean }

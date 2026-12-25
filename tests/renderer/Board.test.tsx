@@ -1040,10 +1040,12 @@ describe('Board on the fixture bridge', () => {
     const renderStart = vi.spyOn(startComposer, 'StartComposer')
     onTestFinished(() => renderStart.mockRestore())
     const start = vi.spyOn(bridge.sessions, 'start')
-    render(<App bridge={bridge} />)
-    const box = await screen.findByRole<HTMLTextAreaElement>('combobox', { name: 'Message' })
+    // A card can appear before the composer's settings and folders finish loading.
+    // Drain those initial reads before counting renders caused by typing and streaming.
+    await act(async () => { render(<App bridge={bridge} />) })
+    const box = screen.getByRole<HTMLTextAreaElement>('combobox', { name: 'Message' })
     const working = within(screen.getByRole('region', { name: 'Working' }))
-    await working.findByRole('listitem', { name: 'Streaming a' })
+    expect(working.getByRole('listitem', { name: 'Streaming a' })).toBeInTheDocument()
     act(() => box.focus())
     expect(renderStart).toHaveBeenCalled()
     renderStart.mockClear()
@@ -1056,6 +1058,7 @@ describe('Board on the fixture bridge', () => {
         ...row, lastActivityAt: written, recordActivityAt: written,
         step: { tool: null, text: `Update ${index + 1} for ${row.id}.` },
       }))
+      await fire({ kind: 'mcpProgress', runId: 'a' })
       await fire({ kind: 'sessions', runIds: ['a', 'b'] })
       for (const id of ['a', 'b']) {
         expect(working.getByRole('listitem', { name: `Streaming ${id}` })).toHaveTextContent(`Update ${index + 1} for ${id}.`)

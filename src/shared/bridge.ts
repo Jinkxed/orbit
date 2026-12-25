@@ -13,7 +13,7 @@ import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftRun, Shi
 import type { RemoteControlDevices, RemoteControlPairing, RemoteControlProvider, RemoteControlStatus } from './remoteControl'
 import type { OutsideApprovalAnswer, OutsideApprovalResult } from './outsideApproval'
 import type { ThreadUpdate } from './threadUpdates'
-import type { ChildDefaults, NewSession, SessionRef, SessionThread } from './thread'
+import type { ChildDefaults, NewSession, SessionRef, SessionThread, ThreadToolCall } from './thread'
 import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
@@ -337,6 +337,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     shell(ref: SessionRef, command: string, watched?: boolean): Promise<void>
     dismissCheck(ref: SessionRef, id: string): Promise<void>
     activity(): Promise<Activities>
+    /** Only the current short MCP status. No transcript read or provider request. */
+    mcpProgress?(runId: string): Promise<ThreadToolCall | null>
     previews(ref: SessionRef): Promise<Preview[]>
     openPreview(ref: SessionRef, preview: Preview, https: boolean): Promise<void>
     /** Stops the shell commands running in the session, or only the one `runId` names. */

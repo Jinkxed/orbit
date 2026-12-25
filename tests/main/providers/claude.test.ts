@@ -1,3 +1,4 @@
+import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -312,6 +313,26 @@ describe('ClaudeAdapter', { timeout: 30_000 }, () => {
     await waitFor(() => types().includes('turn.completed'))
     expect(events.find((x) => x.e.type === 'tool.started')?.e).toMatchObject({ name: 'Write', paths: ['/repo/review.md'] })
     expect(events.find((x) => x.e.type === 'message')?.e).toEqual({ type: 'message', role: 'assistant', text: 'REVIEWED', final: true })
+  })
+
+  it('shows only elapsed time from the active Claude MCP call and clears it at the tool result', async () => {
+    const shown: unknown[] = []
+    const mcpProgress = new McpProgress(id => shown.push(mcpProgress.current(id)))
+    const progress = (id: string, seconds: number) => ({ type: 'tool_progress', session_id: SESSION, tool_use_id: id, elapsed_time_seconds: seconds })
+    const tool = (id: string, name: string) => ({ type: 'tool_use', id, name, input: {} })
+    const { adapter, types, waitFor } = setup([
+      { type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } },
+      { type: 'system', subtype: 'init', session_id: SESSION },
+      { type: 'assistant', message: { content: [tool('a', 'mcp__demo__scan'), tool('b', 'Bash')] } },
+      progress('a', -1), progress('b', 1), progress('a', 30.3), progress('a', 30.5),
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'Private result' }] } },
+      progress('a', 60),
+      { type: 'result', subtype: 'success', is_error: false, result: 'Done', session_id: SESSION },
+    ], {}, {}, { mcpProgress })
+    await adapter.start(cfg(), msg('go'))
+    await waitFor(() => types().includes('turn.completed'))
+    expect(shown).toEqual([{ name: 'mcp__demo__scan', summary: '30s on tool' }, null])
+    expect(types().filter(t => t === 'tool.started')).toHaveLength(2)
   })
 
   it("summarized thinking emits its newest section's headline as a thought; empty thinking and a subagent's thinking emit none", async () => {

@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LiveStatus, unshownStep } from '../../src/renderer/thread/LiveStatus'
 import type { ThreadItem } from '../../src/shared/thread'
-import type { Provider, SessionStep } from '../../src/shared/types'
+import type { ChangeEvent, OrbitBridge, Provider, SessionStep } from '../../src/shared/types'
 
 const NOW = Date.parse('2026-12-09T12:00:00Z')
 const STARTED = new Date(NOW - 72_000).toISOString()
@@ -17,9 +17,55 @@ function show(step: SessionStep, provider: Provider = 'claude'): HTMLElement {
   return screen.getByRole('listitem', { name: 'Working now' })
 }
 
+it('updates the working line in place, defers hidden changes and never reads another run', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  let fire!: (e: ChangeEvent) => void
+  const off = vi.fn()
+  let message = 'Checking'
+  const read = vi.fn(async () => message ? { name: 'demo.scan', summary: message } : null)
+  const bridge = { sessions: { mcpProgress: read }, onChange: (fn: typeof fire) => { fire = fn; return off } } as unknown as OrbitBridge
+  const change = (runId = 'a') => fire({ kind: 'mcpProgress', runId })
+  try {
+    const view = render(<LiveStatus step={{ text: 'Starting', tool: null }} provider="codex" bridge={bridge} runId="a" />)
+    const row = screen.getByRole('listitem', { name: 'Working now' })
+    change()
+    change()
+    expect(read).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    change('b')
+    expect(read).toHaveBeenCalledExactlyOnceWith('a')
+    expect(row).toHaveTextContent('demo.scan · Checking')
+    message = '[Halfway](https://example.invalid)'
+    await act(async () => change())
+    expect(row).toHaveTextContent(message)
+    expect(screen.queryByRole('link')).toBeNull()
+    message = ''
+    await act(async () => change())
+    expect(row).toHaveTextContent('Starting')
+    expect(screen.getAllByRole('listitem')).toEqual([row])
+    view.unmount()
+    expect(off).toHaveBeenCalledOnce()
+  } finally {
+    hidden.mockRestore()
+  }
+})
+
 describe('LiveStatus', () => {
   beforeEach(() => vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: NOW }))
   afterEach(() => vi.useRealTimers())
+
+  it('distinguishes the last reported tool time from the running turn clock', async () => {
+    const bridge = {
+      sessions: { mcpProgress: async () => ({ name: 'mcp__demo__scan', summary: '30s on tool' }) },
+      onChange: () => () => {},
+    } as unknown as OrbitBridge
+    await act(async () => {
+      render(<LiveStatus provider="claude" step={{ tool: null, text: null, startedAt: STARTED }} runId="r" bridge={bridge} />)
+    })
+    expect(screen.getByText('demo: scan · 30s on tool')).toBeInTheDocument()
+    expect(screen.getByText('1m 12s total')).toBeInTheDocument()
+  })
 
   it('leads with the thinking headline, the step under it, each named in full on hover', () => {
     const row = show({ tool: { name: 'Bash', summary: 'pnpm test' }, text: null, thought: 'Checking the layout constraints', startedAt: STARTED })

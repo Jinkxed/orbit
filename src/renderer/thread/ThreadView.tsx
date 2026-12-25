@@ -281,6 +281,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   // Keyed on what it reads, so a shell command's streaming output does not redo it.
   const answer = useMemo(() => (data ? finalAnswer(data) : null), [data?.thread, data?.working]) // eslint-disable-line react-hooks/exhaustive-deps
   // The live step without what the thread just above it already says; redone only when either changes.
+  const liveRunId = !covered && data?.working && !data.run?.stopping ? data.run?.id : undefined
   const liveStep = useMemo(() => data?.step && unshownStep(data.step, data.thread?.items ?? []), [data?.step, data?.thread]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // New Child Session: the composer switches to starting one under the card's top session, on that session's defaults.
@@ -627,7 +628,9 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               ))}
               {/* While the turn runs, what the agent is on now, where its work ends: after everything recorded, ahead of
                   the replies still waiting to go in. */}
-              {liveStep && <LiveStatus provider={data.provider} step={liveStep} />}
+              {liveStep && (
+                <LiveStatus key={liveRunId} provider={data.provider} step={liveStep} bridge={bridge} runId={liveRunId} />
+              )}
             </ol>
           )}
           {data?.queued.map((q) => {

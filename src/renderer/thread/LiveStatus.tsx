@@ -1,7 +1,10 @@
 import { Text } from '@orbit/design-system'
 import { sectionHeadlines, thoughtHeadline } from '../../shared/text'
-import type { ThreadItem } from '../../shared/thread'
-import type { Provider, SessionStep } from '../../shared/types'
+import { useEffect, useState } from 'react'
+import { latestRead } from '../state/useBridgeRead'
+import { visibleReads } from '../state/visibleReads'
+import type { ThreadItem, ThreadToolCall } from '../../shared/thread'
+import type { OrbitBridge, Provider, SessionStep } from '../../shared/types'
 import { ELLIPSIS } from '../../shared/untrusted'
 import { StatusIcon } from '../board/status'
 import { useTurnTime } from '../state/useNow'
@@ -28,6 +31,27 @@ export function unshownStep(step: SessionStep, items: readonly ThreadItem[]): Se
   }
 }
 
+// Keep transient updates local to the working line. Never reload the transcript or board for them.
+function useMcpProgress(bridge: OrbitBridge | undefined, runId: string | undefined) {
+  const [progress, setProgress] = useState<ThreadToolCall | null>(null)
+  useEffect(() => {
+    const read = bridge?.sessions.mcpProgress
+    if (!bridge || !read || !runId) return
+    const reads = visibleReads()
+    const { reread, dispose } = latestRead(() => read(runId), setProgress, () => setProgress(null))
+    const off = bridge.onChange((event) => {
+      if (event.kind === 'mcpProgress' && event.runId === runId) reads.request(reread)
+    })
+    reads.request(reread)
+    return () => {
+      off()
+      dispose()
+      reads.dispose()
+    }
+  }, [bridge, runId])
+  return runId ? progress : null
+}
+
 /** The newest assistant item of the turn running now: none before the newest message from the user, which started it. */
 function runningAnswer(items: readonly ThreadItem[]): Extract<ThreadItem, { kind: 'assistant' }> | null {
   for (let i = items.length - 1; i >= 0; i--) {
@@ -45,7 +69,16 @@ function runningAnswer(items: readonly ThreadItem[]): Extract<ThreadItem, { kind
  * full on hover, so the thread does not move as the words change. It is a polite live region: a screen reader hears
  * what the agent moves on to, but not the clock.
  */
-export function LiveStatus({ provider, step }: { provider: Provider; step: SessionStep }) {
+export function LiveStatus({ provider, step: base, runId, bridge }: {
+  provider: Provider
+  step: SessionStep
+  runId?: string | undefined
+  bridge?: OrbitBridge
+}) {
+  const progress = useMcpProgress(bridge, provider === 'claude' || provider === 'codex' ? runId : undefined)
+  const step = progress
+    ? { ...base, tool: { name: progress.name, summary: `· ${progress.summary}` }, text: null }
+    : base
   const { thought } = step
   const hasStep = stepLine(provider, step) !== null
   return (
@@ -63,7 +96,7 @@ export function LiveStatus({ provider, step }: { provider: Provider; step: Sessi
             Working
           </Text>
         )}
-        {step.startedAt && <Elapsed startedAt={step.startedAt} />}
+        {step.startedAt && <Elapsed startedAt={step.startedAt} total={!!progress} />}
       </span>
       {thought && hasStep && <StepLine provider={provider} step={step} className={styles.under} lineClassName={styles.line} />}
     </li>
@@ -74,12 +107,12 @@ export function LiveStatus({ provider, step }: { provider: Provider; step: Sessi
  * How long the turn has run, moving on every second (the board card's clock, useTurnTime). Only it re-renders each
  * second, and it is left out of the live region (aria-live off) so a screen reader is not told every tick.
  */
-function Elapsed({ startedAt }: { startedAt: string }) {
+function Elapsed({ startedAt, total }: { startedAt: string; total: boolean }) {
   const time = useTurnTime(startedAt)
   if (!time) return null
   return (
     <Text variant="body-sm" tone="tertiary" as="span" className={styles.elapsed} aria-live="off">
-      {time}
+      {time}{total && ' total'}
     </Text>
   )
 }

@@ -72,6 +72,7 @@ export function providerFeatures(
     { name: 'Read-only Orbit capability discovery', support: byProvider(() => 'Yes, when session tools are connected') },
     { name: 'Computer use', support: { ...both, gemini: 'No' } },
     { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
+    { name: 'Live MCP progress in a Mac session', support: { claude: 'Elapsed tool time when reported', codex: 'Task status when reported', gemini: 'No' } },
     { name: '! shell commands', support: byProvider((p) => yesNo(PROVIDER_TRAITS[p].shell)) },
     {
       name: "Terminal in a session: the agent's own CLI, or your shell",

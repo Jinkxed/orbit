@@ -164,6 +164,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
+  Live MCP status reads only the active run and coalesces hidden or covered changes on return (`tests/renderer/LiveStatus.test.tsx`, `tests/renderer/ThreadView.test.tsx`).
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
   Grouping agent cards does not reread providers. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).

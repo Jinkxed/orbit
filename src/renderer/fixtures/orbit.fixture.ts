@@ -2092,6 +2092,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         throw new Error('The fixture runs no shell commands')
       },
       activity: async () => [],
+      mcpProgress: async () => null,
       previews: async () => [],
       openPreview: async () => {},
       dismissCheck: async () => {},

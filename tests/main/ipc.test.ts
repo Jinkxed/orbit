@@ -155,6 +155,20 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  it('returns only the current MCP line for the requested run, without arguments or provider IDs', async () => {
+    const { McpProgress } = await import('../../src/main/providers/mcpProgress')
+    const mcpProgress = new McpProgress(vi.fn())
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, mcpProgress })
+    const read = (id: unknown) => call('orbit:sessions:mcpProgress', id)
+    mcpProgress.start('run', 'item', 'demo.scan', 'turn')
+    mcpProgress.update('run', 'item', 'Scanning', 'turn')
+    expect(await read('run')).toEqual({ name: 'demo.scan', summary: 'Scanning' })
+    expect(await read('other')).toBeNull()
+    expect(await read({})).toBeNull()
+    mcpProgress.clear('run')
+    expect(await read('run')).toBeNull()
+  })
+
   it('checks the exact native session without opening it or treating a private task worker as a session', async () => {
     const openSession = vi.fn()
     registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS, openSession })

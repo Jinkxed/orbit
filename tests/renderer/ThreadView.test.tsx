@@ -2676,6 +2676,28 @@ describe('ThreadView', () => {
     expect(screen.queryByRole('button', { name: 'Connect in Terminal' })).not.toBeInTheDocument()
   })
 
+  it('pauses live MCP reads while covered and catches up once when the thread returns', async () => {
+    const t = thread({ run: run({ id: 'r1', provider: 'claude' }), working: true, step: { tool: null, text: 'Working' } })
+    const f = fakeBridge(t)
+    const read = vi.fn(async () => ({ name: 'demo.scan', summary: 'Scanning' }))
+    f.bridge.sessions.mcpProgress = read
+    const view = (covered: boolean) => (
+      <Covered.Provider value={covered}>
+        <ThreadView bridge={f.bridge} sessionRef={t.ref} onShow={vi.fn()} />
+      </Covered.Provider>
+    )
+    const { rerender } = render(view(false))
+    expect(await screen.findByText(/Scanning/)).toBeVisible()
+    rerender(view(true))
+    await act(async () => {
+      for (let i = 0; i < 5; i++) f.emit({ kind: 'mcpProgress', runId: 'r1' })
+    })
+    expect(read).toHaveBeenCalledTimes(1)
+    rerender(view(false))
+    expect(await screen.findByText(/Scanning/)).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
     const t = thread({ run: run({ id: 'r1', provider: 'claude', hasOutput: true, outputSeenAt: null }) })
     const f = fakeBridge(t)

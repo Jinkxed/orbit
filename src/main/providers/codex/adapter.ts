@@ -1,3 +1,4 @@
+import { McpProgress } from '../mcpProgress'
 import { DEFAULT_TRACKER_GUIDANCE, QUEUED_TRACKER_GUIDANCE, REFUSAL } from '../../tickets/policy'
 import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { ConnectorHint, OutgoingMessage } from '../types'
@@ -125,6 +126,7 @@ import type { ThreadGoalSetParams } from './protocol/v2/ThreadGoalSetParams'
 import type { ThreadGoalSetResponse } from './protocol/v2/ThreadGoalSetResponse'
 
 export interface CodexAdapterOptions {
+  mcpProgress?: McpProgress
   trackerGuidance?(threadId: string, runId?: string): string
   trackerRefused?(threadId: string, operation: TrackerWrite): void
   /** Defaults to ORBIT_CODEX_BIN, then the ChatGPT-bundled codex. */
@@ -422,6 +424,7 @@ interface Session {
   reviewer: PermissionParams['approvalsReviewer']
   approvalDisabled: boolean
   activeTurnId: string | null
+  resumingMcp?: McpProgress
   /** Stop can take over a resume's lookup when it still needs the turn ID to interrupt. */
   resumeTurnLookup?: { cancel: AbortController; result: Promise<string | undefined> }
   /** A phone Stop awaiting its acknowledgement. Its events must not settle a successor. */
@@ -1831,44 +1834,47 @@ export class CodexAdapter implements ProviderAdapter {
     if (!session.tier) session.tier = res.serviceTier ?? null
     this.resumedRoots(session, cfg, res)
     this.checkTier(cfg, res.serviceTier)
+    const active = res.thread.status?.type === 'active'
+    if (active && this.opts.mcpProgress) session.resumingMcp = new McpProgress(() => {})
     this.releaseHeld(session)
     this.applyRoots(session)
     this.readGoal(session)
     // Stop releases this send even if Codex has not acknowledged the settings change yet.
     const updates = Promise.all([
       this.alignThreadReviewer(session, res.approvalsReviewer),
-      this.alignActiveReviewer(session, res.thread.status?.type === 'active', signal),
+      this.syncActiveTurn(session, active, signal),
     ])
     try {
       await unlessAborted(updates, signal)
     } catch (err) {
       assertNotStopped(signal)
       throw err
+    } finally {
+      delete session.resumingMcp
     }
   }
 
   /** Stop can take over the lookup. It must not cancel the separate repair of the thread default. */
-  private async alignActiveReviewer(session: Session, findTurn = false, signal?: AbortSignal): Promise<void> {
-    if (!session.reviewer) return
-    if (findTurn && !session.activeTurnId) {
+  private async syncActiveTurn(session: Session, findTurn = false, signal?: AbortSignal): Promise<void> {
+    if (findTurn && !session.activeTurnId && (session.reviewer || session.resumingMcp)) {
       const cancel = new AbortController()
       const result = this.runningTurn(session.threadId, cancel.signal)
       session.resumeTurnLookup = { cancel, result }
       try {
         const id = await result
-        if (session.resumeTurnLookup?.result !== result || signal?.aborted) return
+        if (this.sessions.get(session.runId) !== session || session.resumeTurnLookup?.result !== result || signal?.aborted) return
         if (id && !session.activeTurnId && !session.finishedTurns.has(id) && !session.interruptedTurns.has(id)) {
           this.setActiveTurn(session, id)
         }
       } catch {
         if (session.resumeTurnLookup?.result !== result || signal?.aborted) return
-        this.reviewerUpdateMissed(session)
+        if (session.reviewer) this.reviewerUpdateMissed(session)
       } finally {
         delete session.resumeTurnLookup
       }
     }
     const { threadId, activeTurnId: turnId } = session
-    if (!turnId || this.sessions.get(session.runId) !== session) return
+    if (!session.reviewer || !turnId || this.sessions.get(session.runId) !== session) return
     const params: TurnSettingsUpdateParams = { threadId, turnId, approvalsReviewer: session.reviewer }
     try {
       await this.call('turn/settings/update', params)
@@ -2010,7 +2016,7 @@ export class CodexAdapter implements ProviderAdapter {
       this.readGoal(session)
       // A stalled optional settings call must not time out the reattach and drop its pending requests.
       void this.alignThreadReviewer(session, res.approvalsReviewer)
-      void this.alignActiveReviewer(session)
+      void this.syncActiveTurn(session)
       attached = true
       return result
     } catch (err) {
@@ -2111,6 +2117,12 @@ export class CodexAdapter implements ProviderAdapter {
       if (running) {
         session.resumedPrompt = { identity: turnIdentity(turn), hadFinal: finalStored(turn, stored) }
         this.setActiveTurn(session, turn.id)
+        // A stored start can still have live updates after reattachment.
+        for (const item of turn.items) {
+          if (item.type === 'mcpToolCall' && item.status === 'inProgress') {
+            this.opts.mcpProgress?.start(session.runId, item.id, mcpName(item), turn.id)
+          }
+        }
         continue
       }
       session.finishedTurns.add(turn.id)
@@ -2138,7 +2150,12 @@ export class CodexAdapter implements ProviderAdapter {
     s.terminalLandings?.delete(null)
     s.terminalLandings?.delete(turnId)
     if (s.activeTurnId === turnId) return
+    if (s.activeTurnId) this.opts.mcpProgress?.clear(s.runId)
     s.activeTurnId = turnId
+    if (s.resumingMcp) {
+      this.opts.mcpProgress?.adopt(s.runId, turnId, s.resumingMcp)
+      delete s.resumingMcp
+    }
     if (!s.endsWithOrbit) void this.watch(this.watchTitles())
   }
 
@@ -2275,6 +2292,7 @@ export class CodexAdapter implements ProviderAdapter {
     }
     if (turnId) {
       session.interruptedTurns.add(turnId)
+      this.opts.mcpProgress?.clear(runId)
       session.activeTurnId = null
     }
     this.dropRequests(runId)
@@ -2314,6 +2332,7 @@ export class CodexAdapter implements ProviderAdapter {
         this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS)
       session.interruptedTurns.add(turnId)
       if (this.sessions.get(runId) === session && session.activeTurnId === turnId) {
+        this.opts.mcpProgress?.clear(runId)
         session.activeTurnId = null
         this.dropRequests(runId)
       }
@@ -2569,6 +2588,7 @@ export class CodexAdapter implements ProviderAdapter {
       rootsKnownAt: 0,
       foldersLate: false,
     }
+    this.opts.mcpProgress?.clear(runId)
     this.hub.forget(runId)
     this.sessions.set(runId, session)
     this.threadToRun.set(threadId, runId)
@@ -2585,6 +2605,7 @@ export class CodexAdapter implements ProviderAdapter {
     this.sessions.delete(session.runId)
     this.threadToRun.delete(session.threadId)
     this.dropRequests(session.runId)
+    this.opts.mcpProgress?.clear(session.runId)
     this.hub.forget(session.runId)
     return true
   }
@@ -2947,7 +2968,10 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   private clearSessions(): void {
-    for (const session of this.sessions.values()) this.endExternalTerminal(session)
+    for (const session of this.sessions.values()) {
+      this.opts.mcpProgress?.clear(session.runId)
+      this.endExternalTerminal(session)
+    }
     this.sessions.clear()
     this.threadToRun.clear()
     this.abandoned.clear()
@@ -2974,6 +2998,10 @@ export class CodexAdapter implements ProviderAdapter {
     if (turnId && (session.interruptedTurns.has(turnId) ||
         (session.guardedStop === turnId && session.activeTurnId !== turnId))) return null
     return session
+  }
+
+  private mcpForTurn(s: Session, turnId: string) {
+    return s.activeTurnId === turnId ? this.opts.mcpProgress : s.resumingMcp
   }
 
   private onNotification(conn: Connection, n: ServerNotification): void {
@@ -3041,7 +3069,10 @@ export class CodexAdapter implements ProviderAdapter {
         finished?.add(turn.id)
         const live = runId ? this.sessions.get(runId) : undefined
         const s = this.route(threadId, turn.id)
-        if (s?.activeTurnId === turn.id) s.activeTurnId = null
+        if (s?.activeTurnId === turn.id) {
+          this.opts.mcpProgress?.clear(s.runId)
+          s.activeTurnId = null
+        }
         live?.terminalLandings?.delete(turn.id)
         // The retry of an apply that failed while the turn ran (each is sent at once, turn or no turn).
         if (live) this.applyRoots(live)
@@ -3062,9 +3093,21 @@ export class CodexAdapter implements ProviderAdapter {
         // send is one typed there, whichever client's turn it lands in: it is the run's too.
         const foreign =
           item.type === 'userMessage' && !this.spentOwn(s, item) && (this.terminalThreads.has(n.params.threadId) || this.terminalTurns.has(n.params.threadId))
+        if (item.type === 'mcpToolCall') {
+          this.mcpForTurn(s, n.params.turnId)?.start(s.runId, item.id, mcpName(item), n.params.turnId)
+        }
         const e = startedEvent(item, foreign)
         if (e && this.firstTime(s, item.id)) this.emit(s.runId, e)
         else this.heartbeat(s)
+        return
+      }
+      case 'item/mcpToolCall/progress': {
+        const { threadId, turnId, itemId, message } = n.params
+        const s = this.route(threadId, turnId)
+        if (s) {
+          this.mcpForTurn(s, turnId)?.update(s.runId, itemId, message, turnId)
+          this.heartbeat(s)
+        }
         return
       }
       case 'item/fileChange/patchUpdated': {
@@ -3077,6 +3120,7 @@ export class CodexAdapter implements ProviderAdapter {
         const s = this.route(n.params.threadId, n.params.turnId)
         if (!s) return
         const item = n.params.item
+        if (item.type === 'mcpToolCall') this.mcpForTurn(s, n.params.turnId)?.finish(s.runId, item.id, n.params.turnId)
         if (item.type === 'fileChange') this.fileChanges.delete(`${n.params.threadId}:${item.id}`)
         if (item.type === 'agentMessage') {
           this.flushHeldAnswer(s, item.id)
@@ -3433,6 +3477,8 @@ function carries(turn: Turn, sent: string, stored: Set<string>): boolean {
   return normalizeText(unwrapDelegation(text)) === normalizeText(sent)
 }
 
+const mcpName = (item: Extract<ThreadItem, { type: 'mcpToolCall' }>) => `${item.server}.${item.tool}`
+
 function toolSummary(item: ThreadItem): { name: string; summary: string; paths?: string[] } | null {
   switch (item.type) {
     case 'commandExecution':
@@ -3441,7 +3487,7 @@ function toolSummary(item: ThreadItem): { name: string; summary: string; paths?:
     case 'fileChange':
       return { name: 'file change', summary: item.changes.map((c) => c.path).join(', '), paths: item.changes.map((c) => c.path) }
     case 'mcpToolCall':
-      return { name: `${item.server}.${item.tool}`, summary: '' }
+      return { name: mcpName(item), summary: '' }
     case 'dynamicToolCall':
       return { name: item.tool, summary: '' }
     case 'webSearch':

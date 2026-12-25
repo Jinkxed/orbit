@@ -1,3 +1,4 @@
+import type { McpProgress } from './providers/mcpProgress'
 import { parseTrackerScope, saveEditedPolicy, trackerPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
@@ -315,6 +316,7 @@ export interface RemoteControlService {
 }
 
 export interface IpcOptions {
+  mcpProgress?: McpProgress
   /** Agent detection: the launch one, and Check again. */
   agents: Pick<Agents, 'detect'> & Partial<Pick<Agents, 'current'>>
   /** The terminal's environment is in (PATH included): agent detection waits for this alone, not for `ready`. */
@@ -418,6 +420,7 @@ export function registerIpc(
   jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited'> & Partial<Pick<HousekeeperJobs, 'replies'>>,
   {
     agents,
+    mcpProgress,
     env = Promise.resolve(),
     ready: launch,
     scanOutside,
@@ -1095,6 +1098,9 @@ export function registerIpc(
     const extras = runId ? (getRun(db, runId)?.extraFolders ?? []) : []
     return folder ? listSessionFiles(folder, extras) : { files: [], truncated: false }
   })
+  handle('orbit:sessions:mcpProgress', (_e, runId: unknown) =>
+    typeof runId === 'string' ? mcpProgress?.current(runId) ?? null : null,
+  )
   handle('orbit:sessions:activity', () => {
     const entries = [...(shells?.activity() ?? []), ...(terminals?.activity?.() ?? [])]
     return entries.map(([key, signals]) => {

@@ -165,6 +165,7 @@ const orbit: OrbitBridge = {
     shell: (ref, command, watched) => ipcRenderer.invoke('orbit:sessions:shell', ref, command, watched),
     dismissCheck: (ref, id) => ipcRenderer.invoke('orbit:sessions:dismissCheck', ref, id),
     activity: () => ipcRenderer.invoke('orbit:sessions:activity'),
+    mcpProgress: (runId) => ipcRenderer.invoke('orbit:sessions:mcpProgress', runId),
     previews: (ref) => ipcRenderer.invoke('orbit:sessions:previews', ref),
     openPreview: (ref, preview, https) => ipcRenderer.invoke('orbit:sessions:openPreview', ref, preview, https),
     stopShell: (ref, runId) => ipcRenderer.invoke('orbit:sessions:stopShell', ref, runId),

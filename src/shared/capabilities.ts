@@ -175,6 +175,7 @@ export function resolveCapability(entry: Capability, scope: CapabilityScope) {
   const traits = PROVIDER_TRAITS[scope.provider]
   const supported = traits.local && (entry.id !== 'chrome' || isChromeProvider(scope.provider))
     && (entry.id !== 'session-approvals' || isHookProvider(scope.provider))
+    && (entry.id !== 'live-mcp-progress' || scope.provider === 'claude' || scope.provider === 'codex')
     && (entry.id !== 'skills' || traits.commands)
   const exposure = entry.owner !== tool ? 'built-in' : !scope.exposed ? 'unknown'
     : scope.exposed.includes(entry.id) ? 'listed' : 'absent'

@@ -1,3 +1,4 @@
+import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CODEX_APP_SERVER_ARGS, CODEX_FAST_DECLINED, CODEX_FOLDERS_LATE, CODEX_FOLDERS_NOT_APPLIED, CodexAdapter, NO_SKILL_ROOTS, codexPermissions, QueueUnavailableError, timeoutMessage, uuidV7 } from '../../../src/main/providers/codex/adapter'
 import { CODEX_COMMANDS, slashMentions, type SlashCall } from '../../../src/shared/commands'
@@ -88,6 +89,40 @@ function setup(
 }
 
 describe('CodexAdapter', () => {
+  it('routes live MCP status to one active item and drops stale, duplicate and interrupted updates', async () => {
+    const changed = vi.fn()
+    const mcpProgress = new McpProgress(changed)
+    const { adapter, server, types, waitFor } = setup('simple', { holdAfter: m => m['method'] === 'turn/started' }, undefined, { mcpProgress })
+    await adapter.start(cfg(), msg('Check the queue'))
+    server().handlers.set('turn/interrupt', () => ({}))
+    await waitFor(() => types().includes('turn.started'))
+    const threadId = fixtureThreadId('simple')
+    const turnId = fixtureTurnId('simple')
+    const item = { id: 'a', type: 'mcpToolCall', server: 'demo', tool: 'scan', status: 'inProgress' }
+    const send = (method: string, fields: Json) => server().emitLine({ method, params: { threadId, turnId, ...fields } })
+    const update = (message: string, fields: Json = {}) => send('item/mcpToolCall/progress', { itemId: 'a', message, ...fields })
+    update('No start yet')
+    send('item/started', { item })
+    update('Unknown', { itemId: 'b' })
+    update('Other thread', { threadId: 'other' })
+    update('Other turn', { turnId: 'other' })
+    update('Scanning')
+    update('Scanning')
+    update('Halfway')
+    await waitFor(() => mcpProgress.current('run-1')?.summary === 'Halfway')
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(types().filter(t => t === 'tool.started')).toHaveLength(1)
+    send('item/completed', { item: { ...item, status: 'completed' } })
+    update('Too late')
+    send('item/started', { item: { ...item, id: 'b' } })
+    update('A second call', { itemId: 'b' })
+    await waitFor(() => changed.mock.calls.length >= 4)
+    expect(mcpProgress.current('run-1')).toEqual({ name: 'demo.scan', summary: 'A second call' })
+    await adapter.stop('run-1')
+    expect(mcpProgress.current('run-1')).toBeNull()
+    expect(changed).toHaveBeenCalledTimes(5)
+  })
+
   it('maps agentMessage and turn/completed', async () => {
     const { adapter, server, events, types, waitFor } = setup('simple')
     const { nativeRef } = await adapter.start(cfg(), msg('Reply with exactly: ORBIT-CODEX-OK'))
@@ -1892,6 +1927,51 @@ describe('codexPermissions', () => {
     await waitFor(() => server().sent('turn/settings/update').length === 1)
     expect(server().sent('thread/settings/update').map((m) => m['params'])).toEqual([{ threadId, approvalsReviewer: 'auto_review' }])
     expect(server().sent('turn/settings/update')[0]?.['params']).toEqual({ threadId, turnId: turn.id, approvalsReviewer: 'auto_review' })
+  })
+
+  it.each([
+    { permissionProfile: 'auto', disconnect: false },
+    { permissionProfile: 'full', disconnect: false },
+    { permissionProfile: 'auto', disconnect: true },
+  ] as const)('keeps only live MCP calls replayed before the turn lookup (%o)', async ({ permissionProfile, disconnect }) => {
+    const threadId = 'resume-demo'
+    const turnId = 'active'
+    const changed = vi.fn()
+    const mcpProgress = new McpProgress(changed)
+    const { adapter, server, waitFor } = setup('simple', {}, (s) => {
+      s.handlers.set('thread/resume', (_, id) => {
+        s.emitLine({ id, result: { thread: { id: threadId, status: { type: 'active' } } } })
+        for (const [turn, call] of [[turnId, 'running'], [turnId, 'done'], ['old', 'stale']] as const) {
+          const item = { type: 'mcpToolCall', server: 'demo', tool: 'scan', id: call, status: 'inProgress' }
+          const params = { threadId, turnId: turn }
+          s.emitLine({ method: 'item/started', params: { ...params, item } })
+          s.emitLine({ method: 'item/mcpToolCall/progress', params: { ...params, itemId: call, message: call } })
+          if (call === 'done') s.emitLine({ method: 'item/completed', params: { ...params, item: { ...item, status: 'completed' } } })
+        }
+        return HOLD
+      })
+      s.handlers.set('thread/turns/list', () => HOLD)
+      s.handlers.set('turn/settings/update', () => ({}))
+    }, { mcpProgress })
+    const resume = adapter.resume({ ...cfg({ permissionProfile }), nativeRef: threadId })
+    await waitFor(() => !!server().sent('thread/turns/list').length)
+    expect(changed).not.toHaveBeenCalled()
+    server().emitLine({ id: server().sent('thread/turns/list')[0]!['id'], result: { data: [{ id: turnId, status: 'inProgress' }] } })
+    if (disconnect) server().emit('close', 1, null)
+    await resume
+    if (disconnect) {
+      expect(changed).not.toHaveBeenCalled()
+      expect(mcpProgress.current('run-1')).toBeNull()
+      return
+    }
+    if (permissionProfile === 'full') expect(server().sent('turn/settings/update')).toHaveLength(0)
+    expect(mcpProgress.current('run-1')?.summary).toBe('running')
+    for (const itemId of ['running', 'done']) {
+      server().emitLine({ method: 'item/mcpToolCall/progress', params: { threadId, turnId, itemId, message: 'New ' + itemId } })
+    }
+    await waitFor(() => changed.mock.calls.length >= 2)
+    expect(mcpProgress.current('run-1')?.summary).toBe('New running')
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it('resumes an existing turn and holds its reissued request while registering the session', async () => {

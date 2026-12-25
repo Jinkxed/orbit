@@ -1,3 +1,4 @@
+import type { McpProgress } from '../mcpProgress'
 import { trackerWrite, type TrackerWrite } from '../../tickets/trackerWrite'
 import type { OutgoingMessage } from '../types'
 import { spawn as spawnChild } from 'node:child_process'
@@ -66,6 +67,7 @@ import {
 } from './stream'
 
 export interface ClaudeAdapterOptions {
+  mcpProgress?: McpProgress
   trackerRefused?(runId: string, operation: TrackerWrite): void
   /** Defaults to ORBIT_CLAUDE_BIN, then the first `claude` on Orbit's PATH. */
   binPath?: string
@@ -1177,6 +1179,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   private async interruptTurn(session: Session, proc: Proc): Promise<void> {
     session.busy = false
+    this.opts.mcpProgress?.clear(session.cfg.runId)
     session.dropping = true
     session.heldText = null
     proc.requests.clear()
@@ -1698,6 +1701,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   /** Orbit lets go of a kept child: the run's session goes, and nothing more the child says is this Orbit's. */
   private letGo(runId: string, session: Session, proc: Proc): void {
     this.sessions.delete(runId)
+    this.opts.mcpProgress?.clear(runId)
     this.hub.forget(runId)
     this.clearIdle(session)
     session.proc = null
@@ -1716,6 +1720,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   /** Ends the session's child, if any, without failing the run; the session can resume in a new child. */
   private stopProc(session: Session): void {
+    this.opts.mcpProgress?.clear(session.cfg.runId)
     this.clearIdle(session)
     const proc = session.proc
     if (!proc) return
@@ -2166,6 +2171,7 @@ export class ClaudeAdapter implements ProviderAdapter {
    * replayed and carries that time as its completedAt.
    */
   private fail(session: Session, message: string, exitedAt?: string): void {
+    this.opts.mcpProgress?.clear(session.cfg.runId)
     session.busy = false
     session.heldText = null
     this.emit(session.cfg.runId, { type: 'run.failed', message, ...(exitedAt === undefined ? {} : { completedAt: exitedAt, replayed: true }) })
@@ -2189,6 +2195,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         }
         // Each turn starts with system/init, whether Orbit's message began it or the CLI dequeued one.
         if (m['subtype'] === 'init') {
+          this.opts.mcpProgress?.clear(runId)
           Object.assign(session, { busy: true, dropping: false, heldText: null, authFailed: false })
           proc.unstarted = Math.max(0, proc.unstarted - 1)
           if (Array.isArray(m['terminal_slash_commands'])) proc.terminalCommands = new Set(m['terminal_slash_commands'].filter((n): n is string => typeof n === 'string'))
@@ -2227,6 +2234,9 @@ export class ClaudeAdapter implements ProviderAdapter {
             session.heldText = block.text
           } else if (block.type === 'tool_use' && 'name' in block) {
             this.flushHeld(session)
+            if (this.replayingOlder !== runId && typeof block.name === 'string' && block.name.startsWith('mcp__')) {
+              this.opts.mcpProgress?.start(runId, block.id, block.name)
+            }
             this.emit(runId, { type: 'tool.started', name: block.name, summary: toolSummary(block.input), ...writtenPaths(block.name, block.input) })
           } else {
             // Summarized thinking (--thinking-display) shows as its headline while the turn runs; empty thinking only
@@ -2238,6 +2248,29 @@ export class ClaudeAdapter implements ProviderAdapter {
             } else this.heartbeat(session)
           }
         }
+        return
+      }
+      case 'tool_progress': {
+        // Ignore hook and subagent heartbeats. Only a recorded MCP tool use can own a status.
+        const id = m['tool_use_id']
+        const seconds = m['elapsed_time_seconds']
+        if (!session.dropping && this.replayingOlder !== runId && typeof id === 'string' &&
+            typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0) {
+          this.opts.mcpProgress?.update(runId, id, `${Math.floor(seconds)}s on tool`)
+        }
+        if (!session.dropping) this.heartbeat(session)
+        return
+      }
+      case 'user': {
+        const message = m.message
+        if (!session.dropping && this.replayingOlder !== runId && isRecord(message) && Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (isRecord(block) && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+              this.opts.mcpProgress?.finish(runId, block.tool_use_id)
+            }
+          }
+        }
+        if (!session.dropping && 'session_id' in m) this.heartbeat(session)
         return
       }
       case 'control_request': {
@@ -2298,6 +2331,7 @@ export class ClaudeAdapter implements ProviderAdapter {
         return
       }
       case 'result':
+        this.opts.mcpProgress?.clear(runId)
         this.onResult(session, proc, m as Extract<StreamMessage, { type: 'result' }>)
         return
       default:

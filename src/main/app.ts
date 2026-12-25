@@ -1,3 +1,4 @@
+import { McpProgress } from './providers/mcpProgress'
 import { codexTrackerGuidance, recordTrackerRefusal } from './tickets/policy'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, watch as watchFs, writeFileSync } from 'node:fs'
 import { lstat, mkdir, readlink } from 'node:fs/promises'
@@ -675,8 +676,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     onChange: () => broadcast({ kind: 'openrouter' }),
     readsUsage: () => readsUsage(process.env, SMOKE),
   })
+  const mcpProgress = new McpProgress((runId) => broadcast({ kind: 'mcpProgress', runId }))
   const [claudeAdapter, codexAdapter, geminiAdapter] = [
     new ClaudeAdapter({
+      mcpProgress,
       trackerRefused: (runId, operation) => {
         const ref = getRun(db, runId)?.nativeRef
         if (ref) recordTrackerRefusal(db, 'claude', ref, operation)
@@ -686,6 +689,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onRemoteControlChange: () => broadcast({ kind: 'remoteControl', provider: 'claude' }),
     }),
     new CodexAdapter({
+      mcpProgress,
       trackerRefused: (id, operation) => recordTrackerRefusal(db, 'codex', id, operation),
       trackerGuidance: (threadId, runId) => codexTrackerGuidance(db, threadId, runId),
       launchPending: (runId, caller) => supervisor.codexLaunchPending(runId, caller),
@@ -1366,6 +1370,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
 
   registerIpc(db, supervisor, jobs, {
+    mcpProgress,
     agents, agentRuns, env: envAdopted, ready, sessions, managed, completion,
     quitting: () => quitGuard.quitting,
     scanOutside: async () => {

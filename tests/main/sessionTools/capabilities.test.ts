@@ -37,7 +37,7 @@ describe('capability registry', () => {
   })
 
   it.each([
-    ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
+    ['live MCP progress', 'live-mcp-progress'], ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
     ['mobile Linear badge', 'iphone-ticket-badges'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'],
@@ -48,6 +48,13 @@ describe('capability registry', () => {
     ['browse Linear projects', 'linear-projects'], ['create a Linear issue', 'connectors'], ['complete a Linear ticket', 'connectors'], ['close a Jira issue', 'connectors'],
   ])('ranks %s by purpose', (topic, id) => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
+  })
+
+  it('limits live MCP progress to supported adapters without claiming a particular tool is reporting', () => {
+    for (const provider of ['claude', 'codex', 'gemini'] as const) {
+      const answer = discoveryAnswer({ id: 'live-mcp-progress' }, { provider, exposed })
+      expect(answer.matches[0]).toMatchObject({ supported: provider !== 'gemini', access: 'unverified', approval: 'none' })
+    }
   })
 
   it.each(['create_linear_ticket', 'complete_linear_ticket'])('reports retired capability %s as unknown even with a cached binding', (id) => {

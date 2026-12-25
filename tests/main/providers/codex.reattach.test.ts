@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { McpProgress } from '../../../src/main/providers/mcpProgress'
 import { CAPABILITY_NOTICE, protectQuotedNotice } from '../../../src/shared/orbitContext'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -96,7 +97,8 @@ const lastUser = (events: readonly NormalizedEvent[]): string | null =>
  * message was stored from `sentAt` (ISO; none given: unknown).
  */
 function launch(stored: Record<string, NormalizedEvent[]> = {}, sentAt: Record<string, string> = {}) {
-  const adapter = new CodexAdapter({ injectSkills: noSkills,
+  const mcpProgress = new McpProgress(() => {})
+  const adapter = new CodexAdapter({ injectSkills: noSkills, mcpProgress,
     binPath: FAKE,
     env: ENV,
     serverSteps: KEEP_SERVER,
@@ -109,7 +111,7 @@ function launch(stored: Record<string, NormalizedEvent[]> = {}, sentAt: Record<s
     if (e.type !== 'heartbeat') events.push({ runId, e })
   })
   const of = (runId: string) => events.filter((x) => x.runId === runId && x.e.type !== 'request.connectorReset').map((x) => x.e)
-  return { adapter, events, of }
+  return { adapter, events, of, mcpProgress }
 }
 
 /** A turn.started as the adapter emits it, with the optional turnId the store keeps for the replay. */
@@ -191,6 +193,26 @@ describe('CodexAdapter.reattach', () => {
     await expect(adapter.reattach(cfg('run-race', 't-race'))).resolves.toBe('replayed')
     await new Promise((r) => setTimeout(r, 50))
     expect(of('run-race').map((e) => e.type)).toEqual(['turn.started', 'message', 'turn.completed'])
+  })
+
+  it('resumes progress for an already recorded MCP start without adding it again', async () => {
+    const fake = await control()
+    const threadId = 't-progress'
+    const turnId = 'turn-live'
+    const item = { type: 'mcpToolCall', server: 'demo', tool: 'scan', status: 'inProgress', id: 'scan-1' }
+    await fake('fake/thread', {
+      thread: { id: threadId, status: active(), turns: [turn(turnId, 'inProgress', [user('u'), item])] },
+      afterResume: [{ method: 'item/mcpToolCall/progress', params: { threadId, turnId, itemId: item.id, message: 'Resumed scan' } }],
+    })
+    const { adapter, of, mcpProgress } = launch({
+      live: [{ type: 'tool.started', name: 'demo.scan', summary: '', itemId: item.id }],
+    })
+    await expect(adapter.reattach(cfg('live', threadId))).resolves.toBe('attached')
+    await waitFor(() => mcpProgress.current('live')?.summary === 'Resumed scan')
+    expect(of('live')).toEqual([])
+    await fake('fake/emit', { threadId, message: { method: 'turn/completed', params: { threadId, turn: turn(turnId, 'completed', []) } } })
+    await waitFor(() => of('live').some(e => e.type === 'turn.completed'))
+    expect(mcpProgress.current('live')).toBeNull()
   })
 
   it('a turn still running is taken back and keeps streaming, the items that follow the resume after the replayed ones', async () => {
