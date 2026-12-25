@@ -38,12 +38,12 @@ export function FailureDetails({ draft, snapshot, attempt, timeZone, investigati
     <div className={styles.failureHead}>
       <Text as="h3" variant="body-emphasis-sm"><CircleAlert size={14} />Failed</Text>
       <Text as="span" variant="body-xs" tone="secondary">{managedDate(attempt.at, timeZone)}</Text>
-      {investigation && <button className={styles.latest} disabled={investigation.busy} onClick={() => void investigation.start(draft, attempt.id)}>
-        {active && investigation.busy ? 'Starting…' : 'Investigate'} <ArrowRight size={13} />
-      </button>}
     </div>
     <div className={styles.reason}>{reason}</div>
     {folder && folder !== snapshot.folder && <span title={folder}>Original project · {folderName(folder)}</span>}
     {active && investigation?.error && <Text as="div" role="alert" variant="body-sm" tone="system-destructive">{investigation.error}</Text>}
+    {investigation && <button className={styles.latest} disabled={investigation.busy} onClick={() => void investigation.start(draft, attempt.id)}>
+      {active && investigation.busy ? 'Starting…' : 'Investigate'} <ArrowRight size={13} />
+    </button>}
   </section>
 }
