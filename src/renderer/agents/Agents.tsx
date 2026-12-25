@@ -16,7 +16,7 @@ import { useManagedAgents, scheduleLabel, type useManagedList } from './ManagedA
 import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
 import { RefreshCw, FileUp, Library, PanelRightClose, PanelRightOpen, SlidersHorizontal } from 'lucide-react'
 import { useLayoutEffect, useCallback, useRef, useState, useEffect, useMemo } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList } from '../../shared/standing'
 import { errorMessage } from '../../shared/errors'
@@ -31,6 +31,7 @@ import styles from './Agents.module.css'
 const orbitMark = <OrbitManagedMark size={20} />
 
 export interface AgentsProps {
+  homeRef?: Ref<() => void>
   onInvestigate?: Investigate
   onDraft?: DraftMigration
   timeZone?: string
@@ -78,7 +79,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -95,7 +96,6 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
   const [refreshErrors, setRefreshErrors] = useState<string[]>([])
   const refreshes = useRef(0)
   const openRun = useCallback((id: string) => actions.onGoTo({ ref: { type: 'run', id } }), [actions])
-  const managed = useManagedAgents(bridge, openRun, managedList)
   const [host, setHost] = useState<Provider | null>(null)
   const [native, setNative] = useState(false)
   const [roi, setROI] = useState(false)
@@ -110,6 +110,16 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
   const controls = useAssumptions(start)
   const reset = () => { setHost(null); setNative(false) }
   const [editorResult, setEditorResult] = useState<string>()
+  const changeView = (v: string) => {
+    select(null)
+    setROI(v === 'roi')
+    showAssumptions(false)
+  }
+  const overview = () => { reset(); changeView('overview') }
+  const managed = useManagedAgents(bridge, openRun, managedList, homeRef, () => {
+    overview()
+    if (focus) onFocused?.()
+  })
   const editing = !!managed.editor
   useEffect(() => {
     if (!editing) setEditorResult(undefined)
@@ -117,7 +127,7 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
   }, [editing, focus])
   const reveal = !!focus
   useEffect(() => {
-    if (focus) { reset(); setROI(false); select(null); showAssumptions(false) }
+    if (focus) overview()
   }, [focus])
   const managedTarget = focus && managed.list.drafts.find(d => d.id === focus.key)
   const awaitingDetails = focus && managedList?.attention[focus.key] && managedList.loading
@@ -167,11 +177,6 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
     showAssumptions(false)
   }, [])
   const adjust = () => { select(null); setROI(true); showAssumptions(true) }
-  const changeView = (v: string) => {
-    select(null)
-    setROI(v === 'roi')
-    showAssumptions(false)
-  }
   const readSessions = useMemo(() => sessionReader(cardNow), [cardNow])
   const sources = editing ? [] : STANDING_SECTIONS.map(({ label, cloud, order }) => ({
     label, cloud, items: order(agents.filter(a => STANDING_SOURCES[a.source].cloud === cloud)),
@@ -246,7 +251,7 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
               </div>
               {bridge?.portable && (
                 <Button hierarchy="secondary" size="sm" startIcon={<Library />} disabled={managed.busy}
-                  onClick={() => { reset(); changeView('overview'); managed.browse() }}>
+                  onClick={() => { overview(); managed.browse() }}>
                   Templates
                 </Button>
               )}

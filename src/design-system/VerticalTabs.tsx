@@ -14,6 +14,8 @@ export interface VerticalTabsItem {
   tooltip?: string
   /** The panel the tab shows, for `aria-controls`. */
   panelId?: string
+  /** Optional action when the selected tab is activated again, such as returning from a detail view. */
+  onReselect?(): void
   disabled?: boolean
 }
 
@@ -70,8 +72,8 @@ function Tab({ item, chosen, tabStop, onValueChange }: { item: VerticalTabsItem;
       disabled={item.disabled}
       tabIndex={tabStop ? 0 : -1}
       onClick={() => {
-        // Like the arrow keys and ToggleGroup: choosing the chosen tab changes nothing.
-        if (!chosen) onValueChange?.(item.value)
+        if (chosen) item.onReselect?.()
+        else onValueChange?.(item.value)
       }}
     >
       <Text variant={chosen ? 'body-emphasis-sm' : 'body-sm'} tone="inherit">

@@ -116,6 +116,7 @@ export function NavTabs({
           onValueChange={(v) => onSelect(viewFromKey(v))}
           items={tabs.map((t) => ({
             value: viewKey(t.view),
+            onReselect: t.view.kind === 'agents' ? () => onSelect(t.view) : undefined,
             label: <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} />,
             tooltip: iconOnly || t.view.kind === 'plugin' ? t.name : undefined,
           }))}

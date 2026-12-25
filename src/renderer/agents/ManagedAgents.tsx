@@ -1,6 +1,6 @@
 import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
-import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, HStack, Input, Text, Textarea, VStack } from '@orbit/design-system'
 import { Archive, FileText, ArrowUpRight } from 'lucide-react'
@@ -159,11 +159,21 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
   return { list: list ?? emptyList, loading: !!api && !list, attention, refresh: () => refreshList.current?.() }
 }
 
-export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined, openRun: (id: string) => void, shared?: ManagedList) {
+export function useManagedAgents(
+  bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined,
+  openRun: (id: string) => void,
+  shared: ManagedList | undefined,
+  homeRef: Ref<() => void> | undefined,
+  onHome: () => void,
+) {
   const api = bridge?.portable
   const onChange = bridge?.onChange
   const [view, setView] = useState<Editing | 'templates' | null>(null)
   const editing = view === 'templates' ? null : view
+  const home = () => {
+    setView(null)
+    onHome()
+  }
   const { busy, error, run } = useAction()
   const local = useManagedList(shared ? undefined : bridge, true)
   const source = shared ?? local
@@ -194,7 +204,7 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
       if (definition) setView({ definition, imported: true })
     }),
     editor: view === 'templates' ? (
-      <AgentTemplates close={() => setView(null)} choose={template => setView({
+      <AgentTemplates homeRef={homeRef} close={home} choose={template => setView({
         template,
         definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
       })} />
@@ -206,7 +216,7 @@ export function useManagedAgents(bridge: Pick<OrbitBridge, 'portable' | 'onChang
           </Text>
         )}
         <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
-          installed={edit} close={() => setView(editing.template ? 'templates' : null)} />
+          homeRef={homeRef} home={home} installed={edit} close={() => setView(editing.template ? 'templates' : null)} />
       </section>
     ),
   }
@@ -220,6 +230,8 @@ function DraftEditor({
   openRun,
   refreshRun,
   installed,
+  homeRef,
+  home,
   close,
 }: {
   api: PortableBridge
@@ -229,6 +241,8 @@ function DraftEditor({
   openRun?: (id: string) => void
   refreshRun: Ref<() => Promise<void>>
   installed: (draft: AgentDraft) => void
+  homeRef?: Ref<() => void>
+  home: () => void
   close: () => void
 }) {
   const [d, set] = useState(editing.definition)
@@ -239,7 +253,7 @@ function DraftEditor({
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
   const results = preview?.model === model ? preview.results : []
   const [archiving, setArchiving] = useState(false)
-  const [discard, setDiscard] = useState(false)
+  const [discard, setDiscard] = useState<'close' | 'home' | false>(false)
   const [scheduleDirty, setScheduleDirty] = useState(false)
   const { busy, error, run } = useAction()
   const current = editing.current
@@ -248,6 +262,11 @@ function DraftEditor({
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
   const unsaved = changed || !!scope || scheduleDirty
+  useImperativeHandle(homeRef, () => () => {
+    if (busy) return
+    if (unsaved) setDiscard('home')
+    else home()
+  })
   function update(next: PortableDefinition) {
     set(next)
     setPreview(null)
@@ -280,13 +299,14 @@ function DraftEditor({
       <Button hierarchy="primary" size="sm" disabled={!ready || (!!current && !changed)} onClick={() => void run(save)}>
         {template ? 'Install as draft' : 'Save draft'}
       </Button>
-      <Button hierarchy="ghost" onClick={() => (unsaved && !discard ? setDiscard(true) : close())}>
-        {discard ? 'Discard changes' : unsaved ? 'Cancel' : template ? 'Back to templates' : 'Close'}
+      <Button hierarchy="ghost" onClick={() => (unsaved && discard !== 'close' ? setDiscard('close') : close())}>
+        {discard === 'close' ? 'Discard changes' : unsaved ? 'Cancel' : template ? 'Back to templates' : 'Close'}
       </Button>
     </>
   )
   return (
     <fieldset className={styles.editor} disabled={busy}>
+      {discard === 'home' && <DiscardConfirm keep={() => setDiscard(false)} discard={home} />}
       {panel === 'edit' ? (
         <>
           <div className={styles.draft}>
@@ -507,6 +527,37 @@ function DraftEditor({
       )}
       {!template && feedback}
     </fieldset>
+  )
+}
+
+function DiscardConfirm({ keep, discard }: { keep(): void; discard(): void }) {
+  const opener = useRef(document.activeElement)
+  return (
+    <Dialog.Root open onOpenChange={keep}>
+      <DialogPortal>
+        <Dialog.Overlay className={dialog.overlay} />
+        <Dialog.Content
+          className={`${dialog.content} ${dialog.confirm}`}
+          onCloseAutoFocus={(event) => {
+            if (opener.current instanceof HTMLElement && opener.current.isConnected) {
+              event.preventDefault()
+              opener.current.focus()
+            }
+          }}
+        >
+          <VStack gap="padding-2xl">
+            <Dialog.Title asChild><Text variant="heading-h3" as="h2">Discard changes?</Text></Dialog.Title>
+            <Dialog.Description asChild>
+              <Text variant="body-sm">Returning to Agents will discard your unsaved changes.</Text>
+            </Dialog.Description>
+            <HStack gap="gap-lg" justify="end">
+              <Dialog.Close asChild><Button hierarchy="ghost">Keep editing</Button></Dialog.Close>
+              <Button hierarchy="primary" onClick={discard}>Discard changes</Button>
+            </HStack>
+          </VStack>
+        </Dialog.Content>
+      </DialogPortal>
+    </Dialog.Root>
   )
 }
 

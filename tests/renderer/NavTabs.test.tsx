@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { NavTabs } from '../../src/renderer/tabs/NavTabs'
 import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, shiftRunView } from '../../src/renderer/views'
 import type { View } from '../../src/renderer/views'
@@ -273,6 +273,36 @@ describe('NavTabs', () => {
     expect(screen.getByRole('tab', { name: /^Agents/ })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: /Tasks/ })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByRole('tab', { name: 'Home' })).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it.each(['top', 'left'] as const)('returns from the editor to Overview via the %s Agents icon without losing edits', async (layout) => {
+    const seed = withAgentPreview(sampleSeed(), 'tickets')
+    const bridge = createFixtureBridge({ ...seed, settings: {
+      ...seed.settings, 'ui.layout': layout, 'ui.topLabels': 'icons', 'ui.railLabels': 'icons',
+    } })
+    render(<App bridge={bridge} />)
+    const manage = () => screen.getByRole('button', { name: 'Manage Product maintenance' })
+    const agents = () => within(nav()).getByRole('tab', { name: /^Agents/ })
+    await screen.findByRole('listitem', { name: 'Product maintenance' })
+    expect(nav()).toHaveAttribute('aria-orientation', layout === 'top' ? 'horizontal' : 'vertical')
+    fireEvent.click(screen.getByRole('radio', { name: 'ROI' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Product maintenance' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Manage agent' }))
+    expect(screen.getByLabelText('Name')).toHaveValue('Product maintenance')
+    fireEvent.click(agents())
+    expect(manage()).toBeVisible()
+
+    fireEvent.click(manage())
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unfinished' } })
+    agents().focus()
+    fireEvent.click(agents())
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await waitFor(() => expect(agents()).toHaveFocus())
+    expect(screen.getByLabelText('Name')).toHaveValue('Unfinished')
+    await openSettingsSection('General')
+    fireEvent.click(agents())
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    expect(manage()).toBeVisible()
   })
 
   it('Agents is a persisted selection that survives a restart and shows its page', async () => {

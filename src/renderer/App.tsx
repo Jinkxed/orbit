@@ -262,6 +262,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
   const [agentDraft] = useState(newDraft)
+  const agentsHome = useRef<() => void>(null)
   const agentDock = useRef<HTMLDivElement>(null)
   // Distinct jobs can have identical safe descriptions. Keep their keys out of the prompt.
   const lastMigration = useRef<string | null>(null)
@@ -879,6 +880,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               onSelect={(next) => {
                 setSettingsSection(null)
                 setShortcut(null)
+                if (next.kind === 'agents' && view.kind === 'agents') {
+                  agentsHome.current?.()
+                  return
+                }
                 void orbit.select(next)
               }}
               controls={controls}
@@ -1013,6 +1018,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       placeholder="Describe the work you want to hand off"
                     >
                       <AgentPortfolio
+                        homeRef={agentsHome}
                         bridge={bridge}
                         onDraft={draftAgent}
                         onInvestigate={investigate && (async (ref, id) => {

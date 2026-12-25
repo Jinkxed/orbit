@@ -1,3 +1,4 @@
+import { useImperativeHandle, type Ref } from 'react'
 import { Button, Text } from '@orbit/design-system'
 import { ArrowLeft, ChevronRight } from 'lucide-react'
 import templates from './templates.json'
@@ -5,7 +6,12 @@ import styles from './AgentTemplates.module.css'
 
 export type AgentTemplate = (typeof templates)[number]
 
-export function AgentTemplates({ choose, close }: { choose(template: AgentTemplate): void; close(): void }) {
+export function AgentTemplates({ choose, close, homeRef }: {
+  choose(template: AgentTemplate): void
+  close(): void
+  homeRef?: Ref<() => void>
+}) {
+  useImperativeHandle(homeRef, () => close)
   return (
     <section className={styles.library} aria-label="Agent templates">
       <div className={styles.title}>
