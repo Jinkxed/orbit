@@ -1,8 +1,9 @@
 import { Button, DropdownSelect, Input, Text, Textarea } from '@orbit/design-system'
-import { validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
+import { hasManagedSchedule, normalizeManagedCron, sameManagedTiming, type ManagedBinding, type ManagedBridge, type ManagedProject, validSlackCheck, type SlackCheck, isManagedCadence, managedCronError, type ManagedCadence, type ManagedModel, type ManagedTiming } from '../../shared/managedRuns'
 import { effortLabel } from '../../shared/models'
 import { nextCronFire, scheduleInWords } from '../../shared/standing'
 import { DAY_SHORT } from '../../shared/schedule'
+import styles from './ManagedAgents.module.css'
 import { DayToggles } from '../settings/DayToggles'
 
 type Repeat = ManagedCadence | 'half-hour'
@@ -67,21 +68,42 @@ type Settings = ManagedTiming & { slackCheck?: SlackCheck }
 
 export function timingForm(saved?: Settings | null) {
   const cadence: Repeat = saved?.cron === HALF_HOUR ? 'half-hour' : saved?.cadence ?? 'daily'
-  return { time: saved?.time ?? '', cadence, days: saved?.days ?? [], cron: saved?.cron ?? '', slackCheck: saved?.slackCheck }
+  return {
+    time: saved?.time ?? '', cadence, days: saved?.days ?? [], cron: saved?.cron ?? '',
+    slackCheck: saved?.slackCheck, enableOverride: undefined as boolean | undefined,
+  }
 }
 
-export function scheduleEdit(form: ReturnType<typeof timingForm>, saved?: Settings | null) {
+export function scheduleEdit(form: ReturnType<typeof timingForm>, saved: ManagedBinding | null | undefined, revision: number) {
   const { time, cadence, days, cron, slackCheck } = form
-  const prior = timingForm(saved)
   const timing: Settings = cadence === 'half-hour' ? { time: null, cadence: 'cron', cron: HALF_HOUR }
-    : cadence === 'cron' ? { time: null, cadence, cron: cron.trim() }
+    : cadence === 'cron' ? { time: null, cadence, cron: normalizeManagedCron(cron) }
     : { time: time || null, cadence, ...(cadence === 'custom' && { days }) }
   if (slackCheck) timing.slackCheck = slackCheck
-  const dirty = slackCheck?.channelId !== prior.slackCheck?.channelId || slackCheck?.match !== prior.slackCheck?.match ||
-    cadence !== prior.cadence || (cadence === 'cron' ? cron.trim() !== prior.cron
-    : time !== prior.time || (cadence === 'custom' && days.join() !== prior.days.join()))
+  const dirty = timing.time !== (saved?.time ?? null) || timing.cadence !== (saved?.cadence ?? 'daily') ||
+    timing.cron !== saved?.cron || timing.days?.join() !== saved?.days?.join() ||
+    slackCheck?.channelId !== saved?.slackCheck?.channelId || slackCheck?.match !== saved?.slackCheck?.match
+  // Resolve the zone and compare cron dates once when the user asks to review.
+  const review = async (api: ManagedBridge, folder: string): Promise<ScheduleReview> => {
+    const { project, timeZone } = await api.reviewFolder(folder)
+    const enable = hasManagedSchedule(timing) && (saved?.revision !== revision || saved.enabled || !sameManagedTiming(timing, saved))
+    return { project, timeZone, enable }
+  }
   const invalid = cadence === 'cron' ? !!managedCronError(cron) : cadence === 'custom' && !days.length
-  return { timing, dirty, invalid: invalid || (!!slackCheck && (!validSlackCheck(slackCheck) || !(timing.time || timing.cron))) }
+  return { timing, dirty, review, invalid: invalid || (!!slackCheck && (!validSlackCheck(slackCheck) || !(timing.time || timing.cron))) }
+}
+
+export type ScheduleReview = { project: ManagedProject; timeZone: string; enable: boolean }
+
+export function ScheduleApproval({ enabled, disabled, onChange }: {
+  enabled: boolean
+  disabled: boolean
+  onChange(enabled: boolean): void
+}) {
+  return <label className={styles.approval}>
+    <input type="checkbox" checked={enabled} disabled={disabled} onChange={event => onChange(event.target.checked)} />
+    Enable schedule on approval
+  </label>
 }
 
 export function ManagedCron({ value, disabled, onChange }: {

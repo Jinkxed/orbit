@@ -199,7 +199,7 @@ function localExecution(onRefresh?: () => Promise<void>) {
     answer: vi.fn(),
     state: vi.fn(async () => ({ ...state })),
     chooseFolder: vi.fn(async () => CONFIG.folder),
-    reviewFolder: vi.fn(async folder => ({ folder, folderId: 'fixture' })),
+    reviewFolder: vi.fn(async folder => ({ project: { folder, folderId: 'fixture' }, timeZone: state.timeZone })),
     configure: vi.fn(async () => {}),
     schedule: vi.fn(async () => {}),
     investigate: vi.fn(), runNow: vi.fn(async () => {}),
@@ -337,8 +337,10 @@ it('approves a saved revision, enables and pauses explicitly, and opens the real
   await click('Continue')
   fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: CONFIG.time } })
   await click('Review changes')
+  expect(await screen.findByLabelText('Enable schedule on approval')).toBeChecked()
+  expect(managed.configure).not.toHaveBeenCalled()
   await click('Approve revision 1')
-  await waitFor(() => expect(managed.configure).toHaveBeenCalledWith({ id: 'a', revision: 1 }, null, { ...CONFIG, effort: null, cadence: 'daily' }, PROJECT))
+  await waitFor(() => expect(managed.configure).toHaveBeenCalledWith({ id: 'a', revision: 1 }, null, { ...CONFIG, effort: null, cadence: 'daily' }, PROJECT, { enable: true, timeZone: 'America/New_York' }))
   expect(managed.runNow).not.toHaveBeenCalled()
   expect(managed.schedule).not.toHaveBeenCalled()
   state.binding = { ...CONFIG, token: 'approved', revision: 1, approved: true, enabled: false }
@@ -362,6 +364,78 @@ it('approves a saved revision, enables and pauses explicitly, and opens the real
   expect(openRun).toHaveBeenCalledWith('real-run')
   fireEvent.click(await screen.findByRole('switch', { name: 'Pause schedule' }))
   expect(managed.schedule).toHaveBeenCalledWith({ id: 'a', revision: 1 }, 'scheduled', false)
+})
+
+it.each(['', '11:45'])('can approve a schedule edit to "%s" without enabling it', async time => {
+  const { state, managed, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, token: 'paused', revision: 1, approved: true, enabled: false }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editSchedule()
+  fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: time } })
+  await click('Review changes')
+  await screen.findByText('Approve settings')
+  const enable = screen.queryByLabelText('Enable schedule on approval')
+  if (time) {
+    expect(enable).toBeChecked()
+    fireEvent.click(enable!)
+    await click('Back')
+    await click('Review changes')
+    expect(await screen.findByLabelText('Enable schedule on approval')).not.toBeChecked()
+  } else expect(enable).toBeNull()
+  await click('Approve settings')
+  expect(managed.configure).toHaveBeenCalledExactlyOnceWith(
+    { id: 'a', revision: 1 }, 'paused', { ...CONFIG, time: time || null, cadence: 'daily', effort: null }, PROJECT, { enable: false, timeZone: 'America/New_York' },
+  )
+})
+
+it('preserves a pause when reapproving a folder with the same revision and equivalent cron timing', async () => {
+  const { state, managed, chatDraft } = localExecution()
+  const config = { ...CONFIG, time: null, cadence: 'cron' as const, cron: '*/30 * * * *' }
+  state.binding = { ...config, token: 'paused', revision: 1, approved: false, enabled: false }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editSchedule()
+  fireEvent.click(screen.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Cron' }))
+  fireEvent.change(screen.getByLabelText('Cron expression'), { target: { value: '*/30  * * * *' } })
+  await click('Review changes')
+  expect(await screen.findByLabelText('Enable schedule on approval')).not.toBeChecked()
+  await click('Approve revision 1')
+  expect(managed.configure).toHaveBeenCalledExactlyOnceWith(
+    { id: 'a', revision: 1 }, 'paused', { ...config, effort: null }, PROJECT, { enable: false, timeZone: 'America/New_York' },
+  )
+})
+
+it.each([
+  ['0 9 * * MON-FRI', '0 9 * * 1-5'],
+  ['0 9 * * *', '0 9 1-31 * 0-6'],
+  ['0 9 * 4 *', '0 9 1-30 4 *'],
+  ['0 9 31 1,3 *', '0 9 31 1-4 *'],
+])('preserves a pause when rewriting %s as %s', async (cron, equivalent) => {
+  const { state, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, time: null, cadence: 'cron', cron,
+    token: 'paused', revision: 1, approved: true, enabled: false }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editSchedule()
+  fireEvent.change(screen.getByLabelText('Cron expression'), { target: { value: equivalent } })
+  await click('Review changes')
+  expect(await screen.findByLabelText('Enable schedule on approval')).not.toBeChecked()
+})
+
+it('preserves a pause when specific days match the existing weekday schedule', async () => {
+  const { state, chatDraft } = localExecution()
+  state.binding = { ...CONFIG, cadence: 'weekdays', token: 'paused', revision: 1, approved: true, enabled: false }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editSchedule()
+  fireEvent.click(screen.getByRole('button', { name: /Repeat:/ }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Specific days' }))
+  const days = within(screen.getByRole('group', { name: 'Schedule days' }))
+  for (const name of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) fireEvent.click(days.getByRole('button', { name }))
+  await click('Review changes')
+  expect(await screen.findByLabelText('Enable schedule on approval')).not.toBeChecked()
 })
 
 it('blocks unsaved and stale revisions and keeps imported v2 plans in reference mode', async () => {
@@ -423,9 +497,9 @@ it('edits selected days and opens the session from an older attempt', async () =
   fireEvent.click(days.getByRole('button', { name: 'Mon' }))
   expect(days.getByRole('button', { name: 'Mon' })).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(approve)
-  await click('Approve and pause')
+  await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, effort: null, cadence: 'custom', days: [1, 6] }, PROJECT,
+    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, effort: null, cadence: 'custom', days: [1, 6] }, PROJECT, { enable: true, timeZone: 'America/New_York' },
   ))
   const history = within(screen.getByRole('region', { name: 'Recent runs' }))
   fireEvent.click(history.getByRole('button', { name: /Parent turn completed/ }))
@@ -449,7 +523,7 @@ it('saves the selected effort and resets the choice when switching to a model wi
   await click('Review changes')
   await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'saved', { ...CONFIG, effort: 'high', cadence: 'daily' }, PROJECT,
+    { id: 'a', revision: 1 }, 'saved', { ...CONFIG, effort: 'high', cadence: 'daily' }, PROJECT, { enable: false, timeZone: 'America/New_York' },
   ))
 
   state.binding = { ...state.binding, token: 'updated', effort: 'high' }
@@ -462,7 +536,7 @@ it('saves the selected effort and resets the choice when switching to a model wi
   await click('Review changes')
   await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenLastCalledWith(
-    { id: 'a', revision: 1 }, 'updated', { ...CONFIG, model: 'without-effort', effort: null, cadence: 'daily' }, PROJECT,
+    { id: 'a', revision: 1 }, 'updated', { ...CONFIG, model: 'without-effort', effort: null, cadence: 'daily' }, PROJECT, { enable: false, timeZone: 'America/New_York' },
   ))
 })
 
@@ -494,9 +568,9 @@ it('validates a recurring schedule and clears the previous local time', async ()
   const cron = '0 8,16 * * MON-FRI'
   fireEvent.change(field, { target: { value: cron } })
   fireEvent.click(approve)
-  await click('Approve and pause')
+  await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, time: null, effort: null, cadence: 'cron', cron }, PROJECT,
+    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, time: null, effort: null, cadence: 'cron', cron }, PROJECT, { enable: true, timeZone: 'America/New_York' },
   ))
 })
 
@@ -586,7 +660,7 @@ it('reviews changed effort without detaching a busy session or running on approv
   fireEvent.click(screen.getByRole('button', { name: 'Reasoning effort: Provider default' }))
   fireEvent.click(await screen.findByRole('option', { name: 'High' }))
   await click('Review changes')
-  await screen.findByText('Approval leaves the schedule paused.')
+  expect(await screen.findByLabelText('Enable schedule on approval')).not.toBeChecked()
   expect(screen.getByText('Provider default').tagName).toBe('DEL')
   expect(screen.getByText('High')).toBeVisible()
   expect(screen.getByText(/next run starts a new session/)).toBeVisible()
@@ -600,7 +674,7 @@ it('reviews changed effort without detaching a busy session or running on approv
   await refresh()
   await click('Approve settings')
   expect(managed.configure).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, 'original',
-    { ...CONFIG, cadence: 'daily', effort: 'high' }, PROJECT)
+    { ...CONFIG, cadence: 'daily', effort: 'high' }, PROJECT, { enable: false, timeZone: 'America/New_York' })
   expect(managed.runNow).not.toHaveBeenCalled()
   expect(managed.schedule).not.toHaveBeenCalled()
 })
@@ -621,10 +695,10 @@ it('keeps schedule edits through export and a saved draft, and requires a fresh 
   expect(managed.state).toHaveBeenCalledTimes(2)
   expect(screen.getByLabelText('Schedule time')).toHaveValue('10:15')
   await click('Review changes')
-  await screen.findByText('Approve and pause')
+  await screen.findByText('Approve settings')
   const definition = { ...PLAN, instructions: 'Review the report.' }
   fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: definition.instructions } })
-  expect(screen.getByText('Approve and pause').closest('button')).toBeDisabled()
+  expect(screen.getByText('Approve settings').closest('button')).toBeDisabled()
   vi.mocked(api.save).mockImplementationOnce(async () => {
     state.binding = { ...state.binding!, token: 'paused', enabled: false, approved: false }
     return { id: 'a', revision: 2, definition, updatedAt: '' }
@@ -637,7 +711,7 @@ it('keeps schedule edits through export and a saved draft, and requires a fresh 
   await click('Review changes')
   await click('Approve revision 2')
   expect(managed.configure).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 2 }, 'paused',
-    { ...CONFIG, time: '10:15', cadence: 'daily', effort: null }, PROJECT)
+    { ...CONFIG, time: '10:15', cadence: 'daily', effort: null }, PROJECT, { enable: true, timeZone: 'America/New_York' })
   expect(managed.reviewFolder).toHaveBeenCalledTimes(2)
 })
 

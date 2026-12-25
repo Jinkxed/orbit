@@ -1,8 +1,8 @@
 import { memo, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
-import { ArrowUpRight, CalendarDays, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, ClipboardList, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
 import { capabilityById, resolveCapability, type CapabilityId } from '../../shared/capabilities'
-import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedProject } from '../../shared/managedRuns'
+import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
@@ -15,7 +15,7 @@ import type { Summary } from './weekly'
 import type { useInvestigation } from './FailureDetails'
 import styles from './ManagedAgents.module.css'
 import { InspectorHistory } from './ManagedRunHistory'
-import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat } from './ManagedScheduleFields'
+import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat, ScheduleApproval, type ScheduleReview } from './ManagedScheduleFields'
 import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
@@ -37,7 +37,7 @@ export function ManagedRunControls({
   useImperativeHandle(refreshRef, () => refresh, [refresh])
   const [form, setForm] = useState<{ token: string | null; folder: string; model: string; effort: string | null } & ReturnType<typeof timingForm>>()
   const [page, setPage] = useState<'workspace' | 'schedule' | { reset: string }>()
-  const [review, setReview] = useState<{ project: ManagedProject; token: string | null; revision: number }>()
+  const [review, setReview] = useState<ScheduleReview & { token: string | null; revision: number }>()
   const settings = useAction()
   const launch = useAction()
   const ref = { id, revision }
@@ -50,7 +50,7 @@ export function ManagedRunControls({
   const effort = form ? form.effort : savedEffort
   const fields = form ?? timingForm(saved)
   const { time, cadence, days, cron, slackCheck } = fields
-  const schedule = scheduleEdit(fields, saved)
+  const schedule = scheduleEdit(fields, saved, revision)
   const options = state?.models.map((m) => ({ value: modelKey(m.provider, m.id), label: PROVIDER_NAME[m.provider] + ' · ' + m.label })) ?? []
   const selected = state?.models.find((m) => modelKey(m.provider, m.id) === model)
   options.unshift({ value: '', label: 'Choose a model' })
@@ -61,7 +61,7 @@ export function ManagedRunControls({
   const stale = !saved?.approved
   const formStale = !!form && form.token !== token
   const edit = (patch: Partial<Omit<NonNullable<typeof form>, 'token'>>) =>
-    setForm({ token: form ? form.token : token, folder, model, effort, time, cadence, days, cron, slackCheck, ...patch })
+    setForm({ token: form ? form.token : token, folder, model, effort, ...fields, ...patch })
   const modelError = model ? managedModelError(selected, effort) : null
   const error = readError ?? settings.error ?? modelError ?? launch.error ?? state?.error
   const canReset = !dirty && !changed && !stale && !formStale && !readError
@@ -72,12 +72,15 @@ export function ManagedRunControls({
   const view = typeof page === 'object' ? page.reset === token ? 'reset' : 'overview'
     : page ?? (setup || dirty ? 'workspace' : 'overview')
   const reviewing = review && review.revision === revision && review.token === token
+  const enable = hasManagedSchedule(schedule.timing) && (fields.enableOverride ?? review?.enable ?? false)
   const blocked = newSession && (state?.busy || launch.busy)
   const status = state?.busy || state?.needsYou ? state.status || 'Working'
     : changed ? 'Unsaved draft'
     : stale ? 'Awaiting approval'
     : dirty ? 'Unsaved settings'
     : 'Approved · Revision ' + revision
+  const statusTone = state?.needsYou ? 'attention' : state?.busy ? 'working'
+    : changed || stale || dirty ? 'attention' : 'approved'
   const invalid = changed || !selected || !!modelError || !folder || schedule.invalid || settings.busy || formStale || !!readError
   const cancel = () => {
     setPage(undefined)
@@ -85,8 +88,7 @@ export function ManagedRunControls({
     setForm(undefined)
   }
   const beginReview = () => void settings.run(async () => {
-    const project = await api.reviewFolder(folder)
-    setReview({ project, token, revision })
+    setReview({ ...await schedule.review(api, folder), token, revision })
   })
   const modelName = (key: string) => options.find(option => option.value === key)?.label ?? key
   const effortName = (value: string | null) => value ? effortLabel(value) : MANAGED_DEFAULT_EFFORT
@@ -109,25 +111,27 @@ export function ManagedRunControls({
     <section aria-label="Local execution" className={styles.execution}>
       {state && <>
         <div className={styles.line}>
-          <strong role="status">{status}</strong>
+          <strong role="status" className={styles.status} data-tone={statusTone}>
+            {statusTone === 'approved' ? <CircleCheck size={16} /> : <CircleDashed size={16} />}{status}
+          </strong>
           {(state.busy || state.needsYou) && session}
           {!state.busy && view === 'overview' && !reviewing && saved && ready && state.canRun &&
             <Button hierarchy={state.needsYou ? 'secondary' : 'primary'} startIcon={<Play />} disabled={settings.busy || launch.busy}
               onClick={() => void launch.run(() => api.runNow(ref, saved.token))}>{launch.busy ? 'Starting…' : 'Run now'}</Button>}
         </div>
         {!reviewing && view === 'overview' && saved ? <>
-          <div className={styles.block}>
+          <div className={styles.schedule}>
             <div className={styles.line}><strong><CalendarDays size={16} />Schedule</strong>{toggle}</div>
-            <button type="button" aria-label="Edit schedule" className={styles.property} onClick={() => setPage('schedule')}>
-              {scheduleLabel(saved)} <Pencil size={14} />
-            </button>
+            <Button hierarchy="link" aria-label="Edit schedule" className={styles.property} endIcon={<Pencil />} onClick={() => setPage('schedule')}>
+              {scheduleLabel(saved)}
+            </Button>
             {hasManagedSchedule(saved) && <span>{saved.enabled && state.nextAt !== null && <>Next run {managedDate(state.nextAt, state.timeZone)} · </>}{state.timeZone}</span>}
             {saved.slackCheck && <span>Slack check · {saved.slackCheck.channelId}</span>}
           </div>
           <div className={styles.block}>
             <div className={styles.line}>
-              <strong><SlidersHorizontal size={16} />Run settings</strong>
-              <Button hierarchy="ghost" aria-label="Edit run settings" startIcon={<Pencil />} onClick={() => setPage('workspace')}>Edit</Button>
+              <strong className={styles.heading}><SlidersHorizontal size={16} />Run settings</strong>
+              <Button hierarchy="ghost" className={styles.edit} aria-label="Edit run settings" startIcon={<Pencil />} onClick={() => setPage('workspace')}>Edit</Button>
             </div>
             <dl className={styles.facts}>
               <dt>Project</dt><dd title={folder}>{folderName(folder)}</dd>
@@ -155,9 +159,9 @@ export function ManagedRunControls({
           </div>
         </div> : <div className={styles.block}>
           <div className={styles.line}>
-            <strong>{setup ? reviewing ? '3 of 3 · Review' : view === 'workspace' ? '1 of 3 · Workspace' : '2 of 3 · Schedule'
+            <strong className={styles.step}>{setup ? reviewing ? '3 of 3 · Review' : view === 'workspace' ? '1 of 3 · Workspace' : '2 of 3 · Schedule'
               : reviewing ? 'Review changes' : view === 'workspace' ? 'Run settings' : 'Schedule'}</strong>
-            {saved?.enabled && toggle}
+            {!reviewing && saved?.enabled && toggle}
           </div>
           {reviewing ? <>
             <dl className={styles.facts}>
@@ -165,14 +169,14 @@ export function ManagedRunControls({
               <dt>Model</dt><dd>{saved && model !== savedModel && <del>{modelName(savedModel)}</del>}{modelName(model)}</dd>
               <dt>Reasoning</dt><dd>{saved && effort !== savedEffort && <del>{effortName(savedEffort)}</del>}{effortName(effort)}</dd>
               <dt>Schedule</dt><dd>{previousSchedule && previousSchedule !== nextSchedule && <del>{previousSchedule}</del>}
-                {nextSchedule} {hasManagedSchedule(schedule.timing) && state.timeZone}</dd>
+                {nextSchedule} {hasManagedSchedule(schedule.timing) && review.timeZone}</dd>
               {(saved?.slackCheck || slackCheck) && <><dt>Slack check</dt><dd>
                 {saved?.slackCheck && (saved.slackCheck.match !== slackCheck?.match || saved.slackCheck.channelId !== slackCheck?.channelId) && <del>{saved.slackCheck.channelId} · {saved.slackCheck.match}</del>}
                 {slackCheck ? slackCheck.channelId + ' · ' + slackCheck.match : 'Removed'}</dd></>}
               <dt>Permissions</dt><dd>Auto</dd>
             </dl>
-            {(hasManagedSchedule(schedule.timing) || saved?.enabled) &&
-              <span>{saved?.enabled ? 'Approval pauses the schedule.' : 'Approval leaves the schedule paused.'}</span>}
+            {hasManagedSchedule(schedule.timing) && <ScheduleApproval enabled={enable} disabled={settings.busy}
+              onChange={enableOverride => edit({ enableOverride })} />}
           </> : view === 'workspace' ? <>
             <div className={styles.actions}>
               <Button hierarchy="secondary" startIcon={<FolderOpen />} disabled={settings.busy} onClick={() => void settings.run(async () => {
@@ -223,9 +227,9 @@ export function ManagedRunControls({
             {reviewing ? <>
               <Button hierarchy="ghost" disabled={settings.busy} onClick={() => setReview(undefined)}>Back</Button>
               {!blocked && <Button hierarchy="primary" disabled={invalid} onClick={() => selected && void settings.run(async () => {
-                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing }, review.project)
+                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing }, review.project, { enable, timeZone: review.timeZone })
                 cancel()
-              })}>{stale ? 'Approve revision ' + revision : saved.enabled ? 'Approve and pause' : 'Approve settings'}</Button>}
+              })}>{stale ? 'Approve revision ' + revision : 'Approve settings'}</Button>}
             </> : setup && view === 'workspace' ?
               <Button hierarchy="primary" disabled={!folder || !selected || !!modelError || settings.busy} onClick={() => setPage('schedule')}>Continue</Button>
             : <>
@@ -296,11 +300,13 @@ const CapabilityRequirements = memo(function CapabilityRequirements({ instructio
   }, [instructions, provider, schedule, slackScreening, hasConversation, visible, covered])
   if (!requirements.length) return null
   return (
-    <section aria-label="Capability requirements">
+    <section aria-label="Capability requirements" className={styles.checks}>
+      <strong className={styles.heading}><ClipboardList size={16} />Requirements</strong>
       <ul className={styles.requirements}>
         {requirements.map(({ id, title, detail }) => (
           <Text as="li" key={id} variant="body-sm" tone="secondary">
-            <strong>{title}.</strong> {detail}
+            <strong>{title}</strong>
+            {detail}
           </Text>
         ))}
       </ul>

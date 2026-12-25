@@ -29,7 +29,7 @@ function mount(drafts = [draft]) {
     conversation: vi.fn(async () => ({ ...conversation })),
     state: vi.fn(async () => ({ ...state })),
     answer: vi.fn(async () => {}),
-    chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => project), configure: vi.fn(async () => {}), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
+    chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => ({ project, timeZone: state.timeZone })), configure: vi.fn(async () => {}), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
   const bar = document.createElement('div')
   const { container } = render(<ManagedScheduleCard reviewSlot={bar} api={api} runId="run" openRun={vi.fn()} onChange={(listener) => {
@@ -119,9 +119,10 @@ it('shows the live schedule and sends native changes only after a separate revie
   expect(dialog.getByText(/\(America\/New_York\)/)).toBeVisible()
   expect(dialog.getByText(draft.definition.instructions)).toBeVisible()
   expect(dialog.getByText('High')).toBeVisible()
+  expect(dialog.getByLabelText('Enable schedule on approval')).toBeChecked()
   expect(api.configure).not.toHaveBeenCalled()
   fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: 'high', time: '10:45' }, project))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: 'high', time: '10:45' }, project, { enable: true, timeZone: 'America/New_York' }))
   expect(api.schedule).not.toHaveBeenCalled()
   await waitFor(() => expect(edit).toHaveFocus())
 })
@@ -214,7 +215,25 @@ it('blocks review approval if the model loses the selected effort and allows cho
   fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
   expect(await dialog.findByText('Provider default')).toBeVisible()
   fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: null, time: '10:45' }, project))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: null, time: '10:45' }, project, { enable: true, timeZone: 'America/New_York' }))
+})
+
+it('requires another review if the local zone changes while enabling a schedule', async () => {
+  const { api } = mount()
+  const dialog = await openSchedule()
+  fireEvent.change(dialog.getByLabelText('Local time'), { target: { value: '10:45' } })
+  fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
+  const approve = await dialog.findByRole('button', { name: 'Approve revision 3' })
+  vi.mocked(api.configure).mockRejectedValueOnce(new Error('The time zone changed. Go back and review the schedule again.'))
+  vi.mocked(api.reviewFolder).mockResolvedValueOnce({ project, timeZone: 'Europe/Paris' })
+  fireEvent.click(approve)
+  expect(await dialog.findByRole('alert')).toHaveTextContent('time zone changed')
+  expect(dialog.getByText(/America\/New_York/)).toBeVisible()
+  expect(api.configure).toHaveBeenCalledTimes(1)
+  fireEvent.click(dialog.getByRole('button', { name: 'Back to editing' }))
+  fireEvent.click(dialog.getByRole('button', { name: 'Review changes' }))
+  expect(await dialog.findByText(/Europe\/Paris/)).toBeVisible()
+  expect(dialog.getByRole('button', { name: 'Approve revision 3' })).toBeEnabled()
 })
 
 it('blocks a local approval if the saved binding changes while reviewing', async () => {
@@ -325,7 +344,7 @@ it('reviews selected days and shows delivery evidence in the schedule editor', a
   expect(await dialog.findByText(/Sun, Thu at/)).toBeVisible()
   expect(api.configure).not.toHaveBeenCalled()
   fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
-  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: null, cadence: 'custom', days: [0, 4] }, project))
+  await waitFor(() => expect(api.configure).toHaveBeenCalledWith(draft, 'saved', { ...config, effort: null, cadence: 'custom', days: [0, 4] }, project, { enable: true, timeZone: 'America/New_York' }))
 })
 
 it('shows a legacy handoff in the composer without implying completion or trigger', async () => {
@@ -397,7 +416,7 @@ it('reviews the exact expression, human cadence and local zone before approving 
   expect(api.configure).not.toHaveBeenCalled()
   fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
   await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
-    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron }, project,
+    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron }, project, { enable: true, timeZone: 'America/New_York' },
   ))
 })
 
@@ -416,6 +435,6 @@ it('reviews a half-hour Slack check before saving the schedule', async () => {
   expect(api.configure).not.toHaveBeenCalled()
   fireEvent.click(dialog.getByRole('button', { name: 'Approve revision 3' }))
   await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
-    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron: '*/30 * * * *', slackCheck }, project,
+    draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron: '*/30 * * * *', slackCheck }, project, { enable: true, timeZone: 'America/New_York' },
   ))
 })

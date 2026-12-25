@@ -174,10 +174,14 @@ export function parseCron(expr: string): Cron | null {
   return { minutes: minutes!, hours: hours!, days: days!, months: months!, weekdays: weekdays!, dayOrWeekday }
 }
 
+export function matchesCronDay(cron: Cron, date: number, weekday: number): boolean {
+  const byDate = cron.days.has(date)
+  const byWeekday = cron.weekdays.has(weekday)
+  return cron.dayOrWeekday ? byDate || byWeekday : byDate && byWeekday
+}
+
 function cronDay(cron: Cron, d: Date): boolean {
-  const byDate = cron.days.has(d.getDate())
-  const byWeekday = cron.weekdays.has(d.getDay())
-  return cron.months.has(d.getMonth() + 1) && (cron.dayOrWeekday ? byDate || byWeekday : byDate && byWeekday)
+  return cron.months.has(d.getMonth() + 1) && matchesCronDay(cron, d.getDate(), d.getDay())
 }
 
 /** One occurrence per wall minute. Skip missing spring minutes and take the first occurrence in a fall fold. */

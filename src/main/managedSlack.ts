@@ -9,7 +9,7 @@ import { unlessAborted } from './timeout'
 import { resultText } from './sites/mcp/types'
 
 type Message = { ts: string; text: string }
-export type SlackCursor = { through: number; seen: string[] }
+export type SlackCursor = { through: number; seen: string[]; since?: number }
 export type SlackScreen = (check: SlackCheck, previous: SlackCursor, at: number, signal: AbortSignal,
   verify: () => void) => Promise<{ cursor: SlackCursor; outcome: 'quiet' | 'filtered' | 'match'; ids: string[] }>
 
@@ -90,7 +90,8 @@ export function slackScreen(jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited
   return async (check, previous, at, signal, verify) => {
     signal.throwIfAborted()
     verify()
-    if (!Number.isFinite(previous.through) || !Array.isArray(previous.seen) ||
+    if (!Number.isFinite(previous.through) || (previous.since !== undefined && !Number.isFinite(previous.since)) ||
+      !Array.isArray(previous.seen) ||
       !previous.seen.every(ts => typeof ts === 'string' && /^\d+\.\d+$/.test(ts))) throw invalid()
     const hk = jobs.housekeeper()
     if (!hk) throw new Error('Turn on housekeeping to screen Slack messages.')
@@ -99,7 +100,8 @@ export function slackScreen(jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited
       verify()
       if (jobs.housekeeper() !== hk) throw new Error('Housekeeping changed during the Slack check.')
     }
-    const start = previous.through - OVERLAP
+    // Overlap catches late messages, but must not cross a project change.
+    const start = Math.max(previous.through - OVERLAP, previous.since ?? 0)
     const rows = await fetch(check.channelId, start, at, signal, guard)
       .catch(() => { throw new Error('Could not read Slack. Check Codex access and the public channel ID. The channel needs a searchable message. The next check will retry.') })
     guard()
@@ -109,7 +111,7 @@ export function slackScreen(jobs: Pick<HousekeeperJobs, 'housekeeper' | 'limited
     const fresh = unseen.slice(0, 20)
     const through = Math.max(previous.through, unseen.length > fresh.length ? Number(fresh.at(-1)!.ts) * 1000 : at)
     for (const row of fresh) seen.add(row.ts)
-    const cursor = { through, seen: [...seen].filter(ts => Number(ts) * 1000 >= through - OVERLAP) }
+    const cursor = { ...previous, through, seen: [...seen].filter(ts => Number(ts) * 1000 >= through - OVERLAP) }
     if (!fresh.length) return { cursor, outcome: 'quiet', ids: [] }
     // One bounded decision. A large burst, file-only post or truncation must never hide work.
     const ids = fresh.map(row => row.ts)

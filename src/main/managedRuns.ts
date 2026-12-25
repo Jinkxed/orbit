@@ -8,7 +8,7 @@ import { maskCredentials } from '../shared/contextualReply'
 import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { isRecord } from '../shared/guards'
-import { hasManagedSchedule, managedEffort, managedModelError, managedSchedule, managedTiming, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
+import { hasManagedSchedule, managedDays, managedEffort, managedModelError, managedSchedule, managedTiming, sameManagedTiming, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
 import { effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown } from '../shared/models'
 import { isObserved } from '../shared/outside'
 import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/portableAgents'
@@ -31,7 +31,6 @@ import { getRun, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from
 import { getSetting } from './store/settings'
 
 const POLL_MS = 15_000
-const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
 
 interface Attempt {
   at: number
@@ -49,6 +48,8 @@ interface LocalRun extends ManagedConfig {
   pausedByFolder?: boolean
   lastDay: string | null
   lastTime?: string
+  /** Earliest message in this project, independent of when checks are enabled. */
+  slackSince?: number
   slackCursor?: SlackCursor
   /** Only promote a matching batch after its managed turn completes. */
   slackPending?: { attemptId: string; cursor: SlackCursor }
@@ -58,9 +59,8 @@ interface LocalRun extends ManagedConfig {
 
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const digest = (plan: AgentPlan) => createHash('sha256').update(JSON.stringify(plan)).digest('hex')
-const WEEKDAYS = [1, 2, 3, 4, 5]
 const scheduleFor = (time: string, binding: LocalRun, zone: string) => ({
-  start: time, end: time, days: binding.days ?? (binding.cadence === 'weekdays' ? WEEKDAYS : EVERY_DAY), timeZone: zone,
+  start: time, end: time, days: managedDays(binding), timeZone: zone,
 })
 
 function configOf(raw: unknown): ManagedConfig {
@@ -421,17 +421,18 @@ export class ManagedRuns {
     const sameSession = prior?.folder === project.folder && prior.folderId === project.folderId &&
       prior.provider === config.provider && prior.model === config.model && (prior.effort ?? null) === (config.effort ?? null)
     if (!sameSession) this.checkDetach(ref.id, prior?.runId, options.finishedAttempt)
-    // Moving an unchanged schedule keeps today's unclaimed slot eligible for catch-up.
-    // A repair only authorizes future runs, even when a missing folder left the schedule enabled.
-    const keepSlot = !options.repairZone && prior && prior.folder !== project.folder && prior.time === config.time && prior.cron === config.cron &&
-      (prior.cadence ?? 'daily') === config.cadence && JSON.stringify(prior.days) === JSON.stringify(config.days) &&
-      approved(prior, ref, plan)
     const sameCheck = prior?.folderId === project.folderId && config.slackCheck &&
       prior.slackCheck?.channelId === config.slackCheck.channelId && prior.slackCheck.match === config.slackCheck.match
-    const enabledAt = enable ? (keepSlot ? prior.enabledAt : null) ?? this.now() : null
+    // Keep today's unclaimed check through a move or a model/effort edit. A folder repair
+    // or a new screening rule at the same path only authorizes future checks.
+    const keepSlot = !options.repairZone && prior && approved(prior, ref, plan) && sameManagedTiming(prior, config) &&
+      (prior.folder !== project.folder || sameCheck || (prior.folderId === project.folderId && !prior.slackCheck && !config.slackCheck))
+    const now = this.now()
+    const enabledAt = enable ? (keepSlot ? prior.enabledAt : null) ?? now : null
     this.write(ref.id, {
       ...config, ...project, token: randomUUID(), revision: ref.revision, digest: digest(plan), enabledAt,
       lastDay: prior?.lastDay ?? null, lastTime: prior?.lastTime,
+      slackSince: prior && prior.folderId !== project.folderId ? now : prior?.slackSince,
       ...(sameCheck && { slackCursor: prior.slackCursor, slackPending: prior.slackPending }),
       runId: sameSession ? prior.runId : null, last: sameSession ? prior.last : null,
     })
@@ -681,7 +682,9 @@ export class ManagedRuns {
         const pending = binding.slackPending
         const completed = pending && managedHistory(this.sessions.db, ref.id, attemptId)
           .some(row => row.id === pending.attemptId && row.outcome === 'completed')
-        const previous = completed ? pending.cursor : binding.slackCursor ?? { through: binding.enabledAt!, seen: [] }
+        const previous = completed ? pending.cursor : binding.slackCursor ?? {
+          through: Math.max(binding.enabledAt!, binding.slackSince ?? 0), since: binding.slackSince, seen: [],
+        }
         const signal = AbortSignal.any([this.stopScreen.signal, AbortSignal.timeout(120_000)])
         const { cursor, outcome, ids } = await this.screen(binding.slackCheck, previous, at, signal, verify)
         verify()

@@ -1,12 +1,12 @@
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, FolderOpen, Play } from 'lucide-react'
 import { useState } from 'react'
-import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../../shared/managedRuns'
+import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedConfig, type ManagedDraft, type ManagedState } from '../../shared/managedRuns'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { folderName } from '../board/folders'
 import { useAction } from '../state/useAction'
 import { ManagedRunHistory } from '../agents/ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, scheduleLabel, SlackFields, managedDate, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat } from '../agents/ManagedScheduleFields'
+import { MANAGED_SESSION_CHANGE, scheduleLabel, SlackFields, managedDate, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat, ScheduleApproval, type ScheduleReview } from '../agents/ManagedScheduleFields'
 import { ManagedInstructions, ManagedScheduleReview } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
 
@@ -32,10 +32,10 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
     token, folder: saved?.folder ?? '', model: savedModel, effort: savedEffort,
     ...timingForm(saved),
   }))
-  const [review, setReview] = useState<{ config: ManagedConfig; project: ManagedProject } | null>(null)
+  const [review, setReview] = useState<ScheduleReview & { config: ManagedConfig } | null>(null)
   const [reset, setReset] = useState(false)
   const stale = token !== form.token
-  const schedule = scheduleEdit(form, saved)
+  const schedule = scheduleEdit(form, saved, draft.revision)
   const newSession = form.folder !== (saved?.folder ?? '') || form.model !== savedModel || form.effort !== savedEffort
   const dirty = newSession || schedule.dirty
   const selected = state.models.find((m) => modelKey(m) === form.model)
@@ -45,6 +45,7 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
   if (saved && form.model === savedModel && !selected)
     options.push({ value: savedModel, label: `${PROVIDER_NAME[saved.provider]} · ${saved.model} (unavailable)` })
   const modelError = form.model ? managedModelError(selected, form.effort) : null
+  const enable = hasManagedSchedule(schedule.timing) && (form.enableOverride ?? review?.enable ?? false)
   const error = readError ?? action.error ?? launch.error ?? (stale ? 'Run settings changed. Close and reopen to use the latest settings.' : modelError)
   const unavailable = !!readError || stale || action.busy || launch.busy
   const apply = (work: () => Promise<void>) => void action.run(async () => {
@@ -55,12 +56,13 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
   if (review) return (
     <>
       <Text variant="body-emphasis-sm" as="h3">Review proposed settings</Text>
-      <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={state.timeZone} showAgent={false} />
-      <Text variant="body-sm" tone="secondary">Approval leaves the schedule paused. Enable it when you’re ready.</Text>
+      <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={review.timeZone} showAgent={false} />
+      {hasManagedSchedule(review.config) && <ScheduleApproval enabled={enable} disabled={unavailable}
+        onChange={enableOverride => setForm({ ...form, enableOverride })} />}
       {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
       <div className={styles.footer}>
         <Button hierarchy="ghost" disabled={action.busy} onClick={() => setReview(null)} autoFocus>Back to editing</Button>
-        <Button hierarchy="primary" disabled={unavailable || !!modelError} onClick={() => apply(() => api.configure(draft, token, review.config, review.project))}>
+        <Button hierarchy="primary" disabled={unavailable || !!modelError} onClick={() => apply(() => api.configure(draft, token, review.config, review.project, { enable, timeZone: review.timeZone }))}>
           Approve revision {draft.revision}
         </Button>
       </div>
@@ -170,8 +172,7 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
                 folder: form.folder, provider: selected.provider, model: selected.id, effort: form.effort,
                 ...schedule.timing,
               }
-              const project = await api.reviewFolder(config.folder)
-              setReview({ config, project })
+              setReview({ ...await schedule.review(api, config.folder), config })
             })}>
             Review changes
           </Button>

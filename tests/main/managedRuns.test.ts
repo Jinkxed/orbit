@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { hasManagedReview } from '../../src/main/managedRequests'
+import { slackScreen } from '../../src/main/managedSlack'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
@@ -96,6 +97,16 @@ function approve(enabled = false, plan = PLAN) {
   return draft
 }
 const token = (draft: ReturnType<typeof approve>) => managed.state(draft).binding!.token
+
+it('keeps an outstanding check through a model edit but starts a changed schedule from approval', () => {
+  const draft = approve(true)
+  clock = local(18, 10)
+  const updated = { ...config, provider: 'codex' as const, model: CODEX_MODEL }
+  managed.configure(draft, token(draft), updated, projectFolder(config.folder), true)
+  expect(managed.state(draft).nextAt).toBe(local(18, 9, 15))
+  managed.configure(draft, token(draft), { ...updated, time: '09:30' }, projectFolder(config.folder), true)
+  expect(managed.state(draft).nextAt).toBe(local(19, 9, 30))
+})
 
 it('claims today once across concurrent ticks and restart, then continues in the same parent at the next local slot', async () => {
   const draft = approve(true, MORNING_BRIEF)
@@ -1988,6 +1999,44 @@ function withScreen(screen: NonNullable<ConstructorParameters<typeof ManagedRuns
     cadence: 'cron', cron: '*/30 * * * *', slackCheck: gated }
   return approve(true)
 }
+
+it.each([30, 15])('bounds Slack reads after moving a schedule with a %i minute interval', async interval => {
+  const hk = { run: vi.fn().mockResolvedValue({ value: { match: false } }) }
+  const jobs = { housekeeper: () => hk, limited: (work: () => Promise<unknown>) => work() }
+  const message = local(18, 8, 29)
+  const fetch = vi.fn(async (_channel: string, start: number) =>
+    start <= message ? [{ ts: (message / 1000).toFixed(6), text: 'Earlier check' }] : [])
+  const draft = withScreen(slackScreen(jobs as unknown as Parameters<typeof slackScreen>[0], fetch))
+  clock = local(18, 8, 30)
+  await managed.tick()
+  expect(hk.run).toHaveBeenCalledOnce()
+  const folder = join(root, 'new-project')
+  mkdirSync(folder)
+  clock = local(18, 9, 5)
+  managed.configure(draft, token(draft), { ...config, folder, cron: '*/' + interval + ' * * * *' }, projectFolder(folder), true)
+  expect(managed.state(draft).nextAt).toBe(local(18, 9, interval === 30 ? 0 : 15))
+  if (interval === 15) clock = local(18, 9, 15)
+  await managed.tick()
+  clock = local(18, 9, 30)
+  await managed.tick()
+  expect(fetch.mock.calls.map(call => call[1]).slice(1)).toEqual([local(18, 9, 5), local(18, 9, 5)])
+  expect(hk.run).toHaveBeenCalledOnce()
+})
+
+it('starts the first Slack read from activation when a moved schedule stays paused', async () => {
+  const screen = vi.fn(async () => ({ outcome: 'quiet' as const, cursor: { through: clock, seen: [] }, ids: [] }))
+  const draft = withScreen(screen)
+  const folder = join(root, 'other-project')
+  mkdirSync(folder)
+  const moved = clock
+  managed.configure(draft, token(draft), { ...config, folder }, projectFolder(folder), false)
+  clock = local(25, 9)
+  managed.schedule(draft, token(draft), true)
+  clock = local(25, 9, 30)
+  await managed.tick()
+  expect(screen).toHaveBeenCalledExactlyOnceWith(gated, { through: local(25, 9), since: moved, seen: [] },
+    clock, expect.anything(), expect.any(Function))
+})
 
 it('screens exactly once per half hour and starts the selected model and effort only on a match', async () => {
   const screen = vi.fn().mockImplementation(async (_check, _previous, at) => ({

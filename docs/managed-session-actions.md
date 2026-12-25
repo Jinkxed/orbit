@@ -101,7 +101,7 @@ Orbit needs Codex with Slack connected and housekeeping enabled. It reads
 the latest public message to verify the channel ID before reading history
 for files. It also searches public messages for replies to older
 threads. The channel needs a searchable public message. Each check overlaps the preceding hour to catch delayed indexing.
-The first check starts one hour before activation.
+The first check starts one hour before activation. After a project move, checks only consider messages from the move onward.
 
 With no new messages, Orbit starts no model turn. Otherwise the configured
 housekeeping model screens up to 12 new messages and 3,000 characters in

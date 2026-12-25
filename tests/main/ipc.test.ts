@@ -692,6 +692,30 @@ describe('registerIpc before the launch check finishes', () => {
     await expect(bound.draft!(session.id, { ...plan, instructions: 'Bearer ' + 'x'.repeat(20) }, 'plan')).rejects.toThrow()
   })
 
+  it('enables a reviewed schedule in the approval write and rejects invalid or stale approvals', async () => {
+    const claude = new FakeAdapter('claude')
+    registerIpc(db, supervisor(claude), NO_JOBS, {
+      agents: { ...AGENTS, current: () => everyAgent('unknown') },
+      providerShown: provider => provider === 'claude',
+    })
+    const draft = await call('orbit:portable:save', { schemaVersion: 2, name: 'Notes', instructions: 'Check notes.' })
+    const config = { folder: realpathSync(root), provider: 'claude', model: DEFAULT_MODEL.claude.model, time: '09:30' }
+    const { project, timeZone } = await call('orbit:managed:reviewFolder', config.folder) as { project: unknown; timeZone: string }
+    expect(timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    const approve = (folder: unknown, enable: unknown, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) =>
+      call('orbit:managed:configure', draft, null, config, folder, { enable, timeZone })
+    await expect(approve(project, undefined)).rejects.toThrow(/schedule state/)
+    await expect(approve(project, 'true')).rejects.toThrow(/schedule state/)
+    await expect(approve(undefined, true)).rejects.toThrow(/project folder/)
+    await expect(approve(project, true, 'stale zone')).rejects.toThrow(/time zone changed/)
+    await approve(project, true)
+    await expect(approve(project, false)).rejects.toThrow(/settings changed/)
+    await expect(call('orbit:managed:state', draft)).resolves.toMatchObject({
+      binding: { approved: true, enabled: true }, nextAt: expect.any(Number), history: [],
+    })
+    expect(claude.calls).toEqual([])
+  })
+
   it('lists portfolio data only for configured local managed drafts', async () => {
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, {
@@ -703,7 +727,8 @@ describe('registerIpc before the launch check finishes', () => {
     await call('orbit:portable:save', { ...plan, name: 'Unconfigured checks' })
     await call('orbit:portable:save', { ...plan, name: 'Imported checks' }, undefined, true)
     const folder = realpathSync(root)
-    await call('orbit:managed:configure', draft, null, { folder, provider: 'claude', model: DEFAULT_MODEL.claude.model, time: null })
+    const { project } = await call('orbit:managed:reviewFolder', folder) as { project: unknown }
+    await call('orbit:managed:configure', draft, null, { folder, provider: 'claude', model: DEFAULT_MODEL.claude.model, time: null }, project, { enable: false, timeZone: 'UTC' })
     await expect(call('orbit:portable:list')).resolves.toMatchObject({
       drafts: [expect.anything(), expect.anything(), expect.anything()],
       localSchedules: { [draft.id]: null },

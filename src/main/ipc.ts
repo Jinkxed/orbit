@@ -948,14 +948,17 @@ export function registerIpc(
   handle('orbit:managed:reviewFolder', (_e, folder: unknown) => {
     if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0'))
       throw new Error('Choose an accessible project folder.')
-    return projectFolder(folder)
+    return { project: projectFolder(folder), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
   })
-  handle('orbit:managed:configure', (_e, ref: Revision, token: unknown, config: unknown, project: unknown) => {
-    if (project === undefined) return managed.configure(ref, token, config)
+  handle('orbit:managed:configure', (_e, ref: Revision, token: unknown, config: unknown, project: unknown, schedule: unknown) => {
+    if (!isRecord(schedule) || typeof schedule.enable !== 'boolean' || typeof schedule.timeZone !== 'string')
+      throw new Error('Invalid schedule state.')
+    if (schedule.enable && schedule.timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone)
+      throw new Error('The time zone changed. Go back and review the schedule again.')
     if (!isRecord(project) || typeof project.folder !== 'string' || !isAbsolute(project.folder) ||
         typeof project.folderId !== 'string' || !project.folderId)
       throw new Error('Review the project folder again.')
-    return managed.configure(ref, token, config, { folder: project.folder, folderId: project.folderId })
+    return managed.configure(ref, token, config, { folder: project.folder, folderId: project.folderId }, schedule.enable)
   })
   handle('orbit:managed:schedule', (_e, ref: Revision, token: unknown, enabled: unknown) => managed.schedule(ref, token, enabled))
   handle('orbit:managed:investigate', (_e, ref: Revision, attemptId: string, choice: unknown) => managed.investigate(ref, attemptId, choice))

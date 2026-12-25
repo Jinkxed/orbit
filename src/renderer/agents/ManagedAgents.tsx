@@ -414,7 +414,7 @@ function DraftEditor({
               </label>
             )}
             <label className={styles.prompt}>
-              Instructions
+              {managed ? <strong className={styles.heading}><FileText size={16} aria-hidden />Instructions</strong> : 'Instructions'}
               <Textarea
                 className={styles.instructions}
                 rows={4}

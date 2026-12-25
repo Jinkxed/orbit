@@ -7,8 +7,8 @@ export interface ManagedBridge {
   answer(runId: string, requestId: string, accept: boolean): Promise<void>
   state(draft: Revision, conversationRunId?: string): Promise<ManagedState>
   chooseFolder(): Promise<string | null>
-  reviewFolder(folder: string): Promise<ManagedProject>
-  configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject?: ManagedProject): Promise<void>
+  reviewFolder(folder: string): Promise<{ project: ManagedProject; timeZone: string }>
+  configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject: ManagedProject, schedule: { enable: boolean; timeZone: string }): Promise<void>
   schedule(draft: Revision, token: string, enabled: boolean): Promise<void>
   investigate(draft: Revision, attemptId: string, choice: AgentChoice): Promise<string>
   runNow(draft: Revision, token: string): Promise<void>

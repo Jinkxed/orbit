@@ -30,7 +30,7 @@ In **Agents**, switch between **Overview**, **Templates** and **ROI**. Open an a
 
 To import an agent, paste its exported JSON by itself into the Agents composer and press Enter. Review the definition locally and choose **Save draft** to keep it. This does not start an interview or enable a schedule.
 
-For a recurring report, open **Agents › Templates**. Choose a starting point, edit the instructions and specify which sources the agent may use. **Install as draft** creates a separate copy each time. Review its project, model and permissions before approving a revision. Running it or enabling a schedule is a separate step.
+For a recurring report, open **Agents › Templates**. Choose a starting point, edit the instructions and specify which sources the agent may use. **Install as draft** creates a separate copy each time. Review its project, model and permissions before approving a revision. If you set a schedule, approval enables it by default.
 
 To compare reports, keep the same managed conversation. The first check, or a check after detaching or changing the model or project folder, may have no previous report. Start with a dated baseline when the earlier evidence is missing.
 
@@ -138,7 +138,7 @@ You can ask the current session to create, update or move a managed agent for an
 
 In **Agents**, choose **Manage** on an agent card. The instructions fill the available height. Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 
-For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approval leaves scheduling off. Turn on the schedule separately or choose **Run now** for a single run.
+For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approving a new revision or changing the timing turns the schedule on by default. Clear **Enable schedule on approval** to leave it paused. Choose **Run now** for a single run.
 
 Select a recent run to see its details, or **View all** for the available history. A completed turn means the agent finished responding. Open its session to check the result.
 
@@ -150,7 +150,7 @@ Open the agent in **Agents**, choose **More (…) › Archive**, then confirm **
 
 Choose **Edit** beside **Run settings** in the agent editor or click the agent count in the session action bar. The count includes agents configured for the project and drafts created in this session. If several agents appear, select the one you want. Pick a model, then choose **Reasoning effort** if the model supports it. **Provider default** leaves the choice to the provider. To use High from the first run, select **High** before approving the settings.
 
-Changing the model or effort starts a new session on the next run. Review the settings and enable the schedule after approval. Scheduled runs follow the Mac’s local time. If Orbit was closed, it can catch up once later that same day.
+Changing the model or effort starts a new session on the next run. Changing only the run settings preserves an existing pause. Scheduled runs follow the Mac’s local time. If Orbit was closed, it can catch up once later that same day.
 
 ## Delegate and finish a session
 

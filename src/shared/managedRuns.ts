@@ -1,5 +1,5 @@
 import { isRecord } from './guards'
-import { parseCron } from './standing'
+import { matchesCronDay, parseCron } from './standing'
 import { isDays, isTime } from './schedule'
 import type { AgentPlan, Revision } from './portableAgents'
 import type { CliProvider } from './types'
@@ -31,13 +31,46 @@ export function managedCronError(value: string): string | null {
   return null
 }
 
+export const normalizeManagedCron = (cron: string) => cron.trim().replace(/\s+/g, ' ')
+
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
+const WEEKDAYS = [1, 2, 3, 4, 5]
+export const managedDays = (timing: ManagedTiming) => timing.days ?? (timing.cadence === 'weekdays' ? WEEKDAYS : EVERY_DAY)
+
+// Compare when checks run, including alternate spellings such as MON-FRI and 1-5.
+export function sameManagedTiming(a: ManagedTiming, b: ManagedTiming): boolean {
+  if (!a.cron && !b.cron) return a.time === b.time && managedDays(a).join() === managedDays(b).join()
+  if (a.cron === b.cron) return true
+  if (!a.cron || !b.cron) return false
+  const left = parseCron(a.cron)
+  const right = parseCron(b.cron)
+  if (!left || !right) return false
+  for (const field of ['minutes', 'hours'] as const) {
+    if (left[field].size !== right[field].size) return false
+    for (const value of left[field]) if (!right[field].has(value)) return false
+  }
+  // Check each possible date and weekday, including leap day. A month with no
+  // matching dates (for example, February for a check on the 31st) has no effect.
+  for (const month of new Set([...left.months, ...right.months])) {
+    const last = new Date(2000, month, 0).getDate()
+    const inLeft = left.months.has(month)
+    const inRight = right.months.has(month)
+    for (let date = 1; date <= last; date++) {
+      for (const weekday of EVERY_DAY) {
+        if ((inLeft && matchesCronDay(left, date, weekday)) !== (inRight && matchesCronDay(right, date, weekday))) return false
+      }
+    }
+  }
+  return true
+}
+
 export function managedTiming({ time, cadence = 'daily', days, cron }: Record<string, unknown>): ManagedTiming {
   if (cadence === 'cron') {
     if (time != null || days !== undefined || typeof cron !== 'string')
       throw new Error('Supply a cron expression without a separate time or days.')
     const error = managedCronError(cron)
     if (error) throw new Error(error)
-    return { time: null, cadence, cron: cron.trim().replace(/\s+/g, ' ') }
+    return { time: null, cadence, cron: normalizeManagedCron(cron) }
   }
   if (cron !== undefined) throw new Error('Choose Cron to set a cron expression.')
   if (time !== null && !isTime(time)) throw new Error('Enter a valid local schedule time or leave it blank.')
