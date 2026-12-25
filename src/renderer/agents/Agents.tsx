@@ -4,6 +4,8 @@ import { groups, groupOf, groupOrder, sessionReader, type Group } from './overvi
 import type { AgentCards } from './cardState'
 import { ManageButton, ManagedCard } from './ManagedCard'
 import type { OrbitBridge, OutsideRow, Provider } from '../../shared/types'
+import { sessionCardKey } from '../../shared/board'
+import type { SessionRef } from '../../shared/thread'
 import { AgentFilters, matchesHost } from '../board/HostFilter'
 import { HostMark, HOST_COLOR, HOST, OrbitManagedMark } from '../board/brands'
 import { Assumptions, AgentSummary, Scorecard } from './Scorecard'
@@ -40,6 +42,9 @@ export interface AgentsProps {
   /** Background jobs running now across the board's sessions (runningNow). */
   running: RunningJob[]
   byRun?: ReadonlyMap<string, OutsideRow>
+  /** Indexed by the outside session's own id, including rows that share a board card with a run. */
+  outsideRow?(id: string): OutsideRow | undefined
+  byCard?: ReadonlyMap<string, OutsideRow>
   managedList?: ReturnType<typeof useManagedList>
   managedWork?: ReturnType<typeof managedActivity>
   now: number
@@ -73,7 +78,7 @@ const STANDING_SECTIONS = [
   },
 ]
 
-export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
+export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, standing, errors, running, byRun, outsideRow, byCard, managedWork, managedList, now, onRefresh, onOpen, onGoTo, onViewShift, focus = null, onFocused }: AgentsProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   // Match Home's stable dispatchers. The shell rebinds its actions as session rows change.
   const latest = useRef({ onOpen, onGoTo, onViewShift })
@@ -172,6 +177,17 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
     label, cloud, items: order(agents.filter(a => STANDING_SOURCES[a.source].cloud === cloud)),
   }))
   const [cardState] = useState<AgentCards>(() => new Map())
+  const sessionRow = (ref?: SessionRef) => {
+    if (!ref) return
+    return ref.type === 'run' ? byRun?.get(ref.id) : outsideRow?.(ref.id)
+  }
+  function standingTickets(agent: StandingAgent) {
+    if (agent.session) return sessionRow(agent.session)?.tickets
+    // Only Codex app automations use the native thread ID as their run ID.
+    if (agent.source === 'codex-app' && agent.provider === 'codex' && agent.lastRun?.id) {
+      return byCard?.get(sessionCardKey('codex', agent.lastRun.id))?.tickets
+    }
+  }
   const cards: Record<Group, ReactNode[]> = { 'needs-you': [], running: [], ran: [], idle: [] }
   if (!showingROI && !editing) {
     const linked = managedWork?.running.length ? new Set<string>() : null
@@ -190,16 +206,21 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
         const row = byAgent.get(agent)!
         cards[groupOf(row)].push(
           <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
-            onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={onDraft} />,
+            onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={onDraft}
+            tickets={standingTickets(agent)} />,
         )
       }
     }
-    const addJob = (job: RunningJob, managed = false) => cards.running.push(
-      <RunningRow key={job.key} job={job} managed={managed} now={cardNow} onGoTo={actions.onGoTo}
-        onDraft={onDraft} onViewShift={onViewShift && actions.onViewShift} />,
-    )
+    const addJob = (job: RunningJob, managed = false) => {
+      const row = sessionRow(job.ref)
+      cards.running.push(
+        <RunningRow key={job.key} job={job} managed={managed || (job.ref.type === 'run' && row?.startedByManagedAgent)}
+          tickets={row?.tickets} now={cardNow} onGoTo={actions.onGoTo}
+          onDraft={onDraft} onViewShift={onViewShift && actions.onViewShift} />,
+      )
+    }
     for (const job of running) {
-      if (visible(job.provider)) addJob(job, job.ref.type === 'run' && byRun?.get(job.ref.id)?.startedByManagedAgent)
+      if (visible(job.provider)) addJob(job)
     }
     // A live conversation survives archive. Keep it reachable without duplicating agent cards.
     for (const job of managedWork?.running ?? []) {
@@ -241,7 +262,8 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
           {[...new Set([...errors, ...refreshErrors, ...managed.errors, ...sourceErrors, ...(controls.failed ? ['Could not save assumptions on this device.'] : [])])].map(error =>
             <Text key={error} variant="body-sm" tone="system-destructive" role="alert">{error}</Text>)}
           {result && <ul className={styles.rows} aria-label="Search result">
-            <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} summary={byAgent.get(result)!} onDraft={onDraft} />
+            <AgentRow key={result.key} agent={result} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo}
+              summary={byAgent.get(result)!} onDraft={onDraft} tickets={standingTickets(result)} />
           </ul>}
           {editing && managedTarget && <Text variant="body-sm" role="status">
             Close the editor to see {managedTarget.definition.name} in Overview.
@@ -297,7 +319,8 @@ export function Agents({ bridge, onInvestigate, onDraft, timeZone = Intl.DateTim
             {!current.external && <AgentSummary row={current} timeZone={timeZone} controls={controls} openRun={openRun}
               schedule={scheduleLabel(list.localSchedules?.[current.id])} assumptions={adjust}
               investigation={investigationAction} failureId={selected?.attempt} showFailure={attempt => select({ id: current.id, attempt })} />}
-            {current.external && <ul className={styles.rows}><AgentRow agent={current.external} now={cardNow} onOpen={actions.onOpen} onGoTo={actions.onGoTo} onDraft={onDraft} summary={current} detail /></ul>}
+            {current.external && <ul className={styles.rows}><AgentRow agent={current.external} now={cardNow} onOpen={actions.onOpen}
+              onGoTo={actions.onGoTo} onDraft={onDraft} summary={current} detail tickets={standingTickets(current.external)} /></ul>}
             {current.external && <Text as="div" variant="body-sm" tone="secondary">Provider history includes activity only. Time saved and cost are unavailable.</Text>}
           </> : <Assumptions controls={controls} rows={drafts} />}
         </aside> :

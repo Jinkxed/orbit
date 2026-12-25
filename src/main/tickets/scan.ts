@@ -33,10 +33,10 @@ export const TICKET_WIDE_READ_STEPS = 4
 
 /**
  * What the scan finds in a record, as a number: raised whenever it learns to find something new (1: Claude cloud
- * routines; 2: Claude artifacts; 3: routine create confirmations), so previously scanned records can be read again
+ * routines; 2: Claude artifacts; 3: routine create confirmations; 4: current Codex Linear calls), so previously scanned records can be read again
  * (rescanForNewFinds).
  */
-export const RECORD_SCAN_VERSION = 3
+export const RECORD_SCAN_VERSION = 4
 /** The setting holding the RECORD_SCAN_VERSION the stored scans were made with (none: before versions, 0). */
 export const RECORD_SCAN_VERSION_KEY = 'scan.records.version'
 /**
@@ -65,19 +65,18 @@ interface RecordFinds {
 
 const noRecordFinds = (): RecordFinds => ({ tickets: { created: [], seen: [] }, routines: noRoutineFinds(), artifacts: noArtifactFinds() })
 
-/** RemoteTrigger and the artifact tools are Claude Code's, so only Claude records are rewound. */
-const RESCAN_PROVIDERS = ['claude'] as const
-
 /**
  * Once per RECORD_SCAN_VERSION: when the stored scans were made by an older scan, the records of sessions active within
  * RESCAN_ACTIVE_WITHIN_MS of `now` are read again from their start (paced by the pass budget, like any first read), for
- * the providers whose records hold the new finds (RESCAN_PROVIDERS); every other provider's scans stay where they
+ * the providers whose records hold the new finds; every other provider's scans stay where they
  * are. Their tickets come back as they were: each state is kept by its result line's time, not by when it was read.
  */
 function rescanForNewFinds(db: DatabaseSync, now: number): void {
-  if (Number(getSetting(db, RECORD_SCAN_VERSION_KEY) ?? 0) >= RECORD_SCAN_VERSION) return
+  const previous = Number(getSetting(db, RECORD_SCAN_VERSION_KEY)) || 0
+  if (previous >= RECORD_SCAN_VERSION) return
   transaction(db, () => {
-    rewindTicketScans(db, RESCAN_PROVIDERS, now - RESCAN_ACTIVE_WITHIN_MS)
+    // Earlier discoveries were Claude-only. Upgrades from version 3 need only the Codex scan.
+    rewindTicketScans(db, previous < 3 ? ['claude', 'codex'] : ['codex'], now - RESCAN_ACTIVE_WITHIN_MS)
     setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION))
   })
 }
@@ -106,7 +105,7 @@ export async function scanSessionTickets(db: DatabaseSync, sources: SessionSourc
         path,
         prior?.scannedTo ?? 0,
         step,
-        () => new ToolCallLineReader(provider, now, nativeRef),
+        start => new ToolCallLineReader(provider, now, nativeRef, start ? prior?.state : undefined),
         (read) => room - read >= step * TICKET_WIDE_READ_STEPS,
         stopped,
       ),
@@ -143,7 +142,7 @@ async function readRecord(
   path: string,
   scannedTo: number,
   step: number,
-  reader: () => ToolCallLineReader,
+  reader: (start: number) => ToolCallLineReader,
   canWiden: (bytes: number) => boolean,
   stopped: () => boolean,
 ): Promise<RecordRead<RecordFinds> | null> {
@@ -160,7 +159,7 @@ async function readRecord(
     // whose earliest waiting call is there reads once more, wider, before passing it. Asked as of a byte before
     // `from`, resumeAt holds that call, so it returns `from` exactly when the call is there.
     if (read.cut && window === step && read.next > from && lines.resumeAt(read.next, { from: from - 1 }) === from) {
-      if (!canWiden(bytes)) return { found: noRecordFinds(), next: from, again: true, bytes }
+      if (!canWiden(bytes)) return { found: noRecordFinds(), next: from, again: true, bytes, state: reader(from).stateAt(from, true) }
       window = step * TICKET_WIDE_READ_STEPS
       continue
     }
@@ -170,6 +169,7 @@ async function readRecord(
     return {
       found: { tickets: lines.finds(), routines: lines.routineFinds(), artifacts: lines.artifactFinds() },
       next,
+      state: isCompressedRecord(path) ? undefined : lines.stateAt(next, read.cut),
       again: read.cut || next < read.next,
       bytes,
     }

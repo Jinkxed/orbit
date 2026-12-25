@@ -74,6 +74,20 @@ it('rejects incomplete provider pages without exposing rows', async () => {
   await expect(channel.read({ operation: 'list_entries', args: {} })).rejects.toThrow('transient')
 })
 
+it.each([
+  { page: { count: 1, offset: 0, hasMore: true }, totalCount: 1 },
+  { page: { count: 1, offset: 0, hasMore: false }, totalCount: 2 },
+  { page: { count: 1, offset: 0, hasMore: 'false' } },
+  { page: { count: 2, offset: 0, hasMore: false } },
+  { page: { count: 1, offset: 1, hasMore: true } },
+  { page: { count: 1, offset: 0 } },
+])('rejects unverified page boundaries %j', async boundary => {
+  const { channel, user, call, entry } = fixture()
+  await channel.connect()
+  call.mockResolvedValueOnce({ user }).mockResolvedValueOnce({ entries: [entry], ...boundary })
+  await expect(channel.read({ operation: 'list_entries', args: {} })).rejects.toThrow('transient')
+})
+
 it('orders embedded entries before applying the page limit', async () => {
   const config = profile()
   const variant = config.operations.find(op => op.name === 'list_entries')!.variants[0]

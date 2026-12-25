@@ -124,6 +124,7 @@ export function boardRowIndex() {
     childrenOf: (id: string) => normalizedChildren.get(id),
     get rows() { return ordered },
     source: (kind: OutsideRow['kind']) => sources[kind].rows,
+    sourceOutside: sources.outside.row,
     sourceRun: sources.run.row,
     update(kind: OutsideRow['kind'], rows: OutsideRow[], ids?: ReadonlySet<string>): RowChange[] {
       const raw = sources[kind].update(rows, ids)

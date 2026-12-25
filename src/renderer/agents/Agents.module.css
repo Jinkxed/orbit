@@ -82,6 +82,13 @@
   text-underline-offset: 2px;
 }
 
+.jobSession {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+}
+
 .runs {
   margin: 0;
   padding: 0;

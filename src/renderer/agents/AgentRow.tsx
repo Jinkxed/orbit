@@ -5,6 +5,7 @@ import { memo } from 'react'
 import { formatElapsed } from '../../shared/jobs'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentRun, AgentRunResult, StandingAgent } from '../../shared/standing'
+import type { LinearTicket } from '../../shared/tickets'
 import { activity, type Summary } from './weekly'
 import { STANDING_SOURCES, scheduleInWords } from '../../shared/standing'
 import { formatWhen } from '../../shared/status'
@@ -12,6 +13,7 @@ import { HOST, HOST_COLOR, HostMark, HostBadge, OrbitManagedMark } from '../boar
 import boardStyles from '../board/Board.module.css'
 import { groupOf } from './overview'
 import { FoldToggle } from '../board/SessionCard'
+import { TicketChip } from '../board/TicketChip'
 import { STATUS_LOOK } from '../board/look'
 import { sameData } from '../state/shareRows'
 import { useCardState, type AgentCards } from './cardState'
@@ -139,11 +141,13 @@ function Migrate({ item, onDraft }: { item: StandingAgent | RunningJob; onDraft:
 /** The card opens details. The chevron toggles history and the host mark opens the provider. */
 export const AgentRow = memo(function AgentRow({
   agent, summary, onDraft, inspect, detail, cards,
+  tickets,
   now,
   onOpen,
   onGoTo,
 }: {
   agent: StandingAgent
+  tickets?: LinearTicket[]
   cards?: AgentCards
   summary: Summary
   inspect?(row: Summary): void
@@ -195,8 +199,9 @@ export const AgentRow = memo(function AgentRow({
             : agent.schedule ? <span>{STANDING_SOURCES[agent.source].name}</span> : null}
           {onDraft && canMigrate(agent) && <Migrate item={agent} onDraft={onDraft} />}
         </div>
-        {(agent.session || (!detail && (latest || folds))) && <div className={styles.sessionBar}>
+        {(agent.session || !!tickets?.length || (!detail && (latest || folds))) && <div className={styles.sessionBar}>
           {folds && <FoldToggle text="Recent runs" open={open} onToggle={toggle} aria-label={`Runs of ${agent.name}`} />}
+          <TicketChip tickets={tickets} />
           {agent.session ? <button className={styles.latest} aria-label={`Go to ${agent.name}`} onClick={() => onGoTo({ ref: agent.session! })}>
             Open session <ArrowRight size={13} />
           </button> : latest && <button className={styles.latest} data-card-action="latest" disabled={busy} onClick={() => void run(() => onOpen(agent.key, latest.id))}>
@@ -239,9 +244,10 @@ export function ProviderMark({ provider }: Pick<StandingAgent, 'provider'>) {
   )
 }
 
-export const RunningRow = memo(function RunningRow({ job, managed, now, onGoTo, onDraft, onViewShift }: {
+export const RunningRow = memo(function RunningRow({ job, managed, tickets, now, onGoTo, onDraft, onViewShift }: {
   job: RunningJob
   managed?: boolean
+  tickets?: LinearTicket[]
   now: number
   onGoTo(job: RunningJob): void
   onDraft?: DraftMigration
@@ -258,9 +264,12 @@ export const RunningRow = memo(function RunningRow({ job, managed, now, onGoTo, 
         <ProviderMark provider={job.provider} />
         <GoToButton label={`Go to session ${job.session}`} onClick={() => onGoTo(job)} />
       </div>
-      <button type="button" className={styles.session} title={job.session} onClick={() => onGoTo(job)}>
-        {job.session}
-      </button>
+      <div className={styles.jobSession}>
+        <TicketChip tickets={tickets} />
+        <button type="button" className={styles.session} title={job.session} onClick={() => onGoTo(job)}>
+          {job.session}
+        </button>
+      </div>
       <div className={styles.details}>
         {shift ? (
           <span className={styles.result}>

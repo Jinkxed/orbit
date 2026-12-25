@@ -22,11 +22,11 @@ import { httpUrl, isEvidenceUrl } from '../../shared/urls'
 import { parseJsonObject } from '../jsonl'
 import { isoAt } from '../outside/thread/tail'
 import { addArtifactResult, artifactCall, namesArtifactTool, noArtifactFinds, type ArtifactCall, type ArtifactFinds } from './claudeArtifacts'
+import { linearResultText } from './linearResultText'
 import { addRoutineResult, noRoutineFinds, ROUTINE_TOOL_MARK, routineCall, type RoutineCall, type RoutineFinds } from './routines'
 
 
-/** How long an unanswered call holds the read offset: a call still running gets its result read next pass, while a
- *  call that never got one (a crash, a killed session) stops holding the record back. */
+/** How long to hold an unanswered call or match a compact creation with its verified URL. */
 export const PENDING_HOLD_MS = 15 * 60_000
 
 /** How much of a title and of a status is kept. */
@@ -53,6 +53,25 @@ const LINEAR_TOOLS = ['save_issue', 'create_issue', 'update_issue', 'get_issue',
 
 /** Text every LINEAR_TOOLS name contains: a line or script without it calls none of them. */
 const LINEAR_TOOL_MARK = '_issue'
+const CODEX_LINEAR_TOOL_MARK = /linear_(?:createissue|retrieveentities)|CreateIssue|RetrieveEntities/
+
+type CodexLinearTool = 'create' | 'retrieve'
+
+const codexLinearNamespace = (namespace: unknown): boolean =>
+  namespace == null || namespace === '' || namespace === 'linear' ||
+  namespace === 'mcp__codex_apps' || namespace === 'mcp__codex_apps__linear'
+
+function codexLinearTool(name: string, namespace?: unknown): CodexLinearTool | undefined {
+  if (!codexLinearNamespace(namespace)) return
+  switch (name) {
+    case 'mcp__codex_apps__linear_createissue':
+    case 'linear.CreateIssue': return 'create'
+    case 'mcp__codex_apps__linear_retrieveentities':
+    case 'linear.RetrieveEntities': return 'retrieve'
+    case 'CreateIssue': return namespace === 'linear' ? 'create' : undefined
+    case 'RetrieveEntities': return namespace === 'linear' ? 'retrieve' : undefined
+  }
+}
 
 /** The tool's name without its MCP server: the segment after the last `__` (the server may be a UUID), or the whole
  *  name when it has none (a Codex call naming its server in `namespace`). A leading `linear_` goes too: Codex's apps
@@ -107,14 +126,32 @@ interface FoundIssue {
   uuid: string | null
 }
 
-/** An issue with a ticket id and a title. Its url may be missing (get_issue and list_issues carry none), but one that
- *  is present must be the issue's linear.app page, or the whole issue is dropped. */
-function toFound(v: unknown): FoundIssue | null {
-  if (!isRecord(v)) return null
+/** An identifier and its linear.app page, when supplied. Current connector records also carry a stable issue ID. */
+function issueEvidence(v: Record<string, unknown>, tool?: CodexLinearTool) {
   const id = isTicketId(v.identifier) ? v.identifier : isTicketId(v.id) ? v.id : null
-  const title = str(v.title)
   const url = str(v.url)
-  if (!id || !title || (url !== null && !isIssueUrl(url, id))) return null
+  if (!id || (url !== null && !isIssueUrl(url, id))) return null
+  if (tool) {
+    if (v.trashed === true) return null
+    if (v.url != null && (url === null || !/^https:\/\/linear\.app\//i.test(url) || /[\\\s]/.test(url))) return null
+    if ((tool === 'retrieve' || v.entityName !== undefined) && v.entityName !== 'Issue') return null
+    if (v.type != null && v.type !== 'Issue') return null
+    if (v.identifier != null && v.identifier !== id) return null
+    if (v.id != null && v.id !== id && !isUuid(v.id)) return null
+    if (v.uuid != null && (!isUuid(v.uuid) || (isUuid(v.id) && v.id.toLowerCase() !== v.uuid.toLowerCase()))) return null
+  }
+  return {
+    id,
+    url,
+    createdAt: typeof v.createdAt === 'string' ? Date.parse(v.createdAt) : NaN,
+    uuid: tool ? issueUuid(v) ?? null : str(v.uuid) ?? (id === v.id ? null : str(v.id)),
+  }
+}
+
+function toFound(v: Record<string, unknown>, evidence: ReturnType<typeof issueEvidence>, tool?: CodexLinearTool): FoundIssue | null {
+  const title = str(v.title)
+  if (!evidence || !title || (tool && !title.trim())) return null
+  const { id, url, createdAt, uuid } = evidence
   const description = str(v.description)
   return {
     ticket: {
@@ -125,9 +162,8 @@ function toFound(v: unknown): FoundIssue | null {
       ...issueStatus(v),
       updatedAt: isoAt(v.updatedAt),
     },
-    createdAt: typeof v.createdAt === 'string' ? Date.parse(v.createdAt) : NaN,
-    // Linear's own id: `uuid` in the connector's shape, `id` when that is not the identifier (the API's shape).
-    uuid: str(v.uuid) ?? (id === v.id ? null : str(v.id)),
+    createdAt,
+    uuid,
   }
 }
 
@@ -139,6 +175,16 @@ function toFound(v: unknown): FoundIssue | null {
  */
 export function isToolResultError(value: unknown): boolean {
   return isRecord(value) && (value.isError === true || value.is_error === true)
+}
+
+function failedIssueResult(value: unknown, tool?: CodexLinearTool): boolean {
+  return isToolResultError(value) || (tool !== undefined && isRecord(value) && (
+    (value.isError != null && value.isError !== false) || (value.is_error != null && value.is_error !== false) ||
+    value.success === false ||
+    (!isTicketStateType(value.statusType) && !(value.entityName === 'Issue' && isTicketId(value.identifier)) &&
+      (value.status === 'failed' || value.status === 'rejected' || value.status === 'cancelled')) ||
+    !!value.error || (value.errors != null && (!Array.isArray(value.errors) || value.errors.length > 0))
+  ))
 }
 
 function issueItems(value: unknown, depth: number): unknown[] {
@@ -169,8 +215,87 @@ export function issueRecords(value: unknown): Record<string, unknown>[] {
 
 function foundInResult(value: unknown): FoundIssue[] {
   return issueRecords(value)
-    .map(toFound)
+    .map((item) => toFound(item, issueEvidence(item)))
     .filter((f): f is FoundIssue => f !== null)
+}
+
+const wrapsResult = (value: Record<string, unknown>): boolean =>
+  value.content != null || value.text != null || value.output != null || value.structuredContent != null
+
+function codexIssuePayload(value: unknown, tool: CodexLinearTool): Record<string, unknown>[] | null {
+  let items = Array.isArray(value) ? value : [value]
+  if (isRecord(value)) {
+    if (failedIssueResult(value, tool) || wrapsResult(value)) return null
+    const keys = ['issue', 'entities', 'issues', 'nodes'].filter((key) => Object.hasOwn(value, key))
+    if (keys.length > 1) return null
+    if (keys.length === 1) {
+      if (value.id != null || value.identifier != null || value.uuid != null) return null
+      const [key] = keys
+      if (key === 'issue' && tool === 'create') items = [value.issue]
+      else if (key !== 'issue' && (key !== 'entities' || tool === 'retrieve') && Array.isArray(value[key])) items = value[key]
+      else return null
+    }
+  }
+  return items.every((item): item is Record<string, unknown> =>
+    isRecord(item) && !failedIssueResult(item, tool) && !wrapsResult(item) &&
+    (isTicketId(item.identifier) || isTicketId(item.id) || isUuid(item.id) || isUuid(item.uuid))) ? items : null
+}
+
+/** Compare only identity and links. The structured representation owns the ticket's other fields. */
+function agreesWithText(structured: Record<string, unknown>[], text: Record<string, unknown>[]): boolean {
+  if (structured.length !== text.length) return false
+  const key = (item: Record<string, unknown>): string | null => {
+    const kind = item.entityName ?? item.type ?? 'Issue'
+    if (kind !== 'Issue') return JSON.stringify([kind, item.id, item.identifier])
+    const evidence = issueEvidence(item, 'create')
+    return evidence && JSON.stringify([kind, evidence.id, evidence.uuid])
+  }
+  const byKey = new Map(structured.map((item) => [key(item), item]))
+  if (byKey.has(null) || byKey.size !== structured.length) return false
+  for (const display of text) {
+    const id = key(display)
+    const item = byKey.get(id)
+    if (!item || (item.url != null && display.url != null && item.url !== display.url)) return false
+    byKey.delete(id)
+  }
+  return byKey.size === 0
+}
+
+/** Undefined is unstructured display prose. Null is a malformed, ambiguous or failed result. */
+function codexIssueRecords(value: unknown, tool: CodexLinearTool, depth: number): Record<string, unknown>[] | null | undefined {
+  if (depth < 0) return null
+  if (typeof value === 'string') {
+    const parsed = parseJsonObject<unknown>(value) ?? linearResultText(value)
+    if (parsed === null) return null
+    if (!parsed) {
+      const failed = /^\s*(?:error\b|failed\b|failure\b|write refused\b|access denied\b|permission denied\b|could not\b)/i.test(value) ||
+        /^[ \t]*(?:(?:isError|is_error):[ \t]*true\b|success:[ \t]*false\b|errors?:)/im.test(value)
+      return failed ? null : undefined
+    }
+    value = parsed
+  }
+  if (failedIssueResult(value, tool)) return null
+  if (Array.isArray(value) && value.some((block) => isRecord(block) && ('text' in block || block.type === 'text' || block.type === 'input_text'))) {
+    return value.length === 1 ? codexIssueRecords(value[0], tool, depth - 1) : null
+  }
+  if (!isRecord(value)) return codexIssuePayload(value, tool)
+  const { text, content, output, structuredContent } = value
+  if (wrapsResult(value)) {
+    if (value.id != null || value.identifier != null || value.uuid != null || value.issue != null || value.entities != null) return null
+    if (text != null) {
+      if (content != null || output != null || structuredContent != null || typeof text !== 'string' ||
+          (value.type != null && value.type !== 'text' && value.type !== 'input_text')) return null
+      return codexIssueRecords(text, tool, depth - 1)
+    }
+    if (content != null && output != null) return null
+    const display = content ?? output
+    if (structuredContent == null) return codexIssueRecords(display, tool, depth - 1)
+    const structured = codexIssuePayload(structuredContent, tool)
+    if (!structured || display == null || (Array.isArray(display) && display.length === 0)) return structured
+    const companion = codexIssueRecords(display, tool, depth - 1)
+    return companion === undefined || (companion && agreesWithText(structured, companion)) ? structured : null
+  }
+  return codexIssuePayload(value, tool)
 }
 
 /** Issues in one tool result's text (issueItems lists the shapes read). */
@@ -272,6 +397,29 @@ function scriptCreates(source: string): boolean {
   return false
 }
 
+/** Accept simple forwarding of one Codex connector result. With arbitrary scripts, printed data cannot be attributed to a call. */
+function codexLinearExec(source: string): CodexLinearTool | undefined {
+  const script = withoutComments(source).trim()
+  const start = /^(?:text\s*\(\s*|const\s+(\w+)\s*=\s*)await\s+tools(?:\.([\w.]+)|\[\s*"([\w.]+)"\s*\]|\[\s*'([\w.]+)'\s*\])\s*\(/.exec(script)
+  if (!start) return
+  const [, binding, member, doubleQuoted, singleQuoted] = start
+  const tool = codexLinearTool(member ?? doubleQuoted ?? singleQuoted)
+  if (!tool) return
+  let depth = 1
+  for (let i = start[0].length; i < script.length; i++) {
+    const c = script[i]
+    if (isQuote(c)) i = stringEnd(script, i)
+    else if (c === '(') depth++
+    else if (c === ')' && --depth === 0) {
+      const suffix = script.slice(i + 1)
+      const forwards = binding
+        ? /^\s*(?:;|\n)\s*text\s*\(\s*(\w+)\s*\)\s*;?$/.exec(suffix)?.[1] === binding
+        : /^\s*\)\s*;?$/.test(suffix)
+      return forwards ? tool : undefined
+    }
+  }
+}
+
 interface PendingCall {
   /** The call may create an issue: a creating tool call, or an exec script calling a create tool. */
   creates: boolean
@@ -279,12 +427,45 @@ interface PendingCall {
   routine?: RoutineCall
   /** An artifact call: its result names a published artifact, not issues. */
   artifact?: ArtifactCall
-  /** A Codex exec call's script: its output's issues count as created only by the exec rule (see callCreated). */
+  /** A current Codex Linear tool, with a result attributed to this call. */
+  linear?: CodexLinearTool
+  /** Arguments to a direct creation call, checked only to exclude echoed identities. */
+  input?: string
+  /** A Codex exec call's script, used to rule out echoed issue identifiers. */
   script?: string
   start: number
   /** The call line's timestamp in ms; NaN when the line had none. */
   at: number
 }
+
+export interface TicketReaderState {
+  receipts?: CompactCreation[]
+  /** Replayed calls before a Codex fork's own creation belong to its parent. */
+  forkAt?: number
+  /** Older forks replay a foreign session header without an explicit fork time. */
+  inherited?: true
+}
+
+interface CompactCreation {
+  id: string
+  /** Competing receipts for one key leave it ambiguous. */
+  uuid: string | null
+  createdAt: number | null
+  start: number
+  at: number
+}
+
+function asFound(found: FoundIssue, at: number, creationAt = at): Found {
+  return {
+    ticket: found.ticket,
+    at: Number.isNaN(at) ? null : at,
+    createdAt: Number.isNaN(found.createdAt) ? (Number.isNaN(creationAt) ? null : creationAt) : found.createdAt,
+    ...(isUuid(found.uuid) ? { uuid: found.uuid.toLowerCase() } : {}),
+  }
+}
+
+const createdNear = (createdAt: number, at: number): boolean =>
+  createdAt >= at - EXEC_CREATED_BEFORE_MS && createdAt <= at + EXEC_CREATED_AFTER_MS
 
 /**
  * Whether the call created this issue of its result. A tool call did when it creates. An exec script did when it calls
@@ -296,13 +477,15 @@ function callCreated({ creates, script }: PendingCall, found: FoundIssue, at: nu
   return (
     !namesId(script, found.ticket.id) &&
     !(found.uuid !== null && script.includes(found.uuid)) &&
-    found.createdAt >= at - EXEC_CREATED_BEFORE_MS &&
-    found.createdAt <= at + EXEC_CREATED_AFTER_MS
+    createdNear(found.createdAt, at)
   )
 }
 
 export class ToolCallLineReader {
   private readonly pending = new Map<string, PendingCall>()
+  private readonly compact = new Map<string, CompactCreation>()
+  private forkAt?: number
+  private inherited = false
   private readonly created: Found[] = []
   private readonly seen: Found[] = []
   private readonly routines: RoutineFinds = noRoutineFinds()
@@ -316,7 +499,30 @@ export class ToolCallLineReader {
     private readonly provider: Provider,
     private readonly now: () => number = Date.now,
     private readonly nativeRef?: string,
-  ) {}
+    state?: TicketReaderState,
+  ) {
+    if (provider === 'codex' && typeof state?.forkAt === 'number' && Number.isFinite(state.forkAt)) this.forkAt = state.forkAt
+    this.inherited = provider === 'codex' && state?.inherited === true
+    if (provider === 'codex' && Array.isArray(state?.receipts)) {
+      for (const row of state.receipts) {
+        if (row && isTicketId(row.id) && (row.uuid === null || isUuid(row.uuid)) && Number.isFinite(row.at) &&
+            Number.isSafeInteger(row.start) && (row.createdAt === null || Number.isFinite(row.createdAt))) this.compact.set(row.id, row)
+      }
+    }
+  }
+
+  /** Save only IDs and positions, never the call or result. A cut read can still meet a historical lookup. */
+  stateAt(next: number, cut: boolean): TicketReaderState | undefined {
+    if (!this.compact.size && this.forkAt === undefined && !this.inherited) return
+    const state: TicketReaderState = {}
+    if (this.forkAt !== undefined) state.forkAt = this.forkAt
+    if (this.inherited) state.inherited = true
+    const cutoff = this.now() - PENDING_HOLD_MS
+    for (const row of this.compact.values()) {
+      if (row.start < next && (cut || row.at >= cutoff)) (state.receipts ??= []).push(row)
+    }
+    return state.receipts || state.inherited || state.forkAt !== undefined ? state : undefined
+  }
 
   /** One whole line of the record, starting at byte offset `start`. Never throws. */
   feed(line: string, start: number): void {
@@ -347,10 +553,9 @@ export class ToolCallLineReader {
   }
 
   /**
-   * Where the next read must start: `end`, or the start of the earliest call of interest still waiting for its result when
-   * that call's line timestamp is within PENDING_HOLD_MS of now. `more`: the read stopped before the record's end, so
-   * any waiting call is held whatever its age (its result is still ahead), unless it is at `from`, where holding would
-   * read the same window again.
+   * Where the next read must start: `end`, or the earliest call still waiting for its result
+   * within PENDING_HOLD_MS. On a cut-short read (`more`), hold it whatever its age unless it is at `from`, where
+   * holding it would read the same window again.
    */
   resumeAt(end: number, more?: { from: number }): number {
     const cutoff = this.now() - PENDING_HOLD_MS
@@ -365,6 +570,10 @@ export class ToolCallLineReader {
   /** Cheap prefilter: a Linear tool name, RemoteTrigger or an artifact tool (a call), or a waiting call's id (its result). */
   private worthParsing(line: string): boolean {
     if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK) || namesArtifactTool(line)) return true
+    if (this.provider === 'codex') {
+      if (line.includes('"session_meta"') || (this.inherited && line.includes('"thread_id"'))) return true
+      if ((line.includes('"function_call"') || line.includes('"custom_tool_call"')) && CODEX_LINEAR_TOOL_MARK.test(line)) return true
+    }
     for (const id of this.pending.keys()) if (line.includes(id)) return true
     return false
   }
@@ -383,16 +592,44 @@ export class ToolCallLineReader {
 
   private feedCodex(obj: Record<string, unknown>, start: number, at: number): void {
     const payload = obj.payload
-    if (obj.type !== 'response_item' || !isRecord(payload)) return
-    if (payload.type === 'function_call') this.call(payload.call_id, payload.name, payload.arguments, start, at)
+    if (!isRecord(payload)) return
+    if (obj.type === 'session_meta' && this.nativeRef && typeof payload.id === 'string') {
+      this.inherited = payload.id !== this.nativeRef && this.forkAt === undefined
+      if (payload.id === this.nativeRef && (payload.parent_thread_id || payload.forked_from_id)) {
+        const created = typeof payload.timestamp === 'string' ? Date.parse(payload.timestamp) : at
+        if (Number.isFinite(created)) this.forkAt = created
+      }
+      return
+    }
+    if (this.inherited) {
+      // An explicit local thread record ends an undated parent's replay.
+      if (!this.nativeRef || payload.thread_id !== this.nativeRef) return
+      this.inherited = false
+    }
+    if (obj.type !== 'response_item' || (this.forkAt !== undefined && at < this.forkAt) ||
+        (this.nativeRef && payload.thread_id && payload.thread_id !== this.nativeRef)) return
+    // A second call using the same ID makes the first call's evidence ambiguous.
+    if ((payload.type === 'function_call' || payload.type === 'custom_tool_call') &&
+        typeof payload.call_id === 'string' && this.pending.delete(payload.call_id)) return
+    if (payload.type === 'function_call') this.call(payload.call_id, payload.name, payload.arguments, start, at, payload.namespace)
     else if (payload.type === 'custom_tool_call' && payload.name === 'exec') this.execCall(payload.call_id, payload.input, start, at)
     else if (payload.type === 'function_call_output' || payload.type === 'custom_tool_call_output') {
-      this.result(payload.call_id, payload.output, at, this.nativeRef ?? null)
+      const call = typeof payload.call_id === 'string' ? this.pending.get(payload.call_id) : undefined
+      const mismatched = call?.linear && ((call.script !== undefined) !== (payload.type === 'custom_tool_call_output') ||
+        (call.script === undefined && !codexLinearNamespace(payload.namespace)) ||
+        (typeof payload.name === 'string' && (call.script ? payload.name !== 'exec' : codexLinearTool(payload.name, payload.namespace ?? 'linear') !== call.linear)))
+      this.result(payload.call_id, payload.output, at, this.nativeRef ?? null, mismatched || failedIssueResult(payload, call?.linear))
     }
   }
 
-  private call(id: unknown, name: unknown, args: unknown, start: number, at: number): void {
+  private call(id: unknown, name: unknown, args: unknown, start: number, at: number, namespace?: unknown): void {
     if (typeof id !== 'string' || !id || typeof name !== 'string') return
+    const linear = this.provider === 'codex' ? codexLinearTool(name, namespace) : undefined
+    if (linear) {
+      const input = linear === 'create' && typeof args === 'string' ? args : undefined
+      this.pending.set(id, { creates: linear === 'create', linear, input, start, at })
+      return
+    }
     const base = baseName(name)
     const routine = routineCall(name, args)
     const artifact = artifactCall(name, args)
@@ -404,7 +641,13 @@ export class ToolCallLineReader {
   /** A Codex exec call: a JS script calling tools as `tools.<name>(...)`. It is of interest when it names a Linear tool
    *  of interest, and may create when it calls a create tool (scriptCreates). */
   private execCall(id: unknown, script: unknown, start: number, at: number): void {
-    if (typeof id !== 'string' || !id || typeof script !== 'string' || !script.includes(LINEAR_TOOL_MARK)) return
+    if (typeof id !== 'string' || !id || typeof script !== 'string') return
+    const linear = CODEX_LINEAR_TOOL_MARK.test(script) ? codexLinearExec(script) : undefined
+    if (linear) {
+      this.pending.set(id, { creates: linear === 'create', linear, script, start, at })
+      return
+    }
+    if (!script.includes(LINEAR_TOOL_MARK)) return
     const bases = [...new Set((script.match(/[\w$]+/g) ?? []).map(baseName))]
     if (!bases.some(isLinearTool)) return
     this.pending.set(id, { creates: scriptCreates(script), script, start, at })
@@ -430,20 +673,82 @@ export class ToolCallLineReader {
       if (!failed && !Number.isNaN(at)) addArtifactResult(call.artifact, resultTexts(content), at, by, this.artifacts)
       return
     }
-    const lineAt = Number.isNaN(at) ? null : at
     if (failed) return
+    if (call.linear) {
+      this.codexLinearResult(call, call.linear, content, at)
+      return
+    }
     for (const found of foundInResult(content)) {
       const creation = callCreated(call, found, at)
-      const createdAt = Number.isNaN(found.createdAt) ? null : found.createdAt
-      const item: Found = {
-        ticket: found.ticket,
-        at: lineAt,
-        createdAt: createdAt ?? lineAt,
-        ...(isUuid(found.uuid) ? { uuid: found.uuid.toLowerCase() } : {}),
+      if (!creation || foreign) this.seen.push(asFound(found, at))
+      else if (found.ticket.url !== null) this.created.push(asFound(found, at))
+    }
+  }
+
+  private codexLinearResult(call: PendingCall, tool: CodexLinearTool, content: unknown, at: number): void {
+    if (call.script && Array.isArray(content)) {
+      const first = content[0]
+      if (isRecord(first) && !failedIssueResult(first, tool) && typeof first.text === 'string' &&
+          /^Script completed\r?\nWall time [^\r\n]+\r?\nOutput:\r?\n?$/.test(first.text)) content = content.slice(1)
+    }
+    const records = codexIssueRecords(content, tool, UNWRAP_DEPTH + 1)
+    if (!records) return
+    if (tool === 'create') {
+      if (records.length !== 1) return
+      const evidence = issueEvidence(records[0], tool)
+      if (!evidence) return
+      const { id, url, uuid, createdAt } = evidence
+      const input = call.script ?? call.input
+      if (input && (namesId(input, id) || (uuid && input.toLowerCase().includes(uuid)))) return
+      if (!Number.isNaN(createdAt) && !Number.isNaN(at) && !createdNear(createdAt, at)) return
+      if (url !== null) {
+        const found = toFound(records[0], evidence, tool)
+        if (found) this.created.push(asFound(found, at))
+      } else if (uuid && !Number.isNaN(at)) {
+        const prior = this.compact.get(id)
+        // An unanswered call can rewind between the two receipts. Keep the first position
+        // so replaying only the second cannot turn an ambiguous key into a match.
+        const conflict = prior && at <= prior.at + PENDING_HOLD_MS
+        this.compact.set(id, {
+          id, uuid: conflict ? null : uuid, createdAt: Number.isFinite(createdAt) ? createdAt : null,
+          start: conflict ? Math.min(prior.start, call.start) : call.start, at,
+        })
       }
-      if (!creation || foreign) this.seen.push(item)
-      // A creation's result always carries the issue's page; one without it is not trusted as a ticket.
-      else if (found.ticket.url !== null) this.created.push(item)
+      return
+    }
+
+    const counts = new Map<string, number>()
+    for (const record of records) {
+      if (record.entityName !== 'Issue' && record.type !== 'Issue') continue
+      const id = isTicketId(record.identifier) ? record.identifier : isTicketId(record.id) ? record.id : null
+      const uuid = issueUuid(record)
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
+      if (uuid) counts.set(uuid, (counts.get(uuid) ?? 0) + 1)
+    }
+    for (const record of records) {
+      const found = toFound(record, issueEvidence(record, tool), tool)
+      if (!found) continue
+      const { id, url } = found.ticket
+      const { uuid } = found
+      if (counts.get(id) !== 1 || (uuid && counts.get(uuid) !== 1)) continue
+      let receipt = this.compact.get(id)
+      // A changed key needs explicit move evidence, not just a different identifier.
+      if (!receipt && uuid && Array.isArray(record.previousIdentifiers)) {
+        const prior = record.previousIdentifiers.flatMap(key => isTicketId(key) ? this.compact.get(key) ?? [] : [])
+        if (prior.length === 1) receipt = prior[0]
+      }
+      // A competing UUID cannot claim a key for which this read has creation evidence.
+      if (receipt && (!receipt.uuid || uuid !== receipt.uuid)) continue
+      if (!url) {
+        if (uuid) this.seen.push({ ...asFound(found, at), onlyIfKnown: true })
+        continue
+      }
+      const createdAt = Number.isNaN(found.createdAt) ? receipt?.createdAt ?? NaN : found.createdAt
+      if (receipt && at >= receipt.at && at <= receipt.at + PENDING_HOLD_MS &&
+          (Number.isNaN(createdAt) || createdNear(createdAt, receipt.at))) {
+        this.compact.delete(receipt.id)
+        this.created.push(asFound({ ...found, createdAt }, at, receipt.at))
+      } else this.seen.push(asFound(found, at))
     }
   }
 }

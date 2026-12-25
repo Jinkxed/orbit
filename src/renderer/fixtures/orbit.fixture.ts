@@ -22,6 +22,7 @@ import { addToolCall, checkSessionTitle, FORK_INTO_DOT, FORK_MID_TURN, FORK_UNRE
 import type { TaskStep } from '../../shared/taskList'
 import type { GitProgress } from '../../shared/git'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
+import type { DraftList, PortableBridge } from '../../shared/portableAgents'
 import type { ChildDefaults, HeldReply, SessionRef, SessionThread, Thread, ThreadItem } from '../../shared/thread'
 import { isActive, openKinds, runWaitingReason } from '../../shared/status'
 import { describePending } from '../../shared/pendingPrompt'
@@ -247,6 +248,8 @@ export interface FixtureSeed {
   runJobs?: Record<string, BackgroundJob[]>
   /** Runs' cost as main puts it on their rows and threads, by run id; absent: none read. */
   runCosts?: Record<string, SessionCost>
+  /** Tickets attached to Orbit runs, by run id. */
+  runTickets?: Record<string, LinearTicket[]>
   /** Outside sessions' task lists, by outside id, as their records leave them. */
   taskLists?: Record<string, TaskStep[]>
   /** Runs Chad marked done: run id to ISO time. */
@@ -302,6 +305,8 @@ export interface FixtureSeed {
   usage?: UsageSnapshot
   /** Standing agents and unreadable sources, in main's order, as standing.list returns them; absent: none. */
   standing?: StandingList
+  /** A read-only managed agent list for the browser preview. */
+  agentDrafts?: DraftList
   /** Published sites and unreadable sources, in main's order (newest updated first), as sites.list returns them; absent: none. */
   sites?: SiteList
   /** Chad's groups of sites, as sites.layout returns them; absent: none. */
@@ -807,6 +812,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       cardKey: sessionCardKey(r.provider, r.nativeRef, r.id),
       ...(seed.runJobs?.[r.id]?.length ? { jobs: clone(seed.runJobs[r.id]!) } : {}),
       ...(seed.runCosts?.[r.id] ? { cost: clone(seed.runCosts[r.id]!) } : {}),
+      ...(seed.runTickets?.[r.id]?.length ? { tickets: clone(seed.runTickets[r.id]!) } : {}),
       // As main's routeField: a run on a routed model (OpenRouter's) carries the route for its mark.
       ...(route ? { route } : {}),
       // As main's shiftLinks: an item's own session, and the thread it was added from, carry its run's link.
@@ -934,6 +940,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         opensIn: row.opensIn,
         resumeCommand: row.resumeCommand,
         ...(row.cost ? { cost: clone(row.cost) } : {}),
+        ...(row.tickets ? { tickets: row.tickets } : {}),
         reply: { mode: 'continue', message: null },
         held: [],
         shells: [],
@@ -1066,6 +1073,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       rollback: async () => [],
       remove: async () => [],
     },
+    ...(seed.agentDrafts ? { portable: readonlyAgents(seed.agentDrafts) } : {}),
     fixture: true,
     inApplications: true,
     // Every word as a case-insensitive substring, like the real index; dismissed decisions are left out.
@@ -2467,11 +2475,59 @@ export function withOpenRouterPreview(seed: FixtureSeed, name: string | null, no
 }
 
 /** The seed with a preview's agents and settings in place of its own preferred agent; unchanged for an unknown name. */
-export function withAgentPreview(seed: FixtureSeed, name: string | null): FixtureSeed {
+export function withAgentPreview(seed: FixtureSeed, name: string | null, now = Date.now()): FixtureSeed {
+  if (name === 'tickets') return withAgentTickets(seed, now)
   const preview = name ? AGENT_PREVIEWS[name] : undefined
   if (!preview) return seed
   const { [AGENT_PREFERRED_KEY]: _preferred, ...settings } = seed.settings ?? {}
   return { ...seed, agents: preview.agents, settings: { ...settings, ...preview.settings } }
+}
+
+function readonlyAgents(data: DraftList): PortableBridge {
+  const unavailable = async () => { throw new Error('Agent editing is unavailable in this preview') }
+  return {
+    list: async ids => clone(ids ? {
+      ...data,
+      drafts: data.drafts.filter(draft => ids.includes(draft.id)),
+      portfolio: Object.fromEntries(Object.entries(data.portfolio ?? {}).filter(([id]) => ids.includes(id))),
+    } : data),
+    history: async id => clone(data.drafts.filter(draft => draft.id === id)),
+    save: unavailable, archive: unavailable, generate: unavailable, preview: unavailable,
+    exportFile: unavailable, importFile: unavailable, openHost: unavailable,
+  }
+}
+
+/** Agents Overview with tickets on a current managed session, a previous session, and an outside session. */
+function withAgentTickets(seed: FixtureSeed, now: number): FixtureSeed {
+  const at = new Date(now).toISOString()
+  const id = 'maintenance'
+  const history = ['l2', 'd2'].map((runId, i) => ({
+    id: runId, runId, at: now - i * 60_000, trigger: 'scheduled' as const, outcome: 'completed' as const,
+    sessionLink: null, activeMs: 100_000, costUsd: 0.05,
+  }))
+  const lastRun: AgentRun = { id: 'fixture-o8', at, result: 'ok', opens: true }
+  const external: StandingAgent = {
+    key: 'codex-app:reconcile', name: 'Billing reconciliation', provider: 'codex', source: 'codex-app',
+    state: 'done', schedule: '30 6 * * 1-5', enabled: true, nextRunAt: null, lastRun, runs: [lastRun],
+    opens: true, freshness: { kind: 'live' },
+  }
+  return {
+    ...seed,
+    settings: { ...seed.settings, 'ui.selected': 'agents' },
+    standing: { agents: [external, ...(seed.standing?.agents ?? [])], problems: seed.standing?.problems ?? [] },
+    outside: seed.outside?.map(row => row.id === 'o8' ? { ...row, lastTurn: 'completed', processRunning: false, step: undefined } : row),
+    runTickets: {
+      ...seed.runTickets,
+      l2: [linearTicket('DEMO-41', 'Check dark mode contrast', 'started', 'In Progress', null)],
+      d2: [linearTicket('DEMO-42', 'Verify the velocity chart totals', 'completed', 'Done', null)],
+    },
+    agentDrafts: {
+      drafts: [{ id, updatedAt: at, revision: 1, definition: { schemaVersion: 2, name: 'Product maintenance', instructions: 'Check recent product fixes.' } }],
+      localSchedules: { [id]: null },
+      portfolio: { [id]: { folder: '~/work/docs-site', provider: 'codex', history } },
+      model: null, problems: [],
+    },
+  }
 }
 
 /**

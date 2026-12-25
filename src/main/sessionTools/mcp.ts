@@ -94,7 +94,7 @@ export const INSTRUCTIONS =
   "on its own, the sessions on this session's card and those in its folders; any other only when the user names it in their message this turn, by its link or its title. " +
   'Use only native orbit:// session links returned by Orbit. Link confirmed task sources. Otherwise give the task title as plain text. Show each file as a Markdown link to its absolute path: Orbit shows linked images in the thread. ' +
   `Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
-  'Use this provider’s tools for authorized ticket writes. ' +
+  'Use this provider’s tools for authorized ticket writes. Omit `estimate` on routine Linear writes. ' +
   `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or unattended work finishes, fails or needs them. ` +
   'List and read managed agents first. Use projectFolder. Apply only explicit requests or composer approvals. Verify results. ' +
   // An Antigravity resume may retain the original instructions without the original tools.

@@ -1021,6 +1021,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         standing={orbit.standing}
                         errors={orbit.standingErrors}
                         byRun={byRun}
+                        outsideRow={projection.sourceOutside}
+                        byCard={projection.byCard}
                         managedWork={managedWork}
                         managedList={managedList}
                         running={running}

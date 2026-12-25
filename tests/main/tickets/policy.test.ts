@@ -102,6 +102,8 @@ describe('Tracker policy', () => {
     const refusal = runTrackerGuidance(db, child.id)
     expect(refusal).toContain('Recorded operation: project change')
     expect(refusal).toContain('stop the tracker operation')
+    expect(refusal).toContain('Do not ask for approval again or retry through another tool, identity or destination.')
+    expect(refusal).not.toContain('omit the optional `estimate` field')
     expect(refusal).not.toContain('ALLOW:')
     db.prepare('UPDATE tracker_provider_refusals SET operation = ?').run('untrusted payload')
     expect(runTrackerGuidance(db, child.id)).not.toContain('untrusted')
@@ -543,7 +545,7 @@ describe('Ticket workflow preferences', () => {
     expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).toContain('Exclude completion from requests for standing project approval.')
   })
 
-  it.each(['claude', 'gemini'] as const)('returns live preferences through the tracker permissions tool for %s', async (provider) => {
+  it.each(['claude', 'gemini'] as const)('returns live preferences and Linear estimate guidance through MCP for %s', async (provider) => {
     const active = fixtureRun({ provider, nativeRef: 'tracker-preferences' })
     const noop = async () => ''
     const handlers = {
@@ -551,9 +553,20 @@ describe('Ticket workflow preferences', () => {
       trackerPolicy: (runId: string) => runTrackerGuidance(db, runId), live: async () => true,
     }
     const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: TRACKER_POLICY_TOOL, arguments: {} } }
+    saveTrackerPolicy(db, scope, project)
     setSetting(db, 'tickets.mode', 'requested')
-    expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('explicitly requests the ticket action') }] } })
+    const reply = await answerMcp(active.id, request, handlers, '0')
+    for (const text of [
+      'omit the optional `estimate` field entirely on the first attempt',
+      'team estimates are disabled or unknown',
+      'even if a template or workspace convention calls for it',
+      'Never guess estimates or send the field',
+      'use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL',
+      'Never copy session_cost output or post cost estimates to a tracker',
+      'explicitly requests the ticket action',
+    ]) expect(reply).toMatchObject({ result: { content: [{ text: expect.stringContaining(text) }] } })
     setSetting(db, 'tickets.mode', 'off')
+    expect(runTrackerGuidance(db, active.id)).not.toContain('use an authorized lookup')
     expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('DENY: Create tickets, Update tickets, Comment on tickets, Complete tickets') }] } })
     recordTrackerRefusal(db, provider, active.nativeRef!)
     expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('Project approval cannot clear a provider refusal') }] } })

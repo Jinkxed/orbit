@@ -109,6 +109,8 @@ export function createBoardProjection(now: number, visible: boolean) {
     managed: families.managed,
     background: background as Pick<typeof background, 'count' | 'revision' | 'has' | 'details'>,
     source: rows.source,
+    sourceOutside: rows.sourceOutside,
+    byCard: rows.byCard,
     sourceRun: rows.sourceRun,
     sessionName(link: OrbitLink) {
       const row = rows.byCard.get(sessionCardKey(link.provider, link.ref))

@@ -42,11 +42,15 @@ function normalize(data: unknown, read: ManagedRead, rows: string | undefined, s
   let more = false
   if (read.pageSize) {
     const { page, totalCount } = data
-    if (!isRecord(page) || page.offset !== skip || page.count !== items.length || items.length > read.pageSize ||
-        typeof totalCount !== 'number' || !Number.isSafeInteger(totalCount) || totalCount < skip + items.length) {
+    if (!isRecord(page) || page.offset !== skip || page.count !== items.length || items.length > read.pageSize) {
       throw new Error('Incomplete provider page')
     }
-    more = skip + items.length < totalCount
+    const end = skip + items.length
+    if (totalCount === undefined && typeof page.hasMore === 'boolean') more = page.hasMore
+    else if (typeof totalCount === 'number' && Number.isSafeInteger(totalCount) && totalCount >= end) {
+      more = end < totalCount
+      if (page.hasMore !== undefined && page.hasMore !== more) throw new Error('Conflicting provider page')
+    } else throw new Error('Missing provider page boundary')
     if (more && !items.length) throw new Error('Empty continuation')
   }
   const visible = read.excludeArchived ? items.filter(item => {
@@ -99,6 +103,14 @@ export function managedReads(client: Client, config: ConnectorProfile, signal: A
   }
 }
 
+export function managedTools(config: ConnectorProfile) {
+  const tools = new Set([config.claude!.tool])
+  for (const op of config.operations) for (const variant of op.variants) {
+    if (variant.claude) tools.add(variant.claude.tool)
+  }
+  return tools
+}
+
 export function claudeConnector(binary: () => Promise<string | null>, waitForView: (signal: AbortSignal) => Promise<void>): typeof createConnector {
   return (_, signal, config, check) => createConnector(binary, signal, config, check, async stop => {
     const provider = config.claude
@@ -106,10 +118,7 @@ export function claudeConnector(binary: () => Promise<string | null>, waitForVie
     const bin = await binary()
     check?.()
     if (!bin) throw new AccessError('unavailable', 'unavailable')
-    const tools = new Set([provider.tool])
-    for (const op of config.operations) for (const variant of op.variants) {
-      if (variant.claude) tools.add(variant.claude.tool)
-    }
+    const tools = managedTools(config)
     const client = await openManagedClaude(bin, stop, provider.endpoint, [...tools], () => waitForView(stop)).catch(error => {
       if (error instanceof Error && error.message === 'unavailable') throw new AccessError('unavailable', 'unavailable')
       throw new ReadDenied()

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Agents } from '../../src/renderer/agents/Agents'
 import type { AgentsProps } from '../../src/renderer/agents/Agents'
 import { managedActivity, liveRunningAgents, runningNow } from '../../src/renderer/agents/running'
@@ -7,7 +7,8 @@ import type { RunningJob } from '../../src/renderer/agents/running'
 import { sessionFamilies } from '../../src/shared/outside'
 import { nextWords } from '../../src/renderer/agents/words'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed, sampleStanding } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, sampleStanding, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
+import * as ticketChip from '../../src/renderer/board/TicketChip'
 import * as overview from '../../src/renderer/agents/overview'
 import * as jobs from '../../src/shared/jobs'
 import { jobLabel } from '../../src/shared/jobs'
@@ -363,6 +364,7 @@ describe('Agents', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Orbit: agents tab gate' }))
     expect(props.onGoTo).toHaveBeenCalledTimes(2)
     expect(props.onGoTo).toHaveBeenCalledWith(j)
+    expect(within(row).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
   })
 
   it('the ChatGPT dot is marked as a cloud agent, says where it stands, and goes to its session in Orbit rather than opening an app', () => {
@@ -379,11 +381,20 @@ describe('Agents', () => {
       runs: [latest],
       session: { type: 'run', id: 'dot-pip' },
     })
-    const props = renderAgents({ onDraft: vi.fn(), standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] } })
+    const session = outsideRow({
+      id: 'dot-pip', kind: 'run', provider: 'dot',
+      tickets: [{ id: 'DEMO-43', title: 'Check the morning summary', description: null, url: null, status: null, statusType: null, updatedAt: null }],
+    })
+    const props = renderAgents({
+      onDraft: vi.fn(),
+      standing: { agents: [dot], problems: [{ source: 'dot', message: 'unused' }] },
+      byRun: new Map([[session.id, session]]),
+    })
     expect(rowNames('Running')).toEqual(['Pip'])
     const row = within(region('Running')).getByRole('listitem', { name: 'Pip' })
     expect(within(row).getByRole('img', { name: 'In the cloud' })).toBeVisible()
     expect(row).toHaveTextContent('Running 5m')
+    expect(within(row).getByRole('button', { name: 'Linear ticket DEMO-43, state unknown' })).toBeVisible()
     expect(within(row).queryByRole('button', { name: 'Open Pip' })).not.toBeInTheDocument()
     expect(within(row).queryByRole('button', { name: 'Migrate to Orbit' })).toBeNull()
     fireEvent.click(within(row).getByRole('button', { name: 'Go to Pip' }))
@@ -618,6 +629,28 @@ it('counts live managed families and follows a side session waiting for approval
   expect(within(region('Running')).getByRole('img', { name: 'Orbit Managed' })).toBeVisible()
 })
 
+it('shows the ticket on the managed review target and keeps the parent ticket in session history', () => {
+  const seed = withAgentPreview(sampleSeed(NOW), 'tickets', NOW)
+  const parent = outsideRow({ id: 'l2', kind: 'run', startedByManagedAgent: true, lastActivityAt: ago(1), tickets: seed.runTickets!.l2 })
+  const child = outsideRow({
+    id: 'review', parentId: parent.id, needsYou: true, waitingReason: 'approval', lastActivityAt: ago(1),
+    tickets: seed.runTickets!.d2,
+  })
+  const { onGoTo } = renderAgents({
+    managedList: { list: seed.agentDrafts!, loading: false, attention: {}, refresh: vi.fn() },
+    managedWork: managedActivity(sessionFamilies([parent, child], NOW)),
+    byRun: new Map([[parent.id, parent]]),
+  })
+  const card = within(within(region('Needs you')).getByRole('listitem', { name: 'Product maintenance' }))
+  expect(card.getByRole('button', { name: /Linear ticket DEMO-42/ })).toBeVisible()
+  expect(card.queryByRole('button', { name: /Linear ticket DEMO-41/ })).toBeNull()
+  fireEvent.click(card.getByRole('button', { name: 'Review session' }))
+  expect(onGoTo).toHaveBeenCalledWith({ ref: { type: 'outside', id: 'review' } })
+  fireEvent.click(card.getByRole('button', { name: 'Sessions of Product maintenance' }))
+  const history = within(card.getByRole('list', { name: 'Recent sessions of Product maintenance' }))
+  expect(history.getByRole('button', { name: /Linear ticket DEMO-41/ })).toBeVisible()
+})
+
 describe('liveRunningAgents', () => {
   const list = (...agents: StandingAgent[]): StandingList => ({ agents, problems: [] })
   const runningRun = { id: 'now', at: ago(3), result: 'running' as const, opens: true }
@@ -654,6 +687,86 @@ describe('liveRunningAgents', () => {
 })
 
 describe('the Agents tab in the app', () => {
+  it('opens verified tickets independently of the managed, outside and running session actions', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const seed = withAgentPreview(sampleSeed(NOW), 'tickets', NOW)
+    // An explicit session link takes precedence over a native automation run.
+    seed.standing!.agents[0].session = { type: 'outside', id: 'o8' }
+    const bridge = createFixtureBridge(seed)
+    const open = vi.spyOn(bridge, 'openExternal').mockResolvedValue(undefined)
+    await act(async () => { render(<App bridge={bridge} />) })
+    const ran = within(region('Ran this week'))
+    const managed = within(ran.getByRole('listitem', { name: 'Product maintenance' }))
+    const external = within(ran.getByRole('listitem', { name: 'Billing reconciliation' }))
+
+    fireEvent.click(managed.getByRole('button', { name: 'Linear ticket DEMO-41, In Progress' }))
+    expect(open).toHaveBeenLastCalledWith('https://linear.app/example-workspace/issue/DEMO-41')
+    expect(managed.queryByRole('button', { name: /Linear ticket DEMO-42/ })).toBeNull()
+    fireEvent.click(managed.getByRole('button', { name: 'Sessions of Product maintenance' }))
+    const history = within(managed.getByRole('list', { name: 'Recent sessions of Product maintenance' }))
+    fireEvent.click(history.getByRole('button', { name: 'Linear ticket DEMO-42, Done' }))
+    expect(open).toHaveBeenLastCalledWith('https://linear.app/example-workspace/issue/DEMO-42')
+
+    fireEvent.click(external.getByRole('button', { name: 'Linear ticket DEMO-27, In Progress' }))
+    expect(open).toHaveBeenLastCalledWith('https://linear.app/example-workspace/issue/DEMO-27')
+    const running = within(within(region('Running')).getByRole('listitem', { name: 'codex review in Harbor: review gate' }))
+    fireEvent.click(running.getByRole('button', { name: '5 Linear tickets, 3 done' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /DEMO-33/ }))
+    expect(open).toHaveBeenLastCalledWith('https://linear.app/example-workspace/issue/DEMO-33')
+    expect(screen.queryByRole('complementary', { name: 'Product maintenance' })).toBeNull()
+    expect(await bridge.settings.get('ui.selected')).toBe('agents')
+
+    fireEvent.click(managed.getByRole('button', { name: 'Latest session' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:run:l2'))
+    fireEvent.click(screen.getByRole('tab', { name: /^Agents/ }))
+    const standing = within(await screen.findByRole('listitem', { name: 'Billing reconciliation' }))
+    fireEvent.click(standing.getByRole('button', { name: 'Go to Billing reconciliation' }))
+    await waitFor(async () => expect(await bridge.settings.get('ui.selected')).toBe('session:outside:o8'))
+  })
+
+  it('updates only the affected ticket card on named outside patches and ignores unlinked runs', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const seed = withAgentPreview(sampleSeed(NOW), 'tickets', NOW)
+    expect(seed.standing!.agents[0].session).toBeUndefined()
+    seed.standing!.agents.push(agent({ key: 'unlinked', name: 'Check DEMO-27', source: 'codex-cloud', provider: 'codex',
+      lastRun: { id: 'fixture-o8', at: ago(1), result: 'ok', opens: true } }))
+    const bridge = createFixtureBridge(seed)
+    const emit = broadcasts(bridge)
+    const original = seed.outside!.find(row => row.id === 'o8')!.tickets![0]!
+    let tickets = [original]
+    let otherTitle = 'Before patch'
+    const list = bridge.outside.list
+    const outside = vi.spyOn(bridge.outside, 'list').mockImplementation(async ids =>
+      (await list(ids)).map(row => row.id === 'o8' ? { ...row, tickets } : row.id === 'o7' ? { ...row, title: otherTitle } : row))
+    const sessions = vi.spyOn(bridge.sessions, 'list')
+    const drafts = vi.spyOn(bridge.portable!, 'list')
+    const chip = vi.spyOn(ticketChip, 'TicketChip')
+    onTestFinished(() => chip.mockRestore())
+    await act(async () => { render(<App bridge={bridge} />) })
+    const card = within(screen.getByRole('listitem', { name: 'Billing reconciliation' }))
+    expect(card.getByRole('button', { name: 'Linear ticket DEMO-27, In Progress' })).toBeVisible()
+    const unlinked = within(screen.getByRole('listitem', { name: 'Check DEMO-27' }))
+    expect(unlinked.queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+    for (const spy of [chip, outside, sessions, drafts]) spy.mockClear()
+
+    otherTitle = 'After patch'
+    await emit({ kind: 'outside', outsideIds: ['o7'] })
+    expect(chip).not.toHaveBeenCalled()
+    tickets = [{ ...original, status: 'Done', statusType: 'completed' }]
+    await emit({ kind: 'outside', outsideIds: ['o8'] })
+    expect(chip.mock.calls.map(([props]) => props.tickets)).toEqual([tickets])
+    expect(card.getByRole('button', { name: 'Linear ticket DEMO-27, Done' })).toBeVisible()
+    tickets = []
+    await emit({ kind: 'outside', outsideIds: ['o8'] })
+    expect(card.queryByRole('button', { name: /Linear ticket/ })).toBeNull()
+    expect(card.getByRole('button', { name: 'Latest run' })).toBeVisible()
+    expect(outside.mock.calls).toEqual([[['o7']], [['o8']], [['o8']]])
+    expect(sessions).not.toHaveBeenCalled()
+    expect(drafts).not.toHaveBeenCalled()
+  })
+
   it('shares live attention across navigation and the bell before visiting Agents and lands on the right card', async () => {
     const seed = sampleSeed()
     seed.standing = { agents: [agent({

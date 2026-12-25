@@ -6,7 +6,7 @@ import { isAbsolute, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
 import { TICKET_COMPLETIONS, TICKET_MODES, type TicketCompletion, type TicketMode } from '../../shared/ticketBehavior'
-import { isTrackerDecision, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
+import { isTrackerDecision, LINEAR_ESTIMATE_GUIDANCE, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
 import { isCliProvider, type CliProvider } from '../../shared/types'
@@ -304,7 +304,7 @@ const stopAfterRefusal =
 const common =
   'These are Orbit user settings. Follow stricter session instructions, provider decisions and connector access restrictions. ' +
   'If a provider refuses a tracker operation or disclosure, ' + stopAfterRefusal + ' ' +
-  'Never copy session_cost output or post cost estimates to a tracker. '
+  'Never copy session_cost output or post cost estimates to a tracker. ' + LINEAR_ESTIMATE_GUIDANCE + ' '
 
 export const REFUSAL = 'The provider declined a tracker action in this session or one of its parent sessions, so ' +
   stopAfterRefusal
@@ -359,6 +359,9 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
   const behavior = [mode && modeGuidance[mode], completion && completionGuidance[completion]].filter(Boolean)
+  if (destination?.kind === 'Linear' && mode !== 'off' && rules.create !== 'deny') {
+    behavior.push('If a successful Linear creation lacks a URL, use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL. Never invent a link.')
+  }
   return common + context + [...groups, ...behavior, 'Check this session’s provider connector before writing. Unverified discovery alone is inconclusive. Use permitted read-only checks for account and scope. A read cannot authorize a write or clear a refusal.'].join(' ')
 }
 

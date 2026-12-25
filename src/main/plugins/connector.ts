@@ -3,8 +3,9 @@ import type { ConnectorProfile } from '../../shared/plugins/connector'
 import type { Identity as Account } from './cards'
 import { compileProfile } from './projection'
 import { ReadDenied } from './profiles'
+import { JsonRpcError } from '../providers/jsonrpc'
 import { parseJsonObject } from '../jsonl'
-import { resultText } from '../sites/mcp/types'
+import { resultText, ToolCallError } from '../sites/mcp/types'
 import { openAppServer, type Rpc, startEphemeralThread } from '../providers/codex/appServer'
 import type { ListMcpServerStatusResponse } from '../providers/codex/protocol/v2/ListMcpServerStatusResponse'
 import { CODEX_APPS_SERVER, configuredMcpServers } from '../sites/chatgptSites'
@@ -18,13 +19,31 @@ export class AccessError extends Error {
   }
 }
 
+/** Only explicit, scoped failures can leave a connector session usable. */
+export function failureKind(error: unknown): 'transient' | 'missing' | 'denied' {
+  if (!(error instanceof ToolCallError)) return 'denied'
+  const message = error.message.trim().replace(/^error (?:calling|executing) tool [\w.-]+:\s*/i, '').replace(/^error:\s*/i, '')
+  if (/\b(?:denied|forbidden|unauthori[sz]ed|not authorized|not authenticated|not signed in|not allowed|no access|lacks? access|insufficient permissions?|not have permission|authentication required|blocked by policy|request refused)\b/i.test(message) ||
+    /\b(?:HTTP|status(?: code)?)\s*[:=]?\s*(?:401|403)\b/i.test(message)) return 'denied'
+  // A bare 404 might refer to the whole connector. Require an explicit missing record.
+  const item = message.replace(/^(?:(?:HTTP(?: error)?|status(?: code)?)\s*[:=]?\s*)?404[\s:]+/i, '')
+  if (/^(?:(?:item|record|entity|object|issue|project)(?: with (?:id|identifier) [^:\n]+)? (?:was )?not found|(?:item|record|entity|object|issue|project)_not_found)(?:[.!]?\s*$|:\s*[^\n]+$)/i.test(item)) return 'missing'
+  if (/^(?:(?:HTTP(?: error)?|status(?: code)?|API error)\s*[:=]?\s*)?(?:408|429|500|502|503|504)(?=$|[\s:])/i.test(message) ||
+    /^(?:(?:MCP error\s+)?-32602(?=$|[\s:])|invalid (?:tool )?(?:arguments|params|parameters|input)\b|input validation (?:error|failed)\b)/i.test(message) ||
+    /^(?:rate[-_ ]limit(?:ed|[-_ ](?:exceeded|reached|error))?\b|too many requests\b|transport (?:error|closed)\b|network error\b|fetch failed\b|(?:connection|request) (?:closed|reset|refused|timed out)\b|(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EPIPE)\b)/i.test(message)) return 'transient'
+  return 'denied'
+}
+
 /** Never send a raw connector error (which can contain private data) through to the window. */
 export function readError(message: string): Error {
   // An issue key such as ENG-403 can appear even in a timeout.
   if (/(?<!-)\b401\b|\b(unauthori[sz]ed|not authenticated|not signed in|not connected)\b/i.test(message)) {
     return new AccessError('denied', 'Check your connector connection in Codex and sign in again.')
   }
-  if (/(?<!-)\b(403|404)\b|\b(forbidden|not found|permission denied|access denied|no access)\b/i.test(message)) {
+  if (/(?<!-)\b403\b|\b(forbidden|denied|no access|not authorized|request refused|not allowed|blocked by policy|declined to run)\b/i.test(message)) {
+    return new AccessError('denied', 'The connector denied access.')
+  }
+  if (/(?<!-)\b404\b|\bnot found\b/i.test(message)) {
     return new AccessError('denied', 'The connector denied access or could not find this item. Check your connector connection in Codex.', true)
   }
   return new Error('Could not read this page from the connector. Try again.')
@@ -32,9 +51,15 @@ export function readError(message: string): Error {
 
 export type Row = Record<string, unknown>
 
+function providerError(message: string): Error {
+  const kind = failureKind(new ToolCallError(message))
+  if (kind === 'transient') return new Error('transient')
+  return new AccessError('denied', 'The connector declined this read.', kind === 'missing')
+}
+
 export function result(answer: unknown): Row {
   if (isRecord(answer)) {
-    if (answer.isError === true) throw readError(resultText(answer.content))
+    if (answer.isError === true) throw providerError(resultText(answer.content))
     const data = answer.structuredContent ?? parseJsonObject<unknown>(resultText(answer.content))
     if (isRecord(data)) return data
   }
@@ -50,6 +75,7 @@ async function transport<T>(signal: AbortSignal, run: () => Promise<T>): Promise
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof AccessError) throw error
+    if (error instanceof JsonRpcError) throw providerError(error.message)
     throw readError(error instanceof Error ? error.message : '')
   }
 }
@@ -60,11 +86,13 @@ export async function connectProvider(rpc: Rpc, cwd: string, signal: AbortSignal
   async function catalog() {
     signal.throwIfAborted()
     const status = await rpc('mcpServerStatus/list', { threadId, serverName: CODEX_APPS_SERVER, detail: 'toolsAndAuthOnly' }) as ListMcpServerStatusResponse
-    const server = status.data.find(s => s.name === CODEX_APPS_SERVER)
+    const matches = status.data.filter(s => s.name === CODEX_APPS_SERVER)
+    if (matches.length > 1) throw new ReadDenied()
+    const [server] = matches
     if (server?.authStatus === 'notLoggedIn' || server?.runtimeStatus === 'authenticationRequired') {
       throw new AccessError('unavailable', 'Sign in to ChatGPT in Codex to use the connector.')
     }
-    if (server?.toolsError) throw readError(server.toolsError)
+    if (server?.toolsError) throw providerError(server.toolsError)
     return server?.tools
   }
   const tools = await catalog()
@@ -80,6 +108,10 @@ export async function connectProvider(rpc: Rpc, cwd: string, signal: AbortSignal
 
 export type VerifiedSession = { call: Call; verify(): Promise<void>; identity?(): Promise<[Row, Row]> }
 export type OpenSession = (signal: AbortSignal) => Promise<VerifiedSession>
+export type CodexMapping = {
+  tools: string[]
+  bind(client: VerifiedSession, signal: AbortSignal): VerifiedSession
+}
 
 /** Check the full catalog at both ends of a read. Link IDs never leave this closure. */
 function connection(tools: Awaited<ReturnType<typeof connectProvider>>['tools'], required: string[]) {
@@ -128,7 +160,7 @@ class MissingItem extends Error {}
 
 /** Construct only for a consented activation. The host revokes its signal on close, disable or update.
  * Each candidate owns an ephemeral provider session. No guest-provided code or profile runs here. */
-export function createConnector(binary: () => Promise<string | null>, signal: AbortSignal, config: ConnectorProfile, checkAccess?: () => void, provider?: OpenSession): Connector {
+export function createConnector(binary: () => Promise<string | null>, signal: AbortSignal, config: ConnectorProfile, checkAccess?: () => void, provider?: OpenSession | CodexMapping): Connector {
   const profile = compileProfile(config)
   const revoked = new AbortController()
   const stop = AbortSignal.any([signal, revoked.signal])
@@ -154,10 +186,14 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
       allowed()
       const session = await connectProvider(server.rpc, server.cwd, stop)
       allowed()
-      const link = connection(session.tools, profile.tools)
-      return { call: session.call, async verify() {
-        if (connection(await session.catalog(), profile.tools) !== link) throw new ReadDenied()
+      // Choose a single complete catalog before any call. Never try another mapping after a refusal.
+      const mapping = typeof provider === 'object' && !profile.tools.some(name => session.tools?.[name]) ? provider : undefined
+      const required = mapping?.tools ?? profile.tools
+      const link = connection(session.tools, required)
+      const client = { call: session.call, async verify() {
+        if (connection(await session.catalog(), required) !== link) throw new ReadDenied()
       } }
+      return mapping ? mapping.bind(client, stop) : client
     } catch (error) {
       stop.removeEventListener('abort', close)
       if (!stop.aborted) close()
@@ -168,7 +204,7 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
   async function open() {
     const attempt = new AbortController()
     try {
-      const session = await (provider ?? codex)(AbortSignal.any([stop, attempt.signal]))
+      const session = await (typeof provider === 'function' ? provider : codex)(AbortSignal.any([stop, attempt.signal]))
       allowed()
       const expected = await account(session, config)
       return { session, expected }
@@ -190,7 +226,8 @@ export function createConnector(binary: () => Promise<string | null>, signal: Ab
       if (stop.aborted) throw new ReadDenied()
       if (error instanceof ContextReadError) throw error
       if (error instanceof MissingItem) throw new Error('missing')
-      const failure = error instanceof AccessError ? error : readError(error instanceof Error ? error.message : '')
+      const failure = error instanceof AccessError ? error
+        : error instanceof JsonRpcError ? providerError(error.message) : readError(error instanceof Error ? error.message : '')
       if (error instanceof ReadDenied || (error instanceof Error && error.message === 'denied') || failure instanceof AccessError) {
         revoked.abort()
         throw new Error(failure instanceof AccessError ? failure.kind : 'denied')

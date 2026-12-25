@@ -19,6 +19,7 @@ export type RecentSession = {
   runId: string
   at: number
   title?: string
+  tickets?: OutsideRow['tickets']
   waiting?: string
   waitingOn?: OutsideRow | null
   running: boolean
@@ -83,7 +84,7 @@ export function sessionReader(now: number) {
       const placement = family?.placement ?? (run && sessionPlacement(run, now))
       const waiting = waitingLabel(placement)
       sessions.push({
-        runId, at: at ?? Date.parse(run!.lastActivityAt), title: run && rowTitle(run),
+        runId, at: at ?? Date.parse(run!.lastActivityAt), title: run && rowTitle(run), tickets: run?.tickets,
         waiting, waitingOn: family?.waitingOn, running: placement?.column === 'working',
       })
     }

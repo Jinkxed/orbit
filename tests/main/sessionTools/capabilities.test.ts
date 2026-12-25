@@ -193,7 +193,9 @@ describe('capability registry', () => {
       expect(sites).not.toHaveBeenCalled()
       linear.mockReturnValue('revoked')
       expect(lookup('linear-projects').access).toBe('denied')
-      expect(lookup('tracker_permissions')).toMatchObject({ access: 'available', approval: 'none' })
+      expect(lookup('tracker_permissions')).toMatchObject({
+        access: 'available', approval: 'none', purpose: expect.stringContaining('optional Linear issue estimates'),
+      })
       recordTrackerRefusal(db, 'codex', 'private-ref')
       expect(lookup('request_project_tracker_approval').access).toBe('denied')
       reads.mockClear()

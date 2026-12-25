@@ -80,6 +80,71 @@ describe('ticket store', () => {
     expect(bySession.get(`claude:${PARENT}`)).toEqual([ticket()])
   })
 
+  it.each(['elsewhere', 'example-workspace/../elsewhere'])('keeps a legacy badge when %s returns the same key', workspace => {
+    const original = ticket()
+    const foreign = ticket({ title: 'Different issue', url: 'https://linear.app/' + workspace + '/issue/SAMPLE-7548',
+      updatedAt: '2026-11-15T10:00:00.000Z', status: 'Done', statusType: 'completed' })
+    recordTickets(db, 'claude', PARENT, { created: [original], seen: [] }, 100)
+    const uuid = crypto.randomUUID()
+    const seen = [{ ticket: foreign, uuid, createdAt: null, at: 200 }]
+    expect(storeTickets(db, 'codex', FORK, { created: [], seen }, 200)).toBe(false)
+    expect(applyTicketStates(db, [original.id], [{ ...foreign, url: foreign.url!, uuid }], 300)).toBe(false)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([original])
+  })
+
+  it.each([false, true])('requires a workspace before binding an unknown UUID to a legacy badge (move %s)', move => {
+    const original = ticket()
+    const uuid = crypto.randomUUID()
+    const old = ticket({ id: 'OTHER-81', url: 'https://linear.app/elsewhere/issue/OTHER-81' })
+    if (move) storeTickets(db, 'codex', FORK, { created: [{ ticket: old, uuid, at: 100, createdAt: null }], seen: [] }, 100)
+    recordTickets(db, 'claude', PARENT, { created: [original], seen: [] }, 100)
+    const foreign = ticket({ url: null, title: 'Other workspace', updatedAt: '2026-11-15T10:00:00.000Z' })
+    expect(storeTickets(db, 'codex', FORK, { created: [], seen: [{ ticket: foreign, uuid, at: 200, createdAt: null }] }, 200)).toBe(false)
+    expect(applyTicketStates(db, [original.id], [{ id: original.id, uuid, status: 'Done', statusType: 'completed' }], 300)).toBe(false)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([original])
+    if (move) expect(ticketsForSession(db, 'codex', FORK)).toEqual([old])
+
+    const local = ticket({ title: 'Confirmed in this workspace', updatedAt: '2026-11-16T10:00:00.000Z' })
+    expect(storeTickets(db, 'codex', FORK, { created: [], seen: [{ ticket: local, uuid: crypto.randomUUID(), at: 400, createdAt: null }] }, 400)).toBe(true)
+    expect(ticketsForSession(db, 'claude', PARENT)).toEqual([local])
+  })
+
+  it.each([false, true])('does not merge unscoped legacy content onto a verified issue (legacy first %s)', first => {
+    const uuid = crypto.randomUUID()
+    const foreign = ticket({ url: null, title: 'Unrelated', status: 'Done', updatedAt: '2026-11-15T10:00:00.000Z' })
+    const observe = () => recordTickets(db, 'claude', FORK, { created: [], seen: [foreign] }, 300)
+    if (first) observe()
+    storeTickets(db, 'codex', PARENT, { created: [{ ticket: ticket(), uuid, at: 100, createdAt: null }], seen: [] }, 100)
+    if (!first) observe()
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([ticket()])
+  })
+
+  it('uses an unscoped lookup only for a known issue with the same UUID and key', () => {
+    const uuid = crypto.randomUUID()
+    const done = ticket({ url: null, status: 'Done', statusType: 'completed', updatedAt: '2026-11-15T10:00:00.000Z' })
+    const observe = (id: string) => storeTickets(db, 'codex', FORK, { created: [],
+      seen: [{ ticket: done, uuid: id, onlyIfKnown: true, at: 200, createdAt: null }] }, 200)
+    expect(observe(uuid)).toBe(false)
+    expect(stored(done.id)).toBeUndefined()
+    storeTickets(db, 'codex', PARENT, { created: [{ ticket: ticket(), uuid, at: 100, createdAt: null }], seen: [] }, 100)
+    expect(observe(crypto.randomUUID())).toBe(false)
+    expect(observe(uuid)).toBe(true)
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...done, url: ticket().url }])
+  })
+
+  it('rejects an unscoped refresh or move of a verified badge and accepts a matching UUID', () => {
+    const uuid = crypto.randomUUID()
+    const issue = ticket({ updatedAt: null })
+    storeTickets(db, 'codex', PARENT, { created: [{ ticket: issue, uuid, at: 100, createdAt: null }], seen: [] }, 100)
+    const done = { id: issue.id, status: 'Done', statusType: 'completed' as const }
+    expect(applyTicketStates(db, [issue.id], [done], 200)).toBe(false)
+    expect(applyTicketStates(db, [issue.id], [{ ...done, previousId: issue.id, id: 'NEW-8' }], 300)).toBe(false)
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([issue])
+    expect(openTicketIds(db, 10)).toEqual([issue.id])
+    expect(applyTicketStates(db, [issue.id], [{ ...done, uuid }], 400)).toBe(true)
+    expect(openTicketIds(db, 10)).toEqual([])
+  })
+
   it('links an older creation to a canonical issue already seen by UUID and fills its missing URL', () => {
     const uuid = '00000000-0000-4000-8000-000000000002'
     const old = ticket({ id: 'OLD-1', url: 'https://linear.app/fixture/issue/OLD-1/original', updatedAt: null })

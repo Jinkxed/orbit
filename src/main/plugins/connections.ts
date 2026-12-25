@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ConnectorProfile } from '../../shared/plugins/connector'
 import type { Identity } from './cards'
-import { createConnector, type Connector } from './connector'
+import type { Connector } from './connector'
+import { codexConnector } from './codexReads'
 import type { ProjectHost } from './projects'
 import { ReadDenied } from './profiles'
 
@@ -39,7 +40,7 @@ function guard(db: DatabaseSync, source: string, revision: string | undefined) {
 }
 
 function channel(host: ProjectHost, provider: Provider, signal: AbortSignal, profile: ConnectorProfile, check: () => void) {
-  const factory = provider === 'claude' ? host.claude : host.connector ?? createConnector
+  const factory = provider === 'claude' ? host.claude : host.connector ?? codexConnector
   if (!factory) throw new Error('unavailable')
   return factory(host.binary, signal, profile, check)
 }

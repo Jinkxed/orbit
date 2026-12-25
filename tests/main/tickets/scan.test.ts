@@ -706,7 +706,7 @@ describe('Claude artifacts', () => {
     // Scanned to its end by a scan that did not read artifacts yet.
     setSetting(db, RECORD_SCAN_VERSION_KEY, '1')
     setScan(db, 'ticket_scans', 'claude', s.nativeRef, path, Buffer.byteLength(readFileSync(path, 'utf8')), NOW - 30_000)
-    expect(RECORD_SCAN_VERSION).toBe(3)
+    expect(RECORD_SCAN_VERSION).toBe(4)
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })
     expect(storedArtifacts(db).map((a) => a.title)).toEqual(['Board brief'])
@@ -717,13 +717,13 @@ describe('a new record scan version', () => {
   const size = (path: string) => Buffer.byteLength(readFileSync(path, 'utf8'))
   const codexScan = (ref: string) => scansOf(db, 'ticket_scans', 'codex', ref)[0]?.scannedTo
 
-  it("reads again from the start only the records of Claude sessions active in the window, then never again", async () => {
+  it("catches up both providers once when upgrading from before the Claude routine scan", async () => {
     const paths = new Map<string, string>()
     const recent = session({ lastActivityAt: NOW - 60_000 })
     const recentPath = add(recent, created('SAMPLE-7548') + filler('later work'), paths)
     const idle = session({ lastActivityAt: NOW - RESCAN_ACTIVE_WITHIN_MS - 60_000 })
     const idlePath = add(idle, created('SAMPLE-7549'), paths)
-    // A Codex session scanned to some offset: the new finds (RemoteTrigger routines) are only in Claude records, so it stays put.
+    // Upgrading across both versions must include the Codex scan even when its source is temporarily unavailable.
     const codex = session({ provider: 'codex', lastActivityAt: NOW - 60_000 })
     upsertExternalSession(db, codex)
     setScan(db, 'ticket_scans', 'codex', codex.nativeRef, join(root, 'codex.jsonl'), 50, NOW - 30_000)
@@ -731,10 +731,10 @@ describe('a new record scan version', () => {
     expect([scanOf(recent.nativeRef, recentPath)?.scannedTo, scanOf(idle.nativeRef, idlePath)?.scannedTo]).toEqual([size(recentPath), size(idlePath)])
 
     // Scans made by an older scan: only the sessions active within the window go back to their start.
-    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION - 1))
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '2')
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000, limit: 0 })
     expect(scanOf(recent.nativeRef, recentPath)?.scannedTo).toBe(0)
-    expect(codexScan(codex.nativeRef)).toBe(50)
+    expect(codexScan(codex.nativeRef)).toBe(0)
     expect(scanOf(idle.nativeRef, idlePath)?.scannedTo).toBe(size(idlePath))
     expect(getSetting(db, RECORD_SCAN_VERSION_KEY)).toBe(String(RECORD_SCAN_VERSION))
 
@@ -751,6 +751,82 @@ describe('a new record scan version', () => {
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 4_000, limit: 0 })
     expect(scanOf(recent.nativeRef, recentPath)?.scannedTo).toBe(size(recentPath))
     expect(codexScan(codex.nativeRef)).toBe(50)
+  })
+
+  it('keeps a compact receipt across restart and reads only the appended lookup, even with a long suffix', async () => {
+    const paths = new Map<string, string>()
+    const row = session({ provider: 'codex', lastActivityAt: NOW - 1000 })
+    const sources = [fakeSource('codex', { recordPath: async ref => paths.get(ref) ?? null })]
+    const scan = () => scanSessionTickets(db, sources, { now: () => NOW, sessions: [row] })
+    const receipt = { id: crypto.randomUUID(), identifier: 'SAMPLE-801', title: 'Synthetic issue' }
+    const pair = (tool: string, result: unknown) => [
+      { type: 'function_call', name: 'mcp__codex_apps__linear_' + tool, arguments: '{}' },
+      { type: 'function_call_output', output: [{ type: 'text', text: JSON.stringify(result) }] },
+    ].map(payload => JSON.stringify({
+      timestamp: new Date(NOW - 2000).toISOString(), type: 'response_item', payload: { ...payload, call_id: tool },
+    }) + '\n').join('')
+    const content = pair('createissue', { issue: receipt }) + filler('x'.repeat(4 * 1024 * 1024))
+    const path = add(row, content, paths)
+    // Simulate the pre-upgrade schema and a reader restart between the receipt and lookup.
+    db.exec('ALTER TABLE ticket_scans DROP COLUMN reader_state')
+    const restart = () => {
+      db.close()
+      db = openDb(join(root, 'orbit.db'))
+    }
+    restart()
+    expect((await scan()).tickets).toBe(false)
+    expect(codexScan(row.nativeRef)).toBe(size(path))
+    const saved = () => scansOf(db, 'ticket_scans', 'codex', row.nativeRef)[0].state
+    expect(saved()?.receipts).toMatchObject([{ id: receipt.identifier, uuid: receipt.id }])
+    expect(JSON.stringify(saved())).not.toContain(receipt.title)
+    restart()
+    disk.bytes = 0
+    await scan()
+    expect(disk.bytes).toBe(0)
+    const lookup = pair('retrieveentities', { entities: [
+      { ...receipt, entityName: 'Issue', url: 'https://linear.app/demo/issue/SAMPLE-801' },
+    ] })
+    appendFileSync(path, lookup)
+    expect((await scan()).tickets).toBe(true)
+    expect(ids('codex', row.nativeRef)).toEqual([receipt.identifier])
+    expect(saved()).toBeUndefined()
+    expect(disk.bytes).toBe(Buffer.byteLength(lookup))
+  })
+
+  it.each([false, true])('recovers a missed badge on upgrade from v3, reading recent Codex records once (newer fork %s)', async withFork => {
+    const paths = new Map<string, string>()
+    const current = session({ provider: 'codex', lastActivityAt: NOW - 1000 })
+    const fork = withFork ? session({ provider: 'codex', lastActivityAt: NOW - 500 }) : null
+    const old = session({ provider: 'codex', lastActivityAt: NOW - RESCAN_ACTIVE_WITHIN_MS - 1 })
+    const other = session({ lastActivityAt: NOW - 1000 })
+    const name = 'mcp__codex_apps__linear_createissue'
+    const id = 'SAMPLE-832'
+    const title = 'Add labels'
+    const receipt = { identifier: id, title, id: crypto.randomUUID(), url: 'https://linear.app/sample/issue/' + id }
+    const lines = [
+      { type: 'function_call', name, arguments: JSON.stringify({ team: { key: 'SAMPLE' }, title }) },
+      { type: 'function_call_output', output: [{ type: 'text', text: JSON.stringify({ issue: receipt }) }] },
+    ].map(payload => JSON.stringify({
+      timestamp: new Date(NOW - 2000).toISOString(), type: 'response_item', payload: { ...payload, call_id: 'first' },
+    }) + '\n').join('')
+    const header = (id: string) => JSON.stringify({ type: 'session_meta', payload: { id } }) + '\n'
+    const copied = fork ? header(fork.nativeRef) + header(current.nativeRef) + lines : ''
+    for (const row of [fork, current, old, other]) {
+      if (!row) continue
+      const path = add(row, row === other ? created(id) : row === fork ? copied : lines, paths)
+      setScan(db, 'ticket_scans', row.provider, row.nativeRef, path, size(path), NOW)
+    }
+    const sources = [...recordSources(paths), fakeSource('codex', { recordPath: async ref => paths.get(ref) ?? null })]
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '3')
+    disk.bytes = 0
+    await scanSessionTickets(db, sources, { now: () => NOW + 1000 })
+    expect(ids('codex', current.nativeRef)).toEqual([id])
+    expect(ids('codex', old.nativeRef)).toEqual([])
+    if (fork) expect(ids('codex', fork.nativeRef)).toEqual([])
+    expect(ids('claude', other.nativeRef)).toEqual([])
+    expect(disk.bytes).toBe(Buffer.byteLength(lines + copied))
+    await scanSessionTickets(db, sources, { now: () => NOW + 2000 })
+    expect(disk.bytes).toBe(Buffer.byteLength(lines + copied))
   })
 
   it("never moves a ticket's state backwards when a record is read again from its start", async () => {
@@ -777,7 +853,7 @@ describe('a new record scan version', () => {
     expect(status()).toEqual([['SAMPLE-7548', 'Done']])
 
     // A new scan version reads the record again from 0: its creation line, read first, does not take the state back.
-    setSetting(db, RECORD_SCAN_VERSION_KEY, String(RECORD_SCAN_VERSION - 1))
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '2')
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000, limit: 0 })
     expect(scanOf(s.nativeRef, path)?.scannedTo).toBe(0)
     expect(await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 2_000 })).toEqual({ tickets: false, routines: false, artifacts: false })

@@ -2,7 +2,6 @@ import { stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../../shared/errors'
 import type { Provider } from '../../../shared/types'
-import type { ReaderState } from '../../cost/parse'
 import { stmt, transaction } from '../../store/sqlite'
 import {
   forgetScans,
@@ -150,8 +149,8 @@ export interface RecordRead<T> {
   again: boolean
   /** How many bytes it took from disk, against the pass's budget. */
   bytes: number
-  /** The reader's state at `next`, for the scan that keeps one (usage_scans). */
-  state?: ReaderState
+  /** The reader's state at `next`. */
+  state?: Scan['state']
   found: T
 }
 

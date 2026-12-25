@@ -205,6 +205,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   batches of candidates (tests/main/outside/sessionSearch.test.ts).
   A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
   `tests/main/sessionTools/handoffs.test.ts`.
+  A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
+  and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
+  only the affected cards (`tests/renderer/Agents.test.tsx`).
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.

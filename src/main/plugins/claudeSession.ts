@@ -1,8 +1,7 @@
 import { isRecord } from '../../shared/guards'
 import { claudeServerName } from '../providers/claude/stream'
 import { ClaudeTransportError, claudeToolName, openScratchClaude } from '../sites/mcp/claude'
-import { ToolCallError } from '../sites/mcp/types'
-import { AccessError, readError } from './connector'
+import { AccessError, failureKind, readError } from './connector'
 
 function managedEndpoint(server: Record<string, unknown>, endpoint: string): boolean {
   return server.scope === 'claudeai' && isRecord(server.config) && server.config.type === 'claudeai-proxy' &&
@@ -38,19 +37,6 @@ function binding(metadata: unknown[], endpoint: string, required: ReadonlySet<st
   const identity = [server.config.id, info.name, info.version]
   if (identity.some(value => value !== undefined && typeof value !== 'string')) return
   return { name, identity: JSON.stringify([name, ...identity]) }
-}
-
-/** Only explicit, scoped failures can leave a managed session usable. */
-function failureKind(error: unknown): 'transient' | 'missing' | 'denied' {
-  if (!(error instanceof ToolCallError)) return 'denied'
-  const message = error.message.trim().replace(/^error (?:calling|executing) tool [\w.-]+:\s*/i, '').replace(/^error:\s*/i, '')
-  if (/\b(?:denied|forbidden|unauthori[sz]ed|not authorized|not authenticated|not signed in|not allowed|no access|lacks? access|insufficient permissions?|not have permission|authentication required|blocked by policy|request refused)\b/i.test(message) ||
-    /\b(?:HTTP|status(?: code)?)\s*[:=]?\s*(?:401|403)\b/i.test(message)) return 'denied'
-  if (/^(?:(?:item|record|entity|object)(?: with (?:id|identifier) [^:\n]+)? (?:was )?not found|(?:item|record|entity|object)_not_found)(?:[.!]?\s*$|:\s*[^\n]+$)/i.test(message)) return 'missing'
-  if (/^(?:(?:HTTP(?: error)?|status(?: code)?|API error)\s*[:=]?\s*)?(?:408|429|500|502|503|504)(?=$|[\s:])/i.test(message) ||
-    /^(?:(?:MCP error\s+)?-32602(?=$|[\s:])|invalid (?:tool )?(?:arguments|params|parameters|input)\b|input validation (?:error|failed)\b)/i.test(message) ||
-    /^(?:rate[-_ ]limit(?:ed|[-_ ](?:exceeded|reached|error))?\b|too many requests\b|transport (?:error|closed)\b|network error\b|fetch failed\b|(?:connection|request) (?:closed|reset|refused|timed out)\b|(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EPIPE)\b)/i.test(message)) return 'transient'
-  return 'denied'
 }
 
 /** Host-only access to named reads on one managed Claude.ai connector. The caller owns response projection. */

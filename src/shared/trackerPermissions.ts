@@ -1,6 +1,10 @@
 import type { CliProvider } from './types'
 
 export const ROUTINE_ACTIONS = ['create', 'update', 'comment', 'close'] as const
+export const LINEAR_ESTIMATE_GUIDANCE =
+  'For routine Linear issue writes, omit the optional `estimate` field entirely on the first attempt, even if a template or workspace convention calls for it. ' +
+  'Never guess estimates or send the field when team estimates are disabled or unknown.'
+
 export const TRACKER_ACTIONS = {
   create: 'Create tickets',
   update: 'Update tickets',

@@ -32,6 +32,10 @@ A side session can receive exact requirements such as `requiredCapabilities: ["c
 
 Orbit stores a project’s tracker destination and approved actions. Each session uses its provider’s connector and verifies the account, operation and permissions before acting. Ticket recognition and card links work independently. The optional Linear plugin has separate setup and access checks.
 
+For routine Linear issue writes, omit the optional `estimate` field entirely from the first request, even if a template or workspace convention calls for it. This applies especially when team estimates are disabled or unknown. Never guess a value. Keep session usage and cost estimates out of trackers.
+
+Orbit sends this guidance in Codex turn context and through the existing MCP tracker instructions and `tracker_permissions` response. New and resumed sessions, including managed checks and delegated work, use the same provider paths.
+
 For replies queued in another Codex app or terminal, Orbit leaves saved grants out of the queue. The holder must check current tracker permissions at execution and leave writes and disclosures undone when it cannot read them. Immediate replies use the current settings.
 
 A missing setup, a permission prompt and a provider refusal are separate conditions. A genuine refusal stops the operation, including through a child or handoff. Do not retry elsewhere. For structured tracker denials that Orbit can identify, it retains a session restriction and a reviewed operation category. Older records may lack the category. Free-form errors, including connector validation failures, do not reliably identify a permission decision. Sessions must respect explicit refusals directly even when Orbit cannot classify them.

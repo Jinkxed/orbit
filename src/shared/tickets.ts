@@ -51,6 +51,8 @@ export interface Found {
   ticket: LinearTicket
   /** Linear's stable issue id, when the result included one. */
   uuid?: string
+  /** A lookup without workspace evidence can refresh only an already verified matching identity. */
+  onlyIfKnown?: true
   /** The result line's time (epoch ms); null when the line had none. A state without Linear's updatedAt holds from it. */
   at: number | null
   /** When Linear created the issue (epoch ms), else the result line's time; null when neither is known. */

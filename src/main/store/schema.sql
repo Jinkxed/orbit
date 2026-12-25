@@ -312,13 +312,14 @@ CREATE INDEX IF NOT EXISTS idx_session_tickets_session ON session_tickets(provid
 -- pass). A session with no record yet has one row with an empty path. The rows of a session no pass reads any more
 -- (gone, or dismissed) are removed together once its newest read is longer ago than the retention window
 -- (pruneScans). Any other session keeps its rows however long idle, since one without a row reads as never
--- scanned.
+-- scanned. reader_state keeps compact issue identities waiting for their verified page across reads.
 CREATE TABLE IF NOT EXISTS ticket_scans (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
   path TEXT NOT NULL,
   scanned_to INTEGER NOT NULL,
   scanned_at INTEGER NOT NULL,
+  reader_state TEXT,
   PRIMARY KEY (provider, native_ref, path)
 );
 

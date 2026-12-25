@@ -3,6 +3,7 @@ import { sessionRefKey } from '../../shared/board'
 import { liveBackgroundJobs } from '../../shared/status'
 import type { Provider } from '../../shared/types'
 import type { ReaderState } from '../cost/parse'
+import type { TicketReaderState } from '../tickets/parse'
 import { parseJsonObject } from '../jsonl'
 import { usageChanged } from './costs'
 import { hasTable, iso, stmt, transaction } from './sqlite'
@@ -12,35 +13,36 @@ import { liveJobs } from './external'
  * The tables that keep how far each session's records were read by a pass that reads them forward (scanRecords: the
  * ticket scan's, the usage scan's). Each keys a row by provider, native_ref and path, with the byte offset the next read
  * starts at (scanned_to) and when it was read (scanned_at, epoch ms; 0 to read it again next pass); a session with no
- * record yet has one row with an empty path. The usage scan's rows also keep its reader's state (reader_state), and the
+ * record yet has one row with an empty path. Each scan also keeps its reader's state (reader_state), and the
  * record_usage rows read beside them go when they go (ON DELETE CASCADE).
  */
 export type ScanTable = 'ticket_scans' | 'usage_scans'
+
+type ScanState = ReaderState & TicketReaderState
 
 export interface Scan {
   path: string
   scannedTo: number
   scannedAt: number
-  /** usage_scans only: the reader's state where the next read starts, kept as opaque JSON; absent for a fresh reader. */
-  state?: ReaderState | undefined
+  /** The reader's state where the next read starts, kept as opaque JSON; absent for a fresh reader. */
+  state?: ScanState | undefined
 }
 
 /** Where each of a session's records was last read to by one scan, and when; [] when none ever was. */
 export function scansOf(db: DatabaseSync, table: ScanTable, provider: Provider, nativeRef: string): Scan[] {
-  const usage = table === 'usage_scans'
   const rows = stmt(
     db,
-    `SELECT path, scanned_to AS scannedTo, scanned_at AS scannedAt${usage ? ', reader_state AS state' : ''} FROM ${table}
+    `SELECT path, scanned_to AS scannedTo, scanned_at AS scannedAt, reader_state AS state FROM ${table}
      WHERE provider = ? AND native_ref = ? ORDER BY rowid`,
   ).all(provider, nativeRef) as unknown as (Omit<Scan, 'state'> & { state?: string | null })[]
   return rows.map(({ state, ...scan }) => {
-    const parsed = state ? parseJsonObject<ReaderState>(state) : null
+    const parsed = state ? parseJsonObject<ScanState>(state) : null
     return parsed ? { ...scan, state: parsed } : scan
   })
 }
 
 /**
- * Where one of a session's records was read to, and when (0: read it again next pass); usage_scans keep `state` too. A
+ * Where one of a session's records was read to, and when (0: read it again next pass); keep reader state at that offset. A
  * usage scan drops the priced costs (usageChanged) only when the row is new, its offset or reader's state moved, or it
  * starts or stops being read again (scanned_at to or from 0): a pass re-stamps every record it looks at, most with
  * nothing new, and a cost depends on none of that stamp (costsBySession).
@@ -53,7 +55,7 @@ export function setScan(
   path: string,
   scannedTo: number,
   at: number,
-  state?: ReaderState,
+  state?: ScanState,
 ): void {
   const usage = table === 'usage_scans'
   const stateJson = state ? JSON.stringify(state) : null
@@ -64,11 +66,10 @@ export function setScan(
     : undefined
   stmt(
     db,
-    `INSERT INTO ${table} (provider, native_ref, path, scanned_to, scanned_at${usage ? ', reader_state' : ''}) VALUES (?, ?, ?, ?, ?${usage ? ', ?' : ''})
-     ON CONFLICT (provider, native_ref, path) DO UPDATE SET scanned_to = excluded.scanned_to, scanned_at = excluded.scanned_at${
-       usage ? ', reader_state = excluded.reader_state' : ''
-     }`,
-  ).run(provider, nativeRef, path, scannedTo, at, ...(usage ? [stateJson] : []))
+    `INSERT INTO ${table} (provider, native_ref, path, scanned_to, scanned_at, reader_state) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (provider, native_ref, path) DO UPDATE SET scanned_to = excluded.scanned_to,
+       scanned_at = excluded.scanned_at, reader_state = excluded.reader_state`,
+  ).run(provider, nativeRef, path, scannedTo, at, stateJson)
   const moved =
     !prior || prior.scanned_to !== scannedTo || prior.reader_state !== stateJson || (prior.scanned_at === 0) !== (at === 0)
   if (moved) scansChanged(db, table, 1, { provider, nativeRef })
@@ -246,7 +247,7 @@ export function rewindTicketScans(db: DatabaseSync, providers: readonly Provider
   refreshActivity(db, providers)
   const { changes } = stmt(
     db,
-    `UPDATE ticket_scans SET scanned_to = 0, scanned_at = 0
+    `UPDATE ticket_scans SET scanned_to = 0, scanned_at = 0, reader_state = NULL
      WHERE provider IN (SELECT value FROM json_each(?))
        AND EXISTS (SELECT 1 FROM scan_activity a
                    WHERE a.provider = ticket_scans.provider AND a.native_ref = ticket_scans.native_ref AND a.activity >= ?)`,

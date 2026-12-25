@@ -1,0 +1,325 @@
+{
+  "name": "linear",
+  "origin": "https://linear.app",
+  "path": "issue",
+  "workspace": "get_workspace",
+  "user": "get_user",
+  "lookup": "get_issue",
+  "operations": [
+    {"name": "get_workspace", "variants": [{"args": {}, "fields": ["id", "url"]}]},
+    {"name": "get_user", "variants": [{"args": {"query": {"const": "me"}}, "fields": ["id"]}]},
+    {
+      "name": "list_projects",
+      "variants": [
+        {
+          "args": {"fields": {"const": ["id", "uuid", "name", "lead", "members"]}, "includeArchived": {"const": false}},
+          "fields": ["id", "uuid", "name"],
+          "self": ["lead", "members"],
+          "claude": {
+            "tool": "ListProjects",
+            "args": {
+              "view": {"type": "All"},
+              "select": {"identifier": true, "id": true, "name": true, "lead": true, "members": true, "archivedAt": true}
+            },
+            "rows": "projects",
+            "pageSize": 50,
+            "excludeArchived": true,
+            "map": {"uuid": "id", "id": "identifier"}
+          }
+        },
+        {
+          "args": {"query": {"format": "observed"}, "fields": {"const": ["id", "uuid", "name"]}, "includeArchived": {"const": false}},
+          "fields": ["id", "uuid", "name"],
+          "claude": {
+            "tool": "SearchEntities",
+            "args": {
+              "entityType": "Project",
+              "queries": ["$query"],
+              "selectByType": {"Project": {"identifier": true, "id": true, "name": true, "archivedAt": true}}
+            },
+            "rows": "results",
+            "excludeArchived": true,
+            "map": {"uuid": "id", "id": "identifier"}
+          }
+        }
+      ],
+      "rows": "projects"
+    },
+    {
+      "name": "get_project",
+      "variants": [
+        {
+          "args": {"query": {"format": "uuid"}, "includeMilestones": {"const": true}},
+          "fields": ["id", "uuid", "name", "description", "url", "status.name", "milestones.name", "milestones.targetDate", "milestones.progress"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {
+              "entities": [{"type": "Project", "id": "$query"}],
+              "selectByType": {"Project": {"id": true, "identifier": true, "name": true, "url": true, "description": true, "status": true, "milestones": true}}
+            },
+            "rows": "entities",
+            "map": {"uuid": "id", "id": "identifier"}
+          }
+        },
+        {
+          "args": {"query": {"format": "uuid"}, "includeMilestones": {"const": false}},
+          "fields": ["id", "uuid", "name", "description", "url", "status.name"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {
+              "entities": [{"type": "Project", "id": "$query"}],
+              "selectByType": {"Project": {"id": true, "identifier": true, "name": true, "url": true, "description": true, "status": true}}
+            },
+            "rows": "entities",
+            "map": {"uuid": "id", "id": "identifier"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "list_issues",
+      "variants": [
+        {
+          "args": {
+            "project": {"format": "uuid"},
+            "fields": {"const": ["id", "uuid", "title", "projectId", "parentId", "url", "status", "statusType", "archivedAt"]},
+            "includeArchived": {"const": false}
+          },
+          "fields": ["id", "uuid", "title", "projectId", "parentId", "url", "status", "statusType", "archivedAt"],
+          "claude": {
+            "tool": "ListIssues",
+            "args": {
+              "view": {"type": "Project", "projectId": "$project"},
+              "select": {
+                "identifier": true,
+                "id": true,
+                "title": true,
+                "project": true,
+                "parentIssue": true,
+                "url": true,
+                "status": true,
+                "statusType": true,
+                "archivedAt": true
+              }
+            },
+            "rows": "issues",
+            "pageSize": 50,
+            "excludeArchived": true,
+            "map": {"uuid": "id", "id": "identifier", "projectId": "project.id", "parentId": "parentIssue.id"}
+          }
+        },
+        {
+          "args": {"assignee": {"const": "me"}, "fields": {"const": ["projectId"]}, "includeArchived": {"const": false}, "limit": {"const": 250}},
+          "fields": ["projectId"],
+          "claude": {
+            "tool": "ListIssues",
+            "args": {"view": {"type": "User", "userId": "$self", "facet": "assigned"}, "select": {"project": true, "archivedAt": true}},
+            "rows": "issues",
+            "pageSize": 50,
+            "excludeArchived": true,
+            "map": {"projectId": "project.id"}
+          }
+        },
+        {
+          "args": {
+            "query": {"format": "number"},
+            "fields": {"const": ["id", "uuid", "title", "projectId", "url", "status", "statusType", "archivedAt"]},
+            "includeArchived": {"const": false}
+          },
+          "fields": ["id", "uuid", "title", "projectId", "url", "status", "statusType", "archivedAt"],
+          "claude": {
+            "tool": "SearchEntities",
+            "args": {
+              "queries": ["$query"],
+              "entityType": "Issue",
+              "selectByType": {
+                "Issue": {
+                  "identifier": true,
+                  "id": true,
+                  "title": true,
+                  "project": true,
+                  "url": true,
+                  "status": true,
+                  "statusType": true,
+                  "archivedAt": true
+                }
+              }
+            },
+            "rows": "results",
+            "excludeArchived": true,
+            "map": {"uuid": "id", "id": "identifier", "projectId": "project.id"}
+          }
+        }
+      ],
+      "rows": "issues"
+    },
+    {
+      "name": "get_issue",
+      "variants": [
+        {
+          "args": {
+            "id": {"format": "reference"},
+            "fields": {"const": ["id", "uuid", "title", "projectId", "url", "status", "statusType", "archivedAt"]}
+          },
+          "fields": ["id", "uuid", "title", "projectId", "url", "status", "statusType", "archivedAt"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {
+              "entities": [{"type": "Issue", "id": "$id"}],
+              "selectByType": {
+                "Issue": {
+                  "identifier": true,
+                  "id": true,
+                  "title": true,
+                  "project": true,
+                  "url": true,
+                  "status": true,
+                  "statusType": true,
+                  "archivedAt": true
+                }
+              }
+            },
+            "rows": "entities",
+            "map": {"uuid": "id", "id": "identifier", "projectId": "project.id"}
+          }
+        },
+        {
+          "args": {"id": {"format": "uuid"}, "fields": {"const": ["uuid", "projectId", "archivedAt"]}},
+          "fields": ["uuid", "projectId", "archivedAt"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {"entities": [{"type": "Issue", "id": "$id"}], "selectByType": {"Issue": {"id": true, "project": true, "archivedAt": true}}},
+            "rows": "entities",
+            "map": {"uuid": "id", "projectId": "project.id"}
+          }
+        },
+        {
+          "args": {
+            "id": {"format": "uuid"},
+            "fields": {
+              "const": [
+                "id",
+                "uuid",
+                "title",
+                "projectId",
+                "parentId",
+                "url",
+                "status",
+                "statusType",
+                "archivedAt",
+                "description",
+                "project",
+                "relations",
+                "attachments"
+              ]
+            }
+          },
+          "fields": [
+            "id",
+            "uuid",
+            "title",
+            "projectId",
+            "parentId",
+            "url",
+            "status",
+            "statusType",
+            "archivedAt",
+            "description",
+            "project",
+            "relations.blockedBy.id",
+            "relations.blockedBy.title",
+            "relations.type",
+            "relations.relatedIssue.identifier",
+            "relations.relatedIssue.title",
+            "attachments.url",
+            "projectKey"
+          ],
+          "remember": "project",
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {
+              "entities": [{"type": "Issue", "id": "$id"}],
+              "selectByType": {
+                "Issue": {
+                  "identifier": true,
+                  "id": true,
+                  "title": true,
+                  "project": true,
+                  "parentIssue": true,
+                  "url": true,
+                  "status": true,
+                  "statusType": true,
+                  "archivedAt": true,
+                  "description": true,
+                  "attachments": true,
+                  "relations": true
+                }
+              }
+            },
+            "rows": "entities",
+            "map": {
+              "uuid": "id",
+              "id": "identifier",
+              "projectId": "project.id",
+              "parentId": "parentIssue.id",
+              "project": "project.name",
+              "projectKey": "project.identifier"
+            }
+          }
+        },
+        {
+          "args": {
+            "id": {"format": "reference"},
+            "fields": {"const": ["id", "uuid", "title", "projectId", "parentId", "url", "status", "statusType", "archivedAt", "description"]}
+          },
+          "fields": ["id", "uuid", "title", "projectId", "parentId", "url", "status", "statusType", "archivedAt", "description"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {
+              "entities": [{"type": "Issue", "id": "$id"}],
+              "selectByType": {
+                "Issue": {
+                  "identifier": true,
+                  "id": true,
+                  "title": true,
+                  "project": true,
+                  "parentIssue": true,
+                  "url": true,
+                  "status": true,
+                  "statusType": true,
+                  "archivedAt": true,
+                  "description": true
+                }
+              }
+            },
+            "rows": "entities",
+            "map": {"uuid": "id", "id": "identifier", "projectId": "project.id", "parentId": "parentIssue.id"}
+          }
+        }
+      ]
+    },
+    {
+      "name": "list_comments",
+      "variants": [
+        {
+          "args": {"issueId": {"format": "uuid"}, "orderBy": {"const": "createdAt"}, "limit": {"const": 6}},
+          "fields": ["id", "body", "createdAt", "author", "author.name"],
+          "claude": {
+            "tool": "RetrieveEntities",
+            "args": {"entities": [{"type": "Issue", "id": "$issueId"}], "selectByType": {"Issue": {"comments": true}}},
+            "rows": "entities.comments",
+            "newestFirst": "createdAt"
+          }
+        }
+      ],
+      "rows": "comments"
+    }
+  ],
+  "claude": {
+    "endpoint": "https://mcp.linear.app/mcp",
+    "tool": "GetCurrentUser",
+    "args": {"select": {"id": true, "organization": true}},
+    "user": "user",
+    "workspace": "user.organization"
+  }
+}

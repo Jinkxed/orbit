@@ -308,6 +308,456 @@ const fresh = (over: Record<string, unknown> = {}) =>
     ...over,
   })
 
+describe('ToolCallLineReader: current Codex Linear connector', () => {
+  const CREATE = 'mcp__codex_apps__linear_createissue'
+  const RETRIEVE = 'mcp__codex_apps__linear_retrieveentities'
+  const UUID = crypto.randomUUID()
+  const OTHER_UUID = crypto.randomUUID()
+  const ID = 'SAMPLE-7426'
+  const TITLE = 'Preserve imported categories'
+  const URL = 'https://linear.app/example-workspace/issue/SAMPLE-7426/preserve-imported-categories'
+  const args = { team: { key: 'SAMPLE' }, title: TITLE }
+  const retrieveArgs = { entities: [{ type: 'Issue', id: UUID }] }
+  const receipt = { id: UUID, identifier: ID, title: TITLE }
+  const entity = { ...receipt, entityName: 'Issue', url: URL, status: 'Backlog' }
+  const createCall = (at = iso(3_000)) => codexCall('call_create', CREATE, args, undefined, at)
+  const retrieveCall = () => codexCall('call_retrieve', RETRIEVE, retrieveArgs)
+  const issueText = 'issue:\n' + ' id: ' + UUID + '\n title: ' + TITLE + '\n identifier: ' + ID
+  const entityText = (value = entity) => ' -\n' + [
+    ['id', value.id], ['type', 'Issue'], ['url', value.url], ['title', value.title], ['identifier', value.identifier],
+    ['status', value.status], ['entityName', value.entityName],
+  ].map(([key, field]) => '  ' + key + ': ' + field).join('\n')
+  const entitiesText = 'entities:\n' + entityText()
+  const envelope = (text: string, structuredContent?: unknown) => ({ content: textBlocks(text), structuredContent, isError: false })
+
+  it('ignores nested lookup descriptions and label IDs without accepting embedded ticket evidence', () => {
+    const reader = codexReader()
+    const nested = [
+      '  archivedAt: null', '  project:', '   id: ' + OTHER_UUID, '   name: Example',
+      '  description: |', '   Notes', '   identifier: SAMPLE-329', '   url: https://linear.app/sample/issue/SAMPLE-329',
+      '  labels:', '   -', '    id: ' + OTHER_UUID, '    name: Feature',
+    ].join('\n')
+    const text = entitiesText.replace('  entityName:', nested + '\n  entityName:')
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(text, { entities: [{ ...entity, archivedAt: null }] })),
+    ])
+    expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, url: URL } }], seen: [] })
+  })
+
+  it.each([false, true])('reads the indented connector envelopes from wrapped output (exec %s)', (exec) => {
+    const reader = codexReader()
+    const createResult = envelope(issueText)
+    const retrieveResult = envelope(entitiesText)
+    const lines = exec ? [
+      execCall('call_create', 'text(await tools.' + CREATE + '(' + JSON.stringify(args) + '));', iso(3_000)),
+      execOutput('call_create', [createResult], iso(2_000)),
+      execCall('call_retrieve', 'text(await tools.' + RETRIEVE + '(' + JSON.stringify(retrieveArgs) + '));'),
+      execOutput('call_retrieve', [retrieveResult]),
+    ] : [
+      createCall(), codexOutput('call_create', textBlocks(createResult), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks(retrieveResult)),
+    ]
+    const end = feedAll(reader, lines)
+    expect(reader.finds()).toMatchObject({
+      created: [{ uuid: UUID, createdAt: NOW - 2_000, ticket: { id: ID, title: TITLE, url: URL, status: 'Backlog' } }],
+      seen: [],
+    })
+    expect(reader.resumeAt(end)).toBe(end)
+  })
+
+  it('uses structured fields once when the indented display mirrors the same issue identity', () => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText, { issue: receipt }), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(entitiesText, {
+        entities: [{ ...entity, title: 'Canonical title', status: 'In Progress', statusType: 'started' }],
+      })),
+    ])
+    expect(reader.finds()).toMatchObject({
+      created: [{ uuid: UUID, ticket: { id: ID, title: 'Canonical title', status: 'In Progress', statusType: 'started', url: URL } }],
+      seen: [],
+    })
+  })
+
+  it('uses verified structured content alongside ordinary display prose', () => {
+    const reader = codexReader()
+    feedAll(reader, [createCall(), codexOutput('call_create', envelope('Created one issue.', { issue: entity }))])
+    expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, url: URL } }], seen: [] })
+  })
+
+  it('does not fill a missing structured URL with a display-only URL', () => {
+    const reader = codexReader()
+    const display = issueText + '\n url: ' + URL
+    const end = feedAll(reader, [createCall(), codexOutput('call_create', envelope(display, { issue: receipt }), iso(2_000))])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+    expect(reader.resumeAt(end)).toBe(end)
+    expect(reader.stateAt(end, false)?.receipts).toHaveLength(1)
+  })
+
+  it('takes each unambiguous issue from a multi-entity result', () => {
+    const reader = codexReader()
+    const second = { ...entity, id: OTHER_UUID, identifier: 'SAMPLE-7427', url: URL.replace(ID, 'SAMPLE-7427') }
+    const result = 'entities:\n' + entityText() + '\n' + entityText(second)
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(result, { entities: [second, entity] })),
+    ])
+    expect(reader.finds()).toMatchObject({
+      created: [{ uuid: UUID, ticket: { id: ID, url: URL } }],
+      seen: [{ uuid: OTHER_UUID, ticket: { id: second.identifier, url: second.url } }],
+    })
+  })
+
+  it('rejects colliding entities while retaining unrelated issues in the same result', () => {
+    const reader = codexReader()
+    const unrelated = {
+      ...entity, id: crypto.randomUUID(), identifier: 'SAMPLE-7427', url: URL.replace(ID, 'SAMPLE-7427'),
+    }
+    const collision = { ...entity, id: OTHER_UUID, url: URL.replace('linear.app', 'example.invalid') }
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(
+        'entities:\n' + entityText() + '\n' + entityText(collision) + '\n' + entityText(unrelated),
+      )),
+    ])
+    expect(reader.finds()).toMatchObject({ created: [], seen: [{ ticket: { id: unrelated.identifier } }] })
+  })
+
+  it.each([
+    issueText.replace('\n id:', '\n  id:'),
+    issueText.replace('\n title:', '\n\ttitle:'),
+    issueText + '\n identifier: SAMPLE-9999',
+    'Quoted from the request:\n' + issueText,
+    issueText + '\nentities:\n' + entityText(),
+  ])('rejects malformed or embedded creation envelopes (%j)', (text) => {
+    const reader = codexReader()
+    const end = feedAll(reader, [createCall(), codexOutput('call_create', envelope(text), iso(2_000))])
+    expect(reader.resumeAt(end)).toBe(end)
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', envelope(entitiesText))], end)
+    expect(reader.finds().created).toEqual([])
+  })
+
+  it.each([
+    entitiesText.replace('\n -\n', '\n  -\n'),
+    entitiesText.replace('\n  url:', '\n url:'),
+    entitiesText + '\n -',
+    entitiesText.replace('type: Issue', 'type: Project'),
+    entitiesText + '\n  url: ' + URL,
+  ])('rejects malformed or contradictory retrieval envelopes (%j)', (text) => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(text)),
+    ])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+  })
+
+  it.each([
+    { ...envelope(issueText, { issue: receipt }), isError: true },
+    envelope(issueText, { issue: receipt, success: false }),
+    envelope(issueText, { issue: receipt, entities: [entity] }),
+    envelope(issueText, { issue: { ...receipt, id: OTHER_UUID } }),
+    envelope(issueText + '\n identifier: SAMPLE-9999', { issue: receipt }),
+    envelope('Error: write refused', { issue: receipt }),
+    envelope('Identifier: ' + ID + '\nIdentifier: SAMPLE-8888', { issue: entity }),
+    { content: [{ ...textBlocks(issueText)[0], is_error: true }], structuredContent: { issue: receipt } },
+    { content: [...textBlocks(issueText), ...textBlocks(issueText)], structuredContent: { issue: receipt } },
+  ])('rejects error or ambiguous create envelopes (%j)', (output) => {
+    const reader = codexReader()
+    const end = feedAll(reader, [createCall(), codexOutput('call_create', output, iso(2_000))])
+    expect(reader.resumeAt(end)).toBe(end)
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', envelope(entitiesText))], end)
+    expect(reader.finds().created).toEqual([])
+  })
+
+  it('rejects a different workspace URL in a second representation of the same issue', () => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', envelope(issueText), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', envelope(entitiesText, {
+        entities: [{ ...entity, url: URL.replace('example-workspace', 'other-workspace') }],
+      })),
+    ])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+  })
+
+  it('does not use an echoed identity in creation arguments or a conflicting connector namespace', () => {
+    const output = codexOutput('call_create', envelope(issueText), iso(2_000))
+    const parsed = JSON.parse(output)
+    for (const lines of [
+      [codexCall('call_create', CREATE, { ...args, description: issueText }, undefined, iso(3_000)), output],
+      [codexCall('call_create', 'linear.CreateIssue', args, 'other', iso(3_000)), output],
+      [createCall(), JSON.stringify({ ...parsed, payload: { ...parsed.payload, namespace: 'other' } })],
+    ]) {
+      const reader = codexReader()
+      feedAll(reader, [
+        ...lines,
+        retrieveCall(), codexOutput('call_retrieve', envelope(entitiesText)),
+      ])
+      expect(reader.finds()).toMatchObject({ created: [], seen: [{ uuid: UUID }] })
+    }
+  })
+
+  it.each<[string, string | undefined]>([[CREATE, undefined], ['linear.CreateIssue', undefined], ['CreateIssue', 'linear']])(
+    'reads a complete direct creation from %s', (name, namespace) => {
+      const reader = codexReader()
+      feedAll(reader, [codexCall('call_create', name, args, namespace), codexOutput('call_create', textBlocks(entity))])
+      expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }], seen: [] })
+    },
+  )
+
+  it('keeps compact evidence at the forward offset until a later read reaches the lookup', () => {
+    const reader = codexReader()
+    const from = 200
+    const creation = [createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000))]
+    const end = feedAll(reader, creation, from)
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+    expect(reader.resumeAt(end)).toBe(end)
+    expect(reader.stateAt(from, true)).toBeUndefined()
+    expect(reader.stateAt(end, true)?.receipts).toHaveLength(1)
+    const replay = new ToolCallLineReader('codex', () => NOW, undefined, reader.stateAt(end, false))
+    const replayEnd = feedAll(replay, [
+      codexCall('call_retrieve', 'RetrieveEntities', retrieveArgs, 'linear'),
+      codexOutput('call_retrieve', textBlocks({ entities: [entity] })),
+    ], reader.resumeAt(end))
+    expect(replay.finds()).toMatchObject({
+      created: [{ at: NOW, createdAt: NOW - 2_000, uuid: UUID, ticket: { id: ID, title: TITLE, url: URL, status: 'Backlog' } }],
+      seen: [],
+    })
+    expect(replay.resumeAt(replayEnd)).toBe(replayEnd)
+    expect(replay.stateAt(replayEnd, false)).toBeUndefined()
+  })
+
+  it('matches a forwarded exec response and a later forwarded lookup with field-only text', () => {
+    const reader = codexReader()
+    const create = `const result = await tools.${CREATE}(${JSON.stringify(args)});\ntext(result);`
+    const retrieve = `text(await tools["linear.RetrieveEntities"](${JSON.stringify(retrieveArgs)}));`
+    const wrapper = (text: string) => ({ content: [{ type: 'text', text }], isError: false })
+    feedAll(reader, [
+      execCall('call_create', create, iso(3_000)),
+      execOutput('call_create', [wrapper(`ID: ${UUID}\nIdentifier: ${ID}\nTitle: ${TITLE}`)], iso(2_000)),
+      execCall('call_retrieve', retrieve),
+      execOutput('call_retrieve', [wrapper(`EntityName: Issue\nID: ${UUID}\nIdentifier: ${ID}\nTitle: ${TITLE}\nURL: ${URL}`)]),
+    ])
+    expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }], seen: [] })
+  })
+
+  it('takes the title from the lookup when the structured creation result carried only identity', () => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', { content: [], structuredContent: { id: UUID, identifier: ID } }, iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks([entity])),
+    ])
+    expect(reader.finds().created).toMatchObject([{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }])
+  })
+
+  it.each([
+    { id: OTHER_UUID },
+    { id: ID },
+    { identifier: 'SAMPLE-74260', url: URL.replace(ID, 'SAMPLE-74260') },
+    { url: URL.replace('example-workspace', 'another-workspace'), id: OTHER_UUID },
+    { url: URL.replace('linear.app', 'linear.app.example') },
+    { url: URL.replace(ID, 'SAMPLE-74260') },
+    { url: undefined },
+    { entityName: 'IssueDraft' },
+    { trashed: true },
+    { createdAt: iso(30 * 60_000) },
+  ])('does not credit an unrelated or unverified lookup %j', (over) => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks({ entities: [{ ...entity, ...over }] })),
+    ])
+    expect(reader.finds().created).toEqual([])
+  })
+
+  it('requires matching stored identity for a lookup without a URL and ignores one without either', () => {
+    const reader = codexReader()
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', textBlocks({ ...entity, url: null, id: ID }))])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', textBlocks({ ...entity, url: null, status: 'Done' }))])
+    expect(reader.finds()).toMatchObject({ created: [], seen: [{ uuid: UUID, onlyIfKnown: true, ticket: { url: null, status: 'Done' } }] })
+  })
+
+  it('matches a moved receipt only with both the original identifier and the stable ID', () => {
+    const moved = { ...entity, identifier: 'NEW-83', url: URL.replace(ID, 'NEW-83'), previousIdentifiers: [ID] }
+    for (const id of [UUID, OTHER_UUID]) {
+      const reader = codexReader()
+      feedAll(reader, [createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000)),
+        retrieveCall(), codexOutput('call_retrieve', textBlocks({ entities: [{ ...moved, id }] }))])
+      expect(reader.finds().created.map(f => f.ticket.id)).toEqual(id === UUID ? ['NEW-83'] : [])
+    }
+  })
+
+  it('keeps inherited Codex creations out of a fork across scan boundaries', () => {
+    const fork = crypto.randomUUID()
+    const header = new ToolCallLineReader('codex', () => NOW, fork)
+    const end = feedAll(header, [JSON.stringify({ type: 'session_meta', timestamp: iso(1_000),
+      payload: { id: fork, parent_thread_id: UUID } })])
+    const resumed = new ToolCallLineReader('codex', () => NOW, fork, header.stateAt(end, true))
+    feedAll(resumed, [createCall(), codexOutput('call_create', textBlocks(entity), iso(2_000)),
+      createCall(iso(500)), codexOutput('call_create', textBlocks({ ...entity, id: OTHER_UUID }))], end)
+    expect(resumed.finds().created.map(f => f.uuid)).toEqual([OTHER_UUID])
+  })
+
+  it('waits for local thread evidence after an undated inherited Codex header', () => {
+    const fork = crypto.randomUUID()
+    const meta = (id: string) => JSON.stringify({ type: 'session_meta', payload: { id } })
+    const header = new ToolCallLineReader('codex', () => NOW, fork)
+    const end = feedAll(header, [meta(fork), meta(UUID)])
+    const resumed = new ToolCallLineReader('codex', () => NOW, fork, header.stateAt(end, true))
+    const usage = (id: string) => JSON.stringify({ type: 'token_usage_record', payload: { thread_id: id } })
+    feedAll(resumed, [usage(UUID), createCall(), codexOutput('call_create', textBlocks(entity)),
+      usage(fork), createCall(), codexOutput('call_create', textBlocks({ ...entity, id: OTHER_UUID }))], end)
+    expect(resumed.finds().created.map(f => f.uuid)).toEqual([OTHER_UUID])
+  })
+
+  it('accepts the matching output name without repeating the namespace of an authorized call', () => {
+    const reader = codexReader()
+    const output = JSON.parse(codexOutput('call_create', textBlocks(entity)))
+    output.payload.name = 'CreateIssue'
+    feedAll(reader, [codexCall('call_create', 'CreateIssue', args, 'linear'), JSON.stringify(output)])
+    expect(reader.finds().created.map(f => f.uuid)).toEqual([UUID])
+  })
+
+  it('checks the identity after a large indented description even without a workflow type', () => {
+    const canceled = { ...entity, status: 'cancelled' }
+    const display = 'entities:\n' + entityText(canceled).replace('  id:', '  description: |\n   ' + 'a'.repeat(17_000) + '\n  id:')
+    for (const id of [UUID, OTHER_UUID]) {
+      const reader = codexReader()
+      feedAll(reader, [createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000)),
+        retrieveCall(), codexOutput('call_retrieve', envelope(display.replace(UUID, id), { entities: [canceled] }))])
+      expect(reader.finds().created.map(f => f.ticket.status)).toEqual(id === UUID ? ['cancelled'] : [])
+    }
+  })
+
+  it('leaves a lookup for the same key and title unattached when creation supplied no stable ID', () => {
+    const reader = codexReader()
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', textBlocks({ identifier: ID, title: TITLE }), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks(entity)),
+    ])
+    expect(reader.finds()).toMatchObject({ created: [], seen: [{ uuid: UUID, ticket: { id: ID } }] })
+  })
+
+  it('does not promote a key with competing creation receipts or lookup entities', () => {
+    const creation = [createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000))]
+    const cases = [
+      [...creation, codexCall('call_other', CREATE, args), codexOutput('call_other', textBlocks({ ...receipt, id: OTHER_UUID })),
+        retrieveCall(), codexOutput('call_retrieve', textBlocks(entity))],
+      [...creation, retrieveCall(), codexOutput('call_retrieve', textBlocks({ entities: [entity, { ...entity, id: OTHER_UUID }] }))],
+    ]
+    for (const lines of cases) {
+      const reader = codexReader()
+      feedAll(reader, lines)
+      expect(reader.finds().created).toEqual([])
+    }
+  })
+
+  it.each([true, false])('preserves a conflict across a rewind between calls (first result delayed %s)', delayed => {
+    const reader = codexReader()
+    const first = codexOutput('call_create', textBlocks(receipt), iso(delayed ? 0 : 2_000))
+    const start = feedAll(reader, delayed ? [createCall()] : [createCall(), first])
+    const tail = [
+      codexCall('unanswered', RETRIEVE, retrieveArgs),
+      codexCall('other', CREATE, args), codexOutput('other', textBlocks({ ...receipt, id: OTHER_UUID })),
+      ...(delayed ? [first] : []),
+    ]
+    const end = feedAll(reader, tail, start)
+    const next = reader.resumeAt(end)
+    expect(next).toBe(start)
+    const replay = new ToolCallLineReader('codex', () => NOW, undefined, reader.stateAt(next, false))
+    feedAll(replay, [...tail, retrieveCall(), codexOutput('call_retrieve', textBlocks({ ...entity, id: OTHER_UUID }))], next)
+    expect(replay.finds().created).toEqual([])
+  })
+
+  it('keeps workflow states separate from failed tool envelopes', () => {
+    const reader = codexReader()
+    const canceled = { ...entity, status: 'cancelled', statusType: 'canceled' }
+    feedAll(reader, [
+      createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks({ entities: [canceled] })),
+      codexCall('failed', CREATE, args), codexOutput('failed', textBlocks({ status: 'failed', issue: canceled })),
+    ])
+    expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, statusType: 'canceled' } }], seen: [] })
+  })
+
+  it('keeps a conflicting lookup from claiming the key before a verified lookup arrives', () => {
+    const reader = codexReader()
+    const end = feedAll(reader, [
+      createCall(), codexOutput('call_create', textBlocks(receipt), iso(2_000)),
+      retrieveCall(), codexOutput('call_retrieve', textBlocks({ ...entity, id: OTHER_UUID })),
+    ])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+    feedAll(reader, [
+      codexCall('call_correct', RETRIEVE, retrieveArgs), codexOutput('call_correct', textBlocks(entity)),
+    ], end)
+    expect(reader.finds()).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, url: URL } }], seen: [] })
+  })
+
+  it('expires unresolved compact results and does not join a distant retrieval', () => {
+    const reader = codexReader()
+    const end = feedAll(reader, [createCall(iso(16 * 60_000)),
+      codexOutput('call_create', textBlocks(receipt), iso(16 * 60_000)),
+    ])
+    expect(reader.resumeAt(end)).toBe(end)
+    expect(reader.stateAt(end, false)).toBeUndefined()
+    expect(reader.stateAt(end, true)?.receipts).toHaveLength(1)
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', textBlocks(entity))], end)
+    expect(reader.finds().created).toEqual([])
+  })
+
+  it('ignores tool mentions, differently scoped names, and ambiguous exec output', () => {
+    const scripts = [
+      `text("await tools.${CREATE}(args)");`,
+      `// await tools.${CREATE}(args)\ntext(payload);`,
+      `text(/tools.${CREATE}\\(/);`,
+      `await tools.${CREATE}(args); text(otherResult);`,
+      `await tools.${CREATE}(args); text(await tools.${RETRIEVE}(query));`,
+    ]
+    const reader = codexReader()
+    feedAll(reader, [
+      codexCall('call_jira', 'CreateIssue', args, 'jira'), codexOutput('call_jira', textBlocks(entity)),
+      codexCall('call_other', 'mcp__other__linear_createissue', args), codexOutput('call_other', textBlocks(entity)),
+      ...scripts.flatMap((script, i) => [execCall(`call_m${i}`, script), execOutput(`call_m${i}`, [mcpResult(entity)])]),
+    ])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+  })
+
+  it.each([
+    { isError: true, content: textBlocks(receipt) },
+    { success: false, issue: receipt },
+    { ...receipt, error: 'write refused' },
+    textBlocks(`Write refused\nID: ${UUID}\nIdentifier: ${ID}\nTitle: ${TITLE}`),
+    textBlocks(`ID: ${UUID}\nIdentifier: ${ID}\nTitle: ${TITLE}\nIdentifier: SAMPLE-9999`),
+    { ...receipt, url: 'https://example.com/issue/SAMPLE-7426' },
+    { ...receipt, uuid: OTHER_UUID },
+  ])('does not accept failed, malformed, or contradictory creation evidence %j', (output) => {
+    const reader = codexReader()
+    const end = feedAll(reader, [createCall(), codexOutput('call_create', output, iso(2_000))])
+    expect(reader.resumeAt(end)).toBe(end)
+    feedAll(reader, [retrieveCall(), codexOutput('call_retrieve', textBlocks(entity))], end)
+    expect(reader.finds()).toMatchObject({ created: [], seen: [{ ticket: { id: ID } }] })
+  })
+
+  it('discards a creation when an unrelated call reuses its call ID', () => {
+    const reader = codexReader()
+    feedAll(reader, [createCall(), codexCall('call_create', 'unrelated', {}), codexOutput('call_create', textBlocks(entity))])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+  })
+
+  it('discards a failed exec even when its output contains a complete issue', () => {
+    const reader = codexReader()
+    const end = feedAll(reader, [
+      execCall('call_create', `text(await tools.${CREATE}(${JSON.stringify(args)}));`),
+      execOutput('call_create', [mcpResult(entity)]).replace('Script completed', 'Script failed'),
+    ])
+    expect(reader.finds()).toEqual({ created: [], seen: [] })
+    expect(reader.resumeAt(end)).toBe(end)
+  })
+})
+
 const SAVE_SCRIPT =
   'text(await tools.mcp__codex_apps__linear_save_issue({team:"SAMPLE",title:"Harbor: keep category names",state:"In Progress",priority:2}));\n' +
   'text(await tools.exec_command({cmd:"cat packages/design-system/src/Field/Field.tsx | head -150"}));'

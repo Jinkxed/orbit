@@ -56,6 +56,7 @@ describe('the orbit MCP server', () => {
     expect(known.result['instructions']).toContain('Before any ticket write, read current Orbit settings with tracker_permissions')
     expect(known.result['instructions']).toContain('Never copy session cost into a tracker.')
     expect(known.result['instructions']).toContain('Use this provider’s tools for authorized ticket writes.')
+    expect(known.result['instructions']).toContain('Omit `estimate` on routine Linear writes.')
     // agy keeps a session's first append, so a session resumed without the tools still reads this: it skips their steps.
     expect(known.result['instructions']).toMatch(
       /Skip any step here that calls start_side_session, start_parent_session, send_to_session, wait_for_session, read_session, list_side_sessions, session_cost, notify or set_reminder when that tool is not in your tool list\.$/,

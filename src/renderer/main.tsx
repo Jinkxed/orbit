@@ -20,6 +20,7 @@ async function boot() {
     )
     const params = new URLSearchParams(window.location.search)
     // `?agents=choose|none|one|first|stale` opens on that agent state, for setup and the Settings rows that follow it;
+    // `?agents=tickets` opens Agents Overview with tickets on linked sessions;
     // `?tasks=groups` adds task groups in every state to the Tasks tab, `?tasks=kinds` agent tasks and checks; `?phone=in-use|pair|unavailable` turns remote
     // control on with that phone state, for its lines in Settings > Providers; `?dot=ready|polling|error|none|looking`
     // puts the ChatGPT dot in that state, for the new-session picker and Settings > Experimental, and while found

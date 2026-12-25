@@ -18,6 +18,7 @@ it('keeps a queued refusal free of fallback approval instructions', () => {
   recordTrackerRefusal(db, 'codex', 'abc', 'project change')
   const guidance = codexTrackerGuidance(db, 'abc')
   expect(guidance).toContain('Recorded operation: project change')
+  expect(guidance).not.toContain('omit the optional `estimate` field')
   expect(ticketPolicyContext(guidance, true)).toEqual(ticketPolicyContext(guidance))
 })
 
@@ -67,6 +68,7 @@ it('only submits native input to a verified loaded terminal, on the current turn
     expect(policy).toMatchObject({ text: expect.stringContaining('close only tickets associated with this work') })
     expect(policy).toMatchObject({ text: expect.stringContaining('read tracker_permissions at execution') })
     expect(policy).toMatchObject({ text: expect.stringContaining('if listed. Without current Orbit policy, do not write or disclose') })
+    expect(policy).toMatchObject({ text: expect.stringContaining('omit the optional `estimate` field entirely on the first attempt') })
     expect(sends[0]).toEqual({ threadId: 'abc', input: [{ type: 'text', text: 'hello', text_elements: [] }, policy], clientUserMessageId: expect.any(String) })
     expect(await terminal.state('abc')).toBe('idle')
     expect(terminal.queued?.('abc')).toMatchObject([{ text: 'hello' }])

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { isTicketId, type Found, type LinearTicket, type TicketFinds, type TicketLookup, type TicketState, type TicketStateType } from '../../shared/tickets'
+import { httpUrl } from '../../shared/urls'
 import type { Provider } from '../../shared/types'
 import { isIssueUrl } from '../tickets/parse'
 import type { SessionRef } from './scans'
@@ -91,30 +92,44 @@ function merge(t: LinearTicket, stored: Stored | null, stateAt: number | null): 
   return { id: t.id, ...content, ...state }
 }
 
+// Keys are workspace-local. Without two matching stable IDs, conflicting workspace
+// paths cannot update each other, including old badges saved without a UUID.
+function conflicts(stored: TicketRecord | null, uuid: string | null | undefined, url: string | null) {
+  if (!stored) return false
+  if (stored.uuid && uuid) return stored.uuid !== uuid
+  // Adopting a UUID on a legacy badge needs positive workspace evidence.
+  if (!url) return !!stored.uuid || !!(stored.url && uuid)
+  if (!stored.url) return false
+  return httpUrl(stored.url)?.pathname.split('/')[1] !== httpUrl(url)?.pathname.split('/')[1]
+}
+
 /**
  * Stores what a result said about a ticket (merge), its state as of Linear's updatedAt, else as of the result line's
  * time, else of unknown time. Returns the stored key and whether a displayed field changed.
  */
-function writeTicket(db: DatabaseSync, { ticket, at, uuid }: Found, updatedRows?: SessionRef[]): { id: string; changed: boolean } | null {
+function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown }: Found, updatedRows?: SessionRef[]): { id: string; changed: boolean } | null {
   const updated = ticket.updatedAt ? Date.parse(ticket.updatedAt) : NaN
   const observedAt = Number.isNaN(updated) ? at : updated
   const keyObservedAt = at ?? observedAt
   const alias = aliasFor(db, ticket.id)
-  const otherKeys = uuid && !alias
+  let stored = storedTicket(db, alias ?? ticket.id)
+  if (onlyIfKnown && (!uuid || stored?.uuid !== uuid || !stored.url || alias)) return null
+  // A URL-less legacy observation may come from any workspace. Keep it separate
+  // from a verified UUID in either scan order, even when its timestamp is newer.
+  if (stored && !stored.uuid && !stored.url && uuid && ticket.url) stored = null
+  if (conflicts(stored, uuid, ticket.url)) return null
+  const otherKeys = uuid && !alias && !onlyIfKnown
     ? stmt(db, 'SELECT id FROM linear_tickets WHERE uuid = ? AND id != ? LIMIT 2').all(uuid, ticket.id) as { id: string }[]
     : []
-  let stored = storedTicket(db, alias ?? ticket.id)
-  if (stored?.uuid && uuid && stored.uuid !== uuid) return null
   let moved = false
   const other = otherKeys.length === 1 ? storedTicket(db, otherKeys[0].id) : null
   if (other) {
     const keyAt = other.keyAt ?? other.stateAt
     if (keyObservedAt !== null && (keyAt === null || keyObservedAt > keyAt)) {
       const canonical = moveTicket(db, other, ticket.id, uuid ?? null, ticket.url, keyObservedAt, updatedRows)
-      if (canonical) {
-        stored = canonical
-        moved = true
-      }
+      if (!canonical) return null
+      stored = canonical
+      moved = true
     } else if (!stored) {
       stored = other
     }
@@ -178,8 +193,9 @@ export function applyTicketStates(db: DatabaseSync, asked: string[], states: Tic
       const answers = byLookup.get(id)
       const answer = answers?.length === 1 ? answers[0] : null
       stmt(db, 'UPDATE linear_tickets SET refreshed_at = ? WHERE id = ?').run(at, id)
-      if (!answer || !isTicketId(answer.id) || (stored.uuid && answer.uuid && stored.uuid !== answer.uuid)) continue
+      if (!answer || !isTicketId(answer.id)) continue
       const url = answer.url && isIssueUrl(answer.url, answer.id) ? answer.url : null
+      if (conflicts(stored, answer.uuid, url)) continue
       let current = stored
       if (id !== answer.id) {
         if (moves.get(answer.id)?.length !== 1) continue
@@ -212,7 +228,7 @@ function moveTicket(db: DatabaseSync, stored: TicketRecord, id: string, readUuid
   const alias = aliasFor(db, id)
   const uuid = readUuid ?? stored.uuid
   if (alias && alias !== stored.id) return null
-  if (existing?.uuid && uuid && existing.uuid !== uuid) return null
+  if (conflicts(existing, uuid, readUrl ?? stored.url)) return null
   const existingIsNewer = existing?.keyAt != null && existing.keyAt > at
   const url = (existingIsNewer ? existing.url ?? readUrl : readUrl ?? existing?.url) ?? movedUrl(stored, id)
   const next: TicketRecord = {

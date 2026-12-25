@@ -6,6 +6,7 @@ import { folderName } from '../../shared/folders'
 import type { AgentDraft } from '../../shared/portableAgents'
 import { plural } from '../../shared/text'
 import { FoldToggle } from '../board/SessionCard'
+import { TicketChip } from '../board/TicketChip'
 import { OrbitManagedMark } from '../board/brands'
 import { useCardState, type AgentCards } from './cardState'
 import { ProviderMark } from './AgentRow'
@@ -86,6 +87,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         {target ? <>
           <FoldToggle text={plural(sessions.length, 'session', 'sessions')} open={expanded} onToggle={toggle}
             aria-label={`Sessions of ${row.name}`} />
+          <TicketChip tickets={target.waitingOn ? target.waitingOn.tickets : target.tickets} />
           <button className={styles.latest} data-card-action="session" onClick={() => openSession(target)} title={target.title || managedDate(target.at, timeZone)}>
             {waiting ? 'Review session' : target.running ? 'Open session' : 'Latest session'} <ArrowRight size={13} />
           </button>
@@ -94,6 +96,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
     </div>
     {expanded && sessions.length > 0 && <ul className={styles.runs} aria-label={`Recent sessions of ${row.name}`}>
       {sessions.map(s => <li key={s.runId} className={side.row}>
+        <TicketChip tickets={s.tickets} />
         <button data-card-action={s.runId} className={side.title} onClick={() => onGoTo({ ref: { type: 'run', id: s.runId } })} title={managedDate(s.at, timeZone)}>
           <Text as="span" variant="body-sm" className={boardStyles.titleLine}>{s.title || managedDate(s.at, timeZone)}</Text>
         </button>
