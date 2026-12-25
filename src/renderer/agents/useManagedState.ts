@@ -30,6 +30,7 @@ export function useManagedState(api: ManagedBridge, draft: Revision, onChange: O
     }, (err) => setFailure({ key, message: errorMessage(err) }))
     const reads = hidden ? undefined : visibleReads()
     const off = reads && onChange((event) => {
+      if (event.kind === 'portable' && event.configuredId && event.configuredId !== id) return
       if (event.kind === 'managed' || event.kind === 'portable' || (event.kind === 'settings' && modelKeys.has(event.key)) || event.kind === 'models' ||
           (hasSession && ((event.kind === 'outside' && !event.pairedWithSessions) || (event.kind === 'sessions' && event.runIds?.length !== 0)))) reads.request(reread)
     })

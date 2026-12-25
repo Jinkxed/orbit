@@ -816,6 +816,9 @@ describe('the Agents tab in the app', () => {
     data.portfolio!['1']!.history[0]!.outcome = 'completed'
     await emit({ kind: 'managed', agentId: '1' })
     expect(tab).toHaveAccessibleName(/Agents 2 need you/)
+    list.mockClear()
+    await emit({ kind: 'portable', configuredId: '1' })
+    expect(list).toHaveBeenCalledExactlyOnceWith(['1'])
     fireEvent.click(screen.getByRole('button', { name: 'Managed by Orbit' }))
     expect(screen.queryByText('Morning brief')).toBeNull()
     bell()

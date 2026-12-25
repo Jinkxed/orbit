@@ -59,6 +59,23 @@ tool. Cancellation or expiry withdraws a pending proposal.
   that asks for it approves it, and any other project becomes a start the user
   approves in the composer.
 
+## Investigate a failed run
+
+Choose **Failed** in Agents, then **Investigate**. The separate session
+compares the selected failure with recent attempts in the same project.
+Its managed agent tools only show the selected agent in a verified project.
+It can propose a fix using the saved schedule and local time zone. Managed
+changes in this session always wait for composer review, even on follow-ups.
+An investigation never retries a missed run on its own.
+
+If Orbit cannot verify the original folder, the investigation opens in
+Scratch. Confirm that you trust the folder now at the saved path, or give
+the session a different project folder. `request_managed_folder_repair`
+can only propose a folder for the failed agent with its original settings.
+It cannot list other agents or read files in the replacement. The composer
+shows the instructions, project, model and timing before approval. Resuming
+starts with the next scheduled time. Check Recent runs for actual completion.
+
 ## Recurring local schedules
 
 Choose **Cron** under Repeat in either schedule editor, or configure with

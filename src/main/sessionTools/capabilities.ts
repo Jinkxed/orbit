@@ -6,7 +6,7 @@ import {
 } from '../../shared/capabilities'
 import { CHROME_KEYS, isChromeProvider } from '../../shared/chrome'
 import type { PluginDiscoveryState } from '../../shared/plugins/discovery'
-import { PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
+import { MANAGED_TOOLS, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL } from '../../shared/sessionToolNames'
 import { isCliProvider } from '../../shared/types'
 import type { CommandCatalog } from '../skills/catalog'
 import type { SitesHub } from '../sites'
@@ -89,6 +89,10 @@ export function sessionCapabilities(db: DatabaseSync, runId: string, args: Recor
         if (child) return { access: 'denied', guidance: 'Only a top-level session can make this request.' }
       }
       switch (id) {
+        case MANAGED_TOOLS.repair:
+          return stmt(db, 'SELECT 1 FROM managed_investigations WHERE run_id = ? AND scratch_id IS NOT NULL').get(runId)
+            ? { access: 'unverified', guidance: 'Recheck the failed agent and destination at review.' }
+            : { access: 'setup', guidance: 'Investigate a failed run whose project could not be verified.' }
         case 'check_orbit_update':
         case 'request_orbit_restart': {
           if (!sources.updater) return { access: 'unverified' }

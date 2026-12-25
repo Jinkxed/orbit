@@ -159,8 +159,8 @@ export function managedPortfolioHistory(
     }
     return {
       ...attempt(row, preparing),
-      ...(failed && { folder: row.folder }),
-      ...(failed && mode === 'investigate' && { folderId: row.folderId, attemptProvider: row.attemptProvider, attemptModel: row.attemptModel }),
+      ...((failed || mode === 'investigate') && { folder: row.folder }),
+      ...(mode === 'investigate' && { folderId: row.folderId, attemptProvider: row.attemptProvider, attemptModel: row.attemptModel }),
       ...(failure && { failure }),
       // A busy conversation can be linked before it refuses a new check.
       ...(row.notDispatched ? { notDispatched: true as const } : {}),

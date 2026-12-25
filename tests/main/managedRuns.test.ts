@@ -54,11 +54,13 @@ const sessions = () => ({
   providerShown: () => providerAvailable, live: { holderNow: async () => false as const },
   log: vi.fn(),
 })
-const service = () => new ManagedRuns(agents, sessions(), vi.fn(), () => quitting, () => clock)
+const onChange = vi.fn()
+const service = () => new ManagedRuns(agents, sessions(), onChange, () => quitting, () => clock)
 
 const onManagedTurn = vi.fn()
 function openEngine() {
   onManagedTurn.mockClear()
+  onChange.mockClear()
   db = openDb(join(root, 'orbit.db'))
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
@@ -1129,7 +1131,8 @@ it('persists the matched turn failure across a later session error, restart and 
   expect(history()).toEqual([failed])
 })
 
-it('diagnoses only the selected attempt in a new session with no composer authority or schedule changes', async () => {
+it('investigates the selected attempt and keeps the existing schedule on a reviewed model repair', async () => {
+  config.cadence = 'weekdays'
   const draft = approve(true)
   const choice = { provider: 'codex', model: CODEX_MODEL, effort: null, fast: false }
   await managed.runNow(draft, token(draft))
@@ -1150,8 +1153,28 @@ it('diagnoses only the selected attempt in a new session with no composer author
   expect(prompt).toMatchObject({ requiresFreshInputs: true, text: expect.stringContaining('Rate limit.') })
   expect(prompt).toMatchObject({ text: expect.stringContaining(failed.sessionLink!) })
   expect(prompt).toMatchObject({ text: expect.stringContaining(failed.id) })
+  for (const value of ['request_managed_agent_action', 'verify_managed_agent', '"outcome": "completed"', config.time!, 'later recovery'])
+    expect(prompt).toMatchObject({ text: expect.stringContaining(value) })
   expect(prompt).not.toMatchObject({ text: expect.stringContaining(PLAN.instructions) })
   expect(managed.state(draft)).toEqual(before)
+
+  codex.emit(id, { type: 'turn.completed' })
+  const text = 'What model would you recommend?'
+  await replyToSession(sessions(), { type: 'run', id }, { text, images: [], composerRequest: text })
+  codex.emit(id, { type: 'turn.started' })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const change = { id: draft.id, revision: draft.revision, action: 'configure', provider: 'codex', model: CODEX_MODEL,
+    bindingVersion: before.binding!.token }
+  expect(() => chat.call(id, 'request', { ...change, replace: {} })).toThrow(/cannot replace/)
+  const response = chat.call(id, 'request', change)
+  const review = chat.conversation(id, true).request!
+  expect(review).toMatchObject({ enable: true, config: { model: CODEX_MODEL, time: config.time, cadence: 'weekdays' } })
+  expect(managed.state(draft)).toEqual(before)
+  onChange.mockClear()
+  await chat.answer(id, review.id, true)
+  await expect(response).resolves.toContain('applied')
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ kind: 'portable', configuredId: draft.id })
+  expect(managed.state(draft).binding).toMatchObject({ enabled: true, model: CODEX_MODEL, time: config.time, cadence: 'weekdays' })
 })
 
 it('can investigate a failure before a session exists and avoids a replaced folder', async () => {
@@ -1171,6 +1194,112 @@ it('can investigate a failure before a session exists and avoids a replaced fold
   expect(prompt).toMatchObject({ text: expect.stringContaining(CODEX_MODEL) })
   expect(prompt).toMatchObject({ text: expect.stringContaining('selected provider or model is unavailable') })
   expect(managed.state(draft).runId).toBeNull()
+})
+
+const investigateChoice = { provider: 'codex', model: CODEX_MODEL, effort: null, fast: false }
+
+it('repairs a replaced folder only from its investigation after review, then runs at the next slot', async () => {
+  config.cadence = 'custom'
+  config.days = [1, 5]
+  const draft = approve(true)
+  renameSync(config.folder, join(root, 'former'))
+  mkdirSync(config.folder)
+  clock = local(18, 10)
+  await managed.tick()
+  const before = managed.state(draft)
+  expect(before.binding).toMatchObject({ approved: false, enabled: false })
+  const id = await managed.investigate(draft, before.history[0]!.id, investigateChoice)
+  const prompt = listEventsForRun(db, id).find(e => e.type === 'message')
+  for (const value of ['request_managed_folder_repair', '"projectStatus": "changed"', '"pausedByFolder": true', 'custom', config.time!, config.folder, before.timeZone])
+    expect(prompt).toMatchObject({ text: expect.stringContaining(value) })
+  for (const value of [PLAN.instructions, before.binding!.token, projectFolder(config.folder).folderId])
+    expect(prompt).not.toMatchObject({ text: expect.stringContaining(value) })
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  const other = approve(false, MORNING_BRIEF)
+  const otherRef = { projectFolder: config.folder, id: other.id, revision: other.revision }
+  const lists = vi.spyOn(agents, 'list')
+  expect(chat.conversation(id).drafts).toEqual([])
+  expect(JSON.parse(chat.call(id, 'list', { projectFolder: config.folder }))).toEqual([])
+  expect(() => chat.call(id, 'read', otherRef)).toThrow(/investigated agent/)
+  expect(() => chat.call(managedChat(getRun(db, id)!.folder), 'repair', { enable: true })).toThrow(/new investigation/)
+  expect(() => chat.call(id, 'repair', { id: draft.id, enable: true })).toThrow(/Unexpected/)
+  expect(() => chat.call(id, 'repair', { enable: true, destinationFolder: root })).toThrow(/unprotected/)
+  const propose = () => chat.call(id, 'repair', { enable: true })
+  const dismissed = propose()
+  const request = () => chat.conversation(id, true).request!
+  expect(request()).toMatchObject({ folderRepair: true, draft: { id: draft.id }, config, enable: true })
+  expect(managed.state(draft)).toEqual(before)
+  await chat.answer(id, request().id, false)
+  await expect(dismissed).resolves.toContain('dismissed')
+  expect(managed.state(draft)).toEqual(before)
+  const accepted = propose()
+  await chat.answer(id, request().id, true)
+  await expect(accepted).resolves.toContain('applied')
+  expect(() => propose()).toThrow(/new investigation/)
+  expect(chat.conversation(id).drafts).toEqual([])
+  expect(JSON.parse(chat.call(id, 'list', { projectFolder: config.folder }))).toEqual([
+    { id: draft.id, revision: draft.revision, name: PLAN.name },
+  ])
+  expect(lists).not.toHaveBeenCalled()
+  lists.mockRestore()
+  expect(() => chat.call(id, 'verify', otherRef)).toThrow(/investigated agent/)
+  expect(JSON.parse(chat.call(id, 'verify', { id: draft.id, revision: draft.revision, projectFolder: config.folder })))
+    .toMatchObject({ binding: { ...config, enabled: true, approved: true }, nextAt: local(21, 9, 15), history: [] })
+  await managed.tick()
+  expect(provider.calls).toEqual([])
+  clock = local(21, 9, 15)
+  await managed.tick()
+  expect(provider.callsOf('start')).toHaveLength(1)
+  expect(managed.state(draft).history.map(a => a.outcome)).toEqual(['handed_off', 'failed'])
+})
+
+it('keeps an explicit pause after a folder failure separate from automatic suspension', async () => {
+  const draft = approve(true)
+  renameSync(config.folder, join(root, 'former'))
+  mkdirSync(config.folder)
+  clock = local(18, 10)
+  await managed.tick()
+  const failed = managed.state(draft).history[0]!
+  managed.resetSession(draft, token(draft))
+  const id = await managed.investigate(draft, failed.id, investigateChoice)
+  const prompt = listEventsForRun(db, id).find(e => e.type === 'message')
+  expect(prompt).toMatchObject({ text: expect.stringContaining('"pausedByFolder": false') })
+  expect(prompt).toMatchObject({ text: expect.stringContaining('"enabled": false') })
+})
+
+it.each(['destination', 'settings', 'restore', 'accepted'])('reviews a missing folder replacement and rechecks %s', async change => {
+  const draft = approve(true)
+  const moved = join(root, 'moved')
+  renameSync(config.folder, moved)
+  clock = local(18, 10)
+  await expect(managed.runNow(draft, token(draft))).rejects.toThrow(/unavailable/)
+  const failed = managed.state(draft).history[0]!
+  const id = await managed.investigate(draft, failed.id, investigateChoice)
+  const chat = new ManagedAgentConversation(db, agents, managed, root, vi.fn())
+  expect(() => chat.call(id, 'repair', { enable: true })).toThrow(/accessible/)
+  const response = chat.call(id, 'repair', { destinationFolder: moved, enable: true })
+  const request = chat.conversation(id, true).request!
+  expect(request).toMatchObject({ moveFrom: config.folder, config: { ...config, folder: moved } })
+  if (change === 'destination') {
+    renameSync(moved, join(root, 'previous'))
+    mkdirSync(moved)
+  }
+  if (change === 'settings') managed.schedule(draft, token(draft), false)
+  if (change === 'restore') renameSync(moved, config.folder)
+  if (change === 'accepted') {
+    // Frequent failed checks can age out of Recent runs during review.
+    db.prepare('DELETE FROM managed_attempts WHERE id = ?').run(failed.id)
+  }
+  const answer = chat.answer(id, request.id, true)
+  if (change === 'accepted') {
+    await answer
+    await expect(response).resolves.toContain('applied')
+    expect(managed.state(draft)).toMatchObject({ binding: { folder: moved, enabled: true }, nextAt: local(19, 9, 15) })
+  } else {
+    await expect(answer).rejects.toThrow()
+    await expect(response).resolves.toContain('failed')
+    expect(managed.state(draft).binding?.folder).toBe(config.folder)
+  }
 })
 
 it('projects a supervisor send error on its dispatched attempt', async () => {

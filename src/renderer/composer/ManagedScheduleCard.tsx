@@ -32,6 +32,11 @@ const REQUESTS: Record<ManagedAction, { action: string; effect: string }> = {
 }
 
 function reviewCopy(request: ManagedRequest) {
+  if (request.folderRepair) return {
+    action: request.enable ? 'Approve folder and resume' : 'Approve folder',
+    effect: 'Orbit could not verify the original folder. Confirm you trust the project below. ' +
+      (request.enable ? 'The schedule resumes with the next run.' : 'Scheduled runs will stay off.'),
+  }
   if (request.replace) return {
     action: 'Replace schedule',
     effect: request.action === 'configure'
@@ -91,7 +96,16 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
   const beforeRefresh = useRef<{ control: Element; bar: boolean }>()
   useEffect(() => {
     const reads = visibleReads()
-    const { reread, dispose } = latestRead(() => api.conversation(runId, requestOnly), (next) => {
+    // Proposal changes leave draft membership alone. Keep a full read pending until it wins.
+    let drafts: ManagedDraft[] | undefined
+    let queued = false
+    const { reread, dispose } = latestRead(() => {
+      queued = false
+      return api.conversation(runId, requestOnly || !!drafts)
+    }, (result) => {
+      if (queued) return
+      drafts ??= result.drafts
+      const next = { drafts, request: result.request }
       const control = document.activeElement
       const bar = control === barButton.current
       beforeRefresh.current = control && (bar || row.current?.contains(control)) ? { control, bar } : undefined
@@ -100,7 +114,10 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
       setReadError(null)
     }, (err) => setReadError(errorMessage(err)))
     const off = onChange((event) => {
-      if ((!requestOnly && event.kind === 'portable') || (event.kind === 'managed-request' && event.runId === runId)) reads.request(reread)
+      if (!requestOnly && event.kind === 'portable') drafts = undefined
+      else if (event.kind !== 'managed-request' || event.runId !== runId) return
+      queued = true
+      reads.request(reread)
     })
     reads.request(reread)
     return () => {

@@ -119,6 +119,16 @@ CREATE INDEX IF NOT EXISTS idx_managed_attempts_agent ON managed_attempts(agent_
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_cost ON managed_attempts(run_id) WHERE after_seq = 1 AND outcome = 'completed';
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_pending ON managed_attempts(run_id) WHERE message_seq IS NOT NULL;
 
+-- Investigation follow-ups always require composer review. Only a failed binding in Scratch
+-- gets a repair target. Its version expires on reconfiguration, independently of history retention.
+CREATE TABLE IF NOT EXISTS managed_investigations (
+  run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  token TEXT,
+  scratch_id TEXT,
+  project_id TEXT
+);
+
 CREATE TABLE IF NOT EXISTS for_you_session (
   provider TEXT NOT NULL,
   model TEXT NOT NULL,

@@ -172,7 +172,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Feature search and agent requirements skip unchanged work. Count reads and lookups in
   `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
-  The portfolio defers changes while hidden and skips unchanged jobs (`tests/renderer/Agents.test.tsx`).
+  The portfolio defers changes while hidden, skips unchanged jobs and refreshes only the repaired agent (`tests/renderer/Agents.test.tsx`).
+  Composer proposal updates reuse loaded drafts (`tests/renderer/ManagedScheduleCard.test.tsx`).
   Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).

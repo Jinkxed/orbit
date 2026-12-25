@@ -28,7 +28,7 @@ const callTool = (name: string, args?: unknown) => ({
 const baseTools = [START_TOOL, SEND_TOOL, WAIT_TOOL, READ_TOOL, LIST_TOOL, COST_TOOL, NOTIFY_TOOL]
 const optionalTools = [
   REMINDER_TOOL, DRAFT_TOOL, PLAN_TOOL, 'list_managed_agents', 'read_managed_agent', 'verify_managed_agent',
-  'request_managed_agent_action', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
+  'request_managed_agent_action', 'request_managed_folder_repair', UPDATE_STATUS_TOOL, UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL,
 ]
 const trackerAndDiscovery = [TRACKER_POLICY_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, CAPABILITIES_TOOL]
 const boundHandlers = (over: Partial<SessionToolHandlers> = {}) => handlers({
@@ -87,6 +87,11 @@ describe('the orbit MCP server', () => {
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
       expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })
+    const repair = res.result.tools.find(t => t.name === 'request_managed_folder_repair')
+    expect(repair?.inputSchema).toEqual({
+      type: 'object', additionalProperties: false, required: ['enable'],
+      properties: { destinationFolder: expect.objectContaining({ type: 'string' }), enable: expect.objectContaining({ type: 'boolean' }) },
+    })
     const managed = res.result.tools.find((t) => t.name === 'request_managed_agent_action')
     expect(managed?.inputSchema['properties']).toMatchObject({
       destinationFolder: { type: 'string' }, effort: { type: ['string', 'null'] }, enable: { type: 'boolean' }, replace: { required: ['id', 'revision', 'bindingVersion'] },
@@ -294,14 +299,14 @@ describe('the orbit MCP server', () => {
     const args = { id: 'fixture', revision: 1 }
     for (const [name, operation] of [
       ['list_managed_agents', 'list'], ['read_managed_agent', 'read'],
-      ['verify_managed_agent', 'verify'], ['request_managed_agent_action', 'request'],
+      ['verify_managed_agent', 'verify'], ['request_managed_agent_action', 'request'], ['request_managed_folder_repair', 'repair'],
     ]) {
       const reply = await answerMcp('run-1', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, tools, '1.2.3', signal)
       expect(reply).toMatchObject({ result: { content: [{ text: 'Managed response' }] } })
       expect(tools.managed).toHaveBeenLastCalledWith('run-1', operation, args, signal)
     }
     await ask({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'answer_managed_agent_action', arguments: args } }, tools)
-    expect(tools.managed).toHaveBeenCalledTimes(4)
+    expect(tools.managed).toHaveBeenCalledTimes(5)
   })
 
   it('a tools/call goes to its tool for the calling run and answers its text', async () => {

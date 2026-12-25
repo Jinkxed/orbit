@@ -23,4 +23,5 @@ export const MANAGED_TOOLS = {
   read: 'read_managed_agent',
   verify: 'verify_managed_agent',
   request: 'request_managed_agent_action',
+  repair: 'request_managed_folder_repair',
 } as const

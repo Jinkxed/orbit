@@ -266,6 +266,7 @@ it('defers hidden start proposals and reads them once on return', async () => {
   render(<ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />)
   await waitFor(() => expect(f.fake.runs.proposals).toHaveBeenCalledWith('r1'))
   f.fake.runs.proposals.mockClear()
+  expect(conversation).toHaveBeenCalledExactlyOnceWith('r1', false)
   conversation.mockClear()
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   onTestFinished(() => hidden.mockRestore())
@@ -278,7 +279,8 @@ it('defers hidden start proposals and reads them once on return', async () => {
   hidden.mockReturnValue(false)
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   expect(f.fake.runs.proposals).toHaveBeenCalledExactlyOnceWith('r1')
-  expect(conversation).toHaveBeenCalledExactlyOnceWith('r1', false)
+  // The initial read loaded drafts. Only the pending request changed while hidden.
+  expect(conversation).toHaveBeenCalledExactlyOnceWith('r1', true)
 })
 
 it('shows a side session start the agent proposed with its whole task, and Start answers it', async () => {

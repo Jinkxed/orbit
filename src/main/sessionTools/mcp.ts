@@ -96,7 +96,7 @@ export const INSTRUCTIONS =
   `Before any ticket write, read current Orbit settings with ${TRACKER_POLICY_TOOL} when available. Never copy session cost into a tracker. ` +
   'Use this provider’s tools for authorized ticket writes. Omit `estimate` on routine Linear writes. ' +
   `Use ${REMINDER_TOOL} for one-time reminders. Call ${NOTIFY_TOOL} when the user asks to be notified or unattended work finishes, fails or needs them. ` +
-  'List and read managed agents first. Use projectFolder. Apply only explicit requests or composer approvals. Verify results. ' +
+  'Read managed agents by ID with projectFolder. List if needed. Require explicit requests or composer approval. Verify results. ' +
   // An Antigravity resume may retain the original instructions without the original tools.
   `Skip any step here that calls ${START_TOOL}, ${PARENT_TOOL}, ${SEND_TOOL}, ${WAIT_TOOL}, ${READ_TOOL}, ${LIST_TOOL}, ${COST_TOOL}, ${NOTIFY_TOOL} or ${REMINDER_TOOL} ` +
   'when that tool is not in your tool list.'
@@ -416,7 +416,7 @@ const TOOLS = [
   sessionTool('managed', {
     name: MANAGED_TOOLS.request,
     title: 'Request a managed agent action',
-    description: 'Only when asked, propose one change. Read each agent first for bindingVersion. When the user’s own message asked for this action it applies at once; otherwise the user reviews it in the composer panel or replies yes or no, and this call waits for the outcome. Configure approves settings, paused unless enable is true or moving an enabled agent. Approve reuses settings. Revise and rename keep existing approval and schedule. Archive deletes the schedule and keeps revisions and conversations. Detach after a completed check pauses scheduling and leaves the conversation open.',
+    description: 'When asked or investigating a failed run, propose one change. Read each agent first for bindingVersion. Outside interviews and investigations, when the user’s own message asked for this action it applies at once; otherwise the user reviews it in the composer panel or replies yes or no, and this call waits for the outcome. Configure approves settings, paused unless enable is true. Moves and investigations inherit existing timing and enabled state on omission. Approve reuses settings. Revise and rename keep existing approval and schedule. Archive deletes the schedule and keeps revisions and conversations. Detach after a completed check pauses scheduling and leaves the conversation open.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -441,7 +441,7 @@ const TOOLS = [
           properties: { channelId: { type: 'string', pattern: '^C[A-Z0-9]{8,15}$' }, match: { type: 'string', minLength: 1, maxLength: 500 } },
           required: ['channelId', 'match'], additionalProperties: false },
         cron: { type: 'string', maxLength: 256, description: 'For cadence cron only. Five local fields (minute hour day-of-month month weekday), e.g. */15 * * * * or 0 9,17 * * MON-FRI. Omit time and days.' },
-        cadence: { type: 'string', enum: MANAGED_CADENCES, description: 'For configure only. Defaults to daily except on a move.' },
+        cadence: { type: 'string', enum: MANAGED_CADENCES, description: 'For configure only. Defaults to daily except on a move or in an investigation.' },
         days: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, minItems: 1, maxItems: 7, uniqueItems: true,
           description: 'For custom cadence only. Required unless keeping existing custom days on a move. Days of the week, 0 for Sunday through 6 for Saturday.' },
       },
@@ -450,6 +450,20 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, (managed, { runId, args, signal }) => managed(runId, 'request', args, signal)),
+  sessionTool('managed', {
+    name: MANAGED_TOOLS.repair,
+    title: 'Review a managed agent folder repair',
+    description: 'Only from a failed run’s Scratch investigation. Propose the saved project folder or a user-selected replacement without reading the project or listing agents. Keeps the agent, model and timing. Always waits for composer review. Verify an accepted repair in the destination project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        destinationFolder: { type: 'string', description: 'Omit to review the saved path. Otherwise use the trusted project folder the user selected.' },
+        enable: { type: 'boolean', description: 'Resume the saved schedule for future runs. False leaves scheduled runs off.' },
+      },
+      required: ['enable'], additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, (managed, { runId, args, signal }) => managed(runId, 'repair', args, signal)),
   updateTool({
     name: UPDATE_STATUS_TOOL,
     title: 'Read Orbit update status',

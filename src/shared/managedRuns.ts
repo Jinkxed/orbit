@@ -144,6 +144,7 @@ export type ManagedRequest = {
   draft: ManagedDraft
   config: ManagedConfig | null
   moveFrom?: string
+  folderRepair?: boolean
   proposed?: ManagedDraft
   enable?: boolean
   replace?: { draft: ManagedDraft; config: ManagedConfig }

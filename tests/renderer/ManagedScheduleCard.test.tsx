@@ -130,6 +130,7 @@ it('leaves an open schedule alone while changing the conversation style', async 
   const { api, update } = mount()
   await openSchedule()
   await update({ kind: 'settings', key: 'appearance' })
+  await update({ kind: 'portable', configuredId: 'other' })
   expect(api.state).toHaveBeenCalledTimes(1)
   await update({ kind: 'models' })
   expect(api.state).toHaveBeenCalledTimes(2)
@@ -155,6 +156,21 @@ it('defers the schedule read when a request expires while hidden and catches up 
   }
 })
 
+it.each([true, false])('shows the trusted folder and whether repair resumes scheduling (%s)', async enable => {
+  const { api, conversation, update } = mount([])
+  conversation.request = { id: 'repair', action: 'configure', folderRepair: true, draft, config, enable, timeZone: 'America/New_York' }
+  await update({ kind: 'managed-request', runId: 'run' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Review request' }))
+  const name = enable ? 'Approve folder and resume' : 'Approve folder'
+  const dialog = within(await screen.findByRole('dialog', { name }))
+  expect(dialog.getByText(/Confirm you trust/)).toHaveTextContent(enable ? 'resumes' : 'stay off')
+  expect(dialog.getByText(config.folder)).toBeVisible()
+  expect(dialog.getByText(draft.definition.instructions)).toBeVisible()
+  expect(api.answer).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name }))
+  expect(api.answer).toHaveBeenCalledWith('run', 'repair', true)
+})
+
 it('keeps approval scoped to the exact pending request and dismisses explicitly', async () => {
   const { api, conversation, update } = mount()
   conversation.request = { id: 'proposal', action: 'enable', draft, config: { ...config, effort: 'high' }, timeZone: 'America/New_York' }
@@ -174,6 +190,7 @@ it('keeps approval scoped to the exact pending request and dismisses explicitly'
   await update({ kind: 'managed-request', runId: 'run' })
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(review).toBeVisible()
+  expect(api.conversation).toHaveBeenLastCalledWith('run', true)
 })
 
 it('blocks review approval if the model loses the selected effort and allows choosing the default', async () => {

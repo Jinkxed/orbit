@@ -64,6 +64,7 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
     // Until the winning read lands it must include every pending id. A full refresh also
     // discovers new bindings and dominates any patches requested while it is in flight.
     let full = true
+    let scheduleChanged = false
     // A hidden invalidation queues a read without starting it. An older reply must not
     // clear its dirty IDs (including a second change to the same agent) or full refresh.
     let queued = false
@@ -83,6 +84,8 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
     }, ({ ids, next, metrics }) => {
       if (queued) return
       if (!ids) configured = new Set(Object.keys(next.portfolio ?? {}))
+      const patchSchedule = scheduleChanged
+      scheduleChanged = false
       full = false
       dirty.clear()
       setAttention(previous => updateAttention(previous, next, ids))
@@ -99,7 +102,10 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
         }
       }
       if (!ids) setList(next)
-      else setList(prev => prev && ({ ...prev, portfolio: { ...prev.portfolio, ...next.portfolio } }))
+      else setList(prev => prev && ({
+        ...prev, portfolio: { ...prev.portfolio, ...next.portfolio },
+        ...(patchSchedule && { localSchedules: { ...prev.localSchedules, ...next.localSchedules } }),
+      }))
     }, (err) => {
       if (queued) return
       full = true
@@ -128,6 +134,9 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
         }
         if (!ids.length) return
         for (const id of ids) dirty.add(id)
+      } else if (event.kind === 'portable' && event.configuredId && configured.has(event.configuredId)) {
+        scheduleChanged = true
+        dirty.add(event.configuredId)
       } else if (event.kind === 'managed' && event.agentId) {
         if (!configured.has(event.agentId)) return
         dirty.add(event.agentId)
