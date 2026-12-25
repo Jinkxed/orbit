@@ -1116,6 +1116,7 @@ struct HomeFamilyCard: View {
     var setPin: ((HomeCard) -> Void)? = nil
     var setCompletion: ((HomeCard, SessionCompletion, SessionCompletionChoice) -> Void)? = nil
     @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 18.0
 
     private struct Appearance: Hashable {
         let location: HomeStack.Location
@@ -1128,7 +1129,7 @@ struct HomeFamilyCard: View {
                 let hasSides = !stack.children.isEmpty && showToggle
                 if primary.sideSession == true {
                     sideSession(primary, parentFolder: nil, showSideSessionLabel: true)
-                    if hasSides { counts.padding(.horizontal, 14) }
+                    if hasSides { countsRow.padding(.horizontal, 14) }
                 } else {
                     header(primary)
                     footer(primary, hasSides: hasSides)
@@ -1189,11 +1190,15 @@ struct HomeFamilyCard: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private var counts: some View {
+    private var countsLine: some View {
+        HStack(spacing: 2) { buttons }.fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var countsRow: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 2) { buttons }.fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 0) { buttons }
-        }
+            countsLine
+            VStack(alignment: .trailing, spacing: 0) { buttons }
+        }.frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     @ViewBuilder private var buttons: some View {
@@ -1239,19 +1244,22 @@ struct HomeFamilyCard: View {
 
     private func reviewButton(_ child: HomeCard) -> some View {
         Button { open(child) } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.turn.down.right").foregroundStyle(theme.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: child.title).font(.subheadline.weight(.medium))
-                        .lineLimit(type.isAccessibilitySize ? nil : 2)
-                    if !child.detail.isEmpty {
-                        Text(verbatim: child.detail).font(.caption).foregroundStyle(theme.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 4) {
-                    Text(child.detail == "Review on Mac" ? "View" : "Review")
-                    Image(systemName: "arrow.right")
-                }.font(.subheadline.weight(.semibold)).foregroundStyle(theme.needsYou)
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.turn.down.right").foregroundStyle(theme.secondary).frame(width: iconWidth)
+                sessionLayout {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: child.title).font(.subheadline.weight(.medium))
+                            .lineLimit(type.isAccessibilitySize ? nil : 2)
+                        if !child.detail.isEmpty {
+                            Text(verbatim: child.detail).font(.caption).foregroundStyle(theme.secondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 4) {
+                        Text(child.detail == "Review on Mac" ? "View" : "Review")
+                        Image(systemName: "arrow.right")
+                    }.font(.subheadline.weight(.semibold)).foregroundStyle(theme.needsYou)
+                        .padding(.leading, 8)
+                }
             }
             .foregroundStyle(theme.primary).padding(.vertical, 7).padding(.horizontal, 14)
             .frame(minHeight: 44).contentShape(Rectangle())
@@ -1260,8 +1268,22 @@ struct HomeFamilyCard: View {
         .accessibilityIdentifier("home.review")
     }
 
-    @ViewBuilder private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
+    // At accessibility sizes, keep the full title width and move actions below it.
+    private var sessionLayout: AnyLayout {
+        type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+    }
+
+    private func sessionActions(_ card: HomeCard) -> some View {
         HStack(spacing: 0) {
+            pinControl(card)
+            completionControl(card)
+        }
+    }
+
+    @ViewBuilder private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
+        sessionLayout {
             Button {
                 open(card)
             } label: {
@@ -1269,17 +1291,13 @@ struct HomeFamilyCard: View {
                          showSideSessionLabel: showSideSessionLabel)
                     .contentShape(Rectangle()).accessibilityElement(children: .combine)
             }.buttonStyle(.plain).disabled(openDisabled)
-            pinControl(card)
-            completionControl(card)
+            sessionActions(card)
         }
         sideTickets(card)
     }
 
-    @ViewBuilder private func sideTickets(_ card: HomeCard) -> some View {
-        if let tickets = card.tickets {
-            TicketBadge(tickets: tickets, theme: theme)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 22).padding(.trailing, 14)
-        }
+    private func sideTickets(_ card: HomeCard) -> some View {
+        ticket(card).frame(maxWidth: .infinity, alignment: .trailing).padding(.horizontal, 14)
     }
 
     @ViewBuilder private func pinControl(_ card: HomeCard) -> some View {
@@ -1315,11 +1333,11 @@ struct HomeFamilyCard: View {
 
     private func header(_ card: HomeCard) -> some View {
         let style = homeLaneStyle(stack.section, theme: theme)
-        return HStack(spacing: 0) {
+        return sessionLayout {
             Button { open(card) } label: {
                 HStack(spacing: 9) {
                     Image(systemName: style.symbol).foregroundStyle(style.tint)
-                        .font(.subheadline).accessibilityHidden(true)
+                        .font(.subheadline).frame(width: iconWidth).accessibilityHidden(true)
                     Text(verbatim: card.title).font(.body.weight(.semibold))
                         .lineLimit(type.isAccessibilitySize ? nil : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1330,66 +1348,69 @@ struct HomeFamilyCard: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(openDisabled)
-            pinControl(card)
-            completionControl(card)
+            sessionActions(card)
         }.foregroundStyle(theme.primary).background(theme.tinted(style.tint))
     }
 
+    // Keep the project at the leading inset and the ticket at the trailing inset.
+    // Move the filters out first, then let long project names use the full width.
     private func footer(_ card: HomeCard, hasSides: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        ViewThatFits(in: .horizontal) {
             if hasSides {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        metadata(card).fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                        HStack(spacing: 2) { buttons }.fixedSize(horizontal: true, vertical: false)
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        metadata(card)
-                        separator
-                        counts
-                    }
+                HStack(spacing: 12) {
+                    details(card)
+                    countsLine
+                    ticket(card).fixedSize(horizontal: true, vertical: false)
                 }
-            } else {
-                metadata(card)
+            }
+            VStack(spacing: 0) {
+                if card.tickets != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            details(card)
+                            ticket(card).fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .trailing, spacing: 0) {
+                            details(card)
+                            ticket(card)
+                        }
+                    }
+                } else {
+                    details(card)
+                }
+                if hasSides {
+                    separator
+                    countsRow
+                }
             }
         }.padding(.horizontal, 14)
     }
 
-    @ViewBuilder private func metadata(_ card: HomeCard) -> some View {
+    @ViewBuilder private func ticket(_ card: HomeCard) -> some View {
         if let tickets = card.tickets {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    details(card)
-                    TicketBadge(tickets: tickets, theme: theme)
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 0) {
-                    details(card)
-                    TicketBadge(tickets: tickets, theme: theme)
-                }
-            }
-        } else {
-            details(card)
+            TicketBadge(tickets: tickets, theme: theme)
         }
     }
 
     private func details(_ card: HomeCard) -> some View {
         Button { open(card) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    SessionMark(card: card)
+            HStack(alignment: .top, spacing: 9) {
+                if card.sessionMark != nil {
+                    SessionMark(card: card).frame(width: iconWidth)
+                }
+                VStack(alignment: .leading, spacing: 3) {
                     if !card.folder.isEmpty { Text(verbatim: card.folder) }
+                    if let group = card.group, !group.isEmpty { Label(group, systemImage: "square.stack") }
+                    if let status = draftStatus(card) { Text(verbatim: status.rawValue).foregroundStyle(theme.accent) }
+                    if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(theme.needsYou) }
+                    if let since = card.workingSince, card.section == "Working" {
+                        Text("Working \(Date(timeIntervalSince1970: since / 1000), style: .timer)")
+                            .monospacedDigit().foregroundStyle(theme.working)
+                    } else if card.section != stack.section {
+                        Text(verbatim: card.section)
+                    }
+                    if card.unseen == true { Text("New output").foregroundStyle(theme.recent) }
                 }
-                if let group = card.group, !group.isEmpty { Label(group, systemImage: "square.stack") }
-                if let status = draftStatus(card) { Text(verbatim: status.rawValue).foregroundStyle(theme.accent) }
-                if !card.detail.isEmpty { Text(verbatim: card.detail).foregroundStyle(theme.needsYou) }
-                if let since = card.workingSince, card.section == "Working" {
-                    Text("Working \(Date(timeIntervalSince1970: since / 1000), style: .timer)")
-                        .monospacedDigit().foregroundStyle(theme.working)
-                } else if card.section != stack.section {
-                    Text(verbatim: card.section)
-                }
-                if card.unseen == true { Text("New output").foregroundStyle(theme.recent) }
             }
             .font(.subheadline).foregroundStyle(theme.secondary)
             .padding(.vertical, 7).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

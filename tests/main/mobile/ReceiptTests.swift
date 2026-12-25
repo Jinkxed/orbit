@@ -196,12 +196,12 @@ import SwiftUI
         let previous = try family(in: "Previous work")
         precondition(idle.id == previous.id && idle.location != previous.location)
 
-        func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool) -> some View {
+        func content(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool, width: CGFloat = 340) -> some View {
             let wrongTheme = MobileTheme.resolve(override: theme.scheme == .light ? "default" : "light", mac: nil)
             return HomeFamilyCard(stack: stack, theme: theme, selection: .constant(expanded ? .all : nil), showToggle: true,
                                   openDisabled: false, draftStatus: { _ in nil },
                                   open: { _ in }, setPin: { _ in })
-                .frame(width: 340)
+                .frame(width: width)
                 .environment(\.orbitTheme, wrongTheme)
                 .environment(\.colorScheme, wrongTheme.scheme)
                 .foregroundStyle(Color(red: 1, green: 0, blue: 1))
@@ -210,8 +210,8 @@ import SwiftUI
         let light = MobileTheme.resolve(override: "light", mac: dark)
         let renderer = ImageRenderer(content: content(working, dark, expanded: false))
         renderer.scale = 2
-        func render(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool = false) -> NSBitmapImageRep {
-            renderer.content = content(stack, theme, expanded: expanded)
+        func render(_ stack: HomeStack, _ theme: MobileTheme, expanded: Bool = false, width: CGFloat = 340) -> NSBitmapImageRep {
+            renderer.content = content(stack, theme, expanded: expanded, width: width)
             guard let image = renderer.cgImage, image.bitsPerComponent == 8 else {
                 preconditionFailure("Could not render the Home family as 8-bit RGB")
             }
@@ -279,6 +279,27 @@ import SwiftUI
         precondition(contains(afterEdit, primary, x: 584..<616, y: summary), "The side-session count uses the new primary color")
         precondition(contains(afterEdit, primary, x: 530..<574, y: summary), "The stack icon uses the new primary color")
         precondition(contains(afterEdit, secondary, x: 620..<656, y: summary), "The collapsed chevron uses the new secondary color")
+
+        // A ticket must not pull the project toward the center of a standalone card.
+        var linked = idle.primary!
+        linked.tickets = MobileTickets(items: [MobileTicket(id: "APP-17", workspace: "sample", state: "started")],
+                                       total: 1, done: 0, working: true)
+        for children in [[], idle.children] {
+            let stack = HomeStack(id: idle.id, primary: linked, children: children, section: idle.section)
+            let image = render(stack, editedTheme)
+            precondition(image.pixelsHigh == afterEdit.pixelsHigh, "Short metadata and actions fit on one row")
+            precondition(contains(image, secondary, x: 28..<60, y: summary), "Project stays at the leading inset")
+            precondition(contains(image, secondary, x: 600..<650, y: summary), "Ticket arrow stays at the trailing inset")
+
+            let narrow = render(stack, editedTheme, width: 200)
+            precondition(contains(narrow, secondary, x: 28..<60, y: summary), "Project keeps its inset on narrow cards")
+            precondition(contains(narrow, secondary, x: 320..<370, y: summary), "Ticket stays beside the project")
+            if !children.isEmpty {
+                precondition(narrow.pixelsHigh > image.pixelsHigh, "Side controls get a separate row when space runs out")
+                precondition(contains(narrow, primary, x: 250..<340, y: (narrow.pixelsHigh - 80)..<narrow.pixelsHigh),
+                             "The disclosure remains visible below the ticket")
+            }
+        }
 
         let expanded = render(idle, editedTheme, expanded: true)
         precondition(expanded.pixelsHigh > afterEdit.pixelsHigh, "Showing side sessions grows the card")
