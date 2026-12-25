@@ -21,6 +21,7 @@ import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './m
 import { mobileModelVisibility } from './controls'
 import { mobileTheme } from './theme'
 import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
+import { mobileTickets } from './tickets'
 import { mobileWork } from './work'
 
 const sections = { needs_you: 'Needs you', working: 'Working', recent: 'Recent · Idle', previous: 'Previous work' }
@@ -275,7 +276,7 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
           // New families tie in fresh order. In an existing family keep the root
           // first, then new side sessions, then the ones that stayed.
           const rowPlace = familyPlace < 0 ? 0 : side ? order?.places.get(side) ?? -1 : -2
-          return { key, wire, sideIds, spot, side, familyPlace, rowPlace, previousAt }
+          return { key, wire, run, sideIds, spot, side, familyPlace, rowPlace, previousAt }
         })
     })
     .sort((a, b) => lanes.indexOf(a.wire.section) - lanes.indexOf(b.wire.section) ||
@@ -299,17 +300,27 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
 function board(deps: MobileDeps, order: HomeOrder, offset: unknown = 0, trackBoard = false, completionFor?: CompletionFor) {
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
   const view = display(deps, !!completionFor)
-  const cards = homeCards(deps, view, completionFor, order).map(card => card.wire)
+  const entries = homeCards(deps, view, completionFor, order)
+  const tickets = mobileTickets(deps.db, entries)
+  const boardDigest = trackBoard ? digest(entries.map(({ wire }, i) => [wire, tickets[i]?.digest])) : undefined
+  const cards = entries.slice(offset, offset + 30).map(({ wire }, i) => ({ ...wire, tickets: tickets[offset + i]?.wire }))
   const { models, revision } = choices(deps)
   const open = view.runs.filter(({ doneAt, run }) => !markHolds(doneAt, runActivity(run)))
   const available = projects(deps, open.map(({ run }) => run)).map(({ id, label }) => ({ id, label }))
   const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: available, models, revision,
-    permissions, pinnedOnly: order.pinnedOnly, cards: cards.slice(offset, offset + 30), more: false, boardDigest: trackBoard ? digest(cards) : undefined }
-  while (Buffer.byteLength(JSON.stringify(page)) > 64_000) {
-    if (page.cards.length < 2) return unavailable
-    page.cards.pop()
+    permissions, pinnedOnly: order.pinnedOnly, cards: [] as typeof cards, more: false, boardDigest }
+  // Account for the empty array once, then each card and its separating comma.
+  let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page))
+  if (remaining < 0) return unavailable
+  for (const card of cards) {
+    remaining -= Buffer.byteLength(JSON.stringify(card)) + (page.cards.length ? 1 : 0)
+    if (remaining < 0) {
+      if (!page.cards.length) return unavailable
+      break
+    }
+    page.cards.push(card)
   }
-  page.more = offset + page.cards.length < cards.length
+  page.more = offset + page.cards.length < entries.length
   return page
 }
 

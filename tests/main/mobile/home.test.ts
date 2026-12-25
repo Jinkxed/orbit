@@ -2,9 +2,11 @@
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import * as tickets from '../../../src/main/store/tickets'
 import * as reviews from '../../../src/main/managedRequests'
 import { setSetting } from '../../../src/main/store/settings'
 import { APPEARANCE_KEY, mobileColors, WINDOW_GROUND_KEY } from '../../../src/shared/themes'
+import { threadTickets } from '../../../src/main/mobile/tickets'
 import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { boardProjection } from '../../../src/main/boardProjection'
 import { boardRows } from '../../../src/main/outside/file'
@@ -71,6 +73,91 @@ async function setup(provider: CliProvider = 'claude') {
     controls: (enabled: boolean) => { interactive = enabled; controlRevision++ }, boardChanged }
 }
 
+it('shares only verified linked issue IDs and states with each card and thread, rereading just changed sessions', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const parent = getRun(db, h.runId)!
+  const child = await h.deps.supervisor.startRun('codex', { text: 'Review', images: [] }, {
+    folder: h.root, parentRef: sessionRefKey(parent.provider, parent.nativeRef!),
+  })
+  const projection = boardProjection(db, () => ({}))
+  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => true)
+  const read = async () => await home('phone', { action: 'read', trackBoard: true }) as Board
+  const load = vi.spyOn(tickets, 'ticketsBySession')
+  onTestFinished(() => { load.mockRestore() })
+  const before = await read()
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(before.cards).toHaveLength(2)
+  const issue = (id: string, url: string | null = `https://linear.app/sample/issue/${id}/private-title?extra=secret`) => ({
+    at: 1, createdAt: 1, ticket: { id, url, title: 'Private title', description: 'Private details',
+      status: 'Done', statusType: null, updatedAt: null },
+  })
+  tickets.recordTickets(db, child.provider, child.nativeRef!, {
+    created: [issue('APP-1'), issue('APP-2'), issue('APP-3', null), issue('APP-4', 'https://linear.app/sample/issue/APP-40'),
+      issue('APP-5', 'https://other.example/sample/issue/APP-5')],
+    seen: [issue('APP-6')],
+  }, 1)
+  projection.changed({ kind: 'sessions', runIds: [child.id] })
+  const after = await read()
+  expect(after.boardDigest).not.toBe(before.boardDigest)
+  const side = after.cards.find(card => card.parent)!
+  const items = ['APP-1', 'APP-2'].map(id => ({ id, workspace: 'sample', state: 'completed' }))
+  const expected = { items, total: 2, done: 2, working: false }
+  expect(side).toHaveProperty('tickets', expected)
+  expect(after.cards.find(card => !card.parent)).not.toHaveProperty('tickets', expect.anything())
+  expect(await home('phone', { action: 'read', session: side.session })).toHaveProperty('tickets', expected)
+  projection.changed({ kind: 'sessions', runIds: [], heartbeatIds: [child.id] })
+  expect(await read()).toEqual(after)
+  expect(await home('phone', { action: 'read', session: side.session })).toHaveProperty('tickets', expected)
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(load).toHaveBeenLastCalledWith(db, [{ provider: child.provider, nativeRef: child.nativeRef }])
+
+  tickets.applyTicketStates(db, ['APP-1'], [{ id: 'APP-1', status: 'Done', statusType: 'started' }], 2)
+  projection.changed({ kind: 'sessions', runIds: [child.id] })
+  const refreshed = await read()
+  expect(refreshed.boardDigest).not.toBe(after.boardDigest)
+  expect(refreshed.cards.find(card => card.parent)).toHaveProperty('tickets.items.0.state', 'started')
+  expect(await h.board()).toHaveProperty('cards', refreshed.cards)
+})
+
+it('keeps the conversation badge when only the exact message framing leaves room', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  tickets.recordTickets(db, run.provider, run.nativeRef!, {
+    created: [{ at: 1, createdAt: 1, ticket: { id: 'APP-1', url: 'https://linear.app/sample/issue/APP-1',
+      title: 'Example', status: null, statusType: null, updatedAt: null, description: null } }], seen: [],
+  }, 1)
+  const badge = threadTickets(db, run, {}, 64_000)
+  expect(badge?.items[0]?.id).toBe('APP-1')
+  const space = 64_000 - Buffer.byteLength(JSON.stringify({ messages: [''], tickets: badge }))
+  const page = { messages: ['x'.repeat(space)] }
+  expect(threadTickets(db, run, page, 30)).toEqual(badge)
+  expect(threadTickets(db, run, { messages: ['x'.repeat(space + 1)] }, 30)).toBeUndefined()
+})
+
+it('keeps the full progress count for bulk ticket creation without crowding out messages', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const run = getRun(db, h.runId)!
+  const created = Array.from({ length: 200 }, (_, i) => ({
+    at: 1, createdAt: i, ticket: { id: `APP-${i}`, url: `https://linear.app/sample/issue/APP-${i}`,
+      title: 'Example', status: i === 198 ? 'In Progress' : i % 2 ? 'Done' : 'Todo', statusType: null, updatedAt: null, description: null },
+  }))
+  for (let i = 0; i < 4; i++) appendEvent(db, run.id, { type: 'message', role: 'user', text: '界'.repeat(4800), final: true })
+  const before = await h.send({ action: 'read', session: h.page.cards[0]!.session }) as { status: string; messages: string[] }
+  tickets.recordTickets(db, run.provider, run.nativeRef!, { created, seen: [] }, 1)
+  const page = await h.send({ action: 'read', session: h.page.cards[0]!.session }) as {
+    status: string; tickets: { total: number; done: number; items: unknown[] }; messages: string[]
+  }
+  expect(page.tickets).toMatchObject({ total: 200, done: 100, working: true })
+  expect(page.tickets.items.length).toBeLessThan(200)
+  expect(page.tickets.items[0]).toMatchObject({ id: 'APP-0' })
+  expect(page.messages).toEqual(before.messages)
+  expect(page.messages.length).toBeGreaterThanOrEqual(4)
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(64_000)
+})
+
 it('follows only the Mac color choice on board, open conversation and reconnect reads', async () => {
   const h = await setup()
   const { db } = h.deps
@@ -131,6 +218,28 @@ async function workingBoard() {
   const read = async (offset = 0, pinnedOnly = false) => await h.send({ action: 'read', trackBoard: true, offset, pinnedOnly }) as Board
   return { db, start, read, connect: h.connect }
 }
+
+it('fits ticket-heavy Home pages to the wire limit without dropping a session between pages', async () => {
+  const { db, start, read } = await workingBoard()
+  const ids = Array.from({ length: 10 }, (_, i) => {
+    const run = start('Batch ' + i)
+    const created = Array.from({ length: 100 }, (_, n) => {
+      const id = `APP-${1000 + i * 100 + n}`
+      return { at: 1, createdAt: n, ticket: { id, url: `https://linear.app/example-workspace/issue/${id}`,
+        title: 'Example', status: 'In Progress', statusType: null, updatedAt: null, description: null } }
+    })
+    tickets.recordTickets(db, run.provider, run.nativeRef!, { created, seen: [] }, 1)
+    return run.id
+  })
+  const first = await read()
+  expect(first).toHaveProperty('more', true)
+  const last = await read(first.cards.length)
+  expect(last).toHaveProperty('more', false)
+  expect(last.boardDigest).toEqual(first.boardDigest)
+  for (const page of [first, last]) expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(64_000)
+  const working = [...first.cards, ...last.cards].filter(card => card.section === 'Working')
+  expect(working.map(card => card.session.split(':')[0])).toEqual(ids.reverse())
+})
 
 it('holds Working cards and their side sessions through activity, but admits arrivals and pin changes first', async () => {
   const { db, start, read, connect } = await workingBoard()

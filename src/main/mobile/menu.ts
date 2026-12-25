@@ -41,6 +41,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
     }
   }
 
+  const tickets = 'For linked Linear issues, the phone receives workspace names, ticket IDs and statuses.'
   const network = 'Orbit uses Tailcat’s encrypted network and public relay. Access resumes after restart. Revoke it in Settings → Mobile.'
   async function act(action: MobileAction, shown: number) {
     if (shown !== host.revision || asking) return
@@ -52,7 +53,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
       const detail = [
         'This phone can read and reply to current and future single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. It can send attachments with messages and answer supported one-time Claude requests.',
         'It can also start Auto sessions in those projects or Scratch. Agents may run commands without asking.',
-        network,
+        tickets, network,
       ].join('\n\n')
       if (await confirm(shown, 'Give this iPhone access to Orbit Home?', detail, 'Show QR code')) host.start('home')
     }
@@ -102,7 +103,7 @@ export function mobileMenu(deps: MobileDeps, changed: () => void) {
       items.push({ label: title.replace(/\s+/g, ' '), click: async () => {
         const detail = [title, target.folder,
           'The phone can read recent messages, send replies with attachments and answer one-time Bash requests. Claude can act with this session’s current permissions.',
-          network,
+          tickets, network,
         ].join('\n\n')
         if (await confirm(shown, 'Pair an iPhone with this Claude session?', detail, 'Show QR code')) host.start(target)
       } })

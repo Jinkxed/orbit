@@ -142,6 +142,25 @@ struct SessionCompletion: Codable, Equatable, Sendable {
     }
 }
 
+struct MobileTickets: Codable, Equatable, Sendable {
+    let items: [MobileTicket]
+    let total: Int
+    let done: Int
+    let working: Bool
+}
+
+struct MobileTicket: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let workspace: String
+    let state: String?
+
+    var destination: URL? {
+        guard workspace.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil,
+              id.wholeMatch(of: /[A-Z][A-Z0-9]*-[0-9]+/) != nil else { return nil }
+        return URL(string: "https://linear.app/\(workspace)/issue/\(id)")
+    }
+}
+
 struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     let session: String
     let title: String
@@ -161,6 +180,7 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
     var priorityRequest: Bool?
     var unseen: Bool?
     var workingSince: Double?
+    var tickets: MobileTickets?
 
     var hostName: String? {
         switch provider {
@@ -184,7 +204,7 @@ struct HomeCard: Codable, Equatable, Identifiable, Sendable {
 
     func matches(_ query: String, parentTitle: String?, draftStatus: HomeDraftStatus?) -> Bool {
         [title, folder, hostName ?? "", group ?? "", parentTitle ?? "", detail, section, draftStatus?.rawValue ?? "", pinned ? "Pinned" : ""]
-            .contains { $0.localizedStandardContains(query) }
+            .contains { $0.localizedStandardContains(query) } || tickets?.items.contains { $0.id.localizedStandardContains(query) } == true
     }
 
     func folderLabel(relativeTo parentFolder: String?) -> String? {
@@ -406,6 +426,7 @@ struct ResultPage: Codable, Sendable {
     var code: String?
     var address: String?
     var cards: [HomeCard]?
+    var tickets: MobileTickets?
     var completion: SessionCompletion?
     var projects: [HomeProject]?
     var models: [HomeModel]?

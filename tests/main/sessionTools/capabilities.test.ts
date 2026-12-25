@@ -38,6 +38,7 @@ describe('capability registry', () => {
 
   it.each([
     ['conversation style', 'conversation-style'], ['open terminal', 'session-terminal'], ['pair iPhone', 'pair-iphone'],
+    ['mobile Linear badge', 'iphone-ticket-badges'],
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['failed agent run', 'managed-failure'], ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],

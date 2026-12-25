@@ -1037,6 +1037,73 @@ private struct SessionMark: View {
     }
 }
 
+struct TicketBadge: View {
+    let tickets: MobileTickets
+    let theme: MobileTheme
+
+    var body: some View {
+        if tickets.total == 1, let ticket = tickets.items.first, let url = ticket.destination {
+            Link(destination: url) {
+                face(ticket.id, symbol: symbol(ticket), tint: tint(ticket.state), canceled: ticket.state == "canceled")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open \(ticket.id) in Linear")
+            .accessibilityValue(ticket.state ?? "")
+            .accessibilityIdentifier("linear.ticket")
+        } else if tickets.total > 1 {
+            let done = tickets.done
+            let color = done == tickets.total ? theme.recent : tickets.working ? theme.working : theme.secondary
+            Menu {
+                ForEach(tickets.items) { ticket in
+                    if let url = ticket.destination {
+                        Link(destination: url) { Label(ticket.id, systemImage: symbol(ticket)) }
+                    }
+                }
+                if tickets.total > tickets.items.count {
+                    Text("\(tickets.total - tickets.items.count) more on Mac")
+                }
+            } label: {
+                face("\(done)/\(tickets.total)", symbol: "square.stack", tint: color)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Linear tickets, \(done) of \(tickets.total) done")
+        }
+    }
+
+    private func symbol(_ ticket: MobileTicket) -> String {
+        switch ticket.state {
+        case "started": "circle.lefthalf.filled"
+        case "completed": "checkmark.circle"
+        case "canceled": "xmark.circle"
+        case "backlog": "circle.dashed"
+        default: "circle"
+        }
+    }
+
+    private func tint(_ state: String?) -> Color {
+        switch state {
+        case "started": theme.working
+        case "completed": theme.recent
+        default: theme.secondary
+        }
+    }
+
+    private func face(_ text: String, symbol: String, tint: Color, canceled: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(verbatim: text).strikethrough(canceled).foregroundStyle(theme.primary)
+            Image(systemName: tickets.total == 1 ? "arrow.up.right" : "chevron.down")
+                .font(.caption2).foregroundStyle(theme.secondary)
+        }
+        .font(.caption.weight(.semibold))
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(theme.tinted(tint), in: Capsule())
+        .overlay(Capsule().stroke(theme.border))
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
 struct HomeFamilyCard: View {
     let stack: HomeStack
     let theme: MobileTheme
@@ -1077,6 +1144,7 @@ struct HomeFamilyCard: View {
                     if let request = stack.review, request.id != primary.id {
                         separator.padding(.horizontal, 14)
                         reviewButton(request)
+                        if selection?.includes(request) != true { sideTickets(request) }
                     }
                 }
             } else {
@@ -1192,7 +1260,7 @@ struct HomeFamilyCard: View {
         .accessibilityIdentifier("home.review")
     }
 
-    private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
+    @ViewBuilder private func sideSession(_ card: HomeCard, parentFolder: String?, showSideSessionLabel: Bool) -> some View {
         HStack(spacing: 0) {
             Button {
                 open(card)
@@ -1203,6 +1271,14 @@ struct HomeFamilyCard: View {
             }.buttonStyle(.plain).disabled(openDisabled)
             pinControl(card)
             completionControl(card)
+        }
+        sideTickets(card)
+    }
+
+    @ViewBuilder private func sideTickets(_ card: HomeCard) -> some View {
+        if let tickets = card.tickets {
+            TicketBadge(tickets: tickets, theme: theme)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 22).padding(.trailing, 14)
         }
     }
 
@@ -1280,7 +1356,24 @@ struct HomeFamilyCard: View {
         }.padding(.horizontal, 14)
     }
 
-    private func metadata(_ card: HomeCard) -> some View {
+    @ViewBuilder private func metadata(_ card: HomeCard) -> some View {
+        if let tickets = card.tickets {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    details(card)
+                    TicketBadge(tickets: tickets, theme: theme)
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    details(card)
+                    TicketBadge(tickets: tickets, theme: theme)
+                }
+            }
+        } else {
+            details(card)
+        }
+    }
+
+    private func details(_ card: HomeCard) -> some View {
         Button { open(card) } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

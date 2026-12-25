@@ -100,9 +100,15 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : nul
  * An https page on linear.app itself (the evidence-link rule, which Linear's host passes without subdomains) for this
  * identifier, `/<workspace>/issue/<id>`, not a longer id sharing its prefix: the URL is opened when Chad clicks it.
  */
-export function isIssueUrl(raw: string, id: string): boolean {
+export function issueWorkspace(raw: string, id: string): string | undefined {
   const url = isEvidenceUrl(raw) ? httpUrl(raw) : null
-  return url?.hostname === 'linear.app' && new RegExp(`^/[^/]+/issue/${id}(?:/|$)`).test(url.pathname)
+  if (url?.hostname !== 'linear.app') return
+  const [, workspace, resource, key] = url.pathname.split('/')
+  return workspace && resource === 'issue' && key === id ? workspace : undefined
+}
+
+export function isIssueUrl(raw: string, id: string): boolean {
+  return issueWorkspace(raw, id) !== undefined
 }
 
 export function issueUuid(issue: Record<string, unknown>): string | undefined {

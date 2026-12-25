@@ -27,6 +27,22 @@ export interface LinearTicket {
   updatedAt: string | null
 }
 
+export const TICKET_STATE_LABELS: Record<TicketStateType, string> = {
+  triage: 'Triage', backlog: 'Backlog', unstarted: 'Todo', started: 'In progress', completed: 'Done', canceled: 'Canceled',
+}
+
+// Some connectors return only the workflow name. Match standard labels for display
+// without changing the stored type or taking a ticket out of the refresh queue.
+const typeByLabel = new Map(TICKET_STATE_TYPES.map(type => [TICKET_STATE_LABELS[type].toLowerCase(), type]))
+typeByLabel.set('cancelled', 'canceled')
+typeByLabel.set('completed', 'completed')
+
+export type TicketStatus = Pick<LinearTicket, 'statusType'> & { status?: string | null }
+export function ticketDisplayType({ statusType, status }: TicketStatus): TicketStateType | null {
+  if (statusType || !status) return statusType
+  return typeByLabel.get(status.trim().toLowerCase()) ?? null
+}
+
 /** How much of a description is kept: enough for a two-line preview. */
 export const TICKET_DESCRIPTION_MAX = 600
 

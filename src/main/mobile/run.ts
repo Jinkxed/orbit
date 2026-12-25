@@ -20,6 +20,7 @@ import { appendEvent, getRun, listOpenPendingForRun, openDelivery, runDoneMark }
 import type { RunSupervisor } from '../supervisor'
 import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, messageDetail, messageExcerpt, mobileAttachmentSupport, mobileMessage, type MessageDetail } from './message'
+import { threadTickets } from './tickets'
 import { mobileTheme } from './theme'
 
 export interface Target {
@@ -139,7 +140,7 @@ function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<t
     roles.unshift(role)
     details.unshift(fits ? detail : null)
   }
-  return page
+  return { ...page, tickets: threadTickets(db, run, page, remaining) }
 }
 
 // Persist 'unknown' until the provider confirms. Only a live operation can still be updating.

@@ -3,15 +3,35 @@ import { sessionRefKey } from '../../shared/board'
 import { isTicketId, type Found, type LinearTicket, type TicketFinds, type TicketLookup, type TicketState, type TicketStateType } from '../../shared/tickets'
 import { httpUrl } from '../../shared/urls'
 import type { Provider } from '../../shared/types'
-import { isIssueUrl } from '../tickets/parse'
+import { isIssueUrl, issueWorkspace } from '../tickets/parse'
 import type { SessionRef } from './scans'
 import { afterCommit, groupBy, stmt, transaction } from './sqlite'
 
+// Stable across run events and thread polls. Drop only the affected session's
+// key after commit, including when a move displaces the previous owner.
+const ticketKeys = new WeakMap<DatabaseSync, Map<string, object>>()
+
+export function sessionTicketKey(db: DatabaseSync, provider: Provider, nativeRef: string): object {
+  let keys = ticketKeys.get(db)
+  if (!keys) ticketKeys.set(db, keys = new Map())
+  const ref = sessionRefKey(provider, nativeRef)
+  let key = keys.get(ref)
+  if (!key) keys.set(ref, key = {})
+  return key
+}
+
+function changedLinks(db: DatabaseSync, owner: SessionRef, updated?: SessionRef[]) {
+  afterCommit(db, () => {
+    ticketKeys.get(db)?.delete(sessionRefKey(owner.provider, owner.nativeRef))
+    updated?.push(owner)
+  })
+}
+
 // A session can report a change to another session's ticket. Capture its owner before a move can replace it.
 function noteOwner(db: DatabaseSync, id: string, updated?: SessionRef[]): void {
-  if (!updated) return
+  if (!updated && !ticketKeys.has(db)) return
   const owner = stmt(db, 'SELECT provider, native_ref AS nativeRef FROM session_tickets WHERE ticket_id = ?').get(id) as SessionRef | undefined
-  if (owner) afterCommit(db, () => updated.push(owner))
+  if (owner) changedLinks(db, owner, updated)
 }
 
 interface TicketRow {
@@ -186,7 +206,7 @@ export function recordTickets(db: DatabaseSync, provider: Provider, nativeRef: s
       )
       if (Number(linked.changes) > 0) {
         changed = true
-        if (updated) afterCommit(db, () => updated.push({ provider, nativeRef }))
+        changedLinks(db, { provider, nativeRef }, updated)
       }
     }
     for (const found of finds.seen) if (writeTicket(db, found, updated)?.changed) changed = true
@@ -268,8 +288,8 @@ function moveTicket(db: DatabaseSync, stored: TicketRecord, id: string, readUuid
 }
 
 function movedUrl(ticket: LinearTicket, id: string): string | null {
-  if (!ticket.url || !isIssueUrl(ticket.url, ticket.id)) return null
-  const [, workspace] = new URL(ticket.url).pathname.split('/')
+  const workspace = ticket.url && issueWorkspace(ticket.url, ticket.id)
+  if (!workspace) return null
   return `https://linear.app/${workspace}/issue/${id}`
 }
 
@@ -279,9 +299,11 @@ const SESSION_TICKETS = `SELECT s.provider, s.native_ref, t.id, t.title, t.descr
 /** Creation order: when each ticket was created, then the order the links were stored. */
 const CREATION_ORDER = 'ORDER BY s.created_at, s.rowid'
 
-/** Every session's created tickets, keyed by sessionRefKey(provider, nativeRef), in creation order. */
-export function ticketsBySession(db: DatabaseSync): Map<string, LinearTicket[]> {
-  const rows = stmt(db, `${SESSION_TICKETS} ${CREATION_ORDER}`).all() as unknown as (TicketRow & { provider: Provider; native_ref: string })[]
+/** Created tickets keyed by sessionRefKey, in creation order. A named patch uses the session index. */
+export function ticketsBySession(db: DatabaseSync, refs?: SessionRef[]): Map<string, LinearTicket[]> {
+  const filter = refs ? `WHERE (s.provider, s.native_ref) IN
+    (SELECT value ->> 'provider', value ->> 'nativeRef' FROM json_each(?))` : ''
+  const rows = stmt(db, `${SESSION_TICKETS} ${filter} ${CREATION_ORDER}`).all(...(refs ? [JSON.stringify(refs)] : [])) as unknown as (TicketRow & { provider: Provider; native_ref: string })[]
   const bySession = groupBy(rows, (r) => sessionRefKey(r.provider, r.native_ref))
   return new Map([...bySession].map(([key, list]) => [key, list.map(fromRow)]))
 }

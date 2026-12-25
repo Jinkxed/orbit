@@ -325,13 +325,18 @@ struct Conversation: View {
                     .font(.footnote)
                     .foregroundStyle(theme.secondary)
             }
-            if let folder = page.folder, !folder.isEmpty {
-                Text(verbatim: folder)
-                    .font(.footnote)
-                    .foregroundStyle(theme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+            HStack(spacing: 8) {
+                if let tickets = page.tickets {
+                    TicketBadge(tickets: tickets, theme: theme)
+                }
+                if let folder = page.folder, !folder.isEmpty {
+                    Text(verbatim: folder)
+                        .font(.footnote)
+                        .foregroundStyle(theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

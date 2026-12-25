@@ -14,6 +14,7 @@ import SwiftUI
         checkPromptLayout()
         try checkThemes()
         try checkHomeCardPalettes()
+        try checkTickets()
         let session = Session()
         let page = ResultPage(status: "ok", session: "session", title: "Test", folder: "/tmp",
                               messages: [], roles: [], attachments: true)
@@ -156,6 +157,24 @@ import SwiftUI
         precondition(resolved("light").scheme == .light, "Test pairings can still use the iPhone’s theme preference")
     }
 
+    @MainActor private static func checkTickets() throws {
+        let json = #"""
+        {"status":"ok","tickets":{"total":1,"done":0,"working":true,"items":[{"id":"APP-17","workspace":"sample","state":"started"}]},
+         "cards":[{"session":"main","title":"Example","folder":"Demo","section":"Working","detail":"","pinned":false,
+         "tickets":{"total":2,"done":0,"working":true,"items":[{"id":"APP-17","workspace":"sample","state":"started"},{"id":"APP-18","workspace":"sample"}]}},
+         {"session":"old","title":"Older Mac","folder":"Demo","section":"Working","detail":"","pinned":false}]}
+        """#
+        let result = try JSONDecoder().decode(ResultPage.self, from: Data(json.utf8))
+        let card = result.cards![0]
+        precondition(result.cards![1].tickets == nil)
+        precondition(result.tickets?.items.first == card.tickets?.items.first)
+        precondition(card.tickets?.items.compactMap { $0.destination?.absoluteString } ==
+                     ["https://linear.app/sample/issue/APP-17", "https://linear.app/sample/issue/APP-18"])
+        precondition(card.matches("app-18", parentTitle: nil, draftStatus: nil))
+        precondition(MobileTicket(id: "APP-1", workspace: "../other", state: nil).destination == nil)
+        precondition(MobileTicket(id: "APP-1?x", workspace: "sample", state: nil).destination == nil)
+    }
+
     @MainActor private static func checkHomeCardPalettes() throws {
         func family(in section: String, pin: HomePin? = nil) throws -> HomeStack {
             let parent = HomeCard(session: "family", title: "Pinned parent", folder: "Orbit", section: section,
@@ -267,10 +286,11 @@ import SwiftUI
         precondition(backToDark.pixelsHigh == expanded.pixelsHigh &&
                      pixel(backToDark, 440, backToDark.pixelsHigh - 40) == (33, 33, 33),
                      "The expanded card should keep its size when returning to dark")
+        precondition(contains(expanded, secondary, x: 620..<656, y: summary), "The expanded chevron uses the current secondary color")
         for band in [0..<80, (expanded.pixelsHigh - 86)..<expanded.pixelsHigh] {
             precondition(contains(expanded, primary, x: 30..<250, y: band), "Title uses the current primary color")
-            precondition(contains(expanded, primary, x: 560..<630, y: band), "Pin uses the current primary color")
-            precondition(contains(expanded, secondary, x: 620..<656, y: band), "Chevron uses the current secondary color")
+            precondition(contains(expanded, primary, x: 620..<656, y: band), "Pin uses the current primary color")
+            precondition(!contains(expanded, secondary, x: 620..<656, y: band), "Only the disclosure has a chevron")
         }
     }
 

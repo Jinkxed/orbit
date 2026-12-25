@@ -12,6 +12,10 @@ Home shows active and recent single-folder Auto sessions started in Orbit with C
 
 With standard access, tap **Search** in the bottom row to search Home by title, project, group or status. Search loads more sessions automatically and shows matches as they arrive. Matching side sessions appear with the list open. Searching for an eligible parent’s title also finds its side sessions. Tap **Close search** or **Home** to clear the filter. The bottom row reappears when you dismiss the keyboard. Tap a section heading to collapse it. Pull down to refresh. From a conversation, tap **Latest** to catch up after scrolling back. Swipe left or right across the conversation to return to the cards. Code blocks and tables still scroll sideways. Board drafts stay in the bar across refreshes and when you return from a conversation. When a draft has a message or attachments, tap the trash button by its options to discard it. A start awaiting a delivery check keeps its recovery controls.
 
+### Linear tickets
+
+Update Orbit on both devices to see linked Linear tickets on Home, on side sessions and in conversations. Tap a ticket ID to open the issue in Linear. For several tickets, tap the progress badge and choose an ID. You can also search Home by ticket ID. For unusually large batches, the badge counts every issue and the menu tells you how many more are available on the Mac.
+
 ### Sharing with AI services
 
 Before the first send to an agent, Orbit explains what the configured AI services on your Mac can receive. Choose **Allow**, then repeat the action after reviewing the current session. **Not now** keeps the draft and leaves browsing available. Change this permission under **Settings → Privacy** on iPhone. Turning it off does not recall messages, stop work already sent to the Mac or affect the Mac’s scheduled runs.

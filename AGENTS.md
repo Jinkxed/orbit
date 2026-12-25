@@ -210,6 +210,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
   only the affected cards (`tests/renderer/Agents.test.tsx`).
+  iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
