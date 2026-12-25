@@ -86,16 +86,18 @@ struct MobileWorkView: View {
                 }.padding(.horizontal, 16).padding(.bottom, 8)
             }.id(section).scrollDismissesKeyboard(.interactively)
                 .refreshable { await read(page) }
-            if response?.status == "ok", section == .tasks {
-                MessageComposer(draft: device.work.draft, prompt: "Add a task", sendLabel: "Save task", editing: $editing,
-                                locked: locked, supportsAttachments: false, macTakesAttachments: true, sendAllowed: true) {
-                    let request = Request(action: "workTaskAdd", id: UUID().uuidString, text: device.work.draft.text)
-                    Task { await device.submitWork(request) }
-                }.padding(.horizontal, 14).padding(.bottom, 6)
-            }
-            if !editing {
-                HomeNavigation(tab: tab, select: select, showSettings: showSettings)
-                    .disabled(device.session.busy)
+            VStack(spacing: 0) {
+                if response?.status == "ok", section == .tasks {
+                    MessageComposer(draft: device.work.draft, prompt: "Add a task", sendLabel: "Save task", editing: $editing,
+                                    locked: locked, supportsAttachments: false, macTakesAttachments: true, sendAllowed: true) {
+                        let request = Request(action: "workTaskAdd", id: UUID().uuidString, text: device.work.draft.text)
+                        Task { await device.submitWork(request) }
+                    }.padding(.horizontal, PromptLayout.margin)
+                }
+                if !editing {
+                    HomeNavigation(tab: tab, select: select, showSettings: showSettings)
+                        .disabled(device.session.busy)
+                }
             }
         }
         .task(id: enabled ? page : nil) {

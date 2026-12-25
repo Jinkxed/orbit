@@ -529,9 +529,10 @@ struct Conversation: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(alignment: .top) { Divider() }
+        .padding(.horizontal, PromptLayout.margin)
+        .padding(.top, 8)
+        .padding(.bottom, showsComposer ? 0 : 8)
+        .background(alignment: .top) { if !showsComposer { Divider() } }
         .onChange(of: showsComposer) { _, visible in
             if !visible { composing = false }
         }

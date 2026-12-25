@@ -450,13 +450,6 @@ private struct Board: View {
         VStack(spacing: 0) {
             if showingSearch {
                 searchField
-            } else if page.pinFilter != nil {
-                Picker("Sessions", selection: Binding(get: { page.pinnedOnly }, set: selectPins)) {
-                    Text("All sessions").tag(false)
-                    Text("Pinned").tag(true)
-                }
-                .pickerStyle(.segmented).padding(.horizontal, 18).padding(.vertical, 6)
-                .accessibilityIdentifier("home.sessions").disabled(device.boardBusy)
             }
             if !device.homeNotice.isEmpty {
                 Text(verbatim: device.homeNotice).foregroundStyle(theme.warning)
@@ -484,9 +477,9 @@ private struct Board: View {
             if !searching && !editingStart {
                 HomeNavigation(tab: tab, select: { next in
                     if next == .search && showingSearch { searching = true }
-                    else if next == .home && page.pinnedOnly { selectPins(false) }
                     else { select(next) }
-                }, showSettings: showSettings).disabled(device.boardBusy)
+                }, showSettings: showSettings, pinFilter: pinFilter)
+                .disabled(device.boardBusy)
             }
         }
         .onChange(of: page, initial: true) { _, page in
@@ -653,6 +646,11 @@ private struct Board: View {
         select(.home)
     }
 
+    private var pinFilter: Binding<Bool>? {
+        guard !showingSearch, page.pinFilter != nil else { return nil }
+        return Binding(get: { page.pinnedOnly }, set: selectPins)
+    }
+
     private func selectPins(_ pinnedOnly: Bool) {
         guard page.pinnedOnly != pinnedOnly else { return }
         Task {
@@ -694,10 +692,22 @@ struct HomeNavigation: View {
     let tab: HomeTab
     let select: (HomeTab) -> Void
     let showSettings: () -> Void
+    var pinFilter: Binding<Bool>?
 
     var body: some View {
         HStack(spacing: 4) {
-            tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
+            if let pinFilter, pinFilter.wrappedValue {
+                navigationButton("Pinned", symbol: "pin.fill", id: "home.nav.home", selected: true) {
+                    pinFilter.wrappedValue = false
+                }.accessibilityHint("Show all sessions")
+            } else {
+                tabButton(.home, symbol: tab == .home ? "house.fill" : "house")
+                    .contextMenu {
+                        if let pinFilter {
+                            Button("Show pinned sessions", systemImage: "pin") { pinFilter.wrappedValue = true }
+                        }
+                    }
+            }
             tabButton(.agents, symbol: "cpu")
             tabButton(.search, symbol: "magnifyingglass")
             tabButton(.work, symbol: tab == .work ? "tray.fill" : "tray")
@@ -705,6 +715,8 @@ struct HomeNavigation: View {
         }.frame(maxWidth: type.isAccessibilitySize ? .infinity : 330)
             .padding(.horizontal, 14).padding(.bottom, 4)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity)
+            .background(theme.footer)
     }
 
     private func tabButton(_ item: HomeTab, symbol: String) -> some View {
@@ -715,15 +727,17 @@ struct HomeNavigation: View {
     private func navigationButton(_ title: String, symbol: String, id: String, selected: Bool = false,
                                   action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            let label = theme.footerLabel(selected: selected)
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.body.weight(.semibold))
+                    .foregroundStyle(selected ? theme.primary : label)
                     .padding(.horizontal, 12).padding(.vertical, 4)
                     .background(selected ? theme.surface : .clear, in: Capsule())
                     .overlay { if selected { Capsule().strokeBorder(theme.border) } }
                     .accessibilityHidden(true)
                 Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            }.foregroundStyle(selected ? theme.primary : theme.secondary)
+            }.foregroundStyle(label)
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title).accessibilityIdentifier(id)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -779,8 +793,7 @@ private struct StartComposer: View {
             }
             .layoutPriority(1)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background { theme.canvas.ignoresSafeArea(.container, edges: .bottom) }
+        .padding(.horizontal, PromptLayout.margin).padding(.top, 8)
         .onChange(of: editing) { _, focused in
             // Native menus and sheets can take focus during target review.
             if focused { reviewingTarget = true }

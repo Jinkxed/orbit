@@ -101,6 +101,8 @@ import SwiftUI
 
 enum PromptLayout {
     static let inset: CGFloat = 10
+    static let margin: CGFloat = 14
+    static let radius: CGFloat = 24
 
     static func height(editing: Bool, measured: CGFloat, lineHeight: CGFloat,
                        window: CGFloat?, available: CGFloat?) -> CGFloat {
@@ -289,6 +291,26 @@ private struct PromptEditor: UIViewRepresentable {
     }
 }
 
+// Follow the field as it grows, then turn out to meet the full-width footer.
+private struct PromptRim: Shape {
+    static let width: CGFloat = 6
+    static let base: CGFloat = 8
+
+    func path(in rect: CGRect) -> Path {
+        let turn = PromptLayout.margin - Self.width
+        let radius = PromptLayout.radius + Self.width
+        let left = rect.minX + turn, right = rect.maxX - turn
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addArc(tangent1End: CGPoint(x: left, y: rect.maxY), tangent2End: CGPoint(x: left, y: rect.minY), radius: turn)
+        path.addArc(tangent1End: CGPoint(x: left, y: rect.minY), tangent2End: CGPoint(x: right, y: rect.minY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: right, y: rect.minY), tangent2End: CGPoint(x: right, y: rect.maxY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: right, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX, y: rect.maxY), radius: turn)
+        path.closeSubpath()
+        return path
+    }
+}
+
 struct MessageComposer: View {
     @Environment(\.orbitTheme) private var theme
     private enum Picker { case photos, files }
@@ -388,11 +410,21 @@ struct MessageComposer: View {
                 }
             }
             .padding(3)
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: PromptLayout.radius))
             .overlay {
-                RoundedRectangle(cornerRadius: 24)
+                RoundedRectangle(cornerRadius: PromptLayout.radius)
                     .strokeBorder(editing.wrappedValue ? theme.accent.opacity(0.55) : theme.border)
                     .allowsHitTesting(false)
+            }
+            .padding(.top, PromptRim.width)
+            .padding(.bottom, PromptRim.base)
+            .background {
+                VStack(spacing: 0) {
+                    PromptRim().fill(theme.footer)
+                    Color.clear.frame(height: PromptRim.base).background(theme.footer)
+                }
+                .padding(.horizontal, -PromptLayout.margin)
+                .allowsHitTesting(false)
             }
             .layoutPriority(1)
         }

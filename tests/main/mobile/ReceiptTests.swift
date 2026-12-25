@@ -146,6 +146,24 @@ import SwiftUI
         try device.session.apply(page, mode: .home, requestedSession: "one")
         precondition(resolved("light").id == "light" && resolved().id == "nord")
         precondition(resolved("removed") == resolved())
+
+        // These labels just clear 4.5:1 on the canvas, before the footer changes it.
+        let customFooters = [
+            MobileTheme(id: "file", light: true, colors: ["canvas": 0xffffffff, "secondary": 0x767676ff]),
+            MobileTheme(id: "file", light: false, colors: ["canvas": 0x000000ff, "secondary": 0x757575ff]),
+            MobileTheme(id: "file", light: true, colors: ["canvas": 0xbebebeff, "secondary": 0x0000ffff])
+        ]
+        for theme in customFooters {
+            precondition(theme.footer != theme.canvas)
+            precondition(theme.footerLabel(selected: false) == (theme.light == true ? Color.black : Color.white))
+        }
+        let readable = MobileTheme(id: "file", light: true, colors: ["canvas": 0xffffffff, "secondary": 0x333355ff])
+        precondition(readable.footerLabel(selected: false) == readable.secondary)
+        let translucent = MobileTheme(id: "file", light: true, colors: ["canvas": 0x0000001a, "secondary": 0x000000ff])
+        let footer = translucent.footer.resolve(in: EnvironmentValues())
+        precondition(footer.opacity == 1 && footer.red > 0.8)
+        precondition(translucent.footerLabel(selected: false) == translucent.secondary)
+
         let custom = MobileTheme(id: "file", light: false, colors: MobileTheme.builtIns[0].colors)
         device.session.macTheme = custom
         precondition(resolved() == custom)
