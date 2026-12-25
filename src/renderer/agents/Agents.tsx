@@ -5,7 +5,8 @@ import { AgentTemplates } from './AgentTemplates'
 import type { PortableDefinition } from '../../shared/portableAgents'
 import { useInvestigation, type Investigate } from './FailureDetails'
 import { weekBounds } from '../../shared/schedule'
-import { groups, groupOf, groupOrder, sessionReader, type Group } from './overview'
+import { AgentSections, type OverviewCards } from './AgentGroups'
+import { groupOf, sessionReader } from './overview'
 import type { AgentCards } from './cardState'
 import { ManageButton, ManagedCard } from './ManagedCard'
 import type { OrbitBridge, OutsideRow, Provider } from '../../shared/types'
@@ -26,7 +27,7 @@ import { STANDING_SOURCES } from '../../shared/standing'
 import type { StandingAgent, StandingList } from '../../shared/standing'
 import { errorMessage } from '../../shared/errors'
 import boardStyles from '../board/Board.module.css'
-import { ColumnHead, ColumnIcon } from '../board/status'
+import { ColumnHead } from '../board/status'
 import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import type { RunningJob, managedActivity } from './running'
@@ -229,36 +230,38 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
       return byCard?.get(sessionCardKey('codex', agent.lastRun.id))?.tickets
     }
   }
-  const cards: Record<Group, ReactNode[]> = { 'needs-you': [], running: [], ran: [], idle: [] }
+  const cards: OverviewCards = { 'needs-you': [], running: [], ran: [], idle: [] }
   if (active === 'Overview' && !editing) {
     const linked = managedWork?.running.length ? new Set<string>() : null
     for (const row of drafts.sort((a, b) => (b.snapshot?.history[0]?.at ?? 0) - (a.snapshot?.history[0]?.at ?? 0))) {
       const sessions = readSessions(row, byRun, managedWork?.active)
       if (linked) for (const session of sessions) linked.add(session.runId)
       const group = groupOf(row, sessions)
-      cards[group].push(
-        <ManagedCard key={row.id} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
+      cards[group].push({
+        id: row.id,
+        card: <ManagedCard key={row.id} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
           onGoTo={actions.onGoTo} edit={managed.edit} open={choose} controls={controls} now={cardNow} timeZone={timeZone}
           schedule={scheduleLabel(list.localSchedules?.[row.id])} />,
-      )
+      })
     }
     for (const { items } of sources) {
       for (const agent of items) {
         const row = byAgent.get(agent)!
-        cards[groupOf(row)].push(
-          <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
+        cards[groupOf(row)].push({
+          id: row.id,
+          card: <AgentRow key={agent.key} cards={cardState} agent={agent} now={cardNow} onOpen={actions.onOpen}
             onGoTo={actions.onGoTo} summary={row} inspect={choose} onDraft={onDraft}
             tickets={standingTickets(agent)} />,
-        )
+        })
       }
     }
     const addJob = (job: RunningJob, managed = false) => {
       const row = sessionRow(job.ref)
-      cards.running.push(
-        <RunningRow key={job.key} job={job} managed={managed || (job.ref.type === 'run' && row?.startedByManagedAgent)}
+      cards.running.push({
+        card: <RunningRow key={job.key} job={job} managed={managed || (job.ref.type === 'run' && row?.startedByManagedAgent)}
           tickets={row?.tickets} now={cardNow} onGoTo={actions.onGoTo}
           onDraft={onDraft} onViewShift={onViewShift && actions.onViewShift} />,
-      )
+      })
     }
     for (const job of running) {
       if (visible(job.provider)) addJob(job)
@@ -313,14 +316,7 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
             {templates ? <AgentTemplates choose={managed.chooseTemplate} /> : <>
               {empty && (host || native ? <Button hierarchy="ghost" onClick={reset}>No matching agents. Clear filters</Button>
                 : <Text variant="body-sm" tone="tertiary">{showingROI ? 'No agents to measure this week.' : 'Nothing is scheduled or running.'}</Text>)}
-              {!showingROI ? groupOrder.map(group => {
-                const items = cards[group]
-                if (!items.length) return null
-                const { label, column } = groups[group]
-                return <Section key={group} label={label} icon={<ColumnIcon column={column} spin={group === 'running'} />} count={items.length}>
-                  <ul className={styles.rows}>{items}</ul>
-                </Section>
-              }) : <>
+              {!showingROI ? <AgentSections cards={cards} list={list} loading={managed.loading} /> : <>
                 {drafts.length > 0 && <Section label="Orbit Managed" icon={orbitMark} count={drafts.length} note="Since Monday">
                   <Scorecard rows={drafts} select={choose} />
                 </Section>}

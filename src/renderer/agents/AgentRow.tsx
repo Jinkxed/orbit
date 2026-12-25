@@ -16,6 +16,7 @@ import { FoldToggle } from '../board/SessionCard'
 import { TicketChip } from '../board/TicketChip'
 import { STATUS_LOOK } from '../board/look'
 import { sameData } from '../state/shareRows'
+import { AgentItem } from './AgentGroups'
 import { useCardState, type AgentCards } from './cardState'
 import styles from './Agents.module.css'
 import type { RunningJob } from './running'
@@ -170,7 +171,7 @@ export const AgentRow = memo(function AgentRow({
     </Text>
   )
   return (
-    <li ref={ref} className={styles.item} aria-label={agent.name} data-state={agent.state} data-land-key={detail ? undefined : agent.key}>
+    <AgentItem row={summary} itemRef={ref} detail={detail}>
       <div className={`${styles.row} ${styles.tile}`} data-state={group}>
         <div className={boardStyles.band}>
           <SourceIcon cloud={STANDING_SOURCES[agent.source].cloud} />
@@ -227,7 +228,7 @@ export const AgentRow = memo(function AgentRow({
           {error}
         </Text>
       )}
-    </li>
+    </AgentItem>
   )
 })
 

@@ -27,6 +27,8 @@ export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt:
 export type TestResult = { actual: string; reason: string }
 export type DraftList = {
   drafts: AgentDraft[]
+  /** Drafts still on disk that could not be read. Keep their group membership. */
+  unreadableIds?: string[]
   problems: string[]
   model: string | null
   /** An enabled local schedule, or null for a paused binding. Unconfigured drafts have no entry. */

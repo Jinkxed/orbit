@@ -178,7 +178,7 @@ export function Board({
   const { run, error } = useAction()
   // The group a drop just made, until its label field closes.
   const [naming, setNaming] = useState<string | null>(null)
-  const drag = useCardDrag({ group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
+  const drag = useCardDrag({ layout, group: board.group, join: board.join, leave: board.leave, run, onGrouped: (g) => setNaming(g.id) })
   // The dot is read over a socket; while that is down (polled every minute instead), its card says so. Read once here.
   const dot = useDot().status
   const dotPolling = dot?.state === 'ready' && dot.live === false
@@ -272,7 +272,7 @@ export function Board({
               </div>
             )
           }
-          const space = drag.target({ kind: 'column', column: col.column })
+          const space = drag.section(col.column)
           const action =
             i === BOARD_COLUMNS.length - 1 ? (
               <AgentFilters {...filters} />
@@ -303,7 +303,7 @@ export function Board({
                 <ul {...space.props} data-board-column={col.column} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
                   {inColumn.map((c) => {
                     if (c.kind === 'group') {
-                      const target = drag.target({ kind: 'group', groupId: c.group.id })
+                      const target = drag.group(c.group)
                       return (
                         <GroupCard
                           key={c.key}
@@ -320,14 +320,14 @@ export function Board({
                           onSetDone={handlers.onSetDone}
                           dropProps={target.props}
                           dropActive={target.active}
-                          memberDrag={(row) => drag.source(row, c.group.id)}
+                          memberDrag={drag.source}
                         />
                       )
                     }
                     const { row, children, waitingOn, ownPlacement } = c.family
                     // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
                     // groups onto it.
-                    const target = c.lead ? null : drag.target({ kind: 'session', row })
+                    const target = c.lead ? null : drag.item(row)
                     return (
                       <SessionCard
                         key={c.key}
@@ -352,7 +352,7 @@ export function Board({
                         sessionExtensions={sessionExtensions}
                         pinned={c.pinned}
                         // A session card on the board is in no group: grouped sessions sit on their group's card.
-                        dragProps={target ? { ...drag.source(row, null), ...target.props } : undefined}
+                        dragProps={target ? { ...drag.source(row), ...target.props } : undefined}
                         dropActive={target?.active}
                         polling={dotPolling && c.lead}
                       />

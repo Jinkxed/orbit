@@ -3,6 +3,9 @@ import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
+  feature('agent-groups', 'Orbit', 'Group agent cards', 'drag drop organize agents project folder rename dissolve', 'agents',
+    'Keep related agents together under a name on this Mac.', 'In Agents → Overview, drag one agent onto another and type a name.',
+    'Grouping leaves schedules and project folders unchanged. Background jobs stay separate.', 'none', ['managed-schedule']),
   feature('managed-failure', 'Orbit', 'Investigate a failed agent run', 'failure error diagnosis troubleshoot recent runs fix repair', 'agents',
     'Diagnose a failed attempt and review a suggested fix using recent runs and saved settings.', 'In Agents, choose Failed on an Orbit Managed card or in Recent runs, then Investigate.',
     'Older attempts may lack evidence. Investigating does not retry the job.', 'review', ['managed-history', 'managed-schedule', MANAGED_TOOLS.repair, MANAGED_TOOLS.request], 2),

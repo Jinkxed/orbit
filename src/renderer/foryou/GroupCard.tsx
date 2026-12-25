@@ -1,16 +1,13 @@
-import { Button, Text, useDropdown } from '@orbit/design-system'
-import { useEffect } from 'react'
+import { Button, Text } from '@orbit/design-system'
 import type { ReactNode } from 'react'
 import { isDue } from '../../shared/dates'
 import { isUnsent } from '../../shared/todos'
 import type { TaskGroup, Todo } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { GroupLabel } from '../board/GroupCard'
-import { useAction } from '../state/useAction'
+import { GroupMenu, useGroupCard } from '../grouping/groupControls'
 import type { DropSpot } from '../state/useDragDrop'
-import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './ForYou.module.css'
-import { MoreMenu } from '../MenuList'
 
 export interface TaskGroupCardProps {
   group: TaskGroup
@@ -94,32 +91,6 @@ export function TaskGroupCard({
 }
 
 /**
- * What a group card holds (the Tasks page's and the Shifts page's): one action for its rename and its buttons, so the
- * error it shows is the latest, and its name's edit in place, which opens when a drop just made the group (`naming`)
- * for Chad to type over, unless its name is `fixed` (Night shift).
- */
-export function useGroupCard({
-  name,
-  onRename,
-  naming = false,
-  onNamed,
-  fixed = false,
-}: {
-  name: string
-  onRename(name: string): Promise<unknown>
-  naming?: boolean
-  onNamed?: (() => void) | undefined
-  fixed?: boolean
-}) {
-  const action = useAction()
-  const edit = useInlineEdit(name, (next) => void action.run(() => onRename(next)), onNamed)
-  useEffect(() => {
-    if (naming && !fixed) edit.begin()
-  }, [naming]) // eslint-disable-line react-hooks/exhaustive-deps
-  return { ...action, edit }
-}
-
-/**
  * A group card's frame, on a Home card's: a drop target (`drop`, lit while a dragged row held over it would join it),
  * its band (the group's mark and name, its count, then `end`), what it holds, and the latest error.
  */
@@ -163,21 +134,5 @@ export function GroupCardFrame({
         </Text>
       )}
     </li>
-  )
-}
-
-/** A group card's More menu: Rename (its name opens in place) and Dissolve. */
-export function GroupMenu({ name, onRename, onDissolve }: { name: string; onRename(): void; onDissolve(): void }) {
-  const more = useDropdown<HTMLButtonElement>()
-  return (
-    <MoreMenu
-      text={name}
-      label={`Actions for ${name}`}
-      items={[
-        { label: 'Rename', onSelect: onRename },
-        { label: 'Dissolve', onSelect: onDissolve },
-      ]}
-      dropdown={more}
-    />
   )
 }

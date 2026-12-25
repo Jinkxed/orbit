@@ -256,7 +256,7 @@ export function ForYou({
   // failure shows at the top of the list; a group a drop made opens its name.
   const dropAction = useAction()
   const [naming, setNaming] = useState<string | null>(null)
-  const drag = useTaskDrag({ createGroup: onCreateGroup, move: onMove, run: dropAction.run, onGrouped: (g) => setNaming(g.id), shownGroup })
+  const drag = useTaskDrag({ shownGroup, createGroup: onCreateGroup, move: onMove, run: dropAction.run, onGrouped: (g) => setNaming(g.id) })
   // A group a drop made that the groups, once read, show no card for (its tasks closed or moved meanwhile) is named no
   // more, so a later card for it (an undo) never opens its field out of the blue.
   useEffect(() => {
@@ -299,7 +299,7 @@ export function ForYou({
       onDissolve={dissolve}
       onScreenAndSend={(g) => setSending(g.id)}
       onOpenOnHome={onOpenOnHome}
-      drop={drag.target({ kind: 'group', group: c.group })}
+      drop={drag.group(c.group)}
       naming={naming === c.group.id}
       onNamed={() => setNaming(null)}
     />
@@ -318,7 +318,7 @@ export function ForYou({
         key={t.id}
         todo={t}
         drag={open ? drag.source(t) : undefined}
-        drop={open ? drag.target({ kind: 'task', todo: t }) : undefined}
+        drop={open && shownGroup(t) === null ? drag.item(t) : undefined}
         groups={byKind[t.kind].groups}
         onMove={onMove}
         onNewGroup={(id, name) => onCreateGroup(name, [id])}
@@ -389,7 +389,7 @@ export function ForYou({
               {due.map((t) => row(t))}
             </Section>
           )}
-          <Section label="Open" drop={drag.target({ kind: 'open' })} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
+          <Section label="Open" drop={drag.section('open')} icon={<Circle size={14} aria-hidden className={styles.openIcon} />} count={rest.length}>
             {rest.length > 0 ? (
               rest.map((t) => row(t))
             ) : (

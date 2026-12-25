@@ -172,10 +172,13 @@
   gap: var(--padding-md);
   align-items: start;
 }
-.item { min-width: 0; }
+.item, .tile { --band-height: 36px; }
+.item { position: relative; min-width: 0; border-radius: var(--border-radius-sm); }
+.item[draggable=true] .inspect, .item[draggable=true] .draft { cursor: grab; }
+.item:has(> .remove) .tile > :first-child { padding-right: calc(var(--size-height-standard-xs) + var(--padding-lg)); }
+.remove { position: absolute; right: var(--padding-md); top: calc((var(--band-height) - var(--size-height-standard-xs)) / 2); }
 .tile {
   --card-status: var(--agent-color);
-  --band-height: 36px;
   --agent-color: var(--status-ready);
   position: relative;
   box-sizing: border-box;

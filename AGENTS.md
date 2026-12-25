@@ -165,7 +165,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
-  Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
+  Grouping agent cards does not reread providers. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).
   Reviewed preferences refresh only the affected editors. Unchanged schedules stay idle and muted alerts
   skip session titles (`tests/renderer/TrackerSettings.test.tsx`, `tests/renderer/SettingsPage.test.tsx`, `tests/main/ipc.test.ts`, `tests/main/notices.test.ts`).

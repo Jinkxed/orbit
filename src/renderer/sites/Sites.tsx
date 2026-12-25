@@ -16,7 +16,7 @@ import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { CollectionRow, CollectionSection, type CollectionSectionProps, useChangeAddress } from './CollectionSection'
-import { SiteGroupSection } from './SiteGroupSection'
+import { GroupSection } from '../grouping/GroupSection'
 import { byTitle } from './siteOrder'
 import { litClass, SiteRow } from './SiteRow'
 import styles from './Sites.module.css'
@@ -146,9 +146,9 @@ export function Sites({
   // A drop's failure shows under the page's head; a group a drop just made opens its name.
   const dropping = useAction()
   const [naming, setNaming] = useState<string | null>(null)
-  const drag = useSiteDrag({ ...groups, run: dropping.run, onGrouped: (g) => setNaming(g.id) })
   // Moving between drop targets should only change the highlight, never re-sort the lists.
   const groupOf = useMemo(() => shownGroups(sites, layout), [sites, layout])
+  const drag = useSiteDrag({ ...groups, groupOf, run: dropping.run, onGrouped: (g) => setNaming(g.id) })
   const grouped = useMemo(() => new Set(Object.keys(layout.groupOf).filter((key) => groupOf(key) !== null)), [layout, groupOf])
   // A row drags as its site (by the key its group holds it by); one in no group also takes a dragged site, to make a
   // group of the two; one in a group offers Remove from group.
@@ -156,11 +156,11 @@ export function Sites({
     if (!canGroup) return {}
     const group = groupOf(key)
     return group === null
-      ? { drag: drag.source(key, null), drop: drag.target({ kind: 'site', key }) }
-      : { drag: drag.source(key, group), onLeave: () => groups.leave(key) }
+      ? { drag: drag.source(key), drop: drag.item(key) }
+      : { drag: drag.source(key), onLeave: () => groups.leave(key) }
   }
   // A section takes a grouped site dropped on it, out of its group.
-  const sectionDrop = (id: string) => (canGroup ? drag.target({ kind: 'section', id }) : undefined)
+  const sectionDrop = (id: string) => (canGroup ? drag.section(id) : undefined)
   // Change address for a group's collection sites (each collection's own section has its own).
   const address = useChangeAddress(onChangeAddress, pageRef, (key) => sites?.collections.find((c) => c.key === key))
   const shownGroupList = useMemo(() => groupMembers(sites, layout, groupOf, host, alphabetical), [sites, layout, groupOf, host, alphabetical])
@@ -227,33 +227,36 @@ export function Sites({
         </Text>
       )}
       {shownGroupList.map(({ group, members }) => (
-        <SiteGroupSection
+        <GroupSection
+          className={styles.section} headingClassName={styles.sectionHead}
           key={group.id}
           group={group}
           count={members.length}
           onRename={groups.renameGroup}
           onDissolve={groups.ungroup}
-          drop={canGroup ? drag.target({ kind: 'group', groupId: group.id }) : undefined}
+          drop={canGroup ? drag.group(group) : undefined}
           naming={naming === group.id}
           onNamed={() => setNaming(null)}
         >
-          {members.map((m) =>
-            m.kind === 'source' ? (
-              <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(m.key)} />
-            ) : (
-              <CollectionRow
-                key={m.site.key}
-                site={m.site}
-                collection={m.collection}
-                now={now}
-                onOpen={onOpen}
-                onChangeTitle={onChangeTitle}
-                onChangeAddress={() => address.open(m.site, m.collection)}
-                {...rowDrag(m.key)}
-              />
-            ),
-          )}
-        </SiteGroupSection>
+          <ul className={styles.rows} aria-label={`Sites in ${group.label}`}>
+            {members.map((m) =>
+              m.kind === 'source' ? (
+                <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(m.key)} />
+              ) : (
+                <CollectionRow
+                  key={m.site.key}
+                  site={m.site}
+                  collection={m.collection}
+                  now={now}
+                  onOpen={onOpen}
+                  onChangeTitle={onChangeTitle}
+                  onChangeAddress={() => address.open(m.site, m.collection)}
+                  {...rowDrag(m.key)}
+                />
+              ),
+            )}
+          </ul>
+        </GroupSection>
       ))}
       {collections.map((c) => (
         <CollectionSection

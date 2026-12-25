@@ -8,6 +8,7 @@ import { plural } from '../../shared/text'
 import { FoldToggle } from '../board/SessionCard'
 import { TicketChip } from '../board/TicketChip'
 import { OrbitManagedMark } from '../board/brands'
+import { AgentItem } from './AgentGroups'
 import { useCardState, type AgentCards } from './cardState'
 import { ProviderMark } from './AgentRow'
 import boardStyles from '../board/Board.module.css'
@@ -34,14 +35,14 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   const { draft, snapshot } = row
   if (!draft) return null
   const title = <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
-  if (!snapshot) return <li ref={ref} className={styles.item} aria-label={row.name} data-land-key={row.id}>
+  if (!snapshot) return <AgentItem row={row} itemRef={ref}>
     <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state="needs-you" onClick={() => edit(draft)}>
       <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
       <span className={styles.goal}>{draft.definition.instructions}</span>
       <span className={styles.summary}>{schedule} · r{draft.revision}</span>
       <span className={styles.sessionBar}>Needs you <strong>Review draft <ArrowRight size={14} /></strong></span>
     </button>
-  </li>
+  </AgentItem>
   const latest = snapshot.history[0]
   const waiting = sessions.find(s => s.waiting)
   const live = waiting ?? sessions.find(s => s.running)
@@ -56,7 +57,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   )
   const age = (at: number) => agoWords(new Date(at).toISOString(), now)
   const signal = result + (when !== undefined ? ' · ' + age(when) : '')
-  return <li ref={ref} className={styles.item} aria-label={row.name} data-land-key={row.id}>
+  return <AgentItem row={row} itemRef={ref}>
     <div className={`${styles.card} ${styles.tile}`} data-state={group} data-selected={selected}>
       <div className={boardStyles.band}>
         <OrbitManagedMark size={16} alt="Orbit Managed" />
@@ -103,7 +104,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         <Text as="span" variant="body-xs" tone="tertiary">{s.waiting || (s.running ? 'Running' : age(s.at))}</Text>
       </li>)}
     </ul>}
-  </li>
+  </AgentItem>
 })
 
 function Headline({ row, controls }: { row: Summary; controls: Controls }) {

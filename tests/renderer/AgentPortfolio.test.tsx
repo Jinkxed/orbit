@@ -2,12 +2,13 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import * as outside from '../../src/shared/outside'
 import { deferred } from '../deferred'
-import { outsideRow } from './helpers'
+import { dt, outsideRow } from './helpers'
+import type { RunningJob } from '../../src/renderer/agents/running'
 import { Scorecard } from '../../src/renderer/agents/Scorecard'
 import { Agents } from '../../src/renderer/agents/Agents'
 import * as weekly from '../../src/renderer/agents/weekly'
 import { summarize } from '../../src/renderer/agents/weekly'
-import type { StandingAgent } from '../../src/shared/standing'
+import type { StandingAgent, StandingList } from '../../src/shared/standing'
 import type { ChangeEvent, OutsideRow } from '../../src/shared/types'
 import type { DraftList, PortableBridge } from '../../src/shared/portableAgents'
 
@@ -65,11 +66,11 @@ function mount() {
     portable: { list } as unknown as PortableBridge,
     onChange: (cb: typeof change) => { change = cb; return () => {} },
   }
-  const standing = { agents: [external], problems: [] }
+  const standing: StandingList = { agents: [external], problems: [] }
   const onGoTo = vi.fn()
   const investigation = vi.fn(async () => {})
   const byRun = new Map<string, OutsideRow>()
-  const managedWork = { active: new Map<string, outside.SessionFamily>(), running: [] }
+  const managedWork = { active: new Map<string, outside.SessionFamily>(), running: [] as RunningJob[] }
   const view = (focus?: { key: string }, at = now) => <Agents bridge={bridge} timeZone="America/New_York" focus={focus ?? null}
     standing={standing} onInvestigate={investigation}
     errors={[]} running={[]} now={at} onRefresh={vi.fn()} onOpen={vi.fn()} onGoTo={onGoTo} byRun={byRun} managedWork={managedWork} />
@@ -521,4 +522,135 @@ it('keeps a selected failure across new results and handles older failures with 
   data.portfolio!.a!.history.unshift({ ...attempt, id: 'subsequent' })
   await emit({ kind: 'managed', agentId: 'a' })
   expect(screen.getByText('New failure')).toBeVisible()
+})
+
+const card = (name: string) => screen.getByRole('listitem', { name })
+const region = (name: string) => screen.getByRole('region', { name })
+async function drag(from: HTMLElement, to: HTMLElement) {
+  const dataTransfer = dt()
+  fireEvent.dragStart(from, { dataTransfer })
+  fireEvent.dragOver(to, { dataTransfer })
+  await act(async () => fireEvent.drop(to, { dataTransfer }))
+  fireEvent.dragEnd(from, { dataTransfer })
+}
+
+it('groups across statuses, suggests a common folder and remembers the name, membership and card actions', async () => {
+  const { data, emit, list, onGoTo, focus } = mount()
+  await screen.findByText('Reviewer')
+  data.drafts.push({ ...data.drafts[0]!, id: 'b', definition: { schemaVersion: 2, name: 'Second', instructions: 'Inspect updates.' } })
+  data.portfolio!.b = { ...snapshot, history: [] }
+  await emit({ kind: 'portable' })
+  const reads = list.mock.calls.length
+  fireEvent.click(screen.getByRole('button', { name: 'Sessions of Reviewer' }))
+  await drag(card('Reviewer'), card('Second'))
+  const input = screen.getByRole('textbox', { name: 'Group name' })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Atlas')
+  fireEvent.change(input, { target: { value: '  Launch  ' } })
+  await act(async () => fireEvent.keyDown(input, { key: 'Enter' }))
+  expect(within(region('Launch')).getByRole('list', { name: 'Recent sessions of Reviewer' })).toBeVisible()
+  fireEvent.click(within(card('Reviewer')).getByRole('button', { name: 'Latest session' }))
+  expect(onGoTo).toHaveBeenCalledWith({ ref: { type: 'run', id: 'r' } })
+  await drag(card('Brief'), card('Reviewer'))
+  expect(within(region('Launch')).getByRole('listitem', { name: 'Brief' })).toBeVisible()
+  expect(list).toHaveBeenCalledTimes(reads)
+  fireEvent.click(screen.getByRole('tab', { name: 'ROI' }))
+  expect(screen.queryByRole('region', { name: 'Launch' })).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))
+  expect(within(region('Launch')).getAllByRole('listitem')).toHaveLength(1)
+  focus('a')
+  expect(card('Reviewer')).toHaveAttribute('data-flash')
+  focus()
+  data.portfolio!.a!.history[0]!.outcome = 'failed'
+  await emit({ kind: 'managed', agentId: 'a' })
+  expect(within(region('Launch')).getByRole('listitem', { name: 'Reviewer' })).toHaveTextContent('Failed')
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove Brief from group' })))
+  expect(within(region('Ran this week')).getByRole('listitem', { name: 'Brief' })).toBeVisible()
+  await drag(card('Second'), region('Ran this week'))
+  expect(screen.queryByRole('region', { name: 'Launch' })).toBeNull()
+  expect(within(region('Idle')).getByRole('listitem', { name: 'Second' })).toBeVisible()
+  expect(within(region('Needs you')).getByRole('listitem', { name: 'Reviewer' })).toBeVisible()
+})
+
+it('rejects unrelated and no-op drops, and dissolves a mixed group without extra provider reads', async () => {
+  const { list } = mount()
+  await screen.findByText('Reviewer')
+  const save = vi.spyOn(localStorage, 'setItem')
+  try {
+    await drag(card('Brief'), card('Brief'))
+    fireEvent.drop(card('Reviewer'), { dataTransfer: dt(['Files']) })
+    expect(save).not.toHaveBeenCalled()
+    await drag(card('Brief'), card('Reviewer'))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Group name' }), { key: 'Escape' })
+    await drag(card('Brief'), card('Reviewer'))
+    expect(save).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for New group' }))
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve' })))
+    expect(screen.queryByRole('region', { name: 'New group' })).toBeNull()
+    expect(list).toHaveBeenCalledTimes(1)
+    save.mockImplementationOnce(() => { throw new Error('Full') })
+    await drag(card('Brief'), card('Reviewer'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save agent groups')
+    expect(screen.queryByRole('region', { name: 'New group' })).toBeNull()
+  } finally { save.mockRestore() }
+})
+
+it('refuses drops on background work and returns the survivor to its status section after archive', async () => {
+  const { data, emit, managedWork, boardChange } = mount()
+  await screen.findByText('Reviewer')
+  managedWork.running.push({
+    key: 'job', provider: 'codex', kind: 'agent', label: 'Testing', session: 'Build',
+    ref: { type: 'run', id: 'background' }, startedAt: null,
+  })
+  boardChange()
+  await drag(card('Reviewer'), card('Brief'))
+  fireEvent.keyDown(screen.getByRole('textbox', { name: 'Group name' }), { key: 'Escape' })
+  const job = card('Testing in Build')
+  expect(job).not.toHaveAttribute('draggable')
+  await drag(card('Brief'), job)
+  expect(within(region('New group')).getAllByRole('listitem')).toHaveLength(2)
+  data.drafts = []
+  delete data.portfolio!.a
+  await emit({ kind: 'portable', archivedId: 'a' })
+  expect(screen.queryByRole('region', { name: 'New group' })).toBeNull()
+  expect(within(region('Ran this week')).getByRole('listitem', { name: 'Brief' })).toBeVisible()
+})
+
+it('distinguishes an unreadable member from an archive even when another draft is damaged', async () => {
+  const { data, emit } = mount()
+  await screen.findByText('Reviewer')
+  await drag(card('Reviewer'), card('Brief'))
+  fireEvent.keyDown(screen.getByRole('textbox', { name: 'Group name' }), { key: 'Escape' })
+  const reviewer = data.drafts.pop()!
+  data.unreadableIds = ['a', 'other']
+  data.problems = ['Could not read local drafts']
+  await emit({ kind: 'portable' })
+  expect(within(region('New group')).getByRole('listitem', { name: 'Brief' })).toBeVisible()
+  data.drafts.push(reviewer)
+  data.unreadableIds = ['other']
+  await emit({ kind: 'portable' })
+  data.drafts = []
+  await emit({ kind: 'portable', archivedId: 'a' })
+  expect(screen.queryByRole('region', { name: 'New group' })).toBeNull()
+  expect(within(region('Ran this week')).getByRole('listitem', { name: 'Brief' })).toBeVisible()
+})
+
+it.each(['loading', 'unavailable'])('keeps a named group as the drop target while a provider is %s', async state => {
+  const { data, emit, standing } = mount()
+  await screen.findByText('Reviewer')
+  await drag(card('Reviewer'), card('Brief'))
+  const input = screen.getByRole('textbox', { name: 'Group name' })
+  fireEvent.change(input, { target: { value: 'Reports' } })
+  await act(async () => fireEvent.keyDown(input, { key: 'Enter' }))
+  standing.agents = []
+  if (state === 'unavailable') standing.problems = [{ source: external.source, message: 'Unavailable' }]
+  data.drafts.push({ ...data.drafts[0]!, id: 'b', definition: { schemaVersion: 2, name: 'Second', instructions: 'Inspect updates.' } })
+  await emit({ kind: 'portable' })
+  await drag(card('Second'), card('Reviewer'))
+  expect(within(region('Reports')).getAllByRole('listitem')).toHaveLength(2)
+  standing.agents = [external]
+  standing.problems = []
+  await emit({ kind: 'portable' })
+  expect(within(region('Reports')).getAllByRole('listitem')).toHaveLength(3)
 })

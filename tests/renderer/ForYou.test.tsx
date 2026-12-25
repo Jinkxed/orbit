@@ -1135,6 +1135,18 @@ describe('ForYou dragging tasks to group them', () => {
     expect(p.onMove).toHaveBeenCalledTimes(1)
   })
 
+  it('uses the group visible at drop time when its card loads during a drag', async () => {
+    const p = props({ todos: [other, grouped], taskGroups: [] })
+    const { rerender } = render(<ForYou {...p} />)
+    const dataTransfer = dt()
+    fireEvent.dragStart(rowOf('Tag the release'), { dataTransfer })
+    rerender(<ForYou {...p} taskGroups={[release]} />)
+    const open = screen.getByRole('region', { name: 'Open' })
+    fireEvent.dragOver(open, { dataTransfer })
+    await act(async () => fireEvent.drop(open, { dataTransfer }))
+    expect(p.onMove).toHaveBeenCalledExactlyOnceWith('t4', null)
+  })
+
   it('a task whose group has no card here lists in Open and counts as in no group: it groups by a drop, and Open refuses it', async () => {
     // Its group is not live (no open task counted yet, or read before the todos): no card, so it shows under Open.
     const stale = todo({ id: 't7', text: 'Rotate the keys', groupId: 'g-gone' })

@@ -223,7 +223,7 @@ export function useManagedAgents(
   const current = editing?.current
   const latest = current && list.drafts.find((draft) => draft.id === current.id)
   return {
-    list, refresh, edit,
+    list, loading: source.loading, refresh, edit,
     errors: list.problems,
     name: editing?.definition.name,
     review(definition: PortableDefinition) {

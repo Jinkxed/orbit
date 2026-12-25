@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { DragEvent, HTMLAttributes } from 'react'
 
 /** A drop target's handlers, and whether the item held over it now would be taken (to light it). */
@@ -38,20 +38,20 @@ export function useDragDrop<Item, Target>({ type, targetId, actionFor, refuses, 
   const carries = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes(type)
   const actionOn = (e: DragEvent, t: Target) => (dragged !== null && !pending && carries(e) && !refuses?.(e, t) ? actionFor(dragged, t) : null)
 
-  const end = () => {
+  const end = useCallback(() => {
     setDragged(null)
     setOver(null)
-  }
+  }, [])
 
   const live = dragged !== null
   useEffect(() => {
     if (!live) return
     window.addEventListener('dragend', end)
     return () => window.removeEventListener('dragend', end)
-  }, [live]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live, end])
 
   /** Makes an element draggable as `item`. */
-  const source = (item: Item, data: string): HTMLAttributes<HTMLElement> & { draggable: boolean } => ({
+  const source = useCallback((item: Item, data: string): HTMLAttributes<HTMLElement> & { draggable: boolean } => ({
     draggable: true,
     onDragStart: (e) => {
       // A source inside another (a row in a group's card) drags alone.
@@ -63,7 +63,7 @@ export function useDragDrop<Item, Target>({ type, targetId, actionFor, refuses, 
       setDragged(item)
     },
     onDragEnd: end,
-  })
+  }), [type, end])
 
   /** Makes an element a drop target for `t`. */
   const target = (t: Target): DropSpot => {
@@ -94,5 +94,5 @@ export function useDragDrop<Item, Target>({ type, targetId, actionFor, refuses, 
     }
   }
 
-  return { source, target }
+  return { source, target, dragging: live }
 }

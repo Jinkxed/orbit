@@ -101,7 +101,7 @@ function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpe
       shiftModel={settings ?? DEFAULT_SHIFT_SETTINGS}
       folders={folders}
       drag={drag.source(item)}
-      drop={drag.target({ kind: 'item', item })}
+      drop={item.groupId === null ? drag.item(item) : undefined}
       onUpdate={bridge.shifts.update}
       onRemove={bridge.shifts.remove}
     />
@@ -145,14 +145,14 @@ function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpe
               onStart={(g) => bridge.shifts.start(g.id)}
               onRename={bridge.shifts.rename}
               onDissolve={dissolve}
-              drop={drag.target({ kind: 'group', group })}
+              drop={drag.group(group)}
               naming={naming === group.id}
               onNamed={() => setNaming(null)}
             />
           ))}
         </VStack>
       )}
-      <Section label="Queued" drop={drag.target({ kind: 'queued' })} icon={<Circle size={14} aria-hidden className={taskStyles.openIcon} />} count={queued.length}>
+      <Section label="Queued" drop={drag.section('queued')} icon={<Circle size={14} aria-hidden className={taskStyles.openIcon} />} count={queued.length}>
         {queued.length > 0 ? (
           queued.map(row)
         ) : (

@@ -47,6 +47,7 @@ it('isolates damaged drafts, refuses invalid IDs and archives unexpected links w
   const good = store.save(REVIEWER)
   writeFileSync(join(home, 'agents', bad.id, 'definition.json'), '{')
   expect(store.list().problems).toHaveLength(1)
+  expect(store.list().unreadableIds).toEqual([bad.id])
   expect(store.list().drafts).toEqual([good])
   expect(() => store.history('../other')).toThrow(/ID/)
   const path = join(home, 'agents', good.id, 'other')

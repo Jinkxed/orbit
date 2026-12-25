@@ -55,7 +55,8 @@ export class PortableAgents {
 
   list() {
     const drafts: AgentDraft[] = [],
-      problems: string[] = []
+      problems: string[] = [],
+      unreadableIds: string[] = []
     let ids: string[]
     try {
       ids = readdirSync(directory(this.root))
@@ -67,11 +68,12 @@ export class PortableAgents {
       try {
         drafts.push(this.read(id))
       } catch {
+        unreadableIds.push(id)
         problems.push('Could not read local agent ' + id + '. Its files were left in place.')
       }
     }
     drafts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    return { drafts, problems }
+    return { drafts, problems, ...(unreadableIds.length && { unreadableIds }) }
   }
 
   get(id: string): AgentDraft {
