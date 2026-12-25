@@ -46,6 +46,7 @@ const GOAL_RUN_COLUMNS = ['step_id', 'goal_id', 'former_goal_id', 'update_line',
 const GOAL_SESSION_COLUMNS = ['suggested_goal_id', 'suggestion_source', 'suggestion_tried_at', 'waiting_turn_ended_at']
 /** Every search trigger the schema makes, and no other. */
 const SEARCH_TRIGGERS = [
+  'message_search_run_move',
   'session_search_fts_del',
   'session_search_fts_ins',
   'session_search_outside_del',
@@ -597,7 +598,7 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
   // The filed session of a run that was in a goal waits on no one either; the board run's session still does.
   expect(db.prepare('SELECT * FROM external_sessions ORDER BY id').all()).toEqual(
     without(before.externalSessions, GOAL_SESSION_COLUMNS).map((e) => ({
-      ...e, agent_started: 0, waiting_turn_id: null, ...(e['id'] === 'e-invoices' ? { waits_on_you: 0 } : {}),
+      ...e, agent_started: 0, waiting_turn_id: null, hours_job_at: null, ...(e['id'] === 'e-invoices' ? { waits_on_you: 0 } : {}),
     })),
   )
   expect(db.prepare("SELECT waits_on_you FROM external_sessions WHERE id = 'e-memo'").get()).toEqual({ waits_on_you: 1 })

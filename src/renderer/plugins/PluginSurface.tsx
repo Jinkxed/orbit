@@ -39,7 +39,7 @@ export function PluginSurface({ api, plugin, label, session, onReturn }: {
       if (!ready || activation.current !== id) return
       const covered = host.closest('[inert], [aria-hidden="true"]') ||
         document.querySelector('dialog[open], [role="dialog"]:not([aria-hidden="true"]), [role="alertdialog"]:not([aria-hidden="true"])')
-      const bounds = covered || !host.getClientRects().length ? null : host.getBoundingClientRect()
+      const bounds = document.hidden || covered || !host.getClientRects().length ? null : host.getBoundingClientRect()
       const rect = bounds && { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
       const key = JSON.stringify(rect)
       if (key === lastLayout) return
@@ -50,6 +50,7 @@ export function PluginSurface({ api, plugin, label, session, onReturn }: {
     resize?.observe(host)
     const coverage = new MutationObserver(layout)
     coverage.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['inert', 'aria-hidden', 'role', 'open', 'hidden'] })
+    document.addEventListener('visibilitychange', layout)
     window.addEventListener('resize', layout)
     window.addEventListener('scroll', layout, true)
     const globalStyle = getComputedStyle(host)
@@ -72,6 +73,7 @@ export function PluginSurface({ api, plugin, label, session, onReturn }: {
       clearTimeout(returnExpiry)
       resize?.disconnect()
       coverage.disconnect()
+      document.removeEventListener('visibilitychange', layout)
       window.removeEventListener('resize', layout)
       window.removeEventListener('scroll', layout, true)
       void api.close(id).catch(() => {})

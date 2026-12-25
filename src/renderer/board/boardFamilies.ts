@@ -2,7 +2,7 @@ import { compareBoardRows } from '../../shared/board'
 import { familiesFromPlacements, type PlacedSession, type SessionFamily } from '../../shared/outside'
 import { activeManagedFamily } from '../agents/running'
 import { sameData } from '../state/shareRows'
-import { indexMember, patchOrder } from './boardRows'
+import { indexMember, patchOrder } from '../../shared/ordered'
 
 const compare = (a: SessionFamily, b: SessionFamily) => compareBoardRows(a.row, b.row)
 

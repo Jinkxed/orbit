@@ -81,6 +81,14 @@ export interface ScanContext {
   /** Absolute paths in a debounced watch event. Absent for a full listing. */
   changed?: ReadonlySet<string>
   appState?: Map<string, AppState>
+  recordLookup?: SessionRecordLookup
+}
+
+export interface SessionRecordLookup {
+  /** Refresh a remembered plain path when a provider reports a different head. */
+  find(nativeRef: string, refresh?: boolean): Promise<string | null>
+  /** Current root of records scoped to a provider home, resolved at use. */
+  root?(): string
 }
 
 /** How a tracked session opens: a link to its app and the command that resumes it in a terminal, each null when it has none. */
@@ -117,8 +125,10 @@ export interface SessionSource {
    * not a naming. Read only. Optional: a source whose app names come with its app state (AppState.title) has none.
    */
   appTitles?: { file(): string; read(from: number): Promise<AppTitles> }
+  /** A bounded archive check rotates over new rows in native-ref order. Other sources receive every row, newest first. */
+  archiveBatchSize?: number
   /**
-   * Of these native refs (newest first), the ones Chad is done with now, as the source judges it (Codex: archived in
+   * Of these native refs, the ones Chad is done with now, as the source judges it (Codex: archived in
    * its app; Claude: a quiet scheduled run). Never an archive the app makes on its own (the Claude app archives every
    * session 48 hours after its last turn), or idle sessions leave the Board. The source caps how many it asks about.
    * `appState` is what its appState() read this scan (absent: it has none, or the read failed), for a source that judges
@@ -129,6 +139,8 @@ export interface SessionSource {
   appState?(changed?: ReadonlySet<string>): Promise<Map<string, AppState>>
   /** The provider's record of one session, read only. */
   readHistory(nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
+  /** Bounded waiting-check read, only if the latest completed turn is the one requested. */
+  readLatestTurn?(nativeRef: string, turnId: string, signal: AbortSignal): Promise<ProviderHistory | null>
   /**
    * The background jobs last read from a session's record, read again from their own records (a running agent's latest
    * step), without reading the session's record; read only. Optional: a provider without it keeps them as read.
@@ -136,6 +148,8 @@ export interface SessionSource {
   refreshJobs?(nativeRef: string, jobs: readonly BackgroundJob[]): Promise<BackgroundJob[]>
   /** The file the provider records the session in (what its thread is read from and watched at), or null when none exists yet. */
   recordPath(nativeRef: string): Promise<string | null>
+  /** A lazy path lookup shared by the readers of one scan pass. */
+  recordLookup?(): SessionRecordLookup
   /**
    * The records the subagents of session `nativeRef` keep (Claude: beside its own record at `recordPath`; Codex: the
    * rollouts of the threads it spawned), in a stable order, never its own; read only. Their work is the session's: a

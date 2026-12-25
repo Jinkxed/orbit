@@ -65,7 +65,7 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 export interface SessionsDeps {
   db: DatabaseSync
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
-    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'extraFoldersChanged' | 'folderChangeBusy'>>
+    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'boardHolders' | 'extraFoldersChanged' | 'folderChangeBusy'>>
   sources: SessionSource[]
   contextualReplies?: ContextualReplies
   /** The home folder, for folders shown from ~. */
@@ -869,6 +869,8 @@ export class HeldElsewhereError extends Error {
  */
 export const heldElsewhere = (deps: SessionsDeps, run: Run, filed = filedLive(deps.db, run)): boolean => holderElsewhere(deps, run, filed) !== null
 
+type BoardHolders = ReturnType<RunSupervisor['boardHolders']> & { replies: Set<string> }
+
 /**
  * What would take a message to `run` instead of Orbit's own process: Orbit's terminal, the outside process its replies
  * still wait for, a live process outside Orbit, or the Codex app; null when nothing else holds it.
@@ -878,17 +880,18 @@ function holderElsewhere(
   run: Run,
   filed = filedLive(deps.db, run),
   own = ownOutsideSession(deps.db, { run }),
+  holders?: BoardHolders,
 ): { to: 'terminal' } | { to: 'waiting' } | Extract<ReplyRoute, { to: 'live' | 'codexApp' }> | null {
-  if (deps.supervisor.terminalHolds?.(run.id)) return { to: 'terminal' }
-  if (own && deps.held?.waiting(own.id)) return { to: 'waiting' }
-  const route = runRoute(run, Date.now(), filed, (ref) => deps.supervisor.appHolds?.(ref) ?? false)
+  if (holders ? holders.terminals.has(run.id) : deps.supervisor.terminalHolds?.(run.id)) return { to: 'terminal' }
+  if (own && (holders ? holders.replies.has(own.id) : deps.held?.waiting(own.id))) return { to: 'waiting' }
+  const route = runRoute(run, Date.now(), filed, ref => holders?.codex.has(ref) ?? deps.supervisor.appHolds?.(ref) ?? false)
   return route.to === 'live' || route.to === 'codexApp' ? route : null
 }
 
 /** Ownership for board snapshots with the corresponding session rows already loaded. */
-export function heldOnBoard(deps: SessionsDeps, run: Run, own: ExternalSession | null): boolean {
+export function heldOnBoard(deps: SessionsDeps, run: Run, own: ExternalSession | null, holders?: BoardHolders): boolean {
   const filed = run.provider === 'claude' && !isActive(run.status) ? own : null
-  return holderElsewhere(deps, run, filed, own) !== null
+  return holderElsewhere(deps, run, filed, own, holders) !== null
 }
 
 /** Whether a reply on `route` goes to a process outside Orbit's (a live Claude one, or the Codex app). */
@@ -1691,6 +1694,11 @@ export class HeldReplies {
   /** Whether a reply waits for the session to send it, or is being sent (not counting one that failed). */
   waiting(id: string): boolean {
     return (this.outbox?.list(id) ?? []).some((e) => e.state !== 'failed')
+  }
+
+  /** Board ownership checks only sessions with entries, including ones currently being sent. */
+  boardWaiting(): Set<string> {
+    return new Set(this.outbox?.keys().filter(id => this.waiting(id)))
   }
 
   /** All that waits for the session at once: its entries' texts as paragraphs, files and shell output, and why the first failed. */

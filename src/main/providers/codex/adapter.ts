@@ -1171,13 +1171,24 @@ export class CodexAdapter implements ProviderAdapter {
    * bounds the whole read once connected (connected).
    */
   async readHistory(nativeRef: string, signal?: AbortSignal, through?: string | number): Promise<ProviderHistory | null> {
+    return this.readThreadHistory(nativeRef, signal, through)
+  }
+
+  /** The expected completed head only. A missing or moved head never falls back to replay. */
+  readLatestTurn(nativeRef: string, turnId: string, signal?: AbortSignal): Promise<ProviderHistory | null> {
+    return turnId ? this.readThreadHistory(nativeRef, signal, { latest: turnId }) : Promise.resolve(null)
+  }
+
+  private async readThreadHistory(nativeRef: string, signal?: AbortSignal, through?: string | number | { latest: string }): Promise<ProviderHistory | null> {
     const params: ThreadReadParams = { threadId: nativeRef, includeTurns: false }
     try {
       signal?.throwIfAborted()
       const rpc = await unlessAborted(this.connect(), signal)
       const ms = this.opts.historyTimeoutMs ?? HISTORY_READ_TIMEOUT_MS
       const res = (await this.request(rpc, 'thread/read', params, ms, signal)) as ThreadReadResponse
-      const thread = { ...res.thread, turns: await this.threadTurns(rpc, nativeRef, ms, signal, through) }
+      const recorded = await this.threadTurns(rpc, nativeRef, res.thread.historyMode, ms, signal, through)
+      if (typeof through === 'object' && !recorded.length) return null
+      const thread = { ...res.thread, turns: recorded }
       const turns = thread.turns.map(historyTurn)
       // A thread another process runs (the Codex app, a terminal) is not loaded here, so its unfinished turn reads as
       // interrupted; its rollout says whether that turn really ended, and its latest step as the thread view shows it.
@@ -1208,24 +1219,39 @@ export class CodexAdapter implements ProviderAdapter {
    * turn alone can too. The turns are listed again after the items; when a turn started or ended meanwhile, the read
    * is done again (up to SNAPSHOT_ATTEMPTS times), so a turn's status always matches its items.
    */
-  private async threadTurns(rpc: JsonRpcClient, threadId: string, ms: number, signal?: AbortSignal, through?: string | number): Promise<Turn[]> {
+  private async threadTurns(
+    rpc: JsonRpcClient, threadId: string, historyMode: Thread['historyMode'], ms: number,
+    signal?: AbortSignal, through?: string | number | { latest: string },
+  ): Promise<Turn[]> {
     // Keep the marked turn for the consumer's own comparison. With a time mark, include
     // the entire boundary second. A missing id falls back to a complete read.
+    const latest = typeof through === 'object' ? through.latest : undefined
     const recent = through !== undefined
     const sortDirection = recent ? 'desc' : 'asc'
-    const listTurns = () =>
-      allPages('thread/turns/list', (cursor) => {
-        const params: ThreadTurnsListParams = { threadId, cursor, limit: recent ? 25 : TURNS_PAGE, sortDirection, itemsView: 'notLoaded' }
+    // Legacy records have no thread/items/list. Ask for inline items only
+    // on the first listing, then compare against a lightweight second read.
+    const legacy = historyMode === 'legacy'
+    const limit = latest ? 1 : legacy || recent ? 25 : TURNS_PAGE
+    const listTurns = async (full = false) => {
+      const page = (cursor: string | null) => {
+        const params: ThreadTurnsListParams = { threadId, cursor, limit, sortDirection, itemsView: full ? 'full' : 'notLoaded' }
         return this.request(rpc, 'thread/turns/list', params, ms, signal) as Promise<ThreadTurnsListResponse>
-      }, signal, (t) => typeof through === 'number' ? t.completedAt !== null && t.completedAt * 1000 < through : t.id === through)
+      }
+      return latest ? (await page(null)).data.slice(0, 1) : allPages('thread/turns/list', page, signal,
+        (t) => typeof through === 'number' ? t.completedAt !== null && t.completedAt * 1000 < through : t.id === through)
+    }
     for (let attempt = 1; ; attempt++) {
-      const turns = await listTurns()
+      const turns = await listTurns(legacy)
+      if (latest && (turns[0]?.id !== latest || turns[0].status !== 'completed')) return []
       const items = new Map<string, ThreadItem[]>(turns.map((t) => [t.id, []]))
-      const entries = await allPages('thread/items/list', (cursor) => {
-        const params: ThreadItemsListParams = { threadId, cursor, limit: ITEMS_PAGE, sortDirection }
+      const entries = legacy ? [] : await allPages('thread/items/list', (cursor) => {
+        const params: ThreadItemsListParams = { threadId, cursor, limit: ITEMS_PAGE, sortDirection, ...(latest && { turnId: latest }) }
         return this.request(rpc, 'thread/items/list', params, ms, signal) as Promise<ThreadItemsListResponse>
       }, signal, recent ? (entry) => !items.has(entry.turnId) : undefined)
+      if (legacy && turns.some(turn => turn.itemsView !== 'full')) throw new Error('Codex returned incomplete legacy history')
+      if (latest && (legacy ? !turns[0]!.items.length : !entries.length || entries.some(entry => entry.turnId !== latest))) return []
       if (sameTurns(turns, await listTurns())) {
+        if (legacy) return recent ? turns.reverse() : turns
         if (recent) {
           turns.reverse()
           entries.reverse()
@@ -1235,6 +1261,7 @@ export class CodexAdapter implements ProviderAdapter {
         }
         return turns.map((t) => ({ ...t, items: items.get(t.id)! }))
       }
+      if (latest) return []
       if (attempt === SNAPSHOT_ATTEMPTS) throw new Error(`codex thread ${threadId} kept starting or ending turns while it was read; try again`)
     }
   }
@@ -2002,7 +2029,7 @@ export class CodexAdapter implements ProviderAdapter {
         if (!(err instanceof CallTimeoutError)) subscribed = undefined
         throw err
       })
-      const turns = await this.threadTurns(rpc, cfg.nativeRef, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, signal)
+      const turns = await this.threadTurns(rpc, cfg.nativeRef, res.thread.historyMode, this.opts.callTimeoutMs ?? CALL_TIMEOUT_MS, signal)
       signal?.throwIfAborted()
       if (cfg.fast === undefined) session.tier = res.serviceTier ?? null
       this.resumedRoots(session, cfg, res)

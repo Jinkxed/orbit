@@ -14,7 +14,11 @@ This uses the paired Home grant and the same current eligibility as Home and thr
 
 History and search cover user and assistant messages in Orbit’s event recording. Provider-only history, unrecorded tool output, and attachments stored as paths are outside the scope. Files is a view of recorded content and references. It never opens a local file, follows a symlink, loads a URL, or runs a Git command. It omits references outside the session’s project. Recorded prose is presented with common local path forms removed. Code and diff previews show up to 8,000 UTF-16 units with a shortened-preview label. Embedded images are bounded in bytes and decoded dimensions. Preview discovery scans the first 160,000 UTF-16 units of each recorded assistant message and keeps up to 16 previews or references per event.
 
+For a session started from reviewed plugin context, the conversation, History and search show the authored prompt. Orbit leaves out the reference material it appended for the provider. This also applies to older recordings. A banner quoted in the saved prompt stays visible. Assistant replies can still discuss the reference material. The provider receives the original input.
+
 ## Wire protocol
+
+A conversation read with `trackTranscript` returns an opaque `transcriptDigest` and a `messageKeys` entry for each displayed message. A phone holding that exact window can return the digest on its next read. When the Mac replies with `transcriptUnchanged`, keep those rows and apply the current controls, tickets and status. Drop the validator when changing sessions or losing the local window. Peers without this extension exchange full pages.
 
 The existing authenticated request and response envelopes carry these reads. The request is capped at 8 KiB. The full UTF-8 response, including both levels of JSON escaping, is bounded at 64,000 bytes.
 

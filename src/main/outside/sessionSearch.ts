@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { activityAt, homeRelative, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import type { SessionLine } from '../../shared/outside'
@@ -6,7 +7,7 @@ import type { SessionHit } from '../../shared/types'
 import { iso } from '../store/sqlite'
 import { liveJobs, recordRead } from '../store/external'
 import { messageMatches } from '../store/messageIndex'
-import { matchSessions, runsForMessages } from '../store/sessionIndex'
+import { matchSessions, createPaletteMatchReader, runsForMessages } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
 import { FIRST_LINE_READ, firstLine, boardRunTitle, routeField, runActivity } from './file'
 
@@ -63,15 +64,25 @@ export const MAX_QUERY = 200
  */
 export function searchSessions(db: DatabaseSync, home: string, query: string, limit = SESSION_HITS_MAX, folder?: string): SessionHit[] {
   const words = searchTerms(query).map(typed => toWord(typed, home))
-  return rank(matchSessions(db, words, FIRST_LINE_READ, folder), home, words).slice(0, limit).map(hit => sessionHit(hit.row))
+  return rank(matchSessions(db, words, FIRST_LINE_READ, folder), home, words).sort(byRank).slice(0, limit).map(hit => sessionHit(hit.row))
 }
 
 /** Conversation content is for the desktop palette only. Agent searches keep their existing scope. */
 export async function searchPaletteSessions(db: DatabaseSync, home: string, query: string, folder?: string, signal?: AbortSignal): Promise<SessionHit[]> {
   const terms = searchTerms(query)
   const words = terms.map(typed => toWord(typed, home))
-  const metadata = matchSessions(db, words, FIRST_LINE_READ, folder)
-  const top = rank(metadata, home, words).slice(0, SESSION_HITS_MAX)
+  if (signal?.aborted) return []
+  let top: Ranked[] = []
+  const next = createPaletteMatchReader(db, words, FIRST_LINE_READ, folder)
+  function rankBatch() {
+    const { matches, more } = next()
+    top = best([...top, ...rank(matches, home, words)])
+    return more
+  }
+  while (rankBatch()) {
+    await yieldToEventLoop()
+    if (signal?.aborted) return []
+  }
   const wanted = new Set(top.flatMap(({ row }) => row.kind === 'run' ? [row.id] : []))
   const { matches, complete } = await messageMatches(db, terms, SESSION_HITS_MAX, folder, signal)
   if (signal?.aborted) return []
@@ -79,7 +90,7 @@ export async function searchPaletteSessions(db: DatabaseSync, home: string, quer
   // Only the best metadata hits can survive the addition of message-only results.
   const extra = [...matches.keys()].filter(id => !wanted.has(id))
   if (extra.length) top.push(...rank(runsForMessages(db, extra, FIRST_LINE_READ), home, words))
-  const shown = top.sort(byRank).slice(0, SESSION_HITS_MAX)
+  const shown = best(top)
   if (complete) await complete(shown.flatMap(({ row }) => row.kind === 'run' && !matches.has(row.id) ? [row.id] : []))
   if (signal?.aborted) return []
   return shown.map(({ row }) => {
@@ -93,10 +104,24 @@ export async function searchPaletteSessions(db: DatabaseSync, home: string, quer
 interface Ranked { row: SessionLine; titled: boolean; at: number }
 const byRank = (a: Ranked, b: Ranked) => Number(b.titled) - Number(a.titled) || b.at - a.at || a.row.id.localeCompare(b.row.id)
 
+/** A metadata row can be reinserted at a new key between slices (for example, a rename). */
+function best(ranked: Ranked[]): Ranked[] {
+  const seen = new Set<string>()
+  const top: Ranked[] = []
+  for (const candidate of ranked.sort(byRank)) {
+    const key = `${candidate.row.kind}:${candidate.row.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    top.push(candidate)
+    if (top.length === SESSION_HITS_MAX) break
+  }
+  return top
+}
+
 function rank(matches: SessionMatch[], home: string, words: Word[]): Ranked[] {
   return matches.map(m => {
     const row = line(m, home)
     const title = rowTitle(row).toLowerCase()
     return { row, titled: words.every(w => w.some(spelling => title.includes(spelling.toLowerCase()))), at: Date.parse(activityAt(row)) || 0 }
-  }).sort(byRank)
+  })
 }

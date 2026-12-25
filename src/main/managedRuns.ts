@@ -18,6 +18,7 @@ import { latestCronToday, nextCronFire } from '../shared/standing'
 import { isTime, nextWorkdayStart, previousWorkdayStart } from '../shared/schedule'
 import { runWaitingReason, runWorking } from '../shared/status'
 import { CLI_PROVIDERS, isCliProvider, type ChangeEvent, type Run } from '../shared/types'
+import type { ManagedEditorScope } from './agents/editorUpdates'
 import type { SlackCursor, SlackScreen } from './managedSlack'
 import { directoryIdentity } from './paths'
 import type { PortableAgents } from './portableAgents'
@@ -453,7 +454,7 @@ export class ManagedRuns {
     }
     if (enabled === (binding.enabledAt !== null) && !binding.pausedByFolder) return
     this.write(ref.id, { ...binding, token: randomUUID(), pausedByFolder: undefined, enabledAt: enabled ? this.now() : null })
-    afterCommit(this.sessions.db, () => this.changed({ kind: 'portable' }))
+    afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id }))
   }
 
   /** A composer review shows the complete new plan and the existing schedule it will inherit. */
@@ -466,7 +467,7 @@ export class ManagedRuns {
     } else {
       this.draftSaved(ref.id)
     }
-    this.changed({ kind: 'portable' })
+    this.changed({ kind: 'portable', savedId: ref.id })
   }
 
   private deleteSchedule(id: string) {
@@ -497,7 +498,7 @@ export class ManagedRuns {
     const { binding } = this.checked(ref, token)
     this.checkDetach(ref.id, binding.runId, finishedAttempt)
     this.write(ref.id, { ...binding, token: randomUUID(), enabledAt: null, pausedByFolder: undefined, runId: null, last: null })
-    this.changed({ kind: 'portable' })
+    this.changed({ kind: 'portable', configuredId: ref.id })
   }
 
   private checkDetach(id: string, runId: string | null | undefined, finishedAttempt?: string) {
@@ -510,12 +511,12 @@ export class ManagedRuns {
     if (run) this.assertRunIdle(run)
   }
 
-  private sideSessionsWorking(run: Pick<Run, 'provider' | 'nativeRef'>) {
-    return run.nativeRef !== null && liveUnder(this.sessions.db, sessionRefKey(run.provider, run.nativeRef)).length > 0
+  private sideSessionsWorking(run: Pick<Run, 'provider' | 'nativeRef'>, observe?: Parameters<typeof liveUnder>[2]) {
+    return run.nativeRef !== null && liveUnder(this.sessions.db, sessionRefKey(run.provider, run.nativeRef), observe).length > 0
   }
 
-  private working(run: Run, now: number) {
-    return runWorking(run, now) || !!run.stopping || !!run.stopUnfinished || this.sideSessionsWorking(run)
+  private working(run: Run, now: number, observe?: Parameters<typeof liveUnder>[2]) {
+    return runWorking(run, now) || !!run.stopping || !!run.stopUnfinished || this.sideSessionsWorking(run, observe)
   }
 
   private assertRunIdle(run: Run) {
@@ -523,14 +524,19 @@ export class ManagedRuns {
       throw new Error('The managed session is busy. Open it and wait for the work to finish.')
   }
 
-  state(ref: Revision, project?: ManagedProject | null): ManagedState {
-    const models = this.models()
-    const zone = timeZone()
+  state(ref: Revision, project?: ManagedProject | null, observe?: (scope: ManagedEditorScope) => void): ManagedState {
+    return this.readState(ref, project, this.models(), timeZone(), undefined, observe)
+  }
+
+  private readState(
+    ref: Revision, project: ManagedProject | null | undefined, models: ManagedState['models'], zone: string,
+    displayed?: AgentPlan, observe?: (scope: ManagedEditorScope) => void,
+  ): ManagedState {
     const result: ManagedState = {
       models, timeZone: zone, binding: null, nextAt: null, runId: null, busy: false, canRun: false, status: null, lastAt: null, lastAttempt: null, error: null, history: [],
     }
     try {
-      const plan = this.draft(ref)
+      const plan = displayed ?? this.draft(ref)
       const b = this.read(ref.id)
       if (!b) return result
       let isApproved = approved(b, ref, plan)
@@ -546,11 +552,19 @@ export class ManagedRuns {
       const enabled = b.enabledAt !== null && isApproved
       const binding: ManagedBinding = { ...configOf(b), token: b.token, revision: b.revision, approved: isApproved, enabled }
       const run = b.runId ? getRun(this.sessions.db, b.runId) : null
+      const scope: ManagedEditorScope | undefined = observe && b.runId ? {
+        runId: b.runId, keys: run?.nativeRef ? new Set([sessionRefKey(run.provider, run.nativeRef)]) : new Set(),
+      } : undefined
+      if (scope) observe?.(scope)
       const pending = run ? listOpenPendingForRun(this.sessions.db, run.id) : []
       const now = this.now()
       const attemptId = this.preparing.get(ref.id)
       const preparing = attemptId !== undefined
-      const working = run !== null && this.working(run, now)
+      const working = run !== null && this.working(run, now, scope && (tree => {
+        scope.keys = tree.keys
+        scope.runs = new Set(tree.runs.map(child => child.id))
+        scope.outside = tree.outsideIds
+      }))
       const kinds = pending.map((p) => p.kind)
       let status = run ? runHeader(run, kinds, now).text : null
       if (working && !runWorking(run, now) && !run.stopping && !pending.length) status = 'Working in side sessions'
@@ -564,12 +578,12 @@ export class ManagedRuns {
         status: showLast ? status : null,
         // A finished answer and an open question can have the same thread header.
         needsYou: showLast && !!run && !run.stopping && !!runWaitingReason(run, kinds),
-        history: managedHistory(this.sessions.db, ref.id, attemptId, project),
+        history: managedHistory(this.sessions.db, ref.id, attemptId, project, displayed ? 3 : undefined),
         lastAttempt: interrupted ? 'interrupted' : last?.state ?? null,
         error: folderError ?? lastError ?? (showLast ? run?.error : null) ?? null,
       })
       if (!isApproved) return { ...result, error: folderError ?? 'Approve this saved revision to run it. Its schedule is paused.' }
-      if (enabled) result.nextAt = nextSlot(b, now, zone)
+      if (enabled && !displayed) result.nextAt = nextSlot(b, now, zone)
       if (!preparing && !folderError) {
         this.checkModel(b, models)
         this.target(b)
@@ -616,8 +630,16 @@ export class ManagedRuns {
   }
 
   mobileList(limit: number) {
-    const { drafts, problems } = this.agents.list()
-    return { drafts: drafts.slice(0, limit), more: drafts.length > limit, incomplete: problems.length > 0 }
+    const page = this.agents.displayPage(limit)
+    const models = this.models()
+    const zone = timeZone()
+    const states = new Map<string, ManagedState>()
+    for (const draft of page.drafts) {
+      if (!draft.imported && draft.definition.schemaVersion === 2) {
+        states.set(draft.id, this.readState(draft, undefined, models, zone, draft.definition))
+      }
+    }
+    return { ...page, states }
   }
 
   mobileDraft(id: string) {
@@ -767,7 +789,7 @@ export class ManagedRuns {
       if (!day) throw err
     } finally {
       this.preparing.delete(ref.id)
-      this.changed(paused ? { kind: 'portable' } : { kind: 'managed', agentId: ref.id })
+      this.changed(paused ? { kind: 'portable', configuredId: ref.id } : { kind: 'managed', agentId: ref.id })
     }
   }
 }

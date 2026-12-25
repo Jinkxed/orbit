@@ -153,6 +153,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   anything new that shows or counts sessions read the shared projection (`src/main/boardProjection.ts`).
   `tests/main/layers.test.ts` lists the files that may use the board readers and how often: a new file or one more
   read is a decision, written there with its reason. `tests/main/boardProjection.test.ts`.
+  The menu checks affected attention groups and their time boundaries. Count family builds there and
+  sort comparisons for named patches in `tests/main/rowChanges.test.ts`.
 - **The window renders what changed.** Unchanged rows keep their identity across reloads
   (`src/renderer/state/shareRows.ts`) and the actions the app shell hands down are stable, so one changed session
   renders one card and nothing renders for a session that is not on screen. `tests/renderer/Board.test.tsx`,
@@ -163,6 +165,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
   A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).
+  Managed editors follow the selected agent, caller and linked session tree. Count reads on unrelated updates,
+  hidden catch-up and relinking in `tests/main/managedRuns.test.ts`, `tests/renderer/ManagedAgents.test.tsx` and
+  `tests/renderer/ManagedScheduleCard.test.tsx`.
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
   Live MCP status reads only the active run and coalesces hidden or covered changes on return (`tests/renderer/LiveStatus.test.tsx`, `tests/renderer/ThreadView.test.tsx`).
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
@@ -189,6 +194,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/main/plugins/connections.test.ts`.
   Plugin card subscriptions wake on changes without reading rows while waiting. Count projected families,
   snapshots and provider reads in `tests/main/plugins/cardProjection.test.ts` and `tests/main/plugins/projects.test.ts`.
+  Named plugin changes visit affected families. Count row visits, receipts, move bytes and order recovery in
+  `tests/main/plugins/projects.test.ts`, `tests/main/plugins/cardProjection.test.ts` and `tests/renderer/PluginSurface.test.tsx`.
   Plugin tab cache writes read neither providers nor session rows and schedule no expiry timer.
   `tests/main/plugins/projects.test.ts`, `tests/main/plugins/viewCache.test.ts`.
   Managed connector discovery suspends status reads while hidden (`tests/main/plugins/claudeSession.test.ts`).
@@ -206,12 +213,24 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Message search indexes new messages with their events. The initial fill pauses while hidden and resumes at its
   saved position. Fully indexed queries read only displayed excerpts. Short words are checked in cancellable
   batches of candidates (tests/main/outside/sessionSearch.test.ts).
+  Folder search intersects postings with run membership. Palette ranking and excerpt reads yield between
+  batches. Hours selects recent records before grouping. Count candidates, excerpts and reads in
+  `tests/main/outside/sessionSearch.test.ts`, `tests/main/ipc.test.ts` and `tests/main/store/agentTurns.test.ts`.
+  Archive scans seek in pages of 100. Rollout discovery shares directory listings within a pass. Waiting checks
+  read the verified completed turn. Count rows, listings and returned items in `tests/main/outside/watcher.test.ts`,
+  `tests/main/providers/rollout.test.ts` and `tests/main/providers/history.test.ts`.
   A handoff by link skips title search. A handoff by title checks the index at authorization and dispatch.
   `tests/main/sessionTools/handoffs.test.ts`.
   A compact Linear receipt waits at the saved offset without rereading the record. Count bytes across a restart
   and a later lookup in `tests/main/tickets/scan.test.ts`. Agents read linked tickets by session ID and update
   only the affected cards (`tests/renderer/Agents.test.tsx`).
   iPhone Home reads linked tickets only for new or changed sessions (`tests/main/mobile/home.test.ts`).
+  Reuse unchanged Home pages, search membership, alert identities, transcript bodies and saved drafts.
+  Count work across offsets, polling, new grants and changes in `tests/main/mobile/` with `home.test.ts`,
+  `explore.test.ts`, `alerts.test.ts` and `work.test.ts`. Queued follow-ups wake on changes and share one
+  expiry alarm (`controls.test.ts`). On the phone, count visible reads, prefix visits, recovery attempts,
+  surviving message rows, receipt writes and parked threads in `ReceiptTests.swift`, `TranscriptTests.swift`,
+  `SmartAlertsTests.swift` and `ControlsTests.swift`.
   A session ID change reads only matching plugin records. `tests/main/plugins/records.test.ts`.
 - **Capability discovery is local.** Only a changed version adds guidance on an eligible delivery.
   Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
@@ -229,6 +248,7 @@ A feature that listens to change events, lists sessions or does work on a timer 
 own, named under its rule above. To see what a branch costs on a large board, run `node --run bench:board` (20,000
 generated runs; `ORBIT_BENCH_RUNS` sets the size) for the main process, and
 `ORBIT_FIXTURES=1 pnpm build && node scripts/bench-interactions.mjs --busy-home` for the window.
+See [renderer startup measurements](docs/renderer-startup.md) before splitting secondary screens.
 
 ## Releases
 

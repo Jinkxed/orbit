@@ -7,6 +7,7 @@ import { codexBinPath } from '../../providers/codex/binary'
 import { codexHome } from '../../providers/codex/lockdown'
 import { CODEX_CLIENT_NAME } from '../../providers/codex/adapter'
 import { findRollout, rolloutFinder, rolloutThreadSource, rolloutTurnSpans, type RolloutTurnsRead } from '../../providers/codex/rollout'
+import { isInside } from '../../paths'
 import { isCompressedRecord } from '../thread/tail'
 import { codexSubagentJobs, inLineage, listArchivedAndNot, readCodexSubagentPage, readCodexSubagents, SUBAGENT_QUIET_MS } from '../../providers/codex/subagents'
 import type { BackgroundSpan, ProviderHistory } from '../../providers/types'
@@ -71,11 +72,11 @@ export async function listCodexSessions(
   env: NodeJS.ProcessEnv = process.env,
   looks: RolloutLooks = newLooks(),
   now: () => number = Date.now,
+  find = rolloutFinder(env),
 ): Promise<OutsideSession[]> {
   const sinceSec = Math.floor(since / 1000)
   const cwd = codexCwdFilter(env)
   const sessions: OutsideSession[] = []
-  const find = rolloutFinder(env)
   const params: Omit<ThreadListParams, 'cursor'> = {
     limit: CODEX_PAGE_SIZE,
     sortKey: 'updated_at',
@@ -91,7 +92,7 @@ export async function listCodexSessions(
     const older = page.findIndex((t) => t.updatedAt < sinceSec)
     const listed = (older === -1 ? page : page.slice(0, older)).filter((t) => !t.ephemeral && t.preview.trim())
     const at = now()
-    const byDot = await mapLimited(listed, ROLLOUT_READS, (t) => madeByDot(t, find, looks, at))
+    const byDot = await mapLimited(listed, ROLLOUT_READS, (t) => madeByDot(t, find, looks, at, codexHome(env)))
     listed.forEach((t, i) => {
       const kind = sourceKind(t.source)
       sessions.push({
@@ -144,12 +145,12 @@ const newLooks = (): RolloutLooks => ({ sources: new Map(), paths: new Map(), mi
  * whole) is read again by the next listing where it was found; one with no rollout yet is looked for again once
  * DOT_ROLLOUT_MISS_MS passed since a look found none (`now`). Any other thread is not a dot's.
  */
-async function madeByDot(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number): Promise<boolean> {
+async function madeByDot(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number, home: string): Promise<boolean> {
   if (t.threadSource === DOT_THREAD_SOURCE) return true
   if (t.threadSource || t.originator !== CHATGPT_APP_ORIGINATOR) return false
   const { sources } = looks
   if (!sources.has(t.id)) {
-    const path = await rolloutOf(t, find, looks, now)
+    const path = await rolloutOf(t, find, looks, now, home)
     const source = !path ? undefined : isCompressedRecord(path) ? null : await rolloutThreadSource(path)
     if (source !== undefined) {
       sources.set(t.id, source)
@@ -165,9 +166,9 @@ async function madeByDot(t: Thread, find: (threadId: string) => Promise<string |
  * DOT_ROLLOUT_MISS_MS, so a thread with no rollout costs one walk of the folders per DOT_ROLLOUT_MISS_MS, not one per
  * listing. What it finds is kept until the thread is decided.
  */
-async function rolloutOf(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number): Promise<string | null> {
+async function rolloutOf(t: Thread, find: (threadId: string) => Promise<string | null>, looks: RolloutLooks, now: number, home: string): Promise<string | null> {
   for (const known of [t.path, looks.paths.get(t.id)]) {
-    if (!known) continue
+    if (!known || !isInside(home, known)) continue
     const onDisk = await recordOnDisk(known)
     if (onDisk.size !== null) return onDisk.path
   }
@@ -296,6 +297,7 @@ export async function listArchivedCodexIds(codex: CodexCaller, ids: string[]): P
 export function codexSource(deps: {
   codex: CodexCaller
   readHistory: (nativeRef: string, through?: string | number) => Promise<ProviderHistory | null>
+  readLatestTurn?: SessionSource['readLatestTurn']
   env?: NodeJS.ProcessEnv
   /** The clock a look that found no rollout is timed by (DOT_ROLLOUT_MISS_MS), for tests. */
   now?: () => number
@@ -304,17 +306,26 @@ export function codexSource(deps: {
   // (CODEX_HOME) is in.
   const env = deps.env ?? process.env
   // What the rollouts said of each thread's source, by thread id, for every listing of this source (madeByDot).
-  const looks = newLooks()
+  let looks = newLooks()
+  let looksHome: string | undefined
   return {
     provider: 'codex',
     // 2: threads an agent started (a ChatGPT dot's tasks among them) are found; the rollout-scanning listing missed them.
     listingVersion: 3,
-    list: (since) => listCodexSessions(deps.codex, since, env, looks, deps.now),
+    list: (since, { recordLookup }) => {
+      const home = codexHome(env)
+      if (looksHome !== home) {
+        looksHome = home
+        looks = newLooks()
+      }
+      return listCodexSessions(deps.codex, since, env, looks, deps.now, recordLookup?.find)
+    },
     // The app-server keeps whole seconds, so a cursor never takes the listing start's partial second.
     cursorCap: (listStart) => Math.floor(listStart / 1000) * 1000,
     folders: () => [codexSessionsDir(env)],
     // Only the index is watched: the rest of $CODEX_HOME (logs, databases) is written all the time.
     appTitles: { file: () => codexIndexPath(env), read: (from) => readCodexIndex(codexIndexPath(env), from) },
+    archiveBatchSize: CODEX_ARCHIVED_CHECK,
     archived: (refs) => listArchivedCodexIds(deps.codex, refs),
     readHistory: async (ref, through) => {
       const history = await deps.readHistory(ref, through)
@@ -329,10 +340,12 @@ export function codexSource(deps: {
       if (jobs === null) return { ...history, jobsUnread: true }
       return jobs.length ? { ...history, jobs } : history
     },
+    readLatestTurn: deps.readLatestTurn ?? (async () => null),
     // The children are listed again, not only the jobs given: one spawned since the record was read shows too. A
     // listing that fails keeps the jobs given.
     refreshJobs: async (ref, jobs) => (await codexSubagentJobs(deps.codex, ref)) ?? [...jobs],
     recordPath: (ref) => findRollout(ref, env),
+    recordLookup: () => ({ find: rolloutFinder(env, { reusePlain: true }), root: () => codexHome(env) }),
     subRecords: (own, ref) => listCodexSubRecords(deps.codex, own, ref),
     subagents: (ref, now) => readCodexSubagents(deps.codex, ref, async () => {
       const own = await findRollout(ref, env)

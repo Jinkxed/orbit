@@ -15,13 +15,8 @@ private struct PrimaryAction: ButtonStyle {
     }
 }
 
-enum HomeTab: String {
-    case home = "Home", agents = "Agents", search = "Search", work = "Work"
-}
-
 struct HomeBrowsing {
     var search = ""
-    var tab: HomeTab = .home
     var workSection: WorkSection = .tasks
     var agentFilter: WorkAgent.Activity?
     var expandedAgents = Set<String>()
@@ -67,12 +62,12 @@ struct MobileRoot: View {
                     settingsButton
                 }.padding(.horizontal, 14)
                 pairing
-            } else if device.mode == .home, device.threadID == nil, browsing.tab == .work || browsing.tab == .agents {
-                MobileWorkView(device: device, section: browsing.tab == .agents ? .constant(.agents) : $browsing.workSection,
+            } else if device.mode == .home, device.threadID == nil, device.destination == .work || device.destination == .agents {
+                MobileWorkView(device: device, section: device.destination == .agents ? .constant(.agents) : $browsing.workSection,
                                filter: $browsing.agentFilter, expanded: $browsing.expandedAgents,
                                select: selectTab, showSettings: { showingSettings = true })
-                    .id(browsing.tab)
-            } else if device.mode == .home, let home = device.home, browsing.tab == .home {
+                    .id(device.destination)
+            } else if device.mode == .home, let home = device.home, device.destination == .home {
                 // Keep the actual scroll view (including its lazy row measurements) on the stack.
                 NavigationStack {
                     board(home)
@@ -130,7 +125,7 @@ struct MobileRoot: View {
     private func board(_ home: HomePage) -> some View {
         Board(device: device, page: home, theme: theme, search: $browsing.search, position: $browsing.position,
               collapsed: $browsing.collapsed, sideFilters: $browsing.sideFilters,
-              showHistory: { explore = $0 }, tab: browsing.tab, select: selectTab) {
+              showHistory: { explore = $0 }, tab: device.destination, select: selectTab) {
             showingSettings = true
         }
     }
@@ -142,7 +137,7 @@ struct MobileRoot: View {
                     Button {
                         device.backToHome()
                     } label: {
-                        Label(browsing.tab.rawValue, systemImage: "chevron.left")
+                        Label(device.destination.rawValue, systemImage: "chevron.left")
                             .lineLimit(1).frame(minHeight: 44)
                     }.disabled(device.session.busy).accessibilityIdentifier("thread.home")
                 } else {
@@ -182,12 +177,12 @@ struct MobileRoot: View {
         if tab != .search { browsing.search = "" }
         if tab == .search, device.home?.pinnedOnly == true {
             Task {
-                guard await device.showPinned(false) else { browsing.tab = .home; return }
+                guard await device.showPinned(false) else { device.showDestination(.home); return }
                 browsing.position = nil
-                browsing.tab = .search
+                device.showDestination(.search)
             }
         } else {
-            browsing.tab = tab
+            device.showDestination(tab)
         }
     }
 
@@ -326,6 +321,7 @@ private struct MobileSettings: View {
     private var canForget: Bool { hasPairing && !(device.online ? device.session.busy : device.navigating) }
 
     private var connectionStatus: String {
+        if device.recovering { return "Reconnecting" }
         if device.online { return device.mode == .pilot ? "Connected to test session" : "Connected to Mac" }
         if device.connecting { return "Connecting" }
         if device.loadingFailed { return "Can’t open saved connection" }
@@ -367,6 +363,9 @@ private struct MobileSettings: View {
                         .accessibilityIdentifier("settings.connectionStatus")
                     if device.online && !device.session.route.isEmpty {
                         LabeledContent("Route", value: device.session.route).foregroundStyle(theme.primary)
+                    }
+                    if device.recovering {
+                        Button("Reconnect") { Task { await device.reconnect() } }
                     }
                     if hasPairing {
                         Button("Forget Mac", role: .destructive) { confirmingForget = true }

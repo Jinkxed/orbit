@@ -81,11 +81,13 @@ struct SmartAlert: Equatable {
 struct SmartAlertDelivery {
     let alert: SmartAlert
     let receipts: [Data]
+    var priorKey: String? = nil
 
     static let needsYouPrefix = "needs."
     static let groupPrefix = "group."
 
     var requestKey: String {
+        if let priorKey { return priorKey }
         let keys = receipts.map { $0.base64EncodedString() }
         if let key = keys.first, keys.count == 1 {
             return (alert.kind == .needsYou ? Self.needsYouPrefix : "session.") + key
@@ -94,12 +96,13 @@ struct SmartAlertDelivery {
     }
 }
 
-struct SmartAlertHistory: Codable {
+struct SmartAlertHistory: Codable, Equatable {
     private var previous: Set<Data>?
     private var receipts: [Data] = []
     private var sampledAt: Date?
     // Optional so history saved before enqueue retries still decodes.
     private var pending: [Data: Date]?
+    private var completionKeys: [Data: String]?
     private static let terminalWindow: TimeInterval = 60 * 60
     private static let receiptLimit = 8192
 
@@ -110,6 +113,7 @@ struct SmartAlertHistory: Codable {
             previous = nil
             sampledAt = nil
             pending = nil
+            completionKeys = nil
             return []
         }
         var next = Set<Data>()
@@ -117,6 +121,7 @@ struct SmartAlertHistory: Codable {
         var retry = [Data: Date]()
         var deliveries: [SmartAlertDelivery] = []
         var completed: [(key: String, receipt: Data)] = []
+        var priorCompletions: [String: [(key: String, receipt: Data)]] = [:]
         for item in items {
             let key = alertDigest(item.key)
             next.insert(key)
@@ -147,7 +152,11 @@ struct SmartAlertHistory: Codable {
             case .failed:
                 deliveries.append(SmartAlertDelivery(alert: SmartAlert(kind: .failed, link: item.key), receipts: [receipt]))
             case .idle:
-                completed.append((item.key, receipt))
+                if let priorKey = completionKeys?[receipt] {
+                    priorCompletions[priorKey, default: []].append((item.key, receipt))
+                } else {
+                    completed.append((item.key, receipt))
+                }
             case .working:
                 break
             }
@@ -157,15 +166,58 @@ struct SmartAlertHistory: Codable {
         sampledAt = requestedAt ?? now
         pending = retry
         if receipts.count > Self.receiptLimit { receipts.removeFirst(receipts.count - Self.receiptLimit) }
-        if let first = completed.first {
-            let alert = SmartAlert(kind: .completion(completed.count), link: completed.count == 1 ? first.key : nil)
-            deliveries.append(SmartAlertDelivery(alert: alert, receipts: completed.map(\.receipt)))
+        var keys: [Data: String] = [:]
+        func appendCompletions(_ group: [(key: String, receipt: Data)], priorKey: String? = nil) {
+            guard let first = group.first else { return }
+            let alert = SmartAlert(kind: .completion(group.count), link: group.count == 1 ? first.key : nil)
+            let delivery = SmartAlertDelivery(alert: alert, receipts: group.map(\.receipt), priorKey: priorKey)
+            let requestKey = delivery.requestKey
+            for receipt in delivery.receipts { keys[receipt] = requestKey }
+            deliveries.append(delivery)
         }
+        // A restart can see a different set of finished cards. Keep the original
+        // notification identifier for every eligible receipt from that enqueue.
+        for key in priorCompletions.keys.sorted() {
+            appendCompletions(priorCompletions[key] ?? [], priorKey: key)
+        }
+        appendCompletions(completed)
+        completionKeys = keys.isEmpty ? nil : keys
         return deliveries
     }
 
-    mutating func delivered(_ delivery: SmartAlertDelivery) {
-        for receipt in delivery.receipts { pending?.removeValue(forKey: receipt) }
+    @discardableResult mutating func acknowledge(_ receipts: [Data]) -> Bool {
+        var changed = false
+        for receipt in receipts {
+            if pending?.removeValue(forKey: receipt) != nil { changed = true }
+            completionKeys?.removeValue(forKey: receipt)
+        }
+        if completionKeys?.isEmpty == true { completionKeys = nil }
+        return changed
+    }
+}
+
+@MainActor enum SmartAlertEnqueue {
+    static func deliver(_ deliveries: [SmartAlertDelivery], prefix: String, enqueued: Set<String>,
+                        current: () -> Bool, ownsPrefix: () -> Bool,
+                        add: (String, SmartAlert) async throws -> Void, remove: (String) -> Void,
+                        acknowledge: ([Data]) -> Void) async throws {
+        var acknowledged: [Data] = []
+        // A Live Activity change stops new deliveries but keeps this notification history.
+        defer { if !acknowledged.isEmpty && ownsPrefix() { acknowledge(acknowledged) } }
+        var deliveryError: Error?
+        for delivery in deliveries {
+            guard current(), ownsPrefix(), !Task.isCancelled else { break }
+            let id = prefix + delivery.requestKey
+            do {
+                if !enqueued.contains(id) { try await add(id, delivery.alert) }
+                acknowledged.append(contentsOf: delivery.receipts)
+            } catch {
+                deliveryError = error
+            }
+            // An opt-out or reset can remove all notifications while add is suspended.
+            if !ownsPrefix() { remove(id) }
+        }
+        if let deliveryError { throw deliveryError }
     }
 }
 
@@ -411,29 +463,35 @@ import UserNotifications
         }
     }
 
-    private func updateLive(_ summary: SmartAlertSummary, at now: Date, mayStart: Bool) async {
-        guard live else { return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            if mayStart { note = "Allow Live Activities for Orbit in iPhone Settings." }
+    private func updateLive(_ summary: SmartAlertSummary, at now: Date, mayStart: Bool,
+                            saving history: SmartAlertHistory) async {
+        let enabled = live && ActivityAuthorizationInfo().areActivitiesEnabled
+        let existing = enabled ? Live.activities.first(where: {
+            !ending.contains($0.id) && ($0.activityState == .active || $0.activityState == .stale)
+        }) : nil
+        // ActivityKit can omit a dismissed activity on the next launch.
+        let start = enabled && existing == nil && mayStart && !settings.liveStarted &&
+            UIApplication.shared.applicationState == .active
+        var updated = settings
+        updated.history = history
+        if existing != nil || start { updated.liveStarted = true }
+        if updated.history != settings.history || updated.liveStarted != settings.liveStarted { settings = updated }
+        guard enabled else {
+            if live && mayStart { note = "Allow Live Activities for Orbit in iPhone Settings." }
             return
         }
+        guard existing != nil || start else { return }
         let state = OrbitActivity.ContentState(working: summary.working, needsYou: summary.needsYou,
             completed: summary.completed, failed: summary.failed, refreshedAt: now)
         let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(20 * 60))
-        if let current = Live.activities.first(where: {
-            !ending.contains($0.id) && ($0.activityState == .active || $0.activityState == .stale)
-        }) {
-            if !settings.liveStarted { settings.liveStarted = true }
-            await current.update(content)
-            return
-        }
-        // ActivityKit can omit a dismissed activity on the next launch.
-        guard mayStart, !settings.liveStarted, UIApplication.shared.applicationState == .active else { return }
-        settings.liveStarted = true
-        do {
-            _ = try Live.request(attributes: OrbitActivity(), content: content, pushType: nil)
-        } catch {
-            note = "Couldn’t start the Live Activity. Turn it off and on to try again."
+        if let existing {
+            await existing.update(content)
+        } else {
+            do {
+                _ = try Live.request(attributes: OrbitActivity(), content: content, pushType: nil)
+            } catch {
+                note = "Couldn’t start the Live Activity. Turn it off and on to try again."
+            }
         }
     }
 
@@ -445,9 +503,12 @@ import UserNotifications
         supportsSmart = summary.items != nil
         controlsOff = false
         let now = Date()
-        let deliveries = notify ? settings.history.observe(summary, at: now, opening: opening, requestedAt: requestedAt) : []
-        await updateLive(summary, at: now, mayStart: mayStart)
-        guard current(), let prefix = notificationPrefix, let items = summary.items else { return }
+        let attempt = revision
+        let prefix = notificationPrefix
+        var history = settings.history
+        let deliveries = notify ? history.observe(summary, at: now, opening: opening, requestedAt: requestedAt) : []
+        await updateLive(summary, at: now, mayStart: mayStart, saving: history)
+        guard current(), revision == attempt, let prefix, notificationPrefix == prefix, let items = summary.items else { return }
         let center = UNUserNotificationCenter.current()
         let needsYouPrefix = prefix + SmartAlertDelivery.needsYouPrefix
         let unresolved = Set(items.lazy.filter { $0.state == .needsYou }.map {
@@ -455,7 +516,7 @@ import UserNotifications
         })
         let shown = await center.deliveredNotifications()
         let queued = await center.pendingNotificationRequests()
-        guard current() else { return }
+        guard current(), revision == attempt, notificationPrefix == prefix else { return }
         let enqueued = Set(shown.map(\.request.identifier) + queued.map(\.identifier))
         let resolved = enqueued.filter { $0.hasPrefix(needsYouPrefix) && !unresolved.contains($0) }
         if !resolved.isEmpty {
@@ -465,39 +526,34 @@ import UserNotifications
 
         guard !deliveries.isEmpty || showing else { return }
         let authorization = await center.notificationSettings().authorizationStatus
-        guard current(), notificationPrefix == prefix else { return }
+        guard current(), revision == attempt, notificationPrefix == prefix else { return }
         guard [.authorized, .provisional, .ephemeral].contains(authorization) else {
             note = "Allow notifications for Orbit in iPhone Settings."
             return
         }
-        var deliveryError: Error?
-        for delivery in deliveries {
-            guard current(), notificationPrefix == prefix else { return }
-            let id = prefix + delivery.requestKey
-            // Recover an enqueue completed just before the process stopped.
-            if enqueued.contains(id) {
-                settings.history.delivered(delivery)
-                continue
-            }
-            let alert = delivery.alert
-            let content = UNMutableNotificationContent()
-            content.title = "Orbit"
-            content.body = alert.body
-            content.sound = .default
-            if let link = alert.link { content.userInfo = ["orbit": link] }
-            do {
+        do {
+            try await SmartAlertEnqueue.deliver(deliveries, prefix: prefix, enqueued: enqueued, current: {
+                current() && revision == attempt
+            }, ownsPrefix: {
+                notificationPrefix == prefix
+            }, add: { id, alert in
+                let content = UNMutableNotificationContent()
+                content.title = "Orbit"
+                content.body = alert.body
+                content.sound = .default
+                if let link = alert.link { content.userInfo = ["orbit": link] }
                 try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-                if notificationPrefix == prefix { settings.history.delivered(delivery) }
-            } catch {
-                if current() { note = "Couldn’t deliver a Smart Notification." }
-                deliveryError = error
-            }
-            if notificationPrefix != prefix {
+            }, remove: { id in
                 center.removePendingNotificationRequests(withIdentifiers: [id])
                 center.removeDeliveredNotifications(withIdentifiers: [id])
-            }
+            }, acknowledge: { receipts in
+                var history = settings.history
+                if history.acknowledge(receipts) { settings.history = history }
+            })
+        } catch {
+            if current() { note = "Couldn’t deliver a Smart Notification." }
+            throw error
         }
-        if let deliveryError { throw deliveryError }
     }
 
     func backgroundUpdate(_ json: String, requestedAt: Date) async throws {
@@ -514,8 +570,8 @@ import UserNotifications
 
     // Only the authenticated foreground connection can resolve a tap.
     func update(_ device: Device) async {
-        guard device.online, device.mode == .home, let address = device.credential?.address,
-              !device.navigating, !Task.isCancelled else { return }
+        guard device.canRefreshAlerts, device.mode == .home, let address = device.credential?.address,
+              !Task.isCancelled else { return }
         remember(address: address)
         removeUpdates(device)
         guard !reading, !removing else { return }
@@ -535,7 +591,7 @@ import UserNotifications
         let viewed = device.threadID
         let phone = device.session.phone
         let current: @MainActor @Sendable () -> Bool = {
-            self.revision == attempt && !Task.isCancelled && device.online && !device.navigating &&
+            self.revision == attempt && !Task.isCancelled && device.canRefreshAlerts &&
                 device.credential?.address == address && device.session.phone === phone && device.threadID == viewed &&
                 UIApplication.shared.applicationState == .active
         }
@@ -549,6 +605,7 @@ import UserNotifications
             if target == .home, destination == .home, device.pendingStart == nil {
                 destination = nil
                 device.backToHome()
+                device.showDestination(.home)
             }
             guard result.status == "ok", let json = result.explore else {
                 backgroundAvailable = false

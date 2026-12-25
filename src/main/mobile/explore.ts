@@ -1,12 +1,14 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { toUSVString } from 'node:util'
 import { Worker } from 'node:worker_threads'
+import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
+import { authoredText } from '../../shared/search'
 import type { Run } from '../../shared/types'
 import type { DatabaseSync } from 'node:sqlite'
 import { stmt } from '../store/db'
 import type { MobileDeps } from './run'
 import { artifacts, excerpt, recordedText, toolLabel } from './exploreArtifacts'
-import { messageDetail } from './message'
+import { instructionColumn, messageDetail, mobileText } from './message'
 
 const key = randomBytes(32)
 export const exploreDenied = { status: 'denied' }
@@ -82,11 +84,17 @@ function* history(
   deps: MobileDeps, run: string, scope: unknown, before: number, end: number,
 ) {
   const rows = stmt(deps.db, `SELECT seq, at, json_extract(payload, '$.role') AS role,
-      json_extract(payload, '$.text') AS text, json_array_length(payload, '$.images') AS images
+      json_extract(payload, '$.text') AS text, json_array_length(payload, '$.images') AS images,
+      json_extract(payload, '$.composerRequest') AS composerRequest,
+      json_extract(payload, '$.requiresFreshInputs') AS requiresFreshInputs, ${instructionColumn}
     FROM events WHERE run_id = ? AND seq <= ? AND ${messageFilter} ORDER BY seq DESC LIMIT 19`).iterate(run, before)
   for (const row of rows) {
     const { seq, at, role, images } = row as { seq: number; at: number; role: string; images: number | null }
-    const text = recordedText(typeof row.text === 'string' ? row.text : '')
+    const text = recordedText(mobileText({
+      role: role as 'assistant' | 'user', text: typeof row.text === 'string' ? row.text : '',
+      composerRequest: typeof row.composerRequest === 'string' ? row.composerRequest : undefined,
+      requiresFreshInputs: row.requiresFreshInputs ? true : undefined,
+    }, row.first))
     let stop = seq === before && end > 0 ? Math.min(end, text.length) : text.length
     do {
       let start = Math.max(0, stop - 4000)
@@ -214,17 +222,21 @@ const searchWorkerSource = String.raw`
   const { toUSVString } = require('node:util')
   const { parentPort } = require('node:worker_threads')
 
-  function scan({ file, query, before, runs }) {
+  const selectText = (${authoredText.toString()})
+  const banner = ${JSON.stringify(PLUGIN_CONTEXT)}
+  let eligible
+  function scan({ file, query, before, runs, stopped }) {
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      const eligible = new Set(runs)
+      if (runs) eligible = new Set(runs)
       const keys = db.prepare('SELECT rowid, run_id, type FROM events WHERE rowid < ? ORDER BY rowid DESC LIMIT 1025')
-      const read = db.prepare('SELECT seq, at, payload FROM events WHERE rowid = ?')
+      const read = db.prepare('SELECT seq, at, payload, ${instructionColumn} FROM events WHERE rowid = ?')
       const hits = []
       let last
       let count = 0
       let units = 0
       for (const key of keys.iterate(before)) {
+        if (Atomics.load(stopped, 0)) return null
         if (count++ === 1024) return { hits, before: last }
         last = key.rowid
         if (key.type !== 'message' || !eligible.has(key.run_id)) continue
@@ -235,7 +247,7 @@ const searchWorkerSource = String.raw`
         units += event.text.length
         // Match and render the same local-path and embedded-image replacements
         // as recordedText. Raw payloads never cross back to the app.
-        const text = toUSVString(event.text)
+        const text = toUSVString(selectText(event, row.first, banner))
           .replace(/!\[[^\]\n]*\]\(data:image\/[^\s)]+\)/gi, '[Embedded image]')
           .replace(/file:\/\/[^\s"'<>\x60)]+|(?<![\w/:])(?:~\/|\/(?!\/))[^\s"'<>\x60)]+/g, '[local path]')
         const match = text.toLowerCase().indexOf(query)
@@ -261,29 +273,50 @@ const searchWorkerSource = String.raw`
   })
 `
 
-const finished = new WeakMap<DatabaseSync, Map<string, SearchBatch | null>>()
+// Only one job can run at a time. Superseding the view retires both pending work
+// and its cached snippets, even when the next query has only title matches.
+type Scan = { scope: string; stopped: Int32Array; results: Map<number, SearchBatch | null> }
+const scans = new WeakMap<DatabaseSync, Scan>()
+
+export function cancelMobileSearch(db: DatabaseSync) {
+  const scan = scans.get(db)
+  if (!scan) return
+  Atomics.store(scan.stopped, 0, 1)
+  scans.delete(db)
+}
+
+function currentScan(db: DatabaseSync, scope: string): Scan {
+  const prior = scans.get(db)
+  if (prior?.scope === scope) return prior
+  cancelMobileSearch(db)
+  const scan: Scan = { scope, stopped: new Int32Array(new SharedArrayBuffer(4)), results: new Map() }
+  scans.set(db, scan)
+  return scan
+}
+
 let searchWorker: Worker | undefined
+let workerScope: string | undefined
 let completeSearch: ((batch: SearchBatch | null) => void) | undefined
 
-function searchBatch(db: DatabaseSync, scope: string, before: number, query: string, runs: string[]) {
-  const job = scope + ':' + before
-  let results = finished.get(db)
-  if (!results) finished.set(db, (results = new Map()))
-  const cached = results.get(job)
-  if (cached === null) results.delete(job)
+function searchBatch(db: DatabaseSync, scan: Scan, before: number, query: string, runs: string[]) {
+  const { scope, results, stopped } = scan
+  const cached = results.get(before)
+  if (cached === null) results.delete(before)
   if (cached !== undefined) return cached
   const file = db.location()
   if (!file) return null
   if (completeSearch) return
   const settle = (batch: SearchBatch | null) => {
     completeSearch = undefined
-    results.set(job, batch)
+    if (scans.get(db) !== scan) return
+    results.set(before, batch)
     if (results.size > 8) results.delete(results.keys().next().value!)
   }
   try {
     if (!searchWorker) {
       const worker = new Worker(searchWorkerSource, { eval: true, execArgv: [] })
       searchWorker = worker
+      workerScope = undefined
       worker.on('message', (batch: SearchBatch | null) => {
         if (searchWorker === worker) completeSearch?.(batch)
       })
@@ -297,29 +330,23 @@ function searchBatch(db: DatabaseSync, scope: string, before: number, query: str
       worker.unref()
     }
     completeSearch = settle
-    searchWorker.postMessage({ file, query, before, runs })
+    searchWorker.postMessage({ file, query, before, stopped, runs: scope === workerScope ? undefined : runs })
+    workerScope = scope
   } catch {
     completeSearch = undefined
     return null
   }
 }
 
-export function mobileSearch(deps: MobileDeps, sessions: SearchSession[], raw: Record<string, unknown>) {
-  const { text, project, generation } = raw
-  if (typeof text !== 'string' || text.length > 256 || text.includes('\0')) return exploreDenied
-  const query = normalized(text.trim())
-  if (!query && !project) return exploreDenied
+// A display snapshot is immutable. Keep only its most recent query, including
+// the membership map used by the main process and the IDs sent to the worker.
+const searches = new WeakMap<SearchSession[], ReturnType<typeof prepareSearch>>()
 
-  if (project !== undefined) {
-    sessions = sessions.filter(session => session.project === project)
-    if (!sessions.length) return unavailable
-  }
-  sessions.sort((a, b) => a.session < b.session ? -1 : a.session > b.session ? 1 : 0)
-  const scope = createHash('sha256').update(JSON.stringify(['search', query, project,
+function prepareSearch(input: SearchSession[], query: string, project: unknown, grant: string) {
+  // Home supplies sessions in stable card order, including across cursor requests.
+  const sessions = project === undefined ? input : input.filter(session => session.project === project)
+  const scope = createHash('sha256').update(JSON.stringify(['authored', grant, query, project,
     sessions.map(({ session, title, folder }) => [session, title, folder])])).digest('base64url')
-  const position = generation === undefined ? [0, 0] : decodeCursor(scope, generation, 2)
-  if (!position) return stale
-  const [index, before] = position as [number, number]
   const projects = new Map(sessions.map(({ project, folder }) => [project, folder]))
   const metadata = [
     ...(!project ? [...projects].filter(([, folder]) => normalized(folder).includes(query))
@@ -327,7 +354,27 @@ export function mobileSearch(deps: MobileDeps, sessions: SearchSession[], raw: R
     ...sessions.filter(({ title, folder }) => normalized(title).includes(query) || normalized(folder).includes(query))
       .map(({ session, title, folder, state }) => ({ id: 's:' + session, kind: 'session', session, title, folder, state })),
   ]
-  const hasHistory = query.length > 0 && sessions.length > 0
+  const byID = new Map(sessions.map(session => [session.id, session]))
+  return { query, project, grant, scope, metadata, byID, runs: [...byID.keys()] }
+}
+
+export function mobileSearch(deps: MobileDeps, sessions: SearchSession[], raw: Record<string, unknown>, grant = '') {
+  const { text, project, generation } = raw
+  if (typeof text !== 'string' || text.length > 256 || text.includes('\0')) return exploreDenied
+  const query = normalized(text.trim())
+  if (!query && !project) return exploreDenied
+  let search = searches.get(sessions)
+  if (!search || search.query !== query || search.project !== project || search.grant !== grant) {
+    search = prepareSearch(sessions, query, project, grant)
+    searches.set(sessions, search)
+  }
+  const { scope, metadata, byID, runs } = search
+  if (project !== undefined && !runs.length) return unavailable
+  const position = generation === undefined ? [0, 0] : decodeCursor(scope, generation, 2)
+  if (!position) return stale
+  const scan = currentScan(deps.db, scope)
+  const [index, before] = position as [number, number]
+  const hasHistory = query.length > 0 && runs.length > 0
   if (index < metadata.length) {
     function* titles() {
       for (let i = index; i < metadata.length; i++) {
@@ -339,8 +386,7 @@ export function mobileSearch(deps: MobileDeps, sessions: SearchSession[], raw: R
   if (!hasHistory) return result({ items: [] })
   const { db } = deps
   const ceiling = before || Number(stmt(db, 'SELECT max(rowid) AS latest FROM events').get()?.latest ?? 0) + 1
-  const byID = new Map(sessions.map(session => [session.id, session]))
-  const batch = searchBatch(db, scope, ceiling, query, [...byID.keys()])
+  const batch = searchBatch(db, scan, ceiling, query, runs)
   if (batch === null) return { status: 'failed' }
   if (!batch) return result({ items: [], next: cursor(scope, metadata.length, ceiling) })
   const matches = batch.hits.flatMap(hit => {

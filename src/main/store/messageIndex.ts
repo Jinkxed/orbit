@@ -10,6 +10,7 @@ import { getSetting, setSetting } from './settings'
 type Message = Extract<NormalizedEvent, { type: 'message' }>
 const CURSOR = 'search.messagesThrough'
 const BATCH = 256
+const END = Number.MAX_SAFE_INTEGER
 
 type Excerpt = () => NonNullable<SessionHit['message']>
 
@@ -23,10 +24,27 @@ function textOf(db: DatabaseSync, id: number | bigint, event: Message): string {
   return recordedMessageText(event)
 }
 
-/** Called inside the event's transaction. Only tokens are stored, not a second copy of the conversation. */
+/** Upgrade the derived index through the usual resumable backfill. The event log is authoritative. */
+export function prepareScopedMessageIndex(db: DatabaseSync): void {
+  if (!stmt(db, "SELECT 1 FROM pragma_table_info('message_search_fts') WHERE name = 'text'").get() ||
+      stmt(db, "SELECT 1 FROM pragma_table_info('message_search_fts') WHERE name = 'scope'").get()) return
+  db.exec('DROP TABLE message_search_fts')
+  const last = Number(stmt(db, 'SELECT max(rowid) AS last FROM events').get()?.last)
+  setSetting(db, CURSOR, String(last ? last + 1 : 0))
+}
+
+// The delimiters make the trigram phrase exact: "r1r" cannot match "r11r".
+const scopeToken = (key: number) => `r${key}r`
+
+/** Called inside the event's transaction. Only tokens are stored, alongside its run's posting key. */
 export function indexMessage(db: DatabaseSync, id: number | bigint, event: Message): void {
   const text = textOf(db, id, event)
-  if (text) stmt(db, 'INSERT OR REPLACE INTO message_search_fts(rowid, text) VALUES (?, ?)').run(id, text)
+  if (!text) return
+  const { key } = stmt(db, `INSERT INTO message_search_runs(run_id, folder, last_id)
+    SELECT e.run_id, rtrim(nullif(r.folder, ''), '/'), e.rowid FROM events e JOIN runs r ON r.id = e.run_id WHERE e.rowid = ?
+    ON CONFLICT(run_id) DO UPDATE SET last_id = max(last_id, excluded.last_id)
+    RETURNING key`).get(id) as { key: number }
+  stmt(db, 'INSERT OR REPLACE INTO message_search_fts(rowid, text, scope) VALUES (?, ?, ?)').run(id, text, scopeToken(key))
 }
 
 export const indexingMessages = (db: DatabaseSync, query: string) =>
@@ -66,26 +84,27 @@ export function fillMessageBatch(db: DatabaseSync): boolean {
   })
 }
 
-/** Walk the posting list newest first. Load bodies only for candidates in scope, stopping
- * after a palette of unique sessions and any matching excerpts for higher-ranked title hits. */
+interface MessageMatch { id: number; excerpt: Excerpt }
+
+const GLOBAL_POSTINGS = `SELECT f.rowid AS id, e.run_id AS run FROM message_search_fts f
+  CROSS JOIN events e ON e.rowid = f.rowid
+  WHERE message_search_fts MATCH ? AND f.rowid < ? ORDER BY f.rowid DESC LIMIT ?`
+const RUN_POSTINGS = `SELECT rowid AS id FROM message_search_fts
+  WHERE message_search_fts MATCH ? AND rowid < ? AND rowid > ? ORDER BY rowid DESC LIMIT ?`
+const FOLDER_RUNS = `SELECT key, run_id AS run, last_id AS last FROM message_search_runs
+  WHERE folder = rtrim(?, '/') AND last_id < ? ORDER BY last_id DESC LIMIT ?`
+
+/** Walk the newest postings, keeping at most one excerpt per run. SQLite does the scope intersection
+ * through the same full-text index. Payloads are only needed for short terms and displayed excerpts. */
 export async function messageMatches(db: DatabaseSync, terms: string[], limit: number, folder?: string, signal?: AbortSignal) {
   const matches = new Map<string, Excerpt>()
   const indexed = terms.filter(hasTrigram)
-  if (!indexed.length || limit <= 0) return { matches }
+  if (!indexed.length || limit <= 0 || signal?.aborted) return { matches }
   const short = terms.filter(term => !hasTrigram(term)).map(term => term.toLowerCase())
-  const join = folder === undefined ? '' : 'JOIN runs r ON r.id = e.run_id'
-  // Count out-of-scope candidates toward the batch too. A common term may have few
-  // hits in this folder or alongside a short word. Never hold a SQLite cursor across a yield.
-  const scopedRun = folder === undefined ? 'e.run_id' : "CASE WHEN rtrim(nullif(r.folder, ''), '/') = rtrim(?, '/') THEN e.run_id END"
-  const rows = stmt(db, `SELECT f.rowid AS id, ${scopedRun} AS run FROM message_search_fts f
-    JOIN events e ON e.rowid = f.rowid ${join}
-    WHERE message_search_fts MATCH ? AND f.rowid < ? ORDER BY f.rowid DESC LIMIT ?`)
-  const query = indexed.map(phrase).join(' AND ')
-  const args = [...(folder === undefined ? [] : [folder]), query]
+  const query = `text : (${indexed.map(phrase).join(' AND ')})`
   const read = stmt(db, 'SELECT payload FROM events WHERE rowid = ?')
-  function consider(run: string, id: number) {
-    if (matches.has(run)) return
-    // Fully indexed queries need no payload until the session survives ranking.
+
+  function candidate(id: number): MessageMatch | undefined {
     const load = () => {
       const event = JSON.parse(String(read.get(id)!.payload)) as Message
       return { role: event.role, text: textOf(db, id, event) }
@@ -95,51 +114,105 @@ export async function messageMatches(db: DatabaseSync, terms: string[], limit: n
       const lower = checked.text.toLowerCase()
       if (!short.every(term => lower.includes(term))) return
     }
-    matches.set(run, () => {
-      const { role, text } = checked ?? load()
-      return messageExcerpt(role, text, terms)
-    })
-  }
-
-  let before = Number.MAX_SAFE_INTEGER
-  while (matches.size < limit) {
-    let count = 0
-    for (const row of rows.iterate(...args, before, BATCH)) {
-      count++
-      before = Number(row.id)
-      if (typeof row.run === 'string') consider(row.run, before)
-      if (matches.size >= limit) break
+    return {
+      id,
+      excerpt: () => {
+        const { role, text } = checked ?? load()
+        return messageExcerpt(role, text, terms)
+      },
     }
-    if (matches.size >= limit) break
-    if (count < BATCH) return { matches }
-    await yieldToEventLoop()
-    if (signal?.aborted) return { matches }
   }
 
-  // A title can outrank the newest message hits. Only probe the sessions that
-  // actually survived ranking. Count skipped rows toward the same budget across runs.
-  async function complete(ids: string[]) {
-    const older = stmt(db, `SELECT e.rowid AS id, e.seq, CASE WHEN e.rowid < ? THEN EXISTS(
-      SELECT 1 FROM message_search_fts f WHERE f.rowid = e.rowid AND message_search_fts MATCH ?
-    ) END AS hit FROM events e WHERE run_id = ? AND type = 'message' AND seq < ?
-      ORDER BY seq DESC LIMIT ?`)
-    let budget = 0
-    for (const run of ids) {
-      let seq = Number.MAX_SAFE_INTEGER
-      while (!matches.has(run)) {
-        if (!budget) {
-          await yieldToEventLoop()
-          if (signal?.aborted) return
-          budget = BATCH
+  let budget = BATCH
+  async function nextSlice() {
+    await yieldToEventLoop()
+    budget = BATCH
+  }
+
+  // At most one FTS intersection per run when all terms are indexed. In the mixed case, seek
+  // to the next batch of postings in that run; the cursor is closed before a yield.
+  async function newest(key: number, before: number, after: number): Promise<MessageMatch | undefined> {
+    const rows = stmt(db, RUN_POSTINGS)
+    const scoped = `scope : ${phrase(scopeToken(key))} AND ${query}`
+    while (!signal?.aborted) {
+      if (!budget) await nextSlice()
+      if (signal?.aborted) return
+      const size = short.length ? budget : 1
+      let count = 0
+      for (const row of rows.iterate(scoped, before, after, size)) {
+        count++
+        before = Number(row.id)
+        const hit = candidate(before)
+        if (hit) {
+          budget -= count
+          return hit
         }
-        for (const row of older.iterate(before, query, run, seq, budget)) {
-          budget--
-          seq = Number(row.seq)
-          if (row.hit) consider(run, Number(row.id))
-          if (matches.has(run)) break
-        }
-        if (budget) break
       }
+      budget -= Math.max(count, 1)
+      if (count < size) return
+    }
+  }
+
+  let before = END
+  if (folder === undefined) {
+    // Global search retains its single recent-first posting walk. Title completion only
+    // needs to look below the cutoff established by that walk.
+    const rows = stmt(db, GLOBAL_POSTINGS)
+    while (matches.size < limit) {
+      let count = 0
+      for (const row of rows.iterate(query, before, BATCH)) {
+        count++
+        before = Number(row.id)
+        const run = String(row.run)
+        if (matches.has(run)) continue
+        const hit = candidate(before)
+        if (hit) matches.set(run, hit.excerpt)
+        if (matches.size >= limit) break
+      }
+      if (matches.size >= limit) break
+      if (count < BATCH) return { matches }
+      await nextSlice()
+      if (signal?.aborted) return { matches }
+    }
+    // Resume excerpt completion in a fresh slice after the global walk.
+    budget = 0
+  } else {
+    const runs = stmt(db, FOLDER_RUNS)
+    const newestHits: (MessageMatch & { run: string })[] = []
+    let through = END
+    for (;;) {
+      if (!budget) await nextSlice()
+      if (signal?.aborted) return { matches }
+      const page = runs.all(folder, through, BATCH) as { key: number; run: string; last: number }[]
+      // Avoid an FTS probe per run for a term absent from the whole catalog.
+      // A single run already costs just one probe.
+      if (through === END && page.length > 1 &&
+          !stmt(db, 'SELECT 1 FROM message_search_fts WHERE message_search_fts MATCH ? LIMIT 1').get(query)) return { matches }
+      for (const { key, run, last } of page) {
+        through = last
+        if (newestHits.length === limit && last <= before) break
+        const hit = await newest(key, last + 1, newestHits.length === limit ? before : 0)
+        if (signal?.aborted) return { matches }
+        if (!hit) continue
+        newestHits.push({ run, ...hit })
+        newestHits.sort((a, b) => b.id - a.id)
+        if (newestHits.length > limit) newestHits.pop()
+        if (newestHits.length === limit) before = newestHits.at(-1)!.id
+      }
+      if (page.length < BATCH || (newestHits.length === limit && through <= before)) break
+    }
+    for (const hit of newestHits) matches.set(hit.run, hit.excerpt)
+    if (matches.size < limit) return { matches }
+  }
+
+  async function complete(ids: string[]) {
+    const keys = stmt(db, 'SELECT key, last_id FROM message_search_runs WHERE run_id = ?')
+    for (const run of ids) {
+      if (signal?.aborted) return
+      const row = keys.get(run)
+      if (!row) continue
+      const hit = await newest(Number(row.key), Math.min(before, Number(row.last_id) + 1), 0)
+      if (hit) matches.set(run, hit.excerpt)
     }
   }
   return { matches, complete }

@@ -2,11 +2,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dismissOutsideSession, fileOutsideSession, FIRST_LINE_READ, FIRST_MESSAGE_MAX, runRows, outsideRows } from '../../../src/main/outside/file'
 import { PLUGIN_CONTEXT } from '../../../src/shared/orbitContext'
-import { fillMessageBatch, prepareMessageIndex, resumeMessageIndex } from '../../../src/main/store/messageIndex'
+import { fillMessageBatch, indexingMessages, prepareMessageIndex, resumeMessageIndex } from '../../../src/main/store/messageIndex'
 import { searchPaletteSessions, searchSessions } from '../../../src/main/outside/sessionSearch'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
@@ -18,6 +18,7 @@ import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { outsideLine, SESSION_HITS_MAX, sessionHit } from '../../../src/shared/outside'
+import { recordedMessageText } from '../../../src/shared/search'
 import type { OutsideRow, Provider } from '../../../src/shared/types'
 import { HOME, boardRun, NOW, outsideSession as session } from './builders'
 import { REAL_SOURCES } from './fakeSources'
@@ -645,14 +646,286 @@ describe('desktop conversation search', () => {
     expect((await palette('copper press'))[0]?.message?.snippet).toBe('Copper press with a flywheel')
   })
 
-  it('keeps the excerpt on a title match outside the newest message results', async () => {
-    const { id } = newRun({ instruction: 'Copper press' })
-    say(id, '\nCopper plate.\n')
-    for (let i = 0; i < 260; i++) say(id, 'Later unrelated reply')
-    for (let i = 0; i < SESSION_HITS_MAX; i++) say(newRun().id, 'Copper')
-    for (const folder of [undefined, HOME + '/projects/app']) {
-      expect((await palette('copper', folder))[0]).toMatchObject({ id, message: { snippet: 'Copper plate.' } })
+  function observeReads() {
+    type Read = { sql: string; args: SQLInputValue[]; visits: number }
+    const calls: Read[] = []
+    let cursors = 0
+    const prepare = db.prepare.bind(db)
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      const statement = prepare(sql)
+      if (!/^(SELECT|WITH)/.test(sql)) return statement
+      type Row = Record<string, SQLOutputValue>
+      const positional: {
+        all(...args: SQLInputValue[]): Row[]
+        get(...args: SQLInputValue[]): Row | undefined
+        iterate(...args: SQLInputValue[]): NodeJS.Iterator<Row>
+      } = statement
+      const all = positional.all.bind(statement)
+      const get = positional.get.bind(statement)
+      const iterate = positional.iterate.bind(statement)
+      vi.spyOn(positional, 'all').mockImplementation((...args) => {
+        const found = all(...args)
+        calls.push({ sql, args, visits: found.length })
+        return found
+      })
+      vi.spyOn(positional, 'get').mockImplementation((...args) => {
+        const found = get(...args)
+        calls.push({ sql, args, visits: Number(!!found) })
+        return found
+      })
+      vi.spyOn(positional, 'iterate').mockImplementation(function* (...args) {
+        const call = { sql, args, visits: 0 }
+        calls.push(call)
+        cursors++
+        try {
+          for (const row of iterate(...args)) {
+            call.visits++
+            yield row
+          }
+          return undefined
+        } finally {
+          cursors--
+        }
+      })
+      return statement
+    })
+    const plan = ({ sql, args }: Read) => prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail).join('\n')
+    return { calls, plan, openCursors: () => cursors, restore: () => spy.mockRestore() }
+  }
+
+  // Add synthetic history in a single transaction, with the same payload, scope and posting layout as appendEvent.
+  function bulkMessages(run: string, count: number, text: string) {
+    const event = { type: 'message', role: 'assistant', text, final: true } as const
+    db.exec('BEGIN')
+    db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+      INSERT INTO events(run_id, seq, type, payload, at)
+      SELECT ?2, i + (SELECT max(seq) FROM events WHERE run_id = ?2), 'message', ?3, 0 FROM n`)
+      .run(count, run, JSON.stringify(event))
+    db.prepare(`INSERT INTO message_search_fts(rowid, text, scope)
+      SELECT e.rowid, ?2, 'r' || m.key || 'r' FROM events e JOIN message_search_runs m ON m.run_id = e.run_id
+      WHERE e.run_id = ?1 AND e.rowid > m.last_id`).run(run, recordedMessageText(event))
+    db.prepare('UPDATE message_search_runs SET last_id = (SELECT max(rowid) FROM events) WHERE run_id = ?').run(run)
+    db.exec('COMMIT')
+  }
+
+  it('rejects an absent indexed term with one posting probe even in a large folder', async () => {
+    for (let i = 0; i < 300; i++) say(newRun({ folder: '/catalog' }).id, 'Ordinary message')
+    const reads = observeReads()
+    try {
+      expect(await palette('unrecordedterm', '/catalog')).toEqual([])
+      expect(reads.calls.filter(call => call.sql.includes('message_search_fts'))).toHaveLength(1)
+      expect(reads.calls.filter(call => call.sql.includes('SELECT payload FROM events'))).toHaveLength(0)
+    } finally { reads.restore() }
+  })
+
+  it('intersects an exact folder and a run inside SQLite before admitting message candidates', async () => {
+    const inside = newRun({ folder: '/narrow//' }).id
+    const outside = newRun({ folder: '/narrow/sub' }).id
+    say(inside, 'Pangolin xy old')
+    say(inside, 'Pangolin xy newest')
+    say(inside, 'Pangolin without the short word')
+    say(outside, 'Pangolin xy elsewhere')
+    say(newRun({ folder: '/empty' }).id, 'Unrelated reply')
+    const reads = observeReads()
+    const take = async (folder: string) => {
+      const start = reads.calls.length
+      const hits = await palette('pangolin xy', folder)
+      const work = reads.calls.slice(start).filter(call => /message_search|SELECT payload FROM events/.test(call.sql))
+      return { hits, work }
     }
+    try {
+      const base = await take('/narrow/')
+      expect(base.hits).toMatchObject([{ id: inside, message: { snippet: 'Pangolin xy newest' } }])
+      expect(base.work.map(call => call.visits)).toEqual([1, 2, 1, 1])
+      expect(reads.plan(base.work[0]!)).toMatch(/SEARCH message_search_runs USING INDEX idx_message_search_folder \(folder=\? AND last_id<\?\)/)
+      expect(reads.plan(base.work[1]!)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+<>/)
+      expect(base.work[1]!.args[0]).toMatch(/^scope : "r\d+r" AND text : /)
+
+      bulkMessages(outside, 50_000, 'Pangolin xy elsewhere')
+      expect(await take('/narrow/')).toEqual(base)
+      const empty = await take('/empty')
+      expect(empty.hits).toEqual([])
+      expect(empty.work.map(call => call.visits)).toEqual([1, 0])
+      expect((await take('/missing')).work.map(call => call.visits)).toEqual([0])
+
+      // An empty primary folder stays out of a scoped search, but still contributes globally.
+      db.prepare("UPDATE runs SET folder = NULL WHERE id = ?").run(outside)
+      expect((await take('/narrow')).hits).toEqual(base.hits)
+      expect((await palette('pangolin xy')).map(hit => hit.id).sort()).toEqual([inside, outside].sort())
+      const global = reads.calls.find(call => call.sql.includes('CROSS JOIN events'))!
+      expect(reads.plan(global)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+</)
+      expect(reads.plan(global)).toMatch(/SEARCH e USING INTEGER PRIMARY KEY/)
+      expect(global.args[0]).toMatch(/^text : /)
+
+      // A move changes membership without touching the posting lists or the backfill cursor.
+      db.prepare("UPDATE runs SET folder = '/moved/' WHERE id = ?").run(inside)
+      expect((await take('/narrow')).hits).toEqual([])
+      expect((await take('/moved//')).hits).toEqual(base.hits.map(hit => ({ ...hit, folder: '/moved/' })))
+    } finally {
+      reads.restore()
+    }
+  })
+
+  it('selects the newest distinct scoped postings and ranks them with the normal activity tie-break', async () => {
+    const folder = '/shared'
+    const inScope = Array.from({ length: 28 }, () => newRun({ folder }).id)
+    const elsewhere = newRun({ folder: folder + '/sub' }).id
+    for (const [i, run] of inScope.entries()) say(run, `Sparrow xy ${i}`)
+    for (const run of inScope.slice(0, 7)) say(run, 'Sparrow with no short word')
+    for (const run of inScope.slice(7, 10)) say(run, 'Sparrow xy latest')
+    say(elsewhere, 'Sparrow xy out of scope')
+    db.prepare("UPDATE runs SET last_event_at = ?").run(NOW)
+
+    const latest = new Map<string, string>()
+    for (const row of db.prepare(`SELECT e.run_id, e.payload FROM events e JOIN runs r ON r.id = e.run_id
+      WHERE r.folder = ? ORDER BY e.rowid DESC`).iterate(folder)) {
+      const event = JSON.parse(String(row.payload))
+      const run = String(row.run_id)
+      if (!latest.has(run) && event.text.includes('Sparrow') && event.text.includes('xy')) latest.set(run, event.text)
+      if (latest.size === SESSION_HITS_MAX) break
+    }
+    const expected = [...latest].sort(([a], [b]) => a.localeCompare(b))
+    const found = await palette('sparrow xy', folder)
+    expect(found.map(hit => [hit.id, hit.message?.snippet])).toEqual(expected)
+  })
+
+  it('stops a mixed scoped message search at one slice and closes its cursor before yielding', async () => {
+    const id = newRun({ folder: '/narrow' }).id
+    say(id, 'Pangolin xy')
+    bulkMessages(id, 300, 'Pangolin only')
+    const reads = observeReads()
+    try {
+      const controller = new AbortController()
+      // Keep the search independent of metadata, so the first yield is inside the run's posting walk.
+      const pending = searchPaletteSessions(db, HOME, 'pangolin xy', '/narrow', controller.signal)
+      const work = () => reads.calls.filter(call => call.sql.startsWith('SELECT rowid AS id FROM message_search_fts'))
+      expect(work().map(call => call.visits)).toEqual([256])
+      expect(reads.openCursors()).toBe(0)
+      controller.abort()
+      expect(await pending).toEqual([])
+      expect(work().map(call => call.visits)).toEqual([256])
+      expect((await palette('pangolin xy', '/narrow'))[0]?.message?.snippet).toBe('Pangolin xy')
+    } finally {
+      reads.restore()
+    }
+  })
+
+  it('seeks to excerpts for surviving titles even with 30,000 unrelated messages per run', async () => {
+    const title = newRun({ instruction: 'Copper xy press' }).id
+    const blank = newRun({ instruction: 'Copper xy blank' }).id
+    say(title, 'Copper xy first')
+    say(title, 'Copper last without the short word')
+    say(title, 'Copper xy latest')
+    say(blank, 'Unrelated on the second titled run')
+    const newer = Array.from({ length: SESSION_HITS_MAX }, () => newRun().id)
+    const bump = () => { for (const run of newer) say(run, 'Copper xy newer') }
+    bump()
+    const reads = observeReads()
+    const check = async (folder?: string) => {
+      const start = reads.calls.length
+      const found = await palette('copper xy', folder)
+      expect(found).toHaveLength(SESSION_HITS_MAX)
+      expect(found.slice(0, 2).map(hit => hit.id).sort()).toEqual([title, blank].sort())
+      expect(found.find(hit => hit.id === title)?.message?.snippet).toBe('Copper xy latest')
+      expect(found.find(hit => hit.id === blank)?.message).toBeUndefined()
+      return reads.calls.slice(start).filter(call => call.sql.includes('FROM message_search_fts'))
+    }
+    try {
+      const initial = await check()
+      expect(initial).toHaveLength(3)
+      expect(initial[0]!.visits).toBe(SESSION_HITS_MAX)
+      bulkMessages(title, 30_000, 'Later unrelated reply')
+      bulkMessages(blank, 30_000, 'Later unrelated reply')
+      bump()
+      const grown = await check()
+      expect(grown).toHaveLength(3)
+      const completion = (work: typeof grown) => work.slice(1).map(call => call.visits).sort()
+      expect(completion(grown)).toEqual([0, 1])
+      expect(completion(grown)).toEqual(completion(initial))
+      expect(reads.plan(grown[1]!)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+<>/)
+      expect(reads.plan(grown[1]!)).not.toMatch(/CORRELATED|SCAN e/)
+
+      const start = reads.calls.length
+      const indexed = await palette('copper')
+      expect(indexed).toHaveLength(SESSION_HITS_MAX)
+      expect(indexed.find(hit => hit.id === title)?.message?.snippet).toBe('Copper xy latest')
+      expect(reads.calls.slice(start).filter(call => call.sql.startsWith('SELECT payload FROM events'))).toHaveLength(SESSION_HITS_MAX - 1)
+
+      // The wider folder can traverse the same postings in scope; the final ranking
+      // and choice of excerpt agree with the global walk.
+      expect(await palette('copper xy', HOME + '/projects/app')).toEqual(await palette('copper xy'))
+    } finally {
+      reads.restore()
+    }
+  })
+
+  it('pages title candidates and ranks the same top 20 as an exhaustive search', async () => {
+    const broad = (first: number, last: number) => db.prepare(`WITH RECURSIVE n(i) AS (VALUES(?1) UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+      INSERT INTO runs(id, instruction, title, status, provider, folder, started_at, last_event_at)
+      SELECT 'fixture-' || i, 'examine xy', CASE WHEN i % 3 = 0 THEN 'examine xy' ELSE 'other xy' END, 'idle',
+        'claude', CASE WHEN i % 2 = 0 THEN ?3 ELSE '/another' END, i % 7, i % 7 FROM n`).run(first, last, HOME + '/projects/app')
+    broad(1, 1000)
+    const hidden = session({ title: 'examine xy', folder: HOME + '/projects/app' })
+    dismissOutsideSession(db, upsertExternalSession(db, hidden).id)
+    const reads = observeReads()
+    using sorts = vi.spyOn(Array.prototype, 'sort')
+    const rankSizes = (from: number) => sorts.mock.contexts.slice(from)
+      .flatMap(list => Array.isArray(list) && list[0]?.row?.kind ? [list.length] : [])
+    try {
+      for (const size of [1_000, 20_000]) {
+        if (size === 20_000) broad(1001, 20_000)
+        for (const query of ['e', 'exam', 'exam xy', HOME + '/projects/app']) {
+          for (const folder of [undefined, HOME + '/projects/app/']) {
+            const controller = new AbortController()
+            const start = reads.calls.length
+            const beforeRank = sorts.mock.contexts.length
+            const pages = () => reads.calls.slice(start).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql))
+            const pending = searchPaletteSessions(db, HOME, query, folder, controller.signal)
+            expect(pages()).toHaveLength(1)
+            expect(pages()[0]!.visits).toBe(128)
+            expect(reads.plan(pages()[0]!)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+><|SEARCH session_search_index USING INTEGER PRIMARY KEY/)
+            controller.abort()
+            expect(await pending).toEqual([])
+            expect(pages()).toHaveLength(1)
+            expect(rankSizes(beforeRank)).toHaveLength(1)
+            const catalog = reads.calls.length
+            const beforeComplete = sorts.mock.contexts.length
+            const found = await palette(query, folder)
+            expect(Math.max(...rankSizes(beforeComplete))).toBeLessThanOrEqual(128 + SESSION_HITS_MAX)
+            expect(found).toEqual(searchSessions(db, HOME, query, SESSION_HITS_MAX, folder))
+            const visits = reads.calls.slice(catalog).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql)).reduce((n, call) => n + call.visits, 0)
+            expect(visits).toBe(query === HOME + '/projects/app' ? size / 2 : size)
+          }
+        }
+      }
+    } finally {
+      reads.restore()
+    }
+  })
+
+  it('rebuilds a legacy posting index in place, honoring folder moves while the event backfill is partial', async () => {
+    const { id } = newRun({ folder: '/before' })
+    const insert = db.prepare("INSERT INTO events(run_id,seq,type,payload,at) VALUES(?,?,'message',?,?)")
+    const message = (text: string) => JSON.stringify({ type: 'message', role: 'assistant', text, final: true })
+    for (let i = 1; i <= 257; i++) insert.run(id, i, message(i === 1 ? 'Pangolin xy oldest' : 'Filler'), i)
+    db.exec(`DROP TABLE message_search_fts;
+      CREATE VIRTUAL TABLE message_search_fts USING fts5(text, content='', contentless_delete=1, tokenize='trigram');
+      INSERT INTO message_search_fts (rowid, text) SELECT min(rowid), 'Pangolin xy oldest' FROM events;`)
+    setSetting(db, 'search.messagesThrough', '0')
+    db.close()
+    db = openDb(dbPath())
+
+    expect(indexingMessages(db, 'pangolin')).toBe(true)
+    say(id, 'Pangolin xy newest')
+    fillMessageBatch(db)
+    db.prepare("UPDATE runs SET folder = '/after/' WHERE id = ?").run(id)
+    expect(await palette('pangolin xy', '/before')).toEqual([])
+    expect(await palette('pangolin xy', '/after//')).toMatchObject([{ id, message: { snippet: 'Pangolin xy newest' } }])
+    expect(await palette('oldest', '/after')).toEqual([])
+    while (fillMessageBatch(db)) { /* Finish the remaining old rows. */ }
+    expect(indexingMessages(db, 'pangolin')).toBe(false)
+    expect(await palette('oldest', '/after')).toMatchObject([{ id, message: { snippet: 'Pangolin xy oldest' } }])
+    expect(await palette('oldest', '/before')).toEqual([])
   })
 
   it('matches literal and short terms within one message, without indexing injected context', async () => {

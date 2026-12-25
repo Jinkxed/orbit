@@ -47,6 +47,7 @@ import Foundation
         precondition(first.destination(from: approval) == .top)
         checkSessionSwipe()
         checkHistoryRollover()
+        checkIdenticalMessageRows()
         checkReplyAfterKeyboardDismissal()
         print("Mobile transcript layout and rollover checks passed")
     }
@@ -109,6 +110,22 @@ import Foundation
         let newLayout = layout(count: 12, height: 4100, offset: 3000)
         precondition(newLayout.destination(from: heldBottom) == .bottom,
                      "After reaching the held end, jump to the measured end of the live window")
+    }
+
+    private static func checkIdenticalMessageRows() {
+        struct Row: Equatable {
+            let key: String
+            let text = "Same reply"
+        }
+        let original = TranscriptHistory(rows: (1...12).map { Row(key: String($0)) }, revision: Data("12".utf8))
+        let rolling = TranscriptHistory(rows: (2...13).map { Row(key: String($0)) }, revision: Data("13".utf8))
+        precondition(rolling.visible(keeping: original, whileReading: true) == original)
+        precondition(rolling.visible(keeping: original, whileReading: false) == rolling)
+        let before = layout(count: 12, height: 2_400, offset: 1_800, revision: "12")
+        let unchanged = layout(count: 12, height: 2_400, offset: 1_800, revision: "12")
+        precondition(unchanged.destination(from: before) == nil)
+        let taller = layout(count: 12, height: 2_600, offset: 1_800, revision: "13")
+        precondition(taller.destination(from: before) == .bottom)
     }
 
     private static func history(_ rows: [String], revision: String?) -> TranscriptHistory<String> {

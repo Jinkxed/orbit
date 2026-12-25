@@ -13,7 +13,8 @@ extension Device {
         session.phone = connection
         let result = try await connection.send(Request(action: "pair", text: token))
         guard result.status == "confirm" else { throw PilotError.invalidAddress }
-        try await session.refresh(using: connection, mode: .pilot, permitted: nil)
+        let page = try await connection.send(session.readRequest(mode: .pilot))
+        try session.apply(page, mode: .pilot)
         online = true
         let path = try await connection.client.path()
         session.route = path.isDirect ? "Direct" : "Local relay"

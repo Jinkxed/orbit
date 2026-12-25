@@ -11,6 +11,7 @@ import { boardLayout, makeGroup, setPinned, ungroup } from '../../src/main/store
 import { openDb } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
 import { answerPending, openPending, setRunDone } from '../../src/main/store/runs'
+import * as placement from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS } from '../../src/shared/outside'
 import type { ChangeEvent } from '../../src/shared/types'
 import { pilot } from './mobile/host'
@@ -305,4 +306,39 @@ it('reads only the changed row when a completed phone session moves on Home', as
   expect(await home('phone', { action: 'read', includeDone: true, session: card.session })).toMatchObject({ completion: { done: true } })
   expect(finishThread().sql.filter(q => q.includes('approval.id AS approval_id'))).toEqual([])
   expect(projected).not.toHaveBeenCalled()
+})
+
+it('keeps idle menu ticks, notifications and unrelated named edits out of waiting family placement', () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const db = openDb(':memory:')
+  onTestFinished(() => db.close())
+  for (let i = 1; i <= 120; i++) insert(db, i, i === 2 ? 1 : undefined)
+  openPending(db, 'r2', { kind: 'approval', providerRequestId: 'child', prompt: {} })
+  openPending(db, 'r4', { kind: 'approval', providerRequestId: 'separate', prompt: {} })
+  makeGroup(db, ['codex:ref1', 'codex:ref3'], 'Examples')
+  const board = boardProjection(db, () => ({}))
+  const menu = menuState(board, () => [])
+  const families = vi.spyOn(placement, 'boardFamilies')
+  const arrange = vi.spyOn(placement, 'arrangeBoard')
+  const initial = menu(false).needsYou
+  expect(initial).toHaveLength(2)
+  families.mockClear()
+  arrange.mockClear()
+  vi.setSystemTime(Date.now() + 60_000)
+  expect(menu(true).needsYou).toBe(initial)
+  board.changed({ kind: 'notifications' })
+  expect(menu(false).needsYou).toBe(initial)
+  board.changed({ kind: 'sessions', runIds: ['r105'] })
+  expect(menu(false).needsYou).toBe(initial)
+  expect(families).not.toHaveBeenCalled()
+  expect(arrange).not.toHaveBeenCalled()
+  board.changed({ kind: 'sessions', runIds: ['r1'] })
+  board.read()
+  menu(false)
+  expect(families.mock.calls.map(([rows]) => rows.map(row => row.id).sort())).toEqual([['r1', 'r2', 'r3']])
+  const now = Date.now()
+  vi.setSystemTime(now + RECENT_MS)
+  expect(menu(true).needsYou).toEqual([])
+  vi.setSystemTime(now)
+  expect(menu(true).needsYou).toEqual(initial)
 })

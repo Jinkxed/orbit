@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { app, autoUpdater as nativeUpdater, BrowserWindow, clipboard, dialog, Menu, nativeImage, Notification, powerMonitor, powerSaveBlocker, protocol, session, shell, Tray } from 'electron'
 import { refreshVortexIcon } from './dockIcon'
+import { wakeFollowUps } from './mobile/controls'
 import { mobileMenu } from './mobile/menu'
 import { savedGround, startThemes, watchThemes } from './themes'
 import { DEFAULT_SIZE, keepPlace, savedPlace, savePlace } from './windowBounds'
@@ -14,7 +15,7 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
 import { chromeFor, chromeInstalled } from './chrome'
-import { PROVIDERS, type CliProvider, type Provider, type Run } from '../shared/types'
+import { PROVIDERS, type ChangeEvent, type CliProvider, type Provider, type Run } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
 import { isOrbitDriven } from '../shared/outside'
@@ -73,7 +74,7 @@ import { startCheckSweep } from './checkSweep'
 import { broadcast, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
-import { boardReader, rowChanges } from './rowChanges'
+import { rowChanges } from './rowChanges'
 import type { SessionRef } from './store/scans'
 import { boardProjection } from './boardProjection'
 import { codexBinPath } from './providers/codex/binary'
@@ -153,6 +154,7 @@ import { ATTENTION_ICON, type MenuBarIconImages, NEWS_ICON, PLAIN_ICON } from '.
 import { MenuBar, type MenuBarActions, type MenuBarDeps, type MenuDots, menuState } from './menuBar/menuBar'
 import { tellTitleChanges } from './store/sessionTitles'
 import { analyzedOnly, combineHooks, letRunsGo, markQuit, RunSupervisor } from './supervisor'
+import { readHistoryCapped } from './recovery'
 import { throttle, throttleChanges } from './throttle'
 import { acceptancePaths, pluginAcceptanceTransport } from './plugins/acceptanceMode'
 import { GitHubPlugins } from './plugins/github'
@@ -167,7 +169,7 @@ import { officialPluginState } from './plugins/discovery'
 import { PluginStore } from './store/plugins'
 import { smokePluginView } from './plugins/smoke'
 import { pluginKey } from '../shared/plugins/install'
-import { pluginCardEvents } from './plugins/cardUpdates'
+import { pluginCardEvents, pluginCardRows } from './plugins/cardUpdates'
 import { registerPluginSurfaces } from './plugins/surface'
 import { getExternalSession } from './store/external'
 import { waitAtMost } from './timeout'
@@ -819,15 +821,25 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const settledAgents = new Set<string>()
   // A run's change is one 'sessions' broadcast, throttled. It also looks again for thread records not found yet (a run
   // that just started writes its first).
-  const { change: throttledSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
+  const directBoardChanges = new WeakSet<ChangeEvent>()
+  const publishBoardBatch = (event: ChangeEvent) => {
+    directBoardChanges.add(event)
+    broadcast(event)
+  }
+  const { change: queueSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
     // A native ref change can remove an outside card and reparent children on either list.
     // Folder grants can expose worktree badges across both lists, including aliases.
-    if (!runIds) broadcast({ kind: 'outside', pairedWithSessions: true })
+    if (!runIds) publishBoardBatch({ kind: 'outside', pairedWithSessions: true })
     const settledAgentIds = settledAgents.size ? [...settledAgents] : undefined
     settledAgents.clear()
-    broadcast(runIds ? { kind: 'sessions', runIds, heartbeatIds, settledAgentIds } : { kind: 'sessions', settledAgentIds })
+    publishBoardBatch(runIds ? { kind: 'sessions', runIds, heartbeatIds, settledAgentIds } : { kind: 'sessions', settledAgentIds })
     watches?.refresh()
   }, RUN_BROADCAST_MS)
+  function throttledSessions(runId?: string) {
+    // A phone read can arrive before the renderer's trailing batch.
+    board.changed({ kind: 'sessions', runIds: runId === undefined ? undefined : [runId] })
+    queueSessions(runId)
+  }
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
   // Todo and shift notifications do not identify every affected check or shift link across the two lists.
   // A check closed (by Tasks, a done session, age, or Chad from a card's checks chip) leaves its session's card: the
@@ -978,7 +990,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         cardEvents.changed(event)
         menuBar?.changed(event)
       },
+      onDeliveryIdle: runId => wakeFollowUps(db, [runId]),
       heldChanged: (runId) => {
+        wakeFollowUps(db, [runId])
         quitGuard.turnEnded()
         turnWaits.changed(runId)
       },
@@ -1050,7 +1064,14 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // read through the supervisor, bounded like a restart check. Building them starts nothing.
   const sources = [
     claudeSource({ signalsDir: claudeSignalsDir(), readHistory: (nativeRef) => supervisor.readHistory('claude', nativeRef), live: (ids) => live.refresh(ids) }),
-    codexSource({ codex, readHistory: (nativeRef, through) => supervisor.readHistory('codex', nativeRef, undefined, through) }),
+    codexSource({
+      codex,
+      readHistory: (nativeRef, through) => supervisor.readHistory('codex', nativeRef, undefined, through),
+      readLatestTurn: (nativeRef, turnId, signal) => readHistoryCapped({
+        connected: () => codexAdapter.connected(),
+        readHistory: (ref, stop) => codexAdapter.readLatestTurn(ref, turnId, stop),
+      }, nativeRef, signal),
+    }),
     geminiSource({ readHistory: (nativeRef) => supervisor.readHistory('gemini', nativeRef) }),
     dotSource({ dataRoot: orbitHome(), readHistory: (nativeRef) => supervisor.readHistory('dot', nativeRef) }),
   ]
@@ -1071,12 +1092,15 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const board = boardProjection(db, desktopRows)
   // Only an approved project view needs full card details (including folders, costs and tickets).
   // Read them lazily and patch just the rows named by each change, across all plugin views.
-  const pluginRows = boardReader((only, ids) => boardRows(db, sources, {
+  const pluginRows = pluginCardRows((only, ids) => boardRows(db, sources, {
     ...desktopRows(), only, runIds: only === 'runs' ? ids : undefined, outsideIds: only === 'outside' ? ids : undefined,
   }))
   const cardEvents = pluginCardEvents(pluginRows.changed)
+  const resolveClaude = () => installedClaudeBin(claudeChildEnv())
   invalidateSurfaceData = registerPluginSurfaces(plugins, (session) => !!(session.type === 'run' ? getRun(db, session.id) : getExternalSession(db, session.id)),
-    { db, rows: pluginRows.read, onChange: cardEvents.subscribe, binary: codexBinary, claude: claudeConnector(() => installedClaudeBin(claudeChildEnv()), waitForView) })
+    { db, rows: pluginRows.read, changedRows: pluginRows.patch, onChange: cardEvents.subscribe, binary: codexBinary,
+      claude: claudeConnector(resolveClaude, waitForView),
+      viewClaude: visible => claudeConnector(visible(resolveClaude), waitForView) })
   // The dot's service: refreshed at the start (below), on its setting and on Check again; it broadcasts its status.
   // Its updates watch the board's rows and hear every broadcast change; its Agents entry is read again
   // when its run or its state changes.
@@ -1095,7 +1119,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   dotWiring = dotParts
   // A Codex sign-in change (signed in, out, or as someone else) decides the dot again: the account may have its own dot.
   const stopBroadcasts = onBroadcast((e) => {
-    board.changed(e)
+    if (!directBoardChanges.has(e)) board.changed(e)
+    if (e.kind === 'sessions') wakeFollowUps(db, e.runIds)
+    if (e.kind === 'thread' && e.key.startsWith('run:')) wakeFollowUps(db, [e.key.slice(4)])
+    if (e.kind === 'settings') wakeFollowUps(db)
     cardEvents.changed(e)
     dotParts.onChange(e)
   })

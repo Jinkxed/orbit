@@ -9,7 +9,7 @@ import { externalSessionsOfRuns, listExternalSessions, type ExternalSession } fr
 import { listBoardRuns, type BoardRun } from './store/runs'
 
 type Desktop = Pick<BoardRowOptions, 'approvalFor' | 'dot' | 'dotTaskIds'>
-type HomeEntry = Pick<BoardRun, 'run' | 'parentRef' | 'waitingReason' | 'doneAt' | 'doneRevision'> & { row: OutsideRow; own: ExternalSession | null }
+type HomeEntry = Pick<BoardRun, 'run' | 'parentRef' | 'instruction' | 'waitingReason' | 'doneAt' | 'doneRevision'> & { row: OutsideRow; own: ExternalSession | null }
 
 const homeCandidate = ({ run }: BoardRun) => run.origin === 'orbit' && run.nativeRef !== null
 
@@ -67,14 +67,14 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
     const own = available.length ? externalSessionsOfRuns(db, available.map(r => r.run.id)) : undefined
     for (const [i, row] of rows.entries()) {
       const entry = runs[i]!
-      const { run, parentRef, waitingReason, doneAt, doneRevision } = entry
+      const { run, parentRef, instruction, waitingReason, doneAt, doneRevision } = entry
       const session = own?.get(run.id) ?? null
       if (row.dotTask || row.provider === 'dot' || row.waitingReason === 'approval') {
         plain.set(row, runRows(db, '', [], base, [entry])[0]!)
       }
       if (homeCandidate(entry)) {
         const into = markHolds(doneAt, row) ? completed : candidates
-        into.set(run.id, { run, parentRef, waitingReason, doneAt, doneRevision, own: session, row: homeRow(row) })
+        into.set(run.id, { run, parentRef, instruction, waitingReason, doneAt, doneRevision, own: session, row: homeRow(row) })
       }
     }
     return patch
@@ -86,6 +86,7 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
       if (event.kind === 'board') layout = undefined
     },
     read: reader.read,
+    readChanges: reader.readChanges,
     layout() {
       const current = boardRevision(db)
       if (!layout || revision !== current) {
@@ -103,7 +104,7 @@ export function boardProjection(db: DatabaseSync, desktop: () => Desktop) {
         ? orderedWithDone ??= [...candidates.values(), ...completed.values()].sort(byRow)
         : ordered ??= [...candidates.values()].sort(byRow)
       return {
-        entries,
+        entries, sourceRows: rows,
         allRows: () => rows.map(homeRow),
       }
     },

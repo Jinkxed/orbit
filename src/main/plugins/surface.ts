@@ -4,6 +4,7 @@ import { isRecord, isUuid } from '../../shared/guards'
 import { parsePluginEntry } from '../../shared/plugins/bridge'
 import { isPluginApprovalRevision, isPluginKey, pluginKey } from '../../shared/plugins/install'
 import type { SessionRef } from '../../shared/thread'
+import { cardViewVisibility } from './cardUpdates'
 import { referenceAdapter } from './references'
 import type { ConnectorProfile } from '../../shared/plugins/connector'
 import { homePublications } from './homeReferences'
@@ -52,6 +53,7 @@ type Activation = {
   requestId: string
   window: BrowserWindow
   current(): boolean
+  visibility: ReturnType<typeof cardViewVisibility>
   view?: ReturnType<typeof openPluginView>
   back?: ReturnType<typeof conversationReturn>
 }
@@ -112,7 +114,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     if (session && (session.id.length > 256 || !exists(session))) throw new Error('The conversation is no longer available')
     const prior = active.get(sender)
     if (prior) close(sender, prior)
-    const activation: Activation = { requestId, window, current: captureTrustedRenderer(event) }
+    const activation: Activation = { requestId, window, visibility: cardViewVisibility(), current: captureTrustedRenderer(event) }
     active.set(sender, activation)
     try {
       const bundle = await installer.view(plugin).catch(error => {
@@ -145,7 +147,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
             sendToTrustedRenderer(sender, 'orbit:projects', { kind:'connectionChanged', requestId, source: plugin, approvalRevision })
           }
         },
-      }, viewCache) : undefined
+      }, viewCache, activation.visibility.wait) : undefined
       const guest = openPluginView(window, bundle, channel)
       activation.view = guest
       if (session) activation.back = conversationReturn(session, exists)
@@ -171,6 +173,7 @@ export function registerPluginSurfaces(installer: PluginInstaller, exists: Sessi
     const { view } = activation.view
     if (clipped) view.setBounds(clipped)
     view.setVisible(!!clipped)
+    activation.visibility.set(!!clipped)
   })
   trustedHandle('orbit:pluginSurface:close', (event, requestId: unknown) => {
     const activation = find(event.sender, requestId)

@@ -4,6 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { managedEditorUpdates, type ManagedEditorScope } from '../../src/main/agents/editorUpdates'
+import { upsertExternalSession } from '../../src/main/store/external'
+import * as runsStore from '../../src/main/store/runs'
+import type { ChangeEvent } from '../../src/shared/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { slackScreen } from '../../src/main/managedSlack'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
@@ -2120,4 +2124,54 @@ it('retries failed reads and failed handoffs from the previous Slack checkpoint'
   clock = local(18, 9, 30)
   await managed.tick()
   expect(screen.mock.calls.map(call => call[1])).toEqual(Array(3).fill({ through: local(18, 8), seen: [] }))
+})
+
+it('invalidates an editor for a newly attached grandchild and skips unrelated streamed records', async () => {
+  const draft = approve()
+  await managed.runNow(draft, token(draft))
+  const parent = managed.state(draft).runId!
+  provider.emit(parent, { type: 'turn.completed' })
+
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const publish = (event: ChangeEvent) => listeners.forEach(listener => listener(event))
+  const updates = managedEditorUpdates(db, listener => {
+    listeners.add(listener)
+    return () => { listeners.delete(listener) }
+  })
+  let scope: ManagedEditorScope | undefined
+  const read = vi.fn(() => managed.state(draft, undefined, next => { scope = next }))
+  expect(read().canRun).toBe(true)
+  const draftRead = vi.spyOn(agents, 'get')
+  const descendantRead = vi.spyOn(runsStore, 'listChildRuns')
+  const caller = createRun(db, { ...config, model: MODEL, instruction: 'Inspect this schedule', fast: false, permissionProfile: 'auto', effort: null })
+  const stop = updates.watch({ agentId: draft.id, caller: caller.id, scope, notify: read })
+  try {
+    const unrelated = createRun(db, { ...config, model: MODEL, instruction: 'Unrelated stream', fast: false, permissionProfile: 'auto', effort: null })
+    for (let i = 0; i < 20; i++) publish({ kind: 'sessions', runIds: [unrelated.id], settledAgentIds: ['different-agent'] })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(draftRead).not.toHaveBeenCalled()
+    expect(descendantRead).not.toHaveBeenCalled()
+    const outside = upsertExternalSession(db, {
+      provider: 'claude', nativeRef: 'example-outside-child', parentRef: getRun(db, parent)!.nativeRef!,
+      firstMessage: 'Example outside child', title: null, folder: config.folder, lastActivityAt: Date.now(),
+    })
+    const child = await startSession(sessions(), {
+      provider: 'claude', model: MODEL, folder: config.folder, permissionProfile: 'auto', fast: false, text: 'Active grandchild',
+      parent: { ref: { type: 'outside', id: outside.id }, fork: false },
+    })
+    publish({ kind: 'sessions', runIds: [child.id] })
+    expect(read.mock.lastCall).toBeDefined()
+    expect(read.mock.results.at(-1)?.value).toMatchObject({ canRun: false, busy: true, status: 'Working in side sessions' })
+    expect(read).toHaveBeenCalledTimes(2)
+    provider.emit(child.id, { type: 'turn.completed' })
+    publish({ kind: 'outside', outsideIds: [outside.id] })
+    expect(read.mock.results.at(-1)?.value).toMatchObject({ canRun: true, busy: false })
+    expect(read).toHaveBeenCalledTimes(3)
+    publish({ kind: 'sessions', runIds: [caller.id] })
+    expect(read).toHaveBeenCalledTimes(4)
+    stop()
+    publish({ kind: 'sessions', runIds: [parent] })
+    expect(read).toHaveBeenCalledTimes(4)
+    expect(listeners.size).toBe(0)
+  } finally { stop(); descendantRead.mockRestore(); draftRead.mockRestore() }
 })

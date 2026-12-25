@@ -56,3 +56,23 @@ describe('Orbit’s plugin surface', () => {
     expect(screen.queryByRole('button', { name: 'Return to conversation' })).toBeNull()
   })
 })
+
+it('reports hidden and restored native guest layout for the same activation', async () => {
+  const api = bridge(false)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const { container } = render(<PluginSurface api={api} plugin={key} label="Example" onReturn={vi.fn()} />)
+  const guest = container.querySelector('section > div')!
+  vi.spyOn(guest, 'getClientRects').mockReturnValue([{ width: 100 }] as unknown as DOMRectList)
+  vi.spyOn(guest, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 30, 100, 150))
+  try {
+    await waitFor(() => expect(api.layout).toHaveBeenCalledExactlyOnceWith(expect.any(String), { x: 20, y: 30, width: 100, height: 150 }))
+    const id = vi.mocked(api.layout).mock.calls[0]![0]
+    hidden.mockReturnValue(true)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.layout).toHaveBeenLastCalledWith(id, null)
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.layout).toHaveBeenLastCalledWith(id, { x: 20, y: 30, width: 100, height: 150 })
+    expect(api.open).toHaveBeenCalledTimes(1)
+  } finally { hidden.mockRestore() }
+})

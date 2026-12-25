@@ -46,6 +46,7 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>) {
     review: (definition: AgentDraft['definition']) => act(() => reviewRef.current!(definition)),
     openRun,
     refresh: () => act(async () => change({ kind: 'managed' })),
+    update: (...events: ChangeEvent[]) => act(async () => events.forEach(change)),
     async scheduleRow(time: string | null) {
       localSchedules.a = time === null ? null : { time, cadence: 'daily' }
       await act(async () => change({ kind: 'portable' }))
@@ -735,4 +736,30 @@ it('keeps manual runs available for an idle follow-up and allows reset after the
   expect(managed.resetSession).not.toHaveBeenCalled()
   await click('New session and pause')
   expect(managed.resetSession).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, 'idle')
+})
+
+it('keeps the Agents editor idle until a change names its session or draft', async () => {
+  const { state, managed, chatDraft, update } = localExecution()
+  state.binding = { ...CONFIG, token: 'saved', revision: 1, approved: true, enabled: false }
+  state.runId = 'bound'
+  state.canRun = true
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  const run = await screen.findByRole('button', { name: 'Run now' })
+  expect(run).toBeEnabled()
+  for (let i = 0; i < 8; i++) await update(
+    { kind: 'sessions', runIds: ['streaming'] },
+    { kind: 'outside', outsideIds: ['elsewhere'] },
+    { kind: 'managed', agentId: 'other' },
+    { kind: 'portable', savedId: 'other' },
+    { kind: 'portable', configuredId: 'other' },
+  )
+  expect(managed.state).toHaveBeenCalledTimes(1)
+  state.canRun = false
+  state.busy = true
+  state.status = 'Working in side sessions'
+  await update({ kind: 'sessions', runIds: ['bound'] }, { kind: 'managed', agentId: 'a' })
+  expect(managed.state).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+  expect(screen.getByText('Working in side sessions')).toBeVisible()
 })

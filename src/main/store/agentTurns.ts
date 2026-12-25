@@ -54,17 +54,18 @@ export function upsertBackground(db: DatabaseSync, provider: Provider, nativeRef
 }
 
 /** Notes that an outside session's turns were read at its `activity` (epoch ms), and how far back the read reached. */
-export function markTurnsRead(db: DatabaseSync, provider: Provider, nativeRef: string, activity: number, partial = false, since = 0): void {
-  const sql = `INSERT INTO agent_turn_reads (provider, native_ref, activity, partial, read_since) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (provider, native_ref) DO UPDATE SET activity = excluded.activity, partial = excluded.partial, read_since = excluded.read_since`
-  stmt(db, sql).run(provider, nativeRef, activity, Number(partial), since)
+export function markTurnsRead(db: DatabaseSync, provider: Provider, nativeRef: string, activity: number, partial = false, since = 0, recordActivity = activity): void {
+  const sql = `INSERT INTO agent_turn_reads (provider, native_ref, activity, partial, read_since, record_activity_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (provider, native_ref) DO UPDATE SET activity = excluded.activity, partial = excluded.partial,
+       read_since = excluded.read_since, record_activity_at = excluded.record_activity_at`
+  stmt(db, sql).run(provider, nativeRef, activity, Number(partial), since, recordActivity)
 }
 
 /**
  * The newest activity (epoch ms) of the listed session `es` (an external_sessions row): its record's last write as the
  * watcher read it, or its listing's, whichever is later.
  */
-const SESSION_ACTIVITY = (es: string) => `max(coalesce(${es}.record_activity_at, 0), ${es}.last_activity_at)`
+const SESSION_ACTIVITY = (prefix = '') => `max(coalesce(${prefix}record_activity_at, 0), ${prefix}last_activity_at)`
 
 /**
  * The last known activity (epoch ms) of the session of the ledger turn `t`: the newer of the activity its turns were last
@@ -72,8 +73,8 @@ const SESSION_ACTIVITY = (es: string) => `max(coalesce(${es}.record_activity_at,
  * session whose listing went before it was ever read).
  */
 const LAST_ACTIVITY = `max(
-  coalesce((SELECT r.activity FROM agent_turn_reads r WHERE r.provider = t.provider AND r.native_ref = t.native_ref), 0),
-  coalesce((SELECT ${SESSION_ACTIVITY('es')} FROM external_sessions es WHERE es.provider = t.provider AND es.native_ref = t.native_ref), 0),
+  coalesce((SELECT coalesce(r.record_activity_at, r.activity) FROM agent_turn_reads r WHERE r.provider = t.provider AND r.native_ref = t.native_ref), 0),
+  coalesce((SELECT ${SESSION_ACTIVITY('es.')} FROM external_sessions es WHERE es.provider = t.provider AND es.native_ref = t.native_ref), 0),
   t.started_at)`
 
 /**
@@ -425,22 +426,35 @@ export function execution(db: DatabaseSync, from: number, to: number, now: numbe
   return { agentMs: unionMs(groups), partial }
 }
 
-/**
- * The newest step (epoch ms) of the background jobs the listed session `es` was last seen running (background_job_list),
- * which the watcher reads again while they run; null when none shows one, when the list does not read as one, or once
- * its process is gone (PROCESS_GONE: liveJobs' rule, the jobs died with it). A session whose record stays quiet while its
- * jobs work (a Codex sub-agent writes its own rollout) is read again as they move, so its background blocks keep up.
- */
-const JOBS_ACTIVITY = (es: string) =>
-  `CASE WHEN ${PROCESS_GONE(es)} OR NOT json_valid(${es}.background_job_list) THEN NULL
-    WHEN json_type(${es}.background_job_list) = 'array'
-    THEN (SELECT max(${isoMs(`json_extract(j.value, '$.activity.at')`)}) FROM json_each(${es}.background_job_list) j) END`
+const hoursProvider = (prefix = '') => `${prefix}provider IN ('claude', 'codex')`
+const jobActivity = (prefix = '') => `CASE WHEN coalesce(${prefix}desktop_running, 1) != 0 OR ${prefix}driven_at IS NOT NULL
+  THEN ${prefix}hours_job_at END`
+const outsideMark = `max(${SESSION_ACTIVITY()}, coalesce(${jobActivity()}, 0))`
 
-/**
- * Whether the listed session `es`'s desktop process is known gone (liveJobs' "process gone means no jobs" rule): never
- * for a session Orbit drives, whose jobs run in Orbit's own process.
- */
-const PROCESS_GONE = (es: string) => `(coalesce(${es}.desktop_running, 1) = 0 AND ${es}.driven_at IS NULL)`
+/** Materialize the job clock only when its source list changes. Process state and the parent's activity
+ * are separate inputs to the indexed scan mark. The watcher also writes these fields independently. */
+export function migrateHoursCandidates(db: DatabaseSync): void {
+  const jobStamp = (list: string) => `CASE WHEN json_valid(${list}) THEN CASE WHEN json_type(${list}) = 'array'
+    THEN (SELECT max(${isoMs(`json_extract(j.value, '$.activity.at')`)})
+      FROM json_each(${list}) j WHERE j.type = 'object') END END`
+  transaction(db, () => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('external_sessions') WHERE name = 'hours_job_at'").get()) {
+      db.exec('ALTER TABLE external_sessions ADD COLUMN hours_job_at INTEGER')
+      db.exec(`UPDATE external_sessions SET hours_job_at = ${jobStamp('background_job_list')}
+        WHERE ${hoursProvider()} AND background_job_list IS NOT NULL`)
+    }
+    const update = `UPDATE external_sessions SET hours_job_at = ${jobStamp('new.background_job_list')} WHERE id = new.id`
+    db.exec(`CREATE TRIGGER IF NOT EXISTS hours_jobs_insert AFTER INSERT ON external_sessions
+      WHEN ${hoursProvider('new.')} AND new.background_job_list IS NOT NULL BEGIN ${update}; END;
+      CREATE TRIGGER IF NOT EXISTS hours_jobs_update AFTER UPDATE OF background_job_list, provider ON external_sessions
+      WHEN ${hoursProvider('new.')} AND (old.background_job_list IS NOT new.background_job_list OR old.provider IS NOT new.provider)
+      BEGIN ${update}; END;
+      CREATE INDEX IF NOT EXISTS idx_hours_external_mark ON external_sessions(${outsideMark})
+        WHERE ${hoursProvider()};
+      CREATE INDEX IF NOT EXISTS idx_hours_run_event ON runs(last_event_at, provider, native_ref)
+        WHERE ${hoursProvider()} AND native_ref IS NOT NULL;`)
+  })
+}
 
 /** An outside session whose record the hours scan reads. */
 export interface SessionToScan {
@@ -452,26 +466,28 @@ export interface SessionToScan {
   mark: number
 }
 
-/**
- * The Claude and Codex sessions whose turns may have changed: their newest activity is at or after `horizon` and past the
- * activity their turns were last read at (markTurnsRead), or the last scan did not cover this horizon. A session's activity is the newest of
- * its listing's (SESSION_ACTIVITY) and the last event of each run Orbit has on it, and it is due again, and marked read
- * (`mark`), by that or its running jobs' newest step (JOBS_ACTIVITY) when later: the record is read against its own
- * activity, never stretched to a job's. Activity recorded late is still past the mark, so it is read whenever it
- * lands. Read active runs too, as a waiting parent can have working children.
- */
+/** Select by indexed horizon first. A job or a run can bring an older listing into scope,
+ * so read that listing by key after grouping the recent references. */
 export function sessionsToScan(db: DatabaseSync, horizon: number): SessionToScan[] {
-  const sql = `WITH s AS (
-      SELECT provider, native_ref, max(activity) AS activity, max(max(activity), max(jobs)) AS mark FROM (
-        SELECT es.provider, es.native_ref, ${SESSION_ACTIVITY('es')} AS activity, coalesce(${JOBS_ACTIVITY('es')}, 0) AS jobs
-        FROM external_sessions es WHERE es.provider IN ('claude', 'codex')
+  const sql = `WITH recent AS (
+      SELECT provider, native_ref, max(run_at) AS run_at FROM (
+        SELECT provider, native_ref, NULL AS run_at FROM external_sessions es
+          WHERE ${hoursProvider()} AND ${outsideMark} >= ?1
         UNION ALL
-        SELECT o.provider, o.native_ref, o.last_event_at, 0 FROM runs o
-        WHERE o.provider IN ('claude', 'codex') AND o.native_ref IS NOT NULL AND o.last_event_at >= ?1
+        SELECT provider, native_ref, last_event_at FROM runs
+          WHERE ${hoursProvider()} AND native_ref IS NOT NULL AND last_event_at >= ?1
       ) GROUP BY provider, native_ref
+    ), activity AS (
+      SELECT s.provider, s.native_ref,
+        max(coalesce(s.run_at, ${SESSION_ACTIVITY('es.')}), coalesce(${SESSION_ACTIVITY('es.')}, s.run_at)) AS activity,
+        coalesce(${jobActivity('es.')}, 0) AS jobs
+      FROM recent s LEFT JOIN external_sessions es USING (provider, native_ref)
     )
-    SELECT s.provider, s.native_ref AS nativeRef, s.activity, s.mark
-    FROM s LEFT JOIN agent_turn_reads r ON r.provider = s.provider AND r.native_ref = s.native_ref
-    WHERE s.mark >= ?1 AND (r.read_since IS NULL OR r.read_since > ?1 OR s.mark > r.activity)`
+    SELECT s.provider, s.native_ref AS nativeRef, s.activity, max(s.activity, s.jobs) AS mark
+    FROM activity s LEFT JOIN agent_turn_reads r USING (provider, native_ref)
+    WHERE r.read_since IS NULL OR r.read_since > ?1 OR max(s.activity, s.jobs) > r.activity
+      OR s.activity > r.record_activity_at
+      -- A legacy mark above the record clock may include child activity. Read once to establish both clocks.
+      OR (r.record_activity_at IS NULL AND s.activity < r.activity)`
   return stmt(db, sql).all(horizon) as unknown as SessionToScan[]
 }

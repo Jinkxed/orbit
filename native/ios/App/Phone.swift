@@ -9,6 +9,10 @@ struct Request: Codable, Sendable {
     var generation: String?
     var offset: Int?
     var trackBoard: Bool?
+    var prefixLength: Int?
+    var prefixDigest: String?
+    var trackTranscript: Bool?
+    var transcriptDigest: String?
     var project: String?
     var model: String?
     var effort: String?
@@ -300,46 +304,79 @@ struct HomePage: Equatable {
         let attachments: Bool
     }
 
-    let theme: MobileTheme?
+    private(set) var theme: MobileTheme?
     private(set) var cards: [HomeCard]
-    let startOptions: StartOptions
+    private(set) var startOptions: StartOptions
     let pinFilter: Bool?
     var pinnedOnly: Bool { pinFilter == true }
     private let boardDigest: String?
-    private var readCount: Int
+    private var prefixDigest: String?
+    private let matchedPrefixMore: Bool?
+    var prefix: (length: Int, digest: String)? {
+        guard readCount > 0, let prefixDigest else { return nil }
+        return (readCount, prefixDigest)
+    }
+    private(set) var readCount: Int
     private var more: Bool
 
     var nextOffset: Int? { more ? readCount : nil }
 
-    private enum ReadError: Error { case boardChanged }
+    enum ReadError: Error { case boardChanged }
 
-    init(_ result: ResultPage) throws {
+    init(_ result: ResultPage, deduplicate: Bool = true) throws {
         guard result.status == "ok", let cards = result.cards, let projects = result.projects,
               let models = result.models, let permissions = result.permissions,
               let revision = result.revision else { throw PilotError.missingResponse }
         self.theme = result.theme
-        var seen = Set<Data>()
-        self.cards = cards.filter { seen.insert($0.id).inserted }
+        if deduplicate {
+            var seen = Set<Data>()
+            self.cards = cards.filter { seen.insert($0.id).inserted }
+        } else {
+            self.cards = cards
+        }
         self.startOptions = StartOptions(projects: projects, models: models, permissions: permissions,
                                          revision: revision, attachments: result.attachments == true)
         self.pinFilter = result.pinnedOnly
         self.boardDigest = result.boardDigest
+        self.prefixDigest = result.prefixDigest
+        self.matchedPrefixMore = result.prefixUnchanged == true ? result.prefixMore : nil
         self.readCount = cards.count
         self.more = result.more == true && !cards.isEmpty
     }
 
-    // A fresh first batch always has current connection options. Reuse the
-    // rest on an identical board, or rebuild the loaded window from offset zero.
-    @MainActor func restoring(_ previous: HomePage?, read: (Int) async throws -> HomePage) async throws -> HomePage {
-        guard let previous, pinFilter == previous.pinFilter, readCount < previous.readCount else { return self }
-        if let boardDigest, boardDigest == previous.boardDigest {
-            var refreshed = self
-            refreshed.cards = previous.cards
-            refreshed.readCount = previous.readCount
-            refreshed.more = previous.more
-            return refreshed
+    // The first batch carries current connection options and the new board revision.
+    @MainActor func restoring(_ previous: HomePage?, through count: Int? = nil,
+                              progress: ((HomePage) -> Void)? = nil, read: (Int) async throws -> HomePage) async throws -> HomePage {
+        guard let previous, pinFilter == previous.pinFilter else { return self }
+        let target = count ?? previous.readCount
+        guard readCount < target else { return self }
+        let verified: HomePage
+        if let matched = matchingPrefix(previous) {
+            verified = matched
+        } else if readCount < previous.readCount, boardDigest != nil, boardDigest == previous.boardDigest {
+            verified = reusing(previous, more: previous.more)
+        } else {
+            verified = self
         }
-        return try await filling(through: previous.readCount, read: read)
+        if let next = verified.nextOffset, next < target {
+            return try await verified.filling(through: target, progress: progress, read: read)
+        }
+        return verified
+    }
+
+    private func matchingPrefix(_ previous: HomePage) -> HomePage? {
+        guard pinFilter == previous.pinFilter, readCount < previous.readCount,
+              let matchedPrefixMore, previous.prefix != nil else { return nil }
+        return reusing(previous, more: matchedPrefixMore)
+    }
+
+    private func reusing(_ previous: HomePage, more: Bool) -> HomePage {
+        var refreshed = self
+        refreshed.cards = previous.cards
+        refreshed.readCount = previous.readCount
+        refreshed.prefixDigest = previous.prefixDigest
+        refreshed.more = more
+        return refreshed
     }
 
     @MainActor func loadingMore(read: (Int) async throws -> HomePage) async throws -> HomePage {
@@ -349,13 +386,31 @@ struct HomePage: Equatable {
         // lack a digest, so verify the loaded range before declaring it complete.
         if boardDigest != batch.boardDigest || (boardDigest == nil && !batch.more) {
             let first = try await read(0)
-            return try await first.filling(through: nextOffset + max(1, batch.readCount), read: read)
+            let verified = first.matchingPrefix(self) ?? first
+            return try await verified.filling(through: nextOffset + max(1, batch.readCount), read: read)
         }
-        return try appending(batch)
+        var page = self
+        var seen = Set(cards.map(Self.loadingID))
+        try page.append(batch, seen: &seen)
+        return page
     }
 
-    @MainActor private func filling(through count: Int, read: (Int) async throws -> HomePage) async throws -> HomePage {
+    #if COMPANION
+    @MainActor static var countCardID: (() -> Void)?
+    #endif
+
+    @MainActor private static func loadingID(_ card: HomeCard) -> Data {
+        #if COMPANION
+        countCardID?()
+        #endif
+        return card.id
+    }
+
+    @MainActor private func filling(through count: Int, progress: ((HomePage) -> Void)? = nil, read: (Int) async throws -> HomePage) async throws -> HomePage {
         var page = self
+        var seen = Set(cards.map(Self.loadingID))
+        var finished = false
+        defer { if !finished { progress?(page) } }
         while let offset = page.nextOffset, offset < count {
             // Legacy reads have no revision. Check the boundary card so a removal
             // during verification cannot silently move a match past the offset.
@@ -372,18 +427,20 @@ struct HomePage: Equatable {
             } else {
                 batch = try await read(offset)
             }
-            page = try page.appending(batch)
+            try page.append(batch, seen: &seen)
         }
+        finished = true
         return page
     }
 
-    private func appending(_ batch: HomePage) throws -> HomePage {
+    @MainActor private mutating func append(_ batch: HomePage, seen: inout Set<Data>) throws {
         guard pinFilter == batch.pinFilter, boardDigest == batch.boardDigest else { throw ReadError.boardChanged }
-        var combined = batch
-        var seen = Set(cards.map(\.id))
-        combined.cards = cards + batch.cards.filter { seen.insert($0.id).inserted }
-        combined.readCount += readCount
-        return combined
+        for card in batch.cards where seen.insert(Self.loadingID(card)).inserted { cards.append(card) }
+        readCount += batch.readCount
+        prefixDigest = batch.prefixDigest
+        theme = batch.theme
+        startOptions = batch.startOptions
+        more = batch.more
     }
 
     func stacks(query: String = "", draftStatus: (HomeCard) -> HomeDraftStatus? = { _ in nil }) -> [HomeStack] {
@@ -412,6 +469,9 @@ struct ResultPage: Codable, Sendable {
     var title: String?
     var folder: String?
     var messages: [String]?
+    var transcriptDigest: String?
+    var messageKeys: [String]?
+    var transcriptUnchanged: Bool?
     var lastMessage: String?
     var roles: [String]?
     var details: [MessageDetail?]?
@@ -434,6 +494,9 @@ struct ResultPage: Codable, Sendable {
     var revision: String?
     var more: Bool?
     var boardDigest: String?
+    var prefixDigest: String?
+    var prefixUnchanged: Bool?
+    var prefixMore: Bool?
     var pinnedOnly: Bool?
     var theme: MobileTheme?
     var tasks: [WorkTask]?
@@ -522,14 +585,31 @@ struct MarkdownBlock: Codable, Equatable, Sendable {
     let alt: String?
 }
 
-enum PilotError: Error { case invalidAddress, oversized, missingResponse, inactive }
+enum PilotError: Error, Equatable { case invalidAddress, oversized, missingResponse, emptyResponse, denied, inactive }
+
+protocol MobileConnection: AnyObject, Sendable {
+    func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)?) async throws -> ResultPage
+    func close() async
+    func isDirect() async throws -> Bool
+}
 
 /// One stream per operation. A broken stream does not imply that a write failed.
-actor Phone {
+actor Phone: MobileConnection {
     let client: TailcatClient
     init(address: String, identity: Identity) throws {
         guard let addr = TailcatAddress(rawValue: address), !(try addr.parse().relayHosts.isEmpty) else { throw PilotError.invalidAddress }
         client = try TailcatClient(address: addr, identity: identity, derpMapURL: URL(string: "none"))
+    }
+
+    func close() async { await client.close() }
+    func isDirect() async throws -> Bool { try await client.path().isDirect }
+
+    static func isRecoverableReadFailure(_ error: any Error) -> Bool {
+        switch error {
+        case TailcatError.closed, TailcatError.timeout, TailcatError.internalError, PilotError.emptyResponse: return true
+        case let partial as PartialWriteError: return isRecoverableReadFailure(partial.underlyingError)
+        default: return false
+        }
     }
 
     func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)? = nil) async throws -> ResultPage {
@@ -558,7 +638,7 @@ actor Phone {
                 reply.append(bytes)
             }
             await stream.close()
-            guard !reply.isEmpty else { throw PilotError.missingResponse }
+            guard !reply.isEmpty else { throw PilotError.emptyResponse }
             return try JSONDecoder().decode(ResultPage.self, from: reply)
         } catch {
             await stream.close()

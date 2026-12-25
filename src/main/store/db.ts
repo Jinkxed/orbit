@@ -6,7 +6,9 @@ import { NIGHT_GROUP_ID } from '../../shared/shifts'
 import type { Provider } from '../../shared/types'
 import { ensurePrivateDir } from '../fsAtomic'
 import { dbPath, orbitHome } from '../paths'
+import { migrateHoursCandidates } from './agentTurns'
 import { dropCard } from './board'
+import { prepareScopedMessageIndex } from './messageIndex'
 import { OBSERVE_ORDER } from './observeOrder'
 import { indexPluginReferences } from './pluginReferences'
 import { HOURS_WAITS_SINCE } from './settings'
@@ -200,7 +202,10 @@ export function migrate(db: DatabaseSync): void {
   if (hasTable(db, 'agent_background') && !columnNames(db, 'agent_background').has('timing')) {
     db.exec('DROP TABLE agent_background; DELETE FROM agent_turn_reads')
   }
-  db.exec(schema)
+  transaction(db, () => {
+    prepareScopedMessageIndex(db)
+    db.exec(schema)
+  })
   addMissingColumns(db, 'managed_attempts', [
     { column: 'failure', decl: 'TEXT' }, { column: 'provider', decl: 'TEXT' }, { column: 'model', decl: 'TEXT' },
   ])
@@ -225,6 +230,7 @@ export function migrate(db: DatabaseSync): void {
   addMissingColumns(db, 'agent_turn_reads', [
     { column: 'partial', decl: 'INTEGER NOT NULL DEFAULT 0' },
     { column: 'read_since', decl: 'INTEGER' },
+    { column: 'record_activity_at', decl: 'INTEGER' },
   ])
   addMissingColumns(db, 'agent_turns', [{ column: 'timing', decl: 'TEXT' }])
   addMissingColumns(db, 'weekly_hours', [{ column: 'version', decl: 'INTEGER' }, { column: 'capacity_ms', decl: 'INTEGER' }])
@@ -293,6 +299,7 @@ export function migrate(db: DatabaseSync): void {
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
   // they were sent to: here, not in the schema, as these columns came by addMissingColumns above.
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_ref)')
+  db.exec("CREATE INDEX IF NOT EXISTS idx_external_new_ref ON external_sessions(provider, native_ref) WHERE state = 'new'")
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_jobs ON external_sessions(provider) WHERE background_job_list IS NOT NULL')
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_todos_group ON todos(group_id)')
@@ -307,6 +314,7 @@ export function migrate(db: DatabaseSync): void {
       AND NOT EXISTS (SELECT 1 FROM external_sessions e WHERE e.run_id = r.id OR (e.provider = r.provider AND e.native_ref = r.native_ref))
       AND r.rowid = (SELECT max(r2.rowid) FROM runs r2 WHERE r2.provider = r.provider AND r2.native_ref = r.native_ref)`)
   dropCoworkEra(db)
+  migrateHoursCandidates(db)
 }
 
 /**

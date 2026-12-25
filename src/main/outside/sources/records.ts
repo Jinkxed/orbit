@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../../../shared/errors'
@@ -17,18 +18,40 @@ import {
 } from '../../store/scans'
 import { getSetting, setSetting } from '../../store/settings'
 import { exists, isMissing } from '../../fsErrors'
+import { isInside } from '../../paths'
 import { COMPRESSED_SUFFIX, isCompressedRecord, readLinesFrom, streamCompressedLines } from '../thread/tail'
-import type { SessionSource } from './types'
+import type { SessionRecordLookup, SessionSource } from './types'
 import type { SettingKey } from '../../../shared/settingKeys'
 
+export type RecordLookups = (source: SessionSource) => SessionRecordLookup
+
+/** Share each provider's lazy record discovery across the readers of this pass. */
+export function recordLookupsForPass(): RecordLookups {
+  const lookups = new Map<SessionSource, SessionRecordLookup>()
+  return (source) => {
+    let lookup = lookups.get(source)
+    if (!lookup) {
+      lookup = source.recordLookup?.() ?? { find: (ref) => source.recordPath(ref) }
+      lookups.set(source, lookup)
+    }
+    return lookup
+  }
+}
+
 /** A session's records as a scan of them finds them (sessionRecords). */
-export interface SessionRecords {
+interface LocatedRecord {
+  path: string
+  stats: Stats | null
+  blocked?: boolean
+}
+
+interface SessionRecords {
   /**
    * Its own record (the source's recordPath) then its subagents' (subRecords), each where it is (recordOnDisk) with its
    * size and mtime, read in parallel (null when they cannot be had: the read then finds out why); [] when it has none
    * yet, or none could be found.
    */
-  records: { path: string; size: number | null; mtimeMs: number | null }[]
+  records: LocatedRecord[]
   /** Paths a scan read before and keeps though they were not listed now: the subagent records a failed listing had. */
   kept: string[]
 }
@@ -38,8 +61,10 @@ export interface SessionRecords {
  * listing that fails is told to `failed` (why, as the log says it) and keeps the paths the scan read before (`scanned`,
  * besides an empty-path mark); a record lookup that fails is told and finds none.
  */
-export async function sessionRecords(
+async function sessionRecords(
   source: SessionSource,
+  lookup: SessionRecordLookup,
+  root: string | undefined,
   nativeRef: string,
   scanned: Iterable<string>,
   failed: (why: string) => void,
@@ -49,7 +74,7 @@ export async function sessionRecords(
   let paths: string[]
   let kept: string[] = []
   try {
-    const own = await source.recordPath(nativeRef)
+    const own = await lookup.find(nativeRef)
     paths = own ? [own] : []
     if (own && source.subRecords) {
       try {
@@ -63,7 +88,12 @@ export async function sessionRecords(
     failed(`reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
     paths = []
   }
-  const found = await Promise.all(paths.map(recordOnDisk))
+  const scoped = root === undefined ? paths : paths.filter((path) => isInside(root, path))
+  if (scoped.length < paths.length) {
+    failed(`a record for ${provider} session ${nativeRef} was outside its provider home`)
+    kept = [...scanned].filter((p) => p !== '')
+  }
+  const found = await Promise.all(scoped.map(locateRecord))
   // Two listed paths may be one file once found (a plain path listed beside the compressed record it became).
   const seen = new Set<string>()
   const records = found.filter((r) => !seen.has(r.path) && seen.add(r.path))
@@ -75,16 +105,43 @@ export async function sessionRecords(
  * compressed (COMPRESSED_SUFFIX) when that exists, else the path as given, with neither. Codex lists a thread by the
  * `.jsonl` path its state keeps even once it compressed the rollout to `.jsonl.zst`.
  */
-export async function recordOnDisk(path: string): Promise<SessionRecords['records'][number]> {
+export async function recordOnDisk(path: string): Promise<{ path: string; size: number | null; mtimeMs: number | null }> {
+  const record = await locateRecord(path)
+  return { path: record.path, size: record.stats?.size ?? null, mtimeMs: record.stats?.mtimeMs ?? null }
+}
+
+async function locateRecord(path: string): Promise<LocatedRecord> {
   for (const at of [path, path + COMPRESSED_SUFFIX]) {
     try {
-      const { size, mtimeMs } = await stat(at)
-      return { path: at, size, mtimeMs }
+      return { path: at, stats: await stat(at) }
     } catch (err) {
-      if (!isMissing(err)) break
+      if (!isMissing(err)) return { path, stats: null, blocked: true }
     }
   }
-  return { path, size: null, mtimeMs: null }
+  return { path, stats: null }
+}
+
+/** The reader state also identifies a Codex rollout before its next append. Older offsets lack that stamp. */
+interface RecordStamp {
+  file: string
+  size: number
+  mtime: number
+  ctime: number
+}
+type StampedReaderState = NonNullable<Scan['state']> & { rollout?: RecordStamp }
+const recordStamp = ({ dev, ino, birthtimeMs, size, mtimeMs, ctimeMs }: Stats): RecordStamp =>
+  ({ file: `${dev}:${ino}:${birthtimeMs}`, size, mtime: mtimeMs, ctime: ctimeMs })
+
+/** A growing plain rollout can keep the bytes we read. A replaced, shortened or moved record cannot. */
+function sameRecord(before: RecordStamp, now: RecordStamp, compressed: boolean): boolean {
+  return before.file === now.file &&
+    ((now.size === before.size && now.mtime === before.mtime && now.ctime === before.ctime) ||
+      (!compressed && now.size > before.size))
+}
+
+async function recordStillCurrent(path: string, before: RecordStamp): Promise<boolean> {
+  const now = await stat(path).catch(() => null)
+  return !!now && sameRecord(before, recordStamp(now), isCompressedRecord(path))
 }
 
 /** A scan left to be read again next pass (scanned_at 0): cut short, held, or deferred. */
@@ -156,6 +213,8 @@ export interface RecordRead<T> {
 
 /** The caller's knobs on a pass; each scan has its own defaults (RecordScanner). */
 export interface ScanOptions {
+  /** A watcher pass can share rollouts with observation and both record scans. */
+  recordLookups?: RecordLookups
   /** Sessions whose visible row data changed, including tickets linked to a different session. */
   updated?: SessionRef[]
   limit?: number
@@ -273,6 +332,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
   // A read starts only when the rest of the budget covers a step, or when nothing has been read yet this pass (so every
   // pass makes progress).
   const roomForStep = () => spent === 0 || budget - spent >= step
+  const lookupOf = opts.recordLookups ?? recordLookupsForPass()
   const named = opts.sessions?.filter((s) => byProvider.has(s.provider))
   for (const session of named ?? scanCandidates(db, table, opts.limit ?? scanner.limit, [...byProvider.keys()], now())) {
     // Stopped, or the pass's budget is spent: sessions not reached stay candidates, untouched. A named session is looked
@@ -283,9 +343,17 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     // a millisecond, so activity a record stamps in whole seconds (a Codex rollout) within this second is newer too.
     const at = Math.floor(now() / 1000) * 1000 - 1
     const scanned = new Map(scansOf(db, table, provider, nativeRef).map((s) => [s.path, s]))
-    const { records, kept } = await sessionRecords(byProvider.get(provider)!, nativeRef, scanned.keys(), fail, what)
+    const source = byProvider.get(provider)!
+    const lookup = lookupOf(source)
+    const root = lookup.root?.()
+    const { records, kept } = await sessionRecords(source, lookup, root, nativeRef, scanned.keys(), fail, what)
+    const homeChanged = () => root !== lookup.root?.()
     // Stopped while a session is read: nothing of it is written, so it stays a candidate as it was.
     if (stopped()) break
+    if (homeChanged()) {
+      fail(`the provider home changed while looking up records for ${provider} session ${nativeRef}`)
+      continue
+    }
     if (records.length === 0) {
       keepScans(db, table, provider, nativeRef, at)
       if (costShown(table, scanned, [])) {
@@ -302,13 +370,39 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
       const prior = scanned.get(path)
       scans.push({ path, scannedTo: prior?.scannedTo ?? 0, scannedAt: when, state: prior?.state })
     }
-    for (const { path, size, mtimeMs } of records) {
+    const own = root === undefined ? undefined : records[0]
+    const ownStamp = own?.stats?.isFile() ? recordStamp(own.stats) : undefined
+    const unavailable = (path: string) =>
+      fail(`reading ${what} from ${provider} session ${nativeRef} (${path}) failed: record is unavailable`)
+    const keepPrevious = (retry: boolean) => {
+      keepScans(db, table, provider, nativeRef, retry ? 0 : at)
+      if (table === 'usage_scans' && (scanned.size === 0 || readAgain(scanned.values()) !== retry)) {
+        changed = true
+        opts.updated?.push(session)
+      }
+    }
+    if (own && !ownStamp) {
+      unavailable(own.path)
+      keepPrevious(!own.stats && !own.blocked)
+      continue
+    }
+    let ownReadFailed = false
+    let retry = false
+    for (const { path, stats } of records) {
       if (stopped()) return changed
-      const prior = scanned.get(path)
+      const stamp = path === own?.path ? ownStamp : undefined
+      const old = scanned.get(path)
+      const oldStamp = (old?.state as StampedReaderState | undefined)?.rollout
       const compressed = isCompressedRecord(path)
+      const prior = stamp && oldStamp && !sameRecord(oldStamp, stamp, compressed) ? undefined : old
+      const size = stats?.size ?? null
+      const mtimeMs = stats?.mtimeMs ?? null
       // Nothing written past where it was read to: marked read without opening it, as a read of nothing would be, and
       // whatever the budget has left, as a read of nothing spends none of it.
-      if (compressed ? readThrough(prior, mtimeMs) : size === (prior?.scannedTo ?? 0)) stay(path, at)
+      if (prior === old && (compressed ? readThrough(prior, mtimeMs) : size === (prior?.scannedTo ?? 0))) {
+        const state: StampedReaderState | undefined = stamp ? { ...prior?.state, rollout: stamp } : prior?.state
+        scans.push({ path, scannedTo: prior?.scannedTo ?? 0, scannedAt: at, state })
+      }
       // A compressed record, read whole once started, starts as a plain read does: its size on disk says too little of
       // what it holds decompressed to weigh it by, and holding it to that would starve it behind a record read first.
       else if (!roomForStep()) stay(path, 0)
@@ -317,19 +411,42 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
           // A compressed record is read from its start with no prior, so what it was read to use before is reset.
           const pass = { step, room: spent === 0 ? Infinity : budget - spent, now, stopped }
           const read = await scanner.read(session, path, compressed ? undefined : prior, pass)
-          if (!read) stay(path, at)
-          else {
+          if (read) {
             spent += read.bytes
-            scans.push({ path, scannedTo: read.next, scannedAt: read.again ? 0 : at, state: read.state })
+            const state: StampedReaderState | undefined = stamp ? { ...read.state, rollout: stamp } : read.state
+            scans.push({ path, scannedTo: read.next, scannedAt: read.again ? 0 : at, state })
             finds.push({ path, found: read.found })
+            continue
+          }
+          if (stamp) {
+            unavailable(path)
+            retry = true
           }
         } catch (err) {
           fail(`reading ${what} from ${provider} session ${nativeRef} (${path}) failed: ${errorMessage(err)}`)
-          stay(path, at)
         }
+        if (stamp) {
+          ownReadFailed = true
+          break
+        }
+        stay(path, at)
       }
     }
+    if (own && ownStamp && !ownReadFailed && !await recordStillCurrent(own.path, ownStamp)) {
+      ownReadFailed = true
+      retry = true
+      fail(`a record changed while reading ${what} from ${provider} session ${nativeRef}`)
+    }
     if (stopped()) break
+    if (homeChanged()) {
+      fail(`the provider home changed while reading ${what} from ${provider} session ${nativeRef}`)
+      continue
+    }
+    if (ownReadFailed) {
+      // Keep the old paths and offsets together when the selected rollout could not be verified.
+      keepPrevious(retry)
+      continue
+    }
     const listed = records.map((r) => r.path)
     // Subagent records that could not be listed: kept where they were but marked read now, so a listing that keeps
     // failing waits for the session to move instead of putting it back in line (and logging) every pass. One still to

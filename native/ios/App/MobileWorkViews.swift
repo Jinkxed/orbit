@@ -10,6 +10,7 @@ struct MobileWorkView: View {
     let showSettings: () -> Void
 
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.scenePhase) private var phase
     @Environment(\.orbitTheme) private var theme
     @State private var offset = 0
     @State private var response: ResultPage?
@@ -100,8 +101,8 @@ struct MobileWorkView: View {
                 }
             }
         }
-        .task(id: enabled ? page : nil) {
-            guard enabled else { return }
+        .task(id: enabled && phase == .active ? page : nil) {
+            guard enabled, phase == .active else { return }
             let shown = page
             while !Task.isCancelled {
                 await read(shown)
@@ -123,16 +124,19 @@ struct MobileWorkView: View {
     }
 
     private func read(_ shown: Page) async {
-        guard !device.session.busy, shown == page else { return }
+        guard phase == .active, device.destination == tab, device.threadID == nil,
+              !device.recovering, !device.session.busy, shown == page else { return }
         let version = UUID()
         requestVersion = version
         let request = Request(action: "work", offset: shown.offset == 0 ? nil : shown.offset, workSection: shown.section.rawValue)
         do {
-            let result = try await device.mobileRead(request) { requestVersion == version && page == shown }
+            let result = try await device.mobileRead(request) {
+                requestVersion == version && page == shown && device.destination == tab && device.threadID == nil
+            }
             guard requestVersion == version, page == shown else { return }
             response = result
         } catch {
-            guard !Task.isCancelled, requestVersion == version, page == shown else { return }
+            guard !Task.isCancelled, !device.recovering, requestVersion == version, page == shown else { return }
             response = ResultPage(status: "failed")
         }
     }

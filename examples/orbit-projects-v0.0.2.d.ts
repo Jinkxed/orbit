@@ -17,7 +17,7 @@ export type CardChanges = { reset: Snapshot } | {
   identity: Identity
   revision: number
   changed: Snapshot['families']
-  /** When supplied, replace the root order, dropping any roots no longer present. */
+  /** Replace the root order, dropping omitted roots. Orbit decodes compact transport edits before this reply. */
   order?: string[]
 }
 export type Destination =

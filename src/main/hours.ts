@@ -122,7 +122,7 @@ export async function scanOutsideTurns(deps: {
     for (const { session: s, turns, blocks, readAgain, partial } of read) {
       upsertOutsideTurns(db, s.provider, s.nativeRef, turns)
       upsertBackground(db, s.provider, s.nativeRef, blocks)
-      if (!readAgain) markTurnsRead(db, s.provider, s.nativeRef, s.mark, partial, horizon)
+      if (!readAgain) markTurnsRead(db, s.provider, s.nativeRef, s.mark, partial, horizon, s.activity)
     }
     pruneAgentTurns(db, horizon)
   })

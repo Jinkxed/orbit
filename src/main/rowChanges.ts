@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { compareBoardRows, sessionRefKey } from '../shared/board'
 import type { ChangeEvent, OutsideRow } from '../shared/types'
+import { patchOrder } from '../shared/ordered'
 import { stmt } from './store/db'
 import { refsOfSessions } from './store/runs'
 import type { SessionRef } from './store/scans'
@@ -43,31 +44,83 @@ export function rowChanges(db: DatabaseSync, broadcast: (event: ChangeEvent) => 
 /** Collect ids until the first display consumer reads, even when their timers fire in different orders. */
 export function boardReader(list: (only?: 'outside' | 'runs', ids?: string[]) => OutsideRow[]) {
   let rows: OutsideRow[] | undefined
-  const runs = new Set<string>()
-  const outside = new Set<string>()
+  const index = { run: new Map<string, OutsideRow>(), outside: new Map<string, OutsideRow>() }
+  // One incremental consumer can settle after another consumer read the same changes.
+  let pending: { base: OutsideRow[]; removed: Set<OutsideRow>; added: Set<OutsideRow> } | undefined
+  // A keyed view may consume a row before anyone asks for its sorted position.
+  // Undefined is dirty, null is a verified deletion. Fold both into the index at read().
+  type Dirty = Map<string, OutsideRow | null | undefined>
+  const runs: Dirty = new Map()
+  const outside: Dirty = new Map()
   function changed(event: ChangeEvent) {
     if (!rows) return
     if (event.kind === 'sessions' && event.runIds) {
-      for (const id of event.runIds) runs.add(id)
-      for (const id of event.heartbeatIds ?? []) runs.add(id)
+      for (const id of event.runIds) runs.set(id, undefined)
+      for (const id of event.heartbeatIds ?? []) runs.set(id, undefined)
     } else if (event.kind === 'outside' && event.outsideIds) {
-      for (const id of event.outsideIds) outside.add(id)
+      for (const id of event.outsideIds) outside.set(id, undefined)
     } else if (event.kind === 'sessions' || event.kind === 'outside' || event.kind === 'dot') {
       rows = undefined
     }
   }
-  function read(fresh = false) {
-    if (fresh || !rows) rows = list()
-    else if (runs.size || outside.size) {
+  function named(kind: 'runs' | 'outside', ids: Iterable<string>) {
+    const dirty = kind === 'runs' ? runs : outside
+    const current = kind === 'runs' ? index.run : index.outside
+    const keys = [...ids]
+    if (!keys.length) return []
+    if (!rows || index.run.size + index.outside.size !== rows.length) read(true)
+    const missing = keys.filter(id => dirty.has(id) && dirty.get(id) === undefined)
+    if (missing.length) {
+      const fresh = list(kind, missing)
+      for (const id of missing) dirty.set(id, null)
+      for (const row of fresh) dirty.set(row.id, row)
+    }
+    const result: OutsideRow[] = []
+    for (const id of keys) {
+      const row = dirty.has(id) ? dirty.get(id) : current.get(id)
+      if (row) result.push(row)
+    }
+    return result
+  }
+  function read(fresh = false): OutsideRow[] {
+    if (fresh || !rows) {
+      rows = list()
+      pending = undefined
+      index.run.clear()
+      index.outside.clear()
+      for (const row of rows) index[row.kind].set(row.id, row)
+    } else if (runs.size || outside.size) {
+      if (index.run.size + index.outside.size !== rows.length) return read(true)
       const patch = [
-        ...(outside.size ? list('outside', [...outside]) : []),
-        ...(runs.size ? list('runs', [...runs]) : []),
+        ...named('outside', outside.keys()),
+        ...named('runs', runs.keys()),
       ]
-      rows = rows.filter(r => !(r.kind === 'run' ? runs : outside).has(r.id)).concat(patch).sort(compareBoardRows)
+      const removed = new Set<OutsideRow>()
+      for (const [ids, byId] of [[runs, index.run], [outside, index.outside]] as const) {
+        for (const id of ids.keys()) {
+          const row = byId.get(id)
+          if (row) removed.add(row)
+        }
+      }
+      for (const row of removed) {
+        index[row.kind].delete(row.id)
+        if (pending && !pending.added.delete(row)) pending.removed.add(row)
+      }
+      for (const row of patch) {
+        index[row.kind].set(row.id, row)
+        pending?.added.add(row)
+      }
+      rows = patchOrder(rows, removed, patch, compareBoardRows)
     }
     runs.clear()
     outside.clear()
     return rows
   }
-  return { changed, read }
+  function readChanges(previous?: OutsideRow[]) {
+    const snapshot = read()
+    const delta = pending && previous === pending.base ? pending : undefined
+    pending = { base: snapshot, removed: new Set(), added: new Set() }
+    return { snapshot, delta }
+  }
+  return { changed, read, readChanges, named, invalidate() { rows = undefined } }
 }

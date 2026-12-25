@@ -172,35 +172,81 @@ export function mobileAnswer(prompt: NonNullable<ReturnType<typeof mobilePrompt>
   }
 }
 
-type QueuedFollowUp = { receipt: string; start: number }
-const queues = new WeakMap<DatabaseSync, Map<string, QueuedFollowUp>>()
-export const queuedFor = (db: DatabaseSync, runId: string) => queues.get(db)?.get(runId)?.receipt
+interface QueuedFollowUp {
+  receipt: string
+  start: number
+  deadline: number
+  wake(): void
+}
+interface Queue {
+  waiting: Map<string, QueuedFollowUp>
+  alarm?: NodeJS.Timeout
+  at?: number
+}
+const queues = new WeakMap<DatabaseSync, Queue>()
+export const queuedFor = (db: DatabaseSync, runId: string) => queues.get(db)?.waiting.get(runId)?.receipt
+
+// One expiry alarm per host. Normal progress comes from named run changes.
+function arm(queue: Queue) {
+  let at = Infinity
+  for (const { deadline } of queue.waiting.values()) at = Math.min(at, deadline)
+  if (queue.at === at) return
+  clearTimeout(queue.alarm)
+  queue.at = at
+  if (at === Infinity) return
+  queue.alarm = setTimeout(() => {
+    queue.at = undefined
+    const now = Date.now()
+    for (const entry of queue.waiting.values()) if (entry.deadline <= now) entry.wake()
+    if (now < at) arm(queue)
+  }, Math.max(0, at - Date.now())).unref()
+}
+
+export function wakeFollowUps(db: DatabaseSync, ids?: readonly string[]) {
+  const waiting = queues.get(db)?.waiting
+  if (!waiting?.size) return
+  if (ids) for (const id of ids) waiting.get(id)?.wake()
+  else for (const entry of waiting.values()) entry.wake()
+}
 
 export function dropQueuedFollowUp(db: DatabaseSync, runId: string, start: number) {
-  const waiting = queues.get(db)
-  const queued = waiting?.get(runId)
-  if (queued?.start !== start) return
+  const queue = queues.get(db)
+  const queued = queue?.waiting.get(runId)
+  if (!queue || queued?.start !== start) return
   const dropped = stmt(db, "UPDATE mobile_receipts SET status = 'dropped' WHERE id = ? AND status = 'queued'").run(queued.receipt)
-  if (dropped.changes) waiting?.delete(runId)
+  if (dropped.changes) {
+    queue.waiting.delete(runId)
+    arm(queue)
+  }
 }
 
 export function dropWaitingFollowUps(db: DatabaseSync) {
-  for (const [id, entry] of queues.get(db) ?? []) dropQueuedFollowUp(db, id, entry.start)
+  for (const [id, entry] of queues.get(db)?.waiting ?? []) dropQueuedFollowUp(db, id, entry.start)
 }
 
 export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, start: number,
   active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: DeliveryGuard) => Promise<boolean>) {
   const { db, supervisor } = deps
-  const waiting = queues.get(db) ?? new Map<string, QueuedFollowUp>()
-  queues.set(db, waiting)
-  const entry = { receipt, start }
-  waiting.set(runId, entry)
+  const queue: Queue = queues.get(db) ?? { waiting: new Map() }
+  queues.set(db, queue)
+  const { waiting } = queue
   const deadline = Date.now() + 30 * 60_000
+  let scheduled = false
+  let sending = false
+  const entry = { receipt, start, deadline, wake() {
+    if (scheduled || sending) return
+    scheduled = true
+    setImmediate(() => {
+      scheduled = false
+      void tick()
+    })
+  } }
   const update = (status: string) => stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, receipt)
-  const finish = (status: string) => {
+  const finish = (status?: string) => {
     if (waiting.get(runId) !== entry) return
     waiting.delete(runId)
-    if (active()) update(status)
+    arm(queue)
+    if (status && active()) update(status)
   }
   const tick = async () => {
     if (waiting.get(runId) !== entry) return
@@ -211,10 +257,10 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
       if (events.start !== start || events.sent > start || events.failed > start ||
           (run.status !== 'running' && run.status !== 'idle')) return finish('dropped')
       if (run.status !== 'idle' || events.end <= start || supervisor.folderChangeBusy(runId) ||
-          openDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) {
-        setTimeout(() => void tick(), 500).unref()
-        return
-      }
+          openDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) return
+      sending = true
+      entry.deadline = Infinity
+      arm(queue)
       const guard: DeliveryGuard = dispatch => {
         if (waiting.get(runId) !== entry || Date.now() >= deadline || !current()) throw new DeliveryCancelledError('Queued follow-up expired or access changed')
         const latest = turnEvents(db, runId)
@@ -227,8 +273,10 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
       }
       finish(await send(run, guard) ? 'accepted' : 'dropped')
     } catch {
-      if (waiting.get(runId) === entry) waiting.delete(runId) // Keep a reserved receipt unknown.
+      finish() // Keep a reserved receipt unknown.
     }
   }
-  setTimeout(() => void tick(), 500).unref()
+  waiting.set(runId, entry)
+  arm(queue)
+  entry.wake() // Check once after registration in case completion raced the enqueue.
 }

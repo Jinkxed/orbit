@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS external_sessions (
   -- Background jobs (shells, subagents) its record showed started and not yet ended when last read, as JSON (a
   -- BackgroundJob list); null: none. The count is its length. (Databases from before keep an unused background_jobs.)
   background_job_list TEXT,
+  hours_job_at INTEGER, -- Latest job activity used by the hours scan's horizon index.
   -- While its record's last turn runs: that turn's latest step (its newest tool call, else a line of its text) as JSON
   -- (a SessionStep), as last read; null otherwise. Read for a tracked session and a filed one Orbit only observes.
   session_step TEXT,
@@ -253,15 +254,15 @@ CREATE TABLE IF NOT EXISTS agent_waits (
   PRIMARY KEY (worker, source, started_at)
 );
 
--- The activity (epoch ms) each outside session's turns were last read into agent_turns at: the hours scan reads a
--- session again only once its activity moves past it. It is also the last known activity that ends a turn left open once
--- its session goes quiet, when the session's listing is gone.
+-- The activity (epoch ms) through which the hours scan read the session, including its jobs.
+-- The record's own clock is kept separately to discover late parent events and close quiet open turns.
 CREATE TABLE IF NOT EXISTS agent_turn_reads (
   provider TEXT NOT NULL,
   native_ref TEXT NOT NULL,
   activity INTEGER NOT NULL,
   partial INTEGER NOT NULL DEFAULT 0,
   read_since INTEGER, -- Earliest requested time. A null legacy mark needs the longer history.
+  record_activity_at INTEGER, -- Parent clock at the read, independent of child activity.
   PRIMARY KEY (provider, native_ref)
 );
 
@@ -710,8 +711,23 @@ CREATE TABLE IF NOT EXISTS session_notices (
 -- Like mobile history, the message index keys the append-only event log by rowid.
 -- Older events are indexed in resumable batches. The first message remains in the session index too.
 CREATE VIRTUAL TABLE IF NOT EXISTS message_search_fts USING fts5(
-  text, content = '', contentless_delete = 1, tokenize = 'trigram'
+  text, scope, content = '', contentless_delete = 1, tokenize = 'trigram'
 );
+
+-- A stable token per indexed run. Keep the current folder here so a move updates one row.
+-- last_id is an upper bound on any indexed hit in the run and orders folder searches.
+CREATE TABLE IF NOT EXISTS message_search_runs (
+  key INTEGER PRIMARY KEY,
+  run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+  folder TEXT,
+  last_id INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_search_folder ON message_search_runs(folder, last_id DESC);
+
+CREATE TRIGGER IF NOT EXISTS message_search_run_move AFTER UPDATE OF folder ON runs
+WHEN old.folder IS NOT new.folder BEGIN
+  UPDATE message_search_runs SET folder = rtrim(nullif(new.folder, ''), '/') WHERE run_id = new.id;
+END;
 
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.
 -- session_search_index is the keyed content table the triggers keep in step, session_search_fts indexes its text and follows it by rowid, and ensureSessionIndex (sessionIndex.ts) refills
@@ -812,8 +828,8 @@ CREATE TRIGGER session_search_run_ins AFTER INSERT ON runs BEGIN
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'run' AND ref_id = new.id;
 END;
 DROP TRIGGER IF EXISTS session_search_run_upd;
-CREATE TRIGGER session_search_run_upd AFTER UPDATE OF generated_title, native_ref ON runs
-WHEN old.generated_title IS NOT new.generated_title OR old.native_ref IS NOT new.native_ref BEGIN
+CREATE TRIGGER session_search_run_upd AFTER UPDATE OF generated_title, native_ref, folder ON runs
+WHEN old.generated_title IS NOT new.generated_title OR old.native_ref IS NOT new.native_ref OR old.folder IS NOT new.folder BEGIN
   DELETE FROM session_search_index WHERE kind = 'run' AND ref_id = old.id;
   INSERT INTO session_search_index (kind, ref_id, text) SELECT * FROM session_search_rows WHERE kind = 'run' AND ref_id = new.id;
 END;

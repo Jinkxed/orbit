@@ -77,7 +77,7 @@ export function reconcileRun(stored: StoredTurn, history: ProviderHistory | null
  * deadline may not cover connecting). The provider's start has no time limit: this waits on it at most as long again,
  * then rejects saying it is still starting. A throw or a timeout rejects; the caller leaves the run interrupted.
  */
-export async function readHistoryCapped(adapter: ProviderAdapter, nativeRef: string, signal?: AbortSignal, through?: string | number): Promise<ProviderHistory | null> {
+export async function readHistoryCapped(adapter: Pick<ProviderAdapter, 'connected' | 'readHistory'>, nativeRef: string, signal?: AbortSignal, through?: string | number): Promise<ProviderHistory | null> {
   signal?.throwIfAborted()
   if (!(await unlessAborted(connectedWithin(adapter, HISTORY_READ_TIMEOUT_MS), signal))) throw new Error(`the provider was still starting after ${HISTORY_READ_TIMEOUT_MS} ms`)
   const timeout = new AbortController()
@@ -91,7 +91,7 @@ export async function readHistoryCapped(adapter: ProviderAdapter, nativeRef: str
  * Whether the adapter's provider is connected within `ms` (an adapter with no connection always is): false while it is
  * still starting, its start going on with no time limit of its own; a start that failed rejects with its failure.
  */
-export async function connectedWithin(adapter: ProviderAdapter, ms: number): Promise<boolean> {
+export async function connectedWithin(adapter: Pick<ProviderAdapter, 'connected'>, ms: number): Promise<boolean> {
   const up = adapter.connected?.()
   if (!up) return true
   if (!(await waitAtMost(up, ms))) return false

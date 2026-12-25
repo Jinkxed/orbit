@@ -4,10 +4,10 @@ import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord } from '../../shared/guards'
 import { defaultEffort, effortsFor, listedModels, visibleChoice } from '../../shared/models'
-import { activityAt, familyMembers, isLive, markHolds, rowTitle } from '../../shared/outside'
-import { isActive, NEEDS_YOU_LABEL, runWaitingReason } from '../../shared/status'
+import { activityAt, familyMembers, isLive, markHolds, nextPlacementChange, rowTitle } from '../../shared/outside'
+import { backgroundSnapshot, isActive, NEEDS_YOU_LABEL, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
-import { CLI_PROVIDERS, type Provider, type Run } from '../../shared/types'
+import { CLI_PROVIDERS, type OutsideRow, type Provider, type Run } from '../../shared/types'
 import { boardRows, boardRunTitle, firstLine, runActivity, runRows } from '../outside/file'
 import { heldOnBoard, startSession } from '../sessions'
 import { boardLayout, boardRevision, setPinned } from '../store/board'
@@ -15,11 +15,13 @@ import { stmt } from '../store/db'
 import { externalSessionsOfRuns, RUN_SESSION_JOIN, type ExternalSession } from '../store/external'
 import { getRun, listBoardRuns, listOpenPendingForRun, runDoneMark, type BoardRun } from '../store/runs'
 import { getSetting } from '../store/settings'
-import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState } from './explore'
+import { sessionTicketsRevision } from '../store/tickets'
+import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState, type SearchSession } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
 import { mobileModelVisibility } from './controls'
 import { mobileTheme } from './theme'
+import { transcriptWindow } from './transcript'
 import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
 import { mobileTickets } from './tickets'
 import { mobileWork } from './work'
@@ -32,8 +34,14 @@ const unavailable = { status: 'unavailable' }
 
 // A card can move between columns or groups without changing its identity. A
 // replaced conversation or project must never receive its predecessor's draft.
+const cardIds = new WeakMap<Run, string>()
 function cardId(run: Run) {
-  return run.id + ':' + digest([run.provider, run.nativeRef, run.folder])
+  let id = cardIds.get(run)
+  if (id === undefined) {
+    id = run.id + ':' + digest([run.provider, run.nativeRef, run.folder])
+    cardIds.set(run, id)
+  }
+  return id
 }
 
 // A truncated label must still decode as a Swift string.
@@ -64,10 +72,9 @@ function choices(deps: MobileDeps) {
   return { options, models, revision: digest([models, permissions]) }
 }
 
-function projects(deps: MobileDeps, runs: Run[]) {
+function projects(deps: MobileDeps, runs: Run[], saved = getSetting(deps.db, 'composer.folder')) {
   const folders = new Set<string>()
   for (const run of runs) if (!isScratchName(basename(run.folder))) folders.add(run.folder)
-  const saved = getSetting(deps.db, 'composer.folder')
   const list = [...folders, SCRATCH].sort((a, b) => Number(b === saved) - Number(a === saved))
   const recent = list.slice(0, 16)
   if (!recent.includes(SCRATCH)) recent.push(SCRATCH)
@@ -76,21 +83,73 @@ function projects(deps: MobileDeps, runs: Run[]) {
   }))
 }
 
+function visibleProviders(deps: MobileDeps) {
+  return CLI_PROVIDERS.filter(provider => deps.providerShown?.(provider) !== false)
+}
+
 function canShow(deps: MobileDeps) {
-  const visible = new Set<Provider>(CLI_PROVIDERS.filter(provider => deps.providerShown?.(provider) !== false))
+  const visible = new Set<Provider>(visibleProviders(deps))
   return (run: Run, own: ExternalSession | null) =>
     targetOf(run, true) && visible.has(run.provider) && !heldOnBoard(deps, run, own)
 }
 
-// Recheck provider visibility and live ownership on every display read, before grouping or counting.
-// Actions (including pin generations and project selection) always go through eligible below.
-function display(deps: MobileDeps, includeDone = false) {
+type DisplayRun = Pick<BoardRun, 'run' | 'parentRef' | 'instruction' | 'waitingReason' | 'doneAt' | 'doneRevision'>
+type Display = {
+  runs: DisplayRun[]
+  rows: () => OutsideRow[]
+  layout: () => ReturnType<typeof boardLayout>
+  allRows: () => OutsideRow[]
+  sourceRows?: OutsideRow[]
+}
+
+function sameMembers(a: Set<string>, b: Set<string>) {
+  if (a.size !== b.size) return false
+  for (const id of a) if (!b.has(id)) return false
+  return true
+}
+
+/** One connection shares eligible rows between Home, search and status. Holders with no snapshot are read each time. */
+export function mobileDisplay(deps: MobileDeps) {
   const board = deps.displayBoard
-  if (!board) return freshView(deps, includeDone)
-  const snapshot = board.home(includeDone)
-  const show = canShow(deps)
-  const runs = snapshot.entries.filter(({ run, own }) => show(run, own))
-  return { runs, rows: () => runs.map(entry => entry.row), layout: board.layout, allRows: snapshot.allRows }
+  type Entries = ReturnType<NonNullable<MobileDeps['displayBoard']>['home']>['entries']
+  type Holders = NonNullable<Parameters<typeof heldOnBoard>[3]>
+  type Cached = { entries: Entries; providers: string; holders?: Holders; runs: Entries; eligible: WeakMap<Entries[number], boolean>; view: Display }
+  const cache: [Cached?, Cached?] = []
+  return (includeDone = false): Display => {
+    if (!board) return freshView(deps, includeDone)
+    const snapshot = board.home(includeDone)
+    const visible = new Set<Provider>(visibleProviders(deps))
+    const providers = [...visible].join(',')
+    const current = deps.supervisor.boardHolders?.()
+    const waiting = deps.held ? deps.held.boardWaiting?.() : new Set<string>()
+    const holders = current && waiting && { ...current, replies: waiting }
+    const before = cache[Number(includeDone)]
+    const previous = before?.holders
+    const sameHolders = !!previous && !!holders && sameMembers(previous.terminals, holders.terminals) &&
+      sameMembers(previous.codex, holders.codex) && sameMembers(previous.replies, holders.replies)
+    const sameScope = !!before && providers === before.providers && sameHolders
+    const eligible = sameScope ? before.eligible : new WeakMap<Entries[number], boolean>()
+    let runs = sameScope && snapshot.entries === before.entries ? before.runs : snapshot.entries.filter(entry => {
+      const saved = eligible.get(entry)
+      if (saved !== undefined) return saved
+      const { run, own } = entry
+      const show = !!targetOf(run, true) && visible.has(run.provider) && !heldOnBoard(deps, run, own, holders)
+      eligible.set(entry, show)
+      return show
+    })
+    // An unrelated outside row or holder may change without affecting phone eligibility.
+    if (before && runs !== before.runs && runs.length === before.runs.length &&
+        runs.every((entry, index) => entry === before.runs[index])) runs = before.runs
+    const view = before?.runs === runs && before.view.sourceRows === snapshot.sourceRows ? before.view : {
+      runs,
+      rows: () => runs.map(entry => entry.row),
+      layout: board.layout,
+      allRows: snapshot.allRows,
+      sourceRows: snapshot.sourceRows,
+    }
+    cache[Number(includeDone)] = { entries: snapshot.entries, providers, holders, runs, eligible, view }
+    return view
+  }
 }
 
 function freshView(deps: MobileDeps, includeDone = false) {
@@ -122,45 +181,16 @@ function mobileState(run: Run, waiting: boolean): MobileState {
 }
 
 export function mobileSummary(deps: MobileDeps) {
-  return display(deps).runs.map(({ run, waitingReason }) => ({
-    session: cardId(run), state: mobileState(run, !!waitingReason),
+  return summaryCards(mobileDisplay(deps)().runs).map(({ session, state }) => ({ session, state }))
+}
+
+export function summaryCards(runs: DisplayRun[]) {
+  return runs.map(entry => ({
+    entry, session: cardId(entry.run), state: mobileState(entry.run, !!entry.waitingReason),
   }))
 }
 
-// A provider start or a new send begins a turn. Taking the first end in
-// that turn keeps duplicate end events from changing its identity or time.
-export function mobileSummaryEvent({ db }: MobileDeps, session: string, state: MobileState) {
-  // A working snapshot establishes visibility only. It never generates an alert.
-  if (state === 'working') return { identity: null }
-  const runId = session.split(':')[0]!
-  const turn = stmt(db, `SELECT coalesce((
-      SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'message' AND seq > started
-        AND json_extract(payload, '$.role') = 'user'
-        AND json_extract(payload, '$.historical') IS NULL AND json_extract(payload, '$.steer') IS NULL
-    ), started) AS seq FROM (
-      SELECT coalesce(max(seq), 0) AS started FROM events WHERE run_id = ?1 AND type = 'turn.started'
-    )`).get(runId)?.seq
-  if (state === 'needsYou') {
-    const open = stmt(db, `SELECT id, created_at FROM pending_requests WHERE run_id = ? AND state = 'open'
-      ORDER BY created_at DESC, rowid DESC`).all(runId)
-    return { identity: [turn, open[0]], open: open.map(row => JSON.stringify([turn, row.id, row.created_at])) }
-  }
-
-  const failure = state === 'failed' ? stmt(db, 'SELECT status, ended_at FROM runs WHERE id = ?').get(runId) : undefined
-  if (failure?.status === 'interrupted') return { identity: [turn, 'interrupted'] }
-
-  const end = stmt(db, `SELECT seq, coalesce(
-      CAST(round(unixepoch(json_extract(payload, '$.completedAt'), 'subsec') * 1000) AS INTEGER),
-      CASE WHEN json_extract(payload, '$.replayed') IS NULL THEN at END
-    ) AS at FROM events WHERE run_id = ? AND type = ? AND seq > ? ORDER BY seq LIMIT 1`)
-    .get(runId, state === 'idle' ? 'turn.completed' : 'run.failed', turn ?? 0)
-  // A launch or delivery can fail directly in Orbit. Use its recorded failure
-  // time only if there was no provider end. A replay with unknown time stays unknown.
-  const at = end ? end.at : failure?.ended_at
-  return { identity: [turn, end?.seq ?? failure?.ended_at], at: typeof at === 'number' ? at : undefined }
-}
-
-function searchSessions(entries: BoardRun[]) {
+function searchSessions(entries: DisplayRun[]): SearchSession[] {
   return entries.map(({ run, instruction, waitingReason }) => {
     const scratch = isScratchName(basename(run.folder))
     return {
@@ -169,32 +199,87 @@ function searchSessions(entries: BoardRun[]) {
       folder: scratch ? 'Scratch' : excerpt(basename(run.folder), 100),
       state: mobileState(run, !!waitingReason),
     }
-  })
+  }).sort((a, b) => a.session < b.session ? -1 : a.session > b.session ? 1 : 0)
+}
+
+export type MobileSearchScope = {
+  sessions: SearchSession[]
+  grant: string
+  current: () => boolean
+  canRead: (session: string) => boolean
+}
+
+function searchScope(
+  deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, runs: DisplayRun[], connection: string,
+  includeDone: boolean, active: () => boolean,
+): MobileSearchScope {
+  const revision = deps.controlRevision?.()
+  const sessions = searchSessions(runs)
+  return {
+    sessions,
+    grant: digest([connection, revision, includeDone]),
+    current: () => active() && !!deps.interactive?.() && deps.controlRevision?.() === revision &&
+      (!deps.displayBoard || display(includeDone).runs === runs),
+    canRead: session => {
+      const run = getRun(deps.db, session.split(':')[0]!)
+      const target = run && targetOf(run, true)
+      return !!(run && target && cardId(run) === session && selected(deps, target, run, true, includeDone))
+    },
+  }
 }
 
 type CompletionFor = (run: Run, mark: Pick<BoardRun, 'doneAt' | 'doneRevision'>) => SessionCompletion
 
+type PinVersion = readonly [string, number | undefined]
+
+function cardWire(
+  row: OutsideRow, run: Run, placement: ReturnType<typeof familyMembers>[number]['placement'],
+  { session, rootId, parentTitle, parentRef, differentFolder, label, pinned, priorityRequest, completion, pin }:
+  { session: string; rootId?: string; parentTitle?: string; parentRef: string | null; differentFolder: boolean; label?: string;
+    pinned: boolean; priorityRequest?: boolean; completion?: SessionCompletion; pin?: { generation: string; pinned: boolean; group?: string } },
+) {
+  const startedAt = isLive(placement) ? Date.parse(row.step?.startedAt ?? '') : NaN
+  return {
+    session, parent: rootId, parentTitle, sideSession: parentRef ? true : undefined,
+    differentFolder: differentFolder ? true : undefined,
+    section: sections[placement.column], pinned, pin, completion,
+    provider: row.route ?? row.provider, startedByManagedAgent: row.startedByManagedAgent, priorityRequest,
+    unseen: placement.column === 'recent' && placement.unseen ? true : undefined,
+    workingSince: Number.isFinite(startedAt) ? startedAt : undefined,
+    title: boardLabel(rowTitle(row), 140),
+    folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
+    group: label === undefined ? undefined : boardLabel(label, 80),
+    detail: row.managedReview ? 'Review on Mac' : placement.reason ? NEEDS_YOU_LABEL[placement.reason] : '',
+  }
+}
+
+type FormattedCard = { inputs: readonly unknown[]; wire: ReturnType<typeof cardWire> }
+
 // Home flattens desktop groups and pages individual rows. Hold Working places by the
 // family the phone displays, even if a different child is now its first working row.
-type HomeOrder = { pinnedOnly: boolean; places: Map<string, number> }
+type HomeOrder = { pinnedOnly: boolean; places: Map<string, number>; cards: Map<string, FormattedCard> }
 
-function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completionFor?: CompletionFor, order?: HomeOrder) {
+function homeCards(deps: MobileDeps, view: Display, completionFor?: CompletionFor, order?: HomeOrder,
+  layout = view.layout(), now = Date.now(), onRows?: (rows: OutsideRow[], outside?: true) => void) {
   const byId = new Map(view.runs.map(entry => [entry.run.id, entry]))
-  const layout = view.layout()
   const rows = view.rows()
-  const now = Date.now()
+  onRows?.(rows)
   const families = boardFamilies(rows, layout, now)
   // Only a grouped side session whose parent is absent on the phone needs
   // desktop placement. A folded row must never change its former group's pin.
   let folded: Set<string> | undefined
   function foldedOnMac(key: string) {
-    folded ??= new Set(boardFamilies(view.allRows(), layout, now)
-      .flatMap(family => family.children.map(child => child.row.cardKey)))
+    if (!folded) {
+      const rows = view.allRows()
+      onRows?.(rows, true)
+      folded = new Set(boardFamilies(rows, layout, now).flatMap(family => family.children.map(child => child.row.cardKey)))
+    }
     return folded.has(key)
   }
   const lanes = Object.values(sections)
   const pins = new Set(layout.pinned)
-  const version = deps.interactive?.() ? [boardRevision(deps.db), deps.controlRevision?.()] : undefined
+  const version: PinVersion | undefined = deps.interactive?.() ? [boardRevision(deps.db), deps.controlRevision?.()] : undefined
+  const formatted = new Map<string, FormattedCard>()
   const cards = arrangeBoard(families, layout)
     .flatMap(card => {
       const first = sessionToOpen(card)
@@ -246,25 +331,26 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
           // A side session can be a top-level row on the phone. Keep its direct pin
           // even when its parent disappears, and honor existing card or group pins.
           const key = !isRoot || pins.has(direct) || (parentRef && group === undefined) ? direct : card.key
-          const pin = version && {
-            generation: digest([version, session, key, card.key, isRoot]),
-            pinned: pins.has(key),
-            ...(key === card.key && group !== undefined ? { group } : {}),
+          const directlyPinned = pins.has(direct)
+          const pinned = familyPinned || directlyPinned
+          const pinTarget = pins.has(key)
+          const inputs = [row, run, rootId, root.folder, parentRef, parentTitle, label, pinned, priorityRequest, completion?.generation,
+            completion?.family?.generation, placement.column, placement.unseen, placement.reason, isLive(placement),
+            version?.[0], version?.[1], key, card.key, pinTarget, group]
+          let cached = order?.cards.get(session)
+          if (!cached || !inputs.every((value, i) => value === cached!.inputs[i])) {
+            const pin = version && {
+              generation: digest([version, session, key, card.key, isRoot]),
+              pinned: pinTarget,
+              ...(key === card.key && group !== undefined ? { group } : {}),
+            }
+            cached = { inputs, wire: cardWire(row, run, placement, {
+              session, rootId: isRoot ? undefined : rootId, parentTitle, parentRef, differentFolder: run.folder !== root.folder,
+              label, pinned, pin, completion, priorityRequest,
+            }) }
           }
-          const startedAt = isLive(placement) ? Date.parse(row.step?.startedAt ?? '') : NaN
-          const wire = {
-            session, parent: isRoot ? undefined : rootId,
-            parentTitle, sideSession: parentRef ? true : undefined,
-            differentFolder: run.folder !== root.folder ? true : undefined,
-            section: sections[placement.column], pinned: familyPinned || pins.has(direct), pin, completion,
-            provider: row.route ?? row.provider, startedByManagedAgent: row.startedByManagedAgent, priorityRequest,
-            unseen: placement.column === 'recent' && placement.unseen ? true : undefined,
-            workingSince: Number.isFinite(startedAt) ? startedAt : undefined,
-            title: isRoot ? rootTitle : boardLabel(rowTitle(row), 140),
-            folder: isScratchName(basename(run.folder)) ? 'Scratch' : boardLabel(basename(run.folder), 80),
-            group: label === undefined ? undefined : boardLabel(label, 80),
-            detail: row.managedReview ? 'Review on Mac' : placement.reason ? NEEDS_YOU_LABEL[placement.reason] : '',
-          }
+          if (order) formatted.set(session, cached)
+          const { wire } = cached
           // Idle parents can be on another page than their working children. Hold
           // both lanes, leaving requests in priority order and Previous newest first.
           const band = order && (placement.column === 'working' || placement.column === 'recent')
@@ -286,6 +372,7 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
   // Like steadyOrder on the Mac, arrivals precede stayers within each pin band.
   // Remember only positions, before hashing or slicing the next page.
   if (order) {
+    order.cards = formatted
     const { places } = order
     places.clear()
     cards.forEach(({ spot, side }, index) => {
@@ -297,31 +384,150 @@ function homeCards(deps: MobileDeps, view: ReturnType<typeof display>, completio
   return cards
 }
 
-function board(deps: MobileDeps, order: HomeOrder, offset: unknown = 0, trackBoard = false, completionFor?: CompletionFor) {
-  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
-  const view = display(deps, !!completionFor)
-  const entries = homeCards(deps, view, completionFor, order)
-  const tickets = mobileTickets(deps.db, entries)
-  const boardDigest = trackBoard ? digest(entries.map(({ wire }, i) => [wire, tickets[i]?.digest])) : undefined
-  const cards = entries.slice(offset, offset + 30).map(({ wire }, i) => ({ ...wire, tickets: tickets[offset + i]?.wire }))
-  const { models, revision } = choices(deps)
-  const open = view.runs.filter(({ doneAt, run }) => !markHolds(doneAt, runActivity(run)))
-  const available = projects(deps, open.map(({ run }) => run)).map(({ id, label }) => ({ id, label }))
-  const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: available, models, revision,
-    permissions, pinnedOnly: order.pinnedOnly, cards: [] as typeof cards, more: false, boardDigest }
-  // Account for the empty array once, then each card and its separating comma.
-  let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page))
-  if (remaining < 0) return unavailable
-  for (const card of cards) {
-    remaining -= Buffer.byteLength(JSON.stringify(card)) + (page.cards.length ? 1 : 0)
-    if (remaining < 0) {
-      if (!page.cards.length) return unavailable
-      break
+type HomeEntries = ReturnType<typeof homeCards>
+type Card = HomeEntries[number]['wire'] & { tickets?: NonNullable<ReturnType<typeof mobileTickets>[number]>['wire'] }
+
+type PageCard = { wire: HomeEntries[number]['wire']; card: Card; json: string; bytes: number }
+type FormattedPage = {
+  cards: PageCard[]
+  bySession: Map<string, PageCard>
+  boardDigest?: string
+  blocks: (string | undefined)[]
+  prefixes: string[]
+}
+
+function pageCards(deps: MobileDeps, entries: HomeEntries, seed: string, prior?: FormattedPage): FormattedPage {
+  const badges = mobileTickets(deps.db, entries)
+  const cards = entries.map(({ wire }, i) => {
+    const tickets = badges[i]?.wire
+    const previous = prior?.bySession.get(wire.session)
+    if (previous?.wire === wire && previous.card.tickets === tickets) return previous
+    const card = { ...wire, tickets }
+    const json = JSON.stringify(card)
+    return { wire, card, json, bytes: Buffer.byteLength(json) }
+  })
+  const bySession = new Map(cards.map(card => [card.wire.session, card]))
+  const blocks = prior?.blocks.slice(0, Math.ceil(cards.length / BLOCK)) ?? []
+  if (prior) {
+    for (let i = 0; i < cards.length; i++) {
+      if (cards[i] !== prior.cards[i]) blocks[Math.floor(i / BLOCK)] = undefined
     }
-    page.cards.push(card)
+    if (cards.length < prior.cards.length && cards.length % BLOCK) blocks[Math.floor(cards.length / BLOCK)] = undefined
   }
-  page.more = offset + page.cards.length < entries.length
-  return page
+  return { cards, bySession, blocks, prefixes: [seed] }
+}
+
+// A named edit should not hash every serialized card again. Group fixed ranges
+// independently so an early title change leaves all following blocks intact.
+const BLOCK = 64
+function boardDigest({ cards, blocks }: FormattedPage) {
+  for (let i = 0; i < cards.length; i += BLOCK) {
+    blocks[i / BLOCK] ??= digest(cards.slice(i, i + BLOCK).map(card => card.json))
+  }
+  return digest(blocks)
+}
+
+// The board digest has already filled the complete blocks. Only serialize
+// the partial tail of this prefix, even when its first card just changed.
+function prefixAt({ prefixes, cards, blocks }: FormattedPage, end: number) {
+  if (end > cards.length) return
+  const complete = Math.floor(end / BLOCK)
+  return prefixes[end] ??= digest([prefixes[0], blocks.slice(0, complete),
+    cards.slice(complete * BLOCK, end).map(card => card.json)])
+}
+
+function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, pinnedOnly: boolean) {
+  const order: HomeOrder = { pinnedOnly, places: new Map(), cards: new Map() }
+  type Snapshot = {
+    view: Display
+    layout: ReturnType<typeof boardLayout>
+    completion?: CompletionFor
+    interactive: boolean
+    layoutRevision: string
+    now: number
+    expires: number
+    usedOutside: boolean
+    entries: HomeEntries
+  }
+  let snap: Snapshot | undefined
+  let formatted: ReturnType<typeof pageCards> | undefined
+  let ticketRevision: number | undefined
+  let folderList: { runs: DisplayRun[]; saved: string | null; items: { id: string; label: string }[] } | undefined
+  let grantRevision: number | undefined
+  return (raw: Record<string, unknown>, completion?: CompletionFor) => {
+    const { offset = 0, prefixLength, prefixDigest } = raw
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return denied
+    const view = display(!!completion)
+    const layout = view.layout()
+    const interactive = !!deps.interactive?.()
+    const revision = deps.controlRevision?.()
+    const layoutRevision = boardRevision(deps.db)
+    const now = Date.now()
+    if (grantRevision !== revision) {
+      grantRevision = revision
+      order.places.clear()
+      order.cards.clear()
+      snap = undefined
+      formatted = undefined
+      folderList = undefined
+    }
+    const previous = snap
+    if (!snap || snap.view.runs !== view.runs || (snap.usedOutside && snap.view.sourceRows !== view.sourceRows) ||
+        snap.layout !== layout || snap.completion !== completion || snap.interactive !== interactive ||
+        snap.layoutRevision !== layoutRevision || now < snap.now || now >= snap.expires) {
+      let expires = Infinity
+      let usedOutside = false
+      const entries = homeCards(deps, view, completion, order, layout, now, (rows, outside) => {
+        if (outside) usedOutside = true
+        for (const row of rows) {
+          expires = Math.min(expires, nextPlacementChange(row, now))
+          if (row.jobs?.length && !row.managedReview) {
+            expires = Math.min(expires, backgroundSnapshot(row.jobs, row.recordActivityAt, now).expiresAt)
+          }
+        }
+      })
+      snap = { view, layout, completion, interactive, layoutRevision, now, expires, usedOutside, entries }
+    }
+    const links = sessionTicketsRevision(deps.db)
+    if (!formatted || snap !== previous || links !== ticketRevision) {
+      formatted = pageCards(deps, snap.entries, digest([pinnedOnly, !!completion]), formatted)
+      ticketRevision = links
+    }
+    const { cards } = formatted
+    const tracked = raw.trackBoard === true ? formatted : undefined
+    if (tracked) tracked.boardDigest ??= boardDigest(tracked)
+    const matchedLength = tracked && offset === 0 && typeof prefixLength === 'number' && Number.isSafeInteger(prefixLength) &&
+      prefixLength >= 0 && typeof prefixDigest === 'string' && prefixAt(tracked, prefixLength) === prefixDigest
+      ? prefixLength : undefined
+    const { models, revision: choicesRevision } = choices(deps)
+    const saved = getSetting(deps.db, 'composer.folder')
+    if (!folderList || folderList.runs !== view.runs || folderList.saved !== saved) {
+      const open = view.runs.filter(({ doneAt, run }) => !markHolds(doneAt, runActivity(run)))
+      const items = projects(deps, open.map(({ run }) => run), saved).map(({ id, label }) => ({ id, label }))
+      folderList = { runs: view.runs, saved, items }
+    }
+    const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: folderList.items,
+      models, revision: choicesRevision, permissions, pinnedOnly, cards: [] as Card[], more: false,
+      boardDigest: tracked?.boardDigest, prefixDigest: tracked?.prefixes[0],
+      prefixUnchanged: matchedLength === undefined ? undefined : true,
+      prefixMore: matchedLength === undefined ? undefined : matchedLength < cards.length }
+    // Prefix validators have a fixed wire size. Reserve that size before adding cards.
+    let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page))
+    if (remaining < 0) return unavailable
+    for (let i = offset; i < Math.min(offset + 30, cards.length); i++) {
+      const { card, bytes } = cards[i]!
+      remaining -= bytes + (page.cards.length ? 1 : 0)
+      if (remaining < 0) {
+        if (!page.cards.length) return unavailable
+        break
+      }
+      page.cards.push(card)
+    }
+    const end = offset + page.cards.length
+    page.more = end < cards.length
+    page.prefixDigest = tracked && prefixAt(tracked, end)
+    return page
+  }
 }
 
 // Compare and write synchronously against the same projection used by Home reads.
@@ -461,19 +667,24 @@ function completionAction(
   }
 }
 
-export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean) {
+export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean, display = mobileDisplay(deps)) {
   // The grant's revision changes on consent changes. The connection nonce also fences a previous host or pairing.
   const connection = randomUUID()
+  const transcript = transcriptWindow()
+  const completionTokens = new WeakMap<Run, { revision?: number; mark: number; done: boolean; wire: SessionCompletion }>()
   const completionFor: CompletionFor = (run, mark) => {
     // A heartbeat alone must not invalidate every loaded page of the board.
     const done = markHolds(mark.doneAt, runActivity(run))
-    return {
-      generation: digest([connection, deps.controlRevision?.(), cardId(run), mark.doneRevision, done, run.status]),
-      done,
-    }
+    const revision = deps.controlRevision?.()
+    const prior = completionTokens.get(run)
+    if (prior && prior.revision === revision && prior.mark === mark.doneRevision && prior.done === done) return prior.wire
+    const wire = { generation: digest([connection, revision, cardId(run), mark.doneRevision, done, run.status]), done }
+    completionTokens.set(run, { revision, mark: mark.doneRevision, done, wire })
+    return wire
   }
-  const all: HomeOrder = { pinnedOnly: false, places: new Map() }
-  const pinned: HomeOrder = { pinnedOnly: true, places: new Map() }
+  const all = homeBoard(deps, display, false)
+  const pinned = homeBoard(deps, display, true)
+  let searchView: { runs: DisplayRun[]; scope: MobileSearchScope; revision?: number } | undefined
   const work = mobileWork(deps, active, cardId, () => workStartScope(deps))
   return async (sender: string, raw: unknown) => {
     if (!active() || sender !== peer || !isRecord(raw)) return denied
@@ -491,8 +702,21 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
       if (!deps.interactive?.()) return exploreLocked
       if (!active()) return denied
       let response
+      let scope: MobileSearchScope | undefined
       if (action === 'search') {
-        response = mobileSearch(deps, searchSessions(eligible(deps, undefined, !!completion)), raw)
+        const { runs } = display(!!completion)
+        const revision = deps.controlRevision?.()
+        if (searchView?.runs !== runs || searchView.revision !== revision) {
+          searchView = { runs, scope: searchScope(deps, display, runs, connection, !!completion, active), revision }
+        }
+        scope = searchView.scope
+        response = mobileSearch(deps, scope.sessions, raw, scope.grant)
+        // A result may have been prepared by a worker before a run lost access.
+        if ('explore' in response && typeof response.explore === 'string') {
+          const { items = [] } = JSON.parse(response.explore) as { items?: { session?: string }[] }
+          const matched = new Set(items.flatMap(({ session }) => session === undefined ? [] : [session]))
+          for (const session of matched) if (!scope.canRead(session)) return { status: 'stale' }
+        }
       } else {
         const card = session as string
         const run = getRun(deps.db, card.split(':')[0]!)
@@ -501,11 +725,12 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
         const waiting = runWaitingReason(run, listOpenPendingForRun(deps.db, run.id).map(request => request.kind))
         response = mobileExplore(deps, run, card, mobileState(run, !!waiting), raw)
       }
-      const interactive = deps.interactive?.()
-      return !active() ? denied : interactive ? response : exploreLocked
+      if (!active()) return denied
+      if (!deps.interactive?.()) return exploreLocked
+      return scope && response.status === 'ok' && !scope.current() ? { status: 'stale' } : response
     }
     if (session === undefined) {
-      if (action === 'read') return board(deps, raw.pinnedOnly === true ? pinned : all, raw.offset, raw.trackBoard === true, completion)
+      if (action === 'read') return (raw.pinnedOnly === true ? pinned : all)(raw, completion)
       if (typeof id !== 'string' || !id || id.length > 80) return denied
       if (action === 'start') return start(deps, raw, id, active)
       if (action === 'receipt') return startReceipt(deps, id) ?? { status: 'missing' }
@@ -520,10 +745,10 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     const threadCompletion = completion && completionMark && run ? completion(run, completionMark) : undefined
     if (!target || !run || cardId(run) !== session || !selected(deps, target, run, true, threadCompletion?.done)) return unavailable
     if (action === 'sessionDoneOptions' && completion && threadCompletion) {
-      const card = homeCards(deps, display(deps, true), completion).find(card => card.wire.session === session)
+      const card = homeCards(deps, display(true), completion).find(card => card.wire.session === session)
       const offered = card?.wire.completion
       return { status: 'ok', completion: offered?.generation === threadCompletion.generation ? offered : threadCompletion }
     }
-    return mobileRun(deps, target, peer, active, session, threadCompletion)(sender, raw)
+    return mobileRun(deps, target, peer, active, session, threadCompletion, transcript)(sender, raw)
   }
 }

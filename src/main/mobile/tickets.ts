@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { isTicketId, ticketDisplayType, ticketDone, type LinearTicket } from '../../shared/tickets'
@@ -32,7 +31,7 @@ function badges(tickets: LinearTicket[]) {
   if (!items.length) return
   const wire = { items, total, done, working }
   const json = JSON.stringify(wire)
-  return { wire, bytes: Buffer.byteLength(json), digest: createHash('sha256').update(json).digest('base64url') }
+  return { wire, bytes: Buffer.byteLength(json) }
 }
 
 // Home and conversations share cached results, including sessions without tickets.

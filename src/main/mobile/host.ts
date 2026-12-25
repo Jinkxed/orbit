@@ -8,8 +8,9 @@ import { type DotUpdatesClock, SYSTEM_CLOCK } from '../clock'
 import { stmt, transaction } from '../store/db'
 import { mobileAlerts } from './alerts'
 import { dropWaitingFollowUps } from './controls'
+import { cancelMobileSearch } from './explore'
 import { enrollment } from './enrollment'
-import { mobileHome } from './home'
+import { mobileDisplay, mobileHome } from './home'
 import { mobileRun, selected, type MobileDeps, type Target } from './run'
 
 type Scope = Target | 'home'
@@ -129,6 +130,7 @@ export class MobileHost {
     stmt(this.deps.db, 'UPDATE mobile_grant SET sealed=? WHERE id=1').run(sealed)
     this.grant = updated
     if (!enabled) {
+      cancelMobileSearch(this.deps.db)
       dropWaitingFollowUps(this.deps.db)
       this.endStatus?.()
     }
@@ -138,6 +140,8 @@ export class MobileHost {
 
   private disconnect() {
     this.cancelRetry()
+    cancelMobileSearch(this.deps.db)
+    dropWaitingFollowUps(this.deps.db)
     this.grant = undefined
     this.closeNotice()
     this.close?.()
@@ -285,8 +289,9 @@ export class MobileHost {
         get saveSessionDone() { return completion() },
       }
       void pipe.closed.then(fail)
-      const alerts = grant.target === 'home' ? mobileAlerts(deps, grant.peer) : undefined
-      const handle = grant.target === 'home' ? mobileHome(deps, grant.peer, active) : mobileRun(this.deps, grant.target, grant.peer, active)
+      const display = mobileDisplay(deps)
+      const alerts = grant.target === 'home' ? mobileAlerts(deps, grant.peer, display) : undefined
+      const handle = grant.target === 'home' ? mobileHome(deps, grant.peer, active, display) : mobileRun(this.deps, grant.target, grant.peer, active)
       for await (const line of pipe.lines) {
         if (!active()) return
         const { peer, request } = JSON.parse(line)

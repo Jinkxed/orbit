@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
+import { StatementSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { boardProjection } from '../../../src/main/boardProjection'
 import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { mobileSummary } from '../../../src/main/mobile/home'
 import { appendEvent, createRun, getRun, setRunStatus } from '../../../src/main/store/runs'
@@ -171,4 +173,71 @@ it('caps item count and reply size while counting every eligible card and keepin
   expect(items[0]).toMatchObject({ key: viewing, state: 'working' })
   expect(items.slice(1).every((item: { at?: number }) => typeof item.at === 'number')).toBe(true)
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(64 * 1024)
+})
+
+
+it('reads only the changed event or newly selected item across foreground and background samples', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const at = Date.now()
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 210)
+    INSERT INTO runs(id, instruction, provider, native_ref, status, folder, permission_profile, started_at)
+    SELECT 'sample-' || i, 'Example', 'codex', 'ref-' || i, 'idle', ?, 'auto', ? - i FROM n`).run(h.root, at)
+  const projection = boardProjection(db, () => ({}))
+  let revision = 1
+  const deps = { ...h.deps, displayBoard: projection, controlRevision: () => revision }
+  const alerts = mobileAlerts(deps, 'phone')
+  const foreground = JSON.parse(alerts.foreground({}).explore)
+  expect(foreground).toMatchObject({ completed: 211 })
+  expect(foreground.items).toHaveLength(200)
+
+  const get = vi.spyOn(StatementSync.prototype, 'get')
+  const all = vi.spyOn(StatementSync.prototype, 'all')
+  onTestFinished(() => { get.mockRestore(); all.mockRestore() })
+  const reads = () => {
+    const kinds = [...get.mock.contexts, ...all.mock.contexts].map(s => (s as StatementSync).sourceSQL)
+    return {
+      turns: kinds.filter(sql => sql.includes('AS started FROM events')).length,
+      ends: kinds.filter(sql => sql.includes("json_extract(payload, '$.completedAt')")).length,
+      requests: kinds.filter(sql => sql.includes("SELECT id, created_at FROM pending_requests")).length,
+    }
+  }
+  const clear = () => { get.mockClear(); all.mockClear() }
+  expect(JSON.parse(alerts.summary().explore)).toEqual(foreground)
+  expect(reads()).toEqual({ turns: 0, ends: 0, requests: 0 })
+
+  h.agent.emit(h.runId, { type: 'turn.started', replayed: true })
+  h.agent.emit(h.runId, { type: 'turn.completed', replayed: true })
+  projection.changed({ kind: 'sessions', runIds: [h.runId] })
+  clear()
+  const replay = JSON.parse(alerts.summary().explore)
+  expect(reads()).toEqual({ turns: 1, ends: 1, requests: 0 })
+  const completed = replay.items.find((item: { key: string }) => item.key === foreground.items[0].key)
+  expect(completed).not.toHaveProperty('at')
+  expect(completed.event).not.toBe(foreground.items[0].event)
+
+  setRunStatus(db, h.runId, 'interrupted')
+  projection.changed({ kind: 'sessions', runIds: [h.runId] })
+  clear()
+  const interrupted = JSON.parse(alerts.summary().explore)
+  expect(interrupted).toMatchObject({ failed: 1, completed: 210 })
+  expect(interrupted.items).toContainEqual({ key: completed.key, state: 'failed', event: expect.stringMatching(hex) })
+  expect(reads()).toEqual({ turns: 1, ends: 0, requests: 0 })
+
+  const hold = vi.spyOn(h.deps.supervisor, 'boardHolders').mockReturnValue({ terminals: new Set([h.runId]), codex: new Set() })
+  onTestFinished(() => { hold.mockRestore() })
+  clear()
+  const after = alerts.foreground({ session: completed.key })
+  expect(after.session).toBeUndefined()
+  const summary = JSON.parse(after.explore)
+  expect(summary).toMatchObject({ failed: 0, completed: 210 })
+  expect(summary.items).toHaveLength(200)
+  expect(summary.items).not.toContainEqual(expect.objectContaining({ key: completed.key }))
+  expect(reads()).toEqual({ turns: 1, ends: 1, requests: 0 })
+  expect(JSON.parse(mobileAlerts(deps, 'phone').summary().explore)).toEqual(summary)
+
+  revision++
+  clear()
+  expect(JSON.parse(alerts.summary().explore)).toEqual(summary)
+  expect(reads()).toEqual({ turns: 200, ends: 200, requests: 0 })
 })

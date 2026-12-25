@@ -42,7 +42,8 @@ A new integration that fits the contract ships independently, without a host bui
    incompatible legacy payloads. Verify restoration and rejection in `repositoryTrust.test.ts`.
    [Cards](../src/main/plugins/cards.ts) explicitly selects fields. Reuse the lazy, shared plugin row reader in
    [app.ts](../src/main/app.ts). Patch named changes and preserve the indexed [record](../src/main/plugins/records.ts)
-   updates. Never hand a native row to guest code.
+   updates. The trusted preload decodes [compact order edits](plugin-card-updates.md#order-transport-inside-orbit)
+   against its account and revision. Never hand a native row to guest code.
    [View cache](../src/main/plugins/viewCache.ts) returns opaque guest strings only after a verified tab
    connection. Cache writes use the existing activation checks and skip connector and session reads.
    Cache data stays out of reference verification, selector and cursor state, and draft replay.

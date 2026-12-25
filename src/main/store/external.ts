@@ -332,20 +332,23 @@ export const waitsOnYouSql = (es: string): string =>
  * `since` (a card's Recent holds no longer). One whose judgment cannot move it is skipped: marked done at or after that
  * record, or tracked and already waiting on a question card (a filed row's awaiting_user is the one it had when filed,
  * never read again).
+ * Use `after` to let older records through when a full batch is still waiting for provider evidence.
  */
 export function waitingDue(
   db: DatabaseSync,
   since: number,
   limit: number,
+  after?: { recordActivityAt: number; id: string },
 ): (Pick<ExternalSession, 'id' | 'provider' | 'nativeRef' | 'runId'> & { recordActivityAt: number; turnId?: string })[] {
   const rows = stmt(
     db,
     `SELECT id, provider, native_ref, run_id, record_activity_at, waiting_turn_id FROM external_sessions es
-     WHERE ${waitingJudgedSql('es')} AND last_turn = 'completed' AND record_activity_at >= ?
+     WHERE ${waitingJudgedSql('es')} AND last_turn = 'completed' AND record_activity_at >= ?1
        AND waiting_judged_at IS NOT record_activity_at
        AND (marked_done_at IS NULL OR marked_done_at < record_activity_at) AND (state != 'new' OR awaiting_user IS NOT 1)
-     ORDER BY record_activity_at DESC, id LIMIT ?`,
-  ).all(since, limit) as { id: string; provider: OutsideSession['provider']; native_ref: string; run_id: string | null; record_activity_at: number; waiting_turn_id: string | null }[]
+       ${after ? 'AND (record_activity_at < ?3 OR (record_activity_at = ?3 AND id > ?4))' : ''}
+     ORDER BY record_activity_at DESC, id LIMIT ?2`,
+  ).all(since, limit, ...(after ? [after.recordActivityAt, after.id] : [])) as { id: string; provider: OutsideSession['provider']; native_ref: string; run_id: string | null; record_activity_at: number; waiting_turn_id: string | null }[]
   return rows.map((r) => ({
     id: r.id, provider: r.provider, nativeRef: r.native_ref, runId: r.run_id, recordActivityAt: r.record_activity_at,
     ...(r.waiting_turn_id !== null ? { turnId: r.waiting_turn_id } : {}),

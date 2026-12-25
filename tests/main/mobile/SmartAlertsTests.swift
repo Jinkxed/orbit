@@ -19,15 +19,17 @@ import Foundation
     private static func deliver(_ history: inout SmartAlertHistory, _ summary: SmartAlertSummary,
                                 at now: Date, opening: String? = nil) -> [SmartAlert] {
         let deliveries = history.observe(summary, at: now, opening: opening)
-        for delivery in deliveries { history.delivered(delivery) }
+        for delivery in deliveries { history.acknowledge(delivery.receipts) }
         return deliveries.map(\.alert)
     }
 
-    static func main() throws {
+    @MainActor static func main() async throws {
         try transitionsAndRelaunch()
         suppressionAndStaleness()
         timestampedTransitions()
         try retries()
+        try await batchPersistence()
+        try await cancelDuringEnqueue()
         try wireCompatibility()
         print("Smart Alerts checks passed")
     }
@@ -134,8 +136,8 @@ import Foundation
             SmartAlert(kind: .completion(2), link: nil)
         ])
         // Both local successes are acknowledged while the failed group remains pending.
-        history.delivered(pending[0])
-        history.delivered(pending[1])
+        history.acknowledge(pending[0].receipts)
+        history.acknowledge(pending[1].receipts)
         let stored = try JSONEncoder().encode(history)
         var restored = try JSONDecoder().decode(SmartAlertHistory.self, from: stored)
         let retried = restored.observe(summary(changes), at: now + 3)
@@ -146,7 +148,7 @@ import Foundation
         precondition(reversed.requestKey == pending[2].requestKey)
         precondition(pending[0].requestKey.hasPrefix(SmartAlertDelivery.needsYouPrefix))
         precondition(pending[2].requestKey.hasPrefix(SmartAlertDelivery.groupPrefix))
-        restored.delivered(retried[0])
+        restored.acknowledge(retried[0].receipts)
         precondition(restored.observe(summary(changes), at: now + 4).isEmpty)
 
         var aged = try JSONDecoder().decode(SmartAlertHistory.self, from: stored)
@@ -159,6 +161,126 @@ import Foundation
         var reenabled = SmartAlertHistory()
         precondition(reenabled.observe(summary(changes), at: now + 4).isEmpty)
         precondition(reenabled.observe(summary(changes), at: now + 5).isEmpty)
+    }
+
+    @MainActor private final class NotificationCenter {
+        var present = Set<String>()
+        var attempts: [String] = []
+        var fail: String?
+
+        func add(_ id: String, _ alert: SmartAlert) throws {
+            attempts.append(id)
+            if id == fail { throw DeliveryFailure.interrupted }
+            precondition(present.insert(id).inserted, "Do not enqueue an identifier already in the center")
+        }
+    }
+
+    private enum DeliveryFailure: Error { case interrupted }
+
+    @MainActor private final class Persistence {
+        var history = SmartAlertHistory()
+        var saves: [Data] = []
+
+        func save() { saves.append(try! JSONEncoder().encode(history)) }
+
+        func acknowledge(_ receipts: [Data]) {
+            if history.acknowledge(receipts) { save() }
+        }
+    }
+
+    @MainActor private static func batchPersistence() async throws {
+        func event(_ index: Int, _ state: SmartAlertSummary.State) -> SmartAlertSummary.Item {
+            item(String(format: "%064x", index), state, "fixture-event")
+        }
+        for count in [1_000, 8_192] {
+            let storage = Persistence()
+            let baseline = summary((0..<count).map { event($0, .needsYou) })
+            precondition(storage.history.observe(baseline, at: now).isEmpty)
+            let changes = summary((count..<(count + 20)).map { event($0, .needsYou) })
+            let deliveries = storage.history.observe(changes, at: now + 1)
+            precondition(deliveries.count == 20)
+            storage.save()
+            let intents = storage.saves[0]
+            let center = NotificationCenter()
+            try await SmartAlertEnqueue.deliver(deliveries, prefix: "fixture.", enqueued: center.present,
+                                                current: { true }, ownsPrefix: { true }, add: center.add,
+                                                remove: { _ in }, acknowledge: storage.acknowledge)
+            precondition(center.attempts.count == 20 && storage.saves.count == 2)
+            let encodedBytes = storage.saves.reduce(0) { $0 + $1.count }
+            precondition(encodedBytes < count * 130 + 10_000 && encodedBytes > count * 80)
+            let saved = try JSONSerialization.jsonObject(with: storage.saves.last!) as! [String: Any]
+            precondition((saved["receipts"] as? [String])?.count == min(count + 20, 8_192))
+            storage.acknowledge(deliveries.flatMap(\.receipts))
+            precondition(storage.saves.count == 2)
+
+            // Restore the intent save exactly as if the process had stopped before its final write.
+            for enqueuedCount in [0, 7, 20] {
+                let restarted = Persistence()
+                restarted.history = try JSONDecoder().decode(SmartAlertHistory.self, from: intents)
+                let center = NotificationCenter()
+                center.present = Set(deliveries.prefix(enqueuedCount).map { "fixture." + $0.requestKey })
+                let retry = restarted.history.observe(changes, at: now + 2)
+                if enqueuedCount == 7 { center.fail = "fixture." + deliveries[10].requestKey }
+                do {
+                    try await SmartAlertEnqueue.deliver(retry, prefix: "fixture.", enqueued: center.present,
+                                                        current: { true }, ownsPrefix: { true }, add: center.add,
+                                                        remove: { _ in }, acknowledge: restarted.acknowledge)
+                    precondition(enqueuedCount != 7)
+                } catch DeliveryFailure.interrupted {
+                    precondition(enqueuedCount == 7)
+                }
+                precondition(center.attempts.count == 20 - enqueuedCount && restarted.saves.count == 1)
+                let missing = restarted.history.observe(changes, at: now + 3)
+                precondition(missing.count == (enqueuedCount == 7 ? 1 : 0))
+                if let first = missing.first { precondition("fixture." + first.requestKey == center.fail) }
+            }
+        }
+
+        let group = Persistence()
+        let center = NotificationCenter()
+        _ = group.history.observe(summary([event(1, .working), event(2, .working)]), at: now)
+        let original = group.history.observe(summary([event(1, .idle), event(2, .idle)]), at: now + 1)
+        group.save()
+        precondition(original.count == 1 && original[0].alert.kind == .completion(2))
+        center.present.insert("fixture." + original[0].requestKey)
+        let retry = group.history.observe(summary([event(1, .idle), event(2, .idle)], viewing: event(2, .idle).key), at: now + 2)
+        precondition(retry.count == 1 && retry[0].alert.kind == .completion(1))
+        precondition(retry[0].requestKey == original[0].requestKey)
+        try await SmartAlertEnqueue.deliver(retry, prefix: "fixture.", enqueued: center.present,
+                                            current: { true }, ownsPrefix: { true }, add: center.add,
+                                            remove: { _ in }, acknowledge: group.acknowledge)
+        precondition(center.attempts.isEmpty && group.saves.count == 2)
+    }
+
+    @MainActor private static func cancelDuringEnqueue() async throws {
+        for revoked in [false, true] {
+            let storage = Persistence()
+            _ = storage.history.observe(summary([item(first, .working, "working")]), at: now)
+            let deliveries = storage.history.observe(summary([item(first, .needsYou, "new prompt")]), at: now + 1)
+            storage.save()
+            var suspended: CheckedContinuation<Void, Never>?
+            var ownsPrefix = true
+            var current = true
+            var removed: [String] = []
+            let enqueue = Task {
+                try await SmartAlertEnqueue.deliver(deliveries, prefix: "fixture.", enqueued: [],
+                                                    current: { current }, ownsPrefix: { ownsPrefix }, add: { _, _ in
+                    await withCheckedContinuation { suspended = $0 }
+                }, remove: { removed.append($0) }, acknowledge: storage.acknowledge)
+            }
+            for _ in 0..<10_000 {
+                if suspended != nil { break }
+                await Task.yield()
+            }
+            precondition(suspended != nil)
+            enqueue.cancel()
+            current = false
+            if revoked { ownsPrefix = false }
+            suspended?.resume()
+            try await enqueue.value
+            precondition(storage.saves.count == (revoked ? 1 : 2))
+            precondition(removed.count == (revoked ? 1 : 0))
+        }
     }
 
     private static func wireCompatibility() throws {

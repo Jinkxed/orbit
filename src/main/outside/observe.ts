@@ -194,6 +194,10 @@ export function applyRecord(db: DatabaseSync, runId: string, history: ProviderHi
   })
 }
 
+/** The read raced an append or a provider home change. Keep it due even if the listing cursor advances. */
+export class RecordChangedError extends Error {}
+const RETRY_CHANGED_RECORD = 'changed-during-read'
+
 export interface ObserveDeps {
   changes?: ScanChanges
   readHistory(provider: Provider, nativeRef: string, through?: string | number): Promise<ProviderHistory | null>
@@ -306,6 +310,8 @@ async function observeRuns(
       const boundary = observed ? observed.importedThrough : run.lastEventAt ? Date.parse(run.lastEventAt) : 0
       history = await deps.readHistory(run.provider, run.nativeRef, historyThrough(db, target, boundary))
     } catch (err) {
+      if (stopped()) return
+      if (err instanceof RecordChangedError) setRecordSignature(db, id, null)
       deps.log(id, `[orbit] reading the record of ${what} ${id} failed: ${errorMessage(err)}`)
       return
     }
@@ -475,9 +481,12 @@ export async function observeTrackedSessions(db: DatabaseSync, deps: ObserveDeps
     try {
       history = await deps.readHistory(s.provider, s.nativeRef, historyThrough(db, target))
     } catch (err) {
+      if (stopped()) return
       deps.log(s.id, `[orbit] reading the record of outside session ${s.id} failed: ${errorMessage(err)}`)
-      // A record that cannot be read (one too large to read in time) waits for new activity, not the next scan.
-      setTrackedSignature(db, s.id, sig)
+      // Ordinary unreadable records wait for new activity. A conflicting
+      // observation stays due through a timeout, even across a restart.
+      const retry = err instanceof RecordChangedError || s.sig === RETRY_CHANGED_RECORD
+      setTrackedSignature(db, s.id, retry ? RETRY_CHANGED_RECORD : sig)
       return
     }
     if (stopped() || !history) return

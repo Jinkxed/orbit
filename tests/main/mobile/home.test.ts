@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { StatementSync } from 'node:sqlite'
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -11,6 +12,9 @@ import { mobileAlerts } from '../../../src/main/mobile/alerts'
 import { boardProjection } from '../../../src/main/boardProjection'
 import { boardRows } from '../../../src/main/outside/file'
 import { mobileHome, mobileSummary } from '../../../src/main/mobile/home'
+import * as explore from '../../../src/main/mobile/explore'
+import * as sessions from '../../../src/main/sessions'
+import * as sharedBoard from '../../../src/shared/board'
 import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { transaction } from '../../../src/main/store/db'
 import { createTodo, setSessionDone } from '../../../src/main/store/todos'
@@ -48,6 +52,10 @@ type Board = {
   }[]
   revision: string
   boardDigest?: string
+  prefixDigest?: string
+  prefixUnchanged?: boolean
+  prefixMore?: boolean
+  more: boolean
 }
 
 async function setup(provider: CliProvider = 'claude') {
@@ -1045,4 +1053,250 @@ it('lets a new turn outlive a done mark, just like the desktop board', async () 
   expect(thread).toMatchObject({ status: 'ok', completion: { done: false } })
   expect(await h.send(completionRequest(card, 'mark'))).toEqual({ status: 'ok' })
   expect((await h.card(run.id)).completion?.done).toBe(true)
+})
+
+
+function seedPhoneBoard(db: Parameters<typeof boardProjection>[0], folder: string, count: number, at: number) {
+  db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+    INSERT INTO runs (id, provider, folder, permission_profile, instruction, native_ref, status, started_at, last_event_at, done_at)
+    SELECT 'card-' || i, 'codex', ?, 'auto', 'Example ' || i, 'ref-' || i, 'idle', ? + i, ? + i,
+      CASE WHEN i % 10 = 0 THEN NULL ELSE ? + i END FROM n`).run(count, folder, at, at, at)
+}
+
+it('places and formats 600 cards once across 20 offsets, and patches only one changed row', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
+  seedPhoneBoard(db, h.root, 600, Date.now() - 10_000)
+  const projection = boardProjection(db, () => ({}))
+  const deps = { ...h.deps, displayBoard: projection, saveSessionDone: () => {} }
+  h.controls(true)
+  const home = mobileHome(deps, 'phone', () => true)
+  const placements = vi.spyOn(sharedBoard, 'boardFamilies')
+  const ownership = vi.spyOn(sessions, 'heldOnBoard')
+  const serialized = vi.spyOn(JSON, 'stringify')
+  onTestFinished(() => { placements.mockRestore(); ownership.mockRestore(); serialized.mockRestore() })
+  const cardWrites = () => serialized.mock.calls.filter(([value]) =>
+    value && typeof value === 'object' && 'session' in value && 'section' in value).length
+  const blocks = () => serialized.mock.calls.filter(([value]) => Array.isArray(value) &&
+    typeof value[0] === 'string' && value[0].startsWith('{"session":')).length
+  const prefixTails = () => serialized.mock.calls.flatMap(([value]) => Array.isArray(value) && value.length === 3 &&
+    typeof value[0] === 'string' && Array.isArray(value[1]) && Array.isArray(value[2]) ? [value[2].length] : [])
+  const read = (offset = 0) => home('phone', { action: 'read', trackBoard: true, includeDone: true, offset }) as Promise<Board>
+  const pages: Board[] = []
+  for (let i = 0; i < 20; i++) pages.push(await read(i * 30))
+  expect(pages.every(page => page.status === 'ok' && page.boardDigest === pages[0]!.boardDigest)).toBe(true)
+  expect(new Set(pages.flatMap(page => page.cards.map(card => card.session))).size).toBe(600)
+  expect(placements).toHaveBeenCalledTimes(1)
+  expect(ownership).toHaveBeenCalledTimes(600)
+  expect(cardWrites()).toBe(600)
+  expect(prefixTails()).toEqual(pages.map((_, i) => (i + 1) * 30 % 64))
+  expect(blocks()).toBe(10)
+
+  for (const spy of [placements, ownership, serialized]) spy.mockClear()
+  projection.changed({ kind: 'outside', outsideIds: ['unrelated-outside'] })
+  const last = await read(570)
+  expect(last.more).toBe(false)
+  expect(last.cards.at(-1)?.title).toBe('Example 1')
+  expect(placements).not.toHaveBeenCalled()
+  expect(ownership).not.toHaveBeenCalled()
+  expect(cardWrites()).toBe(0)
+  expect(prefixTails()).toEqual([])
+
+  renameInOrbit(db, 'codex', 'ref-1', 'Updated last card')
+  projection.changed({ kind: 'sessions', runIds: ['card-1'] })
+  expect((await read(570)).cards.at(-1)?.title).toBe('Updated last card')
+  expect(ownership).toHaveBeenCalledTimes(1)
+  expect(cardWrites()).toBe(1)
+  expect(prefixTails()).toEqual([600 % 64])
+  expect(blocks()).toBe(1)
+  const refreshed = await home('phone', {
+    action: 'read', trackBoard: true, includeDone: true, prefixLength: 240, prefixDigest: pages[7]!.prefixDigest,
+  }) as Board
+  expect(refreshed).toMatchObject({ prefixUnchanged: true, prefixMore: true, prefixDigest: pages[0]!.prefixDigest })
+  expect(refreshed.boardDigest).not.toBe(pages[0]!.boardDigest)
+
+  serialized.mockClear()
+  renameInOrbit(db, 'codex', 'ref-600', 'Updated first card')
+  projection.changed({ kind: 'sessions', runIds: ['card-600'] })
+  const changed = await home('phone', {
+    action: 'read', trackBoard: true, includeDone: true, prefixLength: 600, prefixDigest: pages.at(-1)!.prefixDigest,
+  }) as Board
+  expect(changed.prefixUnchanged).toBeUndefined()
+  expect(changed.cards[0]?.title).toBe('Updated first card')
+  expect(prefixTails()).toEqual([600 % 64, 30])
+  await read()
+  expect(prefixTails()).toEqual([600 % 64, 30])
+  await read(30)
+  expect(prefixTails()).toEqual([600 % 64, 30, 60])
+  expect(blocks()).toBe(1)
+
+  h.controls(false)
+  h.controls(true)
+  for (const spy of [placements, ownership, serialized]) spy.mockClear()
+  expect((await read(570)).cards.at(-1)?.title).toBe('Updated last card')
+  expect(placements).toHaveBeenCalledTimes(1)
+  expect(cardWrites()).toBe(600)
+})
+
+it('validates the actual returned prefix through variable byte limits and updates its More flag', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  seedPhoneBoard(db, h.root, 45, Date.now() - 10_000)
+  const save = { saveSessionDone: () => {} }
+  h.controls(true)
+  const projection = boardProjection(db, () => ({}))
+  const request = { action: 'read', trackBoard: true, includeDone: true }
+  const home = mobileHome({ ...h.deps, ...save, displayBoard: projection }, 'phone', () => true)
+  const issue = (ref: number, id: number, count: number) => {
+    const created = Array.from({ length: count }, (_, i) => ({
+      at: 1, createdAt: i, ticket: { id: `APP-${id + i}`, url: `https://linear.app/sample/issue/APP-${id + i}`,
+        title: 'Example', status: 'Started', statusType: 'started' as const, updatedAt: null, description: null },
+    }))
+    tickets.recordTickets(db, 'codex', 'ref-' + ref, { created, seen: [] }, 1)
+  }
+  for (let id = 1; id <= 45; id++) {
+    setPinned(db, 'codex:ref-' + id, true)
+    issue(id, 1000 + id * 200, 150)
+  }
+  for (const pinnedOnly of [true, false]) {
+    const base = { ...request, pinnedOnly }
+    const read = (extra: object = {}) => home('phone', { ...base, ...extra }) as Promise<Board>
+    const fresh = mobileHome({ ...h.deps, ...save }, 'phone', () => true)
+    let offset = 0
+    const cards: Board['cards'] = []
+    let prefix: { prefixLength: number; prefixDigest?: string } | undefined
+    while (true) {
+      const page = await read({ offset })
+      const reference = await fresh('phone', { ...base, offset }) as Board
+      const omitNonce = (rows: Board['cards']) => rows.map(card => ({ ...card, completion: card.completion?.done }))
+      expect(omitNonce(page.cards)).toEqual(omitNonce(reference.cards))
+      expect(page.cards.length).toBeLessThan(30)
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(64_000)
+      cards.push(...page.cards)
+      offset += page.cards.length
+      if (!prefix && offset > 18 && page.more) prefix = { prefixLength: offset, prefixDigest: page.prefixDigest }
+      if (!page.more) break
+    }
+    expect(new Set(cards.map(card => card.session)).size).toBe(pinnedOnly ? 45 : 46)
+    expect(prefix).toBeDefined()
+    const old = await read(prefix)
+    expect(old).toMatchObject({ prefixUnchanged: true, prefixMore: true })
+    expect(old.prefixDigest).not.toBe(prefix!.prefixDigest)
+    expect(await read({ trackBoard: false })).not.toHaveProperty('prefixDigest', expect.any(String))
+
+    // A change to a badge in Previous work (inside the ordinary view's tail)
+    // or older idle pinned work (inside the pinned view's tail) needs no refill.
+    const tail = cards.at(-1)!
+    const tailRef = Number(tail.title.slice('Example '.length))
+    if (!Number.isNaN(tailRef) && tailRef > 0) {
+      const id = 'APP-' + (1000 + tailRef * 200)
+      const previous = pinnedOnly ? 'completed' : 'unstarted'
+      tickets.applyTicketStates(db, [id], [{ id, status: previous, statusType: previous }], 2)
+      const below = await read(prefix)
+      expect(below).toMatchObject({ prefixUnchanged: true, prefixMore: true })
+      expect(below.boardDigest).not.toBe(old.boardDigest)
+    }
+    const first = cards.find(card => card.title.startsWith('Example '))!
+    const id = 'APP-' + (1000 + Number(first.title.slice('Example '.length)) * 200)
+    const inside = pinnedOnly ? 'completed' : 'unstarted'
+    tickets.applyTicketStates(db, [id], [{ id, status: inside, statusType: inside }], 3)
+    expect((await read(prefix)).prefixUnchanged).toBeUndefined()
+  }
+})
+
+it('reuses search metadata and eligibility until the view changes and checks access on every hit', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  seedPhoneBoard(db, h.root, 180, Date.now() - 10_000)
+  const projection = boardProjection(db, () => ({}))
+  h.controls(true)
+  let active = true
+  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => active)
+  const request = { action: 'search', text: 'needle' }
+  const read = (generation?: string) => home('phone', { ...request, ...(generation && { generation }) })
+  const empty = { status: 'ok', explore: '{"items":[]}' }
+  const search = vi.spyOn(explore, 'mobileSearch').mockReturnValue(empty)
+  const ownership = vi.spyOn(sessions, 'heldOnBoard')
+  const sql = vi.spyOn(StatementSync.prototype, 'all')
+  onTestFinished(() => { search.mockRestore(); ownership.mockRestore(); sql.mockRestore() })
+  await read()
+  const initial = search.mock.calls[0]![1]
+  expect(initial).toHaveLength(19)
+  expect(ownership).toHaveBeenCalledTimes(19)
+  ownership.mockClear()
+  sql.mockClear()
+  for (let i = 0; i < 6; i++) await read('continuation')
+  expect(search.mock.calls).toHaveLength(7)
+  expect(search.mock.calls.every(([, metadata]) => metadata === initial)).toBe(true)
+  expect(ownership).not.toHaveBeenCalled()
+  expect(sql).not.toHaveBeenCalled()
+
+  renameInOrbit(db, 'codex', 'ref-10', 'New title')
+  projection.changed({ kind: 'sessions', runIds: ['card-10'] })
+  await read('continuation')
+  const metadata = search.mock.calls.at(-1)![1]
+  expect(metadata).not.toBe(initial)
+  expect(metadata.find(session => session.id === 'card-10')?.title).toBe('New title')
+  expect(ownership).toHaveBeenCalledTimes(1)
+  const removed = metadata.find(session => session.id === 'card-10')!.session
+  const outdated = { status: 'ok', explore: JSON.stringify({ items: [{ session: removed }] }) }
+  search.mockReturnValue(outdated)
+  const terminal = vi.spyOn(h.deps.supervisor, 'terminalHolds').mockImplementation(id => id === 'card-10')
+  onTestFinished(() => { terminal.mockRestore() })
+  expect(await read('continuation')).toEqual({ status: 'stale' })
+  const calls = search.mock.calls.length
+  active = false
+  expect(await read('continuation')).toEqual({ status: 'denied' })
+  expect(await home('other-phone', request)).toEqual({ status: 'denied' })
+  expect(search).toHaveBeenCalledTimes(calls)
+})
+
+
+it('refreshes pagination, palette and layout while keeping a matching first page', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const clock = vi.spyOn(Date, 'now')
+  const now = Date.now()
+  clock.mockReturnValue(now)
+  onTestFinished(() => clock.mockRestore())
+  seedPhoneBoard(db, h.root, 320, now - 10_000)
+  const projection = boardProjection(db, () => ({}))
+  const home = mobileHome({ ...h.deps, displayBoard: projection }, 'phone', () => true)
+  const read = (extra: object = {}) => home('phone', { action: 'read', trackBoard: true, ...extra }) as Promise<Board>
+  const first = await read()
+  const prefix = { prefixLength: first.cards.length, prefixDigest: first.prefixDigest }
+  expect(first).toMatchObject({ more: true })
+  const suffix = await read({ offset: first.cards.length })
+  for (const card of suffix.cards) setRunDone(db, card.session.split(':')[0]!, true)
+  projection.changed({ kind: 'sessions', runIds: suffix.cards.map(card => card.session.split(':')[0]!) })
+  setSetting(db, APPEARANCE_KEY, '{"color":"nord"}')
+  const shorter = await read(prefix)
+  expect(shorter).toMatchObject({ cards: first.cards, prefixUnchanged: true, prefixMore: false, more: false, theme: { id: 'nord' } })
+  expect(shorter.boardDigest).not.toBe(first.boardDigest)
+
+  const top = first.cards[0]!
+  const topId = top.session.split(':')[0]!
+  const made = getRun(db, topId)!
+  setPinned(db, sessionRefKey(made.provider, made.nativeRef!), true)
+  expect(await read(prefix)).toMatchObject({ cards: [expect.objectContaining({ pinned: true }), ...first.cards.slice(1)] })
+  expect((await read(prefix)).prefixUnchanged).toBeUndefined()
+
+  const parent = getRun(db, first.cards[1]!.session.split(':')[0]!)!
+  db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run(sessionRefKey(parent.provider, parent.nativeRef!), topId)
+  projection.changed({ kind: 'sessions', runIds: [topId] })
+  expect((await read()).cards.find(card => card.session === top.session)).toMatchObject({ parent: first.cards[1]!.session })
+  const holder = vi.spyOn(h.deps.supervisor, 'boardHolders').mockReturnValue({ terminals: new Set([topId]), codex: new Set() })
+  onTestFinished(() => holder.mockRestore())
+  expect((await read()).cards.some(card => card.session === top.session)).toBe(false)
+  holder.mockReturnValue({ terminals: new Set(), codex: new Set() })
+  expect((await read()).cards.some(card => card.session === top.session)).toBe(true)
+
+  h.hidden.add('codex')
+  expect((await read()).cards.every(card => card.provider !== 'codex')).toBe(true)
+  h.hidden.delete('codex')
+  clock.mockReturnValue(now + RECENT_MS)
+  expect((await read()).cards.find(card => !card.pinned)?.section).toBe('Previous work')
+  clock.mockReturnValue(now + PREVIOUS_MS)
+  expect((await read()).cards.every(card => card.pinned)).toBe(true)
 })

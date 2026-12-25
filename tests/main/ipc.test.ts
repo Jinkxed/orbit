@@ -730,6 +730,31 @@ describe('registerIpc before the launch check finishes', () => {
     expect(claude.calls).toEqual([])
   })
 
+  it('routes managed editor updates to the requesting page and stops them when its read ends', async () => {
+    registerIpc(db, supervisor(), NO_JOBS, { agents: AGENTS })
+    const draft = await call('orbit:portable:save', { schemaVersion: 2, name: 'Notes', instructions: 'Check notes.' })
+    const watch = randomUUID()
+    const changed = vi.fn()
+    recordChange = changed
+    const caller = 'example-run'
+    const contents = renderer.sender as unknown as Electron.WebContents
+    await call('orbit:managed:state', draft, caller, watch)
+    const updates = () => changed.mock.calls.map(([event]) => event).filter(event => event.kind === 'managed-editor')
+    try {
+      broadcast({ kind: 'sessions', runIds: ['other-run'] })
+      expect(updates()).toEqual([])
+      broadcast({ kind: 'sessions', runIds: [caller] })
+      expect(updates()).toEqual([{ kind: 'managed-editor', watch }])
+      await call('orbit:managed:stopState', watch)
+      broadcast({ kind: 'sessions', runIds: [caller] })
+      expect(updates()).toHaveLength(1)
+      await call('orbit:managed:state', draft, caller, watch)
+      forgetThreadUpdates(contents)
+      broadcast({ kind: 'sessions', runIds: [caller] })
+      expect(updates()).toHaveLength(1)
+    } finally { forgetThreadUpdates(contents) }
+  })
+
   it('lists portfolio data only for configured local managed drafts', async () => {
     const claude = new FakeAdapter('claude')
     registerIpc(db, supervisor(claude), NO_JOBS, {
@@ -1980,6 +2005,44 @@ describe('orbit:search', () => {
     }
     for (const folder of [null, 42, '', 'fixture/outside', '~other/folder', '/bad\0path']) {
       await expect(call('orbit:search', 'zebracorn', folder)).rejects.toThrow('Invalid folder')
+    }
+  })
+
+  it('a newer palette query replaces a broad search after its first metadata batch', async () => {
+    const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+    db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+      INSERT INTO runs(id, instruction, title, status, provider, started_at, last_event_at)
+      SELECT 'fixture-' || i, 'Pangolin ask', CASE WHEN i = 1000 THEN 'Zebracorn' ELSE 'Pangolin' END, 'idle', 'claude', i, i FROM n`)
+    const first = deferred<void>()
+    const prepare = db.prepare.bind(db)
+    let broadVisits = 0
+    const spy = vi.spyOn(db, 'prepare').mockImplementation(sql => {
+      const statement = prepare(sql)
+      if (sql.startsWith('SELECT rowid AS id FROM session_search_fts')) {
+        const all = statement.all.bind(statement)
+        vi.spyOn(statement, 'all').mockImplementation((...args) => {
+          const rows = all(...args)
+          if (String(args[0]) === '"pangolin"') {
+            broadVisits += rows.length
+            first.resolve()
+          }
+          return rows
+        })
+      }
+      return statement
+    })
+    try {
+      const search = (q: string) => Promise.resolve(handlers.get('orbit:search')!(renderer.event, q)) as Promise<SearchResults>
+      const old = search('pangolin')
+      await first.promise
+      expect(broadVisits).toBe(128)
+      const next = search('zebracorn')
+      expect(await next).toEqual({ ...NO_LISTS, sessions: [expect.objectContaining({ id: 'fixture-1000' })] })
+      expect(await old).toEqual({ ...NO_LISTS, sessions: [] })
+      expect(broadVisits).toBe(128)
+    } finally {
+      spy.mockRestore()
     }
   })
 

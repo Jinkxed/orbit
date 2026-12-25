@@ -14,11 +14,18 @@ import { PLUGIN_CONTEXT, withoutOrbitContext } from './orbitContext'
 
 export const hasTrigram = (term: string): boolean => [...term].length >= 3
 
+// This selector is also embedded in the isolated mobile search worker. Keep it
+// self-contained. A recorded instruction can itself quote the plugin banner.
+export function authoredText(event: Pick<Extract<NormalizedEvent, { type: 'message' }>,
+  'role' | 'text' | 'composerRequest' | 'requiresFreshInputs'>, first: string | undefined, banner: string) {
+  if (event.role !== 'user') return event.text
+  return event.composerRequest ?? (event.requiresFreshInputs ? first ?? event.text.split(banner, 1)[0]! : event.text)
+}
+
 /** Match the composer's words, excluding context Orbit attached before sending. */
 export function recordedMessageText(event: Extract<NormalizedEvent, { type: 'message' }>): string {
   if (event.role === 'assistant') return event.text.trim()
-  const prompt = event.composerRequest ?? (event.requiresFreshInputs ? event.text.split(PLUGIN_CONTEXT, 1)[0]! : event.text)
-  return withoutOrbitContext(prompt)
+  return withoutOrbitContext(authoredText(event, undefined, PLUGIN_CONTEXT))
 }
 
 // Keep a verbatim anchor for the thread, including markdown and line breaks.

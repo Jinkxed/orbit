@@ -1,7 +1,7 @@
 import { oneLine } from './text'
 import { knownNames } from './jobs'
 import { PROVIDER_TRAITS } from './providerTraits'
-import { liveBackgroundJobs, needsYouReason, turnLive } from './status'
+import { OUTSIDE_STALE_AFTER_MS, liveBackgroundJobs, needsYouReason, turnLive } from './status'
 import type { BackgroundJob, NeedsYouReason, OutsideRow, Provider, Run, RunOutside, RunStatus, SessionHit, StartedIn } from './types'
 
 /** Claude's slash-command echo wrappers at the start of a prompt, as the CLI records them. */
@@ -148,6 +148,14 @@ export type BoardColumn = 'previous' | 'recent' | 'working' | 'needs_you'
 export const RECENT_MS = 24 * 3_600_000
 /** Sessions quiet longer than this leave the board (search still finds them). */
 export const PREVIOUS_MS = 30 * 24 * 3_600_000
+
+export function nextPlacementChange(row: OutsideRow, now: number): number {
+  if (row.managedReview) return Infinity
+  const at = Date.parse(activityAt(row))
+  const thresholds = [at + RECENT_MS, at + PREVIOUS_MS]
+  if (row.lastTurn === 'in_progress' && row.processRunning === null) thresholds.push(at + OUTSIDE_STALE_AFTER_MS)
+  return Math.min(Infinity, ...thresholds.filter(time => time > now))
+}
 
 /**
  * Where a card sits: its column; output Chad has not looked at yet; marked done by Chad

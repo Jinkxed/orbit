@@ -16,7 +16,7 @@ const config: ManagedConfig = {
 
 const project = { folder: '/canonical/project', folderId: 'device:inode' }
 
-function mount(drafts = [draft]) {
+function mount(drafts = [draft], watched = false) {
   const conversation: ManagedConversation = { drafts, request: null }
   const state: ManagedState = {
     binding: { ...config, token: 'saved', revision: 3, approved: true, enabled: true },
@@ -28,6 +28,7 @@ function mount(drafts = [draft]) {
   const api: ManagedBridge = {
     conversation: vi.fn(async () => ({ ...conversation })),
     state: vi.fn(async () => ({ ...state })),
+    ...(watched && { stopState: vi.fn(async () => {}) }),
     answer: vi.fn(async () => {}),
     chooseFolder: vi.fn(), reviewFolder: vi.fn(async () => ({ project, timeZone: state.timeZone })), configure: vi.fn(async () => {}), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
   }
@@ -39,7 +40,7 @@ function mount(drafts = [draft]) {
   container.append(bar)
   return {
     api, state, conversation, container, bar,
-    update: (event: ChangeEvent) => act(async () => listeners.forEach((listener) => listener(event))),
+    update: (...events: ChangeEvent[]) => act(async () => events.forEach(event => listeners.forEach(listener => listener(event)))),
   }
 }
 
@@ -437,4 +438,41 @@ it('reviews a half-hour Slack check before saving the schedule', async () => {
   await waitFor(() => expect(api.configure).toHaveBeenCalledWith(
     draft, 'saved', { ...config, time: null, effort: null, cadence: 'cron', cron: '*/30 * * * *', slackCheck }, project, { enable: true, timeZone: 'America/New_York' },
   ))
+})
+
+it('tracks only the active composer editor and discards a hidden revision reply', async () => {
+  const { api, state, update } = mount([draft], true)
+  state.runId = 'linked'
+  const dialog = await openSchedule()
+  const firstWatch = vi.mocked(api.state).mock.calls[0]?.[2]
+  expect(firstWatch).toBeTruthy()
+  for (let i = 0; i < 8; i++) await update({ kind: 'sessions', runIds: ['elsewhere'] },
+    { kind: 'outside', outsideIds: ['elsewhere'] }, { kind: 'managed', agentId: 'different' })
+  expect(api.state).toHaveBeenCalledTimes(1)
+
+  const slow = deferred<ManagedState>()
+  vi.mocked(api.state).mockReturnValueOnce(slow.promise)
+  await update({ kind: 'managed-editor', watch: firstWatch! })
+  expect(api.state).toHaveBeenCalledTimes(2)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(api.stopState).toHaveBeenCalledExactlyOnceWith(firstWatch)
+    await update({ kind: 'managed', agentId: draft.id }, { kind: 'models' })
+    expect(api.state).toHaveBeenCalledTimes(2)
+    state.canRun = false
+    state.busy = true
+    state.status = 'Working in side sessions'
+    hidden.mockReturnValue(false)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    const nextWatch = vi.mocked(api.state).mock.calls.at(-1)?.[2]
+    expect(nextWatch).not.toBe(firstWatch)
+    expect(api.state).toHaveBeenCalledTimes(3)
+    await act(async () => slow.resolve({ ...state, busy: false, canRun: true, status: null }))
+    expect(dialog.getByRole('button', { name: 'Run now' })).toBeDisabled()
+    await update({ kind: 'managed-editor', watch: firstWatch! })
+    expect(api.state).toHaveBeenCalledTimes(3)
+    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }))
+    expect(api.stopState).toHaveBeenLastCalledWith(nextWatch)
+  } finally { hidden.mockRestore() }
 })

@@ -116,7 +116,7 @@ type HistoryRow = Omit<ManagedAttempt, 'sessionLink'> & {
 
 export type PortfolioMode = 'status' | 'details' | 'investigate'
 
-function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject | null, portfolio?: PortfolioMode) {
+function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject | null, portfolio?: PortfolioMode, limit = HISTORY_LIMIT) {
   if (project === null) return []
   return stmt(db, `SELECT a.id, a.at, a.trigger, a.outcome, r.id AS runId, r.provider, r.native_ref AS nativeRef
     ${portfolio ? ', a.after_seq IS NULL AS notDispatched' : ''}
@@ -125,7 +125,7 @@ function historyRows(db: DatabaseSync, agentId: string, project?: ManagedProject
       a.folder, a.folder_id AS folderId, a.run_id AS attemptRunId, a.failure` : ''}
     FROM managed_attempts a LEFT JOIN runs r ON r.id = a.run_id AND (?2 IS NULL OR r.folder = ?2)
     WHERE a.agent_id = ?1 AND (?2 IS NULL OR (a.folder = ?2 AND a.folder_id = ?3)) ORDER BY a.rowid DESC LIMIT ?4`)
-    .all(agentId, project?.folder ?? null, project?.folderId ?? null, HISTORY_LIMIT) as HistoryRow[]
+    .all(agentId, project?.folder ?? null, project?.folderId ?? null, limit) as HistoryRow[]
 }
 
 function attempt({ id, at, trigger, runId, provider, nativeRef, outcome }: HistoryRow, preparing: string | undefined): ManagedAttempt {
@@ -136,8 +136,8 @@ function attempt({ id, at, trigger, runId, provider, nativeRef, outcome }: Histo
   }
 }
 
-export function managedHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, project?: ManagedProject | null): ManagedAttempt[] {
-  return historyRows(db, agentId, project).map(row => attempt(row, preparing))
+export function managedHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, project?: ManagedProject | null, limit = HISTORY_LIMIT): ManagedAttempt[] {
+  return historyRows(db, agentId, project, undefined, limit).map(row => attempt(row, preparing))
 }
 
 type LegacyFailure = { at: number; error: string; folder: string; folderId?: string; runId: string | null }

@@ -1,5 +1,5 @@
 import type { MenuItemConstructorOptions } from 'electron'
-import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen } from '../../shared/board'
+import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen, type BoardCard } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { type NoticeTone, noticeTone, type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
 import { sessionLink } from '../../shared/orbitLinks'
@@ -10,6 +10,7 @@ import { oneLine, plural } from '../../shared/text'
 import { sessionKey } from '../../shared/thread'
 import type { BoardLayout, ChangeEvent, NeedsYouReason, OutsideRow } from '../../shared/types'
 import type { BoardProjection } from '../boardProjection'
+import { attentionIndex } from './attentionIndex'
 import { throttle } from '../throttle'
 
 /** A card in the board's Needs you column, as the menu lists it. */
@@ -68,7 +69,11 @@ const CHANGES = new Set<ChangeEvent['kind']>(['outside', 'sessions', 'board', 's
 
 /** The board's Needs you cards, in the board's order, arranged from the same families the window's board arranges. */
 export function needsYouItems(rows: OutsideRow[], layout: BoardLayout, now: number): NeedsYouItem[] {
-  return arrangeBoard(boardFamilies(rows, layout, now), layout).flatMap((card) => {
+  return menuItems(arrangeBoard(boardFamilies(rows, layout, now), layout))
+}
+
+function menuItems(cards: BoardCard[]): NeedsYouItem[] {
+  return cards.flatMap((card) => {
     const opens = sessionToOpen(card)
     if (card.column !== 'needs_you' || !opens) return []
     const title = cardTitle(card).trim() || UNTITLED_SESSION
@@ -203,11 +208,18 @@ export interface MenuBarTray {
 
 // A clock tick ages the last settled snapshot. Changes and clicks pick up new rows, layout and bell.
 export function menuState(board: BoardProjection, notifications: () => OrbitNotification[]) {
-  let last: { rows: OutsideRow[]; layout: BoardLayout; notifications: OrbitNotification[] } | undefined
+  const attention = attentionIndex(board)
+  let notices: OrbitNotification[] = []
+  let previous: BoardCard[] | undefined
+  let needsYou: NeedsYouItem[] = []
   return (tick: boolean): MenuBarState => {
-    if (!tick) last = { rows: board.read(), layout: board.layout(), notifications: notifications() }
-    if (!last) throw new Error('No menu snapshot yet')
-    return { needsYou: needsYouItems(last.rows, last.layout, Date.now()), notifications: last.notifications }
+    if (!tick) notices = notifications()
+    const cards = attention(tick, Date.now())
+    if (cards !== previous) {
+      needsYou = menuItems(cards)
+      previous = cards
+    }
+    return { needsYou, notifications: notices }
   }
 }
 

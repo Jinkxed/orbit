@@ -739,6 +739,125 @@ describe('Codex history', () => {
     await adapter.dispose()
   })
 
+  const latestThread = 'fixture-head'
+  const latestTime = 1_800_000_000
+  const latestTurn = (id: string, count: number) => ({
+    id,
+    status: 'completed',
+    startedAt: latestTime - 10,
+    completedAt: latestTime,
+    items: [
+      { id: `${id}-ask`, type: 'userMessage', content: [{ type: 'text', text: 'Try the short format' }] },
+      ...Array.from({ length: count - 3 }, (_, i) => ({
+        id: `${id}-item-${i}`, type: 'agentMessage', text: 'fixture detail '.repeat(60), phase: 'commentary',
+      })),
+      { id: `${id}-steer`, type: 'userMessage', content: [{ type: 'text', text: 'Use the longer format instead' }] },
+      { id: `${id}-answer`, type: 'agentMessage', text: 'The longer report is ready.', phase: 'final_answer' },
+    ],
+  })
+  const latestRecord = (turns: ReturnType<typeof latestTurn>[]) => ({
+    thread: { id: latestThread, status: { type: 'notLoaded' }, updatedAt: latestTime, createdAt: latestTime - 60, turns },
+  })
+
+  it('reads a legacy head without item pagination and still verifies the completed turn', async () => {
+    const head = latestTurn('head', 20)
+    let turns = [...Array.from({ length: 49 }, (_, i) => latestTurn('older-' + i, 3)), head]
+    const { adapter, server } = setup(() => ({ thread: { ...latestRecord(turns).thread, historyMode: 'legacy' } }))
+    try {
+      const current = await adapter.readLatestTurn(latestThread, head.id)
+      expect(current?.turns).toEqual([expect.objectContaining({ turnId: 'head', assistantFinal: 'The longer report is ready.' })])
+      expect(server().sent('thread/turns/list').map(row => row['params'])).toMatchObject([
+        { limit: 1, itemsView: 'full' }, { limit: 1, itemsView: 'notLoaded' },
+      ])
+      expect((await adapter.readHistory(latestThread))?.turns).toHaveLength(50)
+      const through = await adapter.readHistory(latestThread, undefined, 'older-48')
+      expect(through?.turns.map(turn => turn.turnId)).toEqual(['older-48', 'head'])
+      const list = server().handlers.get('thread/turns/list')!
+      server().handlers.set('thread/turns/list', (params, id) => {
+        const result = list(params, id)
+        if (params['itemsView'] === 'full') turns = [...turns, latestTurn('moved', 3)]
+        return result
+      })
+      expect(await adapter.readLatestTurn(latestThread, head.id)).toBeNull()
+      expect(server().sent('thread/items/list')).toHaveLength(0)
+    } finally { await adapter.dispose() }
+  })
+
+  it('reads the verified head of a 500-turn record in four calls with fixed item and byte counts', async () => {
+    const head = latestTurn('head', 20)
+    let turns = [head]
+    const { adapter, server } = setup(() => latestRecord(turns))
+    const methods = ['thread/read', 'thread/turns/list', 'thread/items/list']
+    const counts = { calls: 0, items: 0, bytes: 0 }
+    await adapter.connected()
+    for (const method of methods) {
+      const handler = server().handlers.get(method)!
+      server().handlers.set(method, (params, id) => {
+        const response = handler(params, id)
+        counts.calls++
+        counts.bytes += Buffer.byteLength(JSON.stringify({ id, result: response })) - String(id).length
+        if (method === 'thread/items/list') counts.items += (response as { data: unknown[] }).data.length
+        return response
+      })
+    }
+    try {
+      const single = await adapter.readLatestTurn(latestThread, head.id)
+      const singleCounts = { ...counts }
+      expect(singleCounts).toMatchObject({ calls: 4, items: 20 })
+      expect(singleCounts.bytes).toBeLessThan(61 * 1024)
+      expect(single?.turns).toEqual([expect.objectContaining({
+        turnId: head.id, userText: 'Use the longer format instead', assistantFinal: 'The longer report is ready.',
+      })])
+      Object.assign(counts, { calls: 0, items: 0, bytes: 0 })
+      turns = [...Array.from({ length: 499 }, (_, i) => latestTurn(`older-${i}`, 20)), head]
+      const large = await adapter.readLatestTurn(latestThread, head.id)
+      // The head response's nextCursor now has one digit where the single-turn case had null.
+      expect(counts).toMatchObject({ calls: 4, items: singleCounts.items })
+      expect(counts.bytes).toBeLessThanOrEqual(singleCounts.bytes)
+      expect(large).toEqual(single)
+      expect(server().sent('thread/list')).toHaveLength(0)
+
+      const history = await adapter.readHistory(latestThread)
+      expect(history?.turns).toHaveLength(500)
+      expect(history?.turns.at(-1)).toEqual(single?.turns[0])
+      expect(history?.lastActivityAt).toBe(single?.lastActivityAt)
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
+  it('pages a long head and abandons a missing or moved head without replay', async () => {
+    const head = latestTurn('head', 123)
+    const newer = latestTurn('newer', 4)
+    let turns = [latestTurn('old', 20), head]
+    const { adapter, server } = setup(() => latestRecord(turns))
+    try {
+      expect(await adapter.readLatestTurn(latestThread, '')).toBeNull()
+      expect(await adapter.readLatestTurn(latestThread, 'absent')).toBeNull()
+      expect(server().sent('thread/turns/list')).toHaveLength(1)
+      expect(server().sent('thread/items/list')).toHaveLength(0)
+
+      expect((await adapter.readLatestTurn(latestThread, head.id))?.turns).toEqual([expect.objectContaining({
+        turnId: head.id, userText: 'Use the longer format instead', assistantFinal: 'The longer report is ready.',
+      })])
+      expect(server().sent('thread/items/list').map(({ params }) => params)).toEqual(
+        [null, '50', '100'].map((cursor) => ({ threadId: latestThread, turnId: head.id, cursor, limit: 50, sortDirection: 'desc' })),
+      )
+
+      const items = server().handlers.get('thread/items/list')!
+      server().handlers.set('thread/items/list', (params, id) => {
+        const response = items(params, id)
+        if (turns.at(-1) !== newer) turns = [...turns, newer]
+        return response
+      })
+      expect(await adapter.readLatestTurn(latestThread, head.id)).toBeNull()
+      expect(server().sent('thread/turns/list')).toHaveLength(5)
+      expect(server().sent('thread/items/list')).toHaveLength(6)
+    } finally {
+      await adapter.dispose()
+    }
+  })
+
   it('keeps the whole boundary second and cancels between recent item pages', async () => {
     const thread = codexFixture('history-read')['thread'] as Json & { turns: Json[] }
     const turns = Array.from({ length: 60 }, (_, i) => ({

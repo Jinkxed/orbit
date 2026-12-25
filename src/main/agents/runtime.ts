@@ -50,7 +50,7 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
     saveAgent(raw: unknown, previous?: Revision, imported = false, sourceRunId?: string) {
       const draft = portable.save(raw, previous, imported, sourceRunId)
       if (previous) runs.draftSaved(draft.id)
-      broadcast({ kind: 'portable' })
+      broadcast({ kind: 'portable', savedId: draft.id })
       return draft
     },
     start() {

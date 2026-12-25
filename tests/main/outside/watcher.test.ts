@@ -1,11 +1,18 @@
 // @vitest-environment node
 import { observeFixture } from '../../folderWatchFixture'
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
+import { zstdCompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { codexSource } from '../../../src/main/outside/sources/codex'
+import type { CodexCaller } from '../../../src/main/providers/codex/pages'
+import type { ThreadListParams } from '../../../src/main/providers/codex/protocol/v2/ThreadListParams'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { scanSessionUsage } from '../../../src/main/cost/scan'
+import { scanSessionTickets } from '../../../src/main/tickets/scan'
+import { readThreadRecord } from '../../../src/main/outside/thread/tail'
 import { ContextualReplies } from '../../../src/main/housekeeping/contextualReplies'
 import type { Housekeeper, HousekeepingTask } from '../../../src/main/housekeeping/types'
 import { validate } from '../../../src/main/housekeeping/prompts'
@@ -20,7 +27,7 @@ import { RECENT_MS } from '../../../src/shared/outside'
 import { type DesktopFields, type ProviderDeps, fakeSource, REAL_SOURCES, watcherDeps } from './fakeSources'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { getExternalSession, listExternalSessions, markDismissed, markFiled, setWaitingJudgment, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
+import { getExternalSession, listExternalSessions, markDismissed, markFiled, setTrackedRecord, setWaitingJudgment, upsertExternalSession, waitingDue } from '../../../src/main/store/external'
 import { createRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { costsBySession } from '../../../src/main/store/costs'
@@ -28,11 +35,12 @@ import { storedRoutines } from '../../../src/main/store/routines'
 import { scansOf, setScan } from '../../../src/main/store/scans'
 import { ticketsForSession } from '../../../src/main/store/tickets'
 import { waitUntil } from '../../processes'
+import { linearEvent } from '../tickets/linearFixtures'
 import { http, listBody, trigger, TRIGGER_ID, triggerCall, triggerResult } from '../tickets/routineFixtures'
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>()
-  return { ...fs, stat: vi.fn(fs.stat) }
+  return { ...fs, stat: vi.fn(fs.stat), readdir: vi.fn(fs.readdir) }
 })
 
 const NOW = Date.parse('2026-11-26T12:00:00Z')
@@ -781,27 +789,306 @@ describe('SessionWatcher upkeep', () => {
     expect(changes).toHaveLength(1)
   })
 
-  it('removes new codex rows whose thread was archived since, asking about every new row, newest first', async () => {
-    const rows = Array.from({ length: 105 }, (_, i) => codex({ lastActivityAt: NOW - 1_000 - i }))
-    for (const r of rows) upsertExternalSession(db, r)
-    const filed = codex({ lastActivityAt: NOW })
-    db.prepare("UPDATE external_sessions SET state = 'filed' WHERE id = ?").run(upsertExternalSession(db, filed).id)
-    const asked: string[][] = []
-    const archived = new Set([rows[0]!.nativeRef, rows[3]!.nativeRef, filed.nativeRef])
-    const { w } = watcher({
-      codexArchived: async (ids) => (asked.push(ids), new Set(ids.filter((id) => archived.has(id)))),
+  function archiveRows(count: number) {
+    // Bulk seed the catalog without executing the per-session ingestion path 20,000 times.
+    db.prepare(`WITH RECURSIVE ids(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM ids WHERE i < ?1)
+      INSERT INTO external_sessions (id, provider, native_ref, first_message, last_activity_at, created_at)
+      SELECT 'row-' || i, 'codex', printf('thread-%05d', i), 'Example', ?2 - i, ?2 FROM ids`)
+      .run(count, NOW - RECENT_MS - 1_000)
+    return Array.from({ length: count }, (_, i) => `thread-${String(i + 1).padStart(5, '0')}`)
+  }
+
+  function archiveWatcher(answer: (refs: string[]) => string[] | Promise<string[]>) {
+    const requests: ThreadListParams[] = []
+    const log = vi.fn()
+    const caller: CodexCaller = { call: async <T,>(method: string, input: unknown) => {
+      expect(method).toBe('thread/list')
+      const params = input as ThreadListParams
+      if (params.ancestorThreadId || !params.archived) return { data: [], nextCursor: null } as T
+      requests.push(params)
+      const ids = await answer(params.includedThreadIds ?? [])
+      return { data: ids.map((id) => ({ id })), nextCursor: null } as T
+    } }
+    const sources = [codexSource({ codex: caller, readHistory: async () => null, env: { CODEX_HOME: root } })]
+    const start = () => new SessionWatcher(db, { sources, housekeeper: () => null, onChange: () => {}, now: () => NOW, log })
+    return { start, requests, log }
+  }
+
+  it('rotates the real Codex archive check through 201 rows, retries errors and resumes after restart', async () => {
+    const ids = archiveRows(201)
+    const get = (ref: string) => db.prepare("SELECT id, state FROM external_sessions WHERE provider = 'codex' AND native_ref = ?").get(ref)
+    let triedFirstPage = false
+    const { start, requests, log } = archiveWatcher(async (refs) => {
+      if (!triedFirstPage) {
+        triedFirstPage = true
+        throw new Error('archive fixture failure')
+      }
+      if (refs[0] === ids[0]) {
+        await Promise.resolve()
+        expect(markFiled(db, String(get(ids[1]!)!['id']), run(FOLDER, NOW))).toBe(true)
+        // One positive row, one filed during the request, and a positive ID that was never asked about.
+        return [ids[0]!, ids[1]!, ids[200]!]
+      }
+      return refs.includes(ids[100]!) ? [ids[100]!] : []
     })
+    let w = start()
+    await w.scan()
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('archive fixture failure'))
+    expect(get(ids[0]!)).toMatchObject({ state: 'new' })
 
     await w.scan()
+    expect(requests.map(({ includedThreadIds }) => includedThreadIds)).toEqual([ids.slice(0, 100), ids.slice(0, 100)])
+    expect(get(ids[0]!)).toBeUndefined()
+    expect(get(ids[1]!)).toMatchObject({ state: 'filed' })
+    expect(get(ids[200]!)).toMatchObject({ state: 'new' })
 
-    expect(asked).toHaveLength(1)
-    // The source caps how many it asks the app-server about (codex.test.ts); the watcher hands it every new row.
-    expect(asked[0]).toEqual(rows.map((r) => r.nativeRef))
-    const left = new Set(listExternalSessions(db).map((s) => s.nativeRef))
-    expect(left.has(rows[0]!.nativeRef)).toBe(false)
-    expect(left.has(rows[3]!.nativeRef)).toBe(false)
-    expect(left.size).toBe(103)
-    expect(listExternalSessions(db, 'filed').map((s) => s.nativeRef)).toEqual([filed.nativeRef])
+    w.dispose()
+    db.close()
+    db = openDb(dbPath())
+    w = start()
+    // Move the anchor and the rest of the catalog in activity order. Insert behind the cursor and remove its anchor.
+    db.prepare('UPDATE external_sessions SET last_activity_at = last_activity_at - 100000').run()
+    db.prepare('DELETE FROM external_sessions WHERE native_ref = ?').run(ids[99]!)
+    const inserted = upsertExternalSession(db, codex({ nativeRef: 'thread-00000', folder: null })).id
+    await w.scan()
+    await w.scan()
+    expect(requests.map(({ includedThreadIds }) => includedThreadIds).slice(1)).toEqual([
+      ids.slice(0, 100), ids.slice(100, 200), ids.slice(200),
+    ])
+    expect(get(ids[100]!)).toBeUndefined()
+    expect(get(ids[200]!)).toMatchObject({ state: 'new' })
+    await w.scan()
+    expect(requests.at(-1)?.includedThreadIds?.[0]).toBe('thread-00000')
+    expect(getExternalSession(db, inserted)?.state).toBe('new')
+    w.dispose()
+  })
+
+  it('checks a stable archive page without rewriting the same cursor', async () => {
+    archiveRows(4)
+    const { start, requests } = archiveWatcher(() => [])
+    const w = start()
+    db.exec(`CREATE TEMP TABLE cursor_writes(key);
+      CREATE TEMP TRIGGER check_cursor AFTER UPDATE ON settings WHEN NEW.key = 'outside.archiveCursor.codex'
+      BEGIN INSERT INTO cursor_writes VALUES(NEW.key); END`)
+    try {
+      await w.scan()
+      await w.scan()
+      expect(requests).toHaveLength(2)
+      expect(db.prepare('SELECT * FROM cursor_writes').all()).toEqual([])
+    } finally { w.dispose() }
+  })
+
+  it('materializes only the requested archive page of a 20,000-row catalog and seeks without sorting', async () => {
+    const ids = archiveRows(20_000)
+    const { start, requests } = archiveWatcher(() => [])
+    let query = ''
+    const rowCounts: number[] = []
+    const prepare = db.prepare.bind(db)
+    const spy = vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+      const statement = prepare(sql)
+      if (sql.startsWith('SELECT native_ref, id FROM external_sessions')) {
+        query = sql
+        const all = statement.all.bind(statement)
+        vi.spyOn(statement, 'all').mockImplementation((...args) => {
+          const rows = all(...args)
+          rowCounts.push(rows.length)
+          return rows
+        })
+      }
+      return statement
+    })
+    const w = start()
+    try {
+      for (let i = 0; i < 3; i++) await w.scan()
+      expect(rowCounts).toEqual([100, 100, 100])
+      expect(requests.map(({ includedThreadIds, limit }) => [includedThreadIds, limit])).toEqual([
+        [ids.slice(0, 100), 100], [ids.slice(100, 200), 100], [ids.slice(200, 300), 100],
+      ])
+      const plan = prepare(`EXPLAIN QUERY PLAN ${query}`).all('codex', ids[99]!, 100).map((row) => row['detail']).join('\n')
+      expect(plan).toMatch(/SEARCH external_sessions USING .*INDEX .*provider=\?.*native_ref>\?/)
+      expect(plan).not.toContain('TEMP B-TREE')
+    } finally {
+      spy.mockRestore()
+      w.dispose()
+    }
+  })
+})
+
+describe('SessionWatcher Codex rollout batches', () => {
+  const name = (id: string) => `rollout-2026-11-26T11-00-00-${id}.jsonl`
+  const home = () => join(root, 'codex-home')
+  const archive = () => join(home(), 'archived_sessions')
+  const live = () => join(home(), 'sessions')
+  const line = (type: string, payload: object) =>
+    JSON.stringify({ timestamp: new Date(NOW - 2000).toISOString(), type, payload }) + '\n'
+  const transcript = (text: string) => line('response_item', {
+    type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
+  })
+  const metered = (id: string) => line('turn_context', { model: 'gpt-6.2-astra' }) + line('token_usage_record', {
+    response_id: `response-${id}`, turn_id: 'fixture-turn', usage: { input_tokens: 1200, output_tokens: 50, total_tokens: 1250 },
+  })
+  const tables = ['ticket_scans', 'usage_scans'] as const
+  const recordsAt = (ref: string) => tables.map((table) => scansOf(db, table, 'codex', ref).map(({ path, scannedTo }) => [path, scannedTo]))
+  const recursive = () => vi.mocked(readdir).mock.calls.filter(([, options]) => typeof options === 'object' && options?.recursive)
+    .map(([dir]) => String(dir))
+  const pass = async (source: SessionSource, ref: string) => {
+    const sessions = [{ provider: 'codex', nativeRef: ref }] as const
+    const log = vi.fn()
+    await scanSessionTickets(db, [source], { sessions, now: () => NOW, log })
+    await scanSessionUsage(db, [source], { sessions, now: () => NOW, log })
+    return log
+  }
+  function sourceFor(listed: OutsideSession[], env = { CODEX_HOME: home() }, afterSubrecords?: (ref: string) => void) {
+    const caller: CodexCaller = { call: async <T,>(_method: string, input: unknown) => {
+      const params = input as ThreadListParams
+      if (params.ancestorThreadId) afterSubrecords?.(params.ancestorThreadId)
+      return { data: params.useStateDbOnly ? listed.map((s) => ({
+        id: s.nativeRef, source: 'cli', originator: 'codex-tui', cwd: s.folder, preview: s.firstMessage,
+        updatedAt: s.lastActivityAt / 1000, createdAt: s.lastActivityAt / 1000,
+      })) : [], nextCursor: null } as T
+    } }
+    return codexSource({ codex: caller, readHistory: async () => ({ turns: [], lastActivityAt: null, precision: 's' }), env })
+  }
+
+  it('shares two directory reads across observation and both record scans of a 2,000-file archive', async () => {
+    mkdirSync(live(), { recursive: true })
+    mkdirSync(archive())
+    const rows = Array.from({ length: 32 }, (_, i) => codex({ nativeRef: `fixture-${i}`, lastActivityAt: NOW - (i + 1) * 1_000 }))
+    const content = transcript('A synthetic archived answer') + metered('sample')
+    const compressed = zstdCompressSync(Buffer.from(content))
+    for (let i = 0; i < 2000; i++) {
+      const archivePath = join(archive(), name(rows[i]?.nativeRef ?? `other-${i}`) + '.zst')
+      writeFileSync(archivePath, compressed)
+      utimesSync(archivePath, NOW / 1000 - 1, NOW / 1000 - 1)
+    }
+    const source = sourceFor(rows)
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, onChange: () => {}, now: () => NOW })
+    try {
+      vi.mocked(readdir).mockClear()
+      expect(await w.scan()).toBe(rows.length)
+      expect(recursive()).toEqual([live(), archive()])
+      const entries = await Promise.all(vi.mocked(readdir).mock.results.map(({ value }) => value))
+      expect(entries.map((result) => result.length)).toEqual([0, 2000])
+      // Observation covers all 32. Both record scans use their usual 20-session budget under that same listing.
+      for (const { nativeRef } of rows.slice(0, 20)) {
+        expect(recordsAt(nativeRef)).toEqual(tables.map(() => [[join(archive(), name(nativeRef) + '.zst'), Buffer.byteLength(content)]]))
+        expect(costsBySession(db).get(`codex:${nativeRef}`)?.usd).toBeGreaterThan(0)
+      }
+      const ref = rows[0]!.nativeRef
+      const stored = await readThreadRecord(join(archive(), name(ref) + '.zst'), source.parseThread)
+      expect(stored?.thread.items.at(-1)).toMatchObject({ kind: 'assistant', text: 'A synthetic archived answer' })
+      const path = join(live(), name(ref))
+      const issue = {
+        id: crypto.randomUUID(),
+        identifier: 'SAMPLE-920',
+        title: 'Synthetic test issue',
+        url: 'https://linear.app/example/issue/SAMPLE-920/synthetic-test-issue',
+      }
+      const ticket = linearEvent(ref, new Date(NOW - 1000).toISOString(), 'linear.CreateIssue', {
+        isError: false, structuredContent: { issue }, content: [{ type: 'text', text: JSON.stringify({ issue }) }],
+      }) + '\n'
+      const resumed = content + ticket + transcript('A newer plain answer')
+      writeFileSync(path, resumed)
+      utimesSync(path, NOW / 1000, NOW / 1000)
+      await pass(source, ref)
+      expect(recordsAt(ref)).toEqual(tables.map(() => [[path, Buffer.byteLength(resumed)]]))
+      expect(ticketsForSession(db, 'codex', ref).map((issue) => issue.id)).toEqual(['SAMPLE-920'])
+      const previousCost = costsBySession(db).get(`codex:${ref}`)?.usd
+      expect((await readThreadRecord(path, source.parseThread))?.thread.items.at(-1)).toMatchObject({
+        kind: 'assistant', text: 'A newer plain answer',
+      })
+      vi.mocked(readdir).mockClear()
+      appendFileSync(path, transcript('The resumed file grew'))
+      await pass(source, ref)
+      expect(recursive()).toEqual([])
+      expect(recordsAt(ref)).toEqual(tables.map(() => [[path, Buffer.byteLength(resumed + transcript('The resumed file grew'))]]))
+      expect(costsBySession(db).get(`codex:${ref}`)?.usd).toBe(previousCost)
+
+      // An atomic replacement at the same path can have a larger size than the saved offset.
+      const replaced = transcript('R'.repeat(resumed.length * 2)) + metered('replacement') + metered('more')
+      writeFileSync(path + '.replacement', replaced)
+      renameSync(path + '.replacement', path)
+      await pass(source, ref)
+      expect(recordsAt(ref)).toEqual(tables.map(() => [[path, Buffer.byteLength(replaced)]]))
+      expect(costsBySession(db).get(`codex:${ref}`)?.usd).toBeCloseTo(previousCost! * 2, 10)
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it('preserves offsets when a chosen file vanishes and finds moves, misses and a new home on later passes', async () => {
+    mkdirSync(live(), { recursive: true })
+    mkdirSync(archive())
+    const s = codex({ nativeRef: 'moving-rollout' })
+    upsertExternalSession(db, s)
+    const env = { CODEX_HOME: home() }
+    const plain = join(live(), name(s.nativeRef))
+    const moved = join(archive(), name(s.nativeRef))
+    let remove = false
+    const source = sourceFor([], env, () => {
+      if (remove) {
+        remove = false
+        unlinkSync(moved)
+      }
+    })
+    const text = transcript('Original fixture') + metered('original')
+    writeFileSync(plain, text)
+    await pass(source, s.nativeRef)
+    renameSync(plain, moved)
+    await pass(source, s.nativeRef)
+    expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [[moved, Buffer.byteLength(text)]]))
+
+    remove = true
+    appendFileSync(moved, transcript('A record that disappeared'))
+    const log = await pass(source, s.nativeRef)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('record is unavailable'))
+    expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [[moved, Buffer.byteLength(text)]]))
+
+    const nextHome = join(root, 'second-codex-home')
+    mkdirSync(join(nextHome, 'sessions'), { recursive: true })
+    env.CODEX_HOME = nextHome
+    writeFileSync(moved, text + transcript('Never read across homes'))
+    vi.mocked(readdir).mockClear()
+    await pass(source, s.nativeRef)
+    expect(recursive()).toEqual(tables.flatMap(() => [join(nextHome, 'sessions'), join(nextHome, 'archived_sessions')]))
+    expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [[moved, Buffer.byteLength(text)]]))
+
+    const next = join(nextHome, 'sessions', name(s.nativeRef))
+    const updated = transcript('From the current home') + metered('replacement')
+    writeFileSync(next, updated)
+    await pass(source, s.nativeRef)
+    expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [[next, Buffer.byteLength(updated)]]))
+  })
+
+  it('does not commit tokens from a rollout removed after it was opened', async () => {
+    mkdirSync(live(), { recursive: true })
+    const s = codex({ nativeRef: 'removed-after-open' })
+    upsertExternalSession(db, s)
+    const path = join(live(), name(s.nativeRef))
+    const source = sourceFor([])
+    const original = transcript('Original accounting') + metered('first')
+    writeFileSync(path, original)
+    await pass(source, s.nativeRef)
+    const cost = costsBySession(db).get(`codex:${s.nativeRef}`)?.usd
+    appendFileSync(path, metered('disappearing'))
+    const stats = vi.mocked(stat)
+    const real = stats.getMockImplementation()!
+    let reads = 0
+    stats.mockImplementation((...args) => {
+      // The remembered path and the pre-read snapshot both resolve. The commit-time check finds it gone.
+      if (args[0] === path && ++reads === 3) unlinkSync(path)
+      return real(...args)
+    })
+    const log = vi.fn()
+    try {
+      await scanSessionUsage(db, [source], { sessions: [s], now: () => NOW, log })
+      expect(reads).toBe(3)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('a record changed while reading usage'))
+      expect(recordsAt(s.nativeRef)).toEqual(tables.map(() => [[path, Buffer.byteLength(original)]]))
+      expect(costsBySession(db).get(`codex:${s.nativeRef}`)).toMatchObject({ usd: cost, partial: true })
+    } finally {
+      stats.mockImplementation(real)
+    }
   })
 })
 
@@ -1451,6 +1738,58 @@ describe('SessionWatcher waiting checks', () => {
     return { free, limit }
   }
 
+  it('retries a concurrent rollout append after the listing cursor passes its session', async () => {
+    const at = NOW - 30_000
+    const s = codex({ lastActivityAt: at })
+    const path = join(root, 'concurrent.jsonl')
+    writeFileSync(path, '{}\n')
+    const completed = (turnId: string) => {
+      const history = record('completed', at)
+      history.turns[0]!.turnId = turnId
+      return history
+    }
+    const readHistory = vi.fn(async (): Promise<ProviderHistory | null> => completed('latest'))
+    const concurrent = async () => {
+      appendFileSync(path, JSON.stringify({ timestamp: iso(at), type: 'event_msg',
+        payload: { type: 'task_complete', turn_id: 'latest' } }) + '\n')
+      return record('in_progress', at)
+    }
+    readHistory.mockImplementationOnce(concurrent).mockImplementationOnce(concurrent)
+      .mockResolvedValueOnce(completed('older'))
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('History read timed out after 10000 ms'))
+    const find = vi.fn(async (_ref: string, _refresh?: boolean) => path)
+    const source = fakeSource('codex', {
+      list: async () => readHistory.mock.calls.length ? [] : [s],
+      readHistory, recordLookup: () => ({ find, root: () => root }),
+    })
+    const w = new SessionWatcher(db, { sources: [source], housekeeper: () => null, now: () => NOW, onChange: () => {} })
+    try {
+      await w.scan()
+      const id = listExternalSessions(db)[0]!.id
+      expect(getExternalSession(db, id)?.recordActivityAt).toBeNull()
+      await w.scan()
+      expect(getExternalSession(db, id)?.recordActivityAt).toBeNull()
+      // The file is now stable, but the app-server still has the preceding turn.
+      await w.scan()
+      expect(find).toHaveBeenCalledWith(s.nativeRef, true)
+      expect(getExternalSession(db, id)?.recordActivityAt).toBeNull()
+      // Older rollouts record completion without a turn ID. A null history
+      // cannot settle that completion either.
+      appendFileSync(path, JSON.stringify({ timestamp: iso(at), type: 'event_msg', payload: { type: 'task_complete' } }) + '\n')
+      await w.scan()
+      expect(find.mock.calls.filter(([, refresh]) => refresh)).toHaveLength(2)
+      expect(getExternalSession(db, id)?.recordActivityAt).toBeNull()
+      // A transient timeout during the retry cannot acknowledge the completion.
+      await w.scan()
+      expect(getExternalSession(db, id)?.recordActivityAt).toBeNull()
+      await w.scan()
+      expect(getExternalSession(db, id)?.recordActivityAt).toBe(at)
+      await w.scan()
+      expect(readHistory).toHaveBeenCalledTimes(6)
+    } finally { w.dispose() }
+  })
+
   it('judges a second Codex completion in one second and ignores unrelated rollout appends', async () => {
     const at = NOW - 30_000
     const s = codex({ lastActivityAt: at })
@@ -1520,6 +1859,191 @@ describe('SessionWatcher waiting checks', () => {
       expect(inputs).toHaveLength(2)
     } finally {
       w.dispose()
+    }
+  })
+
+  function waitingCodex({
+    turnId = 'verified-turn', persistedTurnId = turnId,
+  }: { turnId?: string; persistedTurnId?: string | null } = {}) {
+    const at = NOW - 30_000
+    const s = codex({ lastActivityAt: at })
+    const dir = join(root, 'sessions')
+    mkdirSync(dir)
+    const path = join(dir, `rollout-2026-11-26T11-00-00-${s.nativeRef}.jsonl`)
+    const boundary = (turn: string, kind = 'task_complete') =>
+      JSON.stringify({ timestamp: iso(at), type: 'event_msg', payload: { type: kind, turn_id: turn } }) + '\n'
+    writeFileSync(path, boundary(turnId))
+    const history: ProviderHistory = {
+      ...record('completed', at),
+      precision: 's',
+      turns: [{ ...record('completed', at).turns[0]!, turnId, steeredText: 'Use the expanded format for the second option' }],
+    }
+    const id = upsertExternalSession(db, s).id
+    setTrackedRecord(db, id, {
+      lastTurn: 'completed', recordActivityAt: at, awaitingUser: false, jobsText: null,
+      sig: `listed:${at}`, waitingTurnId: persistedTurnId,
+    })
+    const readLatestTurn = vi.fn(async (_ref: string, _turn: string, _signal: AbortSignal): Promise<ProviderHistory | null> => history)
+    const readHistory = vi.fn(async (): Promise<ProviderHistory | null> => null)
+    const pages = vi.fn((_method: string, _params: unknown) => ({ data: [], nextCursor: null }))
+    const caller: CodexCaller = { call: async <T,>(method: string, params: unknown) => pages(method, params) as T }
+    const source = codexSource({ codex: caller, readHistory, readLatestTurn, env: { CODEX_HOME: root } })
+    const judged = () => db.prepare('SELECT waiting_judged_at FROM external_sessions WHERE id = ?').get(id)?.['waiting_judged_at']
+    const start = (housekeeper: () => Housekeeper | null, replies?: ContextualReplies, now = () => NOW) =>
+      new SessionWatcher(db, { sources: [source], housekeeper, replies, now, onChange: () => {} })
+    return { id, s, path, boundary, history, at, readLatestTurn, readHistory, pages, judged, start }
+  }
+
+  it('backs off directory walks for a compressed waiting turn and retries a restored plain record', async () => {
+    const fixture = waitingCodex()
+    const { hk } = waitingHousekeeper(() => true)
+    let now = NOW
+    const w = fixture.start(() => hk, undefined, () => now)
+    const text = fixture.boundary('verified-turn')
+    writeFileSync(fixture.path + '.zst', zstdCompressSync(Buffer.from(text)))
+    rmSync(fixture.path)
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      expect(fixture.readLatestTurn).not.toHaveBeenCalled()
+      vi.mocked(readdir).mockClear()
+      await w.scan()
+      await w.waitingSettled()
+      expect(vi.mocked(readdir).mock.calls.filter(([, opts]) => typeof opts === 'object' && opts?.recursive)).toHaveLength(0)
+      writeFileSync(fixture.path, text)
+      now += 5 * 60_000
+      await w.scan()
+      await w.waitingSettled()
+      expect(fixture.readLatestTurn).toHaveBeenCalledOnce()
+    } finally { w.dispose() }
+  })
+
+  it('defers when the stored Codex turn ID is missing and never replays history to find it', async () => {
+    const fixture = waitingCodex({ persistedTurnId: null })
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const w = fixture.start(() => hk)
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      expect(fixture.readLatestTurn).not.toHaveBeenCalled()
+      expect(fixture.readHistory).not.toHaveBeenCalled()
+      expect(inputs).toHaveLength(0)
+      expect(fixture.judged()).toBeNull()
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it('checks older eligible turns when a full batch needs newer Codex evidence', async () => {
+    const f = waitingCodex()
+    for (let i = 0; i < WAITING_PER_SCAN; i++) {
+      const at = NOW - (i + 1) * 1000
+      const id = upsertExternalSession(db, codex({ lastActivityAt: at })).id
+      setTrackedRecord(db, id, {
+        lastTurn: 'completed', recordActivityAt: at, awaitingUser: false, jobsText: null, sig: `listed:${at}`,
+      })
+    }
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const w = f.start(() => hk)
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      expect(inputs).toHaveLength(0)
+      await w.scan()
+      await w.waitingSettled()
+      expect(inputs).toHaveLength(1)
+      expect(f.judged()).toBe(f.at)
+      expect(waitingDue(db, 0, WAITING_PER_SCAN)).toHaveLength(WAITING_PER_SCAN)
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it.each(['revision', 'new turn'] as const)('defers a Codex waiting read with a changed %s in the same second', async (change) => {
+    const f = waitingCodex()
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const w = f.start(() => hk)
+    f.readLatestTurn.mockImplementationOnce(async () => {
+      appendFileSync(f.path, change === 'revision' ? '{"type":"event_msg","payload":{"type":"token_count"}}\n' : f.boundary('newer-turn', 'task_started'))
+      return f.history
+    })
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      expect(f.readLatestTurn).toHaveBeenCalledExactlyOnceWith(f.s.nativeRef, 'verified-turn', expect.any(AbortSignal))
+      expect(f.judged()).toBeNull()
+      expect(inputs).toHaveLength(0)
+
+      f.readLatestTurn.mockClear()
+      await w.scan()
+      await w.waitingSettled()
+      if (change === 'new turn') {
+        // The rollout knows about this turn before the app-server or the stored activity does.
+        expect(f.readLatestTurn).not.toHaveBeenCalled()
+        expect(f.judged()).toBeNull()
+        expect(inputs).toHaveLength(0)
+      } else {
+        expect(f.readLatestTurn).toHaveBeenCalledTimes(1)
+        expect(f.judged()).toBe(f.at)
+        expect(inputs).toHaveLength(1)
+      }
+      expect(f.readHistory).not.toHaveBeenCalled()
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it.each(['off', 'provider', 'stop'] as const)('drops a Codex check when %s changes during the read', async (change) => {
+    const f = waitingCodex()
+    const { hk, inputs } = waitingHousekeeper(() => true)
+    const replacement = waitingHousekeeper(() => true)
+    let current: Housekeeper | null = hk
+    const replies = new ContextualReplies(() => current)
+    const w = f.start(() => current, replies)
+    f.readLatestTurn.mockImplementationOnce(async (_ref, _turn, signal) => {
+      if (change === 'stop') {
+        w.stop()
+        expect(signal.aborted).toBe(true)
+      } else current = change === 'off' ? null : replacement.hk
+      return f.history
+    })
+    try {
+      await w.scan()
+      await w.waitingSettled()
+      expect(f.judged()).toBeNull()
+      expect(inputs).toHaveLength(0)
+      expect(replacement.inputs).toHaveLength(0)
+    } finally {
+      w.dispose()
+    }
+  })
+
+  it('classifies a steered Codex turn from the authored request and discards a reply when the record changes during assessment', async () => {
+    const f = waitingCodex()
+    const suggested = 'Please review the expanded version.'
+    let finish!: (answer: unknown) => void
+    const pending = new Promise((resolve) => { finish = resolve })
+    const { hk, inputs } = fakeHousekeeper(() => pending, 'waiting')
+    const replies = new ContextualReplies(() => hk)
+    const w = f.start(() => hk, replies)
+    try {
+      await w.scan()
+      await vi.waitFor(() => expect(inputs).toHaveLength(1))
+      expect(inputs[0]).toContain('<user_request>\nUse the expanded format for the second option\n</user_request>')
+      expect(inputs[0]).not.toContain('Placeholder ask')
+      expect(f.readHistory).not.toHaveBeenCalled()
+      // The separate accounting scans may list children. The waiting read itself adds no such calls.
+      expect(f.pages.mock.calls.filter(([, p]) => (p as ThreadListParams).ancestorThreadId)).toHaveLength(4)
+      appendFileSync(f.path, f.boundary('next', 'task_started'))
+      finish({ waiting: false, reply: suggested })
+      await w.waitingSettled()
+      expect(f.judged()).toBeNull()
+      expect(replies.read({ type: 'outside', id: f.id }, {
+        items: [{ kind: 'assistant', id: 'answer', text: QUESTION, at: iso(f.at) }],
+      }, () => true)).toBeUndefined()
+    } finally {
+      w.dispose()
+      finish({ waiting: false })
     }
   })
 

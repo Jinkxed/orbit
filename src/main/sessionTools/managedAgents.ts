@@ -163,7 +163,7 @@ export class ManagedAgentConversation {
     }
   }
 
-  conversationState(runId: string, draft: Revision) {
+  conversationState(runId: string, draft: Revision, observe?: Parameters<ManagedRuns['state']>[2]) {
     const run = getRun(this.db, runId)
     let project: Project | null = null
     if (run?.origin === 'orbit' && isCliProvider(run.provider)) {
@@ -173,7 +173,7 @@ export class ManagedAgentConversation {
         // Native discovery still shows its source drafts; unavailable folders have no attempt history.
       }
     }
-    return this.managed.state(draft, project)
+    return this.managed.state(draft, project, observe)
   }
 
   private scopedDraft(runId: string, project: Project | null, args: Record<string, unknown>) {

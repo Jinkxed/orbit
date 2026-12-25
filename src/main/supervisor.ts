@@ -323,6 +323,8 @@ export interface SupervisorOptions {
   onHeartbeat?: (runId: string) => void
   /** Default AWAY_RECHECK_MS; tests shorten it. */
   awayRecheckMs?: number
+  /** The last send, voice hold or reconnect settled. Recheck pending deliveries. */
+  onDeliveryIdle?: (runId: string) => void
   /** The outbox changed. Recheck pending quits and side-session waits. */
   heldChanged?: (runId: string) => void
   /**
@@ -456,7 +458,7 @@ export class RunSupervisor {
     private readonly opts: SupervisorOptions = {},
   ) {
     clearRunsStopping(this.db)
-    this.outbox = new Outbox(db, 'run')
+    this.outbox = new Outbox(db, 'run', opts.onDeliveryIdle)
     this.restored = new Set(this.outbox.keys())
     this.leftAtLaunch = new Set(this.restored)
     const quit = Number(getSetting(this.db, LAST_QUIT_KEY))
@@ -824,6 +826,7 @@ export class RunSupervisor {
       return { back: false, why: errorMessage(err) }
     } finally {
       this.reattaching.delete(run.id)
+      this.opts.onDeliveryIdle?.(run.id)
     }
   }
 
@@ -1455,6 +1458,13 @@ export class RunSupervisor {
     if (Date.now() - at < APP_HELD_MS) return true
     this.appHeld.delete(nativeRef)
     return false
+  }
+
+  /** The sparse ownership state a board read needs, including expired app holds. */
+  boardHolders(): { terminals: Set<string>; codex: Set<string> } {
+    const codex = new Set<string>()
+    for (const ref of this.appHeld.keys()) if (this.appHolds(ref)) codex.add(ref)
+    return { terminals: new Set(this.terminalHeld), codex }
   }
 
   /** Only a composer reply waiting for this turn to end should release its side-session waits. */

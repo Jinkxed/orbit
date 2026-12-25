@@ -1,7 +1,16 @@
 import { toUSVString } from 'node:util'
 import { cleanFileName, fileNames, MAX_ATTACHMENTS, MAX_MESSAGE_FILE_BYTES, parseMessage, type Attachment } from '../../shared/attachments'
+import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
+import { authoredText } from '../../shared/search'
 import { isRecord } from '../../shared/guards'
 import { markdownTailBoundary, parseMarkdown, type Block } from '../../shared/parseMarkdown'
+
+// Events are append-only. The first instruction lives separately on the run,
+// including on old plugin drafts that predate the composerRequest field.
+export const instructionColumn = 'CASE WHEN seq = 1 THEN (SELECT instruction FROM runs WHERE id = events.run_id) END AS first'
+export function mobileText(event: Parameters<typeof authoredText>[0], first: unknown) {
+  return authoredText(event, typeof first === 'string' ? first : undefined, PLUGIN_CONTEXT)
+}
 
 export const mobileAttachmentSupport = { attachments: true as const }
 

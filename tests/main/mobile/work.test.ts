@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { mkdirSync, realpathSync, writeFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as reviews from '../../../src/main/managedRequests'
 import { ManagedRuns } from '../../../src/main/managedRuns'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { PortableAgents } from '../../../src/main/portableAgents'
+import { claimManagedAttempt } from '../../../src/main/store/managedAttempts'
 import { getRun, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { addItem, createRun, finishSettledRuns, recordCheck, recordOutcome, setPhase, setSession } from '../../../src/main/store/shifts'
 import { createTodo, listTodos, updateTodo } from '../../../src/main/store/todos'
@@ -294,4 +295,48 @@ it('reserves an in-flight agent receipt once and refuses a grant replacement dur
   expect(await launch).toEqual({ status: 'locked' })
   expect(await h.send({ action: 'workReceipt', id: request.id })).toEqual({ status: 'failed' })
   expect(h.agent.callsOf('start')).toHaveLength(1)
+})
+
+it('retains only the visible definitions and rechecks changed and archived files on a phone poll', async () => {
+  const h = await setup()
+  const root = join(h.deps.home, 'agents')
+  const native = h.review()
+  for (let i = 0; i < 10; i++) {
+    claimManagedAttempt(h.deps.db, native.id, { folder: h.deps.home, provider: 'claude', model },
+      { id: randomUUID(), at: i, trigger: 'manual' })
+  }
+  const files: string[] = []
+  for (let i = 1; i < 500; i++) {
+    const id = randomUUID()
+    files.push(id)
+    mkdirSync(join(root, id), { mode: 0o700 })
+    writeFileSync(join(root, id, 'definition.json'), JSON.stringify({
+      id, revision: 1, definition: plan, updatedAt: new Date(i).toISOString(), imported: i % 3 === 0,
+    }))
+  }
+  const read = vi.spyOn(h.portable, 'get')
+  const editor = vi.spyOn(h.managed, 'state')
+  const first = await h.read<AgentPage>('agents')
+  expect(read).toHaveBeenCalledTimes(500)
+  expect(first).toMatchObject({ more: true, incomplete: false })
+  expect(first.agents).toHaveLength(12)
+  expect(first.agents[0]!.attempts).toHaveLength(3)
+  expect(first.agents.some(a => a.state === 'reference')).toBe(true)
+  read.mockClear()
+  expect(await h.read('agents')).toEqual(first)
+  expect(read).not.toHaveBeenCalled()
+  expect(editor).not.toHaveBeenCalled()
+  const id = files[0]!
+  const file = join(root, id, 'definition.json')
+  writeFileSync(file + '.new', JSON.stringify({ id, revision: 2, definition: plan, updatedAt: '2099-01-01T00:00:00Z' }))
+  renameSync(file + '.new', file)
+  expect((await h.read<AgentPage>('agents')).agents[0]!.id).toBe(id)
+  expect(read).toHaveBeenCalledExactlyOnceWith(id)
+  writeFileSync(file, 'broken')
+  expect(await h.read('agents')).toMatchObject({ incomplete: true, agents: first.agents })
+  renameSync(join(root, id), join(root, 'archived-' + id))
+  h.portable.archive(native)
+  const later = await h.read<AgentPage>('agents')
+  expect(later).toMatchObject({ more: true, incomplete: false })
+  expect(later.agents.some(row => row.id === native.id)).toBe(false)
 })

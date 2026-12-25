@@ -118,6 +118,7 @@ const FAMILIES: { pattern: RegExp; spec: SettingSpec }[] = [
   { pattern: /^capabilities\.run\.[^\s]+$/, spec: main() },
   // Each provider's scan cursor and its app's title log offset (outside/watcher.ts).
   { pattern: /^outside\.cursor\.[a-z]+(\.v\d+)?$/, spec: main() },
+  { pattern: /^outside\.archiveCursor\.[a-z]+$/, spec: main() },
   { pattern: /^[a-z]+\.index\.offset$/, spec: main() },
   // A scan table's one-time requeue of compressed records (outside/sources/records.ts).
   { pattern: /^scan\.[a-z_]+\.compressed$/, spec: main() },
@@ -137,6 +138,7 @@ export type SettingKey =
   | `notifications.installed.${string}`
   | `commands.builtins.3.${Provider}`
   | `outside.cursor.${string}`
+  | `outside.archiveCursor.${Provider}`
   | `${Provider}.index.offset`
   | `scan.${string}.compressed`
 

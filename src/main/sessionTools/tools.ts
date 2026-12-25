@@ -129,10 +129,12 @@ export function topOf(db: DatabaseSync, run: Pick<Run, 'provider' | 'nativeRef'>
  * The runs under the session `top`, at any depth, that hold a place under the cap (holdsPlace): their turn working, or
  * work they started going on between turns (a loop, background jobs), which wakes them and spends as a turn does.
  */
-export function liveUnder(db: DatabaseSync, top: string): Run[] {
+export function liveUnder(db: DatabaseSync, top: string, observe?: (scope: ReturnType<typeof sessionsUnder>) => void): Run[] {
   const now = Date.now()
   // Outside side sessions (Orbit did not start them, so they do not count) can have runs of Orbit's under them.
-  return sessionsUnder(db, top).runs.filter((child) => holdsPlace(child, now))
+  const scope = sessionsUnder(db, top, !!observe)
+  observe?.(scope)
+  return scope.runs.filter((child) => holdsPlace(child, now))
 }
 
 /**
@@ -140,9 +142,10 @@ export function liveUnder(db: DatabaseSync, top: string): Run[] {
  * every run started under one (`runs`, a session resumed in several runs once each), and the outside side sessions
  * Orbit lists (`outside`). Each session is walked once (by its key), so a parent cycle ends.
  */
-function sessionsUnder(db: DatabaseSync, top: string) {
+function sessionsUnder(db: DatabaseSync, top: string, trackOutside = false) {
   const runs: Run[] = []
-  const outside: SessionRef[] = []
+  const outside: (SessionRef & { id: string })[] = []
+  const outsideIds = trackOutside ? new Set<string>() : undefined
   const visited = new Set([top])
   const stack = [top]
   const visit = (key: string | null) => {
@@ -158,10 +161,11 @@ function sessionsUnder(db: DatabaseSync, top: string) {
       visit(child.nativeRef && sessionRefKey(child.provider, child.nativeRef))
     }
     for (const child of outsideChildren(db, key)) {
+      outsideIds?.add(child.id)
       if (visit(sessionRefKey(child.provider, child.nativeRef))) outside.push(child)
     }
   }
-  return { runs, outside, keys: visited }
+  return { runs, outside, outsideIds, keys: visited }
 }
 
 /** The folders of the session `key`: its newest run's folder and extra folders, else the outside session's folder. */
@@ -213,11 +217,11 @@ function readScope(db: DatabaseSync, home: string, run: Run): ReadScope {
 const holdsPlace = (child: Run, now: number): boolean => (isActive(child.status) ? runTurnLive(child, now) : runWorking(child, now))
 
 /** The outside sessions Orbit lists that were started under the session `key`. */
-function outsideChildren(db: DatabaseSync, key: string): SessionRef[] {
+function outsideChildren(db: DatabaseSync, key: string): (SessionRef & { id: string })[] {
   const card = parseCardKey(key)
   if (card?.kind !== 'session') return []
-  const rows = stmt(db, 'SELECT native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ? ORDER BY rowid').all(card.provider, card.nativeRef) as { native_ref: string }[]
-  return rows.map((r) => ({ provider: card.provider, nativeRef: r.native_ref }))
+  const rows = stmt(db, 'SELECT id,native_ref FROM external_sessions WHERE provider = ? AND parent_ref = ? ORDER BY rowid').all(card.provider, card.nativeRef) as { id: string; native_ref: string }[]
+  return rows.map((r) => ({ id: r.id, provider: card.provider, nativeRef: r.native_ref }))
 }
 
 /** Why a tool refuses a call from a run Orbit has no record of (`unknown`), or one with no provider session yet (`starting`). */

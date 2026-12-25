@@ -187,8 +187,12 @@ export function serveThreadHistory(s: FakeAppServer, threadRead: (s: FakeAppServ
     const { thread } = answer as { thread: Json }
     return { ...(answer as Json), thread: { ...thread, turns: [] } }
   })
-  s.handlers.set('thread/turns/list', (p) => page(full(p).turns.map((t) => ({ ...t, items: [], itemsView: 'notLoaded' })), p))
-  s.handlers.set('thread/items/list', (p) => page(itemEntries(full(p).turns), p))
+  s.handlers.set('thread/turns/list', (p) => page(full(p).turns.map(t =>
+    p['itemsView'] === 'full' ? { ...t, itemsView: 'full' } : { ...t, items: [], itemsView: 'notLoaded' }), p))
+  s.handlers.set('thread/items/list', (p) => {
+    const { turns } = full(p)
+    return page(itemEntries(p['turnId'] ? turns.filter((turn) => turn['id'] === p['turnId']) : turns), p)
+  })
 }
 
 /** A turn as the fake holds it. */

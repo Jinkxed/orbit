@@ -1,3 +1,4 @@
+import { pluginProjectCalls } from './pluginCards'
 import { contextBridge, ipcRenderer } from 'electron'
 import { parsePluginEntry, PLUGIN_ENTRY, PLUGIN_READY } from '../shared/plugins/bridge'
 import type { PluginApi, PluginViewEntry } from '../shared/plugins/manifest'
@@ -52,6 +53,7 @@ if (process.isMainFrame) {
     api.extensions = {
       setLabels: labels => ipcRenderer.invoke('orbit-plugin:projects', 'labels', { format: 'session', labels }),
     }
+    const call = pluginProjectCalls((method, input) => ipcRenderer.invoke('orbit-plugin:projects', method, input))
     api.projects = {
       async call(method: string, input?: unknown) {
         if (typeof method !== 'string') throw new Error('denied')
@@ -59,7 +61,7 @@ if (process.isMainFrame) {
           if (gesture < Date.now()) throw new Error(method === 'changeConnection' ? 'gesture expired' : 'denied')
           gesture = 0
         }
-        return ipcRenderer.invoke('orbit-plugin:projects', method, input)
+        return call(method, input)
       },
     }
   }

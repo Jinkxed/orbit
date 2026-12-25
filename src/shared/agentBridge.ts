@@ -5,7 +5,8 @@ import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, 
 export interface ManagedBridge {
   conversation(runId: string, requestOnly?: boolean): Promise<ManagedConversation>
   answer(runId: string, requestId: string, accept: boolean): Promise<void>
-  state(draft: Revision, conversationRunId?: string): Promise<ManagedState>
+  state(draft: Revision, conversationRunId?: string, watch?: string): Promise<ManagedState>
+  stopState?(watch: string): Promise<void>
   chooseFolder(): Promise<string | null>
   reviewFolder(folder: string): Promise<{ project: ManagedProject; timeZone: string }>
   configure(draft: Revision, token: string | null, config: ManagedConfig, expectedProject: ManagedProject, schedule: { enable: boolean; timeZone: string }): Promise<void>

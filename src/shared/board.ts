@@ -4,8 +4,10 @@ import { PROVIDER_TRAITS } from './providerTraits'
 import { isProvider } from './types'
 import type { BoardGroup, BoardLayout, OutsideRow, Provider } from './types'
 
+export type BoardRowOrder = Pick<OutsideRow, 'kind' | 'id' | 'lastActivityAt'>
+
 /** Match the board lists in SQLite, including their tie breaker. */
-export function compareBoardRows(a: OutsideRow, b: OutsideRow): number {
+export function compareBoardRows(a: BoardRowOrder, b: BoardRowOrder): number {
   if (a.kind !== b.kind) return a.kind === 'outside' ? -1 : 1
   if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt > b.lastActivityAt ? -1 : 1
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0

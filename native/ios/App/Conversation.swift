@@ -88,6 +88,28 @@ struct PendingWrite {
     }
 }
 
+final class TranscriptRow: Identifiable, Equatable {
+    enum ID: Hashable { case key(Data), position(Int) }
+    let id: ID
+    let message: String
+    let detail: MessageDetail?
+    let isUser: Bool
+    @MainActor private(set) lazy var speech = isUser ? nil : PlaybackText.reply(message, markdown: detail?.markdown)
+
+    init(id: ID, message: String, detail: MessageDetail?, isUser: Bool) {
+        self.id = id
+        self.message = message
+        self.detail = detail
+        self.isUser = isUser
+    }
+
+    static func == (lhs: TranscriptRow, rhs: TranscriptRow) -> Bool { lhs === rhs }
+
+    func matches(message: String, detail: MessageDetail?, isUser: Bool) -> Bool {
+        self.isUser == isUser && self.message.utf8.elementsEqual(message.utf8) && self.detail == detail
+    }
+}
+
 @MainActor @Observable final class Session {
     @MainActor struct ThreadState {
         var composer = MobileDraft()
@@ -98,6 +120,12 @@ struct PendingWrite {
         var replyOutcomeUnknown = false
         var decided: WriteTarget?
         var refreshNeeded = false
+
+        var needsParking: Bool {
+            !composer.text.isEmpty || !composer.items.isEmpty || composer.loading || composer.isDictating ||
+                composer.problem != nil || !notice.isEmpty || pending != nil || queued != nil || updating != nil ||
+                replyOutcomeUnknown || decided != nil || refreshNeeded
+        }
 
         static func waitingForDelivery(_ status: String) -> Bool {
             status == "queued" || status == "sending"
@@ -124,6 +152,23 @@ struct PendingWrite {
 
     var macTheme: MobileTheme?
     var page: ResultPage?
+    private(set) var transcriptRows: [TranscriptRow] = []
+    private var transcriptDigest: String?
+    private(set) var transcriptRevision: Data?
+
+    func resetTranscript(clearRows: Bool = false) {
+        transcriptDigest = nil
+        if clearRows {
+            transcriptRows = []
+            transcriptRevision = nil
+        }
+    }
+
+    func readRequest(mode: SessionMode, session: String? = nil, includeDone: Bool? = nil) -> Request {
+        let tracks = mode.isLive
+        return Request(action: "read", session: session, trackTranscript: tracks ? true : nil,
+                       transcriptDigest: tracks ? transcriptDigest : nil, includeDone: includeDone)
+    }
     var thread = ThreadState()
     var draft: String {
         get { composer.text }
@@ -150,7 +195,7 @@ struct PendingWrite {
     }
     var busy = false
     var route = ""
-    var phone: Phone?
+    var phone: (any MobileConnection)?
 
     func applyReceipt(_ status: String, mode: SessionMode) {
         guard let pending else { return }
@@ -222,28 +267,51 @@ struct PendingWrite {
         thread.replyOutcomeUnknown = false
     }
 
-    func refresh(using phone: Phone, mode: SessionMode,
-                 permitted: (@MainActor @Sendable () -> Bool)?) async throws {
-        let result = try await phone.send(Request(action: "read"), permitted: permitted)
-        guard self.phone === phone, permitted?() != false else { throw PilotError.inactive }
-        try apply(result, mode: mode)
-    }
-
-    func apply(_ result: ResultPage, mode: SessionMode, requestedSession: String? = nil) throws {
+    func apply(_ incoming: ResultPage, mode: SessionMode, requestedSession: String? = nil,
+               sentDigest: String? = nil) throws {
+        var result = incoming
         guard result.status == "ok" else { throw PilotError.missingResponse }
+        let sameThread = if let previous = page?.session, let current = result.session {
+            previous.utf8.elementsEqual(current.utf8)
+        } else {
+            page?.session == nil && result.session == nil
+        }
         if mode.isLive {
             guard let id = result.session, !id.isEmpty, result.title != nil, result.folder != nil,
-                  let messages = result.messages, let roles = result.roles, messages.count == roles.count,
-                  roles.allSatisfy({ $0 == "user" || $0 == "assistant" }),
                   result.command == nil || result.generation?.isEmpty == false else {
                 throw PilotError.missingResponse
             }
-            if let requestedSession {
-                guard id.utf8.elementsEqual(requestedSession.utf8) else { throw PilotError.missingResponse }
-            } else if let previous = page?.session, !previous.utf8.elementsEqual(id.utf8) {
-                clearDraft()
-            }
+            if let requestedSession, !id.utf8.elementsEqual(requestedSession.utf8) { throw PilotError.missingResponse }
         }
+        if result.transcriptUnchanged == true {
+            guard mode.isLive, sameThread, let previous = page, let sentDigest, let transcriptDigest,
+                  let returnedDigest = result.transcriptDigest,
+                  sentDigest.utf8.elementsEqual(transcriptDigest.utf8),
+                  sentDigest.utf8.elementsEqual(returnedDigest.utf8),
+                  result.messages == nil, result.roles == nil, result.details == nil, result.messageKeys == nil else {
+                throw PilotError.missingResponse
+            }
+            result.messages = previous.messages
+            result.roles = previous.roles
+            result.details = previous.details
+            result.messageKeys = previous.messageKeys
+        } else {
+            if mode.isLive {
+                guard let messages = result.messages, let roles = result.roles, messages.count == roles.count,
+                      roles.allSatisfy({ $0 == "user" || $0 == "assistant" }) else { throw PilotError.missingResponse }
+            }
+            let messages = result.messages ?? []
+            var keys: [Data]?
+            if let provided = result.messageKeys {
+                let encoded = provided.map { Data($0.utf8) }
+                guard encoded.count == messages.count, Set(encoded).count == encoded.count,
+                      encoded.allSatisfy({ !$0.isEmpty }) else { throw PilotError.missingResponse }
+                keys = encoded
+            }
+            updateTranscript(result, messages: messages, keys: keys, mode: mode, sameThread: sameThread)
+            transcriptDigest = mode.isLive ? result.transcriptDigest : nil
+        }
+        if mode.isLive, requestedSession == nil, page != nil, !sameThread { clearDraft() }
         if let pending, !pending.pins(result) {
             self.pending = nil
             thread.replyOutcomeUnknown = false
@@ -253,6 +321,21 @@ struct PendingWrite {
         refreshNeeded = false
         macTheme = result.theme
         page = result
+    }
+
+    private func updateTranscript(_ result: ResultPage, messages: [String], keys: [Data]?,
+                                  mode: SessionMode, sameThread: Bool) {
+        let previous = sameThread ? Dictionary(uniqueKeysWithValues: transcriptRows.map { ($0.id, $0) }) : [:]
+        let rows = messages.enumerated().map { index, message in
+            let id = keys.map { TranscriptRow.ID.key($0[index]) } ?? .position(index)
+            let detail = result.detail(at: index)
+            let isUser = mode.isLive ? result.roles?[index] == "user" : index.isMultiple(of: 2)
+            if let row = previous[id], row.matches(message: message, detail: detail, isUser: isUser) { return row }
+            return TranscriptRow(id: id, message: message, detail: detail, isUser: isUser)
+        }
+        if transcriptRows != rows { transcriptRows = rows }
+        let revision = (result.transcriptDigest ?? result.lastMessage ?? messages.last).map { Data($0.utf8) }
+        if transcriptRevision != revision { transcriptRevision = revision }
     }
 }
 
@@ -344,20 +427,9 @@ struct Conversation: View {
         .padding(.vertical, 10)
     }
 
-    private struct TranscriptRow: Equatable {
-        let message: String
-        let detail: MessageDetail?
-        let isUser: Bool
-    }
-
     private func transcript(_ page: ResultPage, target: WriteTarget) -> some View {
-        let rows = (page.messages ?? []).enumerated().map { index, message in
-            let isUser = mode.isLive ? page.roles?[index] == "user" : index.isMultiple(of: 2)
-            return TranscriptRow(message: message, detail: page.detail(at: index), isUser: isUser)
-        }
-        let revision = (page.lastMessage ?? page.messages?.last).map { Data($0.utf8) }
         let thread = page.session.map { Data($0.utf8) }
-        return PhoneTranscript(incoming: TranscriptHistory(rows: rows, revision: revision),
+        return PhoneTranscript(incoming: TranscriptHistory(rows: session.transcriptRows, revision: session.transcriptRevision),
                                approval: page.command == nil && page.prompt == nil ? nil : target) { emptyHeight, visibleRows in
             if page.command != nil || page.prompt != nil {
                 currentRequest(page, target: target)
@@ -377,8 +449,8 @@ struct Conversation: View {
             // A mobile page is bounded. Measure every row so the bottom target is
             // placed after even a very tall first message or Markdown block.
             VStack(alignment: .leading, spacing: 22) {
-                ForEach(Array(visibleRows.enumerated()), id: \.offset) { index, row in
-                    messageRow(row.message, detail: row.detail, isUser: row.isUser, index: index, thread: thread)
+                ForEach(Array(visibleRows.enumerated()), id: \.element.id) { index, row in
+                    messageRow(row, index: index, thread: thread)
                 }
             }
         }
@@ -400,9 +472,10 @@ struct Conversation: View {
         .frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder private func messageRow(_ message: String, detail: MessageDetail?, isUser: Bool,
-                                         index: Int, thread: Data?) -> some View {
-        if isUser {
+    @ViewBuilder private func messageRow(_ row: TranscriptRow, index: Int, thread: Data?) -> some View {
+        let message = row.message
+        let detail = row.detail
+        if row.isUser {
             HStack(alignment: .top, spacing: 0) {
                 Spacer(minLength: 36)
                 TranscriptContent(message: message, detail: detail)
@@ -420,7 +493,7 @@ struct Conversation: View {
                         .foregroundStyle(theme.secondary)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    if let text = PlaybackText.reply(message, markdown: detail?.markdown) {
+                    if let text = row.speech {
                         PlaybackButton(label: "Play assistant reply", icon: "play.fill", id: "transcript.voice.play.\(index)") {
                             guard thread == session.page?.session.map({ Data($0.utf8) }) else { return }
                             playback.play(text, allowed: playbackAllowed && !UIAccessibility.isVoiceOverRunning)

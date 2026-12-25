@@ -1,8 +1,19 @@
+// @vitest-environment node
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findRollout, ROLLOUT_TAIL_BYTES, rolloutOpenTurn, rolloutTurnSpans } from '../../../src/main/providers/codex/rollout'
+import { findRollout, ROLLOUT_TAIL_BYTES, rolloutFinder, rolloutOpenTurn, rolloutTurnSpans } from '../../../src/main/providers/codex/rollout'
+
+const listed = vi.hoisted(() => [] as string[])
+vi.mock('node:fs/promises', async (actual) => {
+  const fs = await actual<typeof import('node:fs/promises')>()
+  const readdir = ((path: string, ...args: unknown[]) => {
+    listed.push(String(path))
+    return (fs.readdir as (...args: unknown[]) => unknown)(path, ...args)
+  }) as typeof fs.readdir
+  return { ...fs, readdir, default: { ...fs, readdir } }
+})
 
 let dir: string
 beforeEach(() => {
@@ -200,6 +211,45 @@ describe('findRollout', () => {
     const plain = place('sessions', '2026', '12', '07', `rollout-2026-12-07T09-00-00-${ID}.jsonl`)
     utimesSync(plain, new Date('2026-12-07T09:00:00Z'), new Date('2026-12-07T09:00:00Z'))
     expect(await findRollout(ID, { CODEX_HOME: dir })).toBe(plain)
+  })
+
+  it('refreshes a still-existing plain path after a conflicting completion and keeps the new path warm', async () => {
+    const env = { CODEX_HOME: dir }
+    const old = place('sessions', `rollout-2026-11-30T10-00-00-${ID}.jsonl`)
+    utimesSync(old, 1, 1)
+    expect(await findRollout(ID, env)).toBe(old)
+    const current = place('sessions', `rollout-2026-12-01T10-00-00-${ID}.jsonl`)
+    const find = rolloutFinder(env, { reusePlain: true })
+    listed.length = 0
+    expect(await find(ID)).toBe(old)
+    expect(listed).toHaveLength(0)
+    expect(await find(ID, true)).toBe(current)
+    expect(await findRollout(ID, env)).toBe(current)
+    expect(listed).toHaveLength(2)
+  })
+
+  it('shares concurrent fallback lookups, revalidates vanished files and resolves the current home', async () => {
+    const env = { CODEX_HOME: dir }
+    const a = place('sessions', `rollout-2026-11-30T10-00-00-${ID}.jsonl`)
+    const b = place('archived_sessions', 'rollout-2026-11-30T10-00-00-archive-ref.jsonl.zst')
+    const find = rolloutFinder(env)
+    listed.length = 0
+    const pendingA = find(ID)
+    const pendingB = find('archive-ref')
+    expect(await pendingA).toBe(a)
+    expect(await pendingB).toBe(b)
+    expect(listed).toEqual([join(dir, 'sessions'), join(dir, 'archived_sessions')])
+    unlinkSync(b)
+    expect(await find('archive-ref')).toBeNull()
+    expect(await find('missed-ref')).toBeNull()
+    expect(listed).toHaveLength(2)
+
+    const next = place('next', 'sessions', `rollout-2026-11-30T10-00-00-${ID}.jsonl`)
+    env.CODEX_HOME = join(dir, 'next')
+    expect(await find(ID)).toBe(next)
+    expect(listed.slice(2)).toEqual([
+      join(env.CODEX_HOME, 'sessions'), join(env.CODEX_HOME, 'archived_sessions'),
+    ])
   })
 
   it('remembers a miss for 2 seconds, then searches again', async () => {

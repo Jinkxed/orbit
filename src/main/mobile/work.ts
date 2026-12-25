@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import { isUuid } from '../../shared/guards'
+import type { ManagedState } from '../../shared/managedRuns'
 import type { AgentDraft } from '../../shared/portableAgents'
 import type { Run, Todo } from '../../shared/types'
 import { hasManagedReview } from '../managedRequests'
@@ -88,11 +89,11 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
     })) }
   }
 
-  function agentRow(draft: AgentDraft, managed: NonNullable<MobileDeps['work']>['managed'], scope: StartScope) {
+  function agentRow(draft: AgentDraft, managed: NonNullable<MobileDeps['work']>['managed'], scope: StartScope, displayed?: ManagedState) {
     const ref = { id: draft.id, revision: draft.revision }
     const base = { id: ref.id, title: safeText(draft.definition.name, 120) }
     if (draft.imported || draft.definition.schemaVersion !== 2) return { wire: { ...base, state: 'reference' } }
-    const state = managed.state(ref)
+    const state = displayed ?? managed.state(ref)
     const binding = state.binding
     const current = eligibleRun(state.runId)
     const card = current && cardId(current)
@@ -121,9 +122,9 @@ export function mobileWork(deps: MobileDeps, active: () => boolean, cardId: (run
   }
 
   function agentsPage(managed: NonNullable<MobileDeps['work']>['managed']) {
-    const { drafts, more, incomplete } = managed.mobileList(agentLimit)
+    const { drafts, more, incomplete, states } = managed.mobileList(agentLimit)
     const scope = startScope()
-    return { status: 'ok', agents: drafts.map(draft => agentRow(draft, managed, scope).wire), more, incomplete }
+    return { status: 'ok', agents: drafts.map(draft => agentRow(draft, managed, scope, states.get(draft.id)).wire), more, incomplete }
   }
 
   function receipt(id: string, hash?: string) {

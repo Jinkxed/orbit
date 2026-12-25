@@ -1,7 +1,8 @@
 import type { McpProgress } from './providers/mcpProgress'
 import { parseTrackerScope, saveEditedPolicy, trackerPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
-import { sendToTrustedRenderers, trustedHandle } from './trustedIpc'
+import { sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
+import { managedEditorUpdates, type ManagedEditorScope } from './agents/editorUpdates'
 import type { ManagedRuntime } from './agents/runtime'
 import { removeSessionNotices, type sessionCompletion } from './sessionCompletion'
 import type { UpdateAccess } from './updateAccess'
@@ -26,7 +27,7 @@ import { NO_OPENROUTER, type OpenRouterStatus } from '../shared/openrouter'
 import type { OpenRouterService } from './openrouter/service'
 import { errorMessage } from '../shared/errors'
 import { folderList, folderListJson } from '../shared/extraFolders'
-import { isRecord, isStrings } from '../shared/guards'
+import { isRecord, isStrings, isUuid } from '../shared/guards'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
@@ -399,12 +400,15 @@ export interface IpcOptions {
 
 const paletteSearches = stoppableByKey<Electron.WebContents>()
 const threadUpdates = new WeakMap<Electron.WebContents, ThreadUpdates>()
+const managedEditorWatches = new WeakMap<Electron.WebContents, Map<string, () => void>>()
 
 /** A reload or renderer crash leaves the window alive. In-flight reads belong to the discarded page. */
 export function forgetThreadUpdates(contents: Electron.WebContents) {
   paletteSearches.stop(contents)
   threadUpdates.get(contents)?.clear()
   threadUpdates.delete(contents)
+  for (const stop of managedEditorWatches.get(contents)?.values() ?? []) stop()
+  managedEditorWatches.delete(contents)
 }
 
 /**
@@ -945,8 +949,29 @@ export function registerIpc(
     if (typeof accept !== 'boolean') throw new Error('Choose whether to apply this request.')
     return managedConversation.answer(runId, requestId, accept)
   })
-  handle('orbit:managed:state', (_e, ref: Revision, runId?: string) =>
-    runId === undefined ? managed.state(ref) : managedConversation.conversationState(runId, ref))
+  const editorUpdates = managedEditorUpdates(db, onBroadcast)
+  handle('orbit:managed:state', (e, ref: Revision, runId?: string, watch?: string) => {
+    if (watch !== undefined && !isUuid(watch)) throw new Error('Invalid managed editor')
+    let scope: ManagedEditorScope | undefined
+    const observe = watch === undefined ? undefined : (next: ManagedEditorScope) => { scope = next }
+    const state = runId === undefined ? managed.state(ref, undefined, observe) : managedConversation.conversationState(runId, ref, observe)
+    if (watch !== undefined) {
+      let watches = managedEditorWatches.get(e.sender)
+      if (!watches) managedEditorWatches.set(e.sender, watches = new Map())
+      const stop = editorUpdates.watch({ agentId: ref.id, caller: runId, scope,
+        notify: () => sendToTrustedRenderer(e.sender, CHANGE_CHANNEL, { kind: 'managed-editor', watch }),
+      })
+      watches.get(watch)?.()
+      watches.set(watch, stop)
+    }
+    return state
+  })
+  handle('orbit:managed:stopState', (e, watch: unknown) => {
+    if (!isUuid(watch)) throw new Error('Invalid managed editor')
+    const watches = managedEditorWatches.get(e.sender)
+    watches?.get(watch)?.()
+    watches?.delete(watch)
+  })
   handle('orbit:managed:folder', (e) => chooseFolder(e, { title: 'Choose a project folder', properties: ['openDirectory'] }))
   handle('orbit:managed:reviewFolder', (_e, folder: unknown) => {
     if (typeof folder !== 'string' || !isAbsolute(folder) || folder.includes('\0'))
@@ -1386,7 +1411,7 @@ export function registerIpc(
         sites: () => sites()?.lastList(),
         standing: () => standing()?.list(),
       })
-      return { ...results, ...partial }
+      return { ...(signal.aborted ? { sessions: [], tasks: [], sites: [], agents: [] } : results), ...partial }
     })
   })
   handle('orbit:openExternal', (_e, url: unknown) => openExternalUrl(url, (u) => shell.openExternal(u)))

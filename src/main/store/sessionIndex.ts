@@ -90,39 +90,68 @@ export interface SessionMatch {
  */
 export function matchSessions(db: DatabaseSync, words: readonly Word[], messageChars: number, folder?: string): SessionMatch[] {
   if (words.length === 0 && folder === undefined) return []
-  const indexed = words.every((w) => w.every(hasTrigram))
-  const any = (w: Word, one: string): string => (w.length === 1 ? one : `(${w.map(() => one).join(' OR ')})`)
-  // With a short word, LIKE still decides every match (including case and path aliases). A required ASCII
-  // term can narrow the candidates first without relying on FTS and LIKE folding non-ASCII text alike.
-  const terms = indexed ? words : words.filter((w) => w.length === 1 && hasTrigram(w[0]!) && /^[a-zA-Z0-9]+$/.test(w[0]!))
-  const from = terms.length
+  const { query, filters, args } = matchPlan(words, folder)
+  const from = query
     ? 'FROM session_search_fts f JOIN session_search_index s ON s.id = f.rowid'
     : 'FROM session_search_index s'
-  const where: string[] = []
-  const params: string[] = []
-  if (terms.length) {
-    where.push('session_search_fts MATCH ?')
-    params.push(terms.map((w) => (w.length === 1 ? phrase(w[0]!) : `(${w.map(phrase).join(' OR ')})`)).join(' AND '))
-  }
+  return sessionMatches(db, messageChars, from, query ? ['session_search_fts MATCH ?', ...filters] : filters,
+    query ? [query, ...args] : args)
+}
+
+function matchPlan(words: readonly Word[], folder?: string) {
+  const indexed = words.every(w => w.every(hasTrigram))
+  // With a short word, LIKE still decides every match (including case and path aliases). A required ASCII
+  // term can narrow the candidates first without relying on FTS and LIKE folding non-ASCII text alike.
+  const terms = indexed ? words : words.filter(w => w.length === 1 && hasTrigram(w[0]!) && /^[a-zA-Z0-9]+$/.test(w[0]!))
+  const query = terms.map(w => w.length === 1 ? phrase(w[0]!) : `(${w.map(phrase).join(' OR ')})`).join(' AND ')
+  const filters: string[] = []
+  const args: string[] = []
   if (!indexed) {
     for (const w of words) {
-      where.push(any(w, `s.text LIKE ? ESCAPE '\\'`))
-      params.push(...w.map(likePattern))
+      const like = w.map(() => `s.text LIKE ? ESCAPE '\\'`)
+      filters.push(`(${like.join(' OR ')})`)
+      args.push(...w.map(likePattern))
     }
   }
   if (folder !== undefined) {
-    where.push("rtrim(nullif(coalesce(os.folder, r.folder), ''), '/') = rtrim(?, '/')")
-    params.push(folder)
+    filters.push("rtrim(nullif(coalesce(os.folder, r.folder), ''), '/') = rtrim(?, '/')")
+    args.push(folder)
   }
-  return sessionMatches(db, messageChars, from, where.join(' AND '), params)
+  return { query, filters, args }
+}
+
+const PALETTE_BATCH = 128
+
+/** Page raw index candidates before filtering or joining their metadata. Even when a short word
+ * or a folder excludes every candidate, the main process gets a turn after one bounded slice. */
+export function createPaletteMatchReader(db: DatabaseSync, words: readonly Word[], messageChars: number, folder?: string) {
+  const empty = { matches: [], more: false }
+  if (words.length === 0 && folder === undefined) return () => empty
+  const { query, filters, args } = matchPlan(words, folder)
+  const rows = query
+    ? stmt(db, `SELECT rowid AS id FROM session_search_fts WHERE session_search_fts MATCH ?
+      AND rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`)
+    : stmt(db, 'SELECT id FROM session_search_index WHERE id > ? AND id <= ? ORDER BY id LIMIT ?')
+  const through = Number(stmt(db, 'SELECT max(id) AS id FROM session_search_index').get()?.id)
+  let after = 0
+  return () => {
+    if (after >= through) return empty
+    const keys = rows.all(...(query ? [query] : []), after, through, PALETTE_BATCH)
+    if (!keys.length) return empty
+    after = Number(keys.at(-1)!.id)
+    const more = keys.length === PALETTE_BATCH && after < through
+    const matches = sessionMatches(db, messageChars, 'FROM session_search_index s',
+      ['s.id IN (SELECT value FROM json_each(?))', ...filters], [JSON.stringify(keys.map(row => row.id)), ...args])
+    return { matches, more }
+  }
 }
 
 export function runsForMessages(db: DatabaseSync, ids: string[], messageChars: number): SessionMatch[] {
   return sessionMatches(db, messageChars, 'FROM session_search_index s',
-    "s.kind = 'run' AND s.ref_id IN (SELECT value FROM json_each(?))", [JSON.stringify(ids)])
+    ["s.kind = 'run' AND s.ref_id IN (SELECT value FROM json_each(?))"], [JSON.stringify(ids)])
 }
 
-function sessionMatches(db: DatabaseSync, messageChars: number, from: string, where: string, params: string[]): SessionMatch[] {
+function sessionMatches(db: DatabaseSync, messageChars: number, from: string, filters: string[], params: string[]): SessionMatch[] {
   return stmt(
     db,
     `SELECT s.kind, s.ref_id AS id, coalesce(os.provider, r.provider) AS provider, st.title AS sessionTitle,
@@ -138,8 +167,7 @@ function sessionMatches(db: DatabaseSync, messageChars: number, from: string, wh
      LEFT JOIN runs r ON s.kind = 'run' AND r.id = s.ref_id
      LEFT JOIN external_sessions es ON ${RUN_SESSION_JOIN}
      LEFT JOIN session_titles st ON st.provider = coalesce(os.provider, r.provider) AND st.native_ref = coalesce(os.native_ref, r.native_ref)
-     WHERE ${where}
-       AND (r.id IS NOT NULL
+     WHERE ${filters.length ? filters.join(' AND ') + ' AND ' : ''}(r.id IS NOT NULL
          OR os.state = 'new' AND NOT EXISTS (SELECT 1 FROM runs held WHERE held.provider = os.provider AND held.native_ref = os.native_ref))`,
   ).all(...params) as unknown as SessionMatch[]
 }

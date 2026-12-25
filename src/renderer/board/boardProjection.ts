@@ -1,24 +1,16 @@
 import { childPinCardKey, compareBoardRows, EMPTY_LAYOUT, groupCardKey, groupIdOf, pinnedOnBoard, sessionCardKey } from '../../shared/board'
-import { activityAt, descendsFrom, familiesFromPlacements, familyOf, PREVIOUS_MS, RECENT_MS, rowTitle, sessionPlacement, type PlacedSession, type SessionFamily } from '../../shared/outside'
+import { descendsFrom, familiesFromPlacements, familyOf, nextPlacementChange, rowTitle, sessionPlacement, type PlacedSession, type SessionFamily } from '../../shared/outside'
 import type { OrbitLink } from '../../shared/orbitLinks'
-import { OUTSIDE_STALE_AFTER_MS } from '../../shared/status'
+import { patchOrder } from '../../shared/ordered'
 import type { BoardLayout, OutsideRow } from '../../shared/types'
 import { backgroundActivity, backgroundWork } from '../agents/running'
 import { sameData } from '../state/shareRows'
 import { familyIndex } from './boardFamilies'
-import { boardRowIndex, patchOrder } from './boardRows'
+import { boardRowIndex } from './boardRows'
 
 type Deadline = { id: string; at: number }
 const byDeadline = (a: Deadline, b: Deadline) => a.at - b.at || a.id.localeCompare(b.id)
 const byFamily = (a: SessionFamily, b: SessionFamily) => compareBoardRows(a.row, b.row)
-
-function nextPlacementChange(row: OutsideRow, now: number): number {
-  if (row.managedReview) return Infinity
-  const at = Date.parse(activityAt(row))
-  const thresholds = [at + RECENT_MS, at + PREVIOUS_MS]
-  if (row.lastTurn === 'in_progress' && row.processRunning === null) thresholds.push(at + OUTSIDE_STALE_AFTER_MS)
-  return Math.min(Infinity, ...thresholds.filter(time => time > now))
-}
 
 function pinnedCards(layout: BoardLayout) {
   const pins = new Set(layout.pinned)

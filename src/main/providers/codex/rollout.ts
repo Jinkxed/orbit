@@ -243,7 +243,11 @@ const MISS_TTL_MS = 2_000
  * stale plain copy never stands in for a newer compressed one. Null when there is none, or for an id that is not a plain
  * token (it could never name a rollout).
  */
-export async function findRollout(threadId: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export function findRollout(threadId: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return lookupRollout(threadId, env)
+}
+
+async function lookupRollout(threadId: string, env: NodeJS.ProcessEnv, find?: (id: string) => Promise<string | null>, refresh = false): Promise<string | null> {
   if (!isPlainRef(threadId)) return null
   const home = codexHome(env)
   const key = `${home}\0${threadId}`
@@ -251,29 +255,38 @@ export async function findRollout(threadId: string, env: NodeJS.ProcessEnv = pro
   // where it is when its thread is taken up again and Codex writes a plain rollout elsewhere, so it is searched for every
   // time: a scan of a session that moved must never read the old archive in its place.
   const known = found.get(key)
-  if (known && (await modified(known.path)) !== null) return known.path
+  if (!refresh && known && (await modified(known.path)) !== null) return codexHome(env) === home ? known.path : null
   found.delete(key)
-  const missedAt = missed.get(key)
-  if (missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS) return null
-  missed.delete(key)
-  const best = await newest((await rolloutsById(home)).get(threadId) ?? [])
-  if (!best) missed.set(key, Date.now())
-  else if (!isCompressedRecord(best)) found.set(key, { path: best })
+  if (!find) {
+    const missedAt = missed.get(key)
+    if (missedAt !== undefined && Date.now() - missedAt < MISS_TTL_MS) return null
+    missed.delete(key)
+  }
+  const best = await (find ? find(threadId) : newest((await rolloutsById(home)).get(threadId) ?? []))
+  if (codexHome(env) !== home) return null
+  if (!best && !find) missed.set(key, Date.now())
+  if (best) {
+    missed.delete(key)
+    if (!isCompressedRecord(best)) found.set(key, { path: best })
+  }
   return best
 }
 
 /**
- * Read only: findRollout for the many threads of one listing, walking the folders at most once, the first time a
- * thread is looked up; every later lookup reads that walk. It remembers nothing past itself (findRollout's memory is
- * its own), so a listing that looks nothing up walks nothing.
+ * Walks both rollout roots at most once for the current home and pass. With `reusePlain`, known plain files
+ * take the stat-only shortcut before the lazy walk. A mismatched completion can bypass
+ * the shortcut while still sharing this pass's walk. Misses live only as long as this finder.
  */
-export function rolloutFinder(env: NodeJS.ProcessEnv = process.env): (threadId: string) => Promise<string | null> {
-  let walk: Promise<Map<string, string[]>> | null = null
-  return async (threadId) => {
+export function rolloutFinder(env: NodeJS.ProcessEnv = process.env, { reusePlain = false } = {}): (threadId: string, refresh?: boolean) => Promise<string | null> {
+  let walk: { home: string; paths: Promise<Map<string, string[]>> } | undefined
+  const find = async (threadId: string) => {
     if (!isPlainRef(threadId)) return null
-    walk ??= rolloutsById(codexHome(env))
-    return newest((await walk).get(threadId) ?? [])
+    const home = codexHome(env)
+    if (walk?.home !== home) walk = { home, paths: rolloutsById(home) }
+    const path = await newest((await walk.paths).get(threadId) ?? [])
+    return codexHome(env) === home ? path : null
   }
+  return reusePlain ? (threadId, refresh) => lookupRollout(threadId, env, find, refresh) : find
 }
 
 /** A rollout's file name, plain or compressed; its group is the thread id. */

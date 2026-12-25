@@ -1,10 +1,15 @@
 // @vitest-environment node
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { Worker } from 'node:worker_threads'
+import { cancelMobileSearch } from '../../../src/main/mobile/explore'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, it, onTestFinished } from 'vitest'
+import { PLUGIN_CONTEXT } from '../../../src/shared/orbitContext'
+import { messageMatches } from '../../../src/main/store/messageIndex'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { mobileHome, mobileSummary } from '../../../src/main/mobile/home'
 import { appendEvent, createRun, setNativeRef, setRunDone } from '../../../src/main/store/runs'
+import * as messages from '../../../src/main/mobile/message'
 import { pilot } from './host'
 
 interface Item {
@@ -262,6 +267,8 @@ it('continues through sparse indexed batches and only reports no matches at the 
     insert.run(h.runId, 10_000 + i, 'message', JSON.stringify({ role: 'assistant', text }))
   }
   h.deps.db.exec('COMMIT')
+  const submissions = vi.spyOn(Worker.prototype, 'postMessage')
+  onTestFinished(() => submissions.mockRestore())
   const query = 'rare-needle'
   const initial = payload(await h.searchRequest(query))
   expect(initial).toMatchObject({ items: [], next: expect.any(String) })
@@ -278,9 +285,32 @@ it('continues through sparse indexed batches and only reports no matches at the 
   }
   expect(next).toBeUndefined()
   expect(cursors.size).toBeGreaterThanOrEqual(3)
+  const jobs = submissions.mock.calls.map(([job]) => job).filter(job => job?.query === query)
+  expect(jobs).toHaveLength(3)
+  expect(jobs.filter(job => job.runs)).toHaveLength(1)
+  expect(new Set(jobs.map(job => job.stopped))).toHaveLength(1)
   expect(hits.map(item => item.snippet)).toEqual(['a second rare-needle farther along', 'one RARE-NEEDLE in older history'])
   expect(payload(await h.search('excluded-only'))).toEqual({ items: [] })
+  expect(Atomics.load(jobs[0].stopped as Int32Array, 0)).toBe(1)
   expect(payload(await h.search('not-in-the-archive'))).toEqual({ items: [] })
+})
+
+it('retires in-flight history work on a new title query and on disconnect', async () => {
+  const h = await setup()
+  const submissions = vi.spyOn(Worker.prototype, 'postMessage')
+  onTestFinished(() => submissions.mockRestore())
+  h.message('needle in conversation')
+  h.run('title only', 'title-record')
+  const first = payload(await h.searchRequest('in conversation'))
+  const stopped = () => submissions.mock.calls.at(-1)![0].stopped as Int32Array
+  const prior = stopped()
+  expect(Atomics.load(prior, 0)).toBe(0)
+  expect(payload(await h.search('title only')).items[0]?.kind).toBe('session')
+  expect(Atomics.load(prior, 0)).toBe(1)
+  expect(payload(await h.search('in conversation', first.next)).items[0]?.snippet).toContain('needle')
+  expect(stopped()).not.toBe(prior)
+  cancelMobileSearch(h.deps.db)
+  expect(Atomics.load(stopped(), 0)).toBe(1)
 })
 
 it('rechecks access on continuations and searches the end of a large recorded message', async () => {
@@ -298,4 +328,68 @@ it('rechecks access on continuations and searches the end of a large recorded me
   expect(payload(await h.explore('history', hit.anchor, h.session)).items.at(-1)?.text).toContain('café-at-the-end')
   h.access.active = false
   expect(await h.searchRequest('café-at-the-end', initial.next)).toEqual({ status: 'denied' })
+})
+
+it('selects the authored prompt before clipping, matching and resolving History anchors', async () => {
+  const h = await setup()
+  const db = h.deps.db
+  const authored = 'I am quoting ' + PLUGIN_CONTEXT + 'Café 🐝 blossom'
+  const secret = 'orchardreference'
+  const run = h.run(authored, 'plugin')
+  const message = { type: 'message', role: 'user', final: true, requiresFreshInputs: true } as const
+  appendEvent(db, run.id, { ...message, text: authored + PLUGIN_CONTEXT + secret.repeat(500),
+    images: [{ mediaType: 'text/plain', name: 'note.txt', path: '/example/note.txt' }] })
+  appendEvent(db, run.id, { ...message, text: 'enriched ' + secret, composerRequest: 'Second question' })
+  h.message('Answer with ' + PLUGIN_CONTEXT, run.id)
+  const session = (await h.send({ action: 'read' })).cards!.find(card => card.session.startsWith(run.id + ':'))!.session
+  const thread = await h.send({ action: 'read', session })
+  expect(thread).toMatchObject({ messages: [authored, 'Second question', 'Answer with ' + PLUGIN_CONTEXT],
+    details: [{ files: ['note.txt'] }, null, expect.anything()] })
+  const history = payload(await h.explore('history', undefined, session))
+  expect(history.items.map(item => item.text)).toEqual([authored, 'Second question', 'Answer with ' + PLUGIN_CONTEXT])
+  expect(payload(await h.search(secret)).items).toEqual([])
+  expect((await messageMatches(db, [secret], 20)).matches.size).toBe(0)
+  const titles = payload(await h.search('Café 🐝'))
+  const page = titles.items.some(item => item.kind === 'message') ? titles : payload(await h.search('Café 🐝', titles.next))
+  const hit = page.items.find(item => item.kind === 'message')!
+  expect(hit.snippet).toContain('Café 🐝')
+  expect(payload(await h.explore('history', hit.anchor, session)).items.at(-1)?.text).toBe(authored)
+  expect((await messageMatches(db, ['blossom'], 20)).matches.get(run.id)!().snippet).toContain('Café 🐝')
+})
+
+it('reuses clipped messages and validates only the exact transcript on a live grant', async () => {
+  const h = await setup()
+  let revision = 0
+  const open = () => mobileHome({ ...h.deps, controlRevision: () => revision }, 'phone', () => true)
+  const handle = open()
+  const read = { action: 'read', session: h.session, trackTranscript: true }
+  for (let i = 0; i < 12; i++) h.message('Repeated answer')
+  const decode = vi.spyOn(messages, 'mobileText')
+  onTestFinished(() => { decode.mockRestore() })
+  const first = await handle('phone', read) as { status: string; transcriptDigest: string; messageKeys: string[] }
+  expect(new Set(first.messageKeys).size).toBe(12)
+  expect(decode).toHaveBeenCalledTimes(12)
+  const next = { ...read, transcriptDigest: first.transcriptDigest }
+  for (let i = 0; i < 10; i++) {
+    const response = await handle('phone', next)
+    expect(response).toMatchObject({ status: 'ok', transcriptUnchanged: true, transcriptDigest: first.transcriptDigest })
+    for (const key of ['messages', 'roles', 'details', 'messageKeys']) expect(response).not.toHaveProperty(key)
+  }
+  expect(await handle('phone', read)).toEqual(first)
+  expect(decode).toHaveBeenCalledTimes(12)
+  h.message('Repeated answer')
+  const updated = await handle('phone', next) as typeof first
+  expect(updated.transcriptDigest).not.toBe(first.transcriptDigest)
+  expect(updated.messageKeys.slice(0, -1)).toEqual(first.messageKeys.slice(1))
+  expect(decode).toHaveBeenCalledTimes(13)
+  revision++
+  const check = { ...read, transcriptDigest: updated.transcriptDigest }
+  expect(await handle('phone', check)).toHaveProperty('messages')
+  expect(decode).toHaveBeenCalledTimes(25)
+  expect(await open()('phone', check)).toHaveProperty('messages')
+  for (let i = 0; i < 14; i++) h.message('🐝\u0001"'.repeat(4000))
+  const large = await handle('phone', read)
+  expect(Buffer.byteLength(JSON.stringify(large))).toBeLessThanOrEqual(64_000)
+  expect(large).toEqual(await open()('phone', read).then(page => ({ ...page,
+    transcriptDigest: (large as typeof first).transcriptDigest })))
 })

@@ -19,8 +19,8 @@ import { stmt, transaction } from '../store/db'
 import { appendEvent, getRun, listOpenPendingForRun, openDelivery, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
 import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
-import { attachmentHashInput, messageDetail, messageExcerpt, mobileAttachmentSupport, mobileMessage, type MessageDetail } from './message'
-import { threadTickets } from './tickets'
+import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
 
 export interface Target {
@@ -102,15 +102,13 @@ export interface SessionCompletion {
   family?: { generation: string; sideCount: number }
 }
 
-function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
+function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string, unknown>, deps: MobileDeps,
+  run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
   controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt, completion?: SessionCompletion,
   settings?: ReturnType<typeof sessionSettings>) {
-  const messages: string[] = []
-  const roles: string[] = []
-  const details: (MessageDetail | null)[] = []
+  const { db } = deps
   const page = {
-    status: 'ok' as const, session, title: mobileTitle(run), messages, roles, details,
-    lastMessage: null as string | null, ...mobileAttachmentSupport, theme: mobileTheme(db),
+    status: 'ok' as const, session, title: mobileTitle(run), ...mobileAttachmentSupport, theme: mobileTheme(db),
     folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
     ...(settings ? { settings } : {}),
     ...(controls ? { controls, queueAttachments: true as const } : {}),
@@ -121,26 +119,7 @@ function snapshot(db: DatabaseSync, run: Run, session: string, ask: ReturnType<t
       : ask === undefined ? { blocked: 'Review this request on your Mac.' }
       : busy ? { blocked: 'Waiting for the Mac to finish.' } : {}),
   }
-  // Leave room for the latest SQLite sequence number once a message fits.
-  let remaining = 64_000 - Buffer.byteLength(JSON.stringify(page)) - 24
-  if (remaining < 0) return { status: 'denied' as const }
-  const rows = stmt(db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = 'message' ORDER BY seq DESC LIMIT 12`)
-  for (const row of rows.iterate(run.id)) {
-    const { role, text, images } = JSON.parse(String(row.payload))
-    if ((role !== 'user' && role !== 'assistant') || typeof text !== 'string' || (!text && !images?.length)) continue
-    const { message, markdown } = messageExcerpt(text, role === 'assistant')
-    const baseBytes = Buffer.byteLength(JSON.stringify(message)) + 24
-    if (remaining < baseBytes) break
-    const detail = messageDetail(role, markdown, images)
-    const detailBytes = detail ? Buffer.byteLength(JSON.stringify(detail)) : 0
-    const fits = detailBytes <= Math.min(12_000, remaining - baseBytes)
-    remaining -= baseBytes + (fits ? detailBytes : 0)
-    page.lastMessage ??= String(row.seq)
-    messages.unshift(message)
-    roles.unshift(role)
-    details.unshift(fits ? detail : null)
-  }
-  return { ...page, tickets: threadTickets(db, run, page, remaining) }
+  return read(db, run, deps.controlRevision?.(), page, raw)
 }
 
 // Persist 'unknown' until the provider confirms. Only a live operation can still be updating.
@@ -178,7 +157,8 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
 
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
 // middle of a write, the phone can look it up but never dispatch it again.
-export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string, completion?: SessionCompletion) {
+export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string, completion?: SessionCompletion,
+  read = transcriptWindow()) {
   const { db, supervisor } = deps
   const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
   const interactive = () => !!card && deps.interactive?.() === true
@@ -193,7 +173,7 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const busy = run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || !!openDelivery(db, run.id)
     const ask = completedRead ? null : approval(deps, run)
     const session = card ?? run.id
-    if (action === 'read') return snapshot(db, run, session, ask, busy,
+    if (action === 'read') return snapshot(read, raw, deps, run, session, ask, busy,
       interactive() && !completedRead ? controlledTurn(run)?.wire : undefined,
       interactive() && !completedRead && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
       completion, interactive() && !completedRead ? sessionSettings(deps, run) : undefined)

@@ -53,8 +53,397 @@ import SwiftUI
         try checkStartDraft(file)
         try checkHomeStacks()
         try await checkHomeLoading()
+        try await checkRefreshDestinations()
+        try await checkThreadCompletion()
+        try await navigateDuringRecovery()
+        try checkTranscriptReuse()
+        try await checkReadRecovery()
         try await checkPins()
         print("Mobile theme, receipt, start draft, Home grouping, incremental loading and pin checks passed")
+    }
+
+    @MainActor private final class FakePhone: MobileConnection {
+        var requests: [Request] = []
+        var handler: ((Request) async throws -> ResultPage)?
+        var closed = false
+
+        func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)?) async throws -> ResultPage {
+            guard permitted?() != false else { throw PilotError.inactive }
+            requests.append(request)
+            guard let handler else { throw PilotError.missingResponse }
+            return try await handler(request)
+        }
+
+        func close() async { closed = true }
+        func isDirect() async throws -> Bool { true }
+        var homeReads: [Request] { requests.filter { $0.action == "read" && $0.session == nil } }
+    }
+
+    @MainActor private final class Clock {
+        var durations: [Duration] = []
+        var current: AsyncStream<Void>.Continuation?
+
+        func sleep(_ duration: Duration) async throws {
+            durations.append(duration)
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            current = continuation
+            for await _ in stream { break }
+            try Task.checkCancellation()
+        }
+
+        func tick() { current?.finish() }
+    }
+
+    @MainActor private static func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<10_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        preconditionFailure("Expected fixture event did not arrive")
+    }
+
+    @MainActor private static func credential() throws -> Credential {
+        Credential(identity: try Identity.generate(), address: "synthetic-address", mode: .home)
+    }
+
+    private static func homeResult(_ label: String, prefix: String? = nil) -> ResultPage {
+        ResultPage(status: "ok", cards: [.init(session: label, title: label, folder: "Example",
+                   section: "Working", detail: "", pinned: false, group: nil, parent: nil, parentTitle: nil,
+                   sideSession: nil, differentFolder: nil)], projects: [], models: [],
+                   permissions: "Auto", revision: label, prefixDigest: prefix)
+    }
+
+    private static func threadResult(_ id: String) -> ResultPage {
+        ResultPage(status: "ok", session: id, title: "Example", folder: "Scratch", messages: [], roles: [])
+    }
+
+    @MainActor private static func checkRefreshDestinations() async throws {
+        let phone = FakePhone()
+        let clock = Clock()
+        let device = Device()
+        device.credential = try credential()
+        device.session.phone = phone
+        device.online = true
+        try device.applyHome(HomePage(homeResult("before", prefix: "prior-prefix")))
+        let draft = device.startDraft!
+        draft.message.text = "Keep this draft"
+        var held: CheckedContinuation<ResultPage, Never>?
+        var queuedReceipt = false
+        phone.handler = { request in
+            if request.action == "work" { return ResultPage(status: "ok", workDraft: request.workSection) }
+            if request.action == "receipt" {
+                precondition(request.id == "parked")
+                queuedReceipt = true
+                return ResultPage(status: "unknown")
+            }
+            if let session = request.session { return threadResult(session) }
+            if phone.homeReads.count == 1 {
+                return await withCheckedContinuation { held = $0 }
+            }
+            return homeResult("fresh")
+        }
+
+        let loop = Task { await device.runRefreshLoop(sleep: { try await clock.sleep($0) }) }
+        await waitFor { held != nil }
+        precondition(phone.homeReads[0].prefixLength == 1 && phone.homeReads[0].prefixDigest == "prior-prefix")
+        device.showDestination(.work)
+        held?.resume(returning: homeResult("stale"))
+        held = nil
+        await waitFor { clock.durations.count == 1 }
+        precondition(device.home?.cards.first?.session == "before" && device.startDraft === draft)
+        let parked = PendingWrite(request: Request(action: "queue", id: "parked", session: "parked", text: "Keep follow-up"),
+                                  target: WriteTarget(threadResult("parked")))
+        device.selectThread("parked")
+        device.session.thread.queued = parked
+        device.selectThread(nil)
+        for section in [HomeTab.work, .agents] {
+            device.showDestination(section)
+            let before = clock.durations.count
+            let raw = section == .work ? "tasks" : "agents"
+            for second in 1...60 {
+                if second.isMultiple(of: 3) {
+                    let current = try await device.mobileRead(Request(action: "work", workSection: raw))
+                    precondition(current.workDraft == raw)
+                }
+                if second.isMultiple(of: 2) {
+                    clock.tick()
+                    await waitFor { clock.durations.count == before + second / 2 }
+                }
+            }
+            precondition(phone.homeReads.count == 1)
+            precondition(phone.requests.filter { $0.action == "work" && $0.workSection == raw }.count == 20)
+        }
+        precondition(queuedReceipt && device.followUpRecovery?.request.id == "parked")
+        precondition(phone.requests.filter { $0.action == "receipt" }.count == 1 && device.retainedThreadCount == 1)
+        await device.openThread("thread", fromWork: true)
+        precondition(device.threadID == "thread" && phone.requests.last?.session == "thread")
+        device.backToHome()
+        let workTicks = clock.durations.count
+        device.showDestination(.home)
+        await waitFor { phone.homeReads.count == 2 && device.home?.cards.first?.session == "fresh" }
+        precondition(device.startDraft === draft && draft.message.text == "Keep this draft")
+        await waitFor { clock.durations.count > workTicks }
+        device.sceneChanged(.background)
+        let before = clock.durations.count
+        clock.tick()
+        await waitFor { clock.durations.count > before }
+        precondition(phone.homeReads.count == 2)
+        loop.cancel()
+        await loop.value
+    }
+
+    @MainActor private static func checkTranscriptReuse() throws {
+        let session = Session()
+        var full = threadResult("thread")
+        full.messages = Array(repeating: String(repeating: "Equal reply. ", count: 280), count: 12)
+        full.roles = Array(repeating: "assistant", count: 12)
+        full.messageKeys = (1...12).map(String.init)
+        full.transcriptDigest = "opaque-1"
+        full.lastMessage = "12"
+        precondition(session.readRequest(mode: .home).trackTranscript == true)
+        precondition(session.readRequest(mode: .home).transcriptDigest == nil)
+        try session.apply(full, mode: .home)
+        let original = session.transcriptRows
+        precondition(Set(original.map(\.id)).count == 12 && original[1].speech == original[0].speech)
+        var status = threadResult("thread")
+        status.messages = nil
+        status.roles = nil
+        status.transcriptDigest = full.transcriptDigest
+        status.transcriptUnchanged = true
+        status.lastMessage = "12"
+        status.controls = TurnControls(generation: "current-turn", queue: true, steer: false, stop: true, queued: false)
+        status.command = "fixture command"
+        status.generation = "current-approval"
+        let encoder = JSONEncoder()
+        var bytes = 0
+        var bodyBytes = 0
+        for _ in 0..<10 {
+            let encoded = try encoder.encode(status)
+            bytes += encoded.count
+            let decoded = try JSONDecoder().decode(ResultPage.self, from: encoded)
+            if let messages = decoded.messages { bodyBytes += try encoder.encode(messages).count }
+            try session.apply(decoded, mode: .home, sentDigest: session.readRequest(mode: .home).transcriptDigest)
+            precondition(zip(session.transcriptRows, original).allSatisfy { $0 === $1 })
+        }
+        precondition(bytes > 0 && bodyBytes == 0)
+        precondition(session.page?.controls?.stop == true && session.page.map { WriteTarget($0) }?.generation == "current-approval")
+        var rolling = full
+        rolling.transcriptDigest = "opaque-2"
+        rolling.messageKeys = (2...13).map(String.init)
+        rolling.lastMessage = "13"
+        try session.apply(rolling, mode: .home)
+        precondition(zip(session.transcriptRows.dropLast(), original.dropFirst()).allSatisfy { $0 === $1 })
+        precondition(session.transcriptRows.last?.id != original.last?.id)
+        rolling.messages?[0] = "Clipped excerpt"
+        rolling.transcriptDigest = "opaque-3"
+        let unclipped = session.transcriptRows[0]
+        try session.apply(rolling, mode: .home)
+        precondition(session.transcriptRows[0].id == unclipped.id && session.transcriptRows[0] !== unclipped)
+        session.resetTranscript()
+        precondition(session.readRequest(mode: .home).transcriptDigest == nil)
+        do {
+            try session.apply(status, mode: .home, sentDigest: "opaque-1")
+            preconditionFailure("A stale validator must not restore bodies")
+        } catch PilotError.missingResponse {}
+        let legacy = threadResult("new-thread")
+        try session.apply(legacy, mode: .home)
+        precondition(session.readRequest(mode: .home).transcriptDigest == nil && session.transcriptRows.isEmpty)
+    }
+
+    @MainActor private static func checkThreadCompletion() async throws {
+        let phone = FakePhone()
+        let device = Device()
+        device.credential = try credential()
+        device.session.phone = phone
+        device.online = true
+        let id = "finish"
+        let open = SessionCompletion(generation: "open", done: false, family: nil)
+        let done = SessionCompletion(generation: "done", done: true, family: nil)
+        var board = homeResult(id)
+        board.cards?[0].completion = open
+        try device.applyHome(HomePage(board))
+        device.selectThread(id)
+        var thread = threadResult(id)
+        thread.completion = open
+        try device.session.apply(thread, mode: .home)
+        phone.handler = { request in
+            guard request.action == "read" else { return ResultPage(status: "ok") }
+            if request.session == nil {
+                board.cards?[0].completion = done
+                return board
+            }
+            thread.completion = done
+            return thread
+        }
+        await device.setSessionCompletion(open, choice: .mark, id: id, fromThread: true)
+        precondition(phone.homeReads.count == 1 && device.home?.cards.first?.completion?.done == true)
+        precondition(device.threadID == nil && device.completionFeedback.count == 1)
+    }
+
+    @MainActor private static func navigateDuringRecovery() async throws {
+        let initial = FakePhone()
+        let next = FakePhone()
+        let device = Device(connectPhone: { _ in next }, recoverySleep: { _ in })
+        device.credential = try credential()
+        device.session.phone = initial
+        device.online = true
+        initial.handler = { _ in throw TailcatError.closed }
+        var held: CheckedContinuation<ResultPage, Never>?
+        next.handler = { request in
+            if request.action == "read" || request.workSection == "agents" {
+                return await withCheckedContinuation { held = $0 }
+            }
+            precondition(request.action == "work" && request.workSection == "tasks")
+            return ResultPage(status: "ok")
+        }
+        await device.update()
+        await waitFor { held != nil }
+        device.showDestination(.agents)
+        held?.resume(returning: homeResult("obsolete"))
+        held = nil
+        await waitFor { held != nil }
+        device.showDestination(.work)
+        held?.resume(returning: ResultPage(status: "failed"))
+        await waitFor { !device.recovering }
+        precondition(device.online && device.session.phone === next && device.home == nil && device.destination == .work)
+        precondition(next.requests.map(\.action) == ["read", "work", "work"])
+    }
+
+    @MainActor private static func checkReadRecovery() async throws {
+        let initial = FakePhone()
+        let replacement = FakePhone()
+        let clock = Clock()
+        var attempts = 0
+        let device = Device(connectPhone: { _ in
+            attempts += 1
+            return replacement
+        }, recoverySleep: { try await clock.sleep($0) })
+        device.credential = try credential()
+        device.session.phone = initial
+        device.online = true
+        let id = "fixture"
+        device.selectThread(id)
+        var page = threadResult(id)
+        page.transcriptDigest = "old-validator"
+        try device.session.apply(page, mode: .home)
+        device.session.draft = "Draft kept after dropped stream"
+        initial.handler = { _ in throw TailcatError.closed }
+        replacement.handler = { request in
+            if request.action == "receipt" { return ResultPage(status: "unknown") }
+            precondition(request.action == "read" && request.session == id && request.transcriptDigest == nil)
+            return threadResult(id)
+        }
+        await device.update()
+        await waitFor { clock.durations.count == 1 }
+        precondition(device.recovering && device.online && attempts == 0)
+        await device.update()
+        precondition(clock.durations.count == 1)
+        device.session.pending = PendingWrite(request: Request(action: "reply", id: "in-flight", session: id),
+                                              target: WriteTarget(page))
+        clock.tick()
+        await waitFor { !device.recovering }
+        precondition(attempts == 1 && device.online && device.threadID == id)
+        precondition(replacement.requests.map(\.action) == ["receipt", "read"] && device.session.thread.replyOutcomeUnknown)
+        precondition(device.session.draft == "Draft kept after dropped stream")
+
+        device.session.pending = nil
+        replacement.handler = { _ in throw TailcatError.timeout }
+        await device.update()
+        await waitFor { clock.durations.count == 2 }
+        device.sceneChanged(.background)
+        await waitFor { !device.recovering }
+        precondition(!device.online && attempts == 1 && device.session.draft == "Draft kept after dropped stream")
+
+        device.sceneChanged(.active)
+        device.session.phone = replacement
+        device.online = true
+        replacement.handler = { _ in ResultPage(status: "denied") }
+        await device.update()
+        precondition(!device.online && !device.recovering && attempts == 1 && !device.error.isEmpty)
+        device.clearConnection()
+        precondition(device.retainedThreadCount == 0 && device.credential == nil)
+
+        for status in ["denied", "unsupported", "failed"] {
+            let older = FakePhone()
+            let restored = Device(connectPhone: { _ in older })
+            restored.credential = try credential()
+            restored.showDestination(.agents)
+            older.handler = { request in
+                request.action == "work" ? ResultPage(status: status) : homeResult("legacy")
+            }
+            await restored.reconnect()
+            precondition(restored.online && restored.destination == .home && restored.home?.cards.first?.session == "legacy")
+            precondition(older.requests.map(\.action) == ["work", "read"])
+            restored.showDestination(.work)
+            older.handler = { _ in ResultPage(status: "denied") }
+            await restored.reconnect()
+            precondition(!restored.online)
+        }
+
+        let single = Device()
+        let denied = FakePhone()
+        single.credential = Credential(identity: try Identity.generate(), address: "synthetic-address", mode: .live)
+        single.session.phone = denied
+        single.online = true
+        denied.handler = { _ in ResultPage(status: "denied") }
+        await single.update()
+        precondition(!single.online && !single.recovering && single.error.contains("denied access"))
+
+        let stalled = FakePhone()
+        let manual = FakePhone()
+        let delay = Clock()
+        var created = 0
+        let preempted = Device(connectPhone: { _ in
+            created += 1
+            return manual
+        }, recoverySleep: { try await delay.sleep($0) })
+        preempted.credential = try credential()
+        preempted.session.phone = stalled
+        preempted.online = true
+        stalled.handler = { _ in throw PilotError.emptyResponse }
+        manual.handler = { _ in homeResult("manual restored") }
+        await preempted.update()
+        await waitFor { delay.durations.count == 1 }
+        await preempted.reconnect()
+        precondition(created == 1 && preempted.online && !preempted.recovering && manual.homeReads.count == 1)
+
+        let permanent = FakePhone()
+        let nextDelay = Clock()
+        var count = 0
+        let failing = Device(connectPhone: { _ in
+            count += 1
+            return permanent
+        }, recoverySleep: { try await nextDelay.sleep($0) })
+        permanent.handler = { _ in throw TailcatError.timeout }
+        failing.credential = try credential()
+        failing.session.phone = permanent
+        failing.online = true
+        await failing.update()
+        for attempt in 1...3 {
+            await waitFor { nextDelay.durations.count == attempt }
+            nextDelay.tick()
+        }
+        await waitFor { !failing.recovering }
+        precondition(!failing.online && count == 3 && permanent.requests.allSatisfy { $0.action == "read" })
+
+        let late = FakePhone()
+        var result: CheckedContinuation<ResultPage, Never>?
+        late.handler = { _ in await withCheckedContinuation { result = $0 } }
+        failing.session.phone = late
+        failing.online = true
+        failing.selectThread("old")
+        let stale = Task { await failing.update() }
+        await waitFor { result != nil }
+        failing.clearConnection()
+        failing.credential = try credential()
+        failing.session.phone = manual
+        failing.online = true
+        failing.selectThread("replacement")
+        failing.session.draft = "Draft for replacement"
+        result?.resume(returning: threadResult("old"))
+        await stale.value
+        precondition(failing.threadID == "replacement" && failing.session.page == nil)
+        precondition(failing.retainedThreadCount == 0 && failing.session.draft == "Draft for replacement")
     }
 
     private static func checkAgentActivity() {
@@ -431,14 +820,18 @@ import SwiftUI
     }
 
     @MainActor private static func checkHomeLoading() async throws {
-        func batch(_ ids: [String], digest: String? = "original", more: Bool = false, theme: String = "default") throws -> HomePage {
+        func batch(_ ids: [String], digest: String? = "original", more: Bool = false, theme: String = "default",
+                   prefix: String? = nil, matched: Bool? = nil, prefixMore: Bool? = nil, pinned: Bool? = nil,
+                   revision: String = "options") throws -> HomePage {
             let cards = ids.map { id in
                 HomeCard(session: id, title: id, folder: "Orbit", section: "Working", detail: "", pinned: false,
                          group: nil, parent: id == "child" ? "parent" : nil, parentTitle: nil,
                          sideSession: id == "child", differentFolder: nil)
             }
             return try HomePage(ResultPage(status: "ok", cards: cards, projects: [], models: [], permissions: "Auto",
-                                           revision: "options", more: more, boardDigest: digest, theme: MobileTheme(id: theme)))
+                                           revision: revision, more: more, boardDigest: digest, prefixDigest: prefix,
+                                           prefixUnchanged: matched, prefixMore: prefixMore, pinnedOnly: pinned,
+                                           theme: MobileTheme(id: theme)))
         }
 
         let first = try batch(["child", "first"], more: true)
@@ -502,6 +895,74 @@ import SwiftUI
         }
         precondition(ended.nextOffset == nil && ended.cards.map(\.id) == legacy.cards.map(\.id))
         _ = try await ended.loadingMore { _ in preconditionFailure("An empty batch ends the feed") }
+
+        let expected = (0..<240).map { "synthetic-\($0)" }
+        let sizes = [25, 31, 18, 35, 28, 44, 23, 36]
+        var offsets = [0]
+        for size in sizes { offsets.append(offsets.last! + size) }
+        precondition(offsets.last == expected.count)
+        let prior = try batch(expected, more: true, prefix: "loaded")
+        let below = try await batch(Array(expected.prefix(25)), digest: "badge below", more: true, theme: "light",
+                                    prefix: "first after refresh", matched: true, prefixMore: true,
+                                    revision: "choices changed").restoring(prior) { _ in
+            preconditionFailure("A matching 240-card prefix must not request another page")
+        }
+        precondition(below.cards.map(\.session) == expected && below.nextOffset == 240)
+        precondition(below.prefix?.length == 240 && below.prefix?.digest == "loaded")
+        let anchor = prior.cards[173].id
+        precondition(below.cards[173].id == anchor)
+        precondition(below.theme?.id == "light" && below.startOptions.revision == "choices changed")
+        let continued = try await below.loadingMore { offset in
+            precondition(offset == 240, "The retained prefix must use the latest board revision")
+            return try batch(["loaded after the prefix"], digest: "badge below", prefix: "prefix-241")
+        }
+        precondition(continued.cards.count == 241 && continued.nextOffset == nil)
+        let shrunken = try await batch(Array(expected.prefix(25)), digest: "shorter", more: true,
+                                       prefix: "first after shrink", matched: true, prefixMore: false).restoring(prior) { _ in
+            preconditionFailure("A matching prefix now at the end does not need a pagination request")
+        }
+        precondition(shrunken.cards.count == 240 && shrunken.nextOffset == nil)
+
+        var reordered = expected
+        reordered.remove(at: 100)
+        reordered.insert("new", at: 2)
+        reordered.swapAt(49, 80)
+        var visits = 0
+        HomePage.countCardID = { visits += 1 }
+        defer { HomePage.countCardID = nil }
+        func segment(_ number: Int, board: String = "reordered") throws -> HomePage {
+            let end = offsets[number + 1]
+            return try batch(Array(reordered[offsets[number]..<end]), digest: board, more: true, prefix: "prefix-\(end)")
+        }
+        reads = []
+        let rebuilt = try await segment(0).restoring(prior) { offset in
+            reads.append(offset)
+            return try segment(offsets.firstIndex(of: offset)!)
+        }
+        precondition(rebuilt.cards.map(\.session) == reordered && rebuilt.prefix?.digest == "prefix-240")
+        precondition(reads == Array(offsets.dropFirst().dropLast()) && visits == 240, "Refill visits one ID per card")
+        var verifiedProgress: HomePage?
+        do {
+            _ = try await segment(0).restoring(prior, progress: { verifiedProgress = $0 }) { offset in
+                try segment(offsets.firstIndex(of: offset)!, board: offset >= 74 ? "new revision" : "reordered")
+            }
+            preconditionFailure("An interleaved board change must reject the unverified batch")
+        } catch HomePage.ReadError.boardChanged {}
+        let partial = verifiedProgress!
+        precondition(partial.nextOffset == 74 && partial.prefix?.digest == "prefix-74")
+        let matchedPartial = try batch(Array(reordered.prefix(25)), digest: "new revision", more: true,
+                                       prefix: "prefix-25", matched: true, prefixMore: true)
+        reads = []
+        let completed = try await matchedPartial.restoring(partial, through: 240) { offset in
+            reads.append(offset)
+            return try segment(offsets.firstIndex(of: offset)!, board: "new revision")
+        }
+        precondition(completed.cards.map(\.session) == reordered && reads.first == 74 && reads.count == 5)
+        let pinned = try await batch(["pinned"], digest: "new revision", prefix: "pinned", matched: true,
+                                     prefixMore: false, pinned: true).restoring(prior) { _ in
+            preconditionFailure("Pin filters have independent prefixes")
+        }
+        precondition(pinned.pinnedOnly && pinned.cards.map(\.session) == ["pinned"])
 
         let olderMac = try batch(["first", "second"], digest: nil, more: true)
         let afterRemoval = try await olderMac.loadingMore { offset in

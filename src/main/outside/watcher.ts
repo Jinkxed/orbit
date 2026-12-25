@@ -9,7 +9,7 @@ import { HousekeepingOffError } from '../housekeeping/types'
 import type { ContextualReplies } from '../housekeeping/contextualReplies'
 import { assessWaiting, type TurnAssessment } from '../housekeeping/waiting'
 import { rolloutTurnMarker } from '../providers/codex/rollout'
-import { recordRevision } from './thread/tail'
+import { isCompressedRecord, recordRevision } from './thread/tail'
 import { refsOfSessions } from '../store/runs'
 import { stmt, transaction } from '../store/sqlite'
 import type { SessionRef } from '../store/scans'
@@ -21,11 +21,13 @@ import { getSetting, setSetting } from '../store/settings'
 import type { BackgroundJob, Provider } from '../../shared/types'
 import {
   inBatches, noteSessionChange, OBSERVE_PER_SCAN, observeFiledRuns, observeOwnRuns, observeTrackedSessions, refreshJobs, watchedLastTurn,
-  type OrbitHold, type ScanChanges,
+  RecordChangedError, type OrbitHold, type ScanChanges,
 } from './observe'
 import { scanSessionUsage } from '../cost/scan'
 import { scanSessionTickets } from '../tickets/scan'
-import type { AppState, AppTitles, OutsideSession, SessionSource } from './sources/types'
+import type { ProviderHistory } from '../providers/types'
+import { recordLookupsForPass, type RecordLookups } from './sources/records'
+import type { AppState, AppTitles, OutsideSession, SessionRecordLookup, SessionSource } from './sources/types'
 import { inTempFolder, tempRoots } from './folders'
 import type { SettingKey } from '../../shared/settingKeys'
 
@@ -43,6 +45,52 @@ export const cursorKey = (provider: Provider, listingVersion = 1): SettingKey =>
   listingVersion === 1 ? `outside.cursor.${provider}` : `outside.cursor.${provider}.v${listingVersion}`
 /** Per provider: the byte offset its app's log of session names (SessionSource.appTitles) is read from next. */
 export const appTitlesKey = (provider: Provider): SettingKey => `${provider}.index.offset`
+/** Last native ref reconciled by a provider that checks archives in batches. */
+const archiveCursorKey = (provider: Provider): SettingKey => `outside.archiveCursor.${provider}`
+type ArchiveRow = { native_ref: string; id: string }
+interface ArchiveCheck {
+  confirmed: ReadonlySet<string>
+  page?: ArchiveRow[]
+}
+interface WaitingEvidence {
+  history: ProviderHistory | null
+  identified: boolean
+  revision?: string
+  recordStillCurrent?(): Promise<boolean>
+}
+
+/** A waiting read gets only the verified completed turn when the source supports it. */
+async function waitingEvidence(
+  source: SessionSource, lookup: SessionRecordLookup, nativeRef: string, turnId: string | undefined,
+  suggest: boolean, signal: AbortSignal, known: CodexRevision | undefined, compressed: () => void,
+): Promise<WaitingEvidence | undefined> {
+  if (source.readLatestTurn) {
+    if (!turnId) return
+    const root = lookup.root?.()
+    const path = await lookup.find(nativeRef)
+    if (!path || lookup.root?.() !== root) return
+    if (isCompressedRecord(path)) {
+      compressed()
+      return
+    }
+    const revision = await recordRevision(path)
+    if (!revision) return
+    const recordStillCurrent = async () => await recordRevision(path) === revision && lookup.root?.() === root
+    const cached = known?.path === path && known.revision === revision ? known.marker : undefined
+    const marker = cached ?? await rolloutTurnMarker(path)
+    if (!marker?.completed || marker.turnId !== turnId || !await recordStillCurrent()) return
+    const history = await source.readLatestTurn(nativeRef, turnId, signal)
+    if (!history || !await recordStillCurrent()) return
+    return { history, identified: true, revision, recordStillCurrent }
+  }
+
+  const path = suggest ? await lookup.find(nativeRef).catch(() => null) : null
+  const before = await recordRevision(path)
+  const history = await source.readHistory(nativeRef)
+  const revision = before && await recordRevision(path) === before ? before : undefined
+  return { history, identified: !!revision || !!(before && turnId), revision }
+}
+
 /** At most this many relisted Codex rollout revisions are kept across scans. */
 const CODEX_REVISIONS_MAX = OBSERVE_PER_SCAN * 2
 type CodexRevision = { path: string; revision: string; marker?: Awaited<ReturnType<typeof rolloutTurnMarker>> }
@@ -169,7 +217,7 @@ interface SourceRead {
   source: SessionSource
   appState: Map<string, AppState> | undefined
   appTitles: { from: number; read: AppTitles } | undefined
-  archived: Set<string>
+  archive: ArchiveCheck | undefined
   cursor: number | null
   listStart: number
   listing: { sessions: OutsideSession[] } | { error: unknown }
@@ -211,6 +259,11 @@ export class SessionWatcher {
   private debounce = new Map<Provider, NodeJS.Timeout>()
   private codexRevisions = new Map<string, CodexRevision>()
   private judging: Promise<void> | null = null
+  private waitingStop = new AbortController()
+  // Compressed records cannot provide a verified turn tail. Retry without a
+  // timer in a later scan, or immediately on a provider-home or turn change.
+  private readonly compressedTurns = new Map<string, { root?: string; turn?: string; at: number; checked: number }>()
+  private waitingAfter?: { recordActivityAt: number; id: string }
   private used = new Set<Housekeeper>()
   private disposed = false
   /** The last failure logged per provider's listing, per run or session read, and per provider's app titles read. */
@@ -251,6 +304,8 @@ export class SessionWatcher {
   }
 
   stop(): void {
+    this.waitingStop.abort()
+    this.waitingStop = new AbortController()
     if (this.timer) (this.deps.clearInterval ?? clearInterval)(this.timer)
     this.timer = null
     for (const w of this.watches) w.close()
@@ -440,9 +495,11 @@ export class SessionWatcher {
       ).run().changes,
     )
     const sources = this.deps.sources.filter((source) => providers.has(source.provider))
+    const recordLookups = recordLookupsForPass()
     // Every source's reads (app state, archived check, listing) run at once; the store is written only once all are in,
     // in a fixed order: app states, then archived removals, then each source's listing in source order.
-    const reads = await Promise.all(sources.map((source) => this.readSource(source, source.provider === 'claude' ? files : undefined)))
+    const reads = await Promise.all(sources.map((source) => this.readSource(source, recordLookups, source.provider === 'claude' ? files : undefined)))
+    if (this.disposed) return 0
     // Each source's app state moves the board too (focused, waiting on Chad); its listing read titles and flags from it.
     const updated: SessionRef[] = []
     for (const { source, appState } of reads) {
@@ -455,8 +512,26 @@ export class SessionWatcher {
       setAppStates(this.db, source.provider, appState, refs)
       for (const nativeRef of refs) updated.push({ provider: source.provider, nativeRef })
     }
-    for (const { source, archived } of reads) {
-      for (const ref of archived) removed += this.removeNew(source.provider, ref)
+    for (const { source, archive } of reads) {
+      if (!archive) continue
+      const { provider } = source
+      const { page, confirmed } = archive
+      if (!page) {
+        for (const ref of confirmed) removed += this.removeNew(provider, ref)
+        continue
+      }
+      const next = page.at(-1)!.native_ref
+      if (!confirmed.size && getSetting(this.db, archiveCursorKey(provider)) === next) continue
+      // A session may have been filed, dismissed or recreated while the provider was reading it.
+      removed += transaction(this.db, () => {
+        const remove = stmt(this.db, "DELETE FROM external_sessions WHERE id = ? AND provider = ? AND native_ref = ? AND state = 'new'")
+        let count = 0
+        for (const { id, native_ref } of page) {
+          if (confirmed.has(native_ref)) count += Number(remove.run(id, provider, native_ref).changes)
+        }
+        setSetting(this.db, archiveCursorKey(provider), next)
+        return count
+      })
     }
     const roots = tempRoots()
     removed += this.removeExcludedFolders(roots)
@@ -539,9 +614,9 @@ export class SessionWatcher {
     }
     // Each source's app state, by native ref, so a queued turn ending carries the app's summary of the latest turn.
     const appStates = new Map(reads.flatMap(({ source, appState }) => (appState ? [[source.provider, appState] as const] : [])))
-    await this.observe(listed, sources, appStates, relistedCodex)
+    await this.observe(listed, sources, appStates, relistedCodex, recordLookups)
     // Once observation stored each record, completed last turns are judged off the scan's path.
-    this.judging ??= this.judgeWaitingPass()
+    this.judging ??= this.judgeWaitingPass(recordLookups)
       .catch((err: unknown) => this.log(`[orbit] judging whether outside sessions wait on you failed: ${errorMessage(err)}`))
       .finally(() => (this.judging = null))
     // What rows carry from their records, each read forward from where its scan last read it and failing alone: the
@@ -549,7 +624,7 @@ export class SessionWatcher {
     // tokens they used (what each card says its work cost). Told once for tickets and costs, routines and artifacts
     // each on their own. Each ends where it is once the watcher is disposed (Orbit quits), between sessions or records.
     const rowData: SessionRef[] = []
-    const opts = { log: this.log, stopped: () => this.disposed, updated: rowData }
+    const opts = { log: this.log, stopped: () => this.disposed, updated: rowData, recordLookups }
     const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false, artifacts: false })
     const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, opts), false)
     const { tickets, routines, artifacts } = records
@@ -561,31 +636,27 @@ export class SessionWatcher {
   }
 
   /**
-   * One source's read phase of a scan, writing nothing: its app state, which of its 'new' rows (every one, newest
-   * first) its archived check says are archived now (archiving need not bump a session's activity), and its listing
-   * since its cursor. A failed app state or archived check is logged and reads as none; a failed listing is returned.
+   * One source's read phase: its app state, archived new rows and listing since its cursor. Archiving need not bump
+   * activity. A failed app state or archive check is logged and reads as none. A failed listing is returned.
    */
-  private async readSource(source: SessionSource, changed?: ReadonlySet<string>): Promise<SourceRead> {
+  private async readSource(source: SessionSource, recordLookups: RecordLookups, changed?: ReadonlySet<string>): Promise<SourceRead> {
     const stored = Number(getSetting(this.db, cursorKey(source.provider, source.listingVersion)))
     const cursor = Number.isFinite(stored) && stored > 0 ? stored : null
-    const refs = source.archived
-      ? (
-          stmt(this.db, "SELECT native_ref FROM external_sessions WHERE provider = ? AND state = 'new' ORDER BY last_activity_at DESC, id").all(
-            source.provider,
-          ) as { native_ref: string }[]
-        ).map((r) => r.native_ref)
-      : []
     const appState = await this.readAppState(source, changed)
     const appTitles = await this.readAppTitles(source)
-    const archived = await this.readArchived(source, refs, appState)
+    const archive = await this.readArchived(source, appState)
     // When this listing starts: a write landing while it runs may be missed by it (its file was stat'd before),
     // so the cursor never passes this time and the next listing finds that write.
     const listStart = this.now()
     const since = cursor ?? listStart - FIRST_SCAN_WINDOW_MS
+    const result = { source, appState, appTitles, archive, cursor, listStart }
     try {
-      return { source, appState, appTitles, archived, cursor, listStart, listing: { sessions: await source.list(since, { appState, ...(changed && { changed }) }) } }
+      const sessions = await source.list(since, {
+        appState, ...(changed && { changed }), ...(source.recordLookup && { recordLookup: recordLookups(source) }),
+      })
+      return { ...result, listing: { sessions } }
     } catch (error) {
-      return { source, appState, appTitles, archived, cursor, listStart, listing: { error } }
+      return { ...result, listing: { error } }
     }
   }
 
@@ -596,19 +667,21 @@ export class SessionWatcher {
    */
   private async observe(
     listed: ReadonlySet<Provider>, sources: SessionSource[], appStates: ReadonlyMap<Provider, Map<string, AppState>>,
-    relistedCodex: ReadonlySet<string>,
+    relistedCodex: ReadonlySet<string>, recordLookups: RecordLookups,
   ): Promise<void> {
     if (this.disposed) return
     const readers = new Map(sources.map((source) => [source.provider, source]))
     const revisions = new Map<string, CodexRevision | undefined>()
-    const revisionOf = async (provider: Provider, ref: string) => {
-      if (provider !== 'codex' || !relistedCodex.has(ref)) return
+    const revisionOf = async (provider: Provider, ref: string, reading = false) => {
+      // A retry may have fallen behind the listing cursor. Fence every actual
+      // scoped history read, but only probe quiet records that were relisted.
+      if (provider !== 'codex' || (!reading && !relistedCodex.has(ref))) return
       if (!revisions.has(ref)) {
-        const path = await readers.get(provider)!.recordPath(ref).catch(() => null)
+        const path = await recordLookups(readers.get(provider)!).find(ref).catch(() => null)
         const revision = path ? await recordRevision(path) : undefined
         const previous = this.codexRevisions.get(ref)
         const observed = path && revision
-          ? previous?.revision === revision
+          ? previous?.revision === revision && previous.path === path
             ? previous
             : { path, revision, marker: await rolloutTurnMarker(path).catch(() => undefined) }
           : undefined
@@ -626,19 +699,35 @@ export class SessionWatcher {
       changes,
       // Only the scanned sources' providers are observed, so each record is read through its own source.
       readHistory: async (provider: Provider, nativeRef: string, through?: string | number) => {
-        const observed = await revisionOf(provider, nativeRef)
-        const history = await readers.get(provider)!.readHistory(nativeRef, through)
+        const source = readers.get(provider)!
+        const lookup = recordLookups(source)
+        const home = lookup.root?.()
+        const observed = await revisionOf(provider, nativeRef, home !== undefined)
+        const history = await source.readHistory(nativeRef, through)
+        if (home !== undefined && ((observed && await recordRevision(observed.path) !== observed.revision) || lookup.root?.() !== home)) {
+          throw new RecordChangedError('the rollout changed while its history was read')
+        }
         const marker = observed?.marker
-        // The app-server can lag a newly appended completion. Leave the old revision in place until it catches up.
-        if (history && observed && (!marker?.turnId || history.turns.at(-1)?.turnId === marker.turnId) &&
-          (!marker?.completed || watchedLastTurn(history) === 'completed')) remember(nativeRef, observed)
+        // The app-server can lag a stable rollout. A mismatched completion must
+        // stay due even after the listing cursor has passed this thread.
+        if (observed) {
+          const sameTurn = !marker?.turnId || history?.turns.at(-1)?.turnId === marker.turnId
+          const completed = watchedLastTurn(history) === 'completed'
+          if (home !== undefined && marker?.completed && (!sameTurn || !completed)) {
+            // Another rollout may have superseded this plain file without removing it.
+            // Refresh the path for the next read. Never commit a head checked against a different file.
+            await lookup.find(nativeRef, true).catch(() => null)
+            throw new RecordChangedError('the rollout completion and read history disagree')
+          }
+          if (history && sameTurn && (!marker?.completed || completed)) remember(nativeRef, observed)
+        }
         return history
       },
       recordMoved: async (provider: Provider, nativeRef: string) => {
         const observed = await revisionOf(provider, nativeRef)
         if (!observed) return false
         const previous = this.codexRevisions.get(nativeRef)
-        if (previous?.revision === observed.revision) return false
+        if (previous?.revision === observed.revision && previous.path === observed.path) return false
         if (observed.path === previous?.path && observed.marker && observed.marker.key === previous.marker?.key) {
           remember(nativeRef, observed)
           return false
@@ -769,17 +858,26 @@ export class SessionWatcher {
     return removed
   }
 
-  /**
-   * Which of these refs the source's archived check says are archived now, given the app state this scan read; none when
-   * it has no check, or it failed (logged).
-   */
-  private async readArchived(source: SessionSource, refs: string[], appState: Map<string, AppState> | undefined): Promise<Set<string>> {
-    if (!source.archived || !refs.length) return new Set()
+  /** Reads one bounded archive page where supported. A failed check leaves the cursor where it was. */
+  private async readArchived(source: SessionSource, appState: Map<string, AppState> | undefined): Promise<ArchiveCheck | undefined> {
+    if (!source.archived) return
+    const { provider, archiveBatchSize } = source
     try {
-      return await source.archived(refs, appState)
+      if (archiveBatchSize === undefined) {
+        const rows = stmt(this.db, "SELECT native_ref FROM external_sessions WHERE provider = ? AND state = 'new' ORDER BY last_activity_at DESC, id")
+          .all(provider) as { native_ref: string }[]
+        if (rows.length) return { confirmed: await source.archived(rows.map((r) => r.native_ref), appState) }
+        return
+      }
+      // Native refs are stable even when activity reorders the board. Seek past the last ref even if its row went away.
+      const select = stmt(this.db, `SELECT native_ref, id FROM external_sessions
+        WHERE provider = ? AND state = 'new' AND native_ref > ? ORDER BY native_ref LIMIT ?`)
+      const after = getSetting(this.db, archiveCursorKey(provider)) ?? ''
+      let page = select.all(provider, after, archiveBatchSize) as ArchiveRow[]
+      if (!page.length && after) page = select.all(provider, '', archiveBatchSize) as ArchiveRow[]
+      if (page.length) return { page, confirmed: await source.archived(page.map((r) => r.native_ref), appState) }
     } catch (err) {
-      this.log(`[orbit] checking archived ${source.provider} sessions failed: ${errorMessage(err)}`)
-      return new Set()
+      this.log(`[orbit] checking archived ${provider} sessions failed: ${errorMessage(err)}`)
     }
   }
 
@@ -789,73 +887,97 @@ export class SessionWatcher {
    * one within RECENT_MS, as Recent holds no longer), at most WAITING_PER_SCAN a pass, a few at a time, each judged once
    * per record activity. The last turn is read again here so observation never waits on a model call and a record read
    * before a quit is still judged after it. A judgment is stored only while
-   * the session still shows that record; a record that moved on is left to the next pass. A failed read or call is
-   * logged and stored as not waiting, so only a later record is tried again; one cut short by quitting stores nothing.
-   * Housekeeping is read again for each call, so switching it off or changing provider mid-pass
-   * takes effect at once: a session whose call finds it off is left unjudged (still due).
+   * the session still shows that record. Codex also verifies the turn boundary against its rollout before reading the
+   * exact turn from the app-server. Missing or changed evidence leaves it due. Other providers keep their usual
+   * history read and settle an unreadable record as not waiting.
    */
-  private async judgeWaitingPass(): Promise<void> {
+  private async judgeWaitingPass(recordLookups: RecordLookups): Promise<void> {
     if (!this.deps.housekeeper() || this.disposed) return
     const limit = this.deps.limit ?? ((fn) => fn())
     const replies = this.deps.replies
-    const due = waitingDue(this.db, this.now() - RECENT_MS, WAITING_PER_SCAN)
+    const signal = this.waitingStop.signal
+    const since = this.now() - RECENT_MS
+    let due = waitingDue(this.db, since, WAITING_PER_SCAN, this.waitingAfter)
+    if (this.waitingAfter && !due.length) due = waitingDue(this.db, since, WAITING_PER_SCAN)
+    let deferred = 0
     const changes: ScanChanges = { runs: new Set(), tracked: new Set() }
-    await inBatches(due, () => this.disposed, async (s) => {
+    await inBatches(due, () => this.disposed || signal.aborted, async (s) => {
+      const source = this.deps.sources.find((source) => source.provider === s.provider)
+      const latest = source?.readLatestTurn
+      const scopeAtRead = latest ? replies?.scope() : undefined
+      const housekeeperAtRead = latest && !scopeAtRead ? this.deps.housekeeper() : undefined
+      const scopeStillCurrent = () => !signal.aborted && !this.disposed &&
+        (scopeAtRead ? !!scopeAtRead.housekeeper && replies?.scope() === scopeAtRead
+          : !latest || (!!housekeeperAtRead && this.deps.housekeeper() === housekeeperAtRead))
       let assessment: TurnAssessment | undefined
       let answer: string | undefined
-      let revision: string | undefined
+      let evidence: WaitingEvidence | undefined
       let canKeepReply = () => false
+      let verified = false
+      if (latest) deferred++
       try {
-        const source = this.deps.sources.find((source) => source.provider === s.provider)
-        const path = replies?.enabled() && source ? await source.recordPath(s.nativeRef).catch(() => null) : null
-        const before = path ? await recordRevision(path) : undefined
-        const history = (await source?.readHistory(s.nativeRef)) ?? null
-        if (before && await recordRevision(path) === before) revision = before
+        if (!scopeStillCurrent()) return
+        if (source) {
+          const lookup = recordLookups(source)
+          const root = lookup.root?.()
+          const now = this.now()
+          const prior = this.compressedTurns.get(s.id)
+          if (latest && prior && prior.root === root && prior.turn === s.turnId && prior.at === s.recordActivityAt &&
+              now >= prior.checked && now - prior.checked < 5 * 60_000) return
+          this.compressedTurns.delete(s.id)
+          evidence = await waitingEvidence(source, lookup, s.nativeRef, s.turnId, replies?.enabled() === true, signal,
+            this.codexRevisions.get(s.nativeRef), () => {
+              this.compressedTurns.set(s.id, { root, turn: s.turnId, at: s.recordActivityAt, checked: now })
+              if (this.compressedTurns.size > CODEX_REVISIONS_MAX) this.compressedTurns.delete(this.compressedTurns.keys().next().value!)
+            })
+        } else evidence = { history: null, identified: false }
+        if (!evidence || !scopeStillCurrent()) return
+        const { history } = evidence
         const activity = history?.lastActivityAt ? Date.parse(history.lastActivityAt) : null
-        // The record moved on since observation stored it: the next pass judges the newer one.
         if (activity !== null && activity > s.recordActivityAt) return
-        // Settled as not waiting below, so say why: a question in it would otherwise go unseen without a trace.
-        if (activity !== s.recordActivityAt) {
-          this.log(`[orbit] outside session ${s.id}: its record could not be read as stored, so it is not judged for whether it waits on you`)
-        }
-        // Only a completed last turn that said something is asked about; anything else is settled as not waiting.
         const last = activity === s.recordActivityAt && watchedLastTurn(history) === 'completed' ? history!.turns.at(-1) : undefined
         // The same activity second can cover a newer turn than the one selected by waitingDue.
         if (s.turnId !== undefined && history && (last?.turnId !== s.turnId || activity !== s.recordActivityAt)) return
+        if (activity !== s.recordActivityAt) {
+          this.log(`[orbit] outside session ${s.id}: its record could not be read as stored, so it is not judged for whether it waits on you`)
+        }
+        verified = true
         const final = last?.assistantFinal
+        const { recordStillCurrent, identified } = evidence
         if (final?.trim()) {
           answer = final
-          assessment = await limit(() => {
+          assessment = await limit(async () => {
             const scope = replies?.scope()
             const hk = scope ? scope.housekeeper : this.deps.housekeeper()
-            if (!hk || this.disposed) throw new HousekeepingOffError()
-            this.used.add(hk)
-            const current = () => !this.disposed && (scope ? replies?.scope() === scope : this.deps.housekeeper() === hk) &&
+            const current = () => scopeStillCurrent() && (scope ? replies?.scope() === scope : this.deps.housekeeper() === hk) &&
               canJudgeWaiting(this.db, s.id)
+            if (!hk || (recordStillCurrent && !await recordStillCurrent()) || !current()) throw new HousekeepingOffError()
+            this.used.add(hk)
             const replyRevision = replies?.revision
-            // A token-count append during readHistory invalidates the revision. Codex can still match by turn id.
-            const identified = !!revision || !!(before && s.turnId)
             canKeepReply = () => identified && current() && replies?.enabled() === true && replies.revision === replyRevision
             return assessWaiting(hk, final, last?.steeredText ?? last?.userText, { current, suggest: canKeepReply })
           })
         }
       } catch (err) {
-        // Housekeeping went off before the call was sent: the session stays due, unjudged.
-        if (err instanceof HousekeepingOffError) return
-        if (!this.disposed) this.log(`[orbit] judging whether outside session ${s.id} waits on you failed: ${errorMessage(err)}`)
+        if (err instanceof HousekeepingOffError || !scopeStillCurrent()) return
+        this.log(`[orbit] judging whether outside session ${s.id} waits on you failed: ${errorMessage(err)}`)
+        if (latest && !verified) return
       }
-      if (this.disposed) return
+      if ((evidence?.recordStillCurrent && !await evidence.recordStillCurrent()) || !scopeStillCurrent()) return
       // Broadcast under the run it is filed under now: Chad may have filed it while it was judged.
       const waits = assessment?.waiting ?? false
       if (!setWaitingJudgment(this.db, s.id, s.recordActivityAt, waits, s.turnId)) return
+      if (latest) deferred--
       const ref = { type: 'outside', id: s.id } as const
       replies?.forget(ref)
       const reply = canKeepReply() ? assessment?.reply : null
-      if (answer && reply) replies?.keep(ref, { recordRevision: revision, turnId: s.turnId }, answer, reply)
+      if (answer && reply) replies?.keep(ref, { recordRevision: evidence?.revision, turnId: s.turnId }, answer, reply)
       if (waits || reply) {
         noteSessionChange(changes, s.id, getExternalSession(this.db, s.id)?.runId ?? null)
       }
     })
+    // A full batch with deferred Codex checks must not strand older eligible sessions behind it.
+    this.waitingAfter = due.length === WAITING_PER_SCAN && deferred > 0 ? due.at(-1) : undefined
     // A reply also refreshes the thread when the waiting flag stays false.
     this.announce(changes)
   }

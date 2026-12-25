@@ -13,6 +13,8 @@ import { upsertExternalSession } from '../../src/main/store/external'
 import { setWorkFolder } from '../../src/main/store/workFolders'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { throttleChanges } from '../../src/main/throttle'
+import { outsideRow } from '../renderer/helpers'
+import { compareBoardRows } from '../../src/shared/board'
 import type { ChangeEvent } from '../../src/shared/types'
 import { boardRun, outsideSession } from './outside/builders'
 import { fakeSource } from './outside/fakeSources'
@@ -121,4 +123,36 @@ it('includes every row in a changed worktree and all refs folded into a cost win
   for (const session of [moved, other, moved]) changes.scanned({ tickets: false }, [session])
   vi.advanceTimersByTime(5000)
   expect(send).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', outsideIds: [id, next.id] })
+})
+
+it('keeps keyed rows ordered with bounded sort comparisons on a small patch, including overlapping IDs', () => {
+  let reads = 0
+  const row = (id: string, kind: 'run' | 'outside', at: number) => {
+    const value = outsideRow({ id, kind, lastActivityAt: new Date(at).toISOString() })
+    return { ...value, get lastActivityAt() { reads++; return value.lastActivityAt } }
+  }
+  const outside = row('0', 'outside', 1)
+  const original = Array.from({ length: 10_000 }, (_, i) => row(String(i), 'run', i))
+  let rows = [outside, ...original.reverse()]
+  const reader = boardReader((only, ids) => ids
+    ? rows.filter(item => item.kind === (only === 'runs' ? 'run' : 'outside') && ids.includes(item.id)) : rows)
+  const initial = reader.readChanges().snapshot
+  const next = row('0', 'run', 20_000)
+  rows = [outside, next, ...original.slice(0, -1)]
+  reads = 0
+  reader.changed({ kind: 'sessions', runIds: [], heartbeatIds: ['0'] })
+  const moved = reader.read()
+  expect(reads).toBeLessThan(200)
+  expect(moved[0]).toBe(outside)
+  expect(moved[1]).toBe(next)
+  expect(moved[2]).toBe(initial[1])
+  rows = [next, ...original.slice(0, -10), row('new', 'run', 12)].sort(compareBoardRows)
+  reader.changed({ kind: 'outside', outsideIds: ['0'] })
+  reader.changed({ kind: 'sessions', runIds: [...original.slice(-10, -1).map(r => r.id), 'new'] })
+  const { snapshot, delta } = reader.readChanges(initial)
+  expect(snapshot).toEqual(rows)
+  expect(delta?.added.size).toBe(2)
+  expect(delta?.removed.size).toBe(11)
+  reader.changed({ kind: 'sessions' })
+  expect(reader.readChanges(snapshot).delta).toBeUndefined()
 })

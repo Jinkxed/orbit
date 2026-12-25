@@ -6,6 +6,13 @@ import { MAX_DEFINITION_BYTES, parsePortableDefinition, type AgentDraft, type Re
 import { privateDirRefusal, writePrivateJson } from './fsAtomic'
 import { isMissing } from './fsErrors'
 
+interface DisplayEntry {
+  id: string
+  stamp: string
+  updatedAt: string
+  draft?: AgentDraft
+}
+
 const ARCHIVED = 'archived-'
 
 /** Files are private to the user. Never follow a link supplied in a draft or by a local replacement. */
@@ -51,6 +58,55 @@ export class PortableAgents {
       ...(raw.imported === true && { imported: true }),
       ...(isUuid(raw.sourceRunId) && { sourceRunId: raw.sourceRunId }),
     }
+  }
+
+  private display?: { root: string; entries: Map<string, DisplayEntry>; order: DisplayEntry[] }
+
+  /** Keep ordering metadata for the catalog and bodies only for the visible
+   * page. A run, export or edit always reopens its own draft through current. */
+  displayPage(limit: number) {
+    const root = this.root
+    let ids: string[]
+    try {
+      ids = readdirSync(directory(root)).filter(isUuid)
+    } catch (err) {
+      this.display = undefined
+      if (isMissing(err)) return { drafts: [], more: false, incomplete: false }
+      throw err
+    }
+    const previous = this.display?.root === root ? this.display : undefined
+    const entries = new Map<string, DisplayEntry>()
+    let changed = false
+    for (const id of ids) {
+      try {
+        const file = join(directory(join(root, id)), 'definition.json')
+        const st = lstatSync(file, { bigint: true })
+        if (!st.isFile()) continue
+        const stamp = [st.dev, st.ino, st.ctimeNs, st.mtimeNs, st.size].join(':')
+        const old = previous?.entries.get(id)
+        if (old?.stamp === stamp) entries.set(id, old)
+        else {
+          changed = true
+          const draft = this.get(id)
+          entries.set(id, { id, stamp, updatedAt: draft.updatedAt, draft })
+        }
+      } catch { /* A damaged or replaced record stays recoverable on the next poll. */ }
+    }
+    const order = previous && !changed && previous.entries.size === entries.size ? previous.order
+      : [...entries.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    this.display = { root, entries, order }
+    const drafts: AgentDraft[] = []
+    let incomplete = entries.size !== ids.length
+    for (const entry of order) {
+      if (drafts.length >= limit) {
+        entry.draft = undefined
+        continue
+      }
+      try {
+        drafts.push(entry.draft ??= this.get(entry.id))
+      } catch { incomplete = true }
+    }
+    return { drafts, more: order.length > limit, incomplete }
   }
 
   list() {

@@ -99,6 +99,7 @@ export class Outbox {
   constructor(
     private readonly db: DatabaseSync,
     private readonly kind: OutboxKind,
+    private readonly onSendsIdle?: (key: string) => void,
   ) {
     for (const row of listOutbox(db, kind)) {
       const error = row.error ?? (row.sending && kind === 'outside' ? SEND_CUT_SHORT : null)
@@ -202,9 +203,10 @@ export class Outbox {
         return send.stopped
       },
       done: () => {
-        line.sends.delete(send)
+        if (!line.sends.delete(send)) return
         if (entry?.send === handle) entry.send = null
         this.tidy(key)
+        if (!line.sends.size) this.onSendsIdle?.(key)
       },
     }
     if (entry) {

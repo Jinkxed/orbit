@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { scanOutsideTurns } from '../../../src/main/hours'
 import { dbPath } from '../../../src/main/paths'
 import {
   execution,
@@ -743,5 +744,165 @@ describe('sessionsToScan', () => {
     markTurnsRead(db, 'claude', 's1', at(10))
 
     expect(sessionsToScan(db, at(2))).toEqual([])
+  })
+})
+
+describe('hours scan candidates', () => {
+  const jobs = (time: number) => JSON.stringify([{ activity: { at: new Date(time).toISOString() } }])
+  const updateJobs = (ref: string, time: number) => db.prepare("UPDATE external_sessions SET background_job_list = ? WHERE native_ref = ?").run(jobs(time), ref)
+  const totalChanges = () => Number(db.prepare('SELECT total_changes() AS n').get()!.n)
+
+  it('groups only indexed recent rows as both historical sources grow, and seeks at the horizon boundary', () => {
+    outside('edge', null, 'claude', at(10))
+    outside('job-edge', null, 'codex', at(2))
+    updateJobs('job-edge', at(10))
+    const native = newRun({ nativeRef: 'edge', provider: 'codex' })
+    db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(at(10), native)
+
+    const prepare = vi.spyOn(db, 'prepare')
+    const first = sessionsToScan(db, at(10))
+    const sql = prepare.mock.calls.find(([query]) => query.startsWith('WITH recent AS'))![0]
+    prepare.mockRestore()
+    expect(first).toEqual([
+      { provider: 'claude', nativeRef: 'edge', activity: at(10), mark: at(10) },
+      { provider: 'codex', nativeRef: 'edge', activity: at(10), mark: at(10) },
+      { provider: 'codex', nativeRef: 'job-edge', activity: at(2), mark: at(10) },
+    ])
+    expect(sessionsToScan(db, at(10) + 1)).toEqual([])
+    let grouped = 0
+    db.function('count_hours_candidate', value => { grouped++; return value })
+    const counted = db.prepare(sql.replace('max(run_at)', 'max(count_hours_candidate(run_at))'))
+    expect(counted.all(at(10))).toEqual(first)
+    expect(grouped).toBe(3)
+
+    db.exec(`BEGIN;
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+      INSERT INTO external_sessions(id,provider,native_ref,first_message,last_activity_at,created_at)
+        SELECT 'old-list-' || i,'codex','old-ref-' || i,'Ask',1,1 FROM n;
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+      INSERT INTO runs(id,instruction,provider,native_ref,status,last_event_at)
+        SELECT 'old-run-' || i,'Ask','codex','old-ref-' || i,'idle',1 FROM n;
+      COMMIT;
+      ANALYZE;`)
+    const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(at(10)).map(row => row.detail).join('\n')
+    expect(plan).toMatch(/SEARCH es USING INDEX idx_hours_external_mark \(<expr>>\?\)/)
+    expect(plan).toMatch(/SEARCH runs USING COVERING INDEX idx_hours_run_event \(last_event_at>\?\)/)
+    expect(plan).toMatch(/SEARCH es USING INDEX sqlite_autoindex_external_sessions_2 \(provider=\? AND native_ref=\?\)/)
+    grouped = 0
+    expect(counted.all(at(10))).toEqual(first)
+    expect(grouped).toBe(3)
+    for (const s of first) markTurnsRead(db, s.provider, s.nativeRef, s.mark, false, at(10), s.activity)
+    grouped = 0
+    const before = totalChanges()
+    expect(counted.all(at(10))).toEqual([])
+    expect(totalChanges()).toBe(before)
+    expect(grouped).toBe(3)
+    // Only an expanded horizon needs to group the historical data.
+    expect(sessionsToScan(db, 1)).toHaveLength(20_003)
+  })
+
+  it('reads child movement and late parent events once each without advancing the record clock', async () => {
+    outside('parent', null, 'codex', at(2))
+    const history = vi.fn(async () => ({ turns: [] }))
+    const scan = () => scanOutsideTurns({ db, readHistory: history, now: at(22) })
+    const times = () => db.prepare(`SELECT activity, m.record_activity_at AS readRecord, es.record_activity_at AS record
+      FROM agent_turn_reads m JOIN external_sessions es USING (provider, native_ref)`).get()
+
+    db.prepare('UPDATE external_sessions SET record_activity_at = ? WHERE native_ref = ?').run(at(3), 'parent')
+    await scan()
+    expect(times()).toEqual({ activity: at(3), readRecord: at(3), record: at(3) })
+    const before = totalChanges()
+    updateJobs('parent', at(14))
+    expect(totalChanges() - before).toBe(2)
+    await scan()
+    await scan()
+    expect(history).toHaveBeenCalledTimes(2)
+    expect(times()).toEqual({ activity: at(14), readRecord: at(3), record: at(3) })
+
+    db.prepare('UPDATE external_sessions SET record_activity_at = ? WHERE native_ref = ?').run(at(4), 'parent')
+    await scan()
+    await scan()
+    expect(history).toHaveBeenCalledTimes(3)
+    expect(times()).toEqual({ activity: at(14), readRecord: at(4), record: at(4) })
+    expect(sessionsToScan(db, at(14))).toEqual([])
+    expect(sessionsToScan(db, at(14) + 1)).toEqual([])
+
+    updateJobs('parent', at(15))
+    db.prepare('UPDATE external_sessions SET desktop_running = 0 WHERE native_ref = ?').run('parent')
+    expect(sessionsToScan(db, at(14))).toEqual([])
+    db.prepare('UPDATE external_sessions SET driven_at = ? WHERE native_ref = ?').run(at(2), 'parent')
+    expect(sessionsToScan(db, at(14))).toEqual([{ provider: 'codex', nativeRef: 'parent', activity: at(4), mark: at(15) }])
+  })
+
+  it('matches full historical selection with overlapping provider refs, partial reads and horizon changes', () => {
+    type Candidate = { provider: Run['provider']; nativeRef: string; activity: number; mark: number }
+    const listings: Candidate[] = []
+    const runs: Omit<Candidate, 'mark'>[] = []
+    const marks = new Map<string, { mark: number; parent: number; since: number }>()
+    const key = ({ provider, nativeRef }: Pick<Candidate, 'provider' | 'nativeRef'>) => `${provider}:${nativeRef}`
+    for (const provider of ['claude', 'codex', 'gemini'] as const) {
+      for (let i = 0; i < 12; i++) {
+        const nativeRef = 'overlap-' + i
+        if (i % 6 !== 0) {
+          const activity = at(i)
+          const jobAt = at((3 * i) % 17)
+          const gone = i % 4 === 0
+          outside(nativeRef, null, provider, activity)
+          db.prepare(`UPDATE external_sessions SET background_job_list = ?, desktop_running = ?
+            WHERE provider = ? AND native_ref = ?`).run(jobs(jobAt), gone ? 0 : 1, provider, nativeRef)
+          listings.push({ provider, nativeRef, activity, mark: Math.max(activity, gone ? 0 : jobAt) })
+        }
+        for (let j = 0; j < i % 3; j++) {
+          const activity = at((i * 2 + j) % 15)
+          const run = newRun({ nativeRef, provider, origin: 'external' })
+          db.prepare('UPDATE runs SET last_event_at = ? WHERE id = ?').run(activity, run)
+          runs.push({ provider, nativeRef, activity })
+        }
+        if (i % 3 !== 0) {
+          const parent = at(i - 1)
+          const mark = Math.max(parent, at((2 * i) % 17))
+          const since = at(i % 5)
+          markTurnsRead(db, provider, nativeRef, mark, i % 2 === 0, since, parent)
+          marks.set(key({ provider, nativeRef }), { parent, mark, since })
+        }
+      }
+    }
+
+    const ordered = (rows: Candidate[]) => rows.sort((a, b) => key(a).localeCompare(key(b)))
+    for (const horizon of [at(13), at(8), at(3), at(0)]) {
+      const expected = new Map(listings.filter(s => s.provider !== 'gemini')
+        .map(({ provider, nativeRef, activity, mark }) => [key({ provider, nativeRef }), { provider, nativeRef, activity, mark }]))
+      for (const run of runs) {
+        if (run.activity < horizon || run.provider === 'gemini') continue
+        const existing = expected.get(key(run))
+        expected.set(key(run), {
+          ...run, activity: Math.max(run.activity, existing?.activity ?? 0), mark: Math.max(run.activity, existing?.mark ?? 0),
+        })
+      }
+      const due = [...expected].flatMap(([id, row]) => {
+        const read = marks.get(id)
+        return row.mark >= horizon && (!read || read.since > horizon || row.mark > read.mark || row.activity > read.parent) ? [row] : []
+      })
+      expect(ordered(sessionsToScan(db, horizon))).toEqual(ordered(due))
+    }
+  })
+
+  it('backfills job clocks on upgrade and establishes a separate parent mark on the next eligible read', async () => {
+    outside('legacy', null, 'codex', at(2))
+    updateJobs('legacy', at(12))
+    markTurnsRead(db, 'codex', 'legacy', at(12), true, at(1), at(2))
+    db.exec(`DROP INDEX idx_hours_external_mark;
+      DROP TRIGGER hours_jobs_insert;
+      DROP TRIGGER hours_jobs_update;
+      ALTER TABLE external_sessions DROP COLUMN hours_job_at;
+      ALTER TABLE agent_turn_reads DROP COLUMN record_activity_at;`)
+    db.close()
+    db = openDb(dbPath())
+    expect(db.prepare('SELECT hours_job_at FROM external_sessions').get()).toEqual({ hours_job_at: at(12) })
+    expect(db.prepare('SELECT read_since, partial FROM agent_turn_reads').get()).toEqual({ read_since: at(1), partial: 1 })
+    expect(sessionsToScan(db, at(12))).toEqual([{ provider: 'codex', nativeRef: 'legacy', activity: at(2), mark: at(12) }])
+    markTurnsRead(db, 'codex', 'legacy', at(12), false, at(1), at(2))
+    expect(sessionsToScan(db, at(12))).toEqual([])
+    expect(sessionsToScan(db, at(0))).toHaveLength(1)
   })
 })

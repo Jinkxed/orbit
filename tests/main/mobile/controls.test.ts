@@ -2,12 +2,15 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { StatementSync } from 'node:sqlite'
+import { setImmediate as settle } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES } from '../../../src/shared/attachments'
 import type { CliProvider, NormalizedEvent } from '../../../src/shared/types'
 import * as attachments from '../../../src/main/attachments'
 import { macOSBlocks } from '../../../src/main/folderGrant'
+import { wakeFollowUps } from '../../../src/main/mobile/controls'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { FakeAdapter } from '../../../src/main/providers/fake'
@@ -59,7 +62,7 @@ async function setup(provider: CliProvider = 'codex') {
     gemini: new BoundFake('gemini'), dot: new FakeAdapter('dot'),
   }
   const agent = agents[provider]
-  const supervisor = new RunSupervisor(db, agents, () => {})
+  const supervisor = new RunSupervisor(db, agents, () => {}, {}, { onDeliveryIdle: id => wakeFollowUps(db, [id]) })
   const run = await supervisor.startRun(provider, msg('Check the totals'), { folder: root })
   const deps: MobileDeps = { db, supervisor, home: root, sources: [], folderChecks: macOSBlocks(),
     interactive: () => interactive, claude: { currentRequest: () => undefined }, codex: agents.codex, gemini: agents.gemini }
@@ -478,4 +481,67 @@ it('keeps the gateway available for Stop while a model change awaits its provide
     hold.resolve()
   }
   await vi.waitFor(async () => expect(await h.send(receipt)).toEqual({ status: 'updated' }))
+})
+
+it('keeps an unchanged queued turn asleep until its one expiry alarm', async () => {
+  const h = await setup()
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const id = 'waiting'
+  const queue = { action: 'queue', generation: await h.read(), text: 'Follow up', id }
+  const before = vi.getTimerCount()
+  expect(await h.send(queue)).toEqual({ status: 'queued' })
+  await settle()
+  expect(vi.getTimerCount()).toBe(before + 1)
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => { reads.mockRestore() })
+  wakeFollowUps(h.deps.db, ['other'])
+  await settle()
+  vi.advanceTimersByTime(30 * 60_000 - 1)
+  await settle()
+  expect(reads).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  await settle()
+  expect(vi.getTimerCount()).toBe(before)
+  expect(await h.send({ action: 'receipt', id })).toEqual({ status: 'dropped' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+})
+
+it('delivers when a live voice hold ends after the completion wake', async () => {
+  const h = await setup()
+  const id = 'voice'
+  expect(await h.send({ action: 'queue', generation: await h.read(), text: 'After voice', id })).toEqual({ status: 'queued' })
+  const resume = deferred()
+  const started = deferred()
+  h.agent.resume = async () => { started.resolve(); await resume.promise }
+  const hold = h.supervisor.holdForVoice(h.run.id, h.run.nativeRef!)
+  await started.promise
+  h.emit({ type: 'turn.completed' })
+  wakeFollowUps(h.deps.db, [h.run.id])
+  await settle()
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  resume.resolve()
+  await hold
+  await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id })).toEqual({ status: 'accepted' }))
+  expect(h.agent.callsOf('send')).toHaveLength(1)
+})
+
+it('coalesces named queue wakeups and rechecks held messages before dispatch', async () => {
+  const h = await setup()
+  const id = 'held'
+  expect(await h.send({ action: 'queue', generation: await h.read(), text: 'After review', id })).toEqual({ status: 'queued' })
+  await settle()
+  h.emit({ type: 'turn.completed' })
+  const held = vi.spyOn(h.supervisor, 'heldFor').mockReturnValue([{ ...msg('Wait'), shells: [], error: null }])
+  const wake = () => wakeFollowUps(h.deps.db, [h.run.id])
+  wake()
+  wake()
+  await settle()
+  expect(held).toHaveBeenCalledTimes(1)
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+  held.mockRestore()
+  wake()
+  wake()
+  await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id })).toEqual({ status: 'accepted' }))
+  expect(h.agent.callsOf('send')).toHaveLength(1)
 })

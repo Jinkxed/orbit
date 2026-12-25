@@ -20,9 +20,15 @@ export function sessionTicketKey(db: DatabaseSync, provider: Provider, nativeRef
   return key
 }
 
+const revisions = new WeakMap<DatabaseSync, number>()
+
+/** Changes after a link or one of its displayed fields commits. */
+export const sessionTicketsRevision = (db: DatabaseSync) => revisions.get(db) ?? 0
+
 function changedLinks(db: DatabaseSync, owner: SessionRef, updated?: SessionRef[]) {
   afterCommit(db, () => {
     ticketKeys.get(db)?.delete(sessionRefKey(owner.provider, owner.nativeRef))
+    revisions.set(db, sessionTicketsRevision(db) + 1)
     updated?.push(owner)
   })
 }

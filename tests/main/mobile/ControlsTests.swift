@@ -1,7 +1,38 @@
 import Foundation
 
 @main struct ControlsTests {
+    @MainActor private static func checkThreadParking() {
+        let device = Device()
+        for index in 0..<1_000 {
+            device.selectThread("session-\(index)")
+            weak let pristine = device.session.composer
+            device.selectThread(nil)
+            precondition(pristine == nil && device.retainedThreadCount == 0)
+        }
+        let id = "caf\u{e9}"
+        let other = "cafe\u{301}"
+        device.selectThread(id)
+        let file = MobileAttachment(mediaType: "text/plain", name: "draft.txt", data: Data("draft".utf8))
+        let imported = MobileDraft(items: [.init(file: file)])
+        device.session.thread.composer = imported
+        device.selectThread(other)
+        let otherDraft = device.session.composer
+        otherDraft.text = "Independent draft"
+        device.selectThread(nil)
+        precondition(device.retainedThreadCount == 2)
+        device.selectThread(id)
+        precondition(device.session.composer === imported && device.session.composer.items.first?.file.data == file.data)
+        device.session.clearDraft()
+        device.selectThread(other)
+        precondition(device.session.composer === otherDraft && device.session.draft == "Independent draft")
+        device.selectThread(nil)
+        precondition(device.retainedThreadCount == 1)
+        device.clearConnection()
+        precondition(device.retainedThreadCount == 0)
+    }
+
     @MainActor static func main() throws {
+        checkThreadParking()
         let session = Session()
         var page = ResultPage(status: "ok", session: "opaque-card", title: "Fixture", folder: "/tmp",
                               messages: [], roles: [])
