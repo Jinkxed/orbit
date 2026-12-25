@@ -554,49 +554,37 @@
   }
 }
 
-/* Trace reserves one time gutter per turn, even when a source has no clock. Tool groups stay with
-   their turn. On narrow panes the timestamp moves above the message to keep its text readable. */
+/* Trace adds compact, ruled turns to Shell. */
 :is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) {
   .items {
-    --clock-width: 84px;
     gap: var(--padding-md);
   }
 
   .items > :is(.user, .assistant, .command) {
-    position: relative;
+    --turn-inset: var(--padding-md);
     border-top: var(--border-width-thin) solid var(--border-primary);
-    padding-top: var(--padding-md);
-    padding-inline-start: calc(var(--clock-width) + var(--padding-2xl));
-  }
-
-  .items > .command {
-    padding-inline-start: var(--clock-width);
-  }
-
-  .items > :is(.user, .assistant)::before {
-    left: var(--clock-width);
-  }
-
-  .items > [data-clock]::after {
-    content: attr(data-clock);
-    position: absolute;
-    top: var(--padding-md);
-    left: 0;
-    font: 400 13px/var(--type-body-md-line-height) var(--font-mono);
-    color: var(--fg-secondary);
-  }
-
-  .tools {
-    padding-inline-start: var(--clock-width);
+    padding-top: var(--turn-inset);
   }
 }
 
-@container (width < 600px) {
-  :is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) .items {
-    --clock-width: 0px;
-  }
+.scroll[data-time-margin] {
+  --clock-offset: calc(-100% - var(--padding-md));
+  --clock-line: 0px;
+}
 
-  :is([data-transcript='trace'], :root[data-conversation='trace'] [data-conversation-preview]) .items > [data-clock] {
-    padding-top: calc(var(--padding-md) + var(--type-body-md-line-height));
+/* Only recorded turns have a clock. Without a margin, including in the preview, use a line above. */
+:is([data-transcript][data-timestamps='on'], :root[data-timestamps='on'] [data-conversation-preview]) .items > [data-clock] {
+  position: relative;
+  padding-top: calc(var(--turn-inset, 0px) + var(--clock-line, var(--type-body-md-line-height)));
+
+  &::after {
+    content: attr(data-clock);
+    position: absolute;
+    top: var(--turn-inset, 0px);
+    left: 0;
+    translate: var(--clock-offset, 0px);
+    font: 400 13px/var(--type-body-md-line-height) var(--font-mono);
+    color: var(--fg-secondary);
+    white-space: nowrap;
   }
 }

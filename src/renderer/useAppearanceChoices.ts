@@ -28,5 +28,12 @@ export function useAppearanceChoices(settings: OrbitBridge['settings'], only?: T
     return { level, label, listed, chosen, shown }
   })
   const fileErrors = only ? registry.fileErrors.filter(e => e.levels.includes(only)) : registry.fileErrors
-  return { levels, fileErrors, pick, error }
+  const time = levels.find(l => l.level === 'timestamps')
+  const timestamps = time && {
+    label: time.label,
+    variant: 'checkbox',
+    state: time.shown === 'on' ? 'selected' : 'enabled',
+    onToggle: () => pick('timestamps', time.shown === 'on' ? 'off' : 'on'),
+  } as const
+  return { levels: levels.filter(l => l !== time), timestamps, fileErrors, pick, error }
 }

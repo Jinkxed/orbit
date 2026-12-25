@@ -26,8 +26,8 @@ export function AppearanceSettings({
   onSaving?(saving: boolean): void
   disabled?: boolean
 }) {
-  const { levels, fileErrors, pick, error } = useAppearanceChoices(settings, only, onSaving)
-  if (levels.length === 0 && fileErrors.length === 0) return null
+  const { levels, timestamps, fileErrors, pick, error } = useAppearanceChoices(settings, only, onSaving)
+  if (!timestamps && levels.length === 0 && fileErrors.length === 0) return null
   return (
     <div className={styles.appearance}>
       {/* Over both panes, out of their scroll: a failed pick far down a list still says why it snapped back. */}
@@ -62,6 +62,7 @@ export function AppearanceSettings({
             </RadioGroup>
           </div>
         ))}
+        {timestamps && <InputControlItem {...timestamps} className={styles.themeRow} disabled={disabled} />}
       </div>
       <AppearancePreview />
     </div>

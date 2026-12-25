@@ -31,11 +31,13 @@ export function readingPosition(el: HTMLElement): Visit['readingPosition'] {
   const id = pending ?? row?.getAttribute('data-thread-message')
   if (!row || !id) return
   const offset = row.getBoundingClientRect().top - top
-  if (offset < el.clientHeight) return { id, offset, style: el.dataset.transcript ?? 'chat', ...(pending ? { pending: true } : {}) }
+  if (offset < el.clientHeight) return { id, offset, ...(pending ? { pending: true } : {}) }
 }
 
 export function restoreReadingPosition(el: HTMLElement, anchor: Visit['readingPosition'], fallback: number) {
-  if (anchor && anchor.style !== el.dataset.transcript) {
+  // Returning at another width can move every timestamp between the margin and a line above
+  // its message, even with the same settings. Prefer the recorded row whenever it still exists.
+  if (anchor) {
     const attribute = anchor.pending ? 'data-pending-request' : 'data-thread-message'
     const row = el.querySelector(`[${attribute}="${CSS.escape(anchor.id)}"]`)
     if (row) {

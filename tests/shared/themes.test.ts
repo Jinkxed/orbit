@@ -49,5 +49,7 @@ describe('checkWindowGround', () => {
 
 it('stores a conversation layout separately from the palettes and does not load layout code from files', () => {
   expect(parseAppearance('{"conversation":"trace","color":"light"}')).toEqual({ conversation: 'trace', color: 'light' })
+  expect(parseAppearance('{"timestamps":"off"}')).toEqual({ timestamps: 'off' })
+  expect(() => checkThemeDef({ ...ink, level: 'timestamps' })).toThrow('conversation styles are built in')
   expect(() => checkThemeDef({ ...ink, level: 'conversation' })).toThrow('conversation styles are built in')
 })

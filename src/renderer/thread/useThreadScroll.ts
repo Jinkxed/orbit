@@ -17,6 +17,7 @@ export function useThreadScroll(
   data: SessionThread | null,
   visit: Visit | undefined,
   covered: boolean,
+  wide: boolean,
 ) {
   const atBottom = useRef(true)
   // Hold the first approval in place through layout changes until the reader scrolls, replies, or answers it.
@@ -45,23 +46,35 @@ export function useThreadScroll(
       followedAt.current = { top: el.scrollTop, height }
     }
   }, [scrollRef])
-  // Change only this scroller. A thread behind Settings keeps its layout until it is uncovered.
-  useLayoutEffect(() => {
+  const contentRef = useRef<HTMLDivElement>(null)
+  // Measure the real margin, including space balancing an open side panel. Capture the visible
+  // row before moving clocks: adding a line to each turn can shift a long thread by many screens.
+  const syncLayout = useCallback(() => {
     const el = scrollRef.current
-    if (!el || covered) return
-    const sync = () => {
-      const style = activeTheme('conversation')?.id ?? 'chat'
-      if (style === el.dataset.transcript) return
-      const reading = holdFirst.current === false && !atBottom.current
-      const position = reading ? readingPosition(el) : undefined
-      const top = reading ? el.scrollTop : 0
-      el.dataset.transcript = style
-      if (reading) restoreReadingPosition(el, position, top)
-      else place()
-    }
-    sync()
-    return onThemeChange('conversation', sync)
+    const content = contentRef.current
+    if (!el || !content || covered) return
+    const style = activeTheme('conversation')?.id ?? 'chat'
+    const timestamps = activeTheme('timestamps')?.id ?? 'on'
+    // The measure also has 24px of inner padding. Leave room for HH:MM:SS and a 12px gap.
+    const margin = timestamps === 'on' && content.offsetLeft >= 64
+    if (style === el.dataset.transcript && timestamps === el.dataset.timestamps && margin === el.hasAttribute('data-time-margin')) return
+    const reading = holdFirst.current === false && !atBottom.current
+    const position = reading ? readingPosition(el) : undefined
+    const top = reading ? el.scrollTop : 0
+    if (el.dataset.transcript !== style) el.dataset.transcript = style
+    if (el.dataset.timestamps !== timestamps) el.dataset.timestamps = timestamps
+    el.toggleAttribute('data-time-margin', margin)
+    if (reading) restoreReadingPosition(el, position, top)
+    else place()
   }, [covered, place, scrollRef])
+  // Standard and Wide can have the same outer width but different margins.
+  useLayoutEffect(syncLayout, [syncLayout, wide])
+  useLayoutEffect(() => {
+    if (covered) return
+    const stopStyle = onThemeChange('conversation', syncLayout)
+    const stopTimes = onThemeChange('timestamps', syncLayout)
+    return () => { stopStyle(); stopTimes() }
+  }, [covered, syncLayout])
   useLayoutEffect(() => {
     const el = scrollRef.current
     return () => {
@@ -124,16 +137,18 @@ export function useThreadScroll(
   }, [savePosition])
 
   // A size change with no read (an image arriving, the window resized) keeps the same place.
-  const contentRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver(entries => {
+      // Streaming changes the content height only. Check the gutter only on a pane resize.
+      if (entries.some(entry => entry.target === scrollRef.current)) syncLayout()
       place()
       savePosition()
       fillViewport()
     })
-    for (const el of [scrollRef.current, contentRef.current]) if (el) observer.observe(el)
+    if (scrollRef.current) observer.observe(scrollRef.current, { box: 'border-box' })
+    if (contentRef.current) observer.observe(contentRef.current)
     return () => observer.disconnect()
-  }, [place, savePosition, scrollRef, fillViewport])
+  }, [place, savePosition, scrollRef, fillViewport, syncLayout])
   // Follow a newly sent reply to the end and release any approval hold.
   const followEnd = useCallback(() => {
     holdFirst.current = false

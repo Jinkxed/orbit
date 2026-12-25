@@ -1324,22 +1324,24 @@ describe('ThreadView', () => {
     // jsdom lays nothing out (and tests/setup.ts's scrollIntoView does nothing): the scroller is 500px tall over 3000px of
     // thread, and the approvals start `approvals` px above its end, so scrolling them to the top stops at the end when
     // they fit. `grow` is a thumbnail arriving with no read: the thread grows and the view hears only the resize.
-    const resized: ResizeObserverCallback[] = []
+    const resized = new Set<ResizeObserverCallback>()
     const observed: Element[] = []
     beforeEach(() => {
-      resized.length = 0
+      resized.clear()
       observed.length = 0
       vi.stubGlobal(
         'ResizeObserver',
         class {
-          constructor(callback: ResizeObserverCallback) {
-            resized.push(callback)
+          constructor(private callback: ResizeObserverCallback) {
+            resized.add(callback)
           }
           observe(el: Element) {
             observed.push(el)
           }
           unobserve() {}
-          disconnect() {}
+          disconnect() {
+            resized.delete(this.callback)
+          }
         },
       )
     })
@@ -1686,15 +1688,17 @@ describe('ThreadView', () => {
       const view = render(tree(false))
       const transcript = await screen.findByRole('region', { name: 'Session transcript' })
       const changes = new MutationObserver(() => {})
-      changes.observe(transcript, { attributes: true, attributeFilter: ['data-transcript'] })
+      changes.observe(transcript, { attributes: true, attributeFilter: ['data-transcript', 'data-timestamps'] })
       try {
         view.rerender(tree(true))
         act(() => applyAppearance({ conversation: 'shell' }))
-        act(() => applyAppearance({ conversation: 'trace' }))
+        act(() => applyAppearance({ conversation: 'trace', timestamps: 'off' }))
         expect(changes.takeRecords()).toHaveLength(0)
         expect(transcript.dataset.transcript).toBe('chat')
+        expect(transcript.dataset.timestamps).toBe('on')
         view.rerender(tree(false))
-        expect(changes.takeRecords()).toHaveLength(1)
+        expect(changes.takeRecords()).toHaveLength(2)
+        expect(transcript.dataset.timestamps).toBe('off')
         expect(transcript.dataset.transcript).toBe('trace')
       } finally {
         changes.disconnect()
@@ -1713,7 +1717,7 @@ describe('ThreadView', () => {
       page.getBoundingClientRect = () => new DOMRect(0, -5, 300, 100)
       screen.getByText('Where you left off').getBoundingClientRect = () => new DOMRect(0, -5, 300, 20)
       screen.getByText('Next').getBoundingClientRect = () => new DOMRect(0, 30, 300, 65)
-      expect(readingPosition(container)).toEqual({ id: 'after', offset: 30, style: 'chat' })
+      expect(readingPosition(container)).toEqual({ id: 'after', offset: 30 })
     })
 
     it('tracks the request being read when a style change moves the approval list', async () => {
@@ -1740,16 +1744,19 @@ describe('ThreadView', () => {
       }
     })
 
-    it('keeps the visible turn through a live style switch and returning in another style', async () => {
+    it('keeps the visible turn across style and timestamp changes and a different width on return', async () => {
       vi.stubGlobal('CSS', { escape: (key: string) => key })
       const visit: Visit = { key: 'session:run:r1' }
       const { bridge, fake } = fakeBridge(thread({ thread: { items: replies(60) } }))
       const open = () => render(<StrictMode><ThreadView bridge={bridge} sessionRef={RUN_REF} visit={visit} onShow={vi.fn()} /></StrictMode>)
+      let clockLine = 0
       const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         const row = this.dataset.threadMessage
         const el = this.closest<HTMLElement>('[data-transcript]')
         if (!row || !el) return new DOMRect()
-        const height = el.dataset.transcript === 'shell' ? 30 : el.dataset.transcript === 'trace' ? 40 : 50
+        const text = el.dataset.transcript === 'shell' ? 30 : el.dataset.transcript === 'trace' ? 40 : 50
+        const above = el.dataset.timestamps === 'on' && !el.hasAttribute('data-time-margin')
+        const height = text + (above ? clockLine : 0)
         return new DOMRect(0, Number(row.slice(2)) * height - el.scrollTop, 500, height)
       })
       try {
@@ -1764,11 +1771,37 @@ describe('ThreadView', () => {
         expect(fake.sessions.thread).toHaveBeenCalledTimes(reads)
         first.scrollTo(607)
         view.unmount()
-        expect(visit.readingPosition).toEqual({ id: 'id20', offset: -7, style: 'shell' })
+        expect(visit.readingPosition).toEqual({ id: 'id20', offset: -7 })
         act(() => applyAppearance({ conversation: 'trace' }))
-        const second = layout(open())
+        const returned = open()
+        const second = layout(returned)
         await screen.findByText('Reply 59')
         expect(second.size.scrollTop).toBe(807)
+        second.scrollTo(807)
+        returned.unmount()
+        // The same style in a narrow pane now has a separate line for each timestamp.
+        clockLine = 24
+        const narrow = layout(open())
+        await screen.findByText('Reply 59')
+        expect(narrow.size.scrollTop).toBe(1287)
+        narrow.scrollTo(1287)
+        const beforeToggle = fake.sessions.thread.mock.calls.length
+        const content = narrow.scroller.firstElementChild as HTMLElement
+        const margin = vi.spyOn(content, 'offsetLeft', 'get').mockReturnValue(120)
+        const resize = (target: Element) => act(() => {
+          resized.forEach(fire => fire([{ target } as ResizeObserverEntry], {} as ResizeObserver))
+        })
+        resize(content)
+        expect(margin).not.toHaveBeenCalled()
+        resize(narrow.scroller)
+        expect(margin).toHaveBeenCalledTimes(1)
+        expect(narrow.size.scrollTop).toBe(807)
+        margin.mockReturnValue(0)
+        resize(narrow.scroller)
+        expect(narrow.size.scrollTop).toBe(1287)
+        act(() => applyAppearance({ conversation: 'trace', timestamps: 'off' }))
+        expect(narrow.size.scrollTop).toBe(807)
+        expect(fake.sessions.thread).toHaveBeenCalledTimes(beforeToggle)
       } finally {
         rect.mockRestore()
         act(() => applyAppearance({}))

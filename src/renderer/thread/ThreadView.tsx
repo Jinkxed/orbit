@@ -210,8 +210,10 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
   const failure = run?.status === 'failed' && run.error ? run.error : null
 
+  // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
+  const wide = wideSessions.get(key) ?? wideDefault
   const { atBottom, contentRef, pendingRef, followEnd, noteScroll, expandHistory, placeSearchMatch, startReply } =
-    useThreadScroll(scrollRef, history, data, visit, covered)
+    useThreadScroll(scrollRef, history, data, visit, covered, wide)
   const noteSeen = () => {
     if (!onScreen || !atBottom.current || !last || lastSeen()) return
     seen.current = { item: last.id, size: lastSize }
@@ -303,8 +305,6 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     if (terminalReady) terminalButton.current?.focus()
     onTerminalFocus(terminalReady ? 'focused' : data ? 'no-folder' : 'error')
   }, [onTerminalFocus, covered, data, searchReady, terminalReady])
-  // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
-  const wide = wideSessions.get(key) ?? wideDefault
   const setWide = (next: boolean) => {
     wideSessions.set(key, next)
     redraw()

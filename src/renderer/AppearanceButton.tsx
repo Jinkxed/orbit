@@ -1,4 +1,4 @@
-import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, Text, useDropdown } from '@orbit/design-system'
+import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, InputControlItem, Text, useDropdown } from '@orbit/design-system'
 import { Palette } from 'lucide-react'
 import { memo, useId } from 'react'
 import type { OrbitBridge } from '../shared/types'
@@ -32,7 +32,7 @@ export const AppearanceButton = memo(function AppearanceButton({ settings }: Pro
 })
 
 function QuickAppearance({ settings }: Props) {
-  const { levels, pick, error } = useAppearanceChoices(settings)
+  const { levels, timestamps, pick, error } = useAppearanceChoices(settings)
   return (
     <div className={styles.choices}>
       <Text variant="body-emphasis-md">Appearance</Text>
@@ -46,6 +46,7 @@ function QuickAppearance({ settings }: Props) {
           </select>
         </label>
       ))}
+      {timestamps && <InputControlItem {...timestamps} />}
       {error && <SettingsError error={error} />}
     </div>
   )

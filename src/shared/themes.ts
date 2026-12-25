@@ -7,7 +7,7 @@ import { TEXT_VAR_NAMES } from './textTheme'
  * The theme framework's data, shared by main (which reads theme files and paints the window) and the renderer
  * (which applies themes). A theme is data only, the same shape built in or read from a file; no code runs from it.
  */
-export const THEME_LEVELS = ['color', 'text', 'icon', 'conversation'] as const
+export const THEME_LEVELS = ['color', 'text', 'icon', 'conversation', 'timestamps'] as const
 export type ThemeLevel = (typeof THEME_LEVELS)[number]
 export type ThemeKind = 'light' | 'dark'
 
@@ -64,7 +64,7 @@ export function checkThemeDef(value: unknown): ThemeDef {
   if (typeof label !== 'string' || !label.trim()) throw new Error(`theme "${id}" has no label`)
   if (!isLevel(level)) throw new Error(`theme "${id}" has unknown level ${JSON.stringify(level)} (color, text or icon)`)
   // Conversation styles select built-in layouts. Theme files supply colors, text and icons only.
-  if (level === 'conversation') throw new Error('conversation styles are built in')
+  if (level === 'conversation' || level === 'timestamps') throw new Error('conversation styles are built in')
   if (kind !== undefined && kind !== 'light' && kind !== 'dark') throw new Error(`theme "${id}" kind must be light or dark`)
   // The native chrome follows a color theme's kind, so a color theme must say which it is.
   if (level === 'color' && kind === undefined) throw new Error(`color theme "${id}" needs a kind, light or dark`)
