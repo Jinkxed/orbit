@@ -1,7 +1,6 @@
 import { jobLabel } from '../../shared/jobs'
 import { isLive, rowTitle, type SessionFamily } from '../../shared/outside'
 import { ACTIVE_PHASES, PHASE_WORDS, type ShiftRun } from '../../shared/shifts'
-import type { StandingList } from '../../shared/standing'
 import { backgroundSnapshot, liveBackgroundJobs } from '../../shared/status'
 import type { SessionRef } from '../../shared/thread'
 import type { BackgroundJob, OutsideRow, Provider } from '../../shared/types'
@@ -31,7 +30,7 @@ export function activeManagedFamily({ row, placement }: SessionFamily): boolean 
   return Boolean(row.startedByManagedAgent && (placement.column === 'needs_you' || placement.column === 'working'))
 }
 
-export function liveManagedFamily(family: SessionFamily): boolean {
+function liveManagedFamily(family: SessionFamily): boolean {
   // An archived parent can keep working while a child holds the family's attention.
   return isLive(family.placement) || Boolean(family.waitingOn && isLive(family.ownPlacement))
 }
@@ -52,25 +51,31 @@ export function managedActivity(families: Iterable<SessionFamily>) {
   return { active, running }
 }
 
-/** Shift workers contribute to the badge even before their Running now descriptions are needed. */
-export function activeShiftWorkers(byRun: ReadonlyMap<string, OutsideRow>, runs: readonly ShiftRun[]) {
-  return runs.flatMap(run => run.items.flatMap(item => {
-    const row = item.runId ? byRun.get(item.runId) : undefined
-    return row && ACTIVE_PHASES.has(item.phase) ? [{ row, run, item }] : []
-  }))
+export function activeShiftWorkers(runs: readonly ShiftRun[]) {
+  return runs.flatMap(run => run.items.flatMap(item =>
+    item.runId && ACTIVE_PHASES.has(item.phase)
+      ? [{ runId: item.runId, shiftRunId: run.id, name: run.name, id: item.id, phase: item.phase }]
+      : []))
 }
 
-export function shiftWorkers(workers: ReturnType<typeof activeShiftWorkers>): RunningJob[] {
-  return workers.map(({ row, run, item }) => ({
-    key: `shift:${item.id}`,
+export function linkedShiftWorkers(workers: ReturnType<typeof activeShiftWorkers>, byRun: ReadonlyMap<string, OutsideRow>) {
+  return workers.flatMap(worker => {
+    const row = byRun.get(worker.runId)
+    return row ? [{ ...worker, row }] : []
+  })
+}
+
+export function shiftWorkers(workers: ReturnType<typeof linkedShiftWorkers>): RunningJob[] {
+  return workers.map(({ row, shiftRunId, name, id, phase }) => ({
+    key: `shift:${id}`,
     provider: row.provider,
     kind: 'shift',
-    label: run.name,
+    label: name,
     // The item's own start is not kept.
     startedAt: null,
     session: rowTitle(row),
     ref: { type: 'run', id: row.id },
-    shift: { shiftRunId: run.id, state: PHASE_WORDS[item.phase] },
+    shift: { shiftRunId, state: PHASE_WORDS[phase] },
   }))
 }
 
@@ -104,27 +109,21 @@ export function backgroundActivity(row: OutsideRow, now: number) {
   return { row, ...backgroundSnapshot(row.jobs, row.recordActivityAt, now) }
 }
 
-/** The count and occupied session keys are available without formatting or sorting descriptions. */
+/** Track changes without formatting or sorting descriptions until Overview opens. */
 export function backgroundWork() {
   const active = new Map<string, ReturnType<typeof backgroundActivity>>()
   const descriptions = new WeakMap<ReturnType<typeof backgroundActivity>, RunningJob[]>()
-  let count = 0
   let revision = 0
   return {
-    get count() { return count },
     get revision() { return revision },
-    has: (ref: SessionRef) => active.get(ref.id)?.row.kind === ref.type,
     update(id: string, work?: ReturnType<typeof backgroundActivity>) {
       const previous = active.get(id)
       if (!previous && !work?.jobs.length) return
       if (previous && previous.row === work?.row && previous.jobs.length === work.jobs.length &&
         previous.jobs.every((job, i) => job === work.jobs[i])) return
       revision++
-      count -= previous?.jobs.length ?? 0
-      if (work?.jobs.length) {
-        count += work.jobs.length
-        active.set(id, work)
-      } else active.delete(id)
+      if (work?.jobs.length) active.set(id, work)
+      else active.delete(id)
     },
     details(compare: (a: OutsideRow, b: OutsideRow) => number) {
       // Match the board's tie order for jobs with identical or unknown starts.
@@ -138,23 +137,4 @@ export function backgroundWork() {
       }))
     },
   }
-}
-
-/**
- * The standing agents mid-run that the Agents tab's count holds beside Running now's jobs (`running`): those whose
- * source Orbit reads live (a local store it watches). A run known only as of a fetch (a cloud run) is left out: its
- * state holds until the tab opens and fetches again, so counting it could show a run that ended long ago. An agent that
- * is a session in Orbit (the dot) is left out while that session has a job in Running now: its jobs are what runs.
- */
-export function countStandingWork(standing: StandingList | null, hasWork: (ref: SessionRef) => boolean): number {
-  return (
-    standing?.agents.filter(
-      (a) => a.state === 'running' && a.freshness.kind === 'live' && !(a.session && hasWork(a.session)),
-    ).length ?? 0
-  )
-}
-
-export function liveRunningAgents(standing: StandingList | null, running: readonly RunningJob[]): number {
-  const withJobs = new Set(running.map((job) => `${job.ref.type}:${job.ref.id}`))
-  return countStandingWork(standing, ref => withJobs.has(`${ref.type}:${ref.id}`))
 }

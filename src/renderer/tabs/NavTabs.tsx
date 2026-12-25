@@ -28,8 +28,6 @@ export interface NavTabsProps {
   plugins?: readonly { key: string; label: string }[]
   /** Open todos due today or earlier; shown on the Tasks tab only when above zero. */
   forYouCount?: number
-  /** What runs now and is known live (runningNow's jobs and liveRunningAgents); shown on the Agents tab only when above zero. */
-  agentsCount?: number
   agentsNeedingYou?: number
   /** Controls at the end of the strip, or the foot of the rail. */
   controls?: ReactNode
@@ -53,7 +51,7 @@ const FIXED = [
 ]
 type FixedTab = (typeof FIXED)[number]
 
-type TabCounts = Partial<Record<string, { count: number; attention?: number }>>
+type TabCounts = Partial<Record<string, number>>
 
 /** The tabs as a top strip or a left rail. Same order and selection in both. */
 export function NavTabs({
@@ -66,7 +64,6 @@ export function NavTabs({
   onSelect,
   plugins = [],
   forYouCount = 0,
-  agentsCount = 0,
   agentsNeedingYou = 0,
   controls,
   notice,
@@ -78,8 +75,8 @@ export function NavTabs({
     view: { kind: 'plugin', plugin: key } as View, name: label, Icon: Puzzle,
   }))]
   const counts: TabCounts = {
-    [viewKey(FOR_YOU)]: { count: forYouCount },
-    [viewKey(AGENTS)]: { count: agentsCount, attention: agentsNeedingYou },
+    [viewKey(FOR_YOU)]: forYouCount,
+    [viewKey(AGENTS)]: agentsNeedingYou,
   }
   // While the rail's edge is dragged, the rail shows whether the drag has it folded before anything is saved.
   const [dragFolded, setDragFolded] = useState<boolean | null>(null)
@@ -117,7 +114,7 @@ export function NavTabs({
           items={tabs.map((t) => ({
             value: viewKey(t.view),
             onReselect: t.view.kind === 'agents' ? () => onSelect(t.view) : undefined,
-            label: <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} />,
+            label: <FixedLabel tab={t} iconOnly={iconOnly} count={counts[viewKey(t.view)]} />,
             tooltip: iconOnly || t.view.kind === 'plugin' ? t.name : undefined,
           }))}
         />
@@ -193,7 +190,7 @@ function TopTabs({
             className={styles.tab}
             onClick={() => onSelect(value)}
           >
-            <FixedLabel tab={t} iconOnly={iconOnly} {...counts[viewKey(t.view)]} emphasis />
+            <FixedLabel tab={t} iconOnly={iconOnly} count={counts[viewKey(t.view)]} emphasis />
           </TooltipButton>
         )
       })}
@@ -206,15 +203,13 @@ function TopTabs({
  * after the label. The strip emphasizes every label and the rail emphasizes the selected one.
  */
 function FixedLabel({
-  tab: { name, Icon },
-  attention = 0,
+  tab: { name, Icon, view },
   iconOnly,
   count = 0,
   emphasis = false,
 }: {
   tab: FixedTab
   iconOnly: boolean
-  attention?: number
   count?: number
   emphasis?: boolean
 }) {
@@ -232,19 +227,17 @@ function FixedLabel({
       ) : (
         <span className={styles.title}>{name}</span>
       )}
-      {attention > 0 && (
+      {count > 0 && (view.kind === 'agents' ? (
         <span className={styles.attention} title="Needs you" role="img"
-          aria-label={`${attention} ${attention === 1 ? 'needs' : 'need'} you`}>
+          aria-label={`${count} ${count === 1 ? 'needs' : 'need'} you`}>
           {!iconOnly && <ColumnIcon column="needs_you" />}
-          {attention}
+          {count}
         </span>
-      )}
-      {count > 0 && (
-        <Text variant="body-sm" tone="inherit" as="span" className={styles.count} title={attention ? 'Running' : undefined}
-          role={attention ? 'img' : undefined} aria-label={attention ? `${count} running` : undefined} data-running={attention > 0 || undefined}>
+      ) : (
+        <Text variant="body-sm" tone="inherit" as="span" className={styles.count}>
           {count}
         </Text>
-      )}
+      ))}
     </>
   )
 }

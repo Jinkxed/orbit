@@ -372,7 +372,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     }
   }, [bridge, projection])
 
-  // Standing agents are read on every view, so the Agents tab's count holds what runs: what main holds when the window
+  // Keep the Agents tab and bell current on every view. Start with what main holds when the window
   // opens (held(), which reads no store: asking for the list sooner than the first session scan would make main read
   // Claude's sessions before the scan does), then on every 'standing' broadcast, the first of which follows that scan
   // (main's first read of a store tells the windows). A read answers from main's memory. Arriving at the tab

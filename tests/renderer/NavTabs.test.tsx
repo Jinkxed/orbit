@@ -332,23 +332,18 @@ describe('NavTabs', () => {
     expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toContain('3')
   })
 
-  it.each(['top', 'left'] as const)('the Agents count shows only while something runs, on Agents alone (%s)', (layout) => {
-    const view = render(<NavTabs layout={layout} {...base} agentsCount={0} />)
-    expect(screen.getByRole('tab', { name: /Agents/ }).textContent).toBe('Agents')
-    view.rerender(<NavTabs layout={layout} {...base} agentsCount={4} />)
-    expect(screen.getByRole('tab', { name: /Agents/ }).textContent).toBe('Agents4')
-    // The count is Agents' own: Tasks and the rest show none.
+  it.each(['top', 'left'] as const)('shows only the attention count on Agents in both label modes (%s)', layout => {
+    const view = render(<NavTabs layout={layout} {...base} agentsNeedingYou={5} />)
+    const tab = screen.getByRole('tab', { name: 'Agents 5 need you' })
+    expect(within(tab).getByTitle('Needs you')).toHaveTextContent('5')
     expect(screen.getByRole('tab', { name: /Tasks/ }).textContent).toBe('Tasks')
     expect(screen.getByRole('tab', { name: /Sites/ }).textContent).toBe('Sites')
-  })
-
-  it.each(['top', 'left'] as const)('distinguishes agents needing attention from running work (%s)', layout => {
-    const view = render(<NavTabs layout={layout} {...base} agentsCount={2} agentsNeedingYou={5} />)
-    const tab = screen.getByRole('tab', { name: /Agents 5 need you 2/ })
-    expect(within(tab).getByTitle('Needs you')).toHaveTextContent('5')
-    expect(within(tab).getByTitle('Running')).toHaveTextContent('2')
-    view.rerender(<NavTabs layout={layout} {...base} agentsNeedingYou={0} />)
+    view.rerender(<NavTabs layout={layout} {...base} labels="icons" agentsNeedingYou={1} />)
+    expect(tab).toHaveAccessibleName('Agents 1 needs you')
+    expect(tab.textContent).toBe('Agents1')
+    view.rerender(<NavTabs layout={layout} {...base} labels="icons" agentsNeedingYou={0} />)
     expect(tab).toHaveAccessibleName('Agents')
+    expect(tab.textContent).toBe('Agents')
   })
 
   it('Tasks is a persisted selection that survives a restart and never reads as Home', async () => {

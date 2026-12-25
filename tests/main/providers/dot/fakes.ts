@@ -225,6 +225,10 @@ export class FakeChatgpt {
     const server = createServer((req, res) => void this.handle(host, req, res))
     server.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
       if (!this.accepting) {
+        // This rejected upgrade stays a raw socket. The client can reset it after reading the 503.
+        socket.once('error', (err: NodeJS.ErrnoException) => {
+          if (err.code !== 'ECONNRESET') throw err
+        })
         socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n')
         return
       }

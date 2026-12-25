@@ -1,6 +1,6 @@
 import { compareBoardRows } from '../../shared/board'
 import { familiesFromPlacements, type PlacedSession, type SessionFamily } from '../../shared/outside'
-import { activeManagedFamily, liveManagedFamily } from '../agents/running'
+import { activeManagedFamily } from '../agents/running'
 import { sameData } from '../state/shareRows'
 import { indexMember, patchOrder } from './boardRows'
 
@@ -12,13 +12,11 @@ export function familyIndex() {
   const children = new Map<string, Set<string>>()
   const byMember = new Map<string, SessionFamily>()
   const managed = new Map<string, SessionFamily>()
-  let managedCount = 0
   let managedRevision = 0
   let families: SessionFamily[] = []
 
   return {
     get families() { return families },
-    get managedCount() { return managedCount },
     get managedRevision() { return managedRevision },
     managed: managed as ReadonlyMap<string, SessionFamily>,
     placementOf: (id: string) => placed.get(id),
@@ -64,10 +62,7 @@ export function familyIndex() {
       for (const family of removed) {
         byMember.delete(family.row.id)
         for (const child of family.children) byMember.delete(child.row.id)
-        if (managed.delete(family.row.id)) {
-          managedRevision++
-          if (liveManagedFamily(family)) managedCount--
-        }
+        if (managed.delete(family.row.id)) managedRevision++
       }
       const ordered = [...affected].sort(([, a], [, b]) => compareBoardRows(a.row, b.row))
       const rebuilt = ordered.length ? familiesFromPlacements(new Map(ordered)) : []
@@ -77,7 +72,6 @@ export function familyIndex() {
         if (!activeManagedFamily(family)) continue
         managed.set(family.row.id, family)
         managedRevision++
-        if (liveManagedFamily(family)) managedCount++
       }
       families = patchOrder(families, removed, rebuilt, compare)
     },

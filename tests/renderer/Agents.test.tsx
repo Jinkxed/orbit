@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Agents } from '../../src/renderer/agents/Agents'
 import type { AgentsProps } from '../../src/renderer/agents/Agents'
-import { managedActivity, liveRunningAgents, runningNow } from '../../src/renderer/agents/running'
+import { managedActivity, runningNow } from '../../src/renderer/agents/running'
 import type { RunningJob } from '../../src/renderer/agents/running'
 import { sessionFamilies } from '../../src/shared/outside'
 import { nextWords } from '../../src/renderer/agents/words'
@@ -651,41 +651,6 @@ it('shows the ticket on the managed review target and keeps the parent ticket in
   expect(history.getByRole('button', { name: /Linear ticket DEMO-41/ })).toBeVisible()
 })
 
-describe('liveRunningAgents', () => {
-  const list = (...agents: StandingAgent[]): StandingList => ({ agents, problems: [] })
-  const runningRun = { id: 'now', at: ago(3), result: 'running' as const, opens: true }
-
-  it('counts each live standing agent mid-run, nothing else', () => {
-    const standing = list(
-      agent({ key: 'live-run', name: 'Live and running', state: 'running', lastRun: runningRun }),
-      agent({ key: 'live-run-2', name: 'Also running', source: 'codex-app', provider: 'codex', state: 'running', lastRun: runningRun }),
-      agent({ key: 'sched', name: 'Only scheduled' }),
-      agent({ key: 'waits', name: 'Waits on Chad', state: 'needs-you' }),
-      agent({ key: 'paused', name: 'Paused', state: 'paused', enabled: false }),
-    )
-    expect(liveRunningAgents(standing, [])).toBe(2)
-  })
-
-  it('leaves out a run known only as of a fetch, which may have ended since', () => {
-    const cloud = agent({ key: 'codex-cloud:t', name: 'Cloud run', source: 'codex-cloud', state: 'running', freshness: { kind: 'as-of', at: ago(240) } })
-    expect(liveRunningAgents(list(cloud), [])).toBe(0)
-  })
-
-  it('counts none before the standing list is read', () => {
-    expect(liveRunningAgents(null, [job({ key: 'a', label: 'one' })])).toBe(0)
-  })
-
-  it('leaves out an agent that is an Orbit session while Running has its jobs, so the dot counts once', () => {
-    const dot = agent({ key: 'dot:room', name: 'your dot', source: 'dot', provider: 'dot', schedule: null, enabled: null, state: 'running', session: { type: 'run', id: 'dot-run' } })
-    const dotTask = job({ key: 'run:dot-run:t1', label: 'Delegated task', ref: { type: 'run', id: 'dot-run' } })
-    const elsewhere = job({ key: 'outside:o16:j1', label: 'Other job' })
-    // Its task runs: the task is what counts.
-    expect(liveRunningAgents(list(dot), [dotTask, elsewhere])).toBe(0)
-    // Running with no job (the dot typing): the agent itself counts.
-    expect(liveRunningAgents(list(dot), [elsewhere])).toBe(1)
-  })
-})
-
 describe('the Agents tab in the app', () => {
   it('opens verified tickets independently of the managed, outside and running session actions', async () => {
     vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
@@ -859,14 +824,13 @@ describe('the Agents tab in the app', () => {
     expect(screen.getByRole('listitem', { name: 'Morning brief' })).toHaveAttribute('data-flash')
   })
 
-  it('shows what runs as a count on its tab before the tab is opened: the board’s jobs and live standing runs', async () => {
+  it('keeps running jobs and standing runs off the tab until something needs attention', async () => {
     const seed = sampleSeed()
     seed.outside = []
     const recent = new Date(Date.now() - 60_000).toISOString()
     const shell: BackgroundJob = { id: 'j-seats', kind: 'shell', name: 'pnpm test', startedAt: recent, activity: null }
     seed.runs = [run({ id: 'r-seats', provider: 'claude', title: 'Reconcile seats', nativeRef: 'n-seats', status: 'running', startedAt: recent, lastEventAt: recent })]
     seed.runJobs = { 'r-seats': [shell] }
-    // One live standing agent mid-run, one cloud run known only as of a fetch, one only scheduled: only the first counts.
     const now = { id: 'now', at: recent, result: 'running' as const, opens: true }
     seed.standing = {
       agents: [
@@ -879,14 +843,22 @@ describe('the Agents tab in the app', () => {
     const bridge = createFixtureBridge(seed)
     const list = vi.spyOn(bridge.standing, 'list')
     const held = vi.spyOn(bridge.standing, 'held')
-    render(<App bridge={bridge} />)
-    // Home shows; the tab was never opened, and its count says what runs: the run's job and the live agent.
-    const tab = await screen.findByRole('tab', { name: /^Agents/ })
-    await waitFor(() => expect(tab.textContent).toBe('Agents2'))
+    const emit = broadcasts(bridge)
+    await act(async () => { render(<App bridge={bridge} />) })
+    const tab = screen.getByRole('tab', { name: 'Agents' })
+    expect(tab.textContent).toBe('Agents')
     expect(screen.queryByRole('heading', { name: 'Agents' })).not.toBeInTheDocument()
     // The window asked only for what main holds: no list, which would read a store before the session scan does.
     expect(held).toHaveBeenCalled()
     expect(list).not.toHaveBeenCalled()
+
+    list.mockResolvedValue({ agents: [...seed.standing.agents, agent({ key: 'review', name: 'Report', state: 'needs-you' })], problems: [] })
+    await emit({ kind: 'standing' })
+    expect(tab).toHaveAccessibleName('Agents 1 needs you')
+    expect(tab.textContent).toBe('Agents1')
+    fireEvent.click(tab)
+    expect(await screen.findByRole('listitem', { name: 'Morning brief' })).toBeVisible()
+    expect(within(region('Needs you')).getByText('Report')).toBeVisible()
   })
 
   it('interviews from its own composer, preserving Home and opening the conversation even with background starts', async () => {

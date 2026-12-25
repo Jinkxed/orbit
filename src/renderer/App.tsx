@@ -38,7 +38,7 @@ import { ForYou } from './foryou/ForYou'
 import { useManagedList } from './agents/ManagedAgents'
 import { agentNotices, linkedWaits } from './agents/overview'
 import { Agents, type AgentsProps } from './agents/Agents'
-import { activeShiftWorkers, countStandingWork, managedActivity, shiftWorkers } from './agents/running'
+import { activeShiftWorkers, linkedShiftWorkers, managedActivity, shiftWorkers } from './agents/running'
 import { Shifts } from './shifts/Shifts'
 import { defaultShiftFolder, useShiftsState } from './shifts/useShifts'
 import { Sites } from './sites/Sites'
@@ -351,7 +351,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     }
   }, [projection])
   const familyDone = useFamilyDone(families, orbit.setRowDone)
-  // Shifts, read on every view: the Shifts tab shows them, and Running now lists their items at work.
   const refreshShifts = useRef<() => Promise<void>>(null)
   const shifts = useShiftsState(bridge, refreshShifts)
   const refreshAgents = async () => {
@@ -364,20 +363,14 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     ])
     return shiftError ? [...(rowErrors ?? []), shiftError] : rowErrors
   }
-  // Running now on the Agents tab: every background job on the board's rows, as of the same minute tick the cards use,
-  // and every shift item at work. The tab also counts live standing agents and Orbit Managed turns.
   const managedList = useManagedList(bridge, view.kind === 'agents')
   const { attention } = managedList
   const noticeRuns = useMemo(() => new Set(Object.values(attention).flatMap(agent => agent.runs)), [attention])
-  const workers = useSharedData(useMemo(() => activeShiftWorkers(byRun, shifts?.active ?? []), [byRun, boardRows, shifts]))
-  const shiftSessions = useMemo(() => new Set(workers.map(({ row }) => row.id)), [workers])
   const { background, managed } = projection
   const waitingAgents = useSharedData(useMemo(() => linkedWaits(noticeRuns, byRun, managed, now),
     [noticeRuns, byRun, managed, boardRevision, now]))
   const notices = useSharedData(useMemo(() => agentNotices(attention, orbit.standing, waitingAgents),
     [attention, orbit.standing, waitingAgents]))
-  const agentsCount = projection.managedCount + background.count + workers.length +
-    countStandingWork(orbit.standing, ref => background.has(ref) || (ref.type === 'run' && shiftSessions.has(ref.id)))
   // The card a viewed session sits on, for its tabs: refreshed as the board's rows change.
   const viewedId = view.kind === 'session' ? view.ref.id : null
   // Keep one measurement for the visit, including replies that change the thread
@@ -449,7 +442,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const covered = settingsOpen || asking
   const showRunning = view.kind === 'agents' && projection.visible && viewReady && !covered
   const runningBackground = useRunningDetails(showRunning, background.revision, () => background.details(compareBoardRows), [])
-  const runningShifts = useRunningDetails(showRunning, workers, () => shiftWorkers(workers), [])
+  const workers = useRunningDetails(showRunning, shifts?.active, () => shifts ? activeShiftWorkers(shifts.active) : [], [])
+  // The run index changes in place with board rows. Clock ticks alone leave worker links intact.
+  const shiftInputs = useMemo(() => [workers, byRun] as const, [workers, byRun, boardRows])
+  const linkedWorkers = useSharedData(useRunningDetails(showRunning, shiftInputs, () => linkedShiftWorkers(...shiftInputs), []))
+  const runningShifts = useRunningDetails(showRunning, linkedWorkers, () => shiftWorkers(linkedWorkers), [])
   const running = useMemo(() => runningShifts.length ? [...runningBackground, ...runningShifts] : runningBackground,
     [runningBackground, runningShifts])
   const managedWork = useRunningDetails(showRunning, projection.managedRevision,
@@ -870,7 +867,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
               view={settingsOpen ? null : view.kind === 'session' ? BOARD : view}
               plugins={plugins?.map((plugin) => ({ key: pluginKey(plugin.source), label: plugin.manifest.contributes.tabs[0].label }))}
               forYouCount={taskCounts.due}
-              agentsCount={agentsCount}
               agentsNeedingYou={notices.length}
               layout={layout}
               labels={layout === 'top' ? orbit.topLabels : orbit.railLabels}
