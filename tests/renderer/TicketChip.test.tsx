@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TicketChip, ticketLook } from '../../src/renderer/board/TicketChip'
+import { TicketChip, ticketLook, TicketMark } from '../../src/renderer/board/TicketChip'
 import { OpenExternal } from '../../src/renderer/openExternal'
 import { STATUS_LOOK } from '../../src/renderer/board/look'
 import type { LinearTicket, TicketStateType } from '../../src/shared/tickets'
@@ -38,8 +38,50 @@ describe('ticketLook', () => {
 })
 
 describe('TicketChip', () => {
-  it('single ticket shows its id with started color', () => {
-    render(<TicketChip tickets={[ticket('SAMPLE-7548', 'started')]} />)
+  it('counts name-only Done results on the card, in the menu and on the pinned tab', () => {
+    const tickets = [1, 2, 3, 4].map(n => ticket(`SAMPLE-${n}`, null, { status: 'Done' }))
+    render(<><TicketChip tickets={tickets} /><TicketMark tickets={tickets} /></>)
+    const chip = screen.getByRole('button', { name: '4 Linear tickets, 4 done' })
+    const counts = screen.getAllByText('4/4')
+    expect(counts).toHaveLength(2)
+    for (const count of counts) expect(colorOf(count.parentElement!)).toBe('var(--status-done)')
+    fireEvent.click(chip)
+    const rows = within(screen.getByRole('menu')).getAllByRole('menuitem')
+    expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(tickets.map(t => `${t.id} · Done · ${t.title}`))
+    for (const row of rows) expect(row.querySelector('svg')).toHaveAttribute('stroke', 'var(--status-done)')
+    expect(tickets.every(t => t.statusType === null)).toBe(true)
+  })
+
+  it('uses exact standard names only when the connector omits the type', () => {
+    const done = ticket('SAMPLE-1', null, { status: 'Done' })
+    const active = ticket('SAMPLE-2', null, { status: 'In Progress' })
+    const canceled = ticket('SAMPLE-3', null, { status: 'Canceled' })
+    const custom = ticket('SAMPLE-4', null, { status: 'Almost Done' })
+    const explicit = ticket('SAMPLE-5', 'backlog', { status: 'Done' })
+    expect(ticketLook(done)).toEqual(ticketLook({ statusType: 'completed' }))
+    expect(ticketLook(active)).toEqual(ticketLook({ statusType: 'started' }))
+    expect(ticketLook(canceled).struck).toBe(true)
+    expect(ticketLook({ statusType: null, status: 'cancelled' })).toEqual(ticketLook(canceled))
+    expect(ticketLook({ statusType: null, status: 'Completed' })).toEqual(ticketLook(done))
+    expect(ticketLook(custom)).toEqual(ticketLook({ statusType: null }))
+    expect(ticketLook(explicit)).toEqual(ticketLook({ statusType: 'backlog' }))
+    render(<TicketChip tickets={[done, active, canceled, custom, explicit]} />)
+    expect(colorOf(screen.getByRole('button', { name: '5 Linear tickets, 2 done' }))).toBe('var(--status-working)')
+  })
+
+  it('replaces the single Done mark when a category arrives', () => {
+    const done = ticket('SAMPLE-7', null, { status: 'Done' })
+    const { rerender } = render(<TicketChip tickets={[done]} />)
+    const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-7, Done' })
+    expect(colorOf(chip)).toBe('var(--status-done)')
+    expect(chip.querySelector('.lucide-circle-check')).not.toBeNull()
+    rerender(<TicketChip tickets={[{ ...done, statusType: 'backlog' }]} />)
+    expect(colorOf(chip)).toBe('var(--fg-tertiary)')
+    expect(chip.querySelector('.lucide-circle-dashed')).not.toBeNull()
+  })
+
+  it.each(['started', null] as const)('single ticket shows its id with started color (type %s)', statusType => {
+    render(<TicketChip tickets={[ticket('SAMPLE-7548', statusType, { status: 'In Progress' })]} />)
     const chip = screen.getByRole('button', { name: 'Linear ticket SAMPLE-7548, In Progress' })
     expect(chip).toHaveTextContent('SAMPLE-7548')
     expect(colorOf(chip)).toBe('var(--status-working)')

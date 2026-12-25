@@ -12,7 +12,7 @@ import { upsertExternalSession } from '../../../src/main/store/external'
 import { storedRoutines } from '../../../src/main/store/routines'
 import { scanCandidates, scansOf, setScan } from '../../../src/main/store/scans'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
-import { ticketsBySession } from '../../../src/main/store/tickets'
+import { openTickets, ticketsBySession } from '../../../src/main/store/tickets'
 import { linearEvent } from './linearFixtures'
 import { PENDING_HOLD_MS } from '../../../src/main/tickets/parse'
 import {
@@ -877,8 +877,10 @@ describe('a new record scan version', () => {
     const linked = ticketsBySession(db)
     expect([...linked.keys()]).toEqual([`codex:${row.nativeRef}`])
     expect(linked.get(`codex:${row.nativeRef}`)).toMatchObject([
-      { id: receipt.identifier, title: receipt.title, url, status: 'Done' },
+      { id: receipt.identifier, title: receipt.title, url, status: 'Done', statusType: null },
     ])
+    // Name-only results still need a refresh to learn the workflow category.
+    expect(openTickets(db, 1)).toEqual([{ id: receipt.identifier, uuid: receipt.id }])
     expect(disk.bytes).toBe(bytes)
     expect((await scanSessionTickets(db, sources, { now: () => NOW + 2000 })).tickets).toBe(false)
     expect(disk.bytes).toBe(bytes)

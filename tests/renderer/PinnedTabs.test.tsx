@@ -735,6 +735,25 @@ describe('PinnedRow', () => {
     expect(pinTab('Bravo')).not.toHaveTextContent('SAMPLE-')
   })
 
+  it('updates a name-only Done mark when the pin receives an explicit workflow category', () => {
+    const layout: BoardLayout = { groups: [], groupOf: {}, pinned: ['claude:a'] }
+    const actions = props()
+    const view = (statusType: 'backlog' | null) => {
+      const ticket = { id: 'SAMPLE-7', title: 'T', status: 'Done', statusType, description: null, url: null, updatedAt: null }
+      const rows = [session('a', 'Alpha', { tickets: [ticket] })]
+      return <PinnedRow {...actions} pins={pinnedTabs(sessionFamilies(rows, NOW), layout)} />
+    }
+    const { rerender } = render(view(null))
+    const tab = pinTab(/^SAMPLE-7 ?Alpha$/)
+    const mark = () => within(tab).getByText('SAMPLE-7').parentElement!
+    expect(mark().style.getPropertyValue('--ticket-color')).toBe('var(--status-done)')
+    expect(mark().querySelector('.lucide-circle-check')).not.toBeNull()
+    rerender(view('backlog'))
+    expect(tab).toBeVisible()
+    expect(mark().style.getPropertyValue('--ticket-color')).toBe('var(--fg-tertiary)')
+    expect(mark().querySelector('.lucide-circle-dashed')).not.toBeNull()
+  })
+
   it('with no pins, the row still draws its end', () => {
     render(<PinnedRow {...props()} pins={[]} end={<input aria-label="End" />} />)
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument()

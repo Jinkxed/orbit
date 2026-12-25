@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react'
 import { useContext } from 'react'
 import { OpenExternal } from '../openExternal'
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from 'react'
-import { ticketDone } from '../../shared/tickets'
+import { TICKET_STATE_TYPES, ticketDone } from '../../shared/tickets'
 import type { LinearTicket, TicketStateType } from '../../shared/tickets'
 import dialogStyles from '../dialog.module.css'
 import { MenuList } from '../MenuList'
@@ -25,33 +25,42 @@ const LOOK: Record<TicketStateType | 'unknown', { Icon: LucideIcon; color: strin
   unknown: { Icon: Circle, color: TERTIARY, struck: false, label: 'state unknown' },
 }
 
+// Some connectors return only the workflow name. Match standard labels for display
+// without changing the stored type or taking a ticket out of the refresh queue.
+const typeByLabel = new Map(TICKET_STATE_TYPES.map(type => [LOOK[type].label.toLowerCase(), type]))
+typeByLabel.set('cancelled', 'canceled')
+typeByLabel.set('completed', 'completed')
+
+type TicketStatus = Pick<LinearTicket, 'statusType'> & { status?: string | null }
+function displayType({ statusType, status }: TicketStatus): TicketStateType | null {
+  if (statusType || !status) return statusType
+  return typeByLabel.get(status.trim().toLowerCase()) ?? null
+}
+
 /** How a ticket's state looks: a mark and a color (never color alone), struck through when canceled. */
-export function ticketLook(t: Pick<LinearTicket, 'statusType'>): { Icon: LucideIcon; color: string; struck: boolean; label: string } {
-  return LOOK[t.statusType ?? 'unknown']
+export function ticketLook(t: TicketStatus) {
+  return LOOK[displayType(t) ?? 'unknown']
 }
 
 /** Its state as Linear names it ("In Progress"), else as its type reads. */
-const stateName = (t: LinearTicket): string => t.status ?? ticketLook(t).label
-
-/** Several tickets: done-colored when all are finished, working-colored when any is started, tertiary otherwise. */
-function aggregateColor(tickets: LinearTicket[]): string {
-  if (tickets.every(ticketDone)) return DONE
-  return tickets.some((t) => t.statusType === 'started') ? WORKING : TERTIARY
-}
-
-const doneCount = (tickets: LinearTicket[]): number => tickets.filter(ticketDone).length
-
-/** What a screen reader hears for the chip. */
-const chipName = (tickets: LinearTicket[]): string =>
-  tickets.length === 1 ? `Linear ticket ${tickets[0]!.id}, ${stateName(tickets[0]!)}` : `${tickets.length} Linear tickets, ${doneCount(tickets)} done`
+const stateName = (t: LinearTicket, label?: string): string => t.status ?? label ?? ticketLook(t).label
 
 /** One ticket: its state's mark, color and id. Several: the stacked mark, their aggregate color, and done of total. */
-function faceOf(tickets: LinearTicket[]): { Icon: LucideIcon; color: string; struck: boolean; text: string } {
+function faceOf(tickets: LinearTicket[]) {
   if (tickets.length === 1) {
-    const { Icon, color, struck } = ticketLook(tickets[0]!)
-    return { Icon, color, struck, text: tickets[0]!.id }
+    const ticket = tickets[0]!
+    const { Icon, color, struck, label } = ticketLook(ticket)
+    return { Icon, color, struck, text: ticket.id, name: `Linear ticket ${ticket.id}, ${stateName(ticket, label)}` }
   }
-  return { Icon: Layers, color: aggregateColor(tickets), struck: false, text: `${doneCount(tickets)}/${tickets.length}` }
+  let done = 0
+  let working = false
+  for (const ticket of tickets) {
+    const statusType = displayType(ticket)
+    if (ticketDone({ statusType })) done++
+    if (statusType === 'started') working = true
+  }
+  const color = done === tickets.length ? DONE : working ? WORKING : TERTIARY
+  return { Icon: Layers, color, struck: false, text: `${done}/${tickets.length}`, name: `${tickets.length} Linear tickets, ${done} done` }
 }
 
 /**
@@ -92,7 +101,7 @@ export function TicketMark({ tickets, className, iconOnly }: { tickets?: LinearT
 
 /** One ticket as the hover list and the menu show it: its mark, id and state, and its description (its title when it has none) in two lines. */
 function TicketLine({ ticket: t }: { ticket: LinearTicket }) {
-  const { Icon, color, struck } = ticketLook(t)
+  const { Icon, color, struck, label } = ticketLook(t)
   return (
     <span className={styles.item}>
       <span className={styles.head}>
@@ -101,7 +110,7 @@ function TicketLine({ ticket: t }: { ticket: LinearTicket }) {
           {t.id}
         </Text>
         <Text variant="body-xs" as="span" tone="secondary">
-          {stateName(t)}
+          {stateName(t, label)}
         </Text>
       </span>
       <Text variant="body-xs" as="span" tone="tertiary" className={styles.clamp}>
@@ -153,7 +162,7 @@ function ChipButton({
           type="button"
           className={`${styles.chip} ${styles.button}`}
           style={colorStyle(face)}
-          aria-label={chipName(tickets)}
+          aria-label={face.name}
         >
           <Face face={face} />
         </button>
