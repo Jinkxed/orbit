@@ -1250,10 +1250,9 @@ struct HomeFamilyCard: View {
                     if card.pinned && card.pin == nil {
                         Image(systemName: "pin.fill").font(.caption).accessibilityLabel("Pinned")
                     }
-                    Image(systemName: "chevron.right").font(.caption.bold())
-                        .foregroundStyle(theme.secondary).accessibilityHidden(true)
                 }.padding(.horizontal, 14).padding(.vertical, 9)
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(openDisabled)
             pinControl(card)
             completionControl(card)
@@ -1467,7 +1466,8 @@ private struct ChildRow: View {
             if card.pinned && card.pin == nil {
                 Image(systemName: "pin.fill").accessibilityLabel("Pinned")
             }
-            Image(systemName: "chevron.right").foregroundStyle(theme.secondary).accessibilityHidden(true)
-        }.foregroundStyle(theme.primary).font(.caption).padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6).frame(minHeight: 44)
+        }.foregroundStyle(theme.primary).font(.caption)
+            .padding(.leading, 22).padding(.trailing, 14).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 }
