@@ -22,6 +22,7 @@ import SwiftUI
         approval.command = "npm test"
         approval.generation = "generation"
         let file = MobileAttachment(mediaType: "text/plain", name: "fixture.txt", data: Data("contents".utf8))
+        checkDraftValidation(file)
         let draft = MobileDraft(text: "Check this", items: [.init(file: file)])
         session.thread.composer = draft
         let reply = PendingWrite(request: Request(action: "reply", id: "reply", session: page.session,
@@ -59,15 +60,23 @@ import SwiftUI
         try checkTranscriptReuse()
         try await checkReadRecovery()
         try await checkPins()
-        print("Mobile theme, receipt, start draft, Home grouping, incremental loading and pin checks passed")
+        try await checkSubmissionPriority()
+        try await checkStartPriorityOverPagination()
+        try await checkFastQueue()
+        try await checkPendingDelivery()
+        try await checkStopWriteBoundaries()
+        print("Mobile receipts, submission, draft validation, theme and Home checks passed")
     }
 
     @MainActor private final class FakePhone: MobileConnection {
         var requests: [Request] = []
         var handler: ((Request) async throws -> ResultPage)?
+        var beforeWrite: ((Request) async throws -> Void)?
         var closed = false
 
         func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)?) async throws -> ResultPage {
+            guard permitted?() != false else { throw PilotError.inactive }
+            try await beforeWrite?(request)
             guard permitted?() != false else { throw PilotError.inactive }
             requests.append(request)
             guard let handler else { throw PilotError.missingResponse }
@@ -115,6 +124,357 @@ import SwiftUI
 
     private static func threadResult(_ id: String) -> ResultPage {
         ResultPage(status: "ok", session: id, title: "Example", folder: "Scratch", messages: [], roles: [])
+    }
+
+    @MainActor private final class HeldRead {
+        private var response: CheckedContinuation<ResultPage, Never>?
+        var waiting: Bool { response != nil }
+
+        func read() async -> ResultPage { await withCheckedContinuation { response = $0 } }
+        func release(_ page: ResultPage) {
+            response?.resume(returning: page)
+            response = nil
+        }
+    }
+
+    @MainActor private static func composerDevice(_ phone: FakePhone, page: ResultPage? = nil) throws -> Device {
+        let device = Device(connectPhone: { _ in phone })
+        device.credential = try credential()
+        device.session.phone = phone
+        device.online = true
+        try device.applyHome(HomePage(startPage()))
+        if let page {
+            device.selectThread(page.session)
+            try device.session.apply(page, mode: .home)
+        }
+        return device
+    }
+
+    private static func startPage() -> ResultPage {
+        ResultPage(status: "ok", attachments: true, cards: [],
+                   projects: [.init(id: "scratch", label: "Scratch")],
+                   models: [.init(id: "example", label: "Example", efforts: ["high"], effort: "normal")],
+                   permissions: "Auto", revision: "choices")
+    }
+
+    private static func workingPage(_ generation: String = "current-turn", fast: Bool? = true) -> ResultPage {
+        var page = threadResult("session")
+        page.attachments = true
+        page.queueAttachments = true
+        page.controls = TurnControls(generation: generation, queue: true, steer: true, stop: true, queued: false)
+        page.fastQueue = fast
+        return page
+    }
+
+    @MainActor private static func checkDraftValidation(_ file: MobileAttachment) {
+        for isTask in [true, false] {
+            let draft = MobileDraft(text: String(repeating: "📎", count: 490), isTask: isTask)
+            for length in 981...1000 {
+                draft.text.append("x")
+                precondition(draft.text.utf16.count == length && draft.textWarning == nil && draft.canSend)
+            }
+            draft.text.append("x")
+            precondition(draft.textWarning != nil && !draft.canSend)
+            draft.text.removeLast()
+            precondition(draft.canSend)
+            draft.isDictating = true
+            precondition(!draft.canSend)
+            draft.isDictating = false
+            precondition(draft.canSend)
+            draft.text = "Text\u{0000}"
+            precondition(!draft.canSend)
+        }
+        let image = MobileAttachment(mediaType: "image/png", name: "fixture.png", data: file.data)
+        let draft = MobileDraft(items: [.init(file: image)])
+        precondition(draft.canSend)
+        let submitted = draft.version
+        draft.remove(draft.items[0].id)
+        precondition(!draft.canSend && !submitted.matches(draft))
+    }
+
+    @MainActor private static func checkSubmissionPriority() async throws {
+        for action in ["start", "reply", "queue"] {
+            let page = action == "queue" ? workingPage() : threadResult("session")
+            let phone = FakePhone()
+            let held = HeldRead()
+            let device = try composerDevice(phone, page: action == "start" ? nil : page)
+            let draft = action == "start" ? device.startDraft!.message : device.session.composer
+            draft.text = "First message"
+            phone.handler = { request in
+                if phone.requests.count == 1 { return await held.read() }
+                if request.action == action {
+                    // The user can have a newer draft by the time a receipt arrives.
+                    draft.text = "Newer draft"
+                    return ResultPage(status: action == "queue" ? "queued" : "accepted", session: page.session)
+                }
+                precondition(request.action == "read")
+                var current = page
+                current.receiptID = request.receiptID
+                current.receiptStatus = request.receiptID == nil ? nil : "sending"
+                return current
+            }
+            @MainActor func tap() async {
+                if action == "start" {
+                    await device.startSession(device.startDraft!, revision: "choices", retryID: nil)
+                } else {
+                    await device.submit(action, shown: WriteTarget(page))
+                }
+            }
+            let poll = Task { await device.update() }
+            await waitFor { held.waiting }
+            let send = Task { await tap() }
+            await waitFor { device.session.busy }
+            await tap()
+            precondition(phone.requests.map(\.action) == ["read"], "One tap waits for the current exchange")
+            held.release(action == "start" ? startPage() : page)
+            await poll.value
+            await send.value
+            precondition(phone.requests.map(\.action) == ["read", action, "read"])
+            precondition(phone.requests[1].text == "First message")
+            precondition(draft.text == "Newer draft")
+            precondition(action == "start" ? device.startDraft?.message === draft : device.session.composer === draft)
+        }
+
+        for change in ["turn", "approval", "draft", "navigation", "foreground", "connection", "grant"] {
+            let phone = FakePhone()
+            let held = HeldRead()
+            let page = workingPage()
+            let device = try composerDevice(phone, page: page)
+            let draft = device.session.composer
+            draft.text = "Keep my message"
+            phone.handler = { _ in await held.read() }
+            let poll = Task { await device.update() }
+            await waitFor { held.waiting }
+            let send = Task { await device.submit("queue", shown: WriteTarget(page)) }
+            await waitFor { device.session.busy }
+            var latest = page
+            switch change {
+            case "turn": latest = workingPage("new-turn")
+            case "approval":
+                latest.command = "Run checks"
+                latest.generation = "new-approval"
+            case "draft": draft.text = "Second draft"
+            case "navigation": device.selectThread("other")
+            case "foreground":
+                device.sceneChanged(.inactive)
+                device.sceneChanged(.active)
+            case "connection": device.session.phone = FakePhone()
+            case "grant": device.credential = nil
+            default: break
+            }
+            held.release(latest)
+            await poll.value
+            await send.value
+            precondition(phone.requests.map(\.action) == ["read"] && device.session.pending == nil, change)
+            if change == "navigation" { device.selectThread("session") }
+            precondition(device.session.composer === draft && draft.hasContent, change)
+            if change != "grant" { precondition(device.session.notice.contains("canceled"), change) }
+        }
+
+        let phone = FakePhone()
+        let held = HeldRead()
+        let device = try composerDevice(phone)
+        let draft = device.startDraft!
+        draft.message.text = "Start this"
+        phone.handler = { _ in await held.read() }
+        let poll = Task { await device.update() }
+        await waitFor { held.waiting }
+        let send = Task { await device.startSession(draft, revision: "choices", retryID: nil) }
+        await waitFor { device.session.busy }
+        var changed = startPage()
+        changed.revision = "new-choices"
+        held.release(changed)
+        await poll.value
+        await send.value
+        precondition(phone.requests.map(\.action) == ["read"])
+        precondition(device.pendingStart == nil && draft.message.text == "Start this" && !device.startNotice.isEmpty)
+    }
+
+    @MainActor private static func checkStartPriorityOverPagination() async throws {
+        for holdPageZero in [false, true] {
+            let phone = FakePhone()
+            let held = HeldRead()
+            let device = try composerDevice(phone)
+            var initial = startPage()
+            initial.cards = homeResult("original").cards
+            initial.boardDigest = "original"
+            initial.more = true
+            try device.applyHome(HomePage(initial))
+
+            var changed = initial
+            changed.cards = homeResult("replacement").cards
+            changed.boardDigest = "changed"
+            var last = changed
+            last.cards = homeResult("last").cards
+            last.more = false
+            let expectedOffsets: [Int?] = holdPageZero ? [1, nil] : [1]
+            phone.handler = { request in
+                if request.action == "start" { return ResultPage(status: "accepted", session: "started") }
+                if let session = request.session { return threadResult(session) }
+                let reads = phone.homeReads.count
+                if reads == expectedOffsets.count { return await held.read() }
+                return reads <= 2 ? changed : last
+            }
+
+            let draft = device.startDraft!
+            draft.message.text = "Start this"
+            let pagination = Task { await device.loadMoreHome(at: 1) }
+            await waitFor { held.waiting }
+            let send = Task { await device.startSession(draft, revision: "choices", retryID: nil) }
+            await waitFor { device.starting }
+            precondition(phone.requests.count == expectedOffsets.count && device.loadingMoreHome)
+            held.release(changed)
+            await pagination.value
+            await send.value
+
+            precondition(phone.homeReads.map(\.offset) == expectedOffsets,
+                         "A waiting Start prevents the next pagination request, including a rebase or refill")
+            precondition(phone.requests.map(\.action) == expectedOffsets.map { _ in "read" } + ["start", "read"])
+            precondition(device.threadID == "started" && device.session.page?.session == "started")
+            precondition(device.home?.cards.map(\.session) == ["original"] && device.home?.nextOffset == 1)
+            precondition(!device.homeLoadFailed && !device.loadingMoreHome)
+        }
+    }
+
+    @MainActor private static func checkFastQueue() async throws {
+        for status in ["accepted", "dropped", "missing", "unknown", "mismatched", "old"] {
+            let phone = FakePhone()
+            var page = workingPage(fast: status == "old" ? nil : true)
+            page.transcriptDigest = "same-transcript"
+            let device = try composerDevice(phone, page: page)
+            let file = MobileAttachment(mediaType: "image/png", name: "fixture.png", data: Data([1, 2]))
+            device.session.composer.restoreIfEmpty(Request(action: "queue", text: "", images: [file]))
+            var readsWithReceipt = 0
+            var operation: String?
+            phone.handler = { request in
+                switch request.action {
+                case "queue":
+                    operation = request.id
+                    precondition(request.generation == page.controls?.generation && request.images?.first?.data == file.data)
+                    return ResultPage(status: "queued")
+                case "read":
+                    guard let id = request.receiptID else { return page }
+                    precondition(id == operation && UUID(uuidString: id) != nil)
+                    readsWithReceipt += 1
+                    var current = page
+                    current.transcriptUnchanged = true
+                    current.messages = nil
+                    current.roles = nil
+                    current.receiptID = status == "mismatched" ? UUID().uuidString : id
+                    current.receiptStatus = readsWithReceipt == 1 ? "sending" : status
+                    return current
+                case "receipt":
+                    precondition(request.id == operation && request.images == nil)
+                    return ResultPage(status: "accepted")
+                default: preconditionFailure("Unexpected \(request.action)")
+                }
+            }
+            await device.submit("queue", shown: WriteTarget(page))
+            let first: [String] = status == "old" ? ["read", "queue", "read"] : ["queue", "read"]
+            precondition(phone.requests.map(\.action) == first && device.session.thread.queued?.request.id == operation)
+            await device.update()
+            let next: [String] = ["old", "mismatched"].contains(status) ? ["receipt", "read"] : ["read"]
+            precondition(phone.requests.map(\.action) == first + next && device.session.thread.queued == nil, status)
+            if status == "dropped" { precondition(device.session.composer.images?.first?.data == file.data) }
+            if ["missing", "unknown"].contains(status) {
+                precondition(device.session.pending?.request.id == operation && device.session.thread.replyOutcomeUnknown)
+            }
+        }
+    }
+
+    @MainActor private static func checkPendingDelivery() async throws {
+        for action in ["start", "reply"] {
+            for status in ["accepted", "missing", "unknown", "failed"] {
+                let phone = FakePhone()
+                let page = threadResult("session")
+                let device = try composerDevice(phone, page: action == "start" ? nil : page)
+                let draft = action == "start" ? device.startDraft!.message : device.session.composer
+                let file = MobileAttachment(mediaType: "image/png", name: "fixture.png", data: Data([1]))
+                draft.restoreIfEmpty(Request(action: action, text: "Keep my message", images: action == "start" ? [file] : nil))
+                var operation: String?
+                var lookups = 0
+                phone.handler = { request in
+                    switch request.action {
+                    case action:
+                        precondition(request.pendingReceipt == true && operation == nil)
+                        operation = request.id
+                        return ResultPage(status: "sending")
+                    case "receipt":
+                        precondition(request.id == operation && request.pendingReceipt == nil && request.images == nil)
+                        lookups += 1
+                        return ResultPage(status: lookups == 1 ? "sending" : status, session: page.session)
+                    case "read": return device.threadID == nil ? startPage() : page
+                    default: preconditionFailure("Unexpected \(request.action)")
+                    }
+                }
+                if action == "start" {
+                    await device.startSession(device.startDraft!, revision: "choices", retryID: nil)
+                } else {
+                    await device.submit(action, shown: WriteTarget(page))
+                }
+                precondition(phone.requests.map(\.action) == [action] && draft.hasContent)
+                if action == "start" {
+                    await device.startSession(device.startDraft!, revision: "choices", retryID: operation)
+                } else {
+                    await device.submit("retry", shown: WriteTarget(page))
+                }
+                precondition(phone.requests.map(\.action) == [action])
+                await device.update()
+                precondition(phone.requests.map(\.action) == [action, "receipt"] && draft.hasContent)
+                await device.reconnect()
+                precondition(phone.requests.map(\.action) == [action, "receipt", "receipt", "read"])
+                precondition(device.online)
+                let uncertain = status == "missing" || status == "unknown"
+                if action == "start" {
+                    precondition((device.pendingStart?.request.id == operation) == uncertain)
+                    precondition(!device.canRetryStart)
+                } else {
+                    precondition((device.session.pending?.request.id == operation) == uncertain)
+                    precondition(device.session.thread.replyOutcomeUnknown == uncertain)
+                }
+                if status != "accepted" {
+                    precondition((action == "start" ? device.startDraft?.message : device.session.composer) === draft)
+                    precondition(draft.hasContent)
+                }
+            }
+        }
+    }
+
+    @MainActor private static func checkStopWriteBoundaries() async throws {
+        for failure in ["connect", "send", "close", "read", "stale"] {
+            let phone = FakePhone()
+            let page = workingPage()
+            let device = try composerDevice(phone, page: page)
+            device.session.draft = "Keep the draft"
+            phone.beforeWrite = { request in
+                guard request.action == "stop" else { return }
+                if failure == "connect" { throw MobileWriteNotAttempted(cause: TailcatError.closed) }
+                if failure == "stale" { try device.session.apply(workingPage("new-turn"), mode: .home) }
+            }
+            phone.handler = { request in
+                switch request.action {
+                case "stop":
+                    if failure == "send" || failure == "close" { throw TailcatError.closed }
+                    throw PilotError.emptyResponse
+                case "receipt": return ResultPage(status: "missing")
+                default: return page
+                }
+            }
+            await device.submit("stop", shown: WriteTarget(page))
+            let reachedWrite = ["send", "close", "read"].contains(failure)
+            precondition(phone.requests.map(\.action) == (reachedWrite ? ["read", "stop"] : ["read"]), failure)
+            precondition(device.session.draft == "Keep the draft")
+            if reachedWrite {
+                let operation = device.session.pending?.request.id
+                precondition(operation != nil && !device.online)
+                await device.reconnect()
+                precondition(phone.requests.map(\.action) == ["read", "stop", "receipt", "read"])
+                precondition(device.session.pending?.request.id == operation && phone.requests[2].id == operation)
+                precondition(device.session.thread.replyOutcomeUnknown)
+            } else {
+                precondition(device.online && device.session.pending == nil && !device.session.notice.isEmpty)
+            }
+        }
     }
 
     @MainActor private static func checkRefreshDestinations() async throws {

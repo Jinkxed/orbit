@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { VoiceStart } from '../views'
 import { allowedEffort, availableDefault, choiceForModel, findModel, modelRoute, visibleChoice, startingChoice, supportsFast } from '../../shared/models'
 import { foundMissing, isHiddenProvider, type AgentDefault } from '../../shared/agents'
@@ -75,10 +75,32 @@ export const OPEN_STARTED_KEY = 'composer.openStarted'
 export const OPEN = 'open'
 export const STAY = 'stay'
 
-/**
- * Read at each start, so a change in Settings applies to the next send. A failed read rejects the send, saying why. A
- * session started by voice (`voice`) opens whatever Settings say: its voice carries on in its thread.
- */
-export async function opensStarted(settings: OrbitBridge['settings'], voice?: VoiceStart): Promise<boolean> {
-  return voice !== undefined || (await settings.get(OPEN_STARTED_KEY)) !== STAY
+export async function opensStarted(settings: OrbitBridge['settings']): Promise<boolean> {
+  return (await settings.get(OPEN_STARTED_KEY)) !== STAY
+}
+
+/** A spoken start always opens. Other starts share one preference read until Settings changes it.
+ * A failed read still rejects the send and is retried on the next attempt. */
+export function useOpensStarted(bridge: OrbitBridge) {
+  const cached = useRef<Promise<boolean>>()
+  useEffect(() => {
+    cached.current = undefined
+    return bridge.onChange(event => {
+      if (event.kind === 'settings' && (event.key === undefined || event.key === OPEN_STARTED_KEY)) cached.current = undefined
+    })
+  }, [bridge])
+  return useCallback((voice?: VoiceStart) => {
+    if (voice) return true
+    if (!cached.current) {
+      const reading = opensStarted(bridge.settings)
+      cached.current = reading
+      void reading.catch(() => { if (cached.current === reading) cached.current = undefined })
+    }
+    return cached.current
+  }, [bridge])
+}
+
+/** A host-acknowledged start whose view is still settling. Navigation reports its own errors. */
+export class StartedNavigation {
+  constructor(readonly settled: Promise<void>) {}
 }

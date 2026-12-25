@@ -34,6 +34,8 @@ interface DraftState {
  */
 export interface Draft extends DraftState {
   listeners: Set<() => void>
+  revision: number
+  textRevision: number
 }
 
 export const newDraft = (): Draft => ({
@@ -45,10 +47,18 @@ export const newDraft = (): Draft => ({
   problem: null,
   sending: false,
   listeners: new Set(),
+  revision: 0,
+  textRevision: 0,
 })
 
 /** Writes `change` to the draft and tells every box showing it. */
 export function updateDraft(draft: Draft, change: Partial<DraftState>) {
+  const textChanged = change.text !== undefined && change.text !== draft.text
+  if (textChanged) draft.textRevision++
+  if (textChanged || (change.files !== undefined && change.files !== draft.files) ||
+    (change.extraFolders !== undefined && change.extraFolders !== draft.extraFolders) ||
+    ('delegation' in change && change.delegation !== draft.delegation) ||
+    (change.reading !== undefined && change.reading.count !== draft.reading.count)) draft.revision++
   Object.assign(draft, change)
   for (const listener of draft.listeners) listener()
 }

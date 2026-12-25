@@ -7,6 +7,7 @@ import type { Provider } from '../../shared/types'
 import { ensurePrivateDir } from '../fsAtomic'
 import { dbPath, orbitHome } from '../paths'
 import { migrateHoursCandidates } from './agentTurns'
+import { installFolderIndex } from './folderIndex'
 import { dropCard } from './board'
 import { prepareScopedMessageIndex } from './messageIndex'
 import { OBSERVE_ORDER } from './observeOrder'
@@ -204,6 +205,12 @@ export function migrate(db: DatabaseSync): void {
   }
   transaction(db, () => {
     prepareScopedMessageIndex(db)
+    if (hasTable(db, 'message_search_runs')) addMissingColumns(db, 'message_search_runs', [{ column: 'last_large_id', decl: 'INTEGER' }])
+    if (hasTable(db, 'large_messages') && !columnNames(db, 'large_messages').has('pending_folder')) {
+      db.exec(`ALTER TABLE large_messages ADD COLUMN pending_folder TEXT;
+        UPDATE large_messages SET pending_folder = (SELECT folder FROM message_search_runs WHERE run_id = large_messages.run_id)
+        WHERE next IS NOT NULL`)
+    }
     db.exec(schema)
   })
   addMissingColumns(db, 'managed_attempts', [
@@ -299,6 +306,7 @@ export function migrate(db: DatabaseSync): void {
   // Side sessions by their parent (the session tools walk a card's family), and tasks by their group and by the run
   // they were sent to: here, not in the schema, as these columns came by addMissingColumns above.
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_ref)')
+  installFolderIndex(db)
   db.exec("CREATE INDEX IF NOT EXISTS idx_external_new_ref ON external_sessions(provider, native_ref) WHERE state = 'new'")
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_jobs ON external_sessions(provider) WHERE background_job_list IS NOT NULL')
   db.exec('CREATE INDEX IF NOT EXISTS idx_external_sessions_parent ON external_sessions(provider, parent_ref)')

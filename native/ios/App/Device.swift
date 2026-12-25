@@ -100,6 +100,7 @@ struct Credential: Codable {
 
 struct StartSubmission {
     let request: Request
+    let draftVersion: MobileDraft.Version
     let project: String
     let model: String
     let effort: String
@@ -176,8 +177,9 @@ struct StartSubmission {
               message.canSend, choices.attachments || message.items.isEmpty else { return nil }
         let request = Request(action: "start", id: UUID().uuidString, text: message.text,
                               project: selection.project.id, model: selection.model.id,
-                              effort: selection.effort, revision: revision, images: message.images)
-        return StartSubmission(request: request, project: selection.project.label, model: selection.model.label,
+                              effort: selection.effort, revision: revision, images: message.images, pendingReceipt: true)
+        return StartSubmission(request: request, draftVersion: message.version,
+                               project: selection.project.label, model: selection.model.label,
                                effort: selection.effort, permissions: choices.permissions)
     }
 
@@ -189,7 +191,16 @@ struct StartSubmission {
 }
 
 @MainActor @Observable final class Device {
-    enum StartDelivery { case unconfirmed, missing, unknown }
+    enum StartDelivery { case unconfirmed, sending, missing, unknown }
+
+    private struct SubmissionContext {
+        let destination: UUID
+        let foreground: UUID
+        let credential: Credential?
+        let threadID: String?
+    }
+
+    private struct SubmissionWaiting: Error {}
 
     struct CompletionFeedback: Equatable {
         var count = 0
@@ -220,6 +231,7 @@ struct StartSubmission {
     }
 
     private(set) var destination: HomeTab = .home
+    private var submissionDestination = UUID()
     private var homeScope = UUID()
     private var wakeRequested = false
     private var refreshDelay: Task<Void, Error>?
@@ -236,6 +248,7 @@ struct StartSubmission {
     private(set) var homeNotice = ""
     private(set) var startDraft: StartDraft?
     private(set) var startNotice = ""
+    private(set) var starting = false
     private(set) var pendingStart: StartSubmission?
     private(set) var startDelivery: StartDelivery = .unconfirmed
     private var threadStates: [Data: Session.ThreadState] = [:]
@@ -255,7 +268,8 @@ struct StartSubmission {
     var navigating: Bool { connecting || recovering || checking || session.busy }
     var canRetryStart: Bool {
         guard startDelivery == .missing, let pendingStart else { return false }
-        return startDraft?.matches(pendingStart.request) == true
+        guard let draft = startDraft else { return false }
+        return draft.matches(pendingStart.request) && pendingStart.draftVersion.matches(draft.message)
     }
     var unavailable: String {
         mode.isLive ? "Mac unavailable. Reconnect to open the session." :
@@ -268,6 +282,7 @@ struct StartSubmission {
     private var phase: ScenePhase = .active
     #endif
     private var foreground = UUID()
+    private var submissionForeground = UUID()
 
     #if os(iOS)
     let work = MobileWorkState()
@@ -292,6 +307,11 @@ struct StartSubmission {
     #endif
 
     func sceneChanged(_ phase: ScenePhase) {
+        #if os(iOS)
+        if phase != .active, authentication == nil { submissionForeground = UUID() }
+        #else
+        if phase != .active { submissionForeground = UUID() }
+        #endif
         self.phase = phase
         if phase != .active, recovering {
             disconnect()
@@ -531,6 +551,7 @@ struct StartSubmission {
 
     private func detachPhone() {
         session.resetTranscript()
+        if session.page?.fastQueue == true { session.page?.fastQueue = nil }
         if let phone = session.phone {
             session.phone = nil
             Task { await phone.close() }
@@ -547,10 +568,29 @@ struct StartSubmission {
         #endif
     }
 
+    private var submissionContext: SubmissionContext {
+        SubmissionContext(destination: submissionDestination, foreground: submissionForeground,
+                          credential: credential, threadID: threadID)
+    }
+
+    private func sameGrant(as saved: Credential?) -> Bool {
+        if let saved, let current = credential {
+            return current.identity == saved.identity && current.mode == saved.mode &&
+                current.address.utf8.elementsEqual(saved.address.utf8)
+        }
+        return saved == nil && credential == nil
+    }
+
+    private func permitsSubmission(_ context: SubmissionContext, via phone: any MobileConnection, request: Request) -> Bool {
+        online && !Task.isCancelled && submissionDestination == context.destination &&
+            submissionForeground == context.foreground && sameGrant(as: context.credential) && permits(phone, sending: request)
+    }
+
     func showDestination(_ tab: HomeTab) {
         guard destination != tab else { return }
         let wasVisible = showsHome
         destination = tab
+        if threadID == nil { submissionDestination = UUID() }
         homeVisibilityChanged(wasVisible: wasVisible)
     }
 
@@ -584,10 +624,13 @@ struct StartSubmission {
     }
 
     private func refresh(_ phone: any MobileConnection, homeAlreadyRead: Bool = false, probeHidden: Bool = false) async throws {
+        let threadScope = submissionDestination
         guard mode == .home else {
             let request = session.readRequest(mode: mode)
             let result = try await send(request, via: phone)
-            try session.apply(result, mode: mode, sentDigest: request.transcriptDigest)
+            guard threadScope == submissionDestination else { throw CancellationError() }
+            try session.apply(result, mode: mode, sentDigest: request.transcriptDigest,
+                              preserveDraft: session.busy && checking)
             return
         }
         if let threadID {
@@ -595,16 +638,28 @@ struct StartSubmission {
             if let id = session.thread.updating {
                 let receipt = try await send(Request(action: "receipt", id: id, session: threadID), via: phone)
                 try Task.checkCancellation()
-                guard self.threadID?.utf8.elementsEqual(threadID.utf8) == true else { return }
+                guard threadScope == submissionDestination else { throw CancellationError() }
                 settingStatus = receipt.status
             }
-            let request = session.readRequest(mode: mode, session: threadID, includeDone: true)
-            let result = try await send(request, via: phone)
+            var request = session.readRequest(mode: mode, session: threadID, includeDone: true)
+            if session.page?.fastQueue == true, let queued = session.thread.queued, queued.request.session == threadID,
+               let id = queued.request.id, UUID(uuidString: id) != nil {
+                request.receiptID = id
+            }
+            var result = try await send(request, via: phone)
             // Home can cancel a background read while its response is in flight.
             try Task.checkCancellation()
-            guard self.threadID?.utf8.elementsEqual(threadID.utf8) == true else { return }
+            guard threadScope == submissionDestination else { throw CancellationError() }
             if result.status != "unavailable" {
+                let receipt = request.receiptID == result.receiptID ? result.receiptStatus : nil
+                if request.receiptID != nil && receipt == nil {
+                    // A missing or mismatched echo must fall back to a standalone lookup.
+                    result.fastQueue = nil
+                }
                 try session.apply(result, mode: mode, requestedSession: threadID, sentDigest: request.transcriptDigest)
+                if let id = request.receiptID, let receipt {
+                    applyActiveQueueReceipt(receipt, id: id)
+                }
                 if let settingStatus, settingStatus != "updating" {
                     session.thread.updating = nil
                     if settingStatus != "updated" { session.notice = "Check the model and effort before sending." }
@@ -643,9 +698,12 @@ struct StartSubmission {
     }
 
     private func send(_ request: Request, via phone: any MobileConnection) async throws -> ResultPage {
-        let result = try await phone.send(request) { [weak self] in self?.permits(phone, sending: request) == true }
+        let grant = credential
+        let result = try await phone.send(request) { [weak self] in
+            self?.sameGrant(as: grant) == true && self?.permits(phone, sending: request) == true
+        }
         try Task.checkCancellation()
-        guard permits(phone) else { throw PilotError.inactive }
+        guard sameGrant(as: grant), permits(phone) else { throw PilotError.inactive }
         // Older Macs can deny an unknown Work receipt. Keep the operation pending
         // and let the following authenticated destination read verify the pairing.
         if result.status == "denied" && ["read", "receipt"].contains(request.action) {
@@ -743,8 +801,9 @@ struct StartSubmission {
     #endif
 
     private func readHomeBatch(at offset: Int, via phone: any MobileConnection, pinnedOnly: Bool,
-                               previous: HomePage? = nil, scope: UUID? = nil) async throws -> HomePage {
+                               previous: HomePage? = nil, scope: UUID? = nil, pagination: Bool = false) async throws -> HomePage {
         if let scope, scope != homeScope { throw CancellationError() }
+        if pagination && pollingHome && session.busy { throw SubmissionWaiting() }
         let prefix = offset == 0 && pinnedOnly == previous?.pinnedOnly ? previous?.prefix : nil
         do {
             let result = try await send(Request(action: "read", offset: offset == 0 ? nil : offset,
@@ -770,7 +829,7 @@ struct StartSubmission {
         var verified = first
         do {
             let refreshed = try await first.restoring(previous, through: target, progress: { verified = $0 }) {
-                try await readHomeBatch(at: $0, via: phone, pinnedOnly: first.pinnedOnly, scope: scope)
+                try await readHomeBatch(at: $0, via: phone, pinnedOnly: first.pinnedOnly, scope: scope, pagination: true)
             }
             try Task.checkCancellation()
             guard permits(phone) else { throw PilotError.inactive }
@@ -784,8 +843,8 @@ struct StartSubmission {
             // Keep only the portion verified against this revision.
             applyHome(verified)
             if let target, verified.nextOffset != nil { interruptedHomeCount = target }
-            homeLoadFailed = verified.nextOffset != nil
-            if !(error is HomePage.ReadError) { throw error }
+            homeLoadFailed = verified.nextOffset != nil && !(error is SubmissionWaiting)
+            if !(error is HomePage.ReadError) && !(error is SubmissionWaiting) { throw error }
         }
     }
 
@@ -802,6 +861,7 @@ struct StartSubmission {
     }
 
     func selectThread(_ id: String?, fromWork: Bool = false, homeRefreshed: Bool = false) {
+        submissionDestination = UUID()
         #if os(iOS)
         threadOpenedFromWork = id != nil && fromWork
         #endif
@@ -877,13 +937,18 @@ struct StartSubmission {
     }
 
     private func checkQueueReceipt(via phone: any MobileConnection) async throws {
-        guard mode == .home, let queued = session.thread.queued else { return }
-        let request = Request(action: "receipt", id: queued.request.id, session: queued.request.session)
+        guard mode == .home, let queued = session.thread.queued, let id = queued.request.id else { return }
+        if session.page?.fastQueue == true, UUID(uuidString: id) != nil { return }
+        let request = Request(action: "receipt", id: id, session: queued.request.session)
         let receipt = try await send(request, via: phone)
-        try Task.checkCancellation()
-        guard session.thread.queued?.request.id == queued.request.id, !Session.ThreadState.waitingForDelivery(receipt.status) else { return }
-        session.thread.applyQueueReceipt(receipt.status)
-        updateRecovery(queued, status: receipt.status, finished: true)
+        applyActiveQueueReceipt(receipt.status, id: id)
+    }
+
+    private func applyActiveQueueReceipt(_ status: String, id: String) {
+        guard let queued = session.thread.queued, queued.request.id == id,
+              !Session.ThreadState.waitingForDelivery(status) else { return }
+        session.thread.applyQueueReceipt(status)
+        updateRecovery(queued, status: status, finished: true)
     }
 
     private func checkParkedQueueReceipt(via phone: any MobileConnection) async throws {
@@ -1015,18 +1080,28 @@ struct StartSubmission {
             return
         }
         #endif
-        guard online, !navigating, pendingStart == nil, session.pending == nil, !session.refreshNeeded,
+        guard online, !navigating, pendingStart == nil || startDelivery == .sending,
+              session.pending == nil || session.thread.replySending, !session.refreshNeeded,
               let phone = session.phone, permits(phone) else { return }
         if mode == .home && !showsHome && threadID == nil && parkedQueues.isEmpty { return }
         // Track the read separately from writes so polling keeps the board controls usable.
         await performRead {
             do {
+                if self.startDelivery == .sending {
+                    try await self.checkStartReceipt(via: phone)
+                    if self.pendingStart != nil { return }
+                }
+                if self.session.thread.replySending {
+                    try await self.checkThreadReceipt(via: phone)
+                    if self.session.thread.replySending { return }
+                }
                 try await self.checkQueueReceipt(via: phone)
-                try await self.checkParkedQueueReceipt(via: phone)
                 self.pollingHome = self.mode == .home && self.showsHome
-                defer { self.pollingHome = false }
                 try await self.refresh(phone)
+                self.pollingHome = false
+                if !self.session.busy { try await self.checkParkedQueueReceipt(via: phone) }
             } catch {
+                self.pollingHome = false
                 self.readFailed(error, via: phone)
             }
         }
@@ -1088,12 +1163,15 @@ struct StartSubmission {
             }
             do {
                 let updated = try await home.loadingMore {
-                    try await self.readHomeBatch(at: $0, via: phone, pinnedOnly: home.pinnedOnly, previous: home, scope: scope)
+                    try await self.readHomeBatch(at: $0, via: phone, pinnedOnly: home.pinnedOnly,
+                                                 previous: home, scope: scope, pagination: true)
                 }
                 try Task.checkCancellation()
                 guard self.permits(phone), scope == self.homeScope else { return }
                 self.applyHome(updated)
                 self.homeLoadFailed = false
+            } catch is SubmissionWaiting {
+                // Keep the loaded board available when Start interrupts pagination.
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled, self.permits(phone), scope == self.homeScope else { return }
                 self.homeLoadFailed = true
@@ -1270,7 +1348,7 @@ struct StartSubmission {
     }
 
     func startSession(_ draft: StartDraft, revision: String, retryID: String?) async {
-        guard mode == .home, online, !connecting, !recovering, !session.busy, threadID == nil, startDraft === draft,
+        guard mode == .home, online, !connecting, !recovering, !session.busy, showsHome, startDraft === draft,
               let phone = session.phone, permits(phone) else { return }
         #if os(iOS)
         guard canSendToAgent() else { return }
@@ -1278,7 +1356,6 @@ struct StartSubmission {
         let optionsChanged = "The Mac’s options changed. Review them before starting again."
         let previous = pendingStart
         let previousDelivery = startDelivery
-        let previousNotice = startNotice
         let submission: StartSubmission
         if let retryID {
             guard let previous, previous.request.id == retryID, canRetryStart else { return }
@@ -1292,13 +1369,24 @@ struct StartSubmission {
             submission = prepared
         }
         let request = submission.request
+        let context = submissionContext
+        @MainActor func current(_ device: Device) -> Bool {
+            device.permitsSubmission(context, via: phone, request: request) && device.startDraft === draft &&
+                draft.matches(request) && submission.draftVersion.matches(draft.message) &&
+                !draft.message.loading && !draft.message.isDictating
+        }
+
+        starting = true
         session.busy = true
-        defer { session.busy = false }
+        defer {
+            starting = false
+            session.busy = false
+        }
         // Keep the tapped request fixed while a board read finishes. It may invalidate the destination.
         await poll?.value
-        guard online, permits(phone) else { return }
-        guard draft.matches(request) else {
-            startNotice = optionsChanged
+        let unsent = "Session start canceled. Review your draft and options before trying again."
+        guard current(self), pendingStart?.request.id == previous?.request.id else {
+            if startDraft === draft { startNotice = unsent }
             return
         }
         startNotice = ""
@@ -1307,24 +1395,38 @@ struct StartSubmission {
 
         let result: ResultPage
         do {
-            // Inactive from Phone.send means the write was never attempted.
-            result = try await phone.send(request) { [weak self] in self?.permits(phone, sending: request) == true }
+            result = try await phone.send(request) { [weak self] in
+                guard let self else { return false }
+                return current(self) && self.pendingStart?.request.id == request.id
+            }
         } catch PilotError.inactive {
+            guard pendingStart?.request.id == request.id else { return }
             pendingStart = previous
             startDelivery = previousDelivery
-            startNotice = previousNotice
+            startNotice = unsent
             return
         } catch PilotError.oversized {
+            guard pendingStart?.request.id == request.id else { return }
             pendingStart = previous
             startDelivery = previousDelivery
             startNotice = "This request is too large to send."
             return
+        } catch is MobileWriteNotAttempted {
+            guard pendingStart?.request.id == request.id else { return }
+            pendingStart = previous
+            startDelivery = previousDelivery
+            startNotice = "Couldn’t connect to the Mac. Your draft is ready to try again."
+            return
         } catch {
-            startNotice = "No receipt. Check delivery before starting again."
+            guard pendingStart?.request.id == request.id else { return }
+            startDelivery = .unknown
+            startNotice = "Delivery is uncertain. Check delivery before starting again."
             connectionLost(phone)
             return
         }
-        guard permits(phone) else {
+        guard pendingStart?.request.id == request.id else { return }
+        guard submissionDestination == context.destination, sameGrant(as: context.credential), permits(phone) else {
+            startDelivery = .unknown
             startNotice = "Check delivery before starting again."
             return
         }
@@ -1334,10 +1436,17 @@ struct StartSubmission {
             return
         }
         switch result.status {
+        case "sending":
+            startDelivery = .sending
+            startNotice = "Starting session…"
+            return
         case "invalid": startNotice = "The Mac rejected the message or its attachments."
         case "failed": startNotice = "The Mac couldn’t start the session."
         case "stale": startNotice = optionsChanged
-        case "denied": startNotice = "The Mac denied this request."
+        case "unknown", "conflict", "denied":
+            startDelivery = .unknown
+            startNotice = "The Mac couldn’t confirm delivery. Check delivery before starting again."
+            return
         default:
             startNotice = "No confirmation. Check delivery before starting again."
             return
@@ -1361,24 +1470,31 @@ struct StartSubmission {
 
     private func checkStartReceipt(via phone: any MobileConnection) async throws {
         guard let pendingStart else { return }
-        if startDelivery != .unknown { startDelivery = .unconfirmed }
         let receipt = try await send(Request(action: "receipt", id: pendingStart.request.id), via: phone)
+        guard self.pendingStart?.request.id == pendingStart.request.id else { return }
         if acceptStart(receipt) { return }
         switch receipt.status {
+        case "sending":
+            startDelivery = .sending
+            startNotice = "Starting session…"
         case "missing":
-            if startDelivery != .unknown {
+            if startDelivery == .sending || startDelivery == .unknown {
+                startDelivery = .unknown
+                startNotice = "The Mac couldn’t confirm delivery. Check Home on your Mac before editing or starting again."
+            } else {
                 startDelivery = .missing
                 startNotice = "The Mac has no receipt for this request."
             }
-        case "unknown":
+        case "unknown", "conflict":
             startDelivery = .unknown
             startNotice = "The Mac couldn’t confirm delivery. Check Home on your Mac before editing or starting again."
-        case "failed":
+        case "failed", "invalid", "stale":
             self.pendingStart = nil
             startDelivery = .unconfirmed
             startNotice = "The Mac couldn’t start the session."
         default:
-            if startDelivery != .unknown {
+            if startDelivery != .unknown && startDelivery != .sending {
+                startDelivery = .unconfirmed
                 startNotice = "No confirmation. Check delivery before starting again."
             }
         }
@@ -1395,9 +1511,11 @@ struct StartSubmission {
 
     private func acceptStart(_ result: ResultPage) -> Bool {
         guard result.status == "accepted", let id = result.session, !id.isEmpty else { return false }
+        if let pendingStart, let draft = startDraft, pendingStart.draftVersion.matches(draft.message) {
+            startDraft = home.map { StartDraft($0.startOptions) }
+        }
         pendingStart = nil
         startDelivery = .unconfirmed
-        startDraft = home.map { StartDraft($0.startOptions) }
         startNotice = ""
         homeNotice = ""
         selectThread(id)
@@ -1415,9 +1533,27 @@ struct StartSubmission {
         error = "Connection lost. Reconnect to check the Mac."
     }
 
+    private func updateSubmittedThread(_ context: SubmissionContext, _ update: (inout Session.ThreadState) -> Void) {
+        let key = context.threadID.map { Data($0.utf8) }
+        if threadID.map({ Data($0.utf8) }) == key {
+            update(&session.thread)
+        } else if let key {
+            var state = threadStates[key] ?? .init()
+            update(&state)
+            storeThread(state, for: key)
+        }
+    }
+
     func submit(_ action: String, shown: WriteTarget?) async {
-        guard online, !navigating, let page = session.page,
+        let takesPriority = action == "reply" || action == "queue"
+        guard online, !connecting, !recovering, !session.busy, takesPriority || !checking, let page = session.page,
               let phone = session.phone, permits(phone) else { return }
+        let target = WriteTarget(page)
+        let changed = "Request canceled. Review the current session before trying again."
+        if takesPriority && target != shown {
+            session.notice = changed
+            return
+        }
         session.busy = true
         defer { session.busy = false }
 
@@ -1427,6 +1563,7 @@ struct StartSubmission {
         }
 
         if session.thread.updating != nil, ["sessionSetting", "reply", "queue"].contains(action) { return }
+        if action == "queue", session.thread.queued != nil { return }
         let previous = session.pending
         if action == "check", mode.isLive, let previous, !previous.isDecision || previous.request.isControl {
             do {
@@ -1437,7 +1574,7 @@ struct StartSubmission {
             }
             return
         }
-        if action == "edit", let previous, (!previous.isDecision || previous.request.isControl), previous.target == shown,
+        if action == "edit", !session.thread.replySending, let previous, (!previous.isDecision || previous.request.isControl), previous.target == shown,
            session.thread.replyOutcomeUnknown || (page.attachments != true && previous.request.images != nil) {
             if previous.request.action == "queue" { session.composer.restoreIfEmpty(previous.request) }
             session.pending = nil
@@ -1446,17 +1583,19 @@ struct StartSubmission {
         }
         let write: PendingWrite
         if action == "retry" {
-            guard let previous, !previous.request.isControl, previous.target == shown, !session.thread.replyOutcomeUnknown else { return }
+            guard let previous, !previous.request.isControl, previous.target == shown,
+                  !session.thread.replySending, !session.thread.replyOutcomeUnknown else { return }
             write = previous
         } else {
             var request = Request(action: action, id: UUID().uuidString, session: page.session, generation: page.generation)
-            guard previous == nil, !session.refreshNeeded, action == "sessionSetting" ? page.session == shown?.session : WriteTarget(page) == shown,
+            guard previous == nil, !session.refreshNeeded, action == "sessionSetting" ? page.session == shown?.session : target == shown,
                   request.isControl ? mode == .home : ["reply", "allow", "deny"].contains(action) else { return }
             let draft = ["reply", "queue", "steer"].contains(action) ? session.composer : nil
             if let draft {
                 guard draft.canSend, draft.items.isEmpty || page.attachments == true else { return }
                 request.text = draft.text
                 request.images = draft.images
+                if mode.isLive && action == "reply" { request.pendingReceipt = true }
             }
             if action == "sessionSetting" {
                 guard let setting = shown?.setting else { return }
@@ -1471,13 +1610,62 @@ struct StartSubmission {
                 request.answers = action == "answer" ? shown?.answers : nil
                 request.confirmed = action == "stop" ? true : nil
             }
-            write = PendingWrite(request: request, target: WriteTarget(page))
+            write = PendingWrite(request: request, target: target, draftVersion: draft?.version)
         }
         guard write.matches(page, mode: mode),
               !write.isDecision || session.decided != write.target else { return }
 
         #if os(iOS)
         if write.request.needsAIConsent && !canSendToAgent() { return }
+        #endif
+
+        let context = submissionContext
+        @MainActor func current(_ device: Device, pendingID: String?) -> Bool {
+            let session = device.session
+            guard device.permitsSubmission(context, via: phone, request: write.request),
+                  session.pending?.request.id == pendingID, !session.refreshNeeded,
+                  let latest = session.page, write.matches(latest, mode: device.mode),
+                  write.request.action == "sessionSetting" || WriteTarget(latest) == write.target,
+                  !write.isDecision || session.decided != write.target else { return false }
+            if session.thread.updating != nil, ["sessionSetting", "reply", "queue"].contains(write.request.action) {
+                return false
+            }
+            if write.request.action == "queue", session.thread.queued != nil { return false }
+            return write.draftVersion?.matches(session.composer) != false &&
+                (write.draftVersion == nil || (!session.composer.loading && !session.composer.isDictating))
+        }
+
+        func noteUnsent(_ notice: String, reserved: Bool = false) {
+            let sameGrant = sameGrant(as: context.credential)
+            guard sameGrant || reserved else { return }
+            updateSubmittedThread(context) { state in
+                if reserved {
+                    guard state.pending?.request.id == write.request.id else { return }
+                    state.pending = sameGrant ? previous : nil
+                    followUpRecoveries.removeAll { $0.id == write.request.id }
+                } else if state.pending?.request.id != previous?.request.id && !state.notice.isEmpty {
+                    return
+                }
+                state.notice = notice
+            }
+        }
+
+        func noteUnconfirmed() {
+            guard sameGrant(as: context.credential) else { return }
+            updateSubmittedThread(context) { state in
+                guard state.pending?.request.id == write.request.id else { return }
+                state.replyOutcomeUnknown = mode.isLive && !write.isDecision
+                state.notice = "No receipt. The request’s outcome is unknown."
+            }
+        }
+
+        if takesPriority { await poll?.value }
+        guard current(self, pendingID: previous?.request.id) else {
+            noteUnsent(changed)
+            return
+        }
+
+        #if os(iOS)
         if mode.isLive && (write.isDecision || write.request.action == "stop") {
             let reason = switch write.request.action {
             case "allow", "allowOnce": "Confirm Allow once for this request."
@@ -1492,46 +1680,54 @@ struct StartSubmission {
         }
         #endif
 
-        if mode.isLive && (write.isDecision || write.request.isControl || previous != nil) {
+        let fastQueue = action == "queue" && session.page?.fastQueue == true
+        if mode.isLive && !fastQueue && (write.isDecision || write.request.isControl || previous != nil) {
             do {
                 try await refresh(phone)
             } catch {
-                if permits(phone) {
+                if !(error is CancellationError), permits(phone) {
                     disconnect()
                     self.error = unavailable
                 }
-                return
-            }
-            guard let latest = session.page, write.matches(latest, mode: mode) else {
-                if previous == nil { session.notice = "The request changed. Review the current session." }
+                noteUnsent(changed)
                 return
             }
         }
-        guard online, permits(phone) else { return }
+        guard current(self, pendingID: previous?.request.id) else {
+            noteUnsent(changed)
+            return
+        }
 
         session.pending = write
         let receipt: ResultPage
         do {
             receipt = try await phone.send(write.request) { [weak self] in
-                self?.online == true && self?.permits(phone, sending: write.request) == true
+                guard let self else { return false }
+                return current(self, pendingID: write.request.id) && (!fastQueue || self.session.page?.fastQueue == true)
             }
         } catch PilotError.inactive {
-            session.pending = previous
+            noteUnsent(changed, reserved: true)
             return
         } catch PilotError.oversized {
-            session.pending = previous
-            session.notice = "This request is too large to send."
+            noteUnsent("This request is too large to send.", reserved: true)
+            return
+        } catch is MobileWriteNotAttempted {
+            noteUnsent("Couldn’t connect to the Mac. Review the session and try again.", reserved: true)
             return
         } catch {
-            session.notice = "No receipt. The request’s outcome is unknown."
-            if mode.isLive && permits(phone) {
+            noteUnconfirmed()
+            if mode.isLive && sameGrant(as: context.credential) && permits(phone) {
                 disconnect()
                 self.error = "Connection lost. Reconnect to check the session."
             }
             return
         }
 
-        if mode == .home && !permits(phone) { return }
+        guard submissionDestination == context.destination, sameGrant(as: context.credential),
+              session.pending?.request.id == write.request.id, permits(phone) else {
+            noteUnconfirmed()
+            return
+        }
         if write.request.isControl {
             session.applyControlReceipt(receipt.status, write: write)
             session.refreshNeeded = session.pending == nil
@@ -1540,24 +1736,29 @@ struct StartSubmission {
         }
         let notice: String
         switch receipt.status {
-        case "accepted", "answered":
-            if write.request.action == "reply" { session.clearDraft() }
+        case "accepted",
+             "answered" where write.isDecision:
+            if write.request.action == "reply" { session.clearSubmittedDraft(write) }
             if mode.isLive && write.isDecision { session.decided = write.target }
             notice = ""
-        case "unknown", "conflict":
+        case "sending" where write.request.pendingReceipt == true:
+            session.applyReceipt(receipt.status, mode: mode)
+            return
+        case "unknown", "conflict", "denied":
             notice = "Delivery is uncertain. Check the session on your Mac before sending again."
             if !write.isDecision {
                 session.thread.replyOutcomeUnknown = true
                 session.notice = notice
                 return
             }
-        case "invalid": notice = "The Mac rejected this request."
+        case "invalid", "failed": notice = "The Mac rejected this request."
         case "stale":
             if mode.isLive && write.isDecision { session.decided = write.target }
             notice = "The request changed. Review the current session."
         case "busy": notice = "The Mac is busy. Check the session before trying again."
         case "blocked": notice = receipt.blocked ?? "The Mac is blocking new messages."
         default:
+            if mode.isLive && !write.isDecision { session.thread.replyOutcomeUnknown = true }
             session.notice = "No confirmation. The request’s outcome is unknown."
             return
         }

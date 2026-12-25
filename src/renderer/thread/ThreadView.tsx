@@ -31,7 +31,8 @@ import { ManagedScheduleCard } from '../composer/ManagedScheduleCard'
 import { StartProposalCards } from '../composer/StartProposalCard'
 import { SessionComposer } from '../composer/SessionComposer'
 import type { SessionComposerProps } from '../composer/SessionComposer'
-import { opensStarted, PROVIDER_LABEL } from '../composer/send'
+import { LOCAL } from '../composer/ComposerShell'
+import { useOpensStarted, PROVIDER_LABEL, StartedNavigation } from '../composer/send'
 import { DeliveryActions } from './DeliveryActions'
 import { PendingCard } from './PendingCard'
 import { SessionCopyActions } from './SessionCopyActions'
@@ -168,6 +169,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
     onShow(next)
   }
 
+  const opensStarted = useOpensStarted(bridge)
   const covered = useCovered()
   const { data, loadError, searchRead, waitForRead } = useThreadSnapshot({
     bridge, sessionRef, opened, covered, seen, setLeftOff, onMove: moveTo, onSent: voiceFollow,
@@ -349,6 +351,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
       const next = liveCodex
         ? await bridge.sessions.reply(sessionRef, text, images, command, true)
         : await (command === undefined ? bridge.sessions.reply(sessionRef, text, images) : bridge.sessions.reply(sessionRef, text, images, command))
+      if (next.savedForRetry) return LOCAL
       position.accepted()
       if (sessionKey(next) !== key) moveTo(next)
     } finally {
@@ -375,13 +378,15 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               onCancel: () => setChild(null),
             },
             onStart: async (input, voice) => {
-              const open = await opensStarted(bridge.settings, voice)
+              const open = await opensStarted(voice)
               const run = await bridge.sessions.start(input)
               // Run in background: back to replying here; the new session joins the card's panel once the board lists it.
               if (!open) return setChild(null)
               const ref: SessionRef = { type: 'run', id: run.id }
-              if (onStarted) onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice, child.defaults.parent.id)
-              else onShow(ref)
+              return new StartedNavigation(Promise.resolve().then(() => {
+                if (onStarted) return onStarted(ref, outsideLine(input.text) || attachmentsTitle(input.images), voice, child.defaults.parent.id)
+                return onShow(ref)
+              }).catch((err: unknown) => setRunError(errorMessage(err))))
             },
             folders: bridge.sessions.folders,
             chooseFolder: bridge.sessions.chooseFolder,

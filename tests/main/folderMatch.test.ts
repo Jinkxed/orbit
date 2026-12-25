@@ -2,14 +2,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { StatementSync, type DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setBackgroundAccess } from '../../src/main/backgroundAccess'
 import { checkFolder, folderNames, MARGIN, MIN_SCORE, MIN_SESSIONS, scores, suggestFolder, words, type FolderHistory } from '../../src/main/folderMatch'
 import { dbPath } from '../../src/main/paths'
-import { openDb } from '../../src/main/store/db'
+import { openDb, transaction } from '../../src/main/store/db'
 import { upsertExternalSession } from '../../src/main/store/external'
+import { refreshFolders } from '../../src/main/store/folderIndex'
 import { createRun } from '../../src/main/store/runs'
+import { composerFolders, recentFolders } from '../../src/main/recentFolders'
 import { SCRATCH } from '../../src/shared/thread'
 
 describe('words', () => {
@@ -247,59 +249,59 @@ describe('folderNames', () => {
     return f
   }
 
-  it("names a folder by its last name, its package's name without the scope, and its git origin's repository", () => {
+  it("names a folder by its last name, its package's name without the scope, and its git origin's repository", async () => {
     const f = folderWith('web', {
       'package.json': JSON.stringify({ name: '@example-org/roadmap-web', version: '1.0.0' }),
       '.git/config':
         '[core]\n\tbare = false\n[remote "upstream"]\n\turl = git@github.com:someone/upstream-repo.git\n' +
         '[remote "origin"]\n\turl = git@github.com:example-org/cypress.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n',
     })
-    expect(folderNames(f)).toEqual(['web', 'roadmap-web', 'cypress'])
+    expect(await folderNames(f)).toEqual(['web', 'roadmap-web', 'cypress'])
   })
 
-  it('reads an https origin without .git, and a package name with no scope', () => {
+  it('reads an https origin without .git, and a package name with no scope', async () => {
     const f = folderWith('checkout', {
       'package.json': JSON.stringify({ name: 'orbit' }),
       '.git/config': '[remote "origin"]\n\turl = https://github.com/Jinkxed/orbit-app\n',
     })
-    expect(folderNames(f)).toEqual(['checkout', 'orbit', 'orbit-app'])
+    expect(await folderNames(f)).toEqual(['checkout', 'orbit', 'orbit-app'])
   })
 
-  it('names a folder with no package or repository, or a package.json that does not parse, by its last name alone', () => {
-    expect(folderNames(folderWith('plain', {}))).toEqual(['plain'])
-    expect(folderNames(folderWith('broken', { 'package.json': '{ not json' }))).toEqual(['broken'])
-    expect(folderNames(folderWith('nameless', { 'package.json': JSON.stringify({ version: '1.0.0' }) }))).toEqual(['nameless'])
+  it('names a folder with no package or repository, or a package.json that does not parse, by its last name alone', async () => {
+    expect(await folderNames(folderWith('plain', {}))).toEqual(['plain'])
+    expect(await folderNames(folderWith('broken', { 'package.json': '{ not json' }))).toEqual(['broken'])
+    expect(await folderNames(folderWith('nameless', { 'package.json': JSON.stringify({ version: '1.0.0' }) }))).toEqual(['nameless'])
   })
 
-  it('reads nothing inside a folder background work may not touch', () => {
+  it('reads nothing inside a folder background work may not touch', async () => {
     const f = folderWith('guarded', { 'package.json': JSON.stringify({ name: 'secret-pkg' }), '.git/config': '[remote "origin"]\n\turl = git@github.com:a/secret.git\n' })
     setBackgroundAccess((path) => !path.startsWith(f))
-    expect(folderNames(f)).toEqual(['guarded'])
+    expect(await folderNames(f)).toEqual(['guarded'])
   })
 
-  it('reads a folder in full once background work may touch it, not keeping the last name it had alone', () => {
+  it('reads a folder in full once background work may touch it, not keeping the last name it had alone', async () => {
     const f = folderWith('granted', { 'package.json': JSON.stringify({ name: 'granted-pkg' }) })
     setBackgroundAccess((path) => !path.startsWith(f))
-    expect(folderNames(f)).toEqual(['granted'])
+    expect(await folderNames(f)).toEqual(['granted'])
     setBackgroundAccess(() => true)
-    expect(folderNames(f)).toEqual(['granted', 'granted-pkg'])
+    expect(await folderNames(f)).toEqual(['granted', 'granted-pkg'])
   })
 
-  it("names a linked worktree and a repository's subfolder by the repository's origin", () => {
+  it("names a linked worktree and a repository's subfolder by the repository's origin", async () => {
     const repo = folderWith('main-checkout', { '.git/config': '[remote "origin"]\n\turl = git@github.com:Jinkxed/orbit.git\n' })
     mkdirSync(join(repo, '.git', 'worktrees', 'slug'), { recursive: true })
     writeFileSync(join(repo, '.git', 'worktrees', 'slug', 'commondir'), '../..\n')
     const worktree = folderWith('slug', { '.git': `gitdir: ${join(repo, '.git', 'worktrees', 'slug')}\n` })
-    expect(folderNames(worktree)).toEqual(['slug', 'orbit'])
+    expect(await folderNames(worktree)).toEqual(['slug', 'orbit'])
     const sub = folderWith('main-checkout/apps/web', {})
-    expect(folderNames(sub)).toEqual(['web', 'orbit'])
+    expect(await folderNames(sub)).toEqual(['web', 'orbit'])
   })
 
-  it('reads a folder once while Orbit runs', () => {
+  it('reads a folder once while Orbit runs', async () => {
     const f = folderWith('cached', { 'package.json': JSON.stringify({ name: 'first-name' }) })
-    expect(folderNames(f)).toEqual(['cached', 'first-name'])
+    expect(await folderNames(f)).toEqual(['cached', 'first-name'])
     writeFileSync(join(f, 'package.json'), JSON.stringify({ name: 'second-name' }))
-    expect(folderNames(f)).toEqual(['cached', 'first-name'])
+    expect(await folderNames(f)).toEqual(['cached', 'first-name'])
   })
 })
 
@@ -340,24 +342,149 @@ describe('checkFolder', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('suggests the recent folder whose sessions the prompt matches', () => {
-    expect(checkFolder(db, dirs['legal']!, ORBIT_PROMPT)).toBe(dirs['orbit'])
-    expect(checkFolder(db, dirs['orbit']!, 'review the DPA and the MSA against the playbook, then the RFP')).toBe(dirs['legal'])
-    expect(checkFolder(db, dirs['orbit']!, ORBIT_PROMPT)).toBeNull()
+  it('reuses the unchanged profiles, invalidating only affected histories and grants', async () => {
+    const calls = vi.spyOn(StatementSync.prototype, 'all')
+    const histories = () => calls.mock.calls.filter(args => args.length === 2 && typeof args[0] === 'string' && args[0] === args[1])
+    try {
+      expect(await checkFolder(db, SCRATCH, '')).toBeNull()
+      expect(await checkFolder(db, SCRATCH, 'can you please')).toBeNull()
+      expect(calls).not.toHaveBeenCalled()
+      expect(await checkFolder(db, SCRATCH, ORBIT_PROMPT)).toBe(dirs['orbit'])
+      expect(histories()).toHaveLength(FOLDERS.length)
+      calls.mockClear()
+      expect(await checkFolder(db, SCRATCH, ORBIT_PROMPT)).toBe(dirs['orbit'])
+      expect(histories()).toHaveLength(0)
+      const changed = dirs['juniper']!
+      db.prepare('UPDATE runs SET title = ? WHERE folder = ?').run('A revised title', changed)
+      await checkFolder(db, SCRATCH, ORBIT_PROMPT)
+      expect(histories()).toEqual([[changed, changed]])
+      calls.mockClear()
+      const target = dirs['legal']!
+      const created = run(target, 'Edit the invoice')
+      await checkFolder(db, SCRATCH, ORBIT_PROMPT)
+      db.prepare('UPDATE external_sessions SET run_id = ? WHERE folder = ?').run(created.id, target)
+      await checkFolder(db, SCRATCH, ORBIT_PROMPT)
+      expect(histories()).toEqual([[target, target], [target, target]])
+    } finally {
+      calls.mockRestore()
+    }
   })
 
-  it('suggests nothing for a folder picked that is not recent: one just chosen in the dialog', () => {
+  it.each([false, true])('keeps the next destination during filesystem checks with replacement %s', async replace => {
+    const insert = db.prepare(`INSERT INTO runs(id, instruction, provider, folder, status, started_at)
+      VALUES(?, 'Synthetic history', 'codex', ?, 'idle', ?)`)
+    // Tied timestamps require the folder name to break the page boundary.
+    for (let i = 0; i < 12; i++) insert.run('gone-' + i, join(root, 'missing-' + i), 3e12)
+    insert.run('valid', dirs['orbit']!, 3e12)
+    const pending = composerFolders(db)
+    db.prepare('DELETE FROM runs WHERE id = ?').run('gone-0')
+    if (replace) insert.run('new', dirs['legal']!, 4e12)
+    const latest = recentFolders(db, 'background')
+    expect(latest[0]).toBe(replace ? dirs['legal'] : dirs['orbit'])
+    expect((await pending).map(row => row.folder)).toEqual(latest)
+  })
+
+  it('seeks past timestamp ties and never counts a destination twice during reconciliation', async () => {
+    const insert = db.prepare(`INSERT INTO runs(id, instruction, provider, folder, status, started_at)
+      VALUES(?, 'Synthetic history', 'codex', ?, 'idle', ?)`)
+    const moved = join(root, 'a-moving')
+    mkdirSync(moved)
+    insert.run('moving', moved, 4e12)
+    for (let i = 0; i < 15; i++) insert.run('gone-' + i, join(root, 'missing-' + i), 3e12)
+    const read = StatementSync.prototype.all
+    let firstPages = 0
+    const calls = vi.spyOn(StatementSync.prototype, 'all').mockImplementation(function (this: StatementSync, ...args) {
+      const rows = read.apply(this, args)
+      if (this.sourceSQL.includes('FROM recent_folders WHERE activity IS NOT NULL ORDER BY')) {
+        firstPages++
+        db.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(firstPages === 1 ? 5e12 : 2e12, 'moving')
+        refreshFolders(db)
+      }
+      return rows
+    })
+    try {
+      const rows = await composerFolders(db)
+      expect(firstPages).toBe(2)
+      expect(rows.filter(row => row.folder === moved)).toHaveLength(1)
+      const seek = calls.mock.contexts.map(s => (s as StatementSync).sourceSQL).find(sql => sql.includes('activity = ? AND folder > ?'))!
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + seek).all(3e12, moved, 12)
+      expect(plan.map(r => String(r.detail))).toContainEqual(expect.stringContaining('recent_activity (activity=? AND folder>?)'))
+    } finally {
+      calls.mockRestore()
+    }
+  })
+
+  it('limits the picker and merges indexed histories without sorting all rows', async () => {
+    const folders = Array.from({ length: 16 }, (_, i) => join(root, 'sample-' + i))
+    const insert = db.prepare(`INSERT INTO runs(id, instruction, provider, folder, status, started_at)
+      VALUES(?, 'Synthetic history', 'codex', ?, 'idle', ?)`)
+    transaction(db, () => {
+      for (const [index, folder] of folders.entries()) {
+        mkdirSync(folder)
+        for (let i = 0; i < 220; i++) insert.run(folder + '-' + i, folder, 3e12 + index * 1000 + i)
+      }
+    })
+    const calls = vi.spyOn(StatementSync.prototype, 'all')
+    try {
+      await checkFolder(db, SCRATCH, ORBIT_PROMPT)
+      expect(calls.mock.results.map(r => r.value.length)).toEqual([12, ...Array(12).fill(200)])
+      const history = calls.mock.contexts[1] as StatementSync
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + history.sourceSQL).all(folders[0]!, folders[0]!)
+      const steps = plan.map(row => String(row.detail)).join(' ')
+      expect(steps).toContain('idx_run_activity')
+      expect(steps).toContain('idx_external_unfiled_activity')
+      expect(steps).not.toContain('TEMP B-TREE')
+      calls.mockClear()
+      await checkFolder(db, SCRATCH, ORBIT_PROMPT)
+      expect(calls.mock.results.map(r => r.value.length)).toEqual([12])
+    } finally {
+      calls.mockRestore()
+    }
+    const newest = folders.reverse().slice(0, 12)
+    expect(recentFolders(db, 'background')).toEqual(newest)
+    const move = () => db.prepare('UPDATE runs SET folder = ? WHERE folder = ?').run(dirs['orbit']!, newest[0]!)
+    expect(() => transaction(db, () => {
+      move()
+      throw new Error('abort')
+    })).toThrow('abort')
+    expect(recentFolders(db, 'background')).toEqual(newest)
+    move()
+    expect(recentFolders(db, 'background')).toEqual([dirs['orbit'], ...newest.slice(1)])
+  })
+
+  it('uses package names only while the folder is granted', async () => {
+    const folder = dirs['juniper']!
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'sample-package' }))
+    try {
+      setBackgroundAccess(path => path !== folder)
+      expect(await folderNames(folder)).toEqual(['juniper'])
+      setBackgroundAccess(() => true)
+      expect(await folderNames(folder)).toEqual(['juniper', 'sample-package'])
+      setBackgroundAccess(path => path !== folder)
+      expect(await folderNames(folder)).toEqual(['juniper'])
+    } finally {
+      setBackgroundAccess(() => true)
+    }
+  })
+
+  it('suggests the recent folder whose sessions the prompt matches', async () => {
+    expect(await checkFolder(db, dirs['legal']!, ORBIT_PROMPT)).toBe(dirs['orbit'])
+    expect(await checkFolder(db, dirs['orbit']!, 'review the DPA and the MSA against the playbook, then the RFP')).toBe(dirs['legal'])
+    expect(await checkFolder(db, dirs['orbit']!, ORBIT_PROMPT)).toBeNull()
+  })
+
+  it('suggests nothing for a folder picked that is not recent: one just chosen in the dialog', async () => {
     const fresh = join(root, 'fresh')
     mkdirSync(fresh)
-    expect(checkFolder(db, fresh, ORBIT_PROMPT)).toBeNull()
+    expect(await checkFolder(db, fresh, ORBIT_PROMPT)).toBeNull()
   })
 
-  it('suggests from Scratch', () => {
-    expect(checkFolder(db, SCRATCH, ORBIT_PROMPT)).toBe(dirs['orbit'])
-    expect(checkFolder(db, SCRATCH, 'can you help me fix this bug')).toBeNull()
+  it('suggests from Scratch', async () => {
+    expect(await checkFolder(db, SCRATCH, ORBIT_PROMPT)).toBe(dirs['orbit'])
+    expect(await checkFolder(db, SCRATCH, 'can you help me fix this bug')).toBeNull()
   })
 
-  it('reads an outside session Orbit took over once, as its run, not as a session of its own', () => {
+  it('reads an outside session Orbit took over once, as its run, not as a session of its own', async () => {
     const receipts = join(root, 'receipts')
     mkdirSync(receipts)
     const first = run(receipts, 'Parse the scanned invoice totals in the parser')
@@ -367,10 +494,10 @@ describe('checkFolder', () => {
     db.prepare('UPDATE external_sessions SET run_id = ? WHERE id = ?').run(first.id, id)
     const prompt = 'the scanned invoice parser totals mismatch'
     // Two sessions, fewer than MIN_SESSIONS: not suggested unless named. Read twice, it would be three and suggested.
-    expect(checkFolder(db, dirs['legal']!, prompt)).toBeNull()
-    expect(checkFolder(db, dirs['legal']!, `receipts: ${prompt}`)).toBe(receipts)
+    expect(await checkFolder(db, dirs['legal']!, prompt)).toBeNull()
+    expect(await checkFolder(db, dirs['legal']!, `receipts: ${prompt}`)).toBe(receipts)
     // A third session of its own (an outside one Orbit never took over) does count.
     upsertExternalSession(db, { provider: 'claude', nativeRef: 'own', folder: receipts, title: 'Invoice totals', firstMessage: 'Totals of each invoice', lastActivityAt: 6000 })
-    expect(checkFolder(db, dirs['legal']!, prompt)).toBe(receipts)
+    expect(await checkFolder(db, dirs['legal']!, prompt)).toBe(receipts)
   })
 })

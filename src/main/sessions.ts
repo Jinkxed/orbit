@@ -1,7 +1,7 @@
 import { setSetting } from './store/settings'
 import { delegationRunKey, isDelegationStrategy } from '../shared/delegation'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { checkMessageFiles, parseFileLines, fileNames, mentioned, withCommand, type UserMessage } from '../shared/attachments'
@@ -17,10 +17,12 @@ import { PLUGIN_CONTEXT, sessionContextOf, withoutDelegation } from '../shared/o
 import { assertEffort, DEFAULT_MODEL, findModel, modelRoute } from '../shared/models'
 import { continueBlock, isObserved, OUTSIDE_QUIET_MS, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
+import { recordedMessageText } from '../shared/search'
+import { rememberThreadPrefix } from '../shared/threadChanges'
 import { joinParagraphs } from '../shared/text'
 import { withShellContext, type ShellRun } from '../shared/shell'
 import { isActive, isTerminal, liveBackgroundJobs, openKinds, runWaitingReason, turnLive } from '../shared/status'
-import { isScratchName, SCRATCH, sessionKey } from '../shared/thread'
+import { SCRATCH, sessionKey } from '../shared/thread'
 import type { CommandTarget } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import { FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
@@ -32,7 +34,7 @@ import { acceptMessage, discardAttachments, isRecorded, markRecorded, savedBytes
 import { type Access, mayTouch } from './backgroundAccess'
 import { inboxText, sameReply } from './outside/deliver'
 import { checkGuardedRoot, type FolderChecks } from './folderGrant'
-import { forYouHome, isInside, orbitHome, scratchRoot } from './paths'
+import { forYouHome, scratchRoot } from './paths'
 import { hasManagedReview } from './managedRequests'
 import { serialByKey } from './serial'
 import { withDeadline } from './timeout'
@@ -42,7 +44,7 @@ import type { SessionSource } from './outside/sources/types'
 import type { ContextualReplies } from './housekeeping/contextualReplies'
 import { readThreadRecord, threadRecordRevision, type ThreadRecord } from './outside/thread/tail'
 import { WriterHeldError, type DeliveryGuard } from './providers/types'
-import { DOT_NOT_CONNECTED } from './providers/dot/adapter'
+import { DOT_CONNECTION_CHANGED, DOT_NOT_CONNECTED, sameDotDestination } from './providers/dot/adapter'
 import { noteAttachmentRefs } from './store/attachmentRefs'
 import { iso, stmt } from './store/db'
 import { externalSessionOfRun, getExternalSession, outsideWaitsOnChad, setClaudeRunning } from './store/external'
@@ -57,7 +59,7 @@ import { ticketsForSession } from './store/tickets'
 import { costOfSession, rowCost, runCost } from './store/costs'
 import type { ShellRuns } from './shell'
 import type { ResolvedTarget } from './skills/catalog'
-import { assertFolder, isFolder, QUITTING, type RunSupervisor } from './supervisor'
+import { assertFolder, GeminiReplySavedError, isFolder, QUITTING, type RunSupervisor } from './supervisor'
 import { CODEX_MOVED, CODEX_WAITING, UnconfirmedTerminalSend, type SharedCodex } from './providers/codex/sharedTerminal'
 import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 
@@ -65,7 +67,7 @@ import { cannotGo, Outbox, shownReply, type OutboxEntry } from './outbox'
 export interface SessionsDeps {
   db: DatabaseSync
   supervisor: Pick<RunSupervisor, 'startRun' | 'continueRun' | 'readHistory'> &
-    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'boardHolders' | 'extraFoldersChanged' | 'folderChangeBusy'>>
+    Partial<Pick<RunSupervisor, 'checkMessage' | 'checkSideCapabilities' | 'checkSideLaunch' | 'terminalHolds' | 'appHolds' | 'boardHolders' | 'earlyReply' | 'extraFoldersChanged' | 'folderChangeBusy' | 'dotDestination'>>
   sources: SessionSource[]
   contextualReplies?: ContextualReplies
   /** The home folder, for folders shown from ~. */
@@ -259,7 +261,7 @@ function queuedOf(thread: Thread | null, live: boolean, sent: () => SentMessage[
 }
 
 /** How many recent folders the composer's folder picker offers. */
-export const RECENT_FOLDERS = 12
+export { recentFolders, RECENT_FOLDERS } from './recentFolders'
 
 /** A session ref from the renderer, shape only: `{ type: 'outside' | 'run', id }` with a non-empty id. */
 export function parseSessionRef(v: unknown): SessionRef {
@@ -421,18 +423,22 @@ async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNew
   if (s.parent) throw new Error(DOT_NO_PARENT)
   const dot = deps.dot?.() ?? null
   if (!dot) throw new Error(DOT_NOT_CONNECTED)
+  const destination = deps.supervisor.dotDestination?.()
+  if (!destination || destination.roomId !== dot.roomId) throw new Error(DOT_CONNECTION_CHANGED)
+  const name = dot.name
   const message = await acceptMessage(s.text, s.images)
   const go = async (): Promise<Run> => {
-    const existing = dotRunOf(deps.db, dot.roomId)
+    if (!sameDotDestination(deps.supervisor.dotDestination?.() ?? null, destination)) throw new Error(DOT_CONNECTION_CHANGED)
+    const existing = dotRunOf(deps.db, destination.roomId)
     if (existing) {
-      await deps.supervisor.continueRun(existing.id, message)
+      await deps.supervisor.continueRun(existing.id, { ...message, dotDestination: destination })
       return getRun(deps.db, existing.id) ?? existing
     }
-    const run = await deps.supervisor.startRun(s.provider, message, { model: s.model, permissionProfile: s.permissionProfile })
+    const run = await deps.supervisor.startRun(s.provider, message, { model: s.model, permissionProfile: s.permissionProfile, dotDestination: destination })
     // Only a run that reached the room is the dot's: one whose start failed shows its failure, and the next message
     // starts the dot's run again. Named here as it is made; the dot's wiring names a run it finds at connect (adopt).
-    if (run.nativeRef) {
-      observeAppTitle(deps.db, s.provider, run.nativeRef, dot.name, true)
+    if (run.nativeRef === destination.roomId && sameDotDestination(deps.supervisor.dotDestination?.() ?? null, destination)) {
+      observeAppTitle(deps.db, s.provider, destination.roomId, name, true)
       const key = runCardKey(deps.db, run.id)
       if (key) {
         setPinned(deps.db, key, true)
@@ -1156,6 +1162,33 @@ function completedOutsideAnswer(record: ThreadRecord | null, lastTurn: string | 
   return !!answer?.at && Date.parse(answer.at) <= Date.parse(activity)
 }
 
+// A CLI can commit an answer before creating its file or appending the answer there. Only fill an
+// empty first turn or the matching last question. The next native snapshot always replaces this view.
+function earlyThread({ supervisor }: SessionsDeps, run: Run, thread?: Thread): Thread | undefined {
+  if (isObserved(run) || run.stopping || (!isActive(run.status) && run.status !== 'idle')) return
+  const tail = thread?.items.at(-1)
+  if (tail && tail.kind !== 'user' && tail.kind !== 'tools') return
+  const early = supervisor.earlyReply?.(run)
+  if (!early) return
+  const { prompt, reply } = early
+  const text = withoutInterview(recordedMessageText(prompt))
+  let items: ThreadItem[]
+  if (tail && thread) {
+    // Consecutive tool calls form a single row. They can be written before the first answer.
+    const question = tail.kind === 'tools' ? thread.items.at(-2) : tail
+    if (question?.kind !== 'user' || !question.at) return
+    const when = Date.parse(question.at)
+    if (!Number.isFinite(when) || when < early.sent || when > early.at || !sameReply(question.text, text)) return
+    items = thread.items.slice()
+    rememberThreadPrefix(thread.items, items, items.length)
+  } else {
+    if (!early.first || prompt.forkedFrom || run.origin !== 'orbit') return
+    items = [{ kind: 'user', id: 'sent-0', text, at: iso(early.sent), ...withFiles(fileNames(prompt.images ?? [])) }]
+  }
+  items.push({ kind: 'assistant', id: 'early-' + early.answer, text: reply.text, at: iso(early.received) })
+  return { ...thread, items }
+}
+
 async function runThread(deps: SessionsDeps, run: Run, now: number, shells: ShellRun[], shellsKey: string, opened: boolean, probe: boolean): Promise<SessionThread> {
   const { db, home } = deps
   const traits = PROVIDER_TRAITS[run.provider]
@@ -1171,7 +1204,8 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   // Orbit's whose provider has no record and that never had output (its start failed before the CLI had anything) shows
   // Orbit's own log: what was asked, and why it went no further. A record that exists but cannot be read stays unreadable.
   const logOnly = missing && run.status === 'failed' && !run.hasOutput && !isObserved(run)
-  const read = record?.thread ?? (isActive(run.status) ? { items: [] } : logOnly ? { items: sentItems(db, run.id) } : null)
+  const early = record || missing ? earlyThread(deps, run, record?.thread) : undefined
+  const read = early ?? record?.thread ?? (isActive(run.status) ? { items: [] } : logOnly ? { items: sentItems(db, run.id) } : null)
   // Orbit's own lines about the run (its notices), where they happened, so the thread says what the run log says. With
   // no record, its earlier failures too, since nothing else says why those tries went no further; the last is the
   // run's error, which the view shows at the thread's end.
@@ -1201,7 +1235,7 @@ async function runThread(deps: SessionsDeps, run: Run, now: number, shells: Shel
   const observed = isObserved(run)
   const answerComplete = observed
     ? completedOutsideAnswer(record, run.outside.lastTurn, run.outside.recordActivityAt)
-    : (run.status === 'idle' || run.status === 'completed') && record?.answerComplete !== false
+    : !early && (run.status === 'idle' || run.status === 'completed') && record?.answerComplete !== false
   const contextualReply = answerComplete && (observed
     ? own && outsideContextualReply(deps, own, record, thread)
     : deps.contextualReplies?.read({ type: 'run', id: run.id }, thread,
@@ -1383,6 +1417,15 @@ export function sessionFolder(deps: Pick<SessionsDeps, 'db'>, ref: SessionRef): 
 /** A reply refused after a run recorded it (its log shows the message and its images): those images stay. */
 export class RecordedReplyError extends Error {}
 
+/** Only the composer may consume an unsent draft handed to a durable retry card.
+ * Preserve the refusal for attachment and shell ownership before crossing IPC. */
+export function savedReply(from: SessionRef, err: unknown) {
+  if (err instanceof RecordedReplyError && err.cause instanceof GeminiReplySavedError) {
+    return { ...from, savedForRetry: true as const }
+  }
+  throw err
+}
+
 /**
  * Continues a run Orbit drives (or takes over through the supervisor's guard). A continue that fails is recorded on
  * the run like any other; when the Codex app holds the thread (the supervisor leaves the run as it was), the reply is
@@ -1394,7 +1437,7 @@ async function continueAndMap(deps: SessionsDeps, runId: string, message: UserMe
   } catch (err) {
     // A refusal after the run recorded the reply (a Stop's, a dot's send that failed) keeps its images with that record;
     // the app holding the thread is handled below.
-    if (!(err instanceof WriterHeldError)) throw isRecorded(err) ? new RecordedReplyError(errorMessage(err)) : err
+    if (!(err instanceof WriterHeldError)) throw isRecorded(err) ? new RecordedReplyError(errorMessage(err), { cause: err }) : err
     // The run recorded the reply before the hold refused the resume (that refusal is how Orbit learns the app holds
     // the thread): a refusal from here on keeps its images. A command queued on the thread would reach the model as
     // text, so it goes no further (the supervisor recorded that it was not sent).
@@ -1835,34 +1878,6 @@ export class HeldReplies {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
   }
-}
-
-/**
- * Recent working folders, absolute and existing, newest first, at most `limit`: those of runs (by latest activity),
- * and of outside sessions (by listed activity), each once, scratch folders (Claude desktop's, isScratchName) and every
- * folder inside Orbit's data root (its Scratch and Tasks folders, shift items' worktrees: none a user picks) aside. A folder
- * `access` may not touch (for `background`: mayTouchInBackground) is listed unchecked; the composer asks as it mounts,
- * and picking one starts a session there, which is Chad's own access.
- * A supplied name filter runs before any filesystem checks, including when the caller checks all of session history.
- */
-export function recentFolders(db: DatabaseSync, access: Access, limit = RECENT_FOLDERS, matches?: (folder: string) => boolean): string[] {
-  const rows = db
-    .prepare(
-      `SELECT folder, max(at) AS at FROM (
-         SELECT folder, COALESCE(last_event_at, started_at, 0) AS at FROM runs
-         UNION ALL SELECT folder, last_activity_at FROM external_sessions WHERE folder IS NOT NULL
-       ) WHERE folder LIKE '/%' GROUP BY folder ORDER BY at DESC, folder`,
-    )
-    .all() as { folder: string }[]
-  const out: string[] = []
-  const dataRoot = orbitHome()
-  for (const { folder } of rows) {
-    if (out.length >= limit) break
-    if (matches && !matches(folder)) continue
-    if (isScratchName(basename(folder)) || isInside(dataRoot, folder)) continue
-    if (!mayTouch(access, folder) || existsSync(folder)) out.push(folder)
-  }
-  return out
 }
 
 /** A closable file watch: fs.watch's FSWatcher, or a fake in tests. */

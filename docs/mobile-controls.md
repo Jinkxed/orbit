@@ -10,7 +10,13 @@ Enable interactive control on the Mac before using these actions on a paired iPh
 
 The existing pairing, run ownership, folder and permission checks continue to apply. Orbit verifies the request generation or turn on the Mac and reserves each operation ID before dispatch. If the connection drops, check the receipt. Orbit keeps an uncertain delivery reserved and asks you to review the Mac before continuing. Unsupported or oversized prompts, simultaneous requests, and secret questions remain on the Mac. Expanded approvals cover Claude Read, Edit and Write, Codex commands and known file changes, and Gemini tool requests with a reviewable command for Allow once. Expanded questions cover Claude and Codex.
 
+You can tap Send while the phone is refreshing. Orbit checks the destination and draft again before sending. If either changed, review the draft and send it again. If the Mac is still starting a session or passing a reply to the provider, the phone can check delivery using the same request ID. Wait for confirmation before starting another copy.
+
 ## Acceptance
+
+- Start or reply during a refresh. Change the draft, session, foreground state or grant before the write. Verify the new content survives and the old request cannot reach another session.
+- Hold the provider acknowledgement. Check delivery over the same connection, then reconnect and check again. Verify a single provider call. Restart the Mac before acknowledgement and check that an uncertain receipt cannot send again.
+- Check a queued follow-up on its open thread and from another screen. The open thread may return its own receipt with a refresh. Confirm separate receipt checks still work with older peers and after leaving the thread.
 
 - With the Mac option off, or on a single-session pairing, verify that new controls and decisions are unavailable and the existing reply and Bash approval flows still work.
 - Queue a message in an active session. Verify that it arrives once after normal completion. Repeat with Stop, a replacement turn, disablement and revocation. Archive or move the original card while a follow-up is queued and verify that its authenticated receipt and draft recovery remain available from Home.

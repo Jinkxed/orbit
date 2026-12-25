@@ -1,5 +1,6 @@
+import { parseForReceipt } from '../attachments'
 import { toUSVString } from 'node:util'
-import { cleanFileName, fileNames, MAX_ATTACHMENTS, MAX_MESSAGE_FILE_BYTES, parseMessage, type Attachment } from '../../shared/attachments'
+import { cleanFileName, fileNames, MAX_ATTACHMENTS, MAX_MESSAGE_FILE_BYTES, type Attachment } from '../../shared/attachments'
 import { PLUGIN_CONTEXT } from '../../shared/orbitContext'
 import { authoredText } from '../../shared/search'
 import { isRecord } from '../../shared/guards'
@@ -22,7 +23,7 @@ export function mobileMessage(text: unknown, raw: unknown) {
     typeof file.data !== 'string' || file.data.length % 4 !== 0 ||
     file.data.length > Math.ceil(MAX_MESSAGE_FILE_BYTES / 3) * 4 || /[\r\n]/.test(file.data)))) return
   try {
-    return parseMessage(text, raw)
+    return parseForReceipt(text, raw)
   } catch {
     return
   }

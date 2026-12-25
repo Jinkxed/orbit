@@ -1,11 +1,38 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { compareBoardRows, sessionRefKey } from '../shared/board'
-import type { ChangeEvent, OutsideRow } from '../shared/types'
+import { DOT_PARENT_REF } from '../shared/dot'
+import type { DotBoard } from './outside/file'
+import type { ChangeEvent, OutsideRow, Provider } from '../shared/types'
 import { patchOrder } from '../shared/ordered'
 import { stmt } from './store/db'
 import { refsOfSessions } from './store/runs'
 import type { SessionRef } from './store/scans'
 import { throttle } from './throttle'
+
+// Binding or replacing a native id changes the preferred parent for both keys. Include
+// siblings sharing the same provider ref, including a dot's cross-provider Codex tasks.
+export function relinkedRows(db: DatabaseSync, id: string, prior: string | null, dot: () => DotBoard | null) {
+  const run = stmt(db, 'SELECT provider, native_ref FROM runs WHERE id = ?').get(id)
+  const provider = run?.provider as Provider
+  const keys = new Set<string>()
+  if (prior) keys.add(prior)
+  if (run?.native_ref) keys.add(String(run.native_ref))
+  const refs: SessionRef[] = [...keys].map(nativeRef => ({ provider, nativeRef }))
+  const parents = refs.map(ref => ({ ...ref, key: sessionRefKey(provider, ref.nativeRef) }))
+  const room = provider === 'dot' ? dot() : null
+  if (room && keys.has(room.roomId)) {
+    parents.push({ provider: 'codex', nativeRef: DOT_PARENT_REF, key: DOT_PARENT_REF })
+    for (const nativeRef of room.taskIds) refs.push({ provider: 'codex', nativeRef })
+  }
+  const { runs, outside } = refsOfSessions(db, refs)
+  runs.add(id)
+  for (const parent of parents) {
+    for (const row of stmt(db, 'SELECT id FROM runs WHERE parent_ref = ?').all(parent.key)) runs.add(String(row.id))
+    for (const row of stmt(db, `SELECT id FROM external_sessions
+      WHERE provider = ? AND parent_ref = ? AND state = 'new'`).all(parent.provider, parent.nativeRef)) outside.add(String(row.id))
+  }
+  return { runs, outside }
+}
 
 /** Resolve provider refs at delivery time: a session may have been filed during the cost window. */
 export function rowChanges(db: DatabaseSync, broadcast: (event: ChangeEvent) => void, runChanged: (id: string) => void, ms: number) {

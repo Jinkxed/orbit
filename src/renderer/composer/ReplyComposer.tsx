@@ -43,7 +43,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
       commands={{
         target: mode.session ? { session: mode.session } : null,
         // Main lists the session's extra folders too: a change to them lists the files again at once.
-        filesVersion: folders.extras.join('\n'),
+        filesVersion: JSON.stringify(folders.extras),
         orbit: onClear ? [{ command: ORBIT_COMMANDS.clear, run: onClear }] : [],
       }}
       onSend={mode.onReply}

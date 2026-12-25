@@ -2793,6 +2793,32 @@ describe('ThreadUpdates', () => {
 describe('ThreadView: live refresh', () => {
   const change = { kind: 'thread', key: 'run:r1' } as const
 
+  it('refreshes first output only on screen and keeps the trailing read when the provider record lags', async () => {
+    const f = fakeBridge(thread())
+    const view = (covered: boolean) => (
+      <Covered.Provider value={covered}>
+        <ThreadView bridge={f.bridge} sessionRef={RUN_REF} onShow={vi.fn()} />
+      </Covered.Provider>
+    )
+    const { rerender } = render(view(true))
+    const answer = await screen.findByText('Done: the script now checks the tag first.')
+    const early = { ...change, firstOutput: true } as const
+    await act(async () => { f.emit(early) })
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    rerender(view(false))
+    await act(async () => {
+      f.emit({ ...early, key: 'run:elsewhere' })
+      f.emit(early)
+      f.emit(change)
+    })
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(2)
+    f.set(thread({ title: 'Record written' }))
+    await act(async () => { f.emit({ kind: 'sessions', runIds: [RUN_REF.id] }) })
+    expect(screen.getByRole('heading', { name: 'Record written' })).toBeVisible()
+    expect(screen.getByText('Done: the script now checks the tag first.')).toBe(answer)
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps one watch and coalesces hidden refreshes across renders of the same session', async () => {
     const answerText = 'Done: the script now checks the tag first.'
     const f = fakeBridge(thread())
@@ -3522,6 +3548,26 @@ describe('ThreadView: a new session in this card', () => {
     )
     expect(fake.sessions.reply).not.toHaveBeenCalled()
     await waitFor(() => expect(onShow).toHaveBeenCalledWith({ type: 'run', id: 'child-1' }))
+  })
+
+  it('consumes a child start before navigation settles and shows its focus error separately', async () => {
+    const { extra, onShow } = showWithParent()
+    const navigation = deferred()
+    onShow.mockReturnValueOnce(navigation.promise)
+    fireEvent.click(await screen.findByRole('button', { name: 'New child session' }))
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    const box = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(box, { target: { value: 'A child prompt' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(box).toHaveValue(''))
+    expect(onShow).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: 'child-1' })
+    fireEvent.change(box, { target: { value: 'Another draft' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await act(async () => navigation.reject(new Error('Could not focus the child thread')))
+    expect(screen.getByText('Could not focus the child thread')).toBeInTheDocument()
+    expect(box).toHaveValue('Another draft')
+    expect(extra.start).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
   })
 
   it("a new child session starts with the top session's extra folders", async () => {

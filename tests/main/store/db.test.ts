@@ -46,6 +46,8 @@ const GOAL_RUN_COLUMNS = ['step_id', 'goal_id', 'former_goal_id', 'update_line',
 const GOAL_SESSION_COLUMNS = ['suggested_goal_id', 'suggestion_source', 'suggestion_tried_at', 'waiting_turn_ended_at']
 /** Every search trigger the schema makes, and no other. */
 const SEARCH_TRIGGERS = [
+  'large_message_search_pending_move',
+  'message_search_delete',
   'message_search_run_move',
   'session_search_fts_del',
   'session_search_fts_ins',

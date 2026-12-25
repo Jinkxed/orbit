@@ -75,9 +75,10 @@ import { worktreeOf } from './outside/worktree'
 import { forgetGitPointersIn } from './git/pointer'
 import { readWorkFolder } from './git/workFolders'
 import { cleanUpWorktree } from './outside/worktreeCleanup'
+import { composerFolders } from './recentFolders'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, recentFolders, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { answerTyped } from './typedAnswers'
@@ -138,6 +139,13 @@ const broadcastListeners = new Set<(event: ChangeEvent) => void>()
 export function onBroadcast(cb: (event: ChangeEvent) => void): () => void {
   broadcastListeners.add(cb)
   return () => broadcastListeners.delete(cb)
+}
+
+// The normal trailing batch still covers file lag, later chunks and all other
+// consumers. Waking a watched thread early must not wake jobs or queue delivery.
+export function firstThreadOutput(runId: string, watching: (key: string) => boolean) {
+  const key = threadKey({ type: 'run', id: runId })
+  if (watching(key)) sendToTrustedRenderers(CHANGE_CHANNEL, { kind: 'thread', key, firstOutput: true } satisfies ChangeEvent)
 }
 
 export function broadcast(event: ChangeEvent): void {
@@ -1091,7 +1099,7 @@ export function registerIpc(
           return await (shells && !reply.command ? shells.carry(shellKey(sessions, from), send, recorded) : send([]))
         },
         recorded,
-      )
+      ).catch(err => savedReply(from, err))
     } finally {
       if (from.type === 'outside') {
         // A reply may have filed the session even on failure, moving its children between parents.
@@ -1197,7 +1205,7 @@ export function registerIpc(
     if (!getRun(db, ref.id)) throw new Error('Unknown run')
     completion.save([ref], done)
   })
-  handle('orbit:sessions:folders', () => recentFolders(db, 'background'))
+  handle('orbit:sessions:folders', async () => (await composerFolders(db)).map(row => row.folder))
   handle('orbit:sessions:checkFolder', (_e, folder: unknown, text: unknown) => {
     if (typeof folder !== 'string' || typeof text !== 'string') throw new Error('Invalid folder check')
     return checkFolder(db, folder, text)

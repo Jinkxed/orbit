@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { StatementSync } from 'node:sqlite'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { deferred } from '../../deferred'
+import * as fileBoundary from '../../../src/shared/attachments'
+import * as atomic from '../../../src/main/fsAtomic'
 import * as tickets from '../../../src/main/store/tickets'
 import * as reviews from '../../../src/main/managedRequests'
 import { setSetting } from '../../../src/main/store/settings'
@@ -18,7 +21,7 @@ import * as sharedBoard from '../../../src/shared/board'
 import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { transaction } from '../../../src/main/store/db'
 import { createTodo, setSessionDone } from '../../../src/main/store/todos'
-import { appendEvent, createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setNativeRef, setRunDone, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
+import { appendEvent, createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setNativeRef, setRunDone, setRunModel, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { choiceForModel, listedModels } from '../../../src/shared/models'
 import { arrangeBoard, boardFamilies, childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
@@ -396,10 +399,17 @@ it.each(['claude', 'codex', 'gemini'] as const)('starts and continues one %s car
   const bytes = Buffer.alloc(24_000, 42)
   const file = { mediaType: 'text/plain', name: 'input.txt', data: bytes.toString('base64') }
   const initial = { ...h.start, text: '', images: [file] }
+  const parsed = vi.spyOn(fileBoundary, 'parseMessage')
+  const writes = vi.spyOn(atomic, 'writeFileAtomic')
+  onTestFinished(() => { parsed.mockRestore(); writes.mockRestore() })
   const created = await h.send(initial)
+  expect(parsed).toHaveBeenCalledTimes(1)
+  const filesWritten = () => writes.mock.calls.filter(([, value]) => Buffer.isBuffer(value) && value.equals(bytes))
+  expect(filesWritten()).toHaveLength(1)
   expect(created).toMatchObject({ status: 'accepted', session: expect.any(String) })
   const again = h.connect()
   expect(await again('phone', initial)).toEqual(created)
+  expect(filesWritten()).toHaveLength(1)
   expect(await again('phone', { action: 'receipt', id: 'first' })).toEqual(created)
   expect(await h.send({ ...initial, images: [{ ...file, data: 'Zm9v' }] })).toEqual({ status: 'conflict' })
   if (!('session' in created) || typeof created.session !== 'string') throw new Error('Missing card')
@@ -452,6 +462,28 @@ it('rejects foreign devices, stale choices, arbitrary paths and hidden sessions'
   h.revoke()
   expect(await h.send({ action: 'read' })).toEqual({ status: 'denied' })
   expect(listBoardRuns(h.deps.db)).toHaveLength(1)
+})
+
+it('cancels a revoked Start during provider preparation before the first write', async () => {
+  const h = await setup()
+  const entered = deferred<AbortSignal>()
+  const release = deferred()
+  const start = h.agent.start.bind(h.agent)
+  h.agent.start = async (cfg, message, signal) => {
+    entered.resolve(signal!)
+    await release.promise
+    signal!.throwIfAborted()
+    return start(cfg, message, signal)
+  }
+  const request = h.send(h.start)
+  const signal = await entered.promise
+  expect(signal.aborted).toBe(false)
+  h.revoke()
+  h.connect()
+  release.resolve()
+  expect(await request).toEqual({ status: 'denied' })
+  expect(signal.aborted).toBe(true)
+  expect(h.agent.callsOf('start').filter(call => call.firstMessage === h.start.text)).toHaveLength(0)
 })
 
 it('honors revocation while checking a model, before creating the run', async () => {
@@ -786,6 +818,88 @@ it('rejects a start when the requested provider disappears during the check', as
   h.gemini.checkModel = async () => { h.hidden.add('gemini') }
   expect(await h.send(h.start)).toEqual({ status: 'failed' })
   expect(h.gemini.callsOf('start')).toHaveLength(0)
+})
+
+it.each([[1, 0], [10, 0], [100, 0], [1_000, 0], [1, 999], [1_000, 1_000]])(
+  'checks one live Start member per boundary with %i same-folder and %i unrelated rows', async (membersHere, membersElsewhere) => {
+  const h = await setup()
+  const { db } = h.deps
+  const other = join(h.root, 'other')
+  await mkdir(other)
+  const seed = db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+    INSERT INTO runs (id, provider, folder, permission_profile, instruction, native_ref, status, started_at, last_event_at)
+    SELECT ?2 || n.i, 'codex', ?2, 'auto', 'Example', ?2 || n.i, 'idle', 1, 1 FROM n`)
+  seed.run(membersHere, h.root)
+  if (membersElsewhere) seed.run(membersElsewhere, other)
+  const page = await h.board()
+  const rows = vi.spyOn(StatementSync.prototype, 'all')
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  const members = () => reads.mock.calls.filter((args, index) => (args as unknown[])[0] === h.runId &&
+    (reads.mock.contexts[index] as StatementSync).sourceSQL.includes('WHERE r.id = ?')).length
+  onTestFinished(() => { rows.mockRestore(); reads.mockRestore() })
+  const stages: number[] = []
+  const start = h.agent.start.bind(h.agent)
+  h.agent.start = (cfg, message, signal) => {
+    stages.push(members())
+    return start(cfg, { ...message, beforeCreate: () => { message.beforeCreate?.(); stages.push(members()) },
+      beforeWrite: () => { message.beforeWrite?.(); stages.push(members()) } }, signal)
+  }
+  const result = await h.send(h.start)
+  expect(result.status).toBe('accepted')
+  expect(await h.send(h.start)).toEqual(result)
+  expect(members()).toBe(5)
+  expect(stages).toEqual([3, 4, 5])
+  const scratch = page.projects.find(p => p.label === 'Scratch')!
+  expect(await h.send({ ...h.start, id: 'scratch', project: scratch.id })).toMatchObject({ status: 'accepted' })
+  expect(stages).toEqual([3, 4, 5, 5, 5, 5])
+  expect(rows.mock.contexts.map(context => (context as StatementSync).sourceSQL)).not.toEqual(
+    expect.arrayContaining([expect.stringContaining('approval.id AS approval_id')]))
+  expect(h.agent.callsOf('start')).toHaveLength(3) // One fixture run and one per distinct Start.
+})
+
+it('checks an alternative member when the offered session is no longer eligible', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const replacement = createRun(db, { instruction: 'Example', provider: 'codex', folder: h.root,
+    model: listedModels('codex', {})[0]!.id, nativeRef: 'alternative', status: 'idle', permissionProfile: 'auto', effort: null })
+  db.prepare("UPDATE runs SET permission_profile = 'full' WHERE id = ?").run(h.runId)
+  const seek = vi.spyOn(StatementSync.prototype, 'iterate')
+  onTestFinished(() => seek.mockRestore())
+  expect(await h.send(h.start)).toMatchObject({ status: 'accepted' })
+  const finds = seek.mock.contexts.filter(context => (context as StatementSync).sourceSQL.includes('SELECT r.id FROM runs r WHERE r.folder'))
+  expect(finds).toHaveLength(1)
+  expect(getRun(db, replacement.id)?.folder).toBe(h.root)
+})
+
+it.each(['grant', 'project', 'model', 'visibility', 'folder', 'stop'] as const)('refuses the first native write after a change to %s', async change => {
+  const h = await setup()
+  const { db } = h.deps
+  const folder = join(h.root, 'project')
+  await mkdir(folder)
+  db.prepare('UPDATE runs SET folder=? WHERE id=?').run(folder, h.runId)
+  const page = await h.board()
+  const project = page.projects.find(p => p.label === '~/project')!
+  const write = vi.fn()
+  const start = h.agent.start.bind(h.agent)
+  h.agent.start = async (cfg, message, signal) => {
+    message.beforeCreate?.()
+    if (change === 'grant') h.controls(true)
+    else if (change === 'project') {
+      // Even a native reference assigned to the new run cannot make it its own eligible member.
+      setNativeRef(db, cfg.runId, 'new-native-ref')
+      setRunDone(db, h.runId, true)
+    } else if (change === 'model') setRunModel(db, cfg.runId, 'different-model')
+    else if (change === 'visibility') h.hidden.add('claude')
+    else if (change === 'folder') {
+      await rename(folder, join(h.root, 'moved'))
+      await mkdir(folder)
+    } else db.prepare('UPDATE runs SET stopping_at = 1 WHERE id = ?').run(cfg.runId)
+    message.beforeWrite?.()
+    write()
+    return start(cfg, { ...message, beforeCreate: undefined, beforeWrite: undefined }, signal)
+  }
+  expect(await h.send({ ...h.start, project: project.id, pendingReceipt: true })).toEqual({ status: 'failed' })
+  expect(write).not.toHaveBeenCalled()
 })
 
 it('keeps Full sessions off Home and preserves card identities across pages', async () => {

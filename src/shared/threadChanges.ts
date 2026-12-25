@@ -29,10 +29,56 @@ type ReusedRange = { at: number; from: number; count: number }
 /** Keep the ends of the previous thread. In the middle, fill the gaps between reuse ranges with `items` in order. */
 export type ThreadChanges = { prefix: number; suffix: number; items: ThreadItem[]; reuse?: ReusedRange[] }
 
+// Identity tokens carry no reference to an array. A notice view can use a proof even after its raw array is collected.
+const identities = new WeakMap<ThreadItem[], object>()
+function identity(items: ThreadItem[]) {
+  let token = identities.get(items)
+  if (!token) identities.set(items, token = {})
+  return token
+}
+
+interface PrefixProof { before: object; count: number }
+interface InsertedNotice { index: number; item: Extract<ThreadItem, { kind: 'notice' }> }
+const verified = new WeakMap<ThreadItem[], PrefixProof>()
+const decorated = new WeakMap<ThreadItem[], { source: object; length: number; proof?: PrefixProof; notices: InsertedNotice[] }>()
+
+/** Record a prefix already proved unchanged by transcript materialization. */
+export function rememberThreadPrefix(before: ThreadItem[], after: ThreadItem[], count: number): void {
+  if (count > 0 && before !== after) verified.set(after, { before: identity(before), count })
+}
+
+/** Carry raw item provenance through a notice projection without holding the raw snapshot. */
+export function rememberThreadNotices(source: ThreadItem[], view: ThreadItem[], notices: InsertedNotice[]): void {
+  decorated.set(view, { source: identity(source), length: source.length, proof: verified.get(source), notices })
+}
+
+function verifiedPrefix(before: ThreadItem[], after: ThreadItem[]): number {
+  const old = decorated.get(before)
+  const next = decorated.get(after)
+  const source = old?.source ?? (next ? identity(before) : identities.get(before))
+  const destination = next?.source ?? (old ? identity(after) : undefined)
+  const prior = old?.proof ?? verified.get(before)
+  const proof = next?.proof ?? verified.get(after)
+  // A preliminary reply and the provider's replacement can both extend the same raw transcript.
+  const shared = prior && proof && prior.before === proof.before ? Math.min(prior.count, proof.count) : 0
+  const raw = source && destination === source
+    ? Math.min(old?.length ?? before.length, next?.length ?? after.length)
+    : proof && proof.before === source ? proof.count : shared
+  if (!raw || (!old && !next)) return raw
+  for (let i = 0; ; i++) {
+    const limit = raw + i
+    const a = old?.notices[i]
+    const b = next?.notices[i]
+    const at = Math.min(a?.index ?? Infinity, b?.index ?? Infinity)
+    if (at > limit) return limit
+    if (!a || !b || a.index !== b.index || !sameItem(a.item, b.item)) return at
+  }
+}
+
 export function threadChanges(before: ThreadItem[], after: ThreadItem[]): ThreadChanges {
   if (before === after) return { prefix: before.length, suffix: 0, items: [] }
   const sharedLength = Math.min(before.length, after.length)
-  let prefix = 0
+  let prefix = verifiedPrefix(before, after)
   while (prefix < sharedLength && sameItem(before[prefix]!, after[prefix]!)) prefix++
   let suffix = 0
   while (suffix < sharedLength - prefix && sameItem(before[before.length - 1 - suffix]!, after[after.length - 1 - suffix]!)) suffix++

@@ -6,7 +6,7 @@ import { firstTargetString, TOOL_TARGET_KEYS } from '../../../shared/toolTarget'
 import { unwrapDelegation } from '../../providers/codex/delegation'
 import { withoutMemoryCitation } from '../../providers/codex/memoryCitation'
 import { resultTexts } from '../../tickets/parse'
-import { isoAt, itemId, oneLine, parseJsonObject, TOOL_SUMMARY_MAX, type RecordLine } from './tail'
+import { isoAt, itemId, oneLine, parseJsonObject, TOOL_SUMMARY_MAX, type IncrementalThreadParser, type ThreadParser } from './tail'
 
 /**
  * User items Codex writes itself into the conversation (the environment, AGENTS.md and permission instructions, the
@@ -181,75 +181,80 @@ function toolCall(name: string, code: unknown, target: () => string | null): Thr
  * (toolOutputs), to find folders macOS kept them from. Each `update_plan` call is a task-list call holding the whole
  * plan.
  */
-export function parseCodexThread(lines: RecordLine[]): ParsedThread {
-  const items: ThreadItem[] = []
-  const taskCalls: TaskCall[] = []
-  /** The text of each tool output since the last message Chad sent (ParsedThread.toolOutputs). */
-  let toolOutputs: string[] = []
+export const parseCodexThread: ThreadParser = Object.assign(
+  (lines: Parameters<ThreadParser>[0]) => codexReader()(lines, []),
+  { incremental: codexReader },
+)
+
+function codexReader(): IncrementalThreadParser {
   // Commentary remains visible. Only a final answer in this turn can supply a draft.
   let hasAnswer = false
   let answerComplete: boolean | undefined
   let completedTurnId: string | undefined
-  for (const line of lines) {
-    const record = parseJsonObject<RolloutLine>(line.text)
-    const p = record?.payload
-    if (record?.type === 'event_msg') {
-      if (p?.type === 'task_started' || p?.type === 'turn_aborted' || p?.type === 'task_complete') {
-        answerComplete = p.type === 'task_complete' && hasAnswer
-        completedTurnId = typeof p.turn_id === 'string' ? p.turn_id : undefined
-        hasAnswer = false
-      }
-      continue
-    }
-    if (!record || record.type !== 'response_item' || !p) continue
-    const id = itemId(p.id ?? p.call_id, line)
-    const at = isoAt(record.timestamp)
-    if (p.type === 'message') {
-      const text = messageText(p.content)
-      if (p.role === 'user') {
-        // Codex's own injected messages are known by how their recorded text starts, before anything is taken off it.
-        if (INJECTED_PREFIXES.some((prefix) => text.startsWith(prefix))) continue
-        // Files Orbit attached ride ahead of the text as fileLine lines; they show as files, not as text.
-        const { text: said, files } = userText(p.content)
-        // A request Codex's live voice handed to the agent shows as what Chad said, without its wrapper.
-        // Shell commands Chad ran from Orbit (`!cmd`) ride ahead of his next message; they show as commands with output.
-        const typed = addShellItems(items, id, withoutOrbitContext(unwrapDelegation(said)), at)
-        const images = messageImages(p.content)
-        if (typed || images.length > 0 || files.length > 0) {
+  return (lines, items): ParsedThread => {
+    const taskCalls: TaskCall[] = []
+    let toolOutputs: string[] = []
+    for (const line of lines) {
+      const record = parseJsonObject<RolloutLine>(line.text)
+      const p = record?.payload
+      if (record?.type === 'event_msg') {
+        if (p?.type === 'task_started' || p?.type === 'turn_aborted' || p?.type === 'task_complete') {
+          answerComplete = p.type === 'task_complete' && hasAnswer
+          completedTurnId = typeof p.turn_id === 'string' ? p.turn_id : undefined
           hasAnswer = false
-          if (answerComplete) answerComplete = false
-          items.push({ kind: 'user', id, text: typed, at, ...withImages(images), ...withFiles(files) })
-          toolOutputs = []
         }
-      } else if (p.role === 'assistant') {
-        const answer = withoutMemoryCitation(text)
-        if (answer) {
-          hasAnswer = p.phase !== 'commentary' && p.phase !== 'partial_answer'
-          if (answerComplete || !hasAnswer) answerComplete = false
-          items.push({ kind: 'assistant', id, text: answer, at })
-        }
+        continue
       }
-    } else if (p.type === 'function_call' && typeof p.name === 'string') {
-      const args = parseJsonObject<Record<string, unknown>>(p.arguments)
-      addToolCall(items, id, toolCall(p.name, args?.['code'], () => argumentsTarget(args)))
-      if (p.name === 'update_plan' && args && Array.isArray(args['plan'])) taskCalls.push({ id: null, update: { kind: 'replace', steps: readSteps(args['plan'], 'step') } })
-    } else if (p.type === 'custom_tool_call' && typeof p.name === 'string') {
-      const input = p.input
-      addToolCall(items, id, toolCall(p.name, input, () => inputTarget(input)))
-    } else if (p.type === 'local_shell_call') {
-      addToolCall(items, id, { name: 'local_shell', summary: oneLine(commandLine(p.action?.command)) })
-    } else if (p.type === 'web_search_call') {
-      // Codex's own web search, which it runs itself: no output follows it.
-      addToolCall(items, id, { name: 'web_search', summary: oneLine(webSearchTarget(p.action)) })
-    } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output' || p.type === 'local_shell_call_output') {
-      toolOutputs.push(resultTexts(p.output).join('\n'))
+      if (!record || record.type !== 'response_item' || !p) continue
+      const id = itemId(p.id ?? p.call_id, line)
+      const at = isoAt(record.timestamp)
+      if (p.type === 'message') {
+        const text = messageText(p.content)
+        if (p.role === 'user') {
+          // Codex's own injected messages are known by how their recorded text starts, before anything is taken off it.
+          if (INJECTED_PREFIXES.some((prefix) => text.startsWith(prefix))) continue
+          // Files Orbit attached ride ahead of the text as fileLine lines; they show as files, not as text.
+          const { text: said, files } = userText(p.content)
+          // A request Codex's live voice handed to the agent shows as what Chad said, without its wrapper.
+          // Shell commands Chad ran from Orbit (`!cmd`) ride ahead of his next message; they show as commands with output.
+          const typed = addShellItems(items, id, withoutOrbitContext(unwrapDelegation(said)), at)
+          const images = messageImages(p.content)
+          if (typed || images.length > 0 || files.length > 0) {
+            hasAnswer = false
+            if (answerComplete) answerComplete = false
+            items.push({ kind: 'user', id, text: typed, at, ...withImages(images), ...withFiles(files) })
+            toolOutputs = []
+          }
+        } else if (p.role === 'assistant') {
+          const answer = withoutMemoryCitation(text)
+          if (answer) {
+            hasAnswer = p.phase !== 'commentary' && p.phase !== 'partial_answer'
+            if (answerComplete || !hasAnswer) answerComplete = false
+            items.push({ kind: 'assistant', id, text: answer, at })
+          }
+        }
+      } else if (p.type === 'function_call' && typeof p.name === 'string') {
+        const args = parseJsonObject<Record<string, unknown>>(p.arguments)
+        addToolCall(items, id, toolCall(p.name, args?.['code'], () => argumentsTarget(args)))
+        if (p.name === 'update_plan' && args && Array.isArray(args['plan'])) taskCalls.push({ id: null, update: { kind: 'replace', steps: readSteps(args['plan'], 'step') } })
+      } else if (p.type === 'custom_tool_call' && typeof p.name === 'string') {
+        const input = p.input
+        addToolCall(items, id, toolCall(p.name, input, () => inputTarget(input)))
+      } else if (p.type === 'local_shell_call') {
+        addToolCall(items, id, { name: 'local_shell', summary: oneLine(commandLine(p.action?.command)) })
+      } else if (p.type === 'web_search_call') {
+        // Codex's own web search, which it runs itself: no output follows it.
+        addToolCall(items, id, { name: 'web_search', summary: oneLine(webSearchTarget(p.action)) })
+      } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output' || p.type === 'local_shell_call_output') {
+        toolOutputs.push(resultTexts(p.output).join('\n'))
+      }
     }
-  }
-  return {
-    items, taskCalls,
-    ...(answerComplete !== undefined ? { answerComplete } : {}),
-    ...(answerComplete && completedTurnId ? { completedTurnId } : {}),
-    ...(toolOutputs.length > 0 ? { toolOutputs } : {}),
+    return {
+      items, taskCalls,
+      ...(answerComplete !== undefined ? { answerComplete } : {}),
+      ...(answerComplete && completedTurnId ? { completedTurnId } : {}),
+      ...(toolOutputs.length > 0 ? { toolOutputs } : {}),
+    }
   }
 }
 

@@ -354,7 +354,7 @@ it('selects the authored prompt before clipping, matching and resolving History 
   const hit = page.items.find(item => item.kind === 'message')!
   expect(hit.snippet).toContain('Café 🐝')
   expect(payload(await h.explore('history', hit.anchor, session)).items.at(-1)?.text).toBe(authored)
-  expect((await messageMatches(db, ['blossom'], 20)).matches.get(run.id)!().snippet).toContain('Café 🐝')
+  expect((await messageMatches(db, ['blossom'], 20)).matches.get(run.id)?.()?.snippet).toContain('Café 🐝')
 })
 
 it('reuses clipped messages and validates only the exact transcript on a live grant', async () => {

@@ -236,6 +236,22 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Check keyed reads, unchanged messages and recovery in `tests/main/sessionTools/capabilityUpdates.test.ts`.
   Count local lookups, skill reads, provider starts and plugin reads in `tests/main/sessionTools/capabilities.test.ts`,
   `tests/main/skills/catalog.test.ts`, `tests/main/sites/mcp/reader.test.ts` and `tests/main/plugins/discovery.test.ts`.
+- **Composer work follows the edit and the destination.** Count Markdown lines, visible decorations and file
+  completions in `tests/renderer/composerMarkdown.test.ts`, `tests/renderer/SessionComposer.test.tsx` and
+  `tests/renderer/SlashMenu.test.tsx`. Recheck draft ownership and start acknowledgements in
+  `tests/renderer/FolderCheck.test.tsx` and `tests/renderer/ComposerStart.test.tsx`. Preference reads in
+  `tests/renderer/useOrbit.test.tsx` follow Settings changes. Folder checks reuse
+  unaffected histories (`tests/main/folderMatch.test.ts`). A new provider id patches identified rows
+  (`tests/main/rowChanges.test.ts`). Only the watching thread gets first output before the next board batch
+  (`tests/main/supervisor.test.ts`, `tests/main/ipc.test.ts`, `tests/renderer/ThreadView.test.tsx`).
+  A late native write replaces the preliminary reply once (`tests/main/sessions.test.ts`).
+  Verify the external prefix once per ordinary append to detect in-place rewrites before reusing parsed items.
+  Count reads of failed turns and recent user prompts in `tests/main/store/runs.test.ts` and
+  `tests/main/supervisor.test.ts`, search work in `tests/main/outside/sessionSearch.test.ts`, and appended
+  lines in `tests/main/outside/thread/claude.test.ts` and `tests/main/outside/thread/codex.test.ts`.
+  iPhone Start checks the offered destination and validates each payload once. Count checks, reads and sends
+  in `tests/main/mobile/home.test.ts`, `tests/main/mobile/controls.test.ts`, `tests/main/mobile/skills.test.ts`,
+  `tests/main/mobile/strictSteer.test.ts`, `tests/main/mobile/reconnect.test.ts` and `tests/main/mobile/ReceiptTests.swift`.
 - **A process start is counted.** Each one costs most of a second on Chad's Mac (see Commands), so work on a timer
   or on every change event shares a start already made or skips it. One alarm covers all pending reminders and idles
   with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot

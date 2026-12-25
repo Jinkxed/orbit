@@ -10,7 +10,7 @@ import type { SiteList } from '../../shared/sites'
 import type { SiteLayout } from '../../shared/siteGroups'
 import { sessionPlacement, workedAt } from '../../shared/outside'
 import { errorMessage } from '../../shared/errors'
-import { opensStarted } from '../composer/send'
+import { useOpensStarted, StartedNavigation } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
 import { settingsSectionOf } from '../../shared/navigate'
@@ -167,6 +167,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const [openedVisit, setOpenedVisit] = useState<{ key: string } | null>(null)
   // Kept apart: a successful refresh clears its own error, never an action's.
   const [actionError, setActionError] = useState<string | null>(null)
+  const [navigationError, setNavigationError] = useState<string | null>(null)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   // Why main's launch failed. Kept apart too: the board's lists still answer then, and their refresh must not clear it.
   const [launchError, setLaunchError] = useState<string | null>(null)
@@ -512,7 +513,14 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         setHistory((old) => moveVisits(old, from, key))
         if (selected.current !== from) return
       } else {
-        if (source !== 'replace') hooksLatest.current.onVisit?.()
+        setNavigationError(null)
+        if (source !== 'replace') {
+          try {
+            hooksLatest.current.onVisit?.()
+          } catch (err) {
+            setNavigationError(errorMessage(err))
+          }
+        }
         setHistory((old) => {
           if (typeof source === 'number') return { ...old, at: source }
           return source === 'replace' ? replaceVisit(old, key) : visit(old, key)
@@ -523,9 +531,15 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       setIntent(withIntent ? { key, intent: withIntent } : null)
       // Every explicit visit, including a link to the already selected thread. Restores and refreshes leave alerts alone.
       if (typeof source !== 'object' && next.kind === 'session') {
-        void bridge.sessions.clearNotices(next.ref).catch((err) => console.warn('[orbit] could not clear session notifications', err))
+        const ref = next.ref
+        void Promise.resolve().then(() => bridge.sessions.clearNotices(ref))
+          .catch((err) => console.warn('[orbit] could not clear session notifications', err))
       }
-      await bridge.settings.set(SELECTED_KEY, key)
+      try {
+        await bridge.settings.set(SELECTED_KEY, key)
+      } catch (err) {
+        setNavigationError(`Orbit could not save the selected view (${errorMessage(err)}).`)
+      }
     },
     [bridge],
   )
@@ -551,14 +565,15 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const openLink = useCallback((href: string, folder: string | null) => act(() => bridge.openLink(href, folder)), [act, bridge])
   // Stable, so the bell's memo holds (it takes this as a prop).
   const installUpdate = useCallback(() => act(() => bridge.updates.install()), [act, bridge])
+  const opensStarted = useOpensStarted(bridge)
   // Starts a session from the board's composer, opening its thread unless the current setting says to stay.
   // A spoken start always opens the thread and carries voice with it. A failure goes back to the composer.
   const startSession = useCallback(async (input: NewSession, voice?: VoiceStart) => {
-    const open = input.agentInterview || (await opensStarted(bridge.settings, voice))
+    const open = input.agentInterview || (await opensStarted(voice))
     const run = await bridge.sessions.start(input)
     if (input.agentInterview && selected.current !== 'agents') return
-    if (open) await select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null)
-  }, [bridge, select])
+    if (open) return new StartedNavigation(select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null))
+  }, [bridge, opensStarted, select])
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
@@ -669,7 +684,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     launched,
     /** The view on screen still waits on main's launch, behind the checking line: a session until the launch has finished. */
     awaitsLaunch: view.kind === 'session' && !launched,
-    error: actionError ?? launchError ?? refreshError,
+    error: navigationError ?? actionError ?? launchError ?? refreshError,
     /** Why a worktree removed since the last action or done mark began left its merged branch on its remote, one line each; empty when none did. */
     remoteLeft,
     outside,

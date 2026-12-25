@@ -3,6 +3,7 @@ import type { ReportedCommand } from '../../shared/commands'
 import type { BackgroundJob, NormalizedEvent, PermissionProfile, Provider, RequestAnswer, SessionStep } from '../../shared/types'
 import { KEEPER_ANSWER_MS } from '../keeper/trust'
 import type { Skill } from '../skills/discover'
+import type { DotAccount } from './dot/auth'
 
 export type { NormalizedEvent, Provider, RequestAnswer }
 
@@ -14,6 +15,8 @@ export interface DeliveryGuard {
   existingSessionOnly?: boolean
   /** A handoff withdrawn while the recipient is reopening cancels the resume only. */
   resumeSignal?: AbortSignal
+  /** Mobile Start can cancel provider preparation until the first write. */
+  startSignal?: AbortSignal
   /** Revalidate project access after preparation, before launching a provider in the folder. */
   beforeResume?: () => void
   /** The provider passed the creation guard and is about to create its native session. */
@@ -25,11 +28,25 @@ export interface DeliveryGuard {
 /** An explicit withdrawal of authorization before dispatch. The recorded message must stay unsent. */
 export class DeliveryCancelledError extends Error {}
 
+/** Preparation ended before the provider received a prompt. */
+export class MessageNotDispatchedError extends Error {}
+
+/** The authorized destination captured in main for a Dot submission. */
+export interface DotDestination {
+  readonly roomId: string
+  readonly account: Readonly<DotAccount>
+}
+
 // Only the provider receives this hook. Call after asynchronous preparation, immediately before dispatch.
 export interface OutgoingMessage extends UserMessage {
+  /** Withdrawal of access abandons setup, even when an ordinary Stop would keep a created session. */
+  startSignal?: AbortSignal
+  dotDestination?: DotDestination
   /** Check authorization before creating a native conversation, separately from dispatching its first message. */
   beforeCreate?: () => void
   beforeWrite?: () => void
+  /** Observe the Gemini prompt boundary for a steer, which may join an active turn. */
+  onSteerDispatch?: () => void
   /** An adapter that queues before acceptance supplies its eventual delivery result here. */
   deliveryResult?: (result: Promise<boolean>) => void
 }
@@ -46,6 +63,7 @@ export interface RunConfig {
   fast?: boolean
   permissionProfile: PermissionProfile
   nativeRef?: string
+  dotDestination?: DotDestination
   /**
    * A new session that starts as a fork of this session of the same provider (its history carried over under the new
    * id: Claude's --fork-session, Codex's thread/fork, agy's ACP session/fork), so the original's own record is never
@@ -295,6 +313,7 @@ export interface ConnectorHint {
 }
 
 export interface ProviderAdapter {
+  dotDestination?(): DotDestination | null
   /** On-demand only. Missing or incomplete provider evidence is normal. */
   connectorSnapshot?(runId: string, signal?: AbortSignal): Promise<readonly ConnectorHint[] | undefined>
   /** Only a dedicated per-session process. Never a server shared between runs. */

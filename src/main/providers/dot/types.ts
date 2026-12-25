@@ -83,7 +83,7 @@ export interface DotSend {
 export interface DotUpload {
   name: string
   mime: string
-  bytes: Uint8Array
+  bytes: Uint8Array<ArrayBuffer>
 }
 
 /** A confirmation's state (`GET .../elicitation?inspect=true`). */

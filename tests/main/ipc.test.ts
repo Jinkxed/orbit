@@ -37,7 +37,7 @@ vi.mock('electron', () => ({
   nativeTheme: { themeSource: 'system' },
 }))
 
-const { broadcast, forgetThreadUpdates, onBroadcast, registerIpc: registerWindowIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
+const { broadcast, firstThreadOutput, forgetThreadUpdates, onBroadcast, registerIpc: registerWindowIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } = await import('../../src/main/ipc')
 const { standingHub } = await import('../../src/main/standing')
 const { sitesHub } = await import('../../src/main/sites')
 const { createSessionDeps } = await import('../../src/main/sessionRuntime')
@@ -122,6 +122,21 @@ afterEach(() => {
   delete process.env['ORBIT_HOME']
   delete process.env['CLAUDE_PROJECTS_DIR']
   rmSync(root, { recursive: true, force: true })
+})
+
+it('sends early output only to an open thread without waking the board or jobs', () => {
+  recordChange = vi.fn()
+  const listener = vi.fn()
+  const off = onBroadcast(listener)
+  try {
+    firstThreadOutput('other', key => key === 'run:open')
+    expect(recordChange).not.toHaveBeenCalled()
+    firstThreadOutput('open', key => key === 'run:open')
+    expect(recordChange).toHaveBeenCalledExactlyOnceWith({ kind: 'thread', key: 'run:open', firstOutput: true })
+    expect(listener).not.toHaveBeenCalled()
+  } finally {
+    off()
+  }
 })
 
 describe('registerIpc before the launch check finishes', () => {

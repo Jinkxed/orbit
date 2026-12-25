@@ -1471,6 +1471,39 @@ describe('sessionThread', () => {
     })
   })
 
+  it('fills a delayed first reply only for its own turn and yields to the native record without duplicating it', async () => {
+    const run = await startSession(deps, valid())
+    const ref = { type: 'run', id: run.id } as const
+    const native = getRun(db, run.id)!.nativeRef!
+    const reply = { type: 'message', role: 'assistant', text: 'Ready', final: true } as const
+    claude.emit(run.id, { ...reply, historical: true })
+    expect((await sessionThread(deps, ref)).thread?.items).toEqual([])
+    const question = { kind: 'user', id: 'u', text: valid().text, at: new Date().toISOString() } as const
+    claude.emit(run.id, reply)
+    const view = await sessionThread(deps, ref)
+    expect(view.thread?.items).toMatchObject([{ kind: 'user', text: valid().text }, { kind: 'assistant', text: 'Ready' }])
+    claude.emit(run.id, { type: 'turn.completed' })
+    for (const earlier of [{ ...question, text: 'Different' }, { ...question, at: new Date(0).toISOString() }]) {
+      setThread(native, { items: [earlier] })
+      expect((await sessionThread(deps, ref)).thread?.items).toEqual([earlier])
+    }
+    setThread(native, { items: [question] })
+    const partial = await sessionThread(deps, ref)
+    expect(partial.thread?.items).toMatchObject([question, { kind: 'assistant', text: 'Ready' }])
+    expect(partial.answerComplete).toBe(false)
+    const tools = { kind: 'tools', id: 'tools', calls: [{ name: 'Read', summary: 'sample' }] } satisfies ThreadItem
+    setThread(native, { items: [question, tools] })
+    expect((await sessionThread(deps, ref)).thread?.items).toMatchObject([question, tools, { kind: 'assistant', text: 'Ready' }])
+    const answer = { kind: 'assistant', id: 'provider-answer', text: 'Ready', at: question.at } as const
+    setThread(native, { items: [question, tools, answer] })
+    const final = await sessionThread(deps, ref)
+    expect(final.thread?.items).toEqual([question, tools, answer])
+    expect(final.answerComplete).toBe(true)
+    await sup.continueRun(run.id, msg('Another question'))
+    setThread(native, { items: [question] })
+    expect((await sessionThread(deps, ref)).thread?.items).toEqual([question])
+  })
+
   it('an active run with no record yet has an empty thread; a failed one with none shows what was sent and why it failed', async () => {
     const run = await startSession(deps, valid())
     expect((await sessionThread(deps, { type: 'run', id: run.id })).thread).toEqual({ items: [] })
@@ -2171,13 +2204,18 @@ describe('replyToSession', () => {
       finished(ref)
       const id = outsideSession('claude', ref, { lastTurn: 'in_progress', quietMs: 60_000 })
       const h = holding()
+      const timerCheck = vi.spyOn(h.held, 'sendDue')
       await replyToSession(h.deps, { type: 'outside', id }, msg('When it ends'))
       // The turn ends and goes quiet, and nothing calls sendDue: the timer does.
       setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 600_000, awaitingUser: false, jobsText: null, sig: 's4' })
       expect(claude.calls).toEqual([])
       await vi.advanceTimersByTimeAsync(60_000)
-      await vi.waitFor(() => expect(h.held.get(id)).toBeNull())
+      expect(timerCheck).toHaveBeenCalledTimes(1)
+      // The held row disappears from the visible queue as soon as the send enters preparation.
+      await timerCheck.mock.results[0]!.value
+      expect(h.held.get(id)).toBeNull()
       expect(claude.callsOf('resume')[0]!.cfg).toMatchObject({ nativeRef: ref })
+      expect(claude.callsOf('send').map((call) => call.text)).toEqual(['When it ends'])
       h.held.dispose()
     } finally {
       vi.useRealTimers()

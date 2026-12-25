@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { join } from 'node:path'
+import { StatementSync } from 'node:sqlite'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { macOSBlocks } from '../../../src/main/folderGrant'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { CodexAdapter, ticketContext } from '../../../src/main/providers/codex/adapter'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
-import { listEventsForRun } from '../../../src/main/store/runs'
+import { listEventsForRun, openPending } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { useTempOrbitHome } from '../../processes'
 import { msg } from '../helpers'
@@ -57,9 +58,41 @@ async function setup() {
   const changeRoots = async () => {
     await codex.start({ runId: 'other-run', folder: join(home, 'other'), model: run.model, permissionProfile: 'auto' }, msg('Other work'))
   }
-  return { codex, run, server, spawn, threadId, turnId, notifyTurn, send, read, request, userMessages, changeRoots,
+  return { codex, deps, run, server, spawn, threadId, turnId, notifyTurn, send, read, request, userMessages, changeRoots,
     roots: rootsFor(home), revoke: () => { active = false }, optOut: () => { interactive = false } }
 }
+
+it.each(['warm', 'cold', 'revoked', 'replaced', 'approval'] as const)('does one turn read per live steer guard with %s state', async mode => {
+  const h = await setup()
+  if (mode === 'cold') await h.changeRoots()
+  h.server.handlers.set('turn/steer', () => ({ turnId: h.turnId }))
+  const statements = vi.spyOn(StatementSync.prototype, 'get')
+  const lists = vi.spyOn(StatementSync.prototype, 'all')
+  onTestFinished(() => { statements.mockRestore(); lists.mockRestore() })
+  const calls = (sql: string) => statements.mock.contexts.filter(context => (context as StatementSync).sourceSQL.includes(sql)).length
+  const turns = () => calls('AS failed,')
+  const permissions = () => lists.mock.contexts.filter(context => (context as StatementSync).sourceSQL
+    .includes("FROM pending_requests WHERE run_id = ? AND state = 'open'")).length
+  const guardWork: number[][] = []
+  const steer = h.deps.steer!
+  const send = steer.send
+  steer.send = (id, params, current) => send(id, params, () => {
+    if (mode === 'revoked') h.revoke()
+    else if (mode === 'replaced') h.notifyTurn('started', 'replacement')
+    const before = [turns(), permissions()]
+    const allowed = current()
+    guardWork.push([turns() - before[0]!, permissions() - before[1]!])
+    return allowed
+  })
+  if (mode === 'approval') openPending(h.deps.db, h.run.id, { kind: 'approval', providerRequestId: 'approval', prompt: {} })
+  const accepted = mode === 'warm' || mode === 'cold'
+  expect(await h.send(h.request)).toEqual({ status: accepted ? 'accepted' : mode === 'revoked' ? 'denied' : 'stale' })
+  const guards = mode === 'cold' ? 5 : mode === 'warm' ? 4 : mode === 'approval' ? 0 : 1
+  expect(guardWork).toEqual(Array.from({ length: guards }, () => mode === 'revoked' ? [0, 0] : [1, 1]))
+  expect(turns()).toBe(mode === 'revoked' || mode === 'approval' ? 1 : guards + 1)
+  expect(h.server.sent('turn/steer')).toHaveLength(accepted ? 1 : 0)
+  expect(h.spawn).toHaveBeenCalledTimes(1)
+})
 
 it('steers literal text on the owning connection under the run’s roots and records it once after an exact ack', async () => {
   const h = await setup()

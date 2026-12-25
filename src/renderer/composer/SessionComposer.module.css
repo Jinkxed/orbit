@@ -159,6 +159,17 @@
   unicode-bidi: plaintext;
 }
 
+.visibleMarkdown {
+  padding: 0;
+  overflow: clip;
+  scrollbar-gutter: auto;
+}
+
+.visibleMarkdown > div {
+  position: absolute;
+  inset-inline: var(--padding-xs);
+}
+
 /* Extend the decoration into the editor's padding while keeping the mirrored text width and origin. */
 .markdownDraft > :is([data-markdown-block='code'], [data-markdown-block='quote']) {
   margin-inline: -3px;

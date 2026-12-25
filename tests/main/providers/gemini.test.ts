@@ -810,6 +810,22 @@ describe('GeminiAdapter', () => {
     expect(agent().sent('session/prompt')).toHaveLength(2)
   })
 
+  it('abandons native setup on grant withdrawal and ignores a late session id', async () => {
+    let newId: unknown
+    const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, a => a.handlers.set('session/new', (_p, id) => ((newId = id), HOLD)))
+    const grant = new AbortController()
+    const pending = adapter.start(cfg({ permissionProfile: 'full' }), { ...msg('start'), startSignal: grant.signal }, grant.signal)
+    await waitFor(() => newId !== undefined)
+    grant.abort()
+    await expect(pending).rejects.toBeInstanceOf(StoppedBeforeSendError)
+    agent().emitLine({ jsonrpc: '2.0', id: newId, result: { sessionId: SESSION, configOptions: fixtureConfigOptions(loadAcpFixture(WRITE_AND_RUN)) } })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(agent().sent('session/set_config_option')).toEqual([])
+    expect(agent().sent('session/prompt')).toEqual([])
+    expect(types()).toEqual([])
+    await expect(adapter.send('run-1', msg('later'))).rejects.toThrow('No live Gemini session')
+  })
+
   it('a Stop while the run starts sends no prompt: agy never works under an interrupted run', async () => {
     let newId: unknown
     const { adapter, agent, types, waitFor } = setup(WRITE_AND_RUN, {}, (a) => a.handlers.set('session/new', (_p, id) => ((newId = id), HOLD)))
@@ -1332,7 +1348,10 @@ describe('GeminiAdapter', () => {
     await adapter.start(cfg({ permissionProfile: 'full', effort: 'low' }), msg('Count from 1 to 40, one number per line, no tools.'))
     await waitFor(() => agent().awaiting('session/prompt'))
     expect(types()).toEqual(['run.started', 'turn.started'])
-    await adapter.send('run-1', msg('Change of plan: stop counting and reply only STEERED.'))
+    const sent: number[] = []
+    await adapter.send('run-1', { ...msg('Change of plan: stop counting and reply only STEERED.'),
+      onSteerDispatch: () => sent.push(agent().sent('session/prompt').length) })
+    expect(sent).toEqual([1])
     await waitFor(() => types().includes('turn.completed'))
     // The first prompt resolved end_turn as the steer arrived (recorded from agy 1.5.22); the turn ended with the second.
     const [first, second] = agent().sent('session/prompt').map((m) => m['id'])
@@ -2212,6 +2231,22 @@ describe('GeminiAdapter', () => {
       expect(t.agent().sent('session/set_config_option')).toHaveLength(0)
       expect(t.agent().sent('session/prompt')).toHaveLength(0)
     })
+
+    it('accepts the exact compact command set and still stops the first tool call', async () => {
+      const t = setup(toolless(['compact', 'plan', 'learn', 'usage']), {}, undefined, { toollessHome: home() })
+      await t.adapter.start(cfg({ tools: 'none' }), msg('write it'))
+      await t.waitFor(() => t.types().includes('run.failed'))
+      expect(t.of('run.failed')[0]!.message).toMatch(/Gemini called .* in a tool-less session/)
+      expect(t.types()).not.toContain('tool.started')
+    })
+
+    it.each([['compact'], ['compact', 'plan', 'learn', 'usage', 'browser']].map(commands => ({ commands })))(
+      'refuses a different command report containing compact ($commands)', async ({ commands }) => {
+        const t = setup(toolless(commands), {}, undefined, { toollessHome: home() })
+        await expect(t.adapter.start(cfg({ tools: 'none' }), msg('hi'))).rejects.toThrow(/tool-less session offers/)
+        expect(t.agent().sent('session/prompt')).toHaveLength(0)
+      },
+    )
 
     it("a session whose first report offers a command beyond the tool-less agent's fails its start, and no prompt is sent", async () => {
       const t = setup(toolless(['plan', 'browser']), {}, undefined, { toollessHome: home() })

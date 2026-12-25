@@ -14,13 +14,15 @@ import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useVoiceFor } from '../voice/VoiceProvider'
 import { AttachmentProblem, AttachmentStrip } from './Attachments'
-import { composerMarkdown } from './composerMarkdown'
+import { ComposerDecorations } from './ComposerDecorations'
+import { ComposerMarkdown } from './composerMarkdown'
 import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
 import { updateDraft, useDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
-import { composing, continueList } from './keys'
+import { composing, continueList, type TextareaGeometry } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
+import { StartedNavigation } from './send'
 import type { SessionComposerProps, ShiftTarget } from './SessionComposer'
 import styles from './SessionComposer.module.css'
 import { SlashMenu } from './SlashMenu'
@@ -36,6 +38,7 @@ export const HELD = Symbol('held')
 export const LOCAL = Symbol('local')
 /** How a composer's send went: it went, a start was held back (HELD), or it failed and its error shows. */
 type Submitted = 'sent' | 'held' | 'failed'
+export type ConfirmSubmission = (message: string, go: () => Promise<unknown>, spoken: boolean) => void
 
 /** What every mode's composer passes through to the shared box: the composer's props but its mode. */
 export type ShellProps = Omit<SessionComposerProps, 'mode'>
@@ -55,8 +58,8 @@ export interface ComposerShellProps extends ShellProps {
    * (useSlashMenu's `filesVersion` and `fileExtras`).
    */
   commands: { target: CommandTarget | null; files?: CommandTarget | null; filesVersion?: string; fileExtras?: readonly string[]; orbit: OrbitCommand[] }
-  /** A line above the box, such as what a child session starts under. */
-  lead?: ReactNode
+  /** A line above the box, with a way to submit a captured start from its folder confirmation. */
+  lead?: ReactNode | ((confirm: ConfirmSubmission) => ReactNode)
   /** When a send needs explicit confirmation, require the named button instead of Enter in the box. */
   confirmSend?: string
   /** A reply's session cost, at the row's right end. */
@@ -78,14 +81,12 @@ export interface ComposerShellProps extends ShellProps {
   session?: SessionRef | null
   answer?: VoiceAnswer | null
   suggestion?: { id: string; text: string } | null
-  /** A new-session box: what is said (after anything typed) starts the session, as Send would, and voice carries on there. */
-  onVoiceStart?(text: string, images: Attachment[]): Promise<unknown>
+  /** A new-session box starts with the spoken words. A held start can retain the words before offering a confirmation. */
+  onVoiceStart?(text: string, images: Attachment[], retainWords: () => void): Promise<unknown>
   /** What Up and Down step through, oldest first; absent: the prompts kept in `sentStore`. */
   prompts?: (() => readonly string[]) | undefined
   /** The promptHistory store this box's sent prompts are kept in; absent: the one every composer but Tasks' shares. */
   sentStore?: string
-  /** Bumped to send what the box holds now, as Send would. */
-  resend?: number
   /** Where the session can take extra folders: the `+` menu's Add folder (PlusMenu, useExtraFolders). None without it. */
   folders?: FolderMenu | undefined
   /** False leaves the `+` menu out: a box that takes words only (the Shifts page's add box). */
@@ -136,7 +137,6 @@ export function ComposerShell({
   onVoiceStart,
   sentStore,
   prompts = () => sentPrompts(sentStore),
-  resend = 0,
   draft,
   folders,
   attach = true,
@@ -187,20 +187,22 @@ export function ComposerShell({
     if (kept.sending) return 'failed'
     const showing = voice.showing()
     const { images, done } = withFiles ? attachments.take() : { images: [], done: () => {} }
-    const typed = kept.text
+    const typed = kept.textRevision
     let held = false
     updateDraft(kept, { sending: true })
     try {
       const ok = await run(async () => {
-        if ((await go(message, images)) === HELD) {
+        const result = await go(message, images)
+        if (result === HELD) {
           held = true
           return
         }
         // The send can finish before the thread refresh replaces the previous answer.
         if (answer) updateDraft(kept, { dismissedSuggestion: answer.id })
-        if (withFiles) clearIfUnchanged(typed)
+        if (withFiles && kept.textRevision === typed) updateDraft(kept, { text: '' })
         voice.expectAnswer(message, showing)
         done()
+        if (result instanceof StartedNavigation) await result.settled
       })
       return !ok ? 'failed' : held ? 'held' : 'sent'
     } finally {
@@ -214,23 +216,28 @@ export function ComposerShell({
   // dictated into the box. When they cannot go now (blocked, not ready, another send out) or the send fails, they wait
   // in the box instead of being lost.
   const onSpoken = async (words: string) => {
-    const ready = !sending && !blocked && modeReady && !confirmSend
+    const ready = !kept.sending && !sending && !blocked && modeReady && !confirmSend
     if (ready && session) {
       if ((await submit(words, onSend, false)) !== 'sent') addToBox(words)
       return
     }
     const message = joinWords(kept.text, words).trim()
     if (!ready || !onVoiceStart || !attachments.canSend(!!message)) return addToBox(words)
+    let retained = false
+    const retainWords = () => {
+      if (retained) return
+      retained = true
+      addToBox(words)
+    }
     voice.end()
     setVoiceStarting(true)
     let outcome: Submitted = 'failed'
     try {
-      outcome = await submit(message, onVoiceStart)
+      outcome = await submit(message, (text, files) => onVoiceStart(text, files, retainWords))
     } finally {
       setVoiceStarting(false)
     }
-    if (outcome === 'sent') return
-    addToBox(words)
+    if (outcome !== 'sent') retainWords()
     // A held start waits on Chad's pick of a folder, which starts it with its voice; listening again would race it.
     if (outcome === 'failed') void voice.start()
   }
@@ -251,17 +258,22 @@ export function ComposerShell({
       })
       return
     }
-    // Typed prompts only: Up recalls what was typed, never dictation.
-    void submit(text.trim(), async (m, images) => {
-      const result = await (picked === undefined ? onSend(m, images) : onSend(m, images, picked))
-      if (result !== HELD && result !== LOCAL) recordSent(m, sentStore)
-      return result
-    })
+    void submit(text.trim(), (message, images) => remember(message, () =>
+      picked === undefined ? onSend(message, images) : onSend(message, images, picked)))
+  }
+  // Up recalls typed prompts, never dictation.
+  const remember = async (message: string, go: () => Promise<unknown>) => {
+    const result = await go()
+    if (result !== HELD && result !== LOCAL) recordSent(message, sentStore)
+    return result
+  }
+  const confirm: ConfirmSubmission = (message, go, spoken) => {
+    if (readyToSend) void submit(message, spoken ? go : () => remember(message, go))
   }
 
   return (
     <div className={styles.wrap}>
-      {lead}
+      {typeof lead === 'function' ? lead(confirm) : lead}
       {voiceStarting && (
         <Text variant="body-sm" tone="secondary" role="status" className={styles.line}>
           Starting the session with what you said. Voice picks up there.
@@ -286,7 +298,6 @@ export function ComposerShell({
           label={label}
           canSend={canSend}
           typingShell={typingShell}
-          resend={resend}
           confirmSend={confirmSend}
           deliver={deliver}
           clearShift={shiftAdd.line ? shiftAdd.clear : undefined}
@@ -379,7 +390,7 @@ interface InputActions {
 }
 
 function ComposerInput({
-  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, resend, confirmSend, deliver, clearShift,
+  actions, draft, commands, prompts, placeholder, suggestion, label, canSend, typingShell, confirmSend, deliver, clearShift,
 }: {
   actions: RefObject<InputActions>
   draft: Draft
@@ -390,7 +401,6 @@ function ComposerInput({
   label?: string
   canSend: boolean
   typingShell: boolean
-  resend: number
   confirmSend?: string
   deliver(text: string, picked: string | undefined, watched: boolean): void
   clearShift?: () => void
@@ -409,13 +419,19 @@ function ComposerInput({
     files: useContext(FileList),
   })
   const history = usePromptHistory(prompts, text, setText)
-  const markdown = useMemo(() => typingShell ? null : composerMarkdown(text), [text, typingShell])
+  const [markdown] = useState(() => new ComposerMarkdown())
+  const nativeGeometry = typeof (HTMLTextAreaElement.prototype as TextareaGeometry).createValueRange === 'function'
+  const mirror = useMemo(() => {
+    if (typingShell || nativeGeometry) return null
+    markdown.sync(text)
+    return markdown.runs()
+  }, [markdown, text, typingShell, nativeGeometry])
   const decorations = useRef<HTMLDivElement>(null)
   const scrollDecorations = (box: HTMLTextAreaElement | null) => {
     if (box && decorations.current) decorations.current.scrollTop = box.scrollTop
   }
   const boxRef = slash.boxProps.ref
-  useLayoutEffect(() => scrollDecorations(boxRef.current), [boxRef, markdown])
+  useLayoutEffect(() => scrollDecorations(boxRef.current), [boxRef, mirror])
   const hint = !text && !slash.open ? suggestion : null
   const takeHint = () => {
     // A draft can change before the textarea and its suggestion render again.
@@ -434,13 +450,10 @@ function ComposerInput({
   const sendText = (message: string, watched = false) => {
     slash.sendOrRun(message, () => deliver(message, slash.pickedFor(message), watched))
   }
-  const send = (watched = false) => { if (canSend) sendText(text, watched) }
+  const send = (watched = false) => {
+    if (canSend && !draft.sending && !draft.reading.count && (draft.text.trim() || draft.files.length)) sendText(draft.text, watched)
+  }
   useImperativeHandle(actions, () => ({ focus: () => slash.boxProps.ref.current?.focus(), send }))
-
-  // A send asked for from outside the box (a held start let go), on the render that carries the new picks.
-  useEffect(() => {
-    if (resend) send()
-  }, [resend]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // An input method (pinyin, kana) owns the keys that select and confirm its candidate.
@@ -463,7 +476,7 @@ function ComposerInput({
     }
     if (e.key !== 'Enter') return
     if (e.shiftKey) {
-      if (!typingShell && !e.altKey && !e.ctrlKey && !e.metaKey && continueList(e.currentTarget)) e.preventDefault()
+      if (!typingShell && !e.altKey && !e.ctrlKey && !e.metaKey && continueList(e.currentTarget, markdown)) e.preventDefault()
       return
     }
     e.preventDefault()
@@ -478,9 +491,10 @@ function ComposerInput({
     <>
       <SlashMenu menu={slash} />
       <div className={styles.editor}>
-        {markdown && (
+        {nativeGeometry && !typingShell && <ComposerDecorations boxRef={boxRef} markdown={markdown} text={text} />}
+        {mirror && (
           <div ref={decorations} className={styles.markdownDraft} aria-hidden>
-            {markdown.map(({ kind, text }, index) => (
+            {mirror.map(({ kind, text }, index) => (
               <div key={index} data-markdown-block={kind}>{text}{text.endsWith('\n') && '\u200b'}</div>
             ))}
           </div>
@@ -493,7 +507,7 @@ function ComposerInput({
           placeholder={hint ? '' : placeholder}
           aria-description={hint ? `Suggested reply. ${hint.text} Press Tab or Right Arrow to edit, Enter to send, or Escape to dismiss.` : undefined}
           onKeyDown={onKeyDown}
-          onScroll={({ currentTarget }) => scrollDecorations(currentTarget)}
+          onScroll={nativeGeometry ? undefined : ({ currentTarget }) => scrollDecorations(currentTarget)}
         />
         {hint && <div className={styles.suggestion} aria-hidden>{hint.text}</div>}
       </div>

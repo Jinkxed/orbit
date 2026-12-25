@@ -540,6 +540,8 @@ describe('App', () => {
       fireEvent.change(homeBox(), { target: { value: ASK } })
       await attach(shot())
       fireEvent.keyDown(homeBox(), { key: 'Enter' })
+      // Leave during the host start. Leaving during the folder check cancels that earlier step.
+      await waitFor(() => expect(starts).toHaveBeenCalledTimes(1))
       await viaTasks()
       return { starts, go: () => act(async () => starting.resolve()) }
     }

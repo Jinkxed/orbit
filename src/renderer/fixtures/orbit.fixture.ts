@@ -1478,7 +1478,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         const mine = events.filter((e) => e.runId === runId)
         const open = mine[openDeliveryIndex(mine.map((e) => e.event))]
         if (open?.event.type !== 'delivery.uncertain' || (deliverySeq !== undefined && open.seq !== deliverySeq)) return { ok: false }
-        append(runId, { type: 'delivery.resolved' })
+        append(runId, { type: 'delivery.resolved', ...(open.event.savedForRetry && { savedMessageSeq: open.event.messageSeq }) })
         if (action === 'resend') await bridge.runs.continue(runId, open.event.text)
         else runChanged(run(runId))
         return { ok: true }

@@ -10,12 +10,12 @@ import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_MESSAGE_FILE_BYTES } from '../../
 import type { CliProvider, NormalizedEvent } from '../../../src/shared/types'
 import * as attachments from '../../../src/main/attachments'
 import { macOSBlocks } from '../../../src/main/folderGrant'
-import { wakeFollowUps } from '../../../src/main/mobile/controls'
+import { dropWaitingFollowUps, wakeFollowUps } from '../../../src/main/mobile/controls'
 import { mobileHome } from '../../../src/main/mobile/home'
 import { mobileRun, targetOf, type MobileDeps } from '../../../src/main/mobile/run'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import { openDb } from '../../../src/main/store/db'
-import { getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
+import { appendEvent, createRun, getRun, openDelivery, setRunDone } from '../../../src/main/store/runs'
 import { RunSupervisor } from '../../../src/main/supervisor'
 import { deferred } from '../../deferred'
 import { msg } from '../helpers'
@@ -62,7 +62,8 @@ async function setup(provider: CliProvider = 'codex') {
     gemini: new BoundFake('gemini'), dot: new FakeAdapter('dot'),
   }
   const agent = agents[provider]
-  const supervisor = new RunSupervisor(db, agents, () => {}, {}, { onDeliveryIdle: id => wakeFollowUps(db, [id]) })
+  const wake = (id: string) => wakeFollowUps(db, [id])
+  const supervisor = new RunSupervisor(db, agents, wake, {}, { onDeliveryIdle: wake })
   const run = await supervisor.startRun(provider, msg('Check the totals'), { folder: root })
   const deps: MobileDeps = { db, supervisor, home: root, sources: [], folderChecks: macOSBlocks(),
     interactive: () => interactive, claude: { currentRequest: () => undefined }, codex: agents.codex, gemini: agents.gemini }
@@ -544,4 +545,128 @@ it('coalesces named queue wakeups and rechecks held messages before dispatch', a
   wake()
   await vi.waitFor(async () => expect(await h.send({ action: 'receipt', id })).toEqual({ status: 'accepted' }))
   expect(h.agent.callsOf('send')).toHaveLength(1)
+})
+
+it('reads exactly one scoped queue receipt with an unchanged conversation', async () => {
+  const h = await setup()
+  const send = (raw: object) => h.home('phone', raw)
+  const board = await send({ action: 'read' }) as { cards?: { session: string }[] }
+  if (!board.cards?.length) throw new Error('Missing card')
+  const session = board.cards[0]!.session
+  const read = { action: 'read', session, trackTranscript: true }
+  const before = await send(read) as { controls?: { generation: string }; transcriptDigest?: string }
+  if (!before.controls || !before.transcriptDigest) throw new Error('Missing thread')
+  expect(before).toMatchObject({ fastQueue: true })
+  const id = randomUUID()
+  const queue = { action: 'queue', session, generation: before.controls.generation, id, text: 'Follow up' }
+  const refresh = { ...read, transcriptDigest: before.transcriptDigest, receiptID: id }
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => reads.mockRestore())
+  const receiptReads = () => reads.mock.contexts.filter(context => (context as StatementSync).sourceSQL.includes('FROM mobile_receipts')).length
+  expect(await send(read)).not.toHaveProperty('receiptStatus')
+  expect(await send({ ...refresh, receiptID: `${session}:${id}` })).not.toHaveProperty('receiptStatus')
+  expect(receiptReads()).toBe(0)
+  expect(await send(refresh)).toMatchObject({ transcriptUnchanged: true, receiptID: id, receiptStatus: 'missing' })
+  expect(receiptReads()).toBe(1)
+  expect(await send(queue)).toEqual({ status: 'queued' })
+  expect(await send(queue)).toEqual({ status: 'queued' })
+  expect(await send({ ...queue, text: 'Changed' })).toEqual({ status: 'conflict' })
+  reads.mockClear()
+  expect(await send(refresh)).toMatchObject({ transcriptUnchanged: true, receiptID: id, receiptStatus: 'queued' })
+  expect(receiptReads()).toBe(1)
+  expect(await h.home('other', refresh)).toEqual({ status: 'denied' })
+  const hold = deferred()
+  const sent = deferred()
+  const deliver = h.agent.send.bind(h.agent)
+  h.agent.send = async (...args) => {
+    await deliver(...args)
+    sent.resolve()
+    await hold.promise
+  }
+  h.emit({ type: 'turn.completed' })
+  await sent.promise
+  try {
+    expect(await send(refresh)).toMatchObject({ receiptID: id, receiptStatus: 'sending' })
+  } finally { hold.resolve() }
+  await settle()
+  expect(await send(refresh)).toMatchObject({ receiptID: id, receiptStatus: 'accepted' })
+  expect(h.agent.callsOf('send')).toHaveLength(1)
+  h.optOut()
+  expect(await send(refresh)).not.toHaveProperty('fastQueue')
+  expect(await send(refresh)).not.toHaveProperty('receiptStatus')
+  expect(await send({ action: 'receipt', session, id })).toEqual({ status: 'accepted' })
+})
+
+it('keeps Gemini Stop, Queue and later idle replies available beside a saved Mac retry', async () => {
+  const h = await setup('gemini')
+  const { db } = h.deps
+  const id = h.run.id
+  const messageSeq = appendEvent(db, id, { type: 'message', role: 'user', text: 'Saved', final: true })
+  appendEvent(db, id, { type: 'delivery.uncertain', messageSeq, text: 'Saved', savedForRetry: true })
+  h.emit({ type: 'turn.completed' })
+  await h.supervisor.continueRun(id, msg('Another message'))
+  h.emit({ type: 'turn.started', turnId: 'turn-b' })
+  expect(await h.send({ action: 'read' })).toMatchObject({ controls: { queue: true, stop: true } })
+  h.emit({ type: 'turn.completed' })
+  expect(await h.send({ action: 'reply', text: 'Independent reply', id: 'later' })).toMatchObject({ status: 'accepted' })
+  expect(openDelivery(db, id)?.event.messageSeq).toBe(messageSeq)
+  h.emit({ type: 'turn.completed' })
+  appendEvent(db, id, { type: 'delivery.uncertain', text: 'Unverified' })
+  expect(await h.send({ action: 'reply', text: 'Wait', id: 'blocked' })).toMatchObject({ status: 'busy' })
+})
+
+it.each(['replacement', 'approval', 'failure'] as const)('rechecks a queued turn at native write after %s', async reason => {
+  const h = await setup()
+  const request = { action: 'queue', generation: await h.read(), text: 'Follow up', id: 'guarded-queue' }
+  const deliver = h.agent.send.bind(h.agent)
+  const reads = vi.spyOn(StatementSync.prototype, 'get')
+  onTestFinished(() => reads.mockRestore())
+  const count = () => reads.mock.contexts.filter(context => (context as StatementSync).sourceSQL.includes('AS failed,')).length
+  const checked = deferred<number>()
+  h.agent.send = (id, message, signal) => {
+    if (reason === 'replacement') h.emit({ type: 'turn.started', turnId: 'next' })
+    else if (reason === 'approval') h.emit({ type: 'request.opened', providerRequestId: 'decision', kind: 'approval', prompt: {} })
+    else h.emit({ type: 'run.failed', message: 'Synthetic failure' })
+    const before = count()
+    return deliver(id, message, signal).finally(() => checked.resolve(count() - before))
+  }
+  expect(await h.send(request)).toEqual({ status: 'queued' })
+  expect(count()).toBe(1)
+  const turn = reads.mock.contexts.map(context => (context as StatementSync).sourceSQL).find(sql => sql.includes('AS failed,'))!
+  const plan = h.deps.db.prepare('EXPLAIN QUERY PLAN ' + turn).all(h.run.id)
+  expect(plan.some(row => String(row.detail).includes('SEARCH events USING INDEX idx_events_user'))).toBe(true)
+  await settle()
+  expect(count()).toBe(2)
+  wakeFollowUps(h.deps.db, ['unrelated'])
+  await settle()
+  expect(count()).toBe(2)
+  h.emit({ type: 'turn.completed' })
+  expect(await checked.promise).toBe(1)
+  await settle()
+  expect(await h.send({ action: 'receipt', id: request.id })).toEqual({ status: 'dropped' })
+  expect(h.agent.callsOf('send')).toHaveLength(0)
+})
+
+it('bounds waiting follow-ups across sessions and admits one again after a drop', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  const offers = await Promise.all(Array.from({ length: 9 }, async (_, index) => {
+    const run = createRun(db, { instruction: 'Fixture', provider: 'codex', folder: h.root, status: 'running',
+      model: h.run.model, effort: null, permissionProfile: 'auto', nativeRef: `queue-${index}` })
+    appendEvent(db, run.id, { type: 'turn.started', turnId: `turn-${index}` })
+    const handle = mobileRun(h.deps, targetOf(run, true)!, 'phone', () => true, run.id)
+    const send = (raw: object) => handle('phone', { session: run.id, ...raw })
+    const view = await send({ action: 'read' })
+    if (!('controls' in view) || !view.controls?.queue) throw new Error('Missing queue offer')
+    return { send, request: { action: 'queue', id: randomUUID(), text: 'Fixture follow-up', generation: view.controls.generation } }
+  }))
+  try {
+    for (const { send, request } of offers.slice(0, 8)) expect(await send(request)).toEqual({ status: 'queued' })
+    const { send, request } = offers.at(-1)!
+    expect(await send(request)).toEqual({ status: 'busy' })
+    expect(await send({ action: 'receipt', id: request.id })).toEqual({ status: 'missing' })
+    dropWaitingFollowUps(db)
+    expect(await send(request)).toEqual({ status: 'queued' })
+    expect(h.agent.callsOf('send')).toHaveLength(0)
+  } finally { dropWaitingFollowUps(db) }
 })

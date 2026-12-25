@@ -2,7 +2,7 @@ import { LEADING_COMMAND_TAG, outsideLine } from '../../../shared/outside'
 import { isRecord } from '../../../shared/guards'
 import { withImages } from '../../../shared/attachments'
 import { readSteps, type TaskCall, type TaskUpdate } from '../../../shared/taskList'
-import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type ParsedThread, type ThreadItem, type WaitingMessage } from '../../../shared/thread'
+import { addShellItems, addToolCall, claudeToolCall, imageDataUrl, withFiles, type ParsedThread, type WaitingMessage } from '../../../shared/thread'
 import { exists } from '../../fsErrors'
 import { blocks, textOf, type Entry } from '../../providers/claude/entry'
 import {
@@ -24,7 +24,7 @@ import {
   SESSION_ID_RE,
   WRAP_UP_TOOL,
 } from '../../providers/claude/history'
-import { isoAt, itemId, parseJsonObject, type RecordLine } from './tail'
+import { isoAt, itemId, parseJsonObject, type IncrementalThreadParser, type ThreadParser, type RecordLine } from './tail'
 
 /** The note the Claude app writes beside an attached image ("[Image: source: /path]", "[Image #1]"); the image shows instead. */
 const IMAGE_NOTE_RE = /^\[Image(?: #\d+)?(?::[^\]\n]*)?\]\s*$/gm
@@ -125,17 +125,17 @@ function recordedTexts(e: Entry, replies: string[]): Set<string> {
  * in the CLI's queue at the end (enqueued, and not yet folded into a turn or recorded as one's prompt) are `waiting`,
  * plain text only; a queue line names no sender, so the caller decides whose they are.
  */
-export const parseClaudeThread = (lines: RecordLine[]): ParsedThread => parseLines(lines, false)
+export const parseClaudeThread = claudeParser(false)
 
 /** A subagent transcript holds sidechain lines, including a dispatch prompt that may be marked meta. */
-export const parseClaudeSubagentThread = (lines: RecordLine[]): ParsedThread => parseLines(lines, true)
+export const parseClaudeSubagentThread = claudeParser(true)
 
-function parseLines(lines: RecordLine[], sidechain: boolean): ParsedThread {
-  const items: ThreadItem[] = []
-  const taskCalls: TaskCall[] = []
-  const failedCalls: string[] = []
-  /** The text of each tool result since the last message Chad sent (ParsedThread.toolOutputs). */
-  let toolOutputs: string[] = []
+function claudeParser(sidechain: boolean): ThreadParser {
+  const incremental = () => claudeReader(sidechain)
+  return Object.assign((lines: RecordLine[]) => incremental()(lines, []), { incremental })
+}
+
+function claudeReader(sidechain: boolean): IncrementalThreadParser {
   /** The message id of the last assistant item, so the next text line of the same message joins it. */
   let lastMessageId: unknown = null
   const queue: Queued[] = []
@@ -143,85 +143,91 @@ function parseLines(lines: RecordLine[], sidechain: boolean): ParsedThread {
   const renaming = new OrbitTurns(['rename'])
   /** The next-step question the latest turn ended on, still open (Thread.ask). */
   const nextStep = new NextStepQuestion()
-  // The dispatch prompt is only in the first chunk when a record is parsed in pieces.
-  let promptTaken = !sidechain || (lines[0]?.offset ?? 0) !== 0
-  for (const line of lines) {
-    const read = parseJsonObject<Entry>(line.text)
-    if (!read || Boolean(read.isSidechain) !== sidechain) continue
-    if (read.type === 'queue-operation') {
-      followQueue(queue, read, line)
-      continue
-    }
-    const e = queuedPrompt(read) ?? read
-    nextStep.line(read)
-    if (renaming.hide(e)) continue
-    const id = itemId(e.uuid, line)
-    const at = isoAt(e.timestamp)
-    if (e.type === 'user') {
-      let toolResult = false
-      for (const b of blocks(e.message?.content)) {
-        if (b.type !== 'tool_result') continue
-        toolResult = true
-        if (b.is_error === true && typeof b.tool_use_id === 'string') failedCalls.push(b.tool_use_id)
-        toolOutputs.push(textOf(b.content))
-      }
-      const replies = orbitReplies(e)
-      if (!toolResult && queue.length > 0) take(queue, recordedTexts(e, replies))
-      if (replies.length > 0) {
-        // Files Orbit sent into the live session went as fileLine lines ending each reply (several may join in one line):
-        // they show as files, not as text. The replies' shell commands go ahead of their words (joinShellMessages).
-        const { text, files } = orbitReplyParts(replies)
-        const said = addShellItems(items, id, text.trim(), at)
-        if (said || files.length > 0) {
-          items.push({ kind: 'user', id, text: said, at, ...withFiles(files) })
-          toolOutputs = []
-        }
+  let promptTaken: boolean | undefined
+  return (lines, items): ParsedThread => {
+    const taskCalls: TaskCall[] = []
+    const failedCalls: string[] = []
+    let toolOutputs: string[] = []
+    // A subagent's dispatch prompt can be marked meta. A standalone window starts after it.
+    promptTaken ??= !sidechain || (lines[0]?.offset ?? 0) !== 0
+    for (const line of lines) {
+      const read = parseJsonObject<Entry>(line.text)
+      if (!read || Boolean(read.isSidechain) !== sidechain) continue
+      if (read.type === 'queue-operation') {
+        followQueue(queue, read, line)
         continue
       }
-      const prompt = !promptTaken && !toolResult
-      if (prompt) promptTaken = true
-      if (!prompt && !isPromptEntry(e)) continue
-      // Files Orbit sent by path ride ahead of the words (typedParts); they show as files, not as text.
-      const { text: raw, files: byPath } = typedParts(textOf(e.message?.content))
-      if (raw.startsWith(INTERRUPTED_PREFIX)) continue
-      // Shell commands Chad ran (`!cmd`, in Claude Code or in Orbit) show as commands with their output, before his words.
-      const text = shownPrompt(addShellItems(items, id, raw, at))
-      const images = blocks(e.message?.content).flatMap((b) => {
-        const source = (b as { source?: { type?: unknown; media_type?: unknown; data?: unknown } }).source
-        const url = b.type === 'image' && source?.type === 'base64' ? imageDataUrl(source.media_type, source.data) : null
-        return url ? [url] : []
-      })
-      const files = [...blocks(e.message?.content).flatMap((b) => pdfDocumentName(b) ?? []), ...byPath]
-      if (text || images.length > 0 || files.length > 0) {
-        items.push({ kind: 'user', id, text, at, ...withImages(images), ...withFiles(files) })
-        toolOutputs = []
-      }
-    } else if (e.type === 'assistant') {
-      const messageId = e.message?.id
-      blocks(e.message?.content).forEach((b, i) => {
-        const blockId = i === 0 ? id : `${id}:${i}`
-        if (b.type === 'tool_use' && typeof b.name === 'string') {
-          addToolCall(items, blockId, claudeToolCall(b.name, b.input))
-          const update = claudeTaskUpdate(b.name, b.input)
-          if (update) taskCalls.push({ id: typeof b.id === 'string' ? b.id : null, update })
-        } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
-          const last = items.at(-1)
-          if (last?.kind === 'assistant' && typeof messageId === 'string' && messageId === lastMessageId) last.text += `\n\n${b.text.trim()}`
-          else items.push({ kind: 'assistant', id: blockId, text: b.text.trim(), at })
-          lastMessageId = messageId
+      const e = queuedPrompt(read) ?? read
+      nextStep.line(read)
+      if (renaming.hide(e)) continue
+      const id = itemId(e.uuid, line)
+      const at = isoAt(e.timestamp)
+      if (e.type === 'user') {
+        let toolResult = false
+        for (const b of blocks(e.message?.content)) {
+          if (b.type !== 'tool_result') continue
+          toolResult = true
+          if (b.is_error === true && typeof b.tool_use_id === 'string') failedCalls.push(b.tool_use_id)
+          toolOutputs.push(textOf(b.content))
         }
-      })
+        const replies = orbitReplies(e)
+        if (!toolResult && queue.length > 0) take(queue, recordedTexts(e, replies))
+        if (replies.length > 0) {
+          // Files Orbit sent into the live session went as fileLine lines ending each reply (several may join in one line):
+          // they show as files, not as text. The replies' shell commands go ahead of their words (joinShellMessages).
+          const { text, files } = orbitReplyParts(replies)
+          const said = addShellItems(items, id, text.trim(), at)
+          if (said || files.length > 0) {
+            items.push({ kind: 'user', id, text: said, at, ...withFiles(files) })
+            toolOutputs = []
+          }
+          continue
+        }
+        const prompt = !promptTaken && !toolResult
+        if (prompt) promptTaken = true
+        if (!prompt && !isPromptEntry(e)) continue
+        // Files Orbit sent by path ride ahead of the words (typedParts); they show as files, not as text.
+        const { text: raw, files: byPath } = typedParts(textOf(e.message?.content))
+        if (raw.startsWith(INTERRUPTED_PREFIX)) continue
+        // Shell commands Chad ran (`!cmd`, in Claude Code or in Orbit) show as commands with their output, before his words.
+        const text = shownPrompt(addShellItems(items, id, raw, at))
+        const images = blocks(e.message?.content).flatMap((b) => {
+          const source = (b as { source?: { type?: unknown; media_type?: unknown; data?: unknown } }).source
+          const url = b.type === 'image' && source?.type === 'base64' ? imageDataUrl(source.media_type, source.data) : null
+          return url ? [url] : []
+        })
+        const files = [...blocks(e.message?.content).flatMap((b) => pdfDocumentName(b) ?? []), ...byPath]
+        if (text || images.length > 0 || files.length > 0) {
+          items.push({ kind: 'user', id, text, at, ...withImages(images), ...withFiles(files) })
+          toolOutputs = []
+        }
+      } else if (e.type === 'assistant') {
+        const messageId = e.message?.id
+        blocks(e.message?.content).forEach((b, i) => {
+          const blockId = i === 0 ? id : `${id}:${i}`
+          if (b.type === 'tool_use' && typeof b.name === 'string') {
+            addToolCall(items, blockId, claudeToolCall(b.name, b.input))
+            const update = claudeTaskUpdate(b.name, b.input)
+            if (update) taskCalls.push({ id: typeof b.id === 'string' ? b.id : null, update })
+          } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+            const last = items.at(-1)
+            if (last?.kind === 'assistant' && typeof messageId === 'string' && messageId === lastMessageId) last.text += `\n\n${b.text.trim()}`
+            else items.push({ kind: 'assistant', id: blockId, text: b.text.trim(), at })
+            lastMessageId = messageId
+          }
+        })
+      }
     }
-  }
-  // Plain text only: a queued task notification or another session's wrapped message is no one's typed reply.
-  const waiting = queue.flatMap(({ id, text, at }) => (personTyped(text) ? [{ id, text: text.trim(), at }] : []))
-  return {
-    items,
-    taskCalls,
-    ...(failedCalls.length > 0 ? { failedCalls } : {}),
-    ...(waiting.length > 0 ? { waiting } : {}),
-    ...(toolOutputs.length > 0 ? { toolOutputs } : {}),
-    ...(nextStep.ask ? { ask: nextStep.ask } : {}),
+    // Plain text only: a queued task notification or another session's wrapped message is no one's typed reply.
+    const waiting = queue.flatMap(({ id, text, at }) => (personTyped(text) ? [{ id, text: text.trim(), at }] : []))
+    return {
+      items,
+      taskCalls,
+      ...(failedCalls.length > 0 ? { failedCalls } : {}),
+      ...(waiting.length > 0 ? { waiting } : {}),
+      ...(toolOutputs.length > 0 ? { toolOutputs } : {}),
+      ...(nextStep.ask ? { ask: nextStep.ask } : {}),
+    }
   }
 }
 

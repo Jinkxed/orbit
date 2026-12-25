@@ -117,12 +117,25 @@ export async function serveAttachment(request: Request): Promise<Response> {
   }
 }
 
+// A phone request needs the normalized payload for its receipt before Start can save it.
+// Only this process can supply that exact, immutable array. A copy or a different text is new input.
+const validated = new WeakMap<Attachment[], string>()
+
+export function parseForReceipt(text: unknown, images: unknown) {
+  const message = parseMessage(text, images)
+  for (const file of message.images) Object.freeze(file)
+  Object.freeze(message.images)
+  validated.set(message.images, message.text)
+  return message
+}
+
 /**
  * A message as an IPC call carries it, accepted: checked (parseMessage, the one empty-message rule) and its attachments
  * saved (saveAttachments). Rejects with why, having saved nothing, when either fails.
  */
 export async function acceptMessage(text: unknown, images: unknown): Promise<UserMessage> {
-  const message = parseMessage(text, images)
+  const message = Array.isArray(images) && typeof text === 'string' && validated.get(images) === text
+    ? { text, images } : parseMessage(text, images)
   return { text: message.text, images: await saveAttachments(message.images) }
 }
 

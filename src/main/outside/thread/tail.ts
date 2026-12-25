@@ -1,19 +1,21 @@
-import { createReadStream } from 'node:fs'
+import type { Stats } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { pipeline } from 'node:stream'
-import { createZstdDecompress } from 'node:zlib'
 import { blockedFolders } from '../../../shared/folderAccess'
 import { replayTasks, type TaskCall, type TaskStep } from '../../../shared/taskList'
 import type { ParsedThread, Thread, ThreadItem } from '../../../shared/thread'
+import { rememberThreadPrefix } from '../../../shared/threadChanges'
 import { NEWLINE } from '../../byteLines'
 import { isMissing } from '../../fsErrors'
+import { imageBudget, withKeptImages } from './imageBudget'
+import { splitLines, streamCompressedLines, THREAD_IMAGE_CHARS, type RecordLine } from './recordLines'
+import { readIncrementalCompressed, readIncrementalRecord, verifiedBytes, type ThreadCheckpoint } from './incremental'
 
+export { LineSplitter, splitLines, streamCompressedLines, THREAD_IMAGE_CHARS, type RecordLine } from './recordLines'
 export { parseJsonObject } from '../../jsonl'
 
 /**
- * The live window of a session's record: its tail, parsed again on every read of its thread (everything before it is
- * folded: parsed once and kept). Folding leaves at least this much of the record in the window.
+ * The live window for a parser without a checkpoint. Folding leaves at least this much of the record in the window.
  */
 export const THREAD_TAIL_BYTES = 2 * 1024 * 1024
 /** Once the live window is larger than this, its older part is folded. */
@@ -24,24 +26,6 @@ export const FOLD_CHUNK_BYTES = 8 * 1024 * 1024
 const LINE_START_FIRST_CHUNK = 64 * 1024
 const LINE_START_LAST_CHUNK = 1024 * 1024
 export { oneLine, TOOL_SUMMARY_MAX } from '../../../shared/text'
-
-/** One line of a record and the byte offset it starts at, which never changes as the record grows. */
-export interface RecordLine {
-  text: string
-  offset: number
-}
-
-/** The non-empty lines of `buf` (which starts at byte `base` of the record) in [from, end), each with its offset. */
-export function splitLines(buf: Buffer, base: number, from: number, end: number): RecordLine[] {
-  const lines: RecordLine[] = []
-  while (from < end) {
-    const nl = buf.indexOf(NEWLINE, from)
-    const stop = nl === -1 || nl > end ? end : nl
-    if (stop > from) lines.push({ text: buf.subarray(from, stop).toString('utf8'), offset: base + from })
-    from = stop + 1
-  }
-  return lines
-}
 
 /** Read only: bytes [start, end of file) of the open record, at most `maxBytes` of them, and the file's size. */
 export async function readToEnd(
@@ -157,83 +141,6 @@ export const COMPRESSED_SUFFIX = '.zst'
  */
 export const isCompressedRecord = (path: string): boolean => path.endsWith(COMPRESSED_SUFFIX)
 
-/** How much a compressed record is read and decompressed at a time. */
-const COMPRESSED_CHUNK_BYTES = 1 << 20
-
-/**
- * Splits a record given chunk by chunk (push), its offsets counted from the first chunk's start, into its lines, handing
- * each non-empty one to `onLine`: a line not yet ended waits for its newline, or for `end` when it is the record's last.
- * Each chunk is searched for newlines from its own start only, and a line that spans chunks is kept as their pieces and
- * joined once, when it ends: the work is linear in the bytes however long a line is (a joined carry, searched again on
- * every chunk, measured 465 GB copied on a 1.99 GB record with a 14.9 MB line, 2026-12-07).
- */
-export class LineSplitter {
-  /** Where the line not yet ended starts: everything before it was split into whole lines. */
-  next = 0
-  /** That line's pieces, and how many bytes it has so far. */
-  private pieces: Buffer[] = []
-  private held = 0
-
-  constructor(private readonly onLine: (line: RecordLine) => void) {}
-
-  push(chunk: Buffer): void {
-    const base = this.next + this.held
-    const first = chunk.indexOf(NEWLINE)
-    if (first === -1) {
-      this.pieces.push(chunk)
-      this.held += chunk.length
-      return
-    }
-    // The line the earlier chunks began ends at this chunk's first newline; the chunk's own lines follow it.
-    if (this.held + first > 0) this.onLine({ text: Buffer.concat([...this.pieces, chunk.subarray(0, first)]).toString('utf8'), offset: this.next })
-    const last = chunk.lastIndexOf(NEWLINE)
-    for (const line of splitLines(chunk, base, first + 1, last)) this.onLine(line)
-    this.next = base + last + 1
-    this.held = chunk.length - last - 1
-    this.pieces = this.held > 0 ? [chunk.subarray(last + 1)] : []
-  }
-
-  /** The record ended: a last line with no newline is whole too, and `next` is past it, the record's length. */
-  end(): void {
-    if (this.held > 0) this.onLine({ text: Buffer.concat(this.pieces).toString('utf8'), offset: this.next })
-    this.next += this.held
-    this.held = 0
-    this.pieces = []
-  }
-}
-
-/**
- * Read only: the lines of the compressed record at `path`, from its start, each given to `onLine` as it is decompressed
- * (LineSplitter: offsets in decompressed bytes), and where its last line ends (`next`). The record is never written
- * again, so a last line with no newline is whole, and `next` is then the record's length. `stopped`, asked before each
- * chunk, ends the read early with the whole lines it read so far (`cut`). Null when the record does not exist.
- */
-export async function streamCompressedLines(
-  path: string,
-  onLine: (line: RecordLine) => void,
-  stopped: () => boolean = () => false,
-): Promise<{ next: number; cut: boolean } | null> {
-  const lines = new LineSplitter(onLine)
-  const file = createReadStream(path, { highWaterMark: COMPRESSED_CHUNK_BYTES })
-  // A pipeline, not pipe: a file that cannot be opened ends the decompression with its error, never leaves it waiting.
-  const decompressed = pipeline(file, createZstdDecompress({ chunkSize: COMPRESSED_CHUNK_BYTES }), () => {})
-  try {
-    for await (const chunk of decompressed as AsyncIterable<Buffer>) {
-      if (stopped()) {
-        decompressed.destroy()
-        file.destroy()
-        return { next: lines.next, cut: true }
-      }
-      lines.push(chunk)
-    }
-  } catch (err) {
-    if (isMissing(err)) return null
-    throw err
-  }
-  lines.end()
-  return { next: lines.next, cut: false }
-}
-
 /** A record line's own id when it has one, else its byte offset: stable across re-reads either way. */
 export const itemId = (own: unknown, line: RecordLine): string => (typeof own === 'string' && own ? own : `@${line.offset}`)
 
@@ -244,7 +151,11 @@ export const isoAt = (value: unknown): string | null => (typeof value === 'strin
  * A provider's record lines as thread items and the calls that change its task list; pure but for the images a Gemini
  * record names by path, which its parser reads. `path`: the record's, when the thread is read from one.
  */
-export type ThreadParser = (lines: RecordLine[], path?: string) => ParsedThread
+export type ThreadParser = ((lines: RecordLine[], path?: string) => ParsedThread) & {
+  incremental?: () => IncrementalThreadParser
+}
+/** Consume whole lines, retaining provider state. May mutate only the last existing item and append new items. */
+export type IncrementalThreadParser = (lines: RecordLine[], items: ThreadItem[]) => ParsedThread
 
 /** A thread and the task list its record leaves (null when it made none). */
 export interface ThreadRecord {
@@ -274,25 +185,17 @@ export const threadRecordRevision = (record: ThreadRecord | null): string | unde
 /** How many records' last parsed thread is kept; the oldest read is dropped first. */
 const THREAD_CACHE_MAX = 20
 
-/**
- * How much image data a thread carries, newest images first; older ones are counted on their message (imagesOmitted).
- * A whole thread holds every image its record holds, inline (Claude, Codex) or named by path (Gemini).
- */
-export const THREAD_IMAGE_CHARS = 16 * 1024 * 1024
-
 /** `items` with their images kept newest first until `maxChars` of them; the rest counted as left out. */
 export function boundImages(items: ThreadItem[], maxChars = THREAD_IMAGE_CHARS): ThreadItem[] {
-  let left = maxChars
+  const fits = imageBudget(maxChars)
   let out: ThreadItem[] | null = null
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     if (item.kind !== 'user' || !item.images?.length) continue
-    const kept: string[] = []
-    for (const url of item.images) if (url.length <= left) (left -= url.length), kept.push(url)
+    const kept = item.images.filter(url => fits(url.length))
     if (kept.length === item.images.length) continue
-    const { images: _all, ...rest } = item
     out ??= [...items]
-    out[i] = { ...rest, ...(kept.length > 0 ? { images: kept } : {}), imagesOmitted: (item.imagesOmitted ?? 0) + item.images.length - kept.length }
+    out[i] = withKeptImages(item, kept)
   }
   return out ?? items
 }
@@ -305,6 +208,8 @@ interface Folded {
   to: number
   items: ThreadItem[]
   calls: TaskCall[]
+  /** A later image may reduce the visible budget at or after this row. */
+  firstImage?: number
 }
 
 const NOTHING_FOLDED: Folded = { to: 0, items: [], calls: [] }
@@ -315,7 +220,8 @@ const NOTHING_FOLDED: Folded = { to: 0, items: [], calls: [] }
  */
 const parsedThreads = new Map<
   string,
-  { size: number; ino: number; parse: ThreadParser; record: ThreadRecord; folded: Folded }
+  { size: number; dev: number; ino: number; parse: ThreadParser; home: string; record: ThreadRecord; fallback?: ThreadRecord;
+    folded?: Folded; foldedDigest?: string; checkpoint?: ThreadCheckpoint }
 >()
 
 /** The calls that did not fail. */
@@ -339,7 +245,10 @@ function foldLines(folded: Folded, lines: RecordLine[], end: number, parse: Thre
   const turn = lastTurnStart(lines, parse)
   folded.to = turn === null ? end : lines[turn]!.offset
   const parsed = parse(turn === null ? lines : lines.slice(0, turn), path)
-  for (const item of parsed.items) folded.items.push(item)
+  for (const item of parsed.items) {
+    if (folded.firstImage === undefined && item.kind === 'user' && item.images?.length) folded.firstImage = folded.items.length
+    folded.items.push(item)
+  }
   folded.items = boundImages(folded.items)
   folded.calls = succeeded([...folded.calls, ...parsed.taskCalls], new Set(parsed.failedCalls))
   return turn ?? lines.length
@@ -392,14 +301,10 @@ async function foldCompressed(path: string, parse: ThreadParser): Promise<{ fold
 }
 
 /**
- * Read only: the thread of the record at `path`, the whole of it, and the task list its calls leave; null when it is
- * gone. All but its live window (its last THREAD_TAIL_BYTES to THREAD_LIVE_MAX_BYTES) is folded once (foldForward) and
- * kept, so a read parses only the window and what the record gained. A compressed record (isCompressedRecord) is never
- * written again: it is decompressed and folded whole (foldCompressed), once while its file is unchanged. The queued
- * messages and the folders macOS kept its tools from since Chad's last message (as `home` writes them) are the
- * window's. A record whose size and mtime are unchanged since its last read returns that read without reading it again.
- * Reads of one record run one at a time, so a read that comes while a large record is folded waits and keeps that fold
- * rather than folding it again.
+ * Read the whole thread and its task list, or null when its record is gone. Stateful parsers advance from the last
+ * complete line after verifying the earlier bytes. Other parsers can reuse their verified fold and parse the live
+ * window. Compressed records stream through the parser. An unchanged revision returns the cached view without
+ * reading its lines. Reads of the same record run in order so concurrent requests share the checkpoint.
  */
 export function readThreadRecord(path: string, parse: ThreadParser, home: string = homedir()): Promise<ThreadRecord | null> {
   const read = (reading.get(path) ?? Promise.resolve(null)).catch(() => null).then(() => readOnce(path, parse, home))
@@ -415,7 +320,7 @@ export function readThreadRecord(path: string, parse: ThreadParser, home: string
 const reading = new Map<string, Promise<ThreadRecord | null>>()
 
 async function readOnce(path: string, parse: ThreadParser, home: string): Promise<ThreadRecord | null> {
-  let info
+  let info: Stats
   try {
     info = await stat(path)
   } catch (err) {
@@ -423,39 +328,103 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
     parsedThreads.delete(path)
     return null
   }
-  const { size, ino } = info
+  const { size, dev, ino } = info
   const revision = revisionOf(info)
   const cached = parsedThreads.get(path)
   parsedThreads.delete(path)
-  if (cached && revisions.get(cached.record) === revision && cached.parse === parse) {
+  const sameSource = cached?.parse === parse && cached.home === home && cached.dev === dev && cached.ino === ino
+  if (sameSource && revisions.get(cached.record) === revision) {
     parsedThreads.set(path, cached)
     return cached.record
   }
+  type CachedState = { fallback?: ThreadRecord; folded?: Folded; foldedDigest?: string; checkpoint?: ThreadCheckpoint }
+  function save(record: ThreadRecord, state: CachedState, at: Stats, verified?: string) {
+    if (verified) revisions.set(record, verified)
+    parsedThreads.set(path, { size: at.size, dev: at.dev, ino: at.ino, parse, home, record, ...state })
+    if (parsedThreads.size > THREAD_CACHE_MAX) parsedThreads.delete(parsedThreads.keys().next().value!)
+    return record
+  }
+  async function keep(record: ThreadRecord, state: CachedState, at = info) {
+    // A write during parsing makes the next call reconcile. Keep showing the last coherent view if there is one.
+    const readRevision = revisionOf(at)
+    if (await recordRevision(path) === readRevision) {
+      return save(record, state, at, readRevision)
+    } else if (sameSource && revisions.has(cached.record)) return cached.record
+    return record
+  }
+  const compressed = isCompressedRecord(path)
+  if (parse.incremental) {
+    if (compressed) {
+      const record = await readIncrementalCompressed(path, parse.incremental, home)
+      return record && keep(record, {})
+    }
+    const handle = await openRecord(path)
+    if (!handle) return null
+    try {
+      const at = await handle.stat()
+      const previous = sameSource && cached.dev === at.dev && cached.ino === at.ino && cached.checkpoint &&
+        { checkpoint: cached.checkpoint, record: cached.record }
+      const result = await readIncrementalRecord(handle, at, parse.incremental, home, previous || undefined)
+      const coherent = sameSource ? cached.fallback ?? (revisions.has(cached.record) ? cached.record : null) : null
+      // A raced read may mutate its parser checkpoint. Keep the last verified view separately, even
+      // when a partial final line or a rewrite leaves no checkpoint safe to advance.
+      const retry = () => {
+        if (result?.checkpoint) save(result.record, { checkpoint: result.checkpoint, fallback: coherent ?? undefined }, at)
+        else if (coherent) save(coherent, {}, at)
+        return coherent
+      }
+      if (!result) return retry()
+      const state = { checkpoint: result.checkpoint }
+      const captured = revisionOf(at)
+      const current = await stat(path).catch(() => undefined)
+      if (!current) return retry()
+      const currentRevision = revisionOf(current)
+      if (currentRevision === captured) return save(result.record, state, at, captured)
+      if (current.dev !== at.dev || current.ino !== at.ino || current.size <= at.size) return retry()
+      // Growth alone proves nothing. Re-read the exact snapshot before publishing it at its captured revision.
+      if ((await verifiedBytes(handle, at.size))?.digest('hex') !== result.digest) return retry()
+      if (await recordRevision(path) === currentRevision) return save(result.record, state, at, captured)
+      // The verification itself raced another change. Keep one candidate for the next digest check, unstamped.
+      return retry()
+    } finally {
+      await handle.close()
+    }
+  }
   let read: { folded: Folded; live: RecordLine[] } | null
-  if (isCompressedRecord(path)) read = await foldCompressed(path, parse)
+  let foldedDigest: string | undefined
+  let stableItems = 0
+  if (compressed) read = await foldCompressed(path, parse)
   else {
-    // Only the same file, grown, keeps what was folded: one replaced or rewritten in place (no larger) is read anew.
-    const kept = cached?.parse === parse && cached.ino === ino && size > cached.size ? cached.folded : NOTHING_FOLDED
-    const folded = await foldForward(path, parse, size, kept)
-    const live = folded && (await readLinesFrom(path, folded.to, Infinity, true))
-    read = folded && live && { folded, live: live.lines }
+    const handle = await openRecord(path)
+    if (!handle) return null
+    try {
+      const old = sameSource && size > cached.size ? cached.folded : undefined
+      let kept = NOTHING_FOLDED
+      if (old?.to && cached?.foldedDigest && cached.foldedDigest === (await verifiedBytes(handle, old.to))?.digest('hex')) {
+        kept = old
+        stableItems = old.firstImage ?? old.items.length
+      }
+      const folded = await foldForward(path, parse, size, kept)
+      const live = folded && (await readLinesFrom(path, folded.to, Infinity, true))
+      read = folded && live && { folded, live: live.lines }
+      if (folded?.to) foldedDigest = folded === kept ? cached?.foldedDigest : (await verifiedBytes(handle, folded.to))?.digest('hex')
+    } finally {
+      await handle.close()
+    }
   }
   if (!read) return null
   const { folded } = read
   const parsed = parse(read.live, path)
   const failed = new Set(parsed.failedCalls)
   const items = boundImages([...folded.items, ...parsed.items])
+  if (cached && stableItems) rememberThreadPrefix(cached.record.thread.items, items, stableItems)
   const thread: Thread = { items, ...(parsed.waiting?.length ? { waiting: parsed.waiting } : {}), ...(parsed.ask ? { ask: parsed.ask } : {}) }
   const tasks = replayTasks([...succeeded(folded.calls, failed), ...succeeded(parsed.taskCalls, failed)])
   const blocked = blockedFolders(parsed.toolOutputs ?? [], home)
   const record: ThreadRecord = { thread, tasks, ...(blocked.length > 0 ? { blockedFolders: blocked } : {}) }
   if (parsed.completedTurnId) record.completedTurnId = parsed.completedTurnId
   if (parsed.answerComplete !== undefined) record.answerComplete = parsed.answerComplete
-  // A write during parsing leaves the snapshot unstamped and makes the next call read it again.
-  if (await recordRevision(path) === revision) revisions.set(record, revision)
-  parsedThreads.set(path, { size, ino, parse, record, folded })
-  if (parsedThreads.size > THREAD_CACHE_MAX) parsedThreads.delete(parsedThreads.keys().next().value!)
-  return record
+  return keep(record, { folded, foldedDigest })
 }
 
 /** Read only: the thread of the record at `path` (readThreadRecord's), or null when it is gone. */

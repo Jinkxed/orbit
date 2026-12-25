@@ -7,9 +7,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { boardRows } from '../../src/main/outside/file'
 import { SessionWatcher } from '../../src/main/outside/watcher'
 import { FakeAdapter } from '../../src/main/providers/fake'
-import { boardReader, rowChanges } from '../../src/main/rowChanges'
-import { openDb } from '../../src/main/store/db'
-import { upsertExternalSession } from '../../src/main/store/external'
+import { boardReader, relinkedRows, rowChanges } from '../../src/main/rowChanges'
+import { setNativeRef } from '../../src/main/store/runs'
+import { openDb, transaction } from '../../src/main/store/db'
+import { onCoveredRow, upsertExternalSession } from '../../src/main/store/external'
 import { setWorkFolder } from '../../src/main/store/workFolders'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { throttleChanges } from '../../src/main/throttle'
@@ -43,6 +44,36 @@ function populate(count: number) {
     INSERT INTO shift_items (id, task, folder, source_run_id, position)
     SELECT id, 'Sample', '/sample', id, started_at FROM runs WHERE provider = 'codex'`)
 }
+
+it('binds the provider id by key, including replaced cards and children of either ref', () => {
+  populate(20_000)
+  const parent = boardRun(db)
+  const child = boardRun(db)
+  db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run('claude:before', child.id)
+  const replaced = upsertExternalSession(db, outsideSession({ nativeRef: 'after' }))
+  const outside = upsertExternalSession(db, outsideSession({ parentRef: 'after' }))
+  const removed = vi.fn()
+  onCoveredRow(db, removed)
+  setNativeRef(db, parent.id, 'before')
+  expect(() => transaction(db, () => {
+    setNativeRef(db, parent.id, 'after')
+    throw new Error('rollback')
+  })).toThrow('rollback')
+  expect(removed).not.toHaveBeenCalled()
+  setNativeRef(db, parent.id, 'after')
+  expect(removed).toHaveBeenCalledExactlyOnceWith(replaced.id)
+  const queried = vi.spyOn(StatementSync.prototype, 'all')
+  const dot = vi.fn(() => null)
+  try {
+    const rows = relinkedRows(db, parent.id, 'before', dot)
+    expect(rows.runs).toEqual(new Set([parent.id, child.id]))
+    expect(rows.outside).toEqual(new Set([outside.id]))
+    expect(queried.mock.results.flatMap(result => result.value)).toHaveLength(3)
+    expect(dot).not.toHaveBeenCalled()
+  } finally {
+    queried.mockRestore()
+  }
+})
 
 it.each(['usage', 'subagent'])('one %s update reads a fixed number of statements and rows with a small and large board', async (what) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

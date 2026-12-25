@@ -9,7 +9,7 @@ import { QUESTION_METHOD, requestKey } from '../providers/codex/requests'
 import { DeliveryCancelledError, type DeliveryGuard } from '../providers/types'
 import { getSetting } from '../store/settings'
 import { stmt } from '../store/db'
-import { listOpenPendingForRun, openDelivery } from '../store/runs'
+import { hasUncertainDelivery, listOpenPendingForRun, USER_EVENTS, USER_MESSAGE } from '../store/runs'
 import type { MobileDeps } from './run'
 
 export const controlActions: ReadonlySet<unknown> = new Set(['sessionSetting', 'queue', 'steer', 'stop', 'allowOnce', 'denyRequest', 'answer'])
@@ -48,30 +48,35 @@ type PromptBody =
   | { kind: 'question'; questions: Question[] }
 export type MobilePrompt = PromptBody & { generation: string }
 
+const currentEvent = "json_extract(payload, '$.historical') IS NULL"
+const latestTurnEvent = (type: string, columns = 'seq') => `SELECT ${columns} FROM events WHERE run_id = ?1 AND type = '${type}'
+  AND ${currentEvent} ORDER BY seq DESC LIMIT 1`
+const laterFailure = `EXISTS (SELECT 1 FROM events WHERE run_id = ?1 AND type = 'run.failed' AND seq > turn.start AND ${currentEvent})`
+const laterSend = `EXISTS (SELECT 1 FROM ${USER_EVENTS} WHERE run_id = ?1 AND ${USER_MESSAGE} AND seq > turn.start AND ${currentEvent}
+  AND json_extract(payload, '$.steer') IS NULL)`
+
 function turnEvents(db: DatabaseSync, id: string) {
-  const latest = (type: string) => stmt(db, `SELECT seq, payload FROM events WHERE run_id = ? AND type = ?
-    AND json_extract(payload, '$.historical') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, type)
-  const started = latest('turn.started')
-  const ended = latest('turn.completed')
-  const failed = latest('run.failed')
-  const user = stmt(db, `SELECT seq FROM events WHERE run_id = ? AND type = 'message'
-    AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.historical') IS NULL
-    AND json_extract(payload, '$.steer') IS NULL ORDER BY seq DESC LIMIT 1`).get(id)
-  return { start: Number(started?.seq ?? 0), end: Number(ended?.seq ?? 0), failed: Number(failed?.seq ?? 0),
-    sent: Number(user?.seq ?? 0), turnId: started ? JSON.parse(String(started.payload)).turnId as unknown : undefined }
+  const row = stmt(db, `SELECT turn.start, (${latestTurnEvent('turn.completed')}) AS end,
+    ${laterFailure} AS failed, ${laterSend} AS sent, turn.turn_id
+    FROM (${latestTurnEvent('turn.started', "seq AS start, json_extract(payload, '$.turnId') AS turn_id")}) turn`).get(id)
+  return row ? { start: Number(row.start), end: Number(row.end ?? 0), failed: !!row.failed, sent: !!row.sent, turnId: row.turn_id }
+    : { start: 0, end: 0, failed: false, sent: false, turnId: undefined }
 }
 
-export function mobileTurn(deps: MobileDeps, run: Run, queued: boolean, waits: boolean) {
-  if (run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id) || openDelivery(deps.db, run.id)) return
+export function mobileTurn(deps: MobileDeps, run: Run, action?: 'queue' | 'steer' | 'stop') {
+  if (run.status !== 'running' || deps.supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(deps.db, run.id)) return
   const { start, end, failed, sent, turnId } = turnEvents(deps.db, run.id)
-  if (start <= Math.max(end, failed) || start < sent) return
+  if (start <= end || failed || sent) return
+  const waits = action !== 'stop' && !!listOpenPendingForRun(deps.db, run.id).length
+  const queued = !!queuedFor(deps.db, run.id)
   const codexTurn = run.provider === 'codex' && typeof turnId === 'string' && turnId ? turnId : undefined
   // The Codex adapter can verify the named turn at the native write. Desktop send can fall back to a new turn.
-  const steer = !waits && !!codexTurn && deps.steer?.current(run.id, run.nativeRef!, codexTurn) === true
+  const steer = (action === undefined || action === 'steer') && !waits && !!codexTurn && deps.steer?.current(run.id, run.nativeRef!, codexTurn) === true
   const liveStop = deps.supervisor.interruptCurrentTurn ? deps.supervisor.currentStopTurn?.(run.id, run.nativeRef!) : undefined
   const stopTurn = liveStop === turnId ? liveStop : undefined
   return { start, codexTurn, stopTurn, wire: {
-    generation: digest([run.id, run.nativeRef, start, stopTurn]), queue: !!deps.supervisor.heldFor && !queued && !waits,
+    generation: digest([run.id, run.nativeRef, run.folder, deps.controlRevision?.(), start, stopTurn]),
+    queue: !!deps.supervisor.heldFor && !queued && !waits && queueRoom(deps.db),
     steer, stop: !!stopTurn, queued,
   } }
 }
@@ -123,7 +128,7 @@ export function mobilePrompt(deps: MobileDeps, run: Run) {
   const live = provider?.currentRequest(run.id, pending.providerRequestId)
   const prompt: unknown = live?.request
   if (!live || !isRecord(prompt)) return
-  if (run.provider !== 'claude' && (start <= Math.max(end, failed) || start < sent || Number(event.seq) <= start)) return
+  if (run.provider !== 'claude' && (start <= end || failed || sent || Number(event.seq) <= start)) return
   if (run.provider === 'codex' && (!isRecord(prompt.params) || !turnId || prompt.params.turnId !== turnId ||
       prompt.params.threadId !== run.nativeRef || requestKey(prompt.params) !== pending.providerRequestId)) return
   if (run.provider === 'gemini' && (!isRecord(prompt.params) || prompt.params.sessionId !== run.nativeRef)) return
@@ -176,15 +181,26 @@ interface QueuedFollowUp {
   receipt: string
   start: number
   deadline: number
+  sending: boolean
   wake(): void
 }
 interface Queue {
   waiting: Map<string, QueuedFollowUp>
+  slots: Set<QueuedFollowUp>
   alarm?: NodeJS.Timeout
   at?: number
 }
 const queues = new WeakMap<DatabaseSync, Queue>()
 export const queuedFor = (db: DatabaseSync, runId: string) => queues.get(db)?.waiting.get(runId)?.receipt
+const queueRoom = (db: DatabaseSync) => (queues.get(db)?.slots.size ?? 0) < 8
+
+function queuedTurn(db: DatabaseSync, runId: string, idle: boolean) {
+  // While waiting, a newer user message invalidates the queue. During release the
+  // supervisor records this very follow-up before the native-write guard runs.
+  return stmt(db, `SELECT turn.start, (${latestTurnEvent('turn.completed')}) AS end, ${laterFailure} AS failed,
+    CASE WHEN ?2 THEN ${laterSend} ELSE 0 END AS sent FROM (${latestTurnEvent('turn.started', 'seq AS start')}) turn`)
+    .get(runId, Number(idle))
+}
 
 // One expiry alarm per host. Normal progress comes from named run changes.
 function arm(queue: Queue) {
@@ -216,6 +232,7 @@ export function dropQueuedFollowUp(db: DatabaseSync, runId: string, start: numbe
   const dropped = stmt(db, "UPDATE mobile_receipts SET status = 'dropped' WHERE id = ? AND status = 'queued'").run(queued.receipt)
   if (dropped.changes) {
     queue.waiting.delete(runId)
+    if (!queued.sending) queue.slots.delete(queued)
     arm(queue)
   }
 }
@@ -227,14 +244,13 @@ export function dropWaitingFollowUps(db: DatabaseSync) {
 export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, start: number,
   active: () => boolean, current: () => Run | undefined, send: (run: Run, guard: DeliveryGuard) => Promise<boolean>) {
   const { db, supervisor } = deps
-  const queue: Queue = queues.get(db) ?? { waiting: new Map() }
+  const queue: Queue = queues.get(db) ?? { waiting: new Map(), slots: new Set() }
   queues.set(db, queue)
   const { waiting } = queue
   const deadline = Date.now() + 30 * 60_000
   let scheduled = false
-  let sending = false
-  const entry = { receipt, start, deadline, wake() {
-    if (scheduled || sending) return
+  const entry = { receipt, start, deadline, sending: false, wake() {
+    if (scheduled || entry.sending) return
     scheduled = true
     setImmediate(() => {
       scheduled = false
@@ -243,6 +259,7 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
   } }
   const update = (status: string) => stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, receipt)
   const finish = (status?: string) => {
+    queue.slots.delete(entry)
     if (waiting.get(runId) !== entry) return
     waiting.delete(runId)
     arm(queue)
@@ -253,18 +270,20 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
     try {
       const run = current()
       if (!run || Date.now() >= deadline) return finish('dropped')
-      const events = turnEvents(db, runId)
-      if (events.start !== start || events.sent > start || events.failed > start ||
+      const events = queuedTurn(db, runId, true)
+      if (events?.start !== start || events.sent || events.failed ||
           (run.status !== 'running' && run.status !== 'idle')) return finish('dropped')
-      if (run.status !== 'idle' || events.end <= start || supervisor.folderChangeBusy(runId) ||
-          openDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) return
-      sending = true
+      if (run.status !== 'idle' || Number(events.end) <= start || supervisor.folderChangeBusy(runId) ||
+          hasUncertainDelivery(db, runId) || listOpenPendingForRun(db, runId).length || supervisor.heldFor?.(runId).length) return
+      entry.sending = true
       entry.deadline = Infinity
       arm(queue)
       const guard: DeliveryGuard = dispatch => {
-        if (waiting.get(runId) !== entry || Date.now() >= deadline || !current()) throw new DeliveryCancelledError('Queued follow-up expired or access changed')
-        const latest = turnEvents(db, runId)
-        if (latest.start !== start || latest.end !== events.end || listOpenPendingForRun(db, runId).length) {
+        const next = waiting.get(runId) === entry && Date.now() < deadline ? current() : undefined
+        if (!next) throw new DeliveryCancelledError('Queued follow-up expired or access changed')
+        const latest = queuedTurn(db, runId, next.status === 'idle')
+        if (latest?.start !== start || latest.end !== events.end || latest.failed || latest.sent ||
+            hasUncertainDelivery(db, runId) || listOpenPendingForRun(db, runId).length) {
           throw new DeliveryCancelledError('Queued follow-up no longer available')
         }
         // The adapter calls the guard with true immediately before writing. Until then a
@@ -277,6 +296,7 @@ export function queueFollowUp(deps: MobileDeps, runId: string, receipt: string, 
     }
   }
   waiting.set(runId, entry)
+  queue.slots.add(entry)
   arm(queue)
   entry.wake() // Check once after registration in case completion raced the enqueue.
 }

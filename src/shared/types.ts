@@ -75,7 +75,7 @@ export type ChangeEvent =
    * `sent` the text delivered (every held message, joined as one reply).
    */
   | { kind: 'mcpProgress'; runId: string }
-  | { kind: 'thread'; key: string; movedTo?: SessionRef; sent?: string; replyError?: string }
+  | { kind: 'thread'; key: string; firstOutput?: true; movedTo?: SessionRef; sent?: string; replyError?: string }
   /** The shell commands Chad ran in a session's thread view (`!cmd`) changed. Output-only updates include just the running commands. */
   | { kind: 'shells'; key: string; shells: ShellRun[]; outputOnly?: boolean }
   /** A session's terminals changed (one opened or ended, or became busy or idle): `terminals` is them all now, by session key. */
@@ -767,15 +767,16 @@ export type NormalizedEvent = (
    * is the run's first message, or no provider session holds it); 'none', not at all (no session holds the earlier
    * turns it follows), so only Dismiss is offered. `messageSeq`: the recorded message it is about, which Send again sends
    * (absent only on events stored before deliveries named theirs: the run's last user message before it).
+   * savedForRetry marks a confirmed unsent composer handoff. It survives later messages until explicitly resolved.
    */
-  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number }
+  | { type: 'delivery.uncertain'; text: string; resend?: 'fresh' | 'none'; messageSeq?: number; savedForRetry?: true }
   /**
    * After a restart: the provider's record of the session as Orbit found it, stored when it is missing or
    * unreadable, and when it is found again after either.
    */
   | { type: 'recovery.record'; record: RecoveryRecord }
   /** Chad resolved an uncertain delivery (sent it again or dismissed it). */
-  | { type: 'delivery.resolved' }
+  | { type: 'delivery.resolved'; savedMessageSeq?: number }
   /**
    * Chad continued a filed outside session in Orbit: from here Orbit drives it. model is the one it continues on;
    * defaultModel when the outside session's model was unknown and the provider's default was used.

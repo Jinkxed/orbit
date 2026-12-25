@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { CodexAdapter, SHELL_KEY_STALE, TERMINAL_ROOTS } from '../../../src/main/providers/codex/adapter'
+import * as serverHelpers from '../../../src/main/providers/codex/server'
 import { KEEPER_ANSWER_MS } from '../../../src/main/keeper/trust'
 import { CODEX_DISPOSE_MS, QUIT_LET_GO_MS } from '../../../src/main/providers/types'
 import { codexOrbitsDir, orbitRunning } from '../../../src/main/keeper/codexWatch'
@@ -39,6 +40,7 @@ import { fakeCodexBin } from '../../fixtures/nodeLauncher'
 import { ps } from '../../../src/main/outside/liveness'
 import * as detached from '../../../src/main/detached'
 import { letRunsGo } from '../../../src/main/supervisor'
+import { deferred } from '../../deferred'
 
 const FAKE = fakeCodexBin()
 const ARGS = ['app-server', '--enable', 'default_mode_request_user_input']
@@ -119,13 +121,21 @@ describe('ensureCodexServer', () => {
       fixtureDir = shortOrbitHome()
       const source = join(fixtureDir, 'codex.c')
       // Build a native launcher once so each test can replace a real executable at the same path.
-      writeFileSync(source, `
+      writeFileSync(source, String.raw`
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    const char *launchLog = getenv("ORBIT_TEST_CODEX_LAUNCH_LOG");
+    if (launchLog) {
+        FILE *log = fopen(launchLog, "a");
+        if (log) {
+            fprintf(log, "%s\n", argc >= 2 ? argv[1] : "unknown");
+            fclose(log);
+        }
+    }
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         puts("codex-cli 1.0.0");
         return 0;
@@ -156,7 +166,7 @@ int main(int argc, char **argv) {
 
     it('reuses the server when the executable identity is unchanged', async () => {
       const first = await ensureNative()
-      expect(first.binIdentity).toBe(binIdentity(bin()))
+      expect(first.binIdentity).toBe(await binIdentity(bin()))
       expect(first.binIdentity).toBeTruthy()
       expect(readCodexServerRecord()).toEqual(first)
       await expect(ensureNative()).resolves.toEqual(first)
@@ -172,7 +182,7 @@ int main(int argc, char **argv) {
       expect(replaced.version).toBe(first.version)
       expect(replaced.pid).not.toBe(first.pid)
       expect(alive(first.pid)).toBe(false)
-      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+      expect(replaced.binIdentity).toBe(await binIdentity(bin()))
       expect(replaced.binIdentity).not.toBe(first.binIdentity)
       expect(readCodexServerRecord()).toEqual(replaced)
     })
@@ -194,7 +204,7 @@ int main(int argc, char **argv) {
       const replaced = await ensureNative()
       expect(replaced.pid).not.toBe(first.pid)
       expect(alive(first.pid)).toBe(false)
-      expect(replaced.binIdentity).toBe(binIdentity(bin()))
+      expect(replaced.binIdentity).toBe(await binIdentity(bin()))
     })
 
     it('refreshes a live adapter before the next idle resume, preserving another launch in progress', async () => {
@@ -220,9 +230,64 @@ int main(int argc, char **argv) {
         started.add(next.pid)
         expect(adapter.connectionGen).toBe(2)
         expect(next.pid).not.toBe(first.pid)
-        expect(next.binIdentity).toBe(binIdentity(bin()))
+        expect(next.binIdentity).toBe(await binIdentity(bin()))
         expect(alive(first.pid)).toBe(false)
       } finally {
+        await adapter.dispose()
+      }
+    })
+
+    it('shares concurrent warm binary reads and rechecks a launch that pins the connection while the read is out', async () => {
+      const log = join(home, 'launches')
+      let pinned = false
+      const adapter = new CodexAdapter({
+        injectSkills: noSkills, binPath: bin(), env: { ORBIT_TEST_FAKE_CODEX: FAKE, ORBIT_TEST_CODEX_LAUNCH_LOG: log },
+        launchPending: () => pinned,
+      })
+      const cfg = { runId: 'r', nativeRef: 'thread-r', folder: home, model: 'test', permissionProfile: 'auto' as const }
+      const check = serverHelpers.binIdentity
+      const identity = vi.spyOn(serverHelpers, 'binIdentity')
+      const launches = () => readFileSync(log, 'utf8').trim().split('\n')
+      const release = deferred()
+      try {
+        await adapter.resume(cfg)
+        await adapter.call('fake/log', {})
+        const first = readCodexServerRecord()!
+        started.add(first.pid)
+        expect(launches()).toEqual(['--version', 'app-server'])
+        expect(identity).not.toHaveBeenCalled()
+
+        await adapter.resume(cfg)
+        expect(identity).toHaveBeenCalledTimes(1)
+        expect(launches()).toEqual(['--version', 'app-server'])
+
+        const entered = deferred()
+        identity.mockImplementationOnce(async (path) => {
+          entered.resolve()
+          await release.promise
+          return check(path)
+        })
+        const warm = Promise.all([adapter.resume(cfg), adapter.resume(cfg)])
+        await entered.promise
+        expect(identity).toHaveBeenCalledTimes(2)
+        pinned = true
+        replaceBinary()
+        release.resolve()
+        await warm
+        expect(readCodexServerRecord()?.pid).toBe(first.pid)
+        expect(launches()).toEqual(['--version', 'app-server'])
+
+        pinned = false
+        await adapter.resume(cfg)
+        const next = readCodexServerRecord()!
+        started.add(next.pid)
+        expect(identity).toHaveBeenCalledTimes(3)
+        expect(next.pid).not.toBe(first.pid)
+        expect(next.binIdentity).toBe(await check(bin()))
+        expect(launches()).toEqual(['--version', 'app-server', '--version', 'app-server'])
+      } finally {
+        release.resolve()
+        identity.mockRestore()
         await adapter.dispose()
       }
     })
@@ -301,7 +366,7 @@ int main(int argc, char **argv) {
         expect(next.pid).not.toBe(first.pid)
         expect(alive(first.pid)).toBe(false)
         expect(existsSync(socket)).toBe(false)
-        expect(next.binIdentity).toBe(binIdentity(bin()))
+        expect(next.binIdentity).toBe(await binIdentity(bin()))
         await joinThread(socketOf(await adapter.sharedResumeCommand(threadId)))
       } finally {
         await adapter.dispose()
@@ -539,13 +604,13 @@ int main(int argc, char **argv) {
       const bin = join(home, 'codex')
       writeFileSync(bin, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 1, 2, 3]))
       utimesSync(bin, NPM_TIME, NPM_TIME)
-      const before = binIdentity(bin)
+      const before = await binIdentity(bin)
       expect(before).not.toBe('')
       writeFileSync(bin, readFileSync(bin))
       utimesSync(bin, NPM_TIME, NPM_TIME)
-      expect(binIdentity(bin)).not.toBe(before)
+      expect(await binIdentity(bin)).not.toBe(before)
       writeFileSync(bin, '#!/bin/sh\nexec codex "$@"\n')
-      expect(binIdentity(bin)).toBe('')
+      expect(await binIdentity(bin)).toBe('')
     })
   })
 

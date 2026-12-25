@@ -56,7 +56,8 @@ export const toollessAgentMarkdown = (name: string): string =>
 
 /**
  * Tool-less sessions on agy 1.5.22 offer plan, grill-me and learn. On 1.6.0 they offer plan, learn and usage
- * (token and quota display). Both sets were checked live. Any other command means agy fell
+ * (token and quota display). On 1.6.4 the exact set below adds conversation compaction. Each was
+ * checked against the default agent. Any other command means agy fell
  * back to a wider agent, so the session fails closed; an agy update that changes this set fails loudly.
  */
 export const TOOLLESS_AGENT_COMMANDS: readonly string[] = ['plan', 'grill-me', 'learn', 'usage']
@@ -68,9 +69,12 @@ export const TOOLLESS_AGENT_COMMANDS: readonly string[] = ['plan', 'grill-me', '
  */
 export const AGENT_CHECK_MS = 5_000
 
-/** The first command a commands report offers that a tool-less agent does not, if any. */
-const widerCommand = (update: SessionUpdate): string | undefined =>
-  (update.availableCommands ?? []).map((c) => c.name).find((c): c is string => typeof c === 'string' && !TOOLLESS_AGENT_COMMANDS.includes(c))
+const withCompaction = ['compact', 'learn', 'plan', 'usage']
+function widerCommand(update: SessionUpdate): string | undefined {
+  const names = (update.availableCommands ?? []).map(c => c.name)
+  if (names.length === withCompaction.length && withCompaction.every(name => names.includes(name))) return
+  return names.find((name): name is string => typeof name === 'string' && !TOOLLESS_AGENT_COMMANDS.includes(name))
+}
 
 /**
  * Holds one tool-less session to the tool-less agent: every commands report must offer only that agent's commands (a

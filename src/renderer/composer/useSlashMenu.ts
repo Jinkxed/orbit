@@ -1,4 +1,4 @@
-import { createContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createContext, startTransition, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent, RefObject, SyntheticEvent } from 'react'
 import { commandCall, filterCommands, SOURCE_LABEL } from '../../shared/commands'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../shared/commands'
@@ -80,7 +80,6 @@ interface MenuRow {
 
 /** A target's list as fetched, kept by the target it is for, when, and why it failed (then it holds nothing). */
 interface Loaded<T> {
-  key: string
   value: T
   error: string | null
   at: number
@@ -113,13 +112,27 @@ export function triggerAt(text: string, caret: number): Trigger | null {
 
 /** The files matching what was typed after `@`, case-insensitive: names that start with it, then names, then paths that contain it. */
 export function filterFiles(query: string, files: readonly string[]): string[] {
+  return rankFiles(query, files)
+}
+
+interface IndexedFile {
+  path: string
+  lower: string
+  base: string
+}
+
+function indexFile(path: string): IndexedFile {
+  const lower = path.toLowerCase()
+  return { path, lower, base: basename(lower) }
+}
+
+function rankFiles(query: string, files: readonly (string | IndexedFile)[]): string[] {
   const q = query.toLowerCase()
-  if (!q) return files.slice(0, FILE_ROWS)
+  if (!q) return files.slice(0, FILE_ROWS).map((file) => typeof file === 'string' ? file : file.path)
   const ranked: string[][] = [[], [], []]
-  for (const path of files) {
-    const lower = path.toLowerCase()
+  for (const file of files) {
+    const { path, lower, base } = typeof file === 'string' ? indexFile(file) : file
     if (!lower.includes(q)) continue
-    const base = basename(lower)
     const matches = ranked[base.startsWith(q) ? 0 : base.includes(q) ? 1 : 2]!
     if (matches.length < FILE_ROWS) matches.push(path)
     // Only a full set of prefix matches is final. A later name outranks any directory hit.
@@ -164,28 +177,33 @@ function useTargetList<T>(
   target: CommandTarget | null,
   targetKey: string | null,
   mounted: RefObject<boolean>,
+  source: object,
   freshMs = 0,
 ) {
-  const [loaded, setLoaded] = useState<Loaded<T> | null>(null)
-  const latest = useRef({ target, targetKey, fetch })
-  latest.current = { target, targetKey, fetch }
-  const inflight = useRef<{ key: string; promise: Promise<Loaded<T>> } | null>(null)
-  const load = (key: string, fetch = latest.current.fetch): Promise<Loaded<T>> => {
-    if (inflight.current?.key === key) return inflight.current.promise
-    if (loaded?.key === key && !loaded.error && Date.now() - loaded.at < freshMs) return Promise.resolve(loaded)
-    const promise = fetch(latest.current.target!).then(
-      (value): Loaded<T> => ({ key, value, error: null, at: Date.now() }),
-      (err: unknown): Loaded<T> => ({ key, value: empty, error: errorMessage(err), at: Date.now() }),
+  const scope = useMemo(() => ({}), [targetKey, source])
+  const [loaded, setLoaded] = useState<(Loaded<T> & { scope: object }) | null>(null)
+  const latest = useRef({ target, scope, fetch })
+  latest.current = { target, scope, fetch }
+  const inflight = useRef<{ scope: object; promise: Promise<Loaded<T>> } | null>(null)
+  const load = (fetch = latest.current.fetch): Promise<Loaded<T>> => {
+    if (latest.current.scope !== scope || !latest.current.target) return Promise.resolve({ value: empty, error: null, at: Date.now() })
+    if (inflight.current?.scope === scope) return inflight.current.promise
+    if (loaded?.scope === scope && !loaded.error && Date.now() - loaded.at < freshMs) return Promise.resolve(loaded)
+    const promise = fetch(latest.current.target).then(
+      (value): Loaded<T> => ({ value, error: null, at: Date.now() }),
+      (err: unknown): Loaded<T> => ({ value: empty, error: errorMessage(err), at: Date.now() }),
     )
-    inflight.current = { key, promise }
+    inflight.current = { scope, promise }
     void promise.then((done) => {
       if (inflight.current?.promise !== promise) return
       inflight.current = null
-      if (mounted.current && latest.current.targetKey === key) setLoaded(done)
+      if (mounted.current && latest.current.scope === scope) {
+        startTransition(() => setLoaded({ ...done, scope }))
+      }
     })
     return promise
   }
-  return { mine: targetKey !== null && loaded?.key === targetKey ? loaded : null, load }
+  return { mine: targetKey !== null && loaded?.scope === scope ? loaded : null, load, scope }
 }
 
 /**
@@ -212,7 +230,7 @@ function useTargetList<T>(
 export function useSlashMenu({ text, setText, target, fileTarget = target, filesVersion = '', fileExtras = NO_EXTRAS, orbit, canSend, list, files }: SlashMenuOptions) {
   const input = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
@@ -230,23 +248,24 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
   const [closedAt, setClosedAt] = useState<string | null>(null)
   if (closedAt !== null && closedAt !== text) setClosedAt(null)
   const targetKey = target ? JSON.stringify(target) : null
-  const fileKey = fileTarget ? `${JSON.stringify(fileTarget)}\n${filesVersion}\n${fileExtras.join('\n')}` : null
+  const fileKey = fileTarget ? JSON.stringify([fileTarget, filesVersion, fileExtras]) : null
   const trigger = closedAt !== text ? triggerAt(text, caret !== null && caret.text === text ? caret.at : text.length) : null
   const showing = trigger && (trigger.kind === '/' ? targetKey : fileKey) !== null ? trigger : null
 
-  const commands = useTargetList(list, NO_COMMANDS, target, targetKey, mounted)
-  const folderFiles = useTargetList((t) => files(t, [...fileExtras]), NO_FILES, fileTarget, fileKey, mounted, FILES_FRESH_MS)
+  const commands = useTargetList(list, NO_COMMANDS, target, targetKey, mounted, list)
+  const folderFiles = useTargetList((t) => files(t, [...fileExtras]), NO_FILES, fileTarget, fileKey, mounted, files, FILES_FRESH_MS)
   const showingKind = showing?.kind ?? null
   useEffect(() => {
+    if (showingKind !== '/' || !targetKey) return
     let closed = false
-    if (showingKind === '/' && targetKey) {
-      void commands.load(targetKey).then(({ value }) => {
-        if (!closed && value.canRefreshPlugins) void commands.load(targetKey, (t) => list(t, true))
-      })
-    }
-    if (showingKind === '@' && fileKey) void folderFiles.load(fileKey)
+    void commands.load().then(({ value }) => {
+      if (!closed && value.canRefreshPlugins) void commands.load((t) => list(t, true))
+    })
     return () => { closed = true }
-  }, [showingKind, targetKey, fileKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showingKind, commands.scope]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (showingKind === '@' && fileKey) void folderFiles.load()
+  }, [showingKind, folderFiles.scope]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = commands.mine
   const fileList = folderFiles.mine
@@ -254,24 +273,28 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
   const whole = showing !== null && showing.leading && text.slice(showing.end).trim() === ''
   const usable = mine && !mine.value.heldElsewhere ? mine.value.commands : null
   const showingQuery = showing?.query ?? ''
-  // Filtering 20,000 paths is the costly part: done again only when the word or the list changes, not on every render
-  // (a row hovered, an arrow key).
+  const indexedFiles = useMemo(() => fileList?.value.files.map(indexFile), [fileList])
   const fileRows = useMemo(
-    () => (showingKind === '@' && fileList ? filterFiles(showingQuery, fileList.value.files).map((path) => fileRow(path, fileList.value.roots ?? [])) : []),
-    [showingKind, showingQuery, fileList],
+    () => (showingKind === '@' && fileList && indexedFiles ? rankFiles(showingQuery, indexedFiles).map((path) => fileRow(path, fileList.value.roots ?? [])) : []),
+    [showingKind, showingQuery, fileList, indexedFiles],
   )
+  const leading = showing?.leading ?? false
+  const commandRows = useMemo(() => {
+    if (showingKind !== '/') return []
+    // Only the leading word can dispatch an Orbit command. Commands marked firstWord cannot be inserted later.
+    const own = orbit.map((o) => o.command)
+    const ownNames = new Set(own.map((c) => c.name))
+    const fits = (c: SlashCommand) => leading ? !ownNames.has(c.name) : !c.firstWord
+    const offered = usable && whole ? merge(own, usable) : (usable ?? []).filter(fits)
+    return filterCommands(showingQuery, offered).map(commandRow)
+  }, [showingKind, showingQuery, leading, orbit, usable, whole])
   let rows: MenuRow[] = []
   let shownList: Loaded<unknown> | null = null
   let truncated = false
   let gone: readonly string[] = []
   let unreadable: readonly string[] = []
   if (showing?.kind === '/') {
-    // As the first word with words after it, never one named like Orbit's own: a send would run Orbit's on the whole box.
-    // Later in a message only what the agent can take up from text: never a command that runs only as the first word.
-    const own = new Set(orbit.map((o) => o.command.name))
-    const fits = (c: SlashCommand) => (showing.leading ? !own.has(c.name) : !c.firstWord)
-    const offered = usable && whole ? merge(orbit.map((o) => o.command), usable) : (usable ?? []).filter(fits)
-    rows = filterCommands(showing.query, offered).map(commandRow)
+    rows = commandRows
     shownList = mine
   } else if (showing?.kind === '@') {
     rows = fileRows
@@ -290,9 +313,12 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
 
   // The row picked out by the arrow keys or the pointer, for the word typed then. New text starts from the row named
   // exactly what is typed, else the first.
+  const pickScope = showing?.kind === '@' ? folderFiles.scope : commands.scope
   const pickKey = showing ? `${showing.kind}${showing.query}` : null
-  const [picked, setPicked] = useState<{ key: string; name: string } | null>(null)
-  const pickedAt = picked !== null && picked.key === pickKey ? rows.findIndex((r) => r.name === picked.name) : -1
+  const lastRows = useRef({ rows, pickScope, text, start: showing?.start, end: showing?.end })
+  lastRows.current = { rows, pickScope, text, start: showing?.start, end: showing?.end }
+  const [picked, setPicked] = useState<{ key: string; name: string; scope: object } | null>(null)
+  const pickedAt = picked !== null && picked.key === pickKey && picked.scope === pickScope ? rows.findIndex((r) => r.name === picked.name) : -1
   const at = pickedAt >= 0 ? pickedAt : Math.max(0, rows.findIndex((r) => r.name === showing?.query))
   const activeName = rows[at]?.name ?? null
 
@@ -305,7 +331,7 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
   const listId = useId()
   const optionId = (index: number) => `${listId}-${index}`
   const setActive = (name: string) => {
-    if (pickKey !== null) setPicked({ key: pickKey, name })
+    if (pickKey !== null) setPicked({ key: pickKey, name, scope: pickScope })
   }
   const close = () => setClosedAt(text)
 
@@ -315,8 +341,8 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
   }
   // Counts every change of the box's text or the target: a decision made at one count is void at any other, even once
   // the text or target is back to what it was.
-  const edits = useRef({ text, targetKey, n: 0 })
-  if (edits.current.text !== text || edits.current.targetKey !== targetKey) edits.current = { text, targetKey, n: edits.current.n + 1 }
+  const edits = useRef({ text, scope: commands.scope, n: 0 })
+  if (edits.current.text !== text || edits.current.scope !== commands.scope) edits.current = { text, scope: commands.scope, n: edits.current.n + 1 }
   // A send waiting on the list to decide, bound to the edit count it was sent at: the same send again meanwhile is
   // ignored, and only the latest decision may act.
   const deciding = useRef<{ edit: number } | null>(null)
@@ -336,7 +362,7 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
     const decision = { edit: edits.current.n }
     deciding.current = decision
     const late = new Promise<null>((r) => setTimeout(() => r(null), LIST_WAIT_MS))
-    void Promise.race([commands.load(targetKey!), late]).then((loaded) => {
+    void Promise.race([commands.load(), late]).then((loaded) => {
       if (deciding.current !== decision) return
       deciding.current = null
       if (!mounted.current || edits.current.n !== decision.edit) return
@@ -353,7 +379,9 @@ export function useSlashMenu({ text, setText, target, fileTarget = target, files
    * or `@path ` in the word's place, the caret after it and its space.
    */
   const onPick = (name: string) => {
-    if (!showing) return
+    const current = lastRows.current
+    if (!mounted.current || !showing || current.pickScope !== pickScope || current.rows !== rows || current.text !== text ||
+      current.start !== showing.start || current.end !== showing.end) return
     const own = showing.kind === '/' && whole ? orbit.find((o) => o.command.name === name) : undefined
     if (own && canSend) return runOwn(own)
     // A path with a space in it is quoted, as Claude Code writes it, so it reads as one.

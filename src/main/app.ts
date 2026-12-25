@@ -71,10 +71,10 @@ import { offUnlessOn } from '../shared/onOff'
 import { REMOTE_CONTROL_KEYS, REMOTE_CONTROL_PROVIDERS, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { CodexRemoteControl } from './providers/codex/remoteControl'
 import { startCheckSweep } from './checkSweep'
-import { broadcast, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
+import { broadcast, firstThreadOutput, forgetThreadUpdates, notifyTodos, onBroadcast, registerIpc, registerModelsIpc, registerNotificationsIpc, registerUpdateIpc, registerUsageIpc, visibilityOnSetting } from './ipc'
 import { Notifications, releaseNotesFile, releaseNotesLoader } from './notifications'
 import { boardRows } from './outside/file'
-import { rowChanges } from './rowChanges'
+import { relinkedRows, rowChanges } from './rowChanges'
 import type { SessionRef } from './store/scans'
 import { boardProjection } from './boardProjection'
 import { codexBinPath } from './providers/codex/binary'
@@ -129,7 +129,7 @@ import { forkTerminalHost } from './terminal/utilityHost'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
 import { pendingClaudeJobs } from './providers/claude/history'
-import { ownRecord } from './store/external'
+import { onCoveredRow, ownRecord } from './store/external'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
 import { createKeychain, keychainService } from './openrouter/keychain'
@@ -827,7 +827,6 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     broadcast(event)
   }
   const { change: queueSessions, include: includeHeartbeat } = throttleChanges((runIds, heartbeatIds) => {
-    // A native ref change can remove an outside card and reparent children on either list.
     // Folder grants can expose worktree badges across both lists, including aliases.
     if (!runIds) publishBoardBatch({ kind: 'outside', pairedWithSessions: true })
     const settledAgentIds = settledAgents.size ? [...settledAgents] : undefined
@@ -840,6 +839,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     board.changed({ kind: 'sessions', runIds: runId === undefined ? undefined : [runId] })
     queueSessions(runId)
   }
+  onCoveredRow(db, id => broadcast({ kind: 'outside', outsideIds: [id] }))
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
   // Todo and shift notifications do not identify every affected check or shift link across the two lists.
   // A check closed (by Tasks, a done session, age, or Chad from a card's checks chip) leaves its session's card: the
@@ -945,8 +945,13 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     { claude, codex, gemini, dot },
     // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
     // whose session now waits on Chad (or works again) moves.
-    (runId, relink) => {
-      throttledSessions(relink ? undefined : runId)
+    (runId, relink, change) => {
+      if (relink) {
+        const rows = relinkedRows(db, runId, change?.prior ?? null, dotParts.board)
+        if (rows.outside.size) broadcast({ kind: 'outside', outsideIds: [...rows.outside] })
+        for (const id of rows.runs) throttledSessions(id)
+      } else throttledSessions(runId)
+      if (change?.firstOutput && inView()) firstThreadOutput(runId, watching)
       turnWaits.changed(runId)
       shifts.sessionsChanged(runId)
     },

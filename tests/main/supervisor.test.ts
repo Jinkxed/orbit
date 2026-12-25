@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import * as fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StatementSync } from 'node:sqlite'
@@ -18,6 +20,7 @@ import {
   CLAUDE_DISPOSE_MARGIN_MS,
   CODEX_DISPOSE_MARGIN_MS,
   CODEX_DISPOSE_MS,
+  MessageNotDispatchedError,
   OLD_WATCHER_STOP_MS,
   QUIT_LET_GO_MS,
   RequestGoneError,
@@ -28,18 +31,29 @@ import { boardLayout, setPinned } from '../../src/main/store/board'
 import { openDb } from '../../src/main/store/db'
 import { runState } from '../../src/shared/runs'
 import {
-  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, runNotices, runTitle, setRunExtraFolders, TOUCH_EVERY_MS,
+  appendEvent, createRun, getPending, getRun, keeperStateStore, listEventsForRun, markOutputSeen, openDeliveryMessage, runNotices, runTitle, setRunExtraFolders, setRunStatus, TOUCH_EVERY_MS,
 } from '../../src/main/store/runs'
 import { letRunsGo, NEVER_STARTED_COMMAND, QUITTING, RECORD_RETRIES, ROUTE_SWITCH_REFUSED, RunSupervisor, STOP_UNDER_WAY, type SupervisorOptions } from '../../src/main/supervisor'
 import type { StoredAttachment } from '../../src/shared/attachments'
 import { catalog, DEFAULT_MODEL, findModel, pickerRows, setDiscovered } from '../../src/shared/models'
 import { msg, typed } from './helpers'
 import { waitUntil } from '../processes'
+import { insertOutbox } from '../../src/main/store/outbox'
 import { deferred } from '../deferred'
 import { markContinuedElsewhere, markFiled, setOwnRecord, trackOrbitSession, upsertExternalSession } from '../../src/main/store/external'
 import type { SlashCommand } from '../../src/shared/commands'
 import { RUN_FOLDERS_DAMAGED } from '../../src/shared/extraFolders'
 import { workNoticeEnabled, type WorkNoticeKey } from '../../src/shared/workNotices'
+
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof fs>()
+  return { ...actual, statSync: vi.fn(actual.statSync) }
+})
+
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof fsp>()
+  return { ...actual, stat: vi.fn(actual.stat), realpath: vi.fn(actual.realpath) }
+})
 
 let root: string
 let db: DatabaseSync
@@ -149,6 +163,73 @@ describe('RunSupervisor', () => {
     expect(run.error).toContain('folder changed')
     expect(claude.sessionsCreated).toBe(0)
     expect(launchDirectory(db, run.id)).toBeUndefined()
+  })
+
+  it('reads only the target folder for cold, warm and simultaneous sends, and refuses a deleted project', async () => {
+    const folder = join(root, 'project')
+    mkdirSync(folder)
+    const counts = () => [vi.mocked(fsp.stat), vi.mocked(fsp.realpath), vi.mocked(fs.statSync)]
+      .map((read) => read.mock.calls.filter(([path]) => path === folder).length)
+    const run = await sup.startRun('claude', msg('Cold'), { folder })
+    expect(counts()).toEqual([1, 1, 2])
+    expect(claude.sessionsCreated).toBe(1)
+    claude.emit(run.id, { type: 'turn.completed' })
+    await sup.continueRun(run.id, msg('Warm'))
+    expect(counts()).toEqual([2, 2, 2])
+    await Promise.all([sup.continueRun(run.id, msg('Concurrent A')), sup.continueRun(run.id, msg('Concurrent B'))])
+    expect(counts()).toEqual([4, 4, 2])
+    expect(claude.sessionsCreated).toBe(1)
+    claude.emit(run.id, { type: 'turn.completed' })
+    rmSync(folder, { recursive: true })
+    await sup.continueRun(run.id, msg('Gone'))
+    expect(getRun(db, run.id)?.error).toContain('Folder not found')
+    expect(claude.callsOf('send')).toHaveLength(3)
+    expect(claude.sessionsCreated).toBe(1)
+  })
+
+  it('refuses a project symlink retargeted after preliminary reads and before native creation', async () => {
+    const first = join(root, 'first')
+    const second = join(root, 'second')
+    const folder = join(root, 'project')
+    mkdirSync(first)
+    mkdirSync(second)
+    symlinkSync(first, folder)
+    const start = claude.start.bind(claude)
+    claude.start = (...args) => {
+      unlinkSync(folder)
+      symlinkSync(second, folder)
+      return start(...args)
+    }
+    const run = await sup.startRun('claude', msg('First'), { folder })
+    expect(run.error).toContain('project folder changed')
+    expect(claude.sessionsCreated).toBe(0)
+    expect(launchDirectory(db, run.id)).toBeUndefined()
+  })
+
+  it.each(['Stop', 'quit'] as const)('lets %s refuse a warm reply while its project read is pending', async (action) => {
+    const run = await sup.startRun('claude', msg('Start'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    const entered = deferred()
+    const release = deferred()
+    const stat = vi.mocked(fsp.stat)
+    const read = stat.getMockImplementation()!
+    stat.mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return read(...args)
+    })
+    try {
+      const refused = expect(sup.continueRun(run.id, msg('Pending reply')))
+        .rejects.toThrow(action === 'Stop' ? STOP_UNDER_WAY : QUITTING)
+      await entered.promise
+      if (action === 'Stop') await sup.interrupt(run.id)
+      else sup.closeForQuit()
+      await refused
+      expect(claude.callsOf('resume')).toEqual([])
+      expect(claude.callsOf('send')).toEqual([])
+    } finally {
+      release.resolve()
+    }
   })
 
   it.each(['send', 'terminal', 'voice'])('drops standing authorization when %s restarts elsewhere and the original folder returns', async (via) => {
@@ -975,6 +1056,66 @@ describe('RunSupervisor', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(`could not tell whether run ${other.id}'s session exists; resuming it: EACCES`))
     } finally {
       warn.mockRestore()
+    }
+  })
+
+  it('checks for a completion using one index lookup and no payload reads on a long failed run', async () => {
+    const run = await sup.startRun('claude', msg('Start'), { folder: root })
+    claude.emit(run.id, { type: 'turn.completed' })
+    keeperStateStore(db).commit(run.id, () => {
+      for (let i = 0; i < 20_000; i++) appendEvent(db, run.id, {
+        type: 'message', role: 'assistant', text: 'x'.repeat(256), final: true,
+      })
+      return { gen: 'g', n: 1 }
+    })
+    claude.emit(run.id, { type: 'run.failed', message: 'Later failure' })
+    claude.hasRecord = vi.fn(async () => { throw new Error('Do not check the provider') })
+    const gets = vi.spyOn(StatementSync.prototype, 'get')
+    const rows = vi.spyOn(StatementSync.prototype, 'all')
+    try {
+      await sup.continueRun(run.id, msg('Follow up'))
+      expect(claude.hasRecord).not.toHaveBeenCalled()
+      expect(claude.callsOf('send')).toHaveLength(1)
+      const eventGets = gets.mock.contexts.map((context) => (context as StatementSync).sourceSQL).filter((sql) => sql.includes('FROM events'))
+      expect(eventGets.filter((sql) => sql.includes("type = 'turn.completed'"))).toEqual([
+        "SELECT 1 FROM events WHERE run_id = ? AND type = 'turn.completed' LIMIT 1",
+      ])
+      expect(rows.mock.contexts.map((context) => (context as StatementSync).sourceSQL).filter((sql) => sql.includes('FROM events'))).toEqual([])
+      expect(db.prepare(`EXPLAIN QUERY PLAN ${eventGets.find((sql) => sql.includes("type = 'turn.completed'"))}`).get(run.id)?.detail)
+        .toContain('COVERING INDEX idx_events_run_type')
+    } finally {
+      gets.mockRestore()
+      rows.mockRestore()
+    }
+  })
+
+  it('loads only eligible user payloads back to the last start boundary on a missing record', async () => {
+    const run = await sup.startRun('claude', msg('Older prompt'), { folder: root })
+    const a = { path: '/fixture/a.png', mediaType: 'image/png' } as const
+    const b = { path: '/fixture/b.png', mediaType: 'image/png' } as const
+    const user = (text: string, extra: Partial<Extract<NormalizedEvent, { type: 'message' }>> = {}) =>
+      appendEvent(db, run.id, { type: 'message', role: 'user', text, final: true, ...extra })
+    user('Combined prompt', { images: [a], forkedFrom: 'source' })
+    user('Automatic correction', { automaticCorrection: true })
+    claude.emit(run.id, { type: 'run.started', nativeRef: 'missing-record' })
+    user('Follow-up', { images: [b] })
+    user('Needs a renewed grant', { requiresFreshInputs: true })
+    appendEvent(db, run.id, { type: 'message', role: 'assistant', text: 'Ignored', final: true })
+    appendEvent(db, run.id, { type: 'thought', text: 'Ignored too' })
+    claude.emit(run.id, { type: 'run.failed', message: 'Could not start' })
+    claude.hasRecord = vi.fn(async () => false)
+    const reads = vi.spyOn(StatementSync.prototype, 'all')
+    try {
+      await sup.continueRun(run.id, msg('Retry'))
+      expect(claude.hasRecord).toHaveBeenCalledExactlyOnceWith('missing-record')
+      expect(claude.callsOf('start').at(-1)).toMatchObject({
+        firstMessage: 'Combined prompt\n\nFollow-up\n\nRetry', images: [a, b], cfg: { forkFrom: 'source' },
+      })
+      const eventRows = reads.mock.results.flatMap((result, i) => (reads.mock.contexts[i] as StatementSync).sourceSQL.includes('SELECT payload FROM events') &&
+        result.type === 'return' ? result.value as { payload: string }[] : [])
+      expect(eventRows.map(({ payload }) => JSON.parse(payload).text)).toEqual(['Combined prompt', 'Follow-up'])
+    } finally {
+      reads.mockRestore()
     }
   })
 
@@ -2082,6 +2223,110 @@ describe('resolveDelivery', () => {
     expect(types(run.id).filter((t) => t === 'delivery.resolved')).toHaveLength(1)
   })
 
+  it('keeps a retry durable through preflight and transfers ownership with the new prompt', async () => {
+    const gemini = new FakeAdapter('gemini')
+    const own = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+    const run = await own.startRun('gemini', msg('Start'), { folder: root })
+    gemini.sendError = new MessageNotDispatchedError('Withheld')
+    await expect(own.continueRun(run.id, msg('Saved'))).rejects.toThrow('Withheld')
+    const open = openDeliveryMessage(db, run.id)!
+    gemini.sendError = undefined
+    const resume = own.continueRun.bind(own)
+    const entered = deferred()
+    const release = deferred()
+    vi.spyOn(own, 'continueRun').mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return resume(...args)
+    })
+    const retry = own.resolveDelivery(run.id, 'resend', open.seq)
+    await entered.promise
+    const reader = openDb(dbPath())
+    try {
+      expect(openDeliveryMessage(reader, run.id)).toEqual(open)
+      expect(await own.resolveDelivery(run.id, 'resend', open.seq)).toEqual({ ok: false })
+      expect(await own.resolveDelivery(run.id, 'dismiss', open.seq)).toEqual({ ok: false })
+    } finally {
+      reader.close()
+      release.resolve()
+    }
+    expect(await retry).toEqual({ ok: true })
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+    expect(listEventsForRun(db, run.id).filter(e => e.type === 'delivery.resolved')).toHaveLength(1)
+    expect(gemini.callsOf('send')).toHaveLength(2)
+  })
+
+  it('a later independent Gemini reply leaves the earlier saved prompt retryable once', async () => {
+    const gemini = new FakeAdapter('gemini')
+    const own = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+    const run = await own.startRun('gemini', msg('Start'), { folder: root })
+    gemini.sendError = new MessageNotDispatchedError('Withheld')
+    await expect(own.continueRun(run.id, msg('Retry me'))).rejects.toThrow('Withheld')
+    const saved = openDeliveryMessage(db, run.id)!
+    gemini.sendError = undefined
+    await own.continueRun(run.id, msg('Another prompt'))
+    expect(openDeliveryMessage(db, run.id)).toEqual(saved)
+    expect(await own.resolveDelivery(run.id, 'resend', saved.seq)).toEqual({ ok: true })
+    expect(gemini.callsOf('send').map(call => call.text)).toEqual(['Retry me', 'Another prompt', 'Retry me'])
+    expect(await own.resolveDelivery(run.id, 'resend', saved.seq)).toEqual({ ok: false })
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+  })
+
+  it('keeps a single Gemini retry when the folder disappears after the first refusal', async () => {
+    const gemini = new FakeAdapter('gemini')
+    const own = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+    const folder = join(root, 'retry')
+    mkdirSync(folder)
+    const run = await own.startRun('gemini', msg('Start'), { folder })
+    gemini.emit(run.id, { type: 'turn.completed' })
+    gemini.sendError = new MessageNotDispatchedError('Preparation ended')
+    await expect(own.continueRun(run.id, msg('Again'))).rejects.toThrow('Preparation ended')
+    const original = openDeliveryMessage(db, run.id)!
+    gemini.sendError = undefined
+    renameSync(folder, folder + '-moved')
+    await expect(own.resolveDelivery(run.id, 'resend', original.seq)).rejects.toThrow('Folder not found')
+    expect(gemini.callsOf('send')).toHaveLength(1)
+    const retry = openDeliveryMessage(db, run.id)!
+    expect(retry.seq).toBeGreaterThan(original.seq)
+    expect(retry.message?.text).toBe('Again')
+    renameSync(folder + '-moved', folder)
+    expect(await own.resolveDelivery(run.id, 'resend', original.seq)).toEqual({ ok: false })
+    expect(await own.resolveDelivery(run.id, 'resend', retry.seq)).toEqual({ ok: true })
+    expect(gemini.callsOf('send')).toHaveLength(2)
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+  })
+
+  it('reopens a Gemini delivery if Send again is refused before the retry is recorded', async () => {
+    const gemini = new FakeAdapter('gemini')
+    const own = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+    const run = await own.startRun('gemini', msg('Start'), { folder: root })
+    gemini.sendError = new MessageNotDispatchedError('Preparation ended')
+    // An agent caller still hears a refusal and can recover the original saved prompt and file.
+    const image = { path: '/fixture/image.png', mediaType: 'image/png' } as const
+    await expect(own.continueRun(run.id, { text: 'Follow up', images: [image] })).rejects.toBeInstanceOf(MessageNotDispatchedError)
+    const original = openDeliveryMessage(db, run.id)!
+    expect(original.message).toMatchObject({ text: 'Follow up', images: [image] })
+    gemini.checkMessage = () => { throw new Error('Retry refused before writing') }
+    await expect(own.resolveDelivery(run.id, 'resend', original.seq)).rejects.toThrow('Retry refused before writing')
+    expect(gemini.callsOf('send')).toHaveLength(1)
+    const reopened = openDeliveryMessage(db, run.id)!
+    expect(reopened.seq).toBeGreaterThan(original.seq)
+    expect(reopened.event.messageSeq).toBe(original.event.messageSeq)
+    expect(reopened.message?.images).toEqual([image])
+
+    gemini.sendError = undefined
+    gemini.checkMessage = undefined
+    expect(await own.resolveDelivery(run.id, 'resend', original.seq)).toEqual({ ok: false })
+    const results = await Promise.all([
+      own.resolveDelivery(run.id, 'resend', reopened.seq),
+      own.resolveDelivery(run.id, 'resend', reopened.seq),
+    ])
+    expect(results.filter((result) => result.ok)).toHaveLength(1)
+    expect(gemini.callsOf('send')).toHaveLength(2)
+    expect(gemini.callsOf('send').at(-1)).toMatchObject({ text: 'Follow up', images: [image] })
+    expect(openDeliveryMessage(db, run.id)).toBeNull()
+  })
+
   it('an adapter failure after the claim leaves the run failed with its error and the re-sent message stored', async () => {
     const run = await uncertainRun()
     claude.sendError = new Error('claude exited with code 1')
@@ -2250,6 +2495,70 @@ describe('a thought', () => {
 })
 
 describe('events of a kept line, stored inside its commit', () => {
+  it('reports the previous ref and the first committed live assistant chunk independently', async () => {
+    const own = new FakeAdapter('claude')
+    const changes: unknown[] = []
+    const s = new RunSupervisor(db, { claude: own, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
+      (id, relink, change) => {
+        if (!change) return
+        expect(db.isTransaction).toBe(false)
+        changes.push({ id, relink, change, nativeRef: getRun(db, id)?.nativeRef, last: listEventsForRun(db, id).at(-1)?.type })
+      })
+    const run = await s.startRun('claude', msg('First turn'), { folder: root })
+    const text = (value: string, options: { historical?: true; replayed?: true } = {}) =>
+      own.emit(run.id, { type: 'message', role: 'assistant', text: value, final: false, ...options })
+    const relink = (nativeRef: string) => own.emit(run.id, { type: 'run.started', nativeRef })
+    expect(changes).toEqual([{ id: run.id, relink: true, change: { prior: null }, nativeRef: run.nativeRef, last: 'run.started' }])
+    expect(() => keeperStateStore(db).commit(run.id, () => {
+      relink('rolled-back')
+      text('Rolled back')
+      throw new Error('rollback')
+    })).toThrow('rollback')
+    expect(changes).toHaveLength(1)
+    text('Old generation', { historical: true })
+    text('Replayed', { replayed: true })
+    text('  ')
+    own.emit(run.id, { type: 'thought', text: 'Thinking' })
+    own.emit(run.id, { type: 'tool.started', name: 'Tool', summary: 'Tool' })
+    expect(changes).toHaveLength(1)
+    const replacement = 'replacement'
+    keeperStateStore(db).commit(run.id, () => {
+      relink(replacement)
+      text('First live chunk')
+      text('Second chunk')
+      expect(changes).toHaveLength(1)
+      return { gen: 'g', n: 1 }
+    })
+    expect(changes.slice(1)).toMatchObject([
+      { id: run.id, relink: true, change: { prior: run.nativeRef }, nativeRef: replacement },
+      { id: run.id, relink: undefined, change: { firstOutput: true }, nativeRef: replacement, last: 'message' },
+    ])
+    for (let i = 0; i < 100; i++) text('More chunks')
+    await s.continueRun(run.id, msg('Steer'))
+    text('Still the same turn')
+    expect(changes).toHaveLength(3)
+
+    own.emit(run.id, { type: 'turn.completed' })
+    await s.continueRun(run.id, msg('Second turn'))
+    text('The first chunk again')
+    expect(changes).toHaveLength(4)
+    expect(changes.at(-1)).toMatchObject({ relink: undefined, change: { firstOutput: true } })
+    own.emit(run.id, { type: 'turn.completed' })
+    await s.continueRun(run.id, msg('Stop this turn'))
+    await s.interrupt(run.id)
+    text('Too late')
+    expect(changes).toHaveLength(4)
+  })
+
+  it('reports the previous ref when the adapter returns its ref without emitting run.started', async () => {
+    const own = new FakeAdapter('claude')
+    own.emitRunStarted = false
+    const change = vi.fn()
+    const s = new RunSupervisor(db, { claude: own, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, change)
+    const run = await s.startRun('claude', msg('Start'), { folder: root })
+    expect(change.mock.calls.filter(([, relink]) => relink)).toEqual([[run.id, true, { prior: null }]])
+  })
+
   /** A supervisor whose broadcasts and hooks are recorded, each noting whether a transaction was still open. */
   function watched() {
     const own = new FakeAdapter('claude')
@@ -3015,6 +3324,20 @@ describe('held messages across a restart', () => {
   const userAndUncertain = (runId: string) =>
     listEventsForRun(db, runId).flatMap((e) => (e.type === 'message' && e.role === 'user' ? [`user ${e.text}`] : e.type === 'delivery.uncertain' ? [`not sent ${e.text}`] : []))
   const outboxRows = () => (db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n
+
+  it('restores an independent queued message beside a confirmed unsent Gemini reply', async () => {
+    const run = await first.startRun('gemini', msg('Initial'), { folder: root })
+    setRunStatus(db, run.id, 'idle')
+    const messageSeq = appendEvent(db, run.id, { type: 'message', role: 'user', text: 'Retry', final: true })
+    appendEvent(db, run.id, { type: 'delivery.uncertain', messageSeq, text: 'Retry', savedForRetry: true })
+    insertOutbox(db, 'run', run.id, msg('Independent'))
+    const gemini = new FakeAdapter('gemini')
+    const next = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+    await next.reconcileAfterRestart()
+    await vi.waitFor(() => expect(gemini.callsOf('send').map(call => call.text)).toEqual(['Independent']))
+    expect(openDeliveryMessage(db, run.id)?.event.messageSeq).toBe(messageSeq)
+    expect(outboxRows()).toBe(0)
+  })
 
   it('what waited behind a command when Orbit went goes once it is back, in order and by the same rules', async () => {
     const run = await first.startRun('claude', msg('Work on it'), { folder: root })

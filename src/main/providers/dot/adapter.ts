@@ -12,9 +12,9 @@ import { coalesced, serialByKey } from '../../serial'
 import { mapLimited } from '../../skills/common'
 import { unlessAborted } from '../../timeout'
 import { EventHub } from '../common'
-import { assertNotStopped, RequestGoneError } from '../types'
-import type { NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome } from '../types'
-import { type DotAccount, sameIdentity } from './auth'
+import { assertNotStopped, MessageNotDispatchedError, RequestGoneError } from '../types'
+import type { DotDestination, NormalizedEvent, OutgoingMessage, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome } from '../types'
+import { type DotAccount, DotAccountChangedError, sameIdentity } from './auth'
 import { DotConnectionEndedError } from './client'
 import { byRoomOrder, DotMirror } from './mirror'
 import { confirmationOpen, ownerTest, readDotHistory } from './source'
@@ -28,6 +28,9 @@ export const DOT_COULD_NOT_CONNECT = 'Your dot could not connect'
 
 /** What a post says when the dot's connection changed (another account, or reconnected) before it went: nothing went. */
 export const DOT_CONNECTION_CHANGED = "Your dot's connection changed before this was sent, so nothing was sent. Send it again."
+
+export const sameDotDestination = (a: DotDestination | null, b: DotDestination): boolean =>
+  a !== null && a.roomId === b.roomId && sameIdentity(a.account, b.account)
 
 /** Why Stop does nothing on the dot: ChatGPT's Pause is the only way to stop it. */
 export const DOT_CANNOT_STOP = "A dot can't be stopped from Orbit; use Pause in ChatGPT"
@@ -260,6 +263,18 @@ export class DotAdapter implements ProviderAdapter {
     this.clock = options.clock ?? SYSTEM_CLOCK
   }
 
+  dotDestination(): DotDestination | null {
+    const link = this.conn?.link
+    if (!link) return null
+    const { accountId, userId } = link.identity
+    return { roomId: link.room.id, account: { accountId, userId } }
+  }
+
+  private assertDestination(conn: Connected, expected?: DotDestination): void {
+    this.stillOn(conn)
+    if (expected && !sameDotDestination(this.dotDestination(), expected)) throw new MessageNotDispatchedError(DOT_CONNECTION_CHANGED)
+  }
+
   /**
    * Where the dot service's lookup stands, each time it settles: a message waiting for the dot is refused at once with
    * why once it is off, absent or failing, and keeps waiting while it is looked for.
@@ -352,10 +367,10 @@ export class DotAdapter implements ProviderAdapter {
    * The connection, once the dot is connected: while it is not, waits for it (no clock: the lookup always settles) until
    * the lookup settles without one, refused with why, or the message is stopped.
    */
-  private async need(signal?: AbortSignal): Promise<Connected> {
+  private async need(signal?: AbortSignal, expected?: DotDestination): Promise<Connected> {
     while (!this.conn) {
       const refused = this.refusal()
-      if (refused !== null) throw new Error(refused)
+      if (refused !== null) throw expected ? new MessageNotDispatchedError(refused) : new Error(refused)
       assertNotStopped(signal)
       let wake!: () => void
       const woken = new Promise<void>((resolve) => (wake = resolve))
@@ -379,7 +394,7 @@ export class DotAdapter implements ProviderAdapter {
 
   /** Throws unless `conn` is still the dot's connection: a post made for one replaced or ended since goes nowhere. */
   private stillOn(conn: Connected): void {
-    if (this.conn !== conn) throw new Error(DOT_CONNECTION_CHANGED)
+    if (this.conn !== conn) throw new MessageNotDispatchedError(DOT_CONNECTION_CHANGED)
   }
 
   /** Tells `run` of `e`, while it holds (holds): a dead run's is dropped. */
@@ -388,7 +403,8 @@ export class DotAdapter implements ProviderAdapter {
   }
 
   async start(cfg: RunConfig, firstMessage: UserMessage, signal?: AbortSignal): Promise<{ nativeRef: string }> {
-    const conn = await this.need(signal)
+    const conn = await this.need(signal, cfg.dotDestination)
+    this.assertDestination(conn, cfg.dotDestination)
     const { room } = conn.link
     if (cfg.nativeRef && cfg.nativeRef !== room.id) throw new Error(DOT_OTHER_ROOM)
     await this.post(conn, firstMessage, signal, firstMessage.requestId)
@@ -403,8 +419,9 @@ export class DotAdapter implements ProviderAdapter {
     return { nativeRef: room.id }
   }
 
-  async send(runId: string, message: UserMessage, signal?: AbortSignal): Promise<void> {
-    const conn = await this.need(signal)
+  async send(runId: string, message: OutgoingMessage, signal?: AbortSignal): Promise<void> {
+    const conn = await this.need(signal, message.dotDestination)
+    this.assertDestination(conn, message.dotDestination)
     const run = conn.run
     if (run?.id !== runId) throw new Error(DOT_NOT_CONNECTED)
     await this.post(conn, message, signal, message.requestId)
@@ -448,7 +465,8 @@ export class DotAdapter implements ProviderAdapter {
     try {
       return await work
     } catch (err) {
-      throw err instanceof DotConnectionEndedError ? new Error(DOT_CONNECTION_CHANGED) : err
+      throw err instanceof DotConnectionEndedError || err instanceof DotAccountChangedError
+        ? new MessageNotDispatchedError(DOT_CONNECTION_CHANGED, { cause: err }) : err
     }
   }
 
@@ -458,12 +476,13 @@ export class DotAdapter implements ProviderAdapter {
     assertNotStopped(signal)
     const fileIds = await Promise.all(
       message.images.map(async (file) => {
-        let bytes: Buffer
+        let bytes: Buffer<ArrayBuffer>
         try {
           bytes = await readFile(file.path)
         } catch (err) {
           throw new Error(`An attached file could not be read: ${errorMessage(err)}`)
         }
+        this.stillOn(conn)
         assertNotStopped(signal)
         const { fileId } = await api.upload(room.id, { name: isFile(file) ? file.name : basename(file.path), mime: file.mediaType, bytes })
         return fileId
@@ -481,7 +500,9 @@ export class DotAdapter implements ProviderAdapter {
    * (DOT_NOT_CURRENT_RUN), leaving the typing and confirmations with the run that has them.
    */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal): Promise<void> {
-    const { room } = (await this.need(signal)).link
+    const conn = await this.need(signal, cfg.dotDestination)
+    this.assertDestination(conn, cfg.dotDestination)
+    const { room } = conn.link
     if (cfg.nativeRef !== room.id) throw new Error(DOT_OTHER_ROOM)
     const current = this.options.currentRun?.(room.id)
     if (current !== undefined && current !== cfg.runId) throw new Error(DOT_NOT_CURRENT_RUN)

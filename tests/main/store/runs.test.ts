@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { retryUserMessages } from '../../../src/main/store/retryHistory'
 import { dbPath } from '../../../src/main/paths'
 import { openDb, transaction } from '../../../src/main/store/db'
 import {
-  appendEvent, createRun, getRun, listBoardRuns, listEventsForRun, openPending, setRunExtraFolders, setRunStatus,
+  appendEvent, createRun, getRun, lastMessageSeq, lastUserTurn, listBoardRuns, listEventsForRun, openDeliveryMessage, openPending, recentUserMessages, setRunExtraFolders, setRunStatus,
   runClockCounts, storedItemIds, touch, TOUCH_EVERY_MS,
 } from '../../../src/main/store/runs'
+import { openDeliveryIndex } from '../../../src/shared/runs'
 import { RUN_FOLDERS_DAMAGED } from '../../../src/shared/extraFolders'
 import type { RunStatus } from '../../../src/shared/types'
 
@@ -34,6 +36,73 @@ const newRun = () =>
 const open = (runId: string, id = 'r1') => openPending(db, runId, { providerRequestId: id, kind: 'approval', prompt: {} })
 /** Every stored request's state, open or not, in the order they were opened. */
 const states = () => (db.prepare('SELECT state FROM pending_requests ORDER BY rowid').all() as { state: string }[]).map((p) => p.state)
+
+it('retains each saved retry across later prompts and reopen, resolving only the named message', () => {
+  const id = newRun()
+  const save = (text: string) => {
+    const messageSeq = appendEvent(db, id, { type: 'message', role: 'user', text, final: true })
+    appendEvent(db, id, { type: 'delivery.uncertain', savedForRetry: true, messageSeq, text })
+    return messageSeq
+  }
+  const first = save('first')
+  const second = save('second')
+  appendEvent(db, id, { type: 'message', role: 'user', text: 'independent', final: true })
+  db.close()
+  db = openDb(dbPath())
+  for (const [savedMessageSeq, text] of [[second, 'second'], [first, 'first']] as const) {
+    const saved = openDeliveryMessage(db, id)!
+    expect(saved.message?.text).toBe(text)
+    expect(openDeliveryIndex(listEventsForRun(db, id))).toBe(saved.seq - 1)
+    appendEvent(db, id, { type: 'delivery.resolved', savedMessageSeq })
+  }
+  expect(openDeliveryMessage(db, id)).toBeNull()
+  expect(openDeliveryIndex(listEventsForRun(db, id))).toBe(-1)
+})
+
+it.each([20, 20_000])('seeks sparse user events past %i assistant messages, including after migration', (count) => {
+  const id = newRun()
+  const empty = newRun()
+  db.exec('DROP INDEX idx_events_user')
+  const insert = db.prepare("INSERT INTO events(run_id, seq, type, payload, at) VALUES (?, ?, 'message', ?, ?)")
+  const message = { type: 'message', role: 'user', text: 'Original prompt', final: true }
+  transaction(db, () => {
+    insert.run(id, 1, JSON.stringify(message), 100)
+    insert.run(id, 2, JSON.stringify({ ...message, text: 'With a file', images: [{ path: 'notes.txt', name: 'notes.txt', mediaType: 'text/plain' }] }), 200)
+    insert.run(id, 3, JSON.stringify({ ...message, text: 'Historical', historical: true }), 300)
+    const reply = JSON.stringify({ ...message, role: 'assistant', text: 'Reply '.repeat(85) })
+    for (let seq = 4; seq < count + 4; seq++) insert.run(id, seq, reply, 400)
+  })
+  db.close()
+  db = openDb(dbPath())
+  const prepare = vi.spyOn(db, 'prepare')
+  expect(recentUserMessages(db, id)).toEqual([
+    { text: 'Historical', at: 300 },
+    { text: 'With a file', files: ['notes.txt'], at: 200 },
+    { text: 'Original prompt', at: 100 },
+  ])
+  expect(openDeliveryMessage(db, id)).toBeNull()
+  const [boundary] = prepare.mock.calls.find(([sql]) => sql.includes('FROM saved_replies'))!
+  const searches = db.prepare('EXPLAIN QUERY PLAN ' + boundary).all(id).map(row => String(row.detail))
+  expect(searches.filter(step => step.includes('SEARCH events USING COVERING INDEX idx_events_run_type'))).toHaveLength(2)
+  expect(searches).toContainEqual(expect.stringContaining('SEARCH events USING INDEX idx_events_user'))
+  expect(searches.some(step => step.includes('SCAN events'))).toBe(false)
+  const [query] = prepare.mock.calls.find(([sql]) => sql.includes('AS images'))!
+  expect(retryUserMessages(db, id).map(event => event.text)).toEqual(['Original prompt', 'With a file', 'Historical'])
+  const [retry] = prepare.mock.calls.find(([sql]) => sql.includes('automaticCorrection'))!
+  expect(db.prepare('EXPLAIN QUERY PLAN ' + retry).all(id).filter(row => String(row.detail).includes('SEARCH events USING INDEX idx_events_user'))).toHaveLength(2)
+  prepare.mockRestore()
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(id, 20).map(row => row.detail)
+  expect(plan).toEqual([expect.stringMatching(/SEARCH events USING INDEX idx_events_user \(run_id=\?\)/)])
+  // Only the two fields returned from each candidate are decoded. Role is established by the index.
+  expect(db.prepare('EXPLAIN ' + query).all(id, 20).filter(row => String(row.p4).includes('json_extract'))).toHaveLength(2)
+  expect(db.prepare("SELECT seq FROM events INDEXED BY idx_events_user WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'").all(id))
+    .toEqual([{ seq: 1 }, { seq: 2 }, { seq: 3 }])
+  expect(recentUserMessages(db, id, 1)).toEqual([{ text: 'Historical', at: 300 }])
+  expect(lastMessageSeq(db, id)).toBe(2)
+  expect(lastUserTurn(db, id)).toMatchObject({ lastUserSeq: 3, hasLaterEvent: true, isFirst: false })
+  expect(recentUserMessages(db, empty)).toEqual([])
+  expect(lastUserTurn(db, empty).lastUserSeq).toBeNull()
+})
 
 it.each([
   [{ connector: { tool: 'Update demo ticket' } }, false],

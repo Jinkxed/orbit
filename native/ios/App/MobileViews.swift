@@ -813,6 +813,8 @@ private struct StartComposer: View {
             }
             if device.pendingStart != nil {
                 recovery
+            } else if device.starting {
+                ProgressView("Preparing to start…").font(.footnote)
             } else if !draft.hasApprovedSelection {
                 Text(draft.choices.projects.isEmpty || draft.choices.models.isEmpty
                      ? "No projects or models available. Check Orbit on your Mac."
@@ -1001,6 +1003,7 @@ private struct StartComposer: View {
             ProgressView("Contacting Mac…").font(.footnote)
         } else {
             recoveryButton("Check delivery") { Task { await device.checkStartDelivery() } }
+                .disabled(device.checking)
             if device.startDelivery == .unknown {
                 recoveryButton("I checked the Mac. Edit draft") { device.resumeStartEditing() }
             } else if device.startDelivery == .missing {

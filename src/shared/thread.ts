@@ -3,6 +3,7 @@ import { joinParagraphs, oneLine, textLine } from './text'
 import { firstTargetString, TOOL_SUMMARY_KEYS } from './toolTarget'
 import type { OutsideApproval } from './outsideApproval'
 import { splitShellBlocks, type RecordedShell, type ShellRun } from './shell'
+import { rememberThreadNotices } from './threadChanges'
 import type { GitProgress } from './git'
 import type { SessionCost } from './cost'
 import type { LinearTicket } from './tickets'
@@ -114,12 +115,31 @@ export function withNotices(items: ThreadItem[], notices: Extract<ThreadItem, { 
   if (notices.length === 0) return items
   // Times compare as instants: a record's ISO time and Orbit's need not be written alike.
   const when = (at: string | null | undefined): number => (at ? Date.parse(at) : NaN)
-  const out = [...items]
-  for (const notice of notices.toSorted((a, b) => when(a.at) - when(b.at))) {
-    // Before the first timed item that is later than the notice.
-    const later = out.findIndex((it) => 'at' in it && when(it.at) > when(notice.at))
-    out.splice(later < 0 ? out.length : later, 0, notice)
+  const ordered = notices.map(item => ({ item, time: when(item.at) })).sort((a, b) => a.time - b.time)
+  if (ordered.some(notice => Number.isNaN(notice.time))) {
+    const out = [...items]
+    for (const { item, time } of ordered) {
+      const later = out.findIndex(row => 'at' in row && when(row.at) > time)
+      out.splice(later < 0 ? out.length : later, 0, item)
+    }
+    return out
   }
+  const out: ThreadItem[] = []
+  const inserted: Parameters<typeof rememberThreadNotices>[2] = []
+  let from = 0
+  // As notice times increase, the first later provider item can only move forward.
+  for (const { item, time } of ordered) {
+    while (from < items.length) {
+      const row = items[from]!
+      if ('at' in row && when(row.at) > time) break
+      out.push(row)
+      from++
+    }
+    inserted.push({ index: out.length, item })
+    out.push(item)
+  }
+  for (; from < items.length; from++) out.push(items[from]!)
+  rememberThreadNotices(items, out, inserted)
   return out
 }
 

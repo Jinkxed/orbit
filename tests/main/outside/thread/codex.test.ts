@@ -1,10 +1,15 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as incremental from '../../../../src/main/outside/thread/incremental'
 import { parseCodexThread, unwrappedScript } from '../../../../src/main/outside/thread/codex'
-import { COMPRESSED_SUFFIX, readThread, readThreadRecord, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
+import { boundImages, COMPRESSED_SUFFIX, readThread, readThreadRecord, recordRevision, threadRecordRevision, THREAD_TAIL_BYTES } from '../../../../src/main/outside/thread/tail'
+import type { SessionThread } from '../../../../src/shared/thread'
+import { applyThreadChanges } from '../../../../src/shared/threadChanges'
+import { ThreadUpdates } from '../../../../src/shared/threadUpdates'
 
 const FIXTURE = readFileSync(join(__dirname, '../../../fixtures/codex/rollout-thread.jsonl'), 'utf8')
 
@@ -22,6 +27,192 @@ const write = (content: string): string => {
 
 const readCodexThread = (path: string) => readThread(path, parseCodexThread)
 const readCodexRecord = (path: string) => readThreadRecord(path, parseCodexThread)
+
+const response = (payload: object) => JSON.stringify({ type: 'response_item', payload })
+const answer = (index: number, text = `Answer ${index} ${'x'.repeat(150)}`) =>
+  response({ type: 'message', role: 'assistant', id: `answer-${index}`, content: [{ type: 'output_text', text }] }) + '\n'
+
+it.each([20, 20_000])('parses one appended line and compares no stable item after %i recorded items', async count => {
+  const path = write(Array.from({ length: count }, (_, i) => answer(i)).join(''))
+  const push = vi.fn()
+  const parser = Object.assign(parseCodexThread.bind(null), { incremental: () => {
+    const parse = parseCodexThread.incremental!()
+    return (...args: Parameters<typeof parse>) => {
+      push(args[0].length)
+      return parse(...args)
+    }
+  } })
+  const ref = { type: 'run', id: 'sample' } as const
+  const updates = new ThreadUpdates()
+  let compared = 0
+  const view = async () => {
+    const { thread } = (await readThreadRecord(path, parser))!
+    compared = 0 // Materializing the dense items array is outside delta comparison.
+    return { ref, thread } as SessionThread
+  }
+  const first = await updates.read(ref, null, view)
+  if ('changes' in first) throw new Error('Expected a snapshot')
+  const items = first.data.thread!.items
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    Object.defineProperty(items, i, { configurable: true, get: () => { compared++; return item } })
+  }
+  push.mockClear()
+  const unchanged = await updates.read(ref, first.revision, view)
+  expect(unchanged).toMatchObject({ changes: { prefix: count, items: [] } })
+  expect(push).not.toHaveBeenCalled()
+  appendFileSync(path, answer(count))
+  const updated = await updates.read(ref, unchanged.revision, view)
+  expect(push.mock.calls).toEqual([[1]])
+  expect(compared).toBe(0)
+  if (!('changes' in updated)) throw new Error('Expected a delta')
+  expect(updated.changes).toMatchObject({ prefix: count, items: [{ id: `answer-${count}` }] })
+  expect(applyThreadChanges(items, updated.changes)).toHaveLength(count + 1)
+  expect(await updates.read(ref, first.revision, view)).not.toHaveProperty('changes')
+})
+
+it('reads the external prefix once for integrity and the new bytes once to parse an ordinary append', async () => {
+  const path = write(Array.from({ length: 8000 }, (_, i) => answer(i)).join(''))
+  const file = await open(path, 'r')
+  try {
+    const parse = parseCodexThread.incremental!
+    const first = (await incremental.readIncrementalRecord(file, await file.stat(), parse, root))!
+    appendFileSync(path, answer(8000))
+    const info = await file.stat()
+    const reads = vi.spyOn(file, 'read')
+    const next = await incremental.readIncrementalRecord(file, info, parse, root, { checkpoint: first.checkpoint!, record: first.record })
+    expect(next?.record.thread.items).toHaveLength(8001)
+    const chunks = await Promise.all(reads.mock.results.map(result => result.value))
+    expect(chunks.reduce((total, part) => total + part.bytesRead, 0)).toBe(info.size)
+  } finally {
+    await file.close()
+  }
+})
+
+it('keeps the verified checkpoint when a 20,000-item transcript grows during parsing', async () => {
+  const count = 20_000
+  const path = write(Array.from({ length: count }, (_, i) => answer(i)).join(''))
+  let race: (() => void) | undefined
+  const consumed = vi.fn()
+  const parser = Object.assign(parseCodexThread.bind(null), { incremental: () => {
+    const parse = parseCodexThread.incremental!()
+    return (...args: Parameters<typeof parse>) => {
+      consumed(args[0].length)
+      const result = parse(...args)
+      race?.()
+      race = undefined
+      return result
+    }
+  } })
+  expect((await readThreadRecord(path, parser))?.thread.items).toHaveLength(count)
+  appendFileSync(path, answer(count))
+  const captured = await recordRevision(path)
+  race = () => appendFileSync(path, answer(count + 1))
+  consumed.mockClear()
+  const raced = await readThreadRecord(path, parser)
+  expect(raced?.thread.items).toHaveLength(count + 1)
+  expect(threadRecordRevision(raced)).toBe(captured)
+  expect(await recordRevision(path)).not.toBe(captured)
+  expect(consumed.mock.calls).toEqual([[1]])
+  consumed.mockClear()
+  const next = await readThreadRecord(path, parser)
+  expect(next?.thread.items).toHaveLength(count + 2)
+  expect(next?.thread.items.at(-1)?.id).toBe(`answer-${count + 1}`)
+  expect(consumed.mock.calls).toEqual([[1]])
+
+  appendFileSync(path, answer(count + 2))
+  race = () => writeFileSync(path, answer(0, 'Changed during parsing') + readFileSync(path, 'utf8').slice(answer(0).length) + answer(count + 3))
+  expect(await readThreadRecord(path, parser)).toBe(next)
+  const reconciled = await readThreadRecord(path, parser)
+  expect(reconciled?.thread.items).toHaveLength(count + 4)
+  expect(reconciled?.thread.items[0]).toMatchObject({ text: 'Changed during parsing' })
+})
+
+it.each(['growth', 'rewrite', 'partial'])('keeps the last coherent transcript through repeated %s races', async kind => {
+  const path = write(answer(0))
+  let index = 1
+  const grow = () => {
+    const next = answer(index++)
+    appendFileSync(path, kind === 'partial' ? (index > 2 ? '\n' : '') + next.trimEnd() : next)
+  }
+  const original = incremental.verifiedBytes
+  const parser = Object.assign(parseCodexThread.bind(null), { incremental: () => {
+    const parse = parseCodexThread.incremental!()
+    return (...args: Parameters<typeof parse>) => {
+      const result = parse(...args)
+      if (index > 1 && index < 6) {
+        grow()
+        if (kind === 'rewrite') {
+          const tail = readFileSync(path, 'utf8').split('\n').slice(1).join('\n')
+          writeFileSync(path, answer(0, 'Changed ' + index) + tail)
+        }
+      }
+      return result
+    }
+  } })
+  const first = await readThreadRecord(path, parser)
+  expect(first?.thread.items).toHaveLength(1)
+  const verify = vi.spyOn(incremental, 'verifiedBytes').mockImplementation(async (...args) => {
+    const digest = await original(...args)
+    grow()
+    return digest
+  })
+  try {
+    grow()
+    expect(await readThreadRecord(path, parser)).toBe(first)
+    expect(await readThreadRecord(path, parser)).toBe(first)
+    expect(verify).toHaveBeenCalledTimes(2)
+  } finally {
+    verify.mockRestore()
+  }
+  expect((await readThreadRecord(path, parser))?.thread.items).toHaveLength(index)
+})
+
+it('reconciles partial lines, rewritten prefixes, truncation, rotation and compression with a clean parse', async () => {
+  let contents = answer(0)
+  const path = write(contents)
+  const check = async () => {
+    const fresh = join(root, 'fresh.jsonl')
+    writeFileSync(fresh, contents)
+    expect(await readCodexRecord(path)).toEqual(await readCodexRecord(fresh))
+  }
+  await check()
+  const next = response({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'No recorded id' }] }) + '\n'
+  for (const part of [next.slice(0, 40), next.slice(40, -1), '\n', answer(2)]) {
+    appendFileSync(path, part)
+    contents += part
+    await check()
+  }
+  // Same inode, sufficient growth, same tail. Only the earlier bytes reveal the rewrite.
+  contents = answer(0, 'Edited before append') + contents.slice(answer(0).length) + answer(3)
+  writeFileSync(path, contents)
+  await check()
+  contents = contents.slice(0, contents.indexOf('\n') + 1)
+  truncateSync(path, Buffer.byteLength(contents))
+  await check()
+  renameSync(path, join(root, 'rotated.jsonl'))
+  contents = answer(10) + answer(11)
+  writeFileSync(path, contents)
+  await check()
+  const compressed = path + COMPRESSED_SUFFIX
+  writeFileSync(compressed, zstdCompressSync(Buffer.from(contents)))
+  expect(await readCodexRecord(compressed)).toEqual(await readCodexRecord(path))
+})
+
+it('reconsiders previously omitted small images when a new large image changes the budget', async () => {
+  const image = (id: number, mib: number) => response({
+    type: 'message', id: `image-${id}`, role: 'user',
+    content: [{ type: 'input_image', image_url: 'data:image/png;base64,' + String(id).repeat(mib * 1024 * 1024) }],
+  })
+  const lines = [image(1, 4), image(2, 13)]
+  const path = write(lines.join('\n') + '\n')
+  expect((await readCodexRecord(path))?.thread.items[0]).toMatchObject({ imagesOmitted: 1 })
+  lines.push(image(3, 10))
+  appendFileSync(path, lines[2]! + '\n')
+  const expected = boundImages(parseCodexThread(lines.map((text, offset) => ({ text, offset }))).items)
+  expect((await readCodexRecord(path))?.thread.items).toEqual(expected)
+  expect(expected.map(item => item.kind === 'user' && (item.images?.length ?? 0))).toEqual([1, 0, 1])
+})
 
 describe('readCodexThread', () => {
   it('only treats the last assistant text in the completed turn as a source of follow-ups', async () => {

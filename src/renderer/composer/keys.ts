@@ -1,13 +1,13 @@
 import type { KeyboardEvent } from 'react'
-import { listLineBreak } from './composerMarkdown'
+import { listLineBreak, type ComposerMarkdown } from './composerMarkdown'
 
 /** An input method (pinyin, kana) is composing: Enter confirms and the arrows pick its candidate, so those keys are its own. */
 export const composing = (e: KeyboardEvent): boolean => e.nativeEvent.isComposing || e.keyCode === 229
 
-export function continueList(box: HTMLTextAreaElement): boolean {
+export function continueList(box: HTMLTextAreaElement, markdown?: ComposerMarkdown): boolean {
   const { selectionStart: caret, selectionEnd, selectionDirection } = box
   if (caret !== selectionEnd) return false
-  const edit = listLineBreak(box.value, caret)
+  const edit = listLineBreak(box.value, caret, markdown)
   if (!edit) return false
 
   // Chromium applies these commands as undoable edits and fires input, keeping the draft in sync.
@@ -24,9 +24,11 @@ export function continueList(box: HTMLTextAreaElement): boolean {
 
 // Chromium inserts the marker without scrolling to it. Its value ranges measure the
 // caret even on wrapped lines, but aren't in TypeScript's DOM declarations yet.
-function revealListItem(box: HTMLTextAreaElement & {
+export type TextareaGeometry = HTMLTextAreaElement & {
   createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void }
-}) {
+}
+
+function revealListItem(box: TextareaGeometry) {
   const overflow = box.scrollHeight - box.clientHeight
   if (overflow <= 0) return
   const at = box.selectionEnd

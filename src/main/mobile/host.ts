@@ -11,6 +11,7 @@ import { dropWaitingFollowUps } from './controls'
 import { cancelMobileSearch } from './explore'
 import { enrollment } from './enrollment'
 import { mobileDisplay, mobileHome } from './home'
+import { retireInactiveDeliveries } from './receipts'
 import { mobileRun, selected, type MobileDeps, type Target } from './run'
 
 type Scope = Target | 'home'
@@ -144,8 +145,11 @@ export class MobileHost {
     dropWaitingFollowUps(this.deps.db)
     this.grant = undefined
     this.closeNotice()
-    this.close?.()
+    const close = this.close
     this.close = undefined
+    // Invalidate active() before cancelling preparation. Revoke may never be followed by a new connection.
+    retireInactiveDeliveries(this.deps.db)
+    close?.()
     this.connected = false
     this.target = undefined
   }

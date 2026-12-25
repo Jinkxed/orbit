@@ -418,22 +418,41 @@ export interface SentMessage {
   inbox?: true
 }
 
+export const USER_MESSAGE = "type = 'message' AND json_extract(payload, '$.role') = 'user'"
+export const USER_EVENTS = 'events INDEXED BY idx_events_user'
+
 /** The run's latest user messages (what Orbit sent into it), newest first, at most `limit`. */
 export function recentUserMessages(db: DatabaseSync, runId: string, limit = 20): SentMessage[] {
   const rows = stmt(
     db,
-    "SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.images') AS images, at FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' ORDER BY seq DESC LIMIT ?",
+    `SELECT json_extract(payload, '$.text') AS text, json_extract(payload, '$.images') AS images, at
+     FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE} ORDER BY seq DESC LIMIT ?`,
   ).all(runId, limit) as { text: unknown; images: string | null; at: number }[]
   return rows.flatMap((r) =>
     typeof r.text === 'string' ? [{ text: r.text, at: r.at, ...withFiles(r.images ? fileNames(JSON.parse(r.images) as StoredAttachment[]) : []) }] : [],
   )
 }
 
+/** Exactly the live reply and its originating prompt, provided no newer user message superseded it. */
+export function committedExchange(db: DatabaseSync, runId: string, user: number, answer: number) {
+  const row = stmt(db, `SELECT u.payload AS prompt, u.at AS sent, a.payload AS reply, a.at AS received,
+      NOT EXISTS(SELECT 1 FROM ${USER_EVENTS} WHERE run_id = ?1 AND ${USER_MESSAGE} AND seq < ?2) AS first
+    FROM events u JOIN events a ON a.run_id = u.run_id AND a.seq = ?3
+    WHERE u.run_id = ?1 AND u.seq = ?2 AND u.seq = (
+      SELECT max(seq) FROM ${USER_EVENTS} WHERE run_id = ?1 AND ${USER_MESSAGE}
+    )`).get(runId, user, answer) as { prompt: string; sent: number; reply: string; received: number; first: number } | undefined
+  if (!row) return
+  const prompt = JSON.parse(row.prompt) as NormalizedEvent
+  const reply = JSON.parse(row.reply) as NormalizedEvent
+  if (prompt.type !== 'message' || prompt.role !== 'user' || reply.type !== 'message' || reply.role !== 'assistant') return
+  return { prompt, reply, sent: row.sent, received: row.received, first: !!row.first }
+}
+
 /** The run's last user message at or before sequence `uptoSeq`; null when there is none. */
 function lastUserEvent(db: DatabaseSync, runId: string, uptoSeq: number): Extract<NormalizedEvent, { type: 'message' }> | null {
   const row = stmt(
     db,
-    `SELECT payload FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+    `SELECT payload FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE}
        AND seq <= ? ORDER BY seq DESC LIMIT 1`,
   ).get(runId, uptoSeq) as { payload: string } | undefined
   if (!row) return null
@@ -455,7 +474,7 @@ export interface StoredUserTurn extends StoredTurn {
 export function lastUserTurn(db: DatabaseSync, runId: string): StoredUserTurn {
   const row = stmt(
     db,
-    `SELECT seq, at, payload FROM events WHERE run_id = ? AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+    `SELECT seq, at, payload FROM ${USER_EVENTS} WHERE run_id = ? AND ${USER_MESSAGE}
      ORDER BY seq DESC LIMIT 1`,
   ).get(runId) as { seq: number; at: number; payload: string } | undefined
   if (!row) return { lastUserText: null, lastUserAt: null, hasLaterEvent: false, isFirst: false, lastUserSeq: null }
@@ -468,7 +487,7 @@ export function lastUserTurn(db: DatabaseSync, runId: string): StoredUserTurn {
   ).get(runId, row.seq)
   const earlier = stmt(
     db,
-    "SELECT 1 FROM events WHERE run_id = ? AND seq < ? AND type = 'message' AND json_extract(payload, '$.role') = 'user' LIMIT 1",
+    `SELECT 1 FROM ${USER_EVENTS} WHERE run_id = ? AND seq < ? AND ${USER_MESSAGE} LIMIT 1`,
   ).get(runId, row.seq)
   return {
     lastUserText: e.type === 'message' ? e.text : null,
@@ -527,20 +546,30 @@ export interface OpenDelivery {
   event: Extract<NormalizedEvent, { type: 'delivery.uncertain' }>
 }
 
-/**
- * The run's open uncertain delivery, or null: its newest `delivery.uncertain` event, unless a `delivery.resolved`
- * or a user message came after it (the rule of openDeliveryIndex in shared/runs).
- */
+// Each boundary is a separate index seek, even after a long stream of assistant messages.
+export function deliveryBoundary(db: DatabaseSync, runId: string) {
+  const row = stmt(db, `SELECT
+    (SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'delivery.uncertain') AS offered,
+    (SELECT max(seq) FROM events WHERE run_id = ?1 AND type = 'delivery.resolved') AS resolved,
+    (SELECT max(seq) FROM ${USER_EVENTS} WHERE run_id = ?1 AND ${USER_MESSAGE}) AS sent,
+    (SELECT max(seq) FROM saved_replies WHERE run_id = ?1) AS saved`).get(runId)!
+  const offered = Number(row.offered)
+  const latest = Math.max(offered, Number(row.resolved), Number(row.sent))
+  const saved = Number(row.saved)
+  return { latest, open: latest === offered ? offered : saved, uncertain: latest === offered && offered > saved }
+}
+
+/** A confirmed unsent draft is safe to keep while an independent phone turn is controlled. */
+export function hasUncertainDelivery(db: DatabaseSync, runId: string) {
+  return deliveryBoundary(db, runId).uncertain
+}
+
+/** A later user message supersedes uncertainty. Confirmed unsent drafts require an explicit choice. */
 export function openDelivery(db: DatabaseSync, runId: string): OpenDelivery | null {
-  const row = stmt(
-    db,
-    `SELECT seq, payload FROM events WHERE run_id = ?
-       AND (type IN ('delivery.uncertain', 'delivery.resolved') OR (type = 'message' AND json_extract(payload, '$.role') = 'user'))
-     ORDER BY seq DESC LIMIT 1`,
-  ).get(runId) as { seq: number; payload: string } | undefined
-  if (!row) return null
-  const event = JSON.parse(row.payload) as NormalizedEvent
-  return event.type === 'delivery.uncertain' ? { seq: Number(row.seq), event } : null
+  const { open } = deliveryBoundary(db, runId)
+  if (!open) return null
+  const row = stmt(db, 'SELECT payload FROM events WHERE run_id = ? AND seq = ?').get(runId, open)!
+  return { seq: open, event: JSON.parse(String(row.payload)) as OpenDelivery['event'] }
 }
 
 /**
@@ -620,6 +649,12 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
     const seq = cached ?? seed?.n ?? 1
     const inserted = stmt(db, 'INSERT INTO events(run_id, seq, type, payload, at) VALUES(?,?,?,?,?)').run(runId, seq, e.type, JSON.stringify(e), now)
     if (e.type === 'message') indexMessage(db, inserted.lastInsertRowid, e)
+    if (e.type === 'delivery.uncertain' && e.savedForRetry && e.messageSeq !== undefined) {
+      stmt(db, 'INSERT INTO saved_replies(run_id, seq, message_seq) VALUES (?, ?, ?)').run(runId, seq, e.messageSeq)
+    }
+    if (e.type === 'delivery.resolved' && e.savedMessageSeq !== undefined) {
+      stmt(db, 'DELETE FROM saved_replies WHERE run_id = ? AND message_seq = ?').run(runId, e.savedMessageSeq)
+    }
     stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
     if (seed && !isActive(seed.status)) return seq
     nextSeq.set(runId, seq + 1)
@@ -846,7 +881,7 @@ const FINAL = `type = 'message' AND json_extract(payload, '$.role') = 'assistant
 /** Not said by a child the run has moved on from (an older keeper generation), which a turn's outcome never counts. */
 const CURRENT = `json_extract(payload, '$.historical') IS NULL`
 /** A current message to the run: one a turn answers. */
-const CURRENT_TO_RUN = `type = 'message' AND json_extract(payload, '$.role') = 'user' AND ${CURRENT}`
+const CURRENT_TO_RUN = `${USER_MESSAGE} AND ${CURRENT}`
 
 /** One query for the last stored final assistant message of each of `runIds` (finalAnswer's), by run id; none when it has none. */
 export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, string> {
@@ -886,7 +921,7 @@ export function deliverySince(db: DatabaseSync, runId: string, afterSeq: number)
 
 /** The sequence number of the run's latest current message to it, sent or not; null when it has none. */
 export const lastMessageSeq = (db: DatabaseSync, runId: string): number | null =>
-  (stmt(db, `SELECT max(seq) AS seq FROM events WHERE run_id = ? AND ${CURRENT_TO_RUN}`).get(runId) as { seq: number | null }).seq
+  (stmt(db, `SELECT max(seq) AS seq FROM ${USER_EVENTS} WHERE run_id = ? AND ${CURRENT_TO_RUN}`).get(runId) as { seq: number | null }).seq
 
 /** One query for the kinds of the open requests of each of `runIds`, by run id; a run with none is absent. */
 export function openPendingKinds(db: DatabaseSync, runIds: string[]): Map<string, PendingRequest['kind'][]> {
@@ -993,7 +1028,7 @@ const latestSeq = (where: string): string =>
   `coalesce((SELECT t.seq FROM events t WHERE t.run_id = r.id AND ${where} ORDER BY t.seq DESC LIMIT 1), 0)`
 
 /** A message Chad sent as a turn of its own (on events `t`): neither replayed history nor steered into a running turn. */
-const SENT_WHERE = `t.type = 'message' AND json_extract(t.payload, '$.role') = 'user' AND json_extract(t.payload, '$.historical') IS NULL AND json_extract(t.payload, '$.steer') IS NULL`
+const SENT_WHERE = `${USER_MESSAGE} AND json_extract(t.payload, '$.historical') IS NULL AND json_extract(t.payload, '$.steer') IS NULL`
 
 /**
  * SQL for where run `r`'s running turn begins: the later of its latest `turn.started` and Chad's latest message sent as

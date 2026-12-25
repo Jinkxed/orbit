@@ -7,7 +7,7 @@ import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '.
 import { parseJsonObject } from '../jsonl'
 import { SUBAGENT_QUIET_MS } from '../providers/codex/subagents'
 import { OBSERVE_ORDER } from './observeOrder'
-import { iso, sqlList, stmt, transaction } from './sqlite'
+import { afterCommit, iso, sqlList, stmt, transaction } from './sqlite'
 import type { SyncState } from './sessionTitles'
 
 export type ExternalState = 'new' | 'filed' | 'dismissed'
@@ -612,6 +612,14 @@ export function setTrackedSignature(db: DatabaseSync, id: string, sig: string | 
   stmt(db, "UPDATE external_sessions SET record_sig = ? WHERE id = ? AND state = 'new'").run(sig, id)
 }
 
+// A watcher can list a new session before its run gets the provider id.
+// After the takeover this id can no longer be resolved from the provider ref.
+const coveredRows = new WeakMap<DatabaseSync, (id: string) => void>()
+
+export function onCoveredRow(db: DatabaseSync, notify: (id: string) => void) {
+  coveredRows.set(db, notify)
+}
+
 /**
  * Gives the Claude session of a run Orbit started (by its run id, once it has a native ref) its one filed row, driven
  * by Orbit, so the watcher reads its record while Orbit runs no turn on it (observeOwnRuns): its background jobs, and
@@ -625,7 +633,9 @@ export function trackOrbitSession(db: DatabaseSync, runId: string, now = Date.no
       | { provider: Provider; native_ref: string | null; folder: string | null; title: string | null }
       | undefined
     if (!run?.native_ref) return false
-    stmt(db, "DELETE FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new'").run(run.provider, run.native_ref)
+    const removed = stmt(db, "DELETE FROM external_sessions WHERE provider = ? AND native_ref = ? AND state = 'new' RETURNING id")
+      .get(run.provider, run.native_ref)
+    if (removed) afterCommit(db, () => coveredRows.get(db)?.(String(removed.id)))
     const row = stmt(db, 'SELECT id, native_ref FROM external_sessions WHERE run_id = ? ORDER BY created_at, id LIMIT 1').get(runId) as
       | { id: string; native_ref: string }
       | undefined

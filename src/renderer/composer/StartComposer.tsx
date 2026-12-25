@@ -1,5 +1,5 @@
 import { Button, HStack, Text, ToggleGroup } from '@orbit/design-system'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { choiceForModel, findModel, modelRoute, startingChoice } from '../../shared/models'
 import { withImages } from '../../shared/attachments'
 import { ORBIT_COMMANDS } from '../../shared/commands'
@@ -19,10 +19,11 @@ import { useAgents } from '../state/useAgents'
 import { dotUnavailable } from '../../shared/dot'
 import { useDot } from '../state/useDot'
 import { useSettingsChoice } from '../state/useSettingsChoice'
+import { useCovered } from '../state/covered'
 import type { VoiceStart } from '../views'
 import { useEndSessionVoice } from '../voice/VoiceProvider'
-import { ComposerShell, HELD, LOCAL, type ShellProps, type ShellShift } from './ComposerShell'
-import { updateDraft, useDraftHolder, useDraftSnapshot, useDraftValue } from './drafts'
+import { ComposerShell, HELD, LOCAL, type ConfirmSubmission, type ShellProps, type ShellShift } from './ComposerShell'
+import { updateDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
 import { DelegationPicker } from './DelegationPicker'
 import { FolderPicker } from './FolderPicker'
 import { NO_FOLDERS, useExtraFolders, useRecentFolders } from './FolderSet'
@@ -45,7 +46,6 @@ type StartHow = 'fresh' | 'fork'
 export function StartComposer({ mode, blocked = null, note = null, draft, ...shell }: ShellProps & { mode: StartComposerMode }) {
   const action = useAction()
   const picks = useStartPicks(mode)
-  const sending = action.busy
   useEndSessionVoice()
   const child = mode.child ?? null
   const [how, setHow] = useState<StartHow>('fresh')
@@ -82,6 +82,8 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // for a switch back, and sends none. Main refuses any it will not take, the main folder among them, at the start. A
   // list back to the box's own (none, or a child's top session's) is no pick, so the draft holds nothing to keep.
   const kept = useDraftHolder(draft)
+  const draftSending = useDraftValue(kept, 'sending')
+  const sending = action.busy || draftSending
   // Definition review runs locally even when the selected provider cannot start interviews.
   const localReview = useDraftSnapshot(kept, () => !!mode.interview && !traits.local &&
     !kept.files.length && /^\s*(?:\{|```)/.test(kept.text))
@@ -105,14 +107,18 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
     ...(command === undefined ? {} : { command }),
   })
-  // A fork across providers starts with the parent's context around Chad's words, never a command: no menu there.
-  const folderCheck = useFolderCheck(mode, picks)
   // A session started takes the draft's folders with it, as the box's text goes.
-  const start = async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
-    const started = await folderCheck.start(input, said)
-    if (started !== HELD && started !== LOCAL) updateDraft(kept, { extraFolders: null, delegation: undefined })
+  const dispatch = async (input: NewSession, voice?: VoiceStart): Promise<unknown> => {
+    const { extraFolders, delegation } = kept
+    const started = await (voice ? mode.onStart(input, voice) : mode.onStart(input))
+    if (started !== HELD && started !== LOCAL) updateDraft(kept, {
+      ...(kept.extraFolders === extraFolders && { extraFolders: null }),
+      ...(kept.delegation === delegation && { delegation: undefined }),
+    })
     return started
   }
+  const destination = JSON.stringify([folder, picks.choice, picks.permission, child?.defaults.parent, forking, mode.interview, mode.pluginDraft])
+  const folderCheck = useFolderCheck(mode.checkFolder, kept, destination, dispatch)
   // Add to a shift: the box's words to Night shift, in its folder (Scratch is none), on the model picked here (none
   // picked: the shift model, as on the Shifts page), linked to the thread a child session's box is in. Not on a provider
   // that runs nowhere on this Mac (the dot). Files and extra folders stay in the box: a shift item takes neither.
@@ -138,7 +144,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
       note={note ?? forkBlocked ?? forkNote}
       canSend={folder !== null}
       settingsError={picks.error}
-      lead={
+      lead={(confirm) => (
         <>
           {child && (
             <HStack gap="gap-sm" align="center" justify="between" className={styles.lead}>
@@ -157,28 +163,28 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
               </Text>
               {/* Folder names read exactly as on disk. */}
               <HStack gap="gap-xs" align="center" wrap>
-                <Button hierarchy="secondary" size="xs" onClick={folderCheck.switchFolder} disabled={sending}>
+                <Button hierarchy="secondary" size="xs" onClick={() => folderCheck.confirm(confirm, picks.setFolder)} disabled={sending}>
                   Start in {folderName(folderCheck.suggested)}
                 </Button>
-                <Button hierarchy="ghost" size="xs" onClick={folderCheck.keep} disabled={sending}>
+                <Button hierarchy="ghost" size="xs" onClick={() => folderCheck.confirm(confirm)} disabled={sending}>
                   Keep {folderName(picks.folder)}
                 </Button>
               </HStack>
             </HStack>
           )}
         </>
-      }
+      )}
       commands={{
+        // A fork across providers starts with the parent's context around Chad's words, so it takes no slash command.
         target: traits.local && picks.folder && !forkAcross && !mode.interview && !mode.pluginDraft ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
         fileExtras: traits.local ? extras : NO_FOLDERS,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
       }}
-      onSend={(text, images, command) => start(newSession(text, images, command))}
-      onVoiceStart={(text, images) => start(newSession(text, images), { said: text })}
+      onSend={(text, images, command) => folderCheck.start(newSession(text, images, command))}
+      onVoiceStart={(text, images, retainWords) => folderCheck.start(newSession(text, images), { said: text }, retainWords)}
       shift={shellShift}
-      resend={folderCheck.resend}
       folders={traits.local ? folders.menu : undefined}
       pickers={
         <>
@@ -228,51 +234,83 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   )
 }
 
-/**
- * The wrong-folder check on a new session's start (mode.checkFolder): a message main finds confidently belongs in
- * another recent folder is held, and `suggested` names that folder until Chad picks: `switchFolder` starts it there,
- * `keep` where it was going. A message let go, or one whose check failed (the failure shows), goes unchecked when sent
- * again, until it starts.
- */
-function useFolderCheck(mode: StartComposerMode, picks: Pick<ReturnType<typeof useStartPicks>, 'folder' | 'setFolder'>) {
-  // The message checked last and the voice that started it, if any: held while `suggested` names a folder, let go
-  // (sent again unchecked, still by voice) once it is null.
-  const [pending, setPending] = useState<{ text: string; voice: VoiceStart | undefined; suggested: string | null } | null>(null)
-  const [resend, setResend] = useState(0)
-  // Another folder picked by hand answers the question.
-  useEffect(() => setPending((p) => (p?.suggested ? null : p)), [picks.folder])
-  const release = (folder?: string) => {
-    if (folder) picks.setFolder(folder)
-    setPending((p) => p && { ...p, suggested: null })
-    setResend((n) => n + 1)
+/** A folder result and its controls belong to one draft revision in one composer destination. */
+function useFolderCheck(
+  checkFolder: StartComposerMode['checkFolder'],
+  draft: Draft,
+  destination: string,
+  dispatch: (input: NewSession, voice?: VoiceStart) => Promise<unknown>,
+) {
+  const covered = useCovered()
+  const scope = useMemo(() => ({}), [draft, destination, checkFolder, covered])
+  const active = useRef<object | null>(null)
+  useLayoutEffect(() => {
+    active.current = covered ? null : scope
+    return () => { active.current = null }
+  }, [covered, scope])
+
+  interface Checked {
+    scope: object
+    revision: number
+    input: NewSession
+    voice: VoiceStart | undefined
+    suggested: string | null
   }
+  const [shown, setShown] = useState<Checked | null>(null)
+  const pending = useRef<Checked | null>(null)
+  const show = useCallback((next: Checked | null) => {
+    pending.current = next
+    setShown(next)
+  }, [])
+  const unchanged = useDraftSnapshot(draft, () => shown?.revision === draft.revision)
+  const isCurrent = (checked: Pick<Checked, 'scope' | 'revision'>) =>
+    active.current === checked.scope && checked.revision === draft.revision
+  const visible = !covered && unchanged && shown?.scope === scope
+  useEffect(() => {
+    if (shown && !visible && pending.current === shown) show(null)
+  }, [shown, visible, show])
+  const suggested = visible ? shown.suggested : null
   return {
-    suggested: pending?.suggested ?? null,
-    resend,
-    switchFolder: () => pending?.suggested && release(pending.suggested),
-    keep: () => release(),
-    start: async (input: NewSession, said?: VoiceStart): Promise<unknown> => {
-      const same = pending?.text === input.text
-      const letGo = same && pending.suggested === null
-      // The same message sent again, from the box or a button, is still the spoken start it was.
-      const voice = said ?? (same ? pending.voice : undefined)
-      // A provider that runs nowhere on this Mac (the dot) has no folder to be wrong about.
-      if (mode.checkFolder && !letGo && PROVIDER_TRAITS[input.provider].local) {
-        let suggested: string | null
+    suggested,
+    confirm: (submit: ConfirmSubmission, setFolder?: (folder: string) => void) => {
+      // Recheck at click time too, in case React has not removed the old buttons yet.
+      if (!suggested || !shown || pending.current !== shown || !isCurrent(shown) || draft.sending) return
+      submit(shown.input.text, () => {
+        if (!isCurrent(shown)) return Promise.resolve(HELD)
+        show(null)
+        if (setFolder) setFolder(suggested)
+        return dispatch(setFolder ? { ...shown.input, folder: suggested } : shown.input, shown.voice)
+      }, shown.voice !== undefined)
+    },
+    start: async (input: NewSession, said?: VoiceStart, retainWords?: () => void): Promise<unknown> => {
+      const previous = pending.current
+      const same = previous && previous.input.text === input.text && isCurrent(previous) ? previous : null
+      const voice = said ?? same?.voice
+      const capture = { scope, revision: draft.revision, input, voice }
+      if (!isCurrent(capture)) return HELD
+      const hold = (suggested: string | null) => {
+        // Dictation becomes part of this draft only when it is held. Bind the controls to that revision.
+        retainWords?.()
+        show({ ...capture, revision: draft.revision, suggested })
+      }
+      if (checkFolder && PROVIDER_TRAITS[input.provider].local && same?.suggested !== null) {
+        if (previous) show(null)
+        let suggestedFolder: string | null
         try {
-          suggested = await mode.checkFolder(input.folder, input.text)
+          suggestedFolder = await checkFolder(input.folder, input.text)
         } catch (err) {
-          setPending({ text: input.text, voice, suggested: null })
+          if (!isCurrent(capture)) return HELD
+          hold(null)
           throw new Error(`Orbit could not check the folder (${errorMessage(err)}). Send again to start anyway.`)
         }
-        if (suggested) {
-          setPending({ text: input.text, voice, suggested })
+        if (!isCurrent(capture)) return HELD
+        if (suggestedFolder) {
+          hold(suggestedFolder)
           return HELD
         }
-        setPending(null)
       }
-      const started = await (voice ? mode.onStart(input, voice) : mode.onStart(input))
-      setPending(null)
+      const started = await dispatch(input, voice)
+      if (pending.current) show(null)
       return started
     },
   }

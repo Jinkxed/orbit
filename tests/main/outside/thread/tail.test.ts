@@ -23,6 +23,7 @@ import {
   type RecordLine,
 } from '../../../../src/main/outside/thread/tail'
 import type { ParsedThread, ThreadItem } from '../../../../src/shared/thread'
+import { threadChanges } from '../../../../src/shared/threadChanges'
 
 let root: string
 beforeEach(() => {
@@ -138,6 +139,26 @@ describe('readThread on a record larger than its live window', () => {
     expect(texts((await readThread(path, parse))?.items)).toEqual(allLines(path))
     for (const [lines] of parse.mock.calls) expect(firstOffset(lines)).toBeGreaterThanOrEqual(folded)
     expect(windowStart(parse)).toBeGreaterThan(folded)
+  })
+
+  it('skips comparing a verified fold and invalidates it after a rewrite followed by growth', async () => {
+    const path = join(root, 'verified.jsonl')
+    const contents = kbLines('old', tailLines * 3)
+    writeFileSync(path, contents)
+    const parse = counting()
+    const first = (await readThread(path, parse))!.items
+    const firstItem = first[0]
+    const read = vi.fn(() => firstItem)
+    Object.defineProperty(first, 0, { get: read })
+    const extra = kbLines('new', 1)
+    appendFileSync(path, extra)
+    const second = (await readThread(path, parse))!.items
+    expect(threadChanges(first, second)).toMatchObject({ prefix: first.length, items: [second.at(-1)] })
+    expect(read).not.toHaveBeenCalled()
+    writeFileSync(path, 'edited' + contents.slice(6) + extra + extra)
+    const rewritten = (await readThread(path, parse))!.items
+    expect(texts(rewritten)[0]).toMatch(/^edited/)
+    expect(threadChanges(second, rewritten).prefix).toBe(0)
   })
 
   it('reads and parses a large record a chunk at a time, never all of it at once', async () => {

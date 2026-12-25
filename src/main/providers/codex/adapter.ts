@@ -546,10 +546,12 @@ interface Link {
   /** Orbit's app-server's OpenRouter key digest (serverEnvKey) once it is ensured; a child's: never set. */
   serverEnvKey?: string
   /** Only a detached server may survive a replacement of its executable. */
-  binaryReplaced?(): boolean
+  binaryReplaced?(): Promise<boolean>
 }
 
 interface Connection {
+  /** Simultaneous warm lookups can share this check until it settles. */
+  binaryCheck?: Promise<boolean>
   /** Which connection of this adapter this is, counting from 1. */
   gen: number
   /** Resolving an earlier RPC delivery must leave its replacement open. */
@@ -1271,12 +1273,28 @@ export class CodexAdapter implements ProviderAdapter {
    * ensureCodexServer recheck the process even if Orbit stayed open. Only let go of idle sessions:
    * the supervisor resumes them before sending. The server also checks for turns we cannot see.
    */
-  private refreshServer(caller?: AbortSignal): void {
+  private refreshServer(caller?: AbortSignal): Promise<void> | undefined {
     const conn = this.conn
-    if (!conn?.up || conn.rpc.inFlight || this.waitingBeforeSession || this.resuming.size || this.turnStarts) return
+    if (!conn?.link.binaryReplaced || !this.canCheckServer(conn)) return
+    const checking = conn.binaryCheck ??= conn.link.binaryReplaced().finally(() => { delete conn.binaryCheck })
+    return unlessAborted(checking, caller).then((replaced) => {
+      assertNotStopped(caller)
+      // Work may have arrived while the identity was read. Never drop another connection or a server now in use.
+      if (replaced && this.canCheckServer(conn)) this.replaceIdleServer(conn, caller)
+    }, (err: unknown) => {
+      assertNotStopped(caller)
+      throw err
+    })
+  }
+
+  private canCheckServer(conn: Connection): boolean {
     // Opening a conversation caches a relay for its resume command. Only a terminal using it
     // (or an embedded terminal) needs the current connection to stay up.
-    if (this.landings.size || this.requests.size || this.terminalThreads.size || !conn.link.binaryReplaced?.()) return
+    return this.conn === conn && conn.up && !conn.rpc.inFlight && !this.waitingBeforeSession && !this.resuming.size &&
+      !this.turnStarts && !this.landings.size && !this.requests.size && !this.terminalThreads.size
+  }
+
+  private replaceIdleServer(conn: Connection, caller?: AbortSignal): void {
     for (const s of this.sessions.values()) {
       if (s.activeTurnId || s.starting || s.held || s.realtime || s.ownTurn || s.goalActive) return
       // A terminal can disconnect with its turn acknowledged before our turn/started arrives.
@@ -1302,7 +1320,8 @@ export class CodexAdapter implements ProviderAdapter {
     const command = firstMessage.command ? codexCommand(firstMessage.command) : null
     // A model on a route Orbit cannot take (OpenRouter with no key) is refused here, before any Codex call.
     const found = await this.modelRoute(cfg.model)
-    this.refreshServer(signal)
+    const refresh = this.refreshServer(signal)
+    if (refresh) await refresh
     const res = await this.beforeSession(
       signal,
       async () => {
@@ -1805,7 +1824,8 @@ export class CodexAdapter implements ProviderAdapter {
 
   /** Reuse a live session on the current server, and share any resume already in progress. */
   async resume(cfg: RunConfig & { nativeRef: string }, signal?: AbortSignal, beforeResume?: () => void): Promise<void> {
-    this.refreshServer(signal)
+    const refresh = this.refreshServer(signal)
+    if (refresh) await refresh
     const pending = this.resuming.get(cfg.runId)
     if (pending) {
       await pending
@@ -3574,8 +3594,8 @@ function serverLink(bin: string, args: string[], env: NodeJS.ProcessEnv, gone: (
       const server = await ensureCodexServer({ bin, args, env, signal: stopping.signal })
       // An older record's key is unknown, read as none (ensureCodexServer does the same).
       link.serverEnvKey = server.envKey ?? ''
-      link.binaryReplaced = () => {
-        const current = binIdentity(bin)
+      link.binaryReplaced = async () => {
+        const current = await binIdentity(bin)
         return current !== '' && current !== server.binIdentity
       }
       logFrom = codexServerLogSize()

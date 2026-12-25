@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import type { ComposerMode } from '../../src/renderer/composer/SessionComposer'
+import { newDraft, updateDraft } from '../../src/renderer/composer/drafts'
 import { VoiceDepsProvider } from '../../src/renderer/voice/deps'
 import { SCRATCH } from '../../src/shared/thread'
+import { deferred } from '../deferred'
 import { memorySettings, pasteFiles } from './helpers'
 import { FakePeer, fakeDeps, fakeVoiceBridge } from './voiceFakes'
 
@@ -200,6 +202,74 @@ describe('the folder check on a new session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Keep Scratch' }))
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledTimes(1))
     expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ folder: SCRATCH, text: 'Fix the login bug' }))
+  })
+
+  it.each([null, NOTES])('discards a pending check (%s) after edits, even when the text is restored', async (result) => {
+    const waiting = deferred<string | null>()
+    const check = vi.fn((_folder: string, _text: string) => waiting.promise)
+    const mode = startMode({ checkFolder: check })
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('Original text')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(check).toHaveBeenCalledExactlyOnceWith(HARBOR, 'Original text')
+    type('Another draft')
+    type('Original text')
+    await act(async () => waiting.resolve(result))
+    expect(folderLine()).toBeNull()
+    expect(mode.onStart).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
+
+    check.mockResolvedValueOnce(null)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledOnce())
+    expect(check.mock.calls).toEqual([[HARBOR, 'Original text'], [HARBOR, 'Original text']])
+  })
+
+  it.each(['Start in notes', 'Keep harbor'])('ignores the visible %s action after a draft edit', async (label) => {
+    const draft = newDraft()
+    const checkFolder = suggestNotes()
+    const mode = startMode({ checkFolder })
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('First draft')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    const stale = await screen.findByRole('button', { name: label })
+    act(() => {
+      updateDraft(draft, { text: 'Edited draft' })
+      fireEvent.click(stale)
+    })
+    expect(folderLine()).toBeNull()
+    expect(mode.onStart).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Folder: harbor' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(folderLine()).not.toBeNull())
+    expect(checkFolder.mock.calls).toEqual([[HARBOR, 'First draft'], [HARBOR, 'Edited draft']])
+    const current = screen.getByRole('button', { name: label })
+    fireEvent.click(current)
+    fireEvent.click(current)
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledOnce())
+    expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({
+      folder: label === 'Keep harbor' ? HARBOR : NOTES, text: 'Edited draft',
+    }))
+    expect(checkFolder).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([null, NOTES])('drops an old check (%s) on unmount and keeps a remounted draft', async result => {
+    const draft = newDraft()
+    const waiting = deferred<string | null>()
+    const mode = startMode({ checkFolder: vi.fn(() => waiting.promise) })
+    const { rerender } = render(<SessionComposer key="before" mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    type('Draft carried across navigation')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    rerender(<SessionComposer key="after" mode={mode} draft={draft} />)
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await act(async () => waiting.resolve(result))
+    expect(folderLine()).toBeNull()
+    expect(mode.onStart).not.toHaveBeenCalled()
+    expect(box()).toHaveValue('Draft carried across navigation')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
   })
 })
 

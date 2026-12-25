@@ -47,6 +47,7 @@ struct WriteTarget: Equatable {
 struct PendingWrite {
     let request: Request
     let target: WriteTarget
+    var draftVersion: MobileDraft.Version? = nil
 
     var isDecision: Bool { ["allow", "deny", "allowOnce", "denyRequest", "answer"].contains(request.action) }
 
@@ -67,7 +68,9 @@ struct PendingWrite {
             }
             guard target == WriteTarget(page) else { return false }
             switch request.action {
-            case "queue": return page.controls?.queue == true && (request.images == nil || page.queueAttachments == true)
+            case "queue":
+                return page.command == nil && page.prompt == nil && page.controls?.queue == true &&
+                    page.controls?.generation.isEmpty == false && (request.images == nil || page.queueAttachments == true)
             case "steer": return page.controls?.steer == true && request.images == nil
             case "stop": return page.controls?.stop == true
             case "allowOnce": return page.prompt?.allow == true
@@ -117,6 +120,7 @@ final class TranscriptRow: Identifiable, Equatable {
         var pending: PendingWrite?
         var queued: PendingWrite?
         var updating: String?
+        var replySending = false
         var replyOutcomeUnknown = false
         var decided: WriteTarget?
         var refreshNeeded = false
@@ -177,6 +181,15 @@ final class TranscriptRow: Identifiable, Equatable {
     var composer: MobileDraft { thread.composer }
     func clearDraft() { thread.composer = MobileDraft() }
 
+    func clearSubmittedDraft(_ write: PendingWrite) {
+        if let version = write.draftVersion {
+            if version.matches(composer) { clearDraft() }
+        } else if write.request.action == "queue" || write.request.action == "reply" ||
+                    write.request.text?.utf8.elementsEqual(draft.utf8) == true {
+            clearDraft()
+        }
+    }
+
     var notice: String {
         get { thread.notice }
         set { thread.notice = newValue }
@@ -204,21 +217,28 @@ final class TranscriptRow: Identifiable, Equatable {
             return
         }
         switch status {
-        case "invalid" where !pending.isDecision:
+        case "sending" where pending.request.action == "reply":
+            thread.replySending = true
+            thread.replyOutcomeUnknown = false
+            notice = "Sending message…"
+        case "invalid" where !pending.isDecision, "failed" where !pending.isDecision, "stale" where !pending.isDecision:
             self.pending = nil
+            thread.replySending = false
             thread.replyOutcomeUnknown = false
             notice = "The Mac couldn’t accept this message. Your draft is ready to edit."
-        case "missing" where !pending.isDecision && !thread.replyOutcomeUnknown:
+        case "missing" where !pending.isDecision && !thread.replyOutcomeUnknown && !thread.replySending:
             self.pending = nil
             notice = "The Mac has no receipt for this message. Your draft is ready to edit."
-        case "unknown" where !pending.isDecision:
+        case "unknown" where !pending.isDecision, "conflict" where !pending.isDecision, "missing" where !pending.isDecision:
+            thread.replySending = false
             thread.replyOutcomeUnknown = true
             notice = "Check the previous request on the Mac before trying again."
         case "accepted", "answered", "stale", "unknown":
             self.pending = nil
+            thread.replySending = false
             thread.replyOutcomeUnknown = false
             let confirmed = status == "accepted" || status == "answered"
-            if !pending.isDecision && status == "accepted" { clearDraft() }
+            if !pending.isDecision && status == "accepted" { clearSubmittedDraft(pending) }
             if mode == .home && pending.isDecision && confirmed { decided = pending.target }
             notice = confirmed ? "" : "Check the previous request on the Mac before trying again."
         default:
@@ -228,12 +248,12 @@ final class TranscriptRow: Identifiable, Equatable {
 
     func applyControlReceipt(_ status: String, write: PendingWrite) {
         switch status {
-        case "missing", "unknown", "conflict":
+        case "missing", "unknown", "conflict", "denied":
             thread.replyOutcomeUnknown = true
             notice = "Check the previous request on your Mac before trying again."
             return
         case "accepted":
-            if let text = write.request.text, draft.utf8.elementsEqual(text.utf8) { clearDraft() }
+            clearSubmittedDraft(write)
             notice = "Message delivered."
         case "updating":
             thread.updating = write.request.id
@@ -247,19 +267,20 @@ final class TranscriptRow: Identifiable, Equatable {
             notice = ""
         case "stopRequested":
             notice = "Stop requested."
-        case "queued", "sending":
-            clearDraft()
+        case "queued" where write.request.action == "queue", "sending" where write.request.action == "queue":
+            clearSubmittedDraft(write)
             thread.queued = write
             notice = "Follow-up queued."
         case "dropped":
             notice = "The queued follow-up was dropped. Your draft is ready to edit."
-        case "invalid", "denied":
+        case "invalid":
             notice = "The Mac rejected this request."
         case "stale", "unavailable":
             notice = "The session changed. Review the current request."
         case "busy":
             notice = "The Mac is busy. Check the session before trying again."
         default:
+            thread.replyOutcomeUnknown = true
             notice = "No confirmation. The request’s outcome is unknown."
             return
         }
@@ -268,7 +289,7 @@ final class TranscriptRow: Identifiable, Equatable {
     }
 
     func apply(_ incoming: ResultPage, mode: SessionMode, requestedSession: String? = nil,
-               sentDigest: String? = nil) throws {
+               sentDigest: String? = nil, preserveDraft: Bool = false) throws {
         var result = incoming
         guard result.status == "ok" else { throw PilotError.missingResponse }
         let sameThread = if let previous = page?.session, let current = result.session {
@@ -311,9 +332,10 @@ final class TranscriptRow: Identifiable, Equatable {
             updateTranscript(result, messages: messages, keys: keys, mode: mode, sameThread: sameThread)
             transcriptDigest = mode.isLive ? result.transcriptDigest : nil
         }
-        if mode.isLive, requestedSession == nil, page != nil, !sameThread { clearDraft() }
+        if mode.isLive, requestedSession == nil, page != nil, !sameThread, !preserveDraft { clearDraft() }
         if let pending, !pending.pins(result) {
             self.pending = nil
+            thread.replySending = false
             thread.replyOutcomeUnknown = false
             notice = "The session changed. The previous request’s outcome is unknown."
         }
@@ -591,9 +613,9 @@ struct Conversation: View {
                     dockAction(pending.request.isControl ? "I checked the Mac" : "I checked the Mac. Edit draft") {
                         submit("edit", pending.target)
                     }
-                } else if !pending.request.isControl && pending.matches(page, mode: mode) {
+                } else if !session.thread.replySending && !pending.request.isControl && pending.matches(page, mode: mode) {
                     dockAction(pending.retryLabel) { submit("retry", pending.target) }
-                } else if pending.request.images != nil && page.attachments != true {
+                } else if !session.thread.replySending && pending.request.images != nil && page.attachments != true {
                     dockAction("Edit draft") { submit("edit", pending.target) }
                 }
             } else if showsComposer {
@@ -717,7 +739,8 @@ struct Conversation: View {
                             editing: $composing, locked: session.busy,
                             supportsAttachments: page.attachments == true && (controls == nil || page.queueAttachments == true),
                             macTakesAttachments: page.attachments == true,
-                            sendAllowed: !controlsDisabled && !blocked && session.thread.updating == nil && (controls?.queue ?? true)) {
+                            sendAllowed: !session.busy && !blocked && session.thread.updating == nil &&
+                                (controls == nil || (controls?.queue == true && session.thread.queued == nil))) {
                 submit(controls == nil ? "reply" : "queue", target)
             }.id(ObjectIdentifier(session.composer))
         }
@@ -837,7 +860,7 @@ struct Conversation: View {
                             Button(pending.request.isControl ? "I checked the Mac" : "I checked the Mac. Edit draft") {
                                 submit("edit", pending.target)
                             }.disabled(controlsDisabled)
-                        } else if !pending.request.isControl && pending.matches(page, mode: mode) {
+                        } else if !session.thread.replySending && !pending.request.isControl && pending.matches(page, mode: mode) {
                             Button(pending.retryLabel) { submit("retry", pending.target) }.disabled(controlsDisabled)
                         }
                     }
@@ -855,7 +878,8 @@ struct Conversation: View {
                             Image(systemName: "arrow.up.circle.fill").font(.title)
                         }.buttonStyle(.plain).foregroundStyle(.cyan)
                             .accessibilityLabel(page.controls == nil ? "Send message" : "Queue follow-up")
-                            .disabled(controlsDisabled || (mode.isLive && page.blocked != nil && page.controls == nil) ||
+                            .disabled(session.busy || (mode.isLive && page.blocked != nil && page.controls == nil) ||
+                                      (page.controls != nil && session.thread.queued != nil) ||
                                       page.controls?.queue == false ||
                                       session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }

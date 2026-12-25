@@ -200,6 +200,12 @@ const itemOf = (id: string): ShiftRunItem => items().find((i) => i.id === id)!
 /** An item as the runner reads it: where its session works, its run's cutoff and end. */
 const rowOf = (id: string) => runItem(db, id)!
 const started = () => claude.callsOf('start')
+/** A committed run id precedes the directory check. Emit fixture events only once the provider starts. */
+const waitForStart = (id: string) => waitUntil(() => {
+  const runId = itemOf(id).runId
+  expect(runId).not.toBeNull()
+  expect(started().some(call => call.cfg.runId === runId)).toBe(true)
+})
 /** The item whose session `start` is. */
 const itemStarted = (start: ReturnType<typeof started>[number]) => items().find((i) => i.runId === start.cfg.runId)!
 /** A committed subfolder of the repository, for a folder macOS guards: its worktree has it too. */
@@ -235,8 +241,11 @@ describe('ShiftRunner', () => {
     const others = [add({ task: 'Second' }), add({ task: 'Third' }), add({ task: 'Fourth' })]
     const run = runner.start(NIGHT_GROUP_ID)
     expect(run.items.map((i) => i.id)).toEqual([linked.id, ...others.map((o) => o.id)])
-    await waitUntil(() => expect(items().filter((i) => i.runId !== null)).toHaveLength(3))
-    expect(started()).toHaveLength(3)
+    // A run is committed before its asynchronous directory check and adapter start finish.
+    await waitUntil(() => {
+      expect(items().filter((i) => i.runId !== null)).toHaveLength(3)
+      expect(started()).toHaveLength(3)
+    })
     // The source is related by its link, but is neither a shift lead nor a delegated worker.
     const get = vi.spyOn(StatementSync.prototype, 'get')
     const all = vi.spyOn(StatementSync.prototype, 'all')
@@ -500,7 +509,7 @@ describe('ShiftRunner', () => {
     // A custom group has no cutoff, and goes away once started.
     expect(rowOf(a.id).stopStartingAt).toBeNull()
     expect(shiftsState(db).groups.map((g) => g.id)).toEqual([NIGHT_GROUP_ID])
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     const item = rowOf(a.id)
     // The session changes one line and adds a two-line file, without committing.
     writeFileSync(join(item.workspace!, 'value.txt'), 'new\n')
@@ -523,7 +532,7 @@ describe('ShiftRunner', () => {
   it('sends one repair turn with the failed check’s tail, and a second failure is final', async () => {
     const a = add({ check: 'npm test' })
     runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     const runId = itemOf(a.id).runId!
     checkLog = `${'noise\n'.repeat(2000)}FAIL export.test.ts: expected 3 rows\n`
     checkResults = [
@@ -567,7 +576,7 @@ describe('ShiftRunner', () => {
   it('records what an item’s session did so far once it waits on the user, so its run can finish with it in the brief', async () => {
     const a = add()
     const run = runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     const item = rowOf(a.id)
     writeFileSync(join(item.workspace!, 'value.txt'), 'new\n')
     claude.emit(item.runId!, { type: 'message', role: 'assistant', text: 'Fixed the rows. May I delete build?', final: true })
@@ -587,7 +596,7 @@ describe('ShiftRunner', () => {
   it('opens a finished run again while an item answered after it is checked, so a Stop reaches that check', async () => {
     const a = add({ check: 'npm test' })
     const run = runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     const runId = itemOf(a.id).runId!
     claude.emit(runId, { type: 'request.opened', providerRequestId: 'req-1', kind: 'approval', prompt: { cmd: 'rm -rf build' } })
     await waitUntil(() => expect(shiftsState(db).past.map((r) => r.id)).toEqual([run.id]))
@@ -607,7 +616,7 @@ describe('ShiftRunner', () => {
   it('goes on checking when the session is judged to end on a question, then shows it needing you once done', async () => {
     const a = add({ check: 'npm test' })
     runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     const runId = itemOf(a.id).runId!
     let release = () => {}
     checkGate = new Promise<void>((resolve) => (release = resolve))
@@ -638,7 +647,7 @@ describe('ShiftRunner', () => {
   it('sends no repair turn when the check could not run, and says why', async () => {
     const a = add({ check: 'npm test' })
     runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     checkResults = [{ result: 'unavailable', exitCode: null, detail: 'Its shell could not start' }]
     finish(itemOf(a.id).runId!)
     await waitUntil(() => expect(itemOf(a.id).phase).toBe('check_failed'))
@@ -650,7 +659,7 @@ describe('ShiftRunner', () => {
   it('fails the check of an item whose repair turn Orbit refuses to send, counting no repair', async () => {
     const a = add({ check: 'npm test' })
     runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
     continueError = new Error('Its terminal holds the session')
     finish(itemOf(a.id).runId!)
@@ -663,7 +672,7 @@ describe('ShiftRunner', () => {
   it('fails an item whose repair turn its provider refused, with the provider’s reason', async () => {
     const a = add({ check: 'npm test' })
     runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
     claude.sendError = new Error('Claude is not signed in')
     finish(itemOf(a.id).runId!)
@@ -693,7 +702,7 @@ describe('ShiftRunner', () => {
   it('sends no repair turn to an item stopped while its failed check’s output was read', async () => {
     const a = add({ check: 'npm test' })
     const run = runner.start(NIGHT_GROUP_ID)
-    await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+    await waitForStart(a.id)
     checkResults = [{ result: 'failed', exitCode: 1, detail: 'FAIL export.test.ts' }]
     // The Stop lands as the repair begins (its check recorded failed, the item working again), while the runner reads the
     // check's log for the repair turn. The test waits for the whole Stop: it goes on to read the item's changes and write
@@ -739,7 +748,7 @@ describe('ShiftRunner', () => {
     try {
       const a = add({ folder: plain, check: 'true' })
       runner.start(NIGHT_GROUP_ID)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       expect(rowOf(a.id)).toMatchObject({ workspace: plain, branch: null, baseCommit: null })
       expect(started()[0]!.cfg.folder).toBe(plain)
       expect(started()[0]!.firstMessage).not.toContain('git worktree')
@@ -768,7 +777,8 @@ describe('ShiftRunner', () => {
     )
     expect(git(repo, 'worktree', 'list')).not.toContain(untracked.id)
     expect(git(repo, 'branch', '--list', `orbit/shift-${untracked.id}`)).toBe('')
-    await waitUntil(() => expect(itemOf(good.id).phase).toBe('working'))
+    await waitForStart(good.id)
+    expect(itemOf(good.id).phase).toBe('working')
     expect(started()).toHaveLength(1)
     // A session its provider refuses fails with the provider's reason.
     claude.startError = new Error('Claude is not signed in')
@@ -949,7 +959,7 @@ describe('ShiftRunner', () => {
       expect(started()).toHaveLength(0)
       setBackgroundAccess(() => true)
       await runner.pump()
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       expect(itemOf(a.id)).toMatchObject({ phase: 'working', phaseDetail: null })
       expect(rowOf(a.id).workspace).toBe(join(workspacesDir(), a.id, 'guarded'))
       expect(started()[0]!.cfg.folder).toBe(rowOf(a.id).workspace)
@@ -966,7 +976,7 @@ describe('ShiftRunner', () => {
     it('finishes an item left working whose session’s turn ended while Orbit was away', async () => {
       const a = add({ check: 'npm test' })
       runner.start(NIGHT_GROUP_ID)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       runner.close()
       // The turn ends with no runner to hear it.
       finish(itemOf(a.id).runId!)
@@ -981,7 +991,7 @@ describe('ShiftRunner', () => {
     it('runs a check a quit cut off again', async () => {
       const a = add({ check: 'npm test' })
       runner.start(NIGHT_GROUP_ID)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       checkHeld = true
       finish(itemOf(a.id).runId!)
       await waitUntil(() => expect(checkCalls).toHaveLength(1))
@@ -1076,7 +1086,7 @@ describe('ShiftRunner', () => {
     it('is held while an item works or is checked, and let go once none is', async () => {
       const a = add({ check: 'npm test' })
       const run = runner.start(NIGHT_GROUP_ID)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       expect(holds).toBe(1)
       checkHeld = true
       finish(itemOf(a.id).runId!)
@@ -1090,7 +1100,7 @@ describe('ShiftRunner', () => {
       settings = { ...settings, keepAwake: false }
       const a = add()
       runner.start(NIGHT_GROUP_ID)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       expect(holds).toBe(0)
       finish(itemOf(a.id).runId!)
       await waitUntil(() => expect(itemOf(a.id).phase).toBe('done'))
@@ -1107,7 +1117,7 @@ describe('ShiftRunner', () => {
       const first = await oldItem()
       const a = add({ groupId: null })
       runner.start(groupItems(db, 'Exports', [a.id]).id)
-      await waitUntil(() => expect(itemOf(a.id).runId).not.toBeNull())
+      await waitForStart(a.id)
       expect(existsSync(first)).toBe(true)
       finish(itemOf(a.id).runId!)
       await waitUntil(() => expect(existsSync(first)).toBe(false))

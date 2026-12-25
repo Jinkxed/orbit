@@ -13,7 +13,7 @@ import { assertCommandsOnPath, collectStderr, EventHub, reportedCommands, retryi
 import type { ChildLike } from '../common'
 import { JsonRpcClient, JsonRpcError } from '../jsonrpc'
 import type { RequestId } from '../jsonrpc'
-import { assertNotStopped, RequestChangedError, RequestGoneError, skillsFolder } from '../types'
+import { assertNotStopped, MessageNotDispatchedError, RequestChangedError, RequestGoneError, skillsFolder } from '../types'
 import { SESSION_TOOLS_SERVER, sessionToolsFor } from '../../sessionTools/launch'
 import { INSTRUCTIONS, LOCAL_TOOL_NAMES } from '../../sessionTools/mcp'
 import type { InjectSkills, NormalizedEvent, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, TerminalLaunch } from '../types'
@@ -355,14 +355,21 @@ export class GeminiAdapter implements ProviderAdapter {
     }
     const conn = await this.holdChild(kindOf(cfg), signal)
     try {
-      const params = await this.sessionParams(cfg)
+      // An ordinary Stop keeps the new session for the next message. A withdrawn grant must not attach it.
+      const setup = firstMessage.startSignal
+      setup?.throwIfAborted()
+      const params = await unlessAborted(this.sessionParams(cfg), setup)
+      setup?.throwIfAborted()
       firstMessage.beforeCreate?.()
-      const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }) : this.call(conn, 'session/new', params))) as {
+      const res = (await (cfg.forkFrom ? this.call(conn, 'session/fork', { sessionId: cfg.forkFrom, ...params }, setup)
+        : this.call(conn, 'session/new', params, setup))) as {
         sessionId: string
         configOptions?: ConfigOption[]
       }
+      setup?.throwIfAborted()
       conn.loaded.set(res.sessionId, cfg.extraFolders ?? [])
-      const options = await this.prepare(conn, res.sessionId, res.configOptions, cfg)
+      const options = await this.prepare(conn, res.sessionId, res.configOptions, cfg, setup)
+      setup?.throwIfAborted()
       const session = this.addSession(conn, cfg, res.sessionId, options)
       this.emit(cfg.runId, { type: 'run.started', nativeRef: res.sessionId })
       await this.prompt(session, firstMessage, mark, signal)
@@ -375,7 +382,7 @@ export class GeminiAdapter implements ProviderAdapter {
   /** Sends a message: a new turn when the session is idle, steering when a turn runs (agy folds it into that turn). */
   async send(runId: string, message: OutgoingMessage, signal?: AbortSignal): Promise<void> {
     const session = this.sessions.get(runId)
-    if (!session) throw new Error(`No live Gemini session for run ${runId}`)
+    if (!session) throw new MessageNotDispatchedError(`No live Gemini session for run ${runId}`)
     await this.prompt(session, message, this.dropsOf(runId), signal)
   }
 
@@ -838,21 +845,16 @@ export class GeminiAdapter implements ProviderAdapter {
 
   private preparePrompt(session: Session, message: OutgoingMessage, mark: number, signal?: AbortSignal): Promise<void> {
     return this.inOrder(session, async () => {
+      this.assertPromptCurrent(session, mark, signal)
       const prompt = await promptBlocks(message)
       // The injection folder is brought up to date first, so skills added or changed since the session opened are there.
       const folder = skillsFolder(session.cfg)
       if (folder !== null) await this.opts.injectSkills(folder)
+      this.assertPromptCurrent(session, mark, signal)
       const drained = await this.drained(session)
-      // Stopped while it waited: refused, whatever else held it up. Dropped meanwhile (a failed turn, stop()): dropped.
-      assertNotStopped(signal)
-      if (this.dropsOf(session.runId) !== mark) {
-        message.deliveryResult?.(Promise.resolve(false))
-        return
-      }
+      this.assertPromptCurrent(session, mark, signal)
       // Sending now would mix the stopped turn's late output and requests into this one.
-      if (!drained) throw new Error('agy has not ended the stopped Gemini turn yet; send again in a moment')
-      // The child may have died while the images loaded.
-      if (this.sessions.get(session.runId) !== session) throw new Error(`No live Gemini session for run ${session.runId}`)
+      if (!drained) throw new MessageNotDispatchedError('agy has not ended the stopped Gemini turn yet; send again in a moment')
       if (session.conn.kind === 'none') {
         // Fails closed: a tool-less session is only ever sent to under a guard that confirmed its agent.
         const guard = session.conn.guards.get(session.sessionId)
@@ -874,6 +876,7 @@ export class GeminiAdapter implements ProviderAdapter {
       }
       turn.prompts++
       const current = turn
+      message.onSteerDispatch?.()
       const request = session.conn.rpc.request('session/prompt', { sessionId: session.sessionId, prompt })
       message.deliveryResult?.(new Promise<boolean>(resolve => {
         current.cancelDelivery = () => resolve(false)
@@ -889,6 +892,17 @@ export class GeminiAdapter implements ProviderAdapter {
         )
         .finally(() => this.endIfRetired(session.conn))
     })
+  }
+
+  private assertPromptCurrent(session: Session, mark: number, signal?: AbortSignal): void {
+    // A Stop takes priority over a provider failure or a replaced session during preparation.
+    assertNotStopped(signal)
+    if (this.sessions.get(session.runId) !== session) {
+      throw new MessageNotDispatchedError('The Gemini session changed during preparation. Send the message again.')
+    }
+    if (this.dropsOf(session.runId) !== mark) {
+      throw new MessageNotDispatchedError('Gemini could not send this message because the preceding turn ended during preparation.')
+    }
   }
 
   /** One of the turn's prompts resolved or failed; true while others are still out. */
@@ -1276,7 +1290,9 @@ export class GeminiAdapter implements ProviderAdapter {
   private async prepare(conn: Connection, sessionId: string, options: ConfigOption[] | undefined, cfg: RunConfig, signal?: AbortSignal): Promise<ConfigOption[] | undefined> {
     const guard = conn.kind === 'none' ? this.guard(conn, sessionId) : null
     try {
-      await guard?.confirmed(this.opts.agentCheckMs ?? AGENT_CHECK_MS, conn.ended)
+      assertNotStopped(signal)
+      if (guard) await unlessAborted(guard.confirmed(this.opts.agentCheckMs ?? AGENT_CHECK_MS, conn.ended), signal)
+      assertNotStopped(signal)
       return await this.configure(conn, sessionId, options, cfg, signal)
     } catch (err) {
       // Kept while a live session (another run's) uses them, so a guard's failure still holds that session closed.

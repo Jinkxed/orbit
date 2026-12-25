@@ -11,12 +11,14 @@ import { searchPaletteSessions, searchSessions } from '../../../src/main/outside
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
 import { FakeAdapter } from '../../../src/main/providers/fake'
-import { openDb } from '../../../src/main/store/db'
+import { openDb, transaction } from '../../../src/main/store/db'
+import { fillLargeMessage } from '../../../src/main/store/largeMessages'
 import { setTrackedRecord, trackOrbitSession, upsertExternalSession } from '../../../src/main/store/external'
 import { appendEvent, createRun, setGeneratedTitle, setNativeRef, setRunExtraFolders, setRunStatus } from '../../../src/main/store/runs'
 import { ensureSessionIndex, INDEXED_MESSAGE_CHARS, matchSessions } from '../../../src/main/store/sessionIndex'
 import { getSetting, setSetting } from '../../../src/main/store/settings'
 import { observeAppTitle, renameInOrbit } from '../../../src/main/store/sessionTitles'
+import { RunSupervisor } from '../../../src/main/supervisor'
 import { outsideLine, SESSION_HITS_MAX, sessionHit } from '../../../src/shared/outside'
 import { recordedMessageText } from '../../../src/shared/search'
 import type { OutsideRow, Provider } from '../../../src/shared/types'
@@ -631,6 +633,115 @@ describe('desktop conversation search', () => {
   const say = (id: string, text: string, role: 'assistant' | 'user' = 'assistant') =>
     appendEvent(db, id, { type: 'message', role, text, final: true })
 
+  it('hands a large committed prompt to the adapter with zero synchronous posting writes', async () => {
+    const codex = new FakeAdapter('codex')
+    const supervisor = new RunSupervisor(db, { codex, claude, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const { id } = createRun(db, { provider: 'codex', model: 'fixture-model', permissionProfile: 'auto', effort: null,
+      instruction: 'Sample', folder: root, status: 'idle', nativeRef: 'fixture-run' })
+    const text = 'abc '.repeat(64 * 1024) + ' syntheticneedle'
+    const send = codex.send.bind(codex)
+    const handoff = vi.spyOn(codex, 'send').mockImplementation(async (...args) => {
+      await send(...args)
+      expect(codex.callsOf('send')[0]?.text).toBe(text)
+      expect(db.prepare('SELECT next, segment FROM large_messages').all()).toEqual([{ next: 0, segment: 0 }])
+      expect(db.prepare('SELECT count(*) AS n FROM message_search_fts').get()?.n).toBe(0)
+      expect(db.prepare('SELECT count(*) AS n FROM large_message_fts').get()?.n).toBe(0)
+      expect(await palette('syntheticneedle', root)).toMatchObject([{ id, message: { role: 'user' } }])
+    })
+    await supervisor.continueRun(id, { text, images: [] })
+    expect(handoff).toHaveBeenCalledTimes(1)
+  })
+
+  it('finds the same scoped message before indexing, after restart, and through interrupted chunk writes', async () => {
+    const own = newRun({ folder: '/catalog' }).id
+    say(own, 'Older Strasse long-crossingmarker tailneedle xy')
+    say(newRun({ folder: '/catalog/sub' }).id, 'Strasse long-crossingmarker tailneedle xy ' + 'a'.repeat(50_000))
+    // The second term crosses a segment boundary; the last term lives several segments later.
+    const text = 'a'.repeat(16_375) + ' long-crossingmarker ' + 'a'.repeat(50_000) + ' ſtrasse tailneedle xy'
+    say(own, text, 'user')
+    const [job] = db.prepare('SELECT id, next, segment FROM large_messages ORDER BY id DESC LIMIT 1').all()
+    expect(job).toMatchObject({ next: 0, segment: 0 })
+    expect(db.prepare('SELECT count(*) AS n FROM large_message_fts').get()?.n).toBe(0)
+    const query = 'Strasse long-crossingmarker tailneedle xy'
+    const expected = await palette(query, '/catalog/')
+    expect(expected).toMatchObject([{ id: own, message: { role: 'user' } }])
+    expect(await palette(query, '/elsewhere')).toEqual([])
+    db.exec(`DROP TRIGGER large_message_search_pending_move;
+      DROP INDEX idx_large_messages_folder_pending;
+      ALTER TABLE large_messages DROP COLUMN pending_folder`)
+    db.close()
+    db = openDb(dbPath())
+    expect(db.prepare('SELECT pending_folder FROM large_messages ORDER BY id').all())
+      .toEqual([{ pending_folder: '/catalog/sub' }, { pending_folder: '/catalog' }])
+    expect(await palette(query, '/catalog')).toEqual(expected)
+    const load = (id: number) => JSON.parse(String(db.prepare('SELECT payload FROM events WHERE rowid = ?').get(id)?.payload)).text as string
+    expect(fillLargeMessage(db, load)).toBe(true)
+    expect(db.prepare('SELECT count(*) AS n FROM large_message_fts').get()?.n).toBe(1)
+    const loading = palette(query, '/catalog')
+    for (let tick = 0; fillLargeMessage(db, load); tick++) expect(tick).toBeLessThan(12)
+    expect(await loading).toEqual(expected)
+    expect(await palette(query, '/catalog')).toEqual(expected)
+    expect(db.prepare('SELECT next, segment FROM large_messages WHERE id = ?').get(Number(job!.id))).toEqual({ next: null, segment: 5 })
+    expect(await palette(query)).toHaveLength(2)
+    db.prepare("UPDATE runs SET folder = '/moved' WHERE id = ?").run(own)
+    expect(await palette(query, '/catalog')).toEqual([])
+    expect(await palette(query, '/moved')).toMatchObject([{ id: own, message: { role: 'user' } }])
+  })
+
+  it('serves a hidden-window backlog without exposing private, rolled-back or deleted content', async () => {
+    const id = newRun({ folder: '/catalog' }).id
+    const text = 'x'.repeat(24_000) + ' authoredneedle'
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    let visible = false
+    const resume = resumeMessageIndex(db, () => visible)
+    expect(() => transaction(db, () => {
+      say(id, 'abortedneedle ' + text, 'user')
+      throw new Error('rollback fixture')
+    })).toThrow('rollback fixture')
+    appendEvent(db, id, {
+      type: 'message', role: 'user', final: true, text: text + '\n' + PLUGIN_CONTEXT + '\nprivateneedle',
+      composerRequest: text,
+    })
+    await tick()
+    expect(db.prepare('SELECT next FROM large_messages').all()).toEqual([{ next: 0 }])
+    expect(await palette('authoredneedle', '/catalog')).toMatchObject([{ id }])
+    expect(await palette('privateneedle')).toEqual([])
+    expect(await palette('abortedneedle')).toEqual([])
+    visible = true
+    resume()
+    resume()
+    await tick()
+    visible = false
+    await tick()
+    expect(db.prepare('SELECT segment FROM large_messages').all()).toEqual([{ segment: 1 }])
+    expect(await palette('authoredneedle', '/catalog')).toMatchObject([{ id }])
+    db.prepare('DELETE FROM events WHERE run_id = ?').run(id)
+    say(id, 'replacementneedle', 'user')
+    expect(await palette('authoredneedle')).toEqual([])
+    expect(await palette('privateneedle')).toEqual([])
+    expect(await palette('replacementneedle')).toMatchObject([{ id }])
+    expect(db.prepare('SELECT rowid FROM large_message_fts').all()).toEqual([])
+    visible = true
+    say(id, 'x'.repeat(16_000) + ' wakeneedle', 'user')
+    await tick()
+    expect(db.prepare('SELECT next FROM large_messages').all()).toEqual([{ next: null }])
+    visible = false
+    await tick()
+  })
+
+  it('rechecks folder membership and cancellation after yielding during a pending scan', async () => {
+    const id = newRun({ folder: '/catalog' }).id
+    say(id, 'abc '.repeat(32 * 1024) + ' farawayneedle')
+    const running = palette('farawayneedle', '/catalog')
+    setImmediate(() => db.prepare("UPDATE runs SET folder = '/moved' WHERE id = ?").run(id))
+    expect(await running).toEqual([])
+    expect(await palette('farawayneedle', '/moved')).toMatchObject([{ id }])
+    const abort = new AbortController()
+    const stopped = searchPaletteSessions(db, HOME, 'farawayneedle', '/moved', abort.signal)
+    setImmediate(() => abort.abort())
+    expect(await stopped).toEqual([])
+  })
+
   it('ranks titles first, returns the newest matching excerpt once per run and leaves agent searches alone', async () => {
     const title = newRun({ instruction: 'Copper press' })
     const body = newRun()
@@ -715,6 +826,39 @@ describe('desktop conversation search', () => {
       expect(await palette('unrecordedterm', '/catalog')).toEqual([])
       expect(reads.calls.filter(call => call.sql.includes('message_search_fts'))).toHaveLength(1)
       expect(reads.calls.filter(call => call.sql.includes('SELECT payload FROM events'))).toHaveLength(0)
+    } finally { reads.restore() }
+  })
+
+  it('keeps inline and large posting misses bounded with unrelated indexed and pending large messages', async () => {
+    transaction(db, () => {
+      for (let i = 0; i < 1000; i++) say(newRun({ folder: '/catalog' }).id, 'Ordinary message')
+    })
+    const outside = newRun({ folder: '/catalog/sub' }).id
+    const text = 'indexedneedle ' + 'xyz '.repeat(64 * 1024)
+    say(outside, text)
+    let slices = 0
+    while (fillLargeMessage(db, () => text)) slices++
+    expect(slices).toBe(17)
+    say(outside, 'pendingneedle ' + 'abc '.repeat(2400))
+    const reads = observeReads()
+    try {
+      for (const word of ['absentneedle', 'indexedneedle', 'pendingneedle']) {
+        const start = reads.calls.length
+        expect(await palette(word, '/catalog/')).toEqual([])
+        const calls = reads.calls.slice(start)
+        expect(calls.filter(call => /FROM message_search_fts/.test(call.sql))).toHaveLength(1)
+        expect(calls.filter(call => /FROM large_message_fts/.test(call.sql))).toHaveLength(1)
+        expect(calls.filter(call => call.sql.includes('SELECT payload FROM events'))).toHaveLength(0)
+        const pending = calls.filter(call => call.sql.includes('pending_folder'))
+        expect(pending).toHaveLength(1)
+        expect(reads.plan(pending[0]!)).toContain('idx_large_messages_folder_pending')
+        expect(pending[0]?.visits).toBe(0)
+      }
+      // The pending fallback follows an exact folder move before any new postings are written.
+      db.prepare("UPDATE runs SET folder = '/catalog//' WHERE id = ?").run(outside)
+      expect(await palette('pendingneedle', '/catalog/sub')).toEqual([])
+      expect(await palette('pendingneedle', '/catalog')).toMatchObject([{ id: outside }])
+      expect(await palette('indexedneedle', '/catalog')).toMatchObject([{ id: outside }])
     } finally { reads.restore() }
   })
 

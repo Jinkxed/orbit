@@ -27,6 +27,7 @@ import { pasteFiles } from './helpers'
 import { FORK_CONTEXT_AS_OF, FORK_INTO_DOT, FORK_MID_TURN } from '../../src/shared/thread'
 import type { ChildDefaults, NewSession } from '../../src/shared/thread'
 import type { OrbitBridge } from '../../src/shared/types'
+import { deferred } from '../deferred'
 
 function fakeSettings(initial: Record<string, string> = {}): OrbitBridge['settings'] {
   const values = new Map(Object.entries(initial))
@@ -140,6 +141,39 @@ describe('SessionComposer', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: message })))
     await waitFor(() => expect(block('code')).toBeNull())
+  })
+
+  it.each(['Enter', 'Send'])('sends the latest literal 2,000-line draft via %s while decoration is pending', async (via) => {
+    const paint = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const geometry = vi.fn()
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'createValueRange', { configurable: true, value: geometry })
+    const waiting = deferred()
+    const draft = newDraft()
+    const mode = startMode({ onStart: vi.fn(() => waiting.promise) })
+    try {
+      render(<SessionComposer mode={mode} draft={draft} />)
+      await screen.findByRole('button', { name: 'Folder: harbor' })
+      const prefix = '# Heading one ...\n> Example two ..\n'.repeat(1000) + 'end '
+      type(prefix)
+      type(prefix + '最新')
+      expect(draft.text).toBe(prefix + '最新')
+      fireEvent.keyDown(box(), { key: 'Enter', isComposing: true, keyCode: 229 })
+      expect(mode.onStart).not.toHaveBeenCalled()
+      const submit = () => via === 'Enter'
+        ? fireEvent.keyDown(box(), { key: 'Enter' })
+        : fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      submit()
+      submit()
+      expect(mode.onStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: prefix + '最新' }))
+      expect(paint).toHaveBeenCalled()
+      expect(geometry).not.toHaveBeenCalled()
+      await act(async () => waiting.resolve())
+      expect(box()).toHaveValue('')
+    } finally {
+      cleanup()
+      paint.mockRestore()
+      Reflect.deleteProperty(HTMLTextAreaElement.prototype, 'createValueRange')
+    }
   })
 
   it('continues plain Markdown lists through textarea edits and sends the resulting draft on Enter', async () => {

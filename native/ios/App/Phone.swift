@@ -26,6 +26,8 @@ struct Request: Codable, Sendable {
     var workSection: String?
     var workTarget: String?
     var includeDone: Bool?
+    var receiptID: String?
+    var pendingReceipt: Bool?
 
     var needsAIConsent: Bool {
         ["start", "reply", "queue", "steer", "answer", "allow", "allowOnce", "workAgentRun"].contains(action)
@@ -504,6 +506,9 @@ struct ResultPage: Codable, Sendable {
     var agents: [WorkAgent]?
     var workDraft: String?
     var incomplete: Bool?
+    var fastQueue: Bool?
+    var receiptID: String?
+    var receiptStatus: String?
 }
 
 struct WorkTask: Codable, Identifiable, Sendable {
@@ -587,6 +592,11 @@ struct MarkdownBlock: Codable, Equatable, Sendable {
 
 enum PilotError: Error, Equatable { case invalidAddress, oversized, missingResponse, emptyResponse, denied, inactive }
 
+/// Local evidence that this operation did not reach stream.send.
+struct MobileWriteNotAttempted: Error {
+    let cause: any Error
+}
+
 protocol MobileConnection: AnyObject, Sendable {
     func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)?) async throws -> ResultPage
     func close() async
@@ -608,6 +618,7 @@ actor Phone: MobileConnection {
         switch error {
         case TailcatError.closed, TailcatError.timeout, TailcatError.internalError, PilotError.emptyResponse: return true
         case let partial as PartialWriteError: return isRecoverableReadFailure(partial.underlyingError)
+        case let unattempted as MobileWriteNotAttempted: return isRecoverableReadFailure(unattempted.cause)
         default: return false
         }
     }
@@ -615,7 +626,9 @@ actor Phone: MobileConnection {
     func send(_ request: Request, permitted: (@MainActor @Sendable () -> Bool)? = nil) async throws -> ResultPage {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
-        let data = try encoder.encode(request)
+        let data: Data
+        do { data = try encoder.encode(request) }
+        catch { throw MobileWriteNotAttempted(cause: error) }
         let uploading = request.images?.isEmpty == false
         let timeout: Duration = uploading ? .seconds(90) : .seconds(10)
         let fits = uploading
@@ -623,11 +636,14 @@ actor Phone: MobileConnection {
             : (request.isControl ? data.count < 8192 : data.count <= 8192)
         guard fits else { throw PilotError.oversized }
         if let permitted, !(await permitted()) { throw PilotError.inactive }
-        try Task.checkCancellation()
-        let stream = try await client.connect(port: 8642)
+        guard !Task.isCancelled else { throw PilotError.inactive }
+        let stream = try await {
+            do { return try await client.connect(port: 8642) }
+            catch { throw MobileWriteNotAttempted(cause: error) }
+        }()
         do {
             if let permitted, !(await permitted()) { throw PilotError.inactive }
-            try Task.checkCancellation()
+            guard !Task.isCancelled else { throw PilotError.inactive }
             try await stream.send(data, timeout: timeout)
             try await stream.closeWrite(timeout: timeout)
             var reply = Data()

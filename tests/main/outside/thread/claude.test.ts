@@ -790,18 +790,19 @@ describe('a task list made before the live window', () => {
 describe('a task list folded before the live window, across re-reads', () => {
   const steps2 = plan('in_progress', 'pending')
 
-  it('is kept as the record grows: what was folded is not read again', async () => {
+  it('keeps the plan as a verified prefix grows, and reconciles an in-place rewrite even when it grows', async () => {
     const planLine = toolLine('p1', PLAN, steps2)
     const path = write([planLine, ...fillerBytes(THREAD_TAIL_BYTES * 2.5)].join('\n') + '\n')
     expect((await readClaudeRecord(path))!.tasks).toHaveLength(2)
-    // Blank the folded plan line in place (same bytes): only a re-read of what was folded would notice.
-    const content = readFileSync(path, 'utf8')
-    writeFileSync(path, ' '.repeat(Buffer.byteLength(planLine)) + content.slice(planLine.length))
     appendFileSync(path, [...fillerBytes(THREAD_TAIL_BYTES * 0.5), toolLine('p2', PLAN, { advance: true })].join('\n') + '\n')
     expect((await readClaudeRecord(path))!.tasks).toEqual([
       { text: 'Step 1', status: 'completed' },
       { text: 'Step 2', status: 'in_progress' },
     ])
+    const content = readFileSync(path, 'utf8')
+    writeFileSync(path, ' '.repeat(Buffer.byteLength(planLine)) + content.slice(planLine.length))
+    appendFileSync(path, toolLine('p3', PLAN, { advance: true }) + '\n')
+    expect((await readClaudeRecord(path))!.tasks).toBeNull()
   })
 
   it('forgets what it found once the record is gone', async () => {

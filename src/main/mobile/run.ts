@@ -11,15 +11,17 @@ import type { ManagedRuns } from '../managedRuns'
 import { userInput } from '../providers/codex/adapter'
 import type { TurnSteerParams } from '../providers/codex/protocol/v2/TurnSteerParams'
 import type { TurnSteerResponse } from '../providers/codex/protocol/v2/TurnSteerResponse'
-import type { DeliveryGuard } from '../providers/types'
+import { DeliveryCancelledError, type DeliveryGuard } from '../providers/types'
 import { heldElsewhere, sendInOrbit, type SessionsDeps } from '../sessions'
+import { oneDiscoveryPerAction } from '../skills/discover'
 import { runActivity } from '../outside/file'
 import { waitAtMost } from '../timeout'
 import { stmt, transaction } from '../store/db'
-import { appendEvent, getRun, listOpenPendingForRun, openDelivery, runDoneMark } from '../store/runs'
+import { appendEvent, getRun, hasUncertainDelivery, listOpenPendingForRun, runDoneMark } from '../store/runs'
 import type { RunSupervisor } from '../supervisor'
 import { controlActions, dropQueuedFollowUp, mobileAnswer, mobilePrompt, mobileTurn, queuedFor, queueFollowUp, sessionSettings, type MobilePrompt } from './controls'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
+import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { transcriptWindow } from './transcript'
 import { mobileTheme } from './theme'
 
@@ -105,13 +107,18 @@ export interface SessionCompletion {
 function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string, unknown>, deps: MobileDeps,
   run: Run, session: string, ask: ReturnType<typeof approval>, busy: boolean,
   controls?: NonNullable<ReturnType<typeof mobileTurn>>['wire'], prompt?: MobilePrompt, completion?: SessionCompletion,
-  settings?: ReturnType<typeof sessionSettings>) {
+  settings?: ReturnType<typeof sessionSettings>, fastQueue = false) {
   const { db } = deps
+  const receiptID = fastQueue && raw.session === session && typeof raw.receiptID === 'string' &&
+    raw.receiptID.length === 36 && operationUUID.test(raw.receiptID)
+    ? raw.receiptID : undefined
   const page = {
     status: 'ok' as const, session, title: mobileTitle(run), ...mobileAttachmentSupport, theme: mobileTheme(db),
     folder: ask?.path ? run.folder + '\nRequested path: ' + ask.path : run.folder,
     ...(settings ? { settings } : {}),
     ...(controls ? { controls, queueAttachments: true as const } : {}),
+    ...(fastQueue ? { fastQueue: true as const } : {}),
+    ...(receiptID ? { receiptID, receiptStatus: operationStatus(db, run.id, session + ':' + receiptID) } : {}),
     ...(completion ? { completion } : {}),
     ...(prompt ? { prompt } : {}),
     ...(completion?.done ? { blocked: 'Reopen this session to send a message.' }
@@ -124,23 +131,30 @@ function snapshot(read: ReturnType<typeof transcriptWindow>, raw: Record<string,
 
 // Persist 'unknown' until the provider confirms. Only a live operation can still be updating.
 const changing = new WeakMap<DatabaseSync, Set<string>>()
+const operationUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const replyKey = (id: string) => 'reply:' + id
 
 function receiptStatus(db: DatabaseSync, runId: string, id: string, status: unknown) {
   if (status === 'unknown' && changing.get(db)?.has(id)) return 'updating'
+  if (status === 'unknown' && deliveryPending(db, replyKey(id))) return 'sending'
   const queued = queuedFor(db, runId) === id
   return status === 'queued' && !queued ? 'dropped' : status === 'unknown' && queued ? 'sending' : status
+}
+
+function operationStatus(db: DatabaseSync, runId: string, id: string) {
+  const prior = stmt(db, 'SELECT status FROM mobile_receipts WHERE id = ?').get(id)
+  return String(receiptStatus(db, runId, id, prior?.status) ?? 'missing')
 }
 
 /** Home receipts disclose only an operation status. The caller has already authenticated the current Home grant. */
 export function mobileHomeReceipt(db: DatabaseSync, card: string, operation: unknown) {
   const match = /^([^:\s]{1,80}):[A-Za-z0-9_-]{43}$/.exec(card)
   if (!match || typeof operation !== 'string' || !operation || operation.length > 80) return { status: 'denied' }
-  const id = card + ':' + operation
-  const prior = stmt(db, 'SELECT status FROM mobile_receipts WHERE id = ?').get(id)
-  return { status: String(receiptStatus(db, match[1]!, id, prior?.status) ?? 'missing') }
+  return { status: operationStatus(db, match[1]!, card + ':' + operation) }
 }
 
-async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNullable<ReturnType<typeof mobileMessage>>, guard: DeliveryGuard) {
+async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNullable<ReturnType<typeof mobileMessage>>,
+  guard: DeliveryGuard, restoreCancelled = false, resumeSignal?: AbortSignal) {
   const images = await saveAttachments(message.images).catch(() => undefined)
   if (!images) return false // No send was attempted. A queued draft can safely be restored.
   try {
@@ -150,9 +164,22 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
     return false
   }
   const stored = { text: message.text, images }
-  await sendOrDiscard(stored, () =>
-    sendInOrbit(deps, run, stored, Object.assign(guard, { existingSessionOnly: true })), isRecorded)
-  return true
+  let dispatched = false
+  const check: DeliveryGuard = dispatch => {
+    if (dispatch && dispatched) throw new DeliveryCancelledError('Mobile delivery was already attempted')
+    guard(dispatch)
+    if (dispatch) dispatched = true
+  }
+  check.existingSessionOnly = true
+  check.beforeResume = () => guard()
+  check.resumeSignal = resumeSignal
+  try {
+    await sendOrDiscard(stored, () => oneDiscoveryPerAction(() => sendInOrbit(deps, run, stored, check)), isRecorded)
+  } catch (err) {
+    if (restoreCancelled && !dispatched && err instanceof DeliveryCancelledError) return false
+    throw err
+  }
+  return dispatched
 }
 
 // Reserve the id before dispatch. If Orbit quits or loses a receipt in the
@@ -160,9 +187,9 @@ async function deliverMobileMessage(deps: MobileDeps, run: Run, message: NonNull
 export function mobileRun(deps: MobileDeps, target: Target, peer: string, active: () => boolean, card?: string, completion?: SessionCompletion,
   read = transcriptWindow()) {
   const { db, supervisor } = deps
+  if (!card) retireInactiveDeliveries(db) // Home retires these when its connection opens.
   const current = () => active() ? selected(deps, target, undefined, !!card) : undefined
   const interactive = () => !!card && deps.interactive?.() === true
-  const controlledTurn = (run: Run) => mobileTurn(deps, run, !!queuedFor(db, run.id), !!listOpenPendingForRun(db, run.id).length)
   const denied = { status: 'denied' }
   return async (sender: string, raw: unknown): Promise<ReturnType<typeof snapshot> | { status: string }> => {
     if (sender !== peer || !isRecord(raw)) return denied
@@ -170,13 +197,15 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     const completedRead = action === 'read' && completion?.done && interactive()
     const run = completedRead && active() ? selected(deps, target, undefined, true, true) : current()
     if (!run) return denied
-    const busy = run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || !!openDelivery(db, run.id)
-    const ask = completedRead ? null : approval(deps, run)
     const session = card ?? run.id
-    if (action === 'read') return snapshot(read, raw, deps, run, session, ask, busy,
-      interactive() && !completedRead ? controlledTurn(run)?.wire : undefined,
-      interactive() && !completedRead && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
-      completion, interactive() && !completedRead ? sessionSettings(deps, run) : undefined)
+    const busy = () => run.status !== 'idle' || !!supervisor.folderChangeBusy(run.id) || hasUncertainDelivery(db, run.id)
+    if (action === 'read') {
+      const ask = completedRead ? null : approval(deps, run)
+      const controls = interactive() && !completedRead
+      return snapshot(read, raw, deps, run, session, ask, busy(), controls ? mobileTurn(deps, run)?.wire : undefined,
+        controls && ask === undefined ? mobilePrompt(deps, run)?.wire : undefined,
+        completion, controls ? sessionSettings(deps, run) : undefined, interactive() && !!supervisor.heldFor)
+    }
     if (raw.session !== session || typeof operation !== 'string' || !operation || operation.length > 80) return denied
     const id = card ? card + ':' + operation : operation
     const prior = stmt(db, 'SELECT hash, status FROM mobile_receipts WHERE id = ?').get(id)
@@ -233,16 +262,16 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
         const settled = await waitAtMost(apply(), 250)
         return active() ? { status: settled ? status : 'updating' } : denied
       }
-      const turn = controlledTurn(run)
-      const prompt = ask === undefined ? mobilePrompt(deps, run) : undefined
-      const control = action === 'queue' || action === 'steer' || action === 'stop'
-      if (typeof generation !== 'string' || generation !== (control ? turn?.wire.generation : prompt?.wire.generation)) {
+      const turnAction = action === 'queue' || action === 'steer' || action === 'stop' ? action : undefined
+      const turn = turnAction ? mobileTurn(deps, run, turnAction) : undefined
+      const prompt = !turnAction && approval(deps, run) === undefined ? mobilePrompt(deps, run) : undefined
+      if (typeof generation !== 'string' || generation !== (turnAction ? turn?.wire.generation : prompt?.wire.generation)) {
         return { status: 'stale' }
       }
       const message = action === 'steer' ? mobileMessage(text, undefined) : undefined
       const answer = prompt && mobileAnswer(prompt, action, raw.answers)
       if ((action === 'stop' && raw.confirmed !== true) || (action === 'steer' && !message) ||
-          (!control && !answer)) return { status: 'invalid' }
+          (!turnAction && !answer)) return { status: 'invalid' }
       if (action === 'queue' && (!turn?.wire.queue || supervisor.heldFor?.(run.id).length)) return { status: 'busy' }
       if (action === 'steer' && !turn?.wire.steer) return { status: 'stale' }
       stmt(db, 'INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,?)').run(id, hash, action === 'queue' ? 'queued' : 'unknown')
@@ -253,7 +282,8 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
       }
       const sameTurn = () => {
         const next = interactiveRun()
-        return next && controlledTurn(next)?.wire.generation === generation ? next : undefined
+        const fresh = next && mobileTurn(deps, next, turnAction)
+        return fresh?.wire.generation === generation ? fresh : undefined
       }
       let status = 'unknown'
       try {
@@ -262,13 +292,10 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
           if (stopped && turn && active()) dropQueuedFollowUp(db, run.id, turn.start)
           status = stopped ? 'stopRequested' : 'stale'
         } else if (action === 'steer' && turn?.codexTurn && message && deps.steer) {
-          const stillSteerable = () => {
-            const next = sameTurn()
-            return !!next && controlledTurn(next)?.wire.steer === true
-          }
-          const result = stillSteerable() ? await deps.steer.send(run.id, {
-            threadId: target.nativeRef, expectedTurnId: turn.codexTurn, input: userInput({ text: message.text, images: [] }),
-          }, stillSteerable) : undefined
+          const stillSteerable = () => sameTurn()?.wire.steer === true
+          const result = await oneDiscoveryPerAction(() => deps.steer!.send(run.id, {
+            threadId: target.nativeRef, expectedTurnId: turn.codexTurn!, input: userInput({ text: message.text, images: [] }),
+          }, stillSteerable))
           status = !result ? 'stale' : result.turnId === turn.codexTurn ? 'accepted' : 'unknown'
         } else if (prompt && answer) {
           const result = await supervisor.answer(prompt.id, answer, {
@@ -293,21 +320,35 @@ export function mobileRun(deps: MobileDeps, target: Target, peer: string, active
     if (action === 'reply' && !message) return { status: 'invalid' }
     const hash = createHash('sha256').update(JSON.stringify([session, action, text, generation,
       ...(message ? attachmentHashInput(message.images) : [])])).digest('hex')
-    if (prior) return { status: prior.hash === hash ? String(prior.status) : 'conflict' }
+    if (prior) return { status: prior.hash === hash ? String(raw.pendingReceipt === true ? priorStatus : prior.status) : 'conflict' }
+    const ask = approval(deps, run)
+    const revision = deps.controlRevision?.()
+    const key = replyKey(id)
     if (message) {
-      if (ask !== null || busy) return { status: 'busy' }
+      if (!deliveryRoom(db, key, run.id) || ask !== null || busy()) return { status: 'busy' }
     } else if (action === 'allow' || action === 'deny') {
       if (!ask || ask.generation !== generation) return { status: 'stale' }
     } else return { status: 'invalid' }
     stmt(db, "INSERT INTO mobile_receipts(id,hash,status) VALUES(?,?,'unknown')").run(id, hash)
+    if (message) return withDeliveryReceipt(db, key, run.id, raw.pendingReceipt, active, async lease => {
+      let status = 'unknown'
+      try {
+        const sent = await deliverMobileMessage(deps, run, message, dispatch => {
+          lease.signal.throwIfAborted()
+          if (!current() || deps.controlRevision?.() !== revision || listOpenPendingForRun(db, run.id).length) {
+            throw new DeliveryCancelledError('Mobile session unavailable')
+          }
+          if (dispatch) lease.dispatched()
+        }, raw.pendingReceipt === true, lease.signal)
+        status = sent ? 'accepted' : 'invalid'
+      } catch { /* An attempted write may have reached the provider. */ }
+      if (!active() || lease.signal.aborted) return denied
+      stmt(db, 'UPDATE mobile_receipts SET status = ? WHERE id = ?').run(status, id)
+      return { status }
+    })
     let status = 'unknown'
     try {
-      if (message) {
-        const sent = await deliverMobileMessage(deps, run, message, () => {
-          if (!current() || listOpenPendingForRun(db, run.id).length) throw new Error('Mobile session unavailable')
-        })
-        status = sent ? 'accepted' : 'invalid'
-      } else if (ask) {
+      if (ask) {
         const result = await supervisor.answer(ask.id, { kind: 'approval', decision: action === 'allow' ? 'accept' : 'decline' }, {
           generation: ask.generation,
           current: () => !!current() && approval(deps, run)?.generation === ask.generation,

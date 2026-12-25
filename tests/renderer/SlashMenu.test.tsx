@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { deferred } from '../deferred'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
 import { CommandList, FILE_ROWS, FileList, filterFiles, triggerAt, useSlashMenu } from '../../src/renderer/composer/useSlashMenu'
+import * as commandCatalog from '../../src/shared/commands'
 import type { CommandListing, CommandTarget, SlashCommand } from '../../src/shared/commands'
 import type { FileListing } from '../../src/shared/files'
 import type { SessionRef } from '../../src/shared/thread'
@@ -466,9 +467,94 @@ describe('the / menu', () => {
     fireEvent.keyDown(box(), { key: 'Enter' })
     expect(box()).toHaveValue('/review ')
   })
+
+  it('moves through the same filtered catalog for every arrow key', async () => {
+    const filter = vi.spyOn(commandCatalog, 'filterCommands')
+    try {
+      renderReply()
+      type('/')
+      const options = within(await menu()).getAllByRole('option')
+      filter.mockClear()
+      fireEvent.keyDown(box(), { key: 'ArrowDown' })
+      expect(box()).toHaveAttribute('aria-activedescendant', options[1]!.id)
+      fireEvent.keyDown(box(), { key: 'ArrowUp' })
+      expect(box()).toHaveAttribute('aria-activedescendant', options[0]!.id)
+      expect(filter).not.toHaveBeenCalled()
+      type('/review')
+      expect(filter).toHaveBeenCalledTimes(1)
+    } finally {
+      filter.mockRestore()
+    }
+  })
 })
 
 describe('the @ menu', () => {
+  it('normalizes one 20,000-path listing once and preserves ranking on edit and backspace', async () => {
+    const paths = Array.from({ length: 20_000 }, (_, i) => {
+      if (i < 60) return `sample-composer/app/item-${i}.txt`
+      if (i < 120) return `sample-composer/App-${i}.tsx`
+      if (i >= 19_940) return `sample-composer/Late-${i}.tsx`
+      return `sample-composer/item-${i}.tsx`
+    })
+    let visits = 0
+    const listing = new Proxy(paths, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) visits++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const target: CommandTarget = { provider: 'claude', folder: '/synthetic/one' }
+    const list = vi.fn(async () => ({ commands: [], heldElsewhere: false }))
+    const files = vi.fn(async () => ({ files: listing, truncated: false }))
+    const props = { text: '@app', setText: vi.fn(), target, orbit: [], canSend: true, list, files }
+    const { result, rerender } = renderHook(useSlashMenu, { initialProps: props })
+    const names = () => result.current.rows.map((r) => r.name)
+    await waitFor(() => expect(names()).toEqual(filterFiles('app', paths)))
+    expect(visits).toBe(20_000)
+
+    const cases = ['lat', 'late', 'late-x', 'late-xy', 'late-xyz', 'late-xyzz', 'late', 'app/', 'app']
+    const expected = cases.map((query) => filterFiles(query, paths))
+    const includes = String.prototype.includes
+    let comparisons = 0
+    const spy = vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, search, pos) {
+      if (this.startsWith('sample-composer/') && search === 'late-xyz') comparisons++
+      return includes.call(this, search, pos)
+    })
+    try {
+      cases.forEach((query, i) => {
+        rerender({ ...props, text: '@' + query })
+        expect(names()).toEqual(expected[i])
+      })
+      expect(comparisons).toBe(20_000)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(visits).toBe(20_000)
+    expect(files).toHaveBeenCalledOnce()
+  })
+
+  it('ignores a retained file action after switching folders while a listing is pending', async () => {
+    const target: CommandTarget = { provider: 'claude', folder: '/synthetic/one' }
+    const other: CommandTarget = { ...target, folder: '/synthetic/two' }
+    const waiting = deferred<FileListing>()
+    const files = vi.fn(async (_target: CommandTarget) => waiting.promise)
+      .mockResolvedValueOnce({ files: ['old.ts'], truncated: false })
+    const list = vi.fn(async () => ({ commands: [], heldElsewhere: false }))
+    const setText = vi.fn()
+    const props = { text: '@', setText, target, orbit: [], canSend: true, list, files }
+    const { result, rerender } = renderHook(useSlashMenu, { initialProps: props })
+    await waitFor(() => expect(result.current.activeName).toBe('old.ts'))
+    const stale = result.current.onPick
+    rerender({ ...props, target: other })
+    expect(result.current.rows).toEqual([])
+    act(() => stale('old.ts'))
+    expect(setText).not.toHaveBeenCalled()
+    await act(async () => waiting.resolve({ files: ['new.ts'], truncated: false }))
+    expect(result.current.activeName).toBe('new.ts')
+    act(() => result.current.onPick('new.ts'))
+    expect(setText).toHaveBeenCalledWith('@new.ts ')
+    expect(files.mock.calls).toEqual([[target, []], [other, []]])
+  })
   it("opens on @ anywhere, lists the folder's files, fetches once per opening, and completes to @path", async () => {
     const { files: list, onReply } = renderReply()
     type('look at @')

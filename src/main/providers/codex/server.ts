@@ -5,7 +5,8 @@
 import { type ChildProcess, execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { OPENROUTER_ENV_KEY } from '../../../shared/openrouter'
-import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, type Stats } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { commandLineMatches, processesMatching, spawnDetached, stopPid, unixSocketPaths } from '../../detached'
 import { pidAlive } from '../../outside/liveness'
@@ -191,7 +192,8 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
     await untilStopped(record)
     return null
   }
-  const identity = binIdentity(opts.bin)
+  const identity = await unlessAborted(binIdentity(opts.bin), opts.signal)
+  opts.signal?.throwIfAborted()
   // The wanted version, whether the recorded pid is the server, and a connection to the socket are read at once.
   const checking = checkConnection(sock)
   let version: string
@@ -236,8 +238,10 @@ async function ensureOnce(opts: CodexServerOptions): Promise<CodexServerRecord |
       }
       if (!stillCurrent(record)) return null
     }
+    opts.signal?.throwIfAborted()
     await stopRecorded(record)
   }
+  opts.signal?.throwIfAborted()
   if (await adoptUnrecorded(sock, readCodexServerRecord())) return null
   if (unrecordedAnswers) throw new Error(`a codex app-server answers on ${sock}, but Orbit cannot tell which process it is; try again`)
   return startServer(opts.bin, want, env, opts.signal)
@@ -524,18 +528,20 @@ const VERSIONS_KEPT = 8
  * replacing or rewriting the file always changes its inode or its change time. '' (never remembered) when it cannot be
  * read, or is a script (`#!`): a wrapper or a version manager's shim stays the same file while the codex it runs changes.
  */
-export function binIdentity(bin: string): string {
+const executableIdentity = (real: string, st: Stats, head: Buffer): string =>
+  head.toString('latin1') === '#!' ? '' : `${real}:${st.ino}:${st.ctimeMs}:${st.size}`
+
+export async function binIdentity(bin: string): Promise<string> {
   try {
-    const real = realpathSync(bin)
-    const st = statSync(real)
-    const head = Buffer.alloc(2)
-    const fd = openSync(real, 'r')
+    const real = await realpath(bin)
+    const fd = await open(real, 'r')
     try {
-      readSync(fd, head, 0, 2, 0)
+      const head = Buffer.alloc(2)
+      const [st] = await Promise.all([fd.stat(), fd.read(head, 0, 2, 0)])
+      return executableIdentity(real, st, head)
     } finally {
-      closeSync(fd)
+      await fd.close()
     }
-    return head.toString('latin1') === '#!' ? '' : `${real}:${st.ino}:${st.ctimeMs}:${st.size}`
   } catch {
     return ''
   }
@@ -570,11 +576,12 @@ function rememberVersion(key: string, version: string): void {
  * `signal` ends this start's wait on one that does not, and once no start waits on it, it is killed, so the next start
  * runs it afresh.
  */
-export function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
-  return readCodexVersion(bin, binIdentity(bin), env, added, signal)
+export async function codexVersion(bin: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
+  return readCodexVersion(bin, await unlessAborted(binIdentity(bin), signal), env, added, signal)
 }
 
 function readCodexVersion(bin: string, identity: string, env: NodeJS.ProcessEnv, added: NodeJS.ProcessEnv | undefined, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
   // Only what the added environment changes from Orbit's own can change what --version says, and it counts as a
   // digest: the key is written to a file, and that environment may hold keys or tokens. Orbit's own (all of it, as the
   // app passes it) differs every launch (launchd numbers its service, a boot changes SSH_AUTH_SOCK) and is left out.

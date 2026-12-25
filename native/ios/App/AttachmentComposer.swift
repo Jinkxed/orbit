@@ -2,6 +2,15 @@ import CoreGraphics
 import SwiftUI
 
 @MainActor @Observable final class MobileDraft {
+    struct Version {
+        let draft: MobileDraft
+        fileprivate let revision: Int
+
+        @MainActor func matches(_ current: MobileDraft) -> Bool {
+            draft === current && revision == current.revision
+        }
+    }
+
     final class Item: Identifiable {
         let id = UUID()
         let file: MobileAttachment
@@ -18,8 +27,9 @@ import SwiftUI
     ).union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
 
     fileprivate let isTask: Bool
-    var text: String
-    private(set) var items: [Item]
+    @ObservationIgnored private var revision = 0
+    var text: String { didSet { revision &+= 1 } }
+    private(set) var items: [Item] { didSet { revision &+= 1 } }
     private(set) var loading = false
     var isDictating = false
     var problem: String?
@@ -55,7 +65,9 @@ import SwiftUI
         return nil
     }
 
-    var canSend: Bool { hasContent && !loading && !isDictating && textWarning == nil }
+    var canSend: Bool { readyToSend && textWarning == nil }
+    fileprivate var readyToSend: Bool { hasContent && !loading && !isDictating }
+    var version: Version { Version(draft: self, revision: revision) }
     var images: [MobileAttachment]? { items.isEmpty ? nil : items.map(\.file) }
 
     func restoreIfEmpty(_ request: Request) {
@@ -283,9 +295,13 @@ private struct PromptEditor: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0, let font = view.font else { return nil }
+        if !editing {
+            return CGSize(width: width, height: PromptLayout.height(
+                editing: false, measured: 0, lineHeight: font.lineHeight, window: nil, available: nil))
+        }
         let fiveLines = ceil(5 * font.lineHeight) + 2 * PromptLayout.inset
         let measured = view.sizeThatFits(CGSize(width: width, height: fiveLines)).height
-        let height = PromptLayout.height(editing: editing, measured: measured, lineHeight: font.lineHeight,
+        let height = PromptLayout.height(editing: true, measured: measured, lineHeight: font.lineHeight,
                                          window: view.window?.bounds.height, available: proposal.height)
         return CGSize(width: width, height: height)
     }
@@ -348,7 +364,10 @@ struct MessageComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let textWarning = draft.textWarning
+        let renderedCanSend = sendAllowed && !locked && draft.readyToSend &&
+            textWarning == nil && (supportsAttachments || draft.items.isEmpty)
+        return VStack(alignment: .leading, spacing: 4) {
             if !draft.items.isEmpty { previews }
             dictationStatus
             if draft.loading { ProgressView("Reading attachments…").font(.footnote) }
@@ -357,7 +376,7 @@ struct MessageComposer: View {
             }
             // A validation change while typing should resize the space above the field.
             if let warning = !macTakesAttachments && !draft.items.isEmpty
-                ? "Update Orbit on your Mac to send attachments." : draft.textWarning {
+                ? "Update Orbit on your Mac to send attachments." : textWarning {
                 Text(verbatim: warning).font(.footnote).foregroundStyle(theme.warning)
             }
             HStack(alignment: .bottom, spacing: 2) {
@@ -395,10 +414,11 @@ struct MessageComposer: View {
                     editing.wrappedValue = false
                     send()
                 } label: {
-                    circle("arrow.up", foreground: canSend ? theme.canvas : theme.secondary, background: canSend ? theme.accent : theme.surface)
+                    circle("arrow.up", foreground: renderedCanSend ? theme.canvas : theme.secondary,
+                           background: renderedCanSend ? theme.accent : theme.surface)
                 }
                 .accessibilityLabel(sendLabel)
-                .disabled(!canSend)
+                .disabled(!renderedCanSend)
             }
             .overlay(alignment: .topTrailing) {
                 // A tall draft can leave no transcript to drag down to dismiss the keyboard.

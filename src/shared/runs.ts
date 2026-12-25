@@ -22,15 +22,20 @@ export const CLOSED_WHILE_ACTIVE = 'Orbit was closed while this run was active'
 /** Why "Send again" is not offered on a message no provider session can take: the turns before it are gone. */
 export const START_NEW_RUN = 'Start a new run to send it again'
 
-/**
- * The index of the run's open uncertain delivery: its latest `delivery.uncertain` event with neither a
- * `delivery.resolved` nor a later user message after it (Chad already moved on); -1 when there is none.
- */
+// Match the store's deliveryBoundary. Only explicit resolution clears a saved retry.
 export function openDeliveryIndex(events: readonly NormalizedEvent[]): number {
+  let movedOn = false
+  const resolved = new Set<number>()
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!
-    if (e.type === 'delivery.resolved' || (e.type === 'message' && e.role === 'user')) return -1
-    if (e.type === 'delivery.uncertain') return i
+    if (e.type === 'delivery.resolved') {
+      if (e.savedMessageSeq !== undefined) resolved.add(e.savedMessageSeq)
+      movedOn = true
+    } else if (e.type === 'message' && e.role === 'user') movedOn = true
+    else if (e.type === 'delivery.uncertain') {
+      if (!movedOn || (e.savedForRetry && e.messageSeq !== undefined && !resolved.has(e.messageSeq))) return i
+      movedOn = true
+    }
   }
   return -1
 }

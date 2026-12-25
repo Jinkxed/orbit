@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { StartedNavigation, useOpensStarted, OPEN_STARTED_KEY } from '../../src/renderer/composer/send'
 import { shareRows } from '../../src/renderer/state/shareRows'
 import { keep, useOrbit } from '../../src/renderer/state/useOrbit'
 import type { ChangeEvent } from '../../src/shared/types'
@@ -226,6 +227,50 @@ describe('useOrbit refresh', () => {
 })
 
 describe('useOrbit stored selection', () => {
+  it('shares the open preference, retrying failures and dropping it on a relevant setting change', async () => {
+    const bridge = createFixtureBridge({ settings: { [OPEN_STARTED_KEY]: 'stay' } })
+    const { result } = renderHook(() => useOpensStarted(bridge))
+    const read = vi.spyOn(bridge.settings, 'get').mockRejectedValueOnce(new Error('Read failed'))
+    expect(result.current({ said: 'Speak' })).toBe(true)
+    expect(read).not.toHaveBeenCalled()
+    await expect(result.current()).rejects.toThrow('Read failed')
+    expect(await result.current()).toBe(false)
+    await bridge.settings.set('ui.layout', 'left')
+    expect(await result.current()).toBe(false)
+    expect(read).toHaveBeenCalledTimes(2)
+    await bridge.settings.set(OPEN_STARTED_KEY, 'open')
+    expect(await result.current()).toBe(true)
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('hands voice to the acknowledged run even when a view save fails and starts normally stay on Home', async () => {
+    const bridge = createFixtureBridge({ settings: { 'composer.openStarted': 'stay' } })
+    const save = deferred()
+    const voice = { said: 'Read the release draft' }
+    const { result } = renderHook(() => useOrbit(bridge))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    vi.spyOn(bridge.settings, 'set').mockImplementation(() => save.promise)
+    let started: StartedNavigation | undefined
+    await act(async () => {
+      started = await result.current.startSession({
+        provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null,
+        folder: 'scratch', permissionProfile: 'auto', text: voice.said,
+      }, voice)
+    })
+    expect(started).toBeInstanceOf(StartedNavigation)
+    const view = result.current.view
+    expect(view).toMatchObject({ kind: 'session', ref: { type: 'run' } })
+    expect(result.current.intent?.voice).toEqual(voice)
+    await act(async () => {
+      save.reject(new Error('synthetic save failure'))
+      await started!.settled
+    })
+    expect(result.current.view).toBe(view)
+    expect(result.current.intent?.voice).toEqual(voice)
+    expect(result.current.error).toContain('synthetic save failure')
+    expect(await bridge.sessions.list()).toHaveLength(1)
+  })
+
   it('a stored selection that names no view opens on the board, ready', async () => {
     const bridge = createFixtureBridge({ settings: { 'ui.selected': 'g-pricing-model' } })
     const get = vi.spyOn(bridge.settings, 'get')

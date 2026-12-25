@@ -64,8 +64,22 @@ CREATE TABLE IF NOT EXISTS events (
   at INTEGER NOT NULL,
   PRIMARY KEY (run_id, seq)
 );
+-- A confirmed unsent reply owns its retry even if the composer sends another message.
+-- Only unresolved handoffs are retained, and their text and files stay in the event log.
+CREATE TABLE IF NOT EXISTS saved_replies (
+  run_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  message_seq INTEGER NOT NULL,
+  PRIMARY KEY (run_id, seq),
+  UNIQUE (run_id, message_seq),
+  FOREIGN KEY (run_id, seq) REFERENCES events(run_id, seq) ON DELETE CASCADE,
+  FOREIGN KEY (run_id, message_seq) REFERENCES events(run_id, seq) ON DELETE CASCADE
+);
 -- A run's events of given types (its thread's notices, its last turn's end) without reading the rest of the run's.
 CREATE INDEX IF NOT EXISTS idx_events_run_type ON events(run_id, type, seq);
+-- Sparse prompt lookups must seek past assistant messages without reading their payloads.
+CREATE INDEX IF NOT EXISTS idx_events_user ON events(run_id, seq)
+WHERE type = 'message' AND json_extract(payload, '$.role') = 'user';
 -- A run's turn starts by the time the work began, including starts replayed after a reporting week ended (startAt).
 DROP INDEX IF EXISTS idx_events_turn_started;
 CREATE INDEX IF NOT EXISTS idx_events_turn_work_start ON events(
@@ -714,19 +728,53 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_search_fts USING fts5(
   text, scope, content = '', contentless_delete = 1, tokenize = 'trigram'
 );
 
+-- Oversize messages stay searchable directly from the log until every posting segment is built.
+-- next is the next UTF-16 offset, segment the next posting within the event's rowid range.
+CREATE TABLE IF NOT EXISTS large_messages (
+  id INTEGER PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  next INTEGER,
+  pending_folder TEXT,
+  segment INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_large_messages_pending ON large_messages(id) WHERE next IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_large_messages_run_pending ON large_messages(run_id, id) WHERE next IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_large_messages_folder_pending ON large_messages(pending_folder) WHERE next IS NOT NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS large_message_fts USING fts5(
+  text, scope, content = '', contentless_delete = 1, tokenize = 'trigram'
+);
+
+-- In particular, deleting the last event can let SQLite reuse its rowid on the next append.
+CREATE TRIGGER IF NOT EXISTS message_search_delete AFTER DELETE ON events
+WHEN old.type = 'message' BEGIN
+  DELETE FROM message_search_fts WHERE rowid = old.rowid;
+  DELETE FROM large_message_fts WHERE rowid >= old.rowid * 65536
+    AND rowid < old.rowid * 65536 + (SELECT segment FROM large_messages WHERE id = old.rowid);
+  DELETE FROM large_messages WHERE id = old.rowid;
+END;
+
 -- A stable token per indexed run. Keep the current folder here so a move updates one row.
 -- last_id is an upper bound on any indexed hit in the run and orders folder searches.
 CREATE TABLE IF NOT EXISTS message_search_runs (
   key INTEGER PRIMARY KEY,
   run_id TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
   folder TEXT,
-  last_id INTEGER NOT NULL
+  last_id INTEGER NOT NULL,
+  last_large_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_message_search_folder ON message_search_runs(folder, last_id DESC);
+CREATE INDEX IF NOT EXISTS idx_message_search_large_folder ON message_search_runs(folder, last_id DESC)
+WHERE last_large_id IS NOT NULL;
 
 CREATE TRIGGER IF NOT EXISTS message_search_run_move AFTER UPDATE OF folder ON runs
 WHEN old.folder IS NOT new.folder BEGIN
   UPDATE message_search_runs SET folder = rtrim(nullif(new.folder, ''), '/') WHERE run_id = new.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS large_message_search_pending_move AFTER UPDATE OF folder ON runs
+WHEN old.folder IS NOT new.folder BEGIN
+  UPDATE large_messages SET pending_folder = rtrim(nullif(new.folder, ''), '/')
+  WHERE run_id = new.id AND next IS NOT NULL;
 END;
 
 -- Search over tracked sessions: outside sessions awaiting filing and runs, by title, first message and folder.

@@ -1,11 +1,13 @@
+import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { SCRATCH } from '../shared/thread'
 import { mayTouchInBackground } from './backgroundAccess'
-import { gitPointerOf } from './git/pointer'
-import { readJsonObjectSync, readTextSync } from './jsonl'
+import { isMissing } from './fsErrors'
+import { readGitPointerAsync } from './git/pointer'
+import { parseJsonObject } from './jsonl'
 import { isInside } from './paths'
-import { recentFolders } from './sessions'
+import { composerFolders } from './recentFolders'
 import { stmt } from './store/db'
 
 /**
@@ -62,7 +64,8 @@ const NAME_WEIGHT = 3
 export const MIN_SESSIONS = 3
 
 interface Profile {
-  history: FolderHistory
+  folder: string
+  sessionCount: number
   /** The words of the folder's names. */
   names: Set<string>
   /** Each word: how many of the folder's sessions use it. */
@@ -74,7 +77,7 @@ function profile(history: FolderHistory): Profile {
   for (const s of history.sessions) for (const w of words(s)) counts.set(w, (counts.get(w) ?? 0) + 1)
   const names = new Set<string>()
   for (const n of history.names) for (const w of words(n)) names.add(w)
-  return { history, names, counts }
+  return { folder: history.folder, sessionCount: history.sessions.length, names, counts }
 }
 
 /**
@@ -94,7 +97,7 @@ function scoreProfiles(profiles: Profile[], said: Set<string>): Map<string, numb
       const weight = p.names.has(w) ? NAME_WEIGHT : Math.min(1, (p.counts.get(w) ?? 0) / 2)
       if (weight > 0) score += weight * Math.log(profiles.length / using.get(w)!)
     }
-    out.set(p.history.folder, score)
+    out.set(p.folder, score)
   }
   return out
 }
@@ -109,27 +112,30 @@ function scoreProfiles(profiles: Profile[], said: Set<string>): Map<string, numb
 export function suggestFolder(histories: FolderHistory[], picked: string, prompt: string): string | null {
   const said = words(prompt)
   if (histories.length < 2 || said.size === 0) return null
-  const profiles = histories.map(profile)
+  return suggest(histories.map(profile), picked, said)
+}
+
+function suggest(profiles: Profile[], picked: string, said: Set<string>): string | null {
   const named = (p: Profile) => [...p.names].some((w) => said.has(w))
-  const pickedProfile = profiles.find((p) => p.history.folder === picked)
+  const pickedProfile = profiles.find((p) => p.folder === picked)
   // A prompt that names the folder picked was meant for it, whatever else it says.
   if (pickedProfile && named(pickedProfile)) return null
   const all = scoreProfiles(profiles, said)
   const ranked = profiles
     // A folder inside the one picked, or holding it, is the same work: never a correction.
-    .filter((p) => p.history.folder !== picked && !nested(p.history.folder, picked))
-    .map((p) => ({ p, score: all.get(p.history.folder)! }))
+    .filter((p) => p.folder !== picked && !nested(p.folder, picked))
+    .map((p) => ({ p, score: all.get(p.folder)! }))
     .sort((a, b) => b.score - a.score)
   const best = ranked[0]
   if (!best || best.score < MIN_SCORE) return null
   // A name alone is not enough (an ordinary word in a folder's name, check in folder-check): the prompt also uses a word
   // the folder's own sessions used.
   if (![...said].some((w) => !best.p.names.has(w) && best.p.counts.has(w))) return null
-  if (best.p.history.sessions.length < MIN_SESSIONS && !named(best.p)) return null
+  if (best.p.sessionCount < MIN_SESSIONS && !named(best.p)) return null
   const pickedScore = all.get(picked) ?? 0
   // The runner-up is the best folder that is other work: one inside the best or holding it shares its words.
-  const next = ranked.find((r) => r !== best && !nested(r.p.history.folder, best.p.history.folder))?.score ?? 0
-  return best.score >= MARGIN * pickedScore && best.score >= MARGIN * next ? best.p.history.folder : null
+  const next = ranked.find((r) => r !== best && !nested(r.p.folder, best.p.folder))?.score ?? 0
+  return best.score >= MARGIN * pickedScore && best.score >= MARGIN * next ? best.p.folder : null
 }
 
 /** Whether one folder holds the other. */
@@ -144,45 +150,66 @@ const MESSAGE_CHARS = 4000
  * folders. Null for a folder picked that is neither recent nor Scratch: one just chosen in the folder dialog was
  * chosen on purpose.
  */
-export function checkFolder(db: DatabaseSync, picked: string, prompt: string): string | null {
-  // Files alone, or nothing but common words: nothing to match, so no history is read.
-  if (words(prompt).size === 0) return null
-  const folders = recentFolders(db, 'background')
-  if (picked !== SCRATCH && !folders.includes(picked)) return null
-  return suggestFolder(folders.map((f) => folderHistory(db, f)), picked, prompt)
+export async function checkFolder(db: DatabaseSync, picked: string, prompt: string): Promise<string | null> {
+  const said = words(prompt)
+  if (!said.size) return null
+  const rows = await composerFolders(db)
+  if (rows.length < 2 || (picked !== SCRATCH && !rows.some(row => row.folder === picked))) return null
+  const names = await Promise.all(rows.map(({ folder }) => folderNames(folder)))
+  const cached = profilesByDb.get(db)
+  const next = new Map<string, CachedProfile>()
+  for (const [i, { folder, revision }] of rows.entries()) {
+    const known = cached?.get(folder)
+    const labels = mayTouchInBackground(folder) ? names[i]! : [basename(folder)]
+    if (known && known.revision === revision && known.labels.length === labels.length && labels.every((name, index) => known.labels[index] === name)) {
+      next.set(folder, known)
+    } else {
+      const sessions = stmt(db, HISTORY_SQL).all(folder, folder).map(row => String(row.text))
+      next.set(folder, { revision, labels, value: profile({ folder, names: labels, sessions }) })
+    }
+  }
+  // Retain only word counts for the current picker, never raw messages or the user's decision.
+  profilesByDb.set(db, next)
+  return suggest([...next.values()].map(p => p.value), picked, said)
 }
 
+interface CachedProfile { revision: number; labels: string[]; value: Profile }
+const profilesByDb = new WeakMap<DatabaseSync, Map<string, CachedProfile>>()
+
 // Each session once: an outside session Orbit took over is its run.
-const HISTORY_SQL = `SELECT text FROM (
-  SELECT coalesce(r.title, r.generated_title, '') || char(10) || substr(r.instruction, 1, ${MESSAGE_CHARS}) AS text,
+const HISTORY_SQL = `SELECT coalesce(r.title, r.generated_title, '') || char(10) || substr(r.instruction, 1, ${MESSAGE_CHARS}) AS text,
          coalesce(r.last_event_at, r.started_at, 0) AS at
     FROM runs r WHERE r.folder = ?
   UNION ALL
   SELECT coalesce(title, '') || char(10) || substr(first_message, 1, ${MESSAGE_CHARS}), last_activity_at
     FROM external_sessions WHERE folder = ? AND run_id IS NULL
-) ORDER BY at DESC LIMIT ${SESSIONS_READ}`
-
-function folderHistory(db: DatabaseSync, folder: string): FolderHistory {
-  const rows = stmt(db, HISTORY_SQL).all(folder, folder) as { text: string }[]
-  return { folder, names: folderNames(folder), sessions: rows.map((r) => r.text) }
-}
+  ORDER BY at DESC LIMIT ${SESSIONS_READ}`
 
 const namesRead = new Map<string, string[]>()
+
+async function optionalText(path: string) {
+  try {
+    return await readFile(path, 'utf8')
+  } catch (err) {
+    if (isMissing(err)) return null
+    throw err
+  }
+}
 
 /**
  * A folder's names: its last name, and where background work may read it, its package's name (scope aside) and its
  * repository's origin name (a worktree's or a subfolder's too). Read once per folder while Orbit runs; a folder
  * background work may not read yet gets its last name alone, and one whose repository refused the read is read again.
  */
-export function folderNames(folder: string): string[] {
+export async function folderNames(folder: string): Promise<string[]> {
+  if (!mayTouchInBackground(folder)) return [basename(folder)]
   const known = namesRead.get(folder)
   if (known) return known
   const names = [basename(folder)]
-  if (!mayTouchInBackground(folder)) return names
-  const pkg = readJsonObjectSync<{ name?: unknown }>(join(folder, 'package.json'))
+  const [text, repo] = await Promise.all([optionalText(join(folder, 'package.json')), readGitPointerAsync(folder)])
+  const pkg = parseJsonObject<{ name?: unknown }>(text)
   if (typeof pkg?.name === 'string') names.push(pkg.name.replace(/^@[^/]+\//, ''))
-  const repo = gitPointerOf(folder)
-  const config = !repo.refused && repo.pointer ? readTextSync(join(repo.pointer.commonDir, 'config')) : null
+  const config = !repo.refused && repo.pointer && mayTouchInBackground(folder) ? await optionalText(join(repo.pointer.commonDir, 'config')) : null
   const origin = config?.match(/\[remote "origin"\][^[]*?url\s*=\s*\S*?([^/:\s]+?)(?:\.git)?\s*$/m)
   if (origin?.[1]) names.push(origin[1])
   // A repository refused now (EPERM) is read again next time.

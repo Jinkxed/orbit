@@ -3,23 +3,26 @@ import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../shared/board'
 import { isRecord } from '../../shared/guards'
-import { defaultEffort, effortsFor, listedModels, visibleChoice } from '../../shared/models'
+import { catalog, defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
 import { activityAt, familyMembers, isLive, markHolds, nextPlacementChange, rowTitle } from '../../shared/outside'
 import { backgroundSnapshot, isActive, NEEDS_YOU_LABEL, runWaitingReason } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
-import { CLI_PROVIDERS, type OutsideRow, type Provider, type Run } from '../../shared/types'
+import { CLI_PROVIDERS, type AgentChoice, type OutsideRow, type Provider, type Run } from '../../shared/types'
 import { boardRows, boardRunTitle, firstLine, runActivity, runRows } from '../outside/file'
+import type { DeliveryGuard } from '../providers/types'
 import { heldOnBoard, startSession } from '../sessions'
+import { oneDiscoveryPerAction } from '../skills/discover'
 import { boardLayout, boardRevision, setPinned } from '../store/board'
 import { stmt } from '../store/db'
 import { externalSessionsOfRuns, RUN_SESSION_JOIN, type ExternalSession } from '../store/external'
 import { getRun, listBoardRuns, listOpenPendingForRun, runDoneMark, type BoardRun } from '../store/runs'
 import { getSetting } from '../store/settings'
 import { sessionTicketsRevision } from '../store/tickets'
+import { assertFolder } from '../supervisor'
 import { exploreLocked, exploreRequest, mobileExplore, mobileSearch, type MobileState, type SearchSession } from './explore'
 import { excerpt, recordedText } from './exploreArtifacts'
 import { attachmentHashInput, mobileAttachmentSupport, mobileMessage } from './message'
-import { mobileModelVisibility } from './controls'
+import { deliveryPending, deliveryRoom, retireInactiveDeliveries, withDeliveryReceipt } from './receipts'
 import { mobileTheme } from './theme'
 import { transcriptWindow } from './transcript'
 import { type MobileDeps, mobileHomeReceipt, mobileRun, selected, targetOf, type SessionCompletion } from './run'
@@ -49,10 +52,10 @@ function boardLabel(text: string, limit: number) {
   return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '')
 }
 
-function choices(deps: MobileDeps) {
-  const saved = deps.startingChoice?.()
-  const available = (provider: Provider) => deps.providerShown?.(provider) !== false
-  const shown = mobileModelVisibility(deps, saved)
+function choices(saved: AgentChoice | undefined, visible: readonly Provider[], overrides: string | null) {
+  const available = (provider: Provider) => visible.includes(provider)
+  const shown = effectiveModelVisibility(parseShown(overrides), !available('claude'), !available('gemini'),
+    saved?.provider === 'gemini' ? saved.model : undefined)
   const preferred = saved && visibleChoice(saved, shown, available)
   const options = CLI_PROVIDERS.flatMap(provider => {
     if (!available(provider)) return []
@@ -72,16 +75,35 @@ function choices(deps: MobileDeps) {
   return { options, models, revision: digest([models, permissions]) }
 }
 
+function startChoices(deps: MobileDeps) {
+  let previous: { models: ReturnType<typeof catalog>; config: string; choices: ReturnType<typeof choices> } | undefined
+  return () => {
+    const saved = deps.startingChoice?.()
+    const visible = visibleProviders(deps)
+    const overrides = getSetting(deps.db, MODELS_SHOWN_KEY)
+    const models = catalog()
+    const config = JSON.stringify([saved?.provider, saved?.model, saved?.effort, saved?.fast, visible, overrides])
+    if (previous?.models !== models || previous.config !== config) {
+      previous = { models, config, choices: choices(saved, visible, overrides) }
+    }
+    return previous.choices
+  }
+}
+
+const scratchProject = { folder: SCRATCH, id: digest(SCRATCH), label: 'Scratch', witness: undefined }
+
 function projects(deps: MobileDeps, runs: Run[], saved = getSetting(deps.db, 'composer.folder')) {
-  const folders = new Set<string>()
-  for (const run of runs) if (!isScratchName(basename(run.folder))) folders.add(run.folder)
-  const list = [...folders, SCRATCH].sort((a, b) => Number(b === saved) - Number(a === saved))
+  const folders = new Map<string, string>()
+  for (const run of runs) if (!folders.has(run.folder) && !isScratchName(basename(run.folder))) folders.set(run.folder, run.id)
+  const list = [...folders.keys(), SCRATCH].sort((a, b) => Number(b === saved) - Number(a === saved))
   const recent = list.slice(0, 16)
   if (!recent.includes(SCRATCH)) recent.push(SCRATCH)
-  return recent.map(folder => ({
-    folder, id: digest(folder), label: folder === SCRATCH ? 'Scratch' : folder.replace(deps.home + '/', '~/'),
+  return recent.map(folder => folder === SCRATCH ? scratchProject : ({
+    folder, id: digest(folder), label: folder.replace(deps.home + '/', '~/'), witness: folders.get(folder),
   }))
 }
+
+type Project = ReturnType<typeof projects>[number]
 
 function visibleProviders(deps: MobileDeps) {
   return CLI_PROVIDERS.filter(provider => deps.providerShown?.(provider) !== false)
@@ -153,7 +175,7 @@ export function mobileDisplay(deps: MobileDeps) {
 }
 
 function freshView(deps: MobileDeps, includeDone = false) {
-  const runs = eligible(deps, undefined, includeDone)
+  const runs = eligible(deps, includeDone)
   return {
     runs,
     rows: () => runRows(deps.db, deps.home, deps.sources, { placementOnly: true }, runs),
@@ -162,13 +184,12 @@ function freshView(deps: MobileDeps, includeDone = false) {
   }
 }
 
-function eligible(deps: MobileDeps, folder?: string, includeDone = false) {
+function eligible(deps: MobileDeps, includeDone = false) {
   const { db } = deps
   const show = canShow(deps)
   const ids = stmt(db, `SELECT r.id FROM runs r WHERE r.origin='orbit'
     AND r.native_ref IS NOT NULL AND (? OR r.done_at IS NULL OR r.done_at < coalesce(r.last_event_at, r.started_at)
-      OR r.done_at < (SELECT es.record_activity_at FROM external_sessions es WHERE ${RUN_SESSION_JOIN}))
-    AND (? IS NULL OR r.folder=?)`).all(Number(includeDone), folder ?? null, folder ?? null).map(r => String(r.id))
+      OR r.done_at < (SELECT es.record_activity_at FROM external_sessions es WHERE ${RUN_SESSION_JOIN}))`).all(Number(includeDone)).map(r => String(r.id))
   if (!ids.length) return []
   const sessions = externalSessionsOfRuns(db, ids)
   return listBoardRuns(db, ids).filter(({ run }) => show(run, sessions.get(run.id) ?? null))
@@ -436,7 +457,8 @@ function prefixAt({ prefixes, cards, blocks }: FormattedPage, end: number) {
     cards.slice(complete * BLOCK, end).map(card => card.json)])
 }
 
-function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, pinnedOnly: boolean) {
+function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, pinnedOnly: boolean,
+  choicesNow: ReturnType<typeof startChoices>, offerProjects: (projects: Project[]) => void) {
   const order: HomeOrder = { pinnedOnly, places: new Map(), cards: new Map() }
   type Snapshot = {
     view: Display
@@ -452,7 +474,7 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
   let snap: Snapshot | undefined
   let formatted: ReturnType<typeof pageCards> | undefined
   let ticketRevision: number | undefined
-  let folderList: { runs: DisplayRun[]; saved: string | null; items: { id: string; label: string }[] } | undefined
+  let folderList: { runs: DisplayRun[]; saved: string | null; projects: Project[]; items: { id: string; label: string }[] } | undefined
   let grantRevision: number | undefined
   return (raw: Record<string, unknown>, completion?: CompletionFor) => {
     const { offset = 0, prefixLength, prefixDigest } = raw
@@ -499,12 +521,12 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
     const matchedLength = tracked && offset === 0 && typeof prefixLength === 'number' && Number.isSafeInteger(prefixLength) &&
       prefixLength >= 0 && typeof prefixDigest === 'string' && prefixAt(tracked, prefixLength) === prefixDigest
       ? prefixLength : undefined
-    const { models, revision: choicesRevision } = choices(deps)
+    const { models, revision: choicesRevision } = choicesNow()
     const saved = getSetting(deps.db, 'composer.folder')
     if (!folderList || folderList.runs !== view.runs || folderList.saved !== saved) {
       const open = view.runs.filter(({ doneAt, run }) => !markHolds(doneAt, runActivity(run)))
-      const items = projects(deps, open.map(({ run }) => run), saved).map(({ id, label }) => ({ id, label }))
-      folderList = { runs: view.runs, saved, items }
+      const offered = projects(deps, open.map(({ run }) => run), saved)
+      folderList = { runs: view.runs, saved, projects: offered, items: offered.map(({ id, label }) => ({ id, label })) }
     }
     const page = { status: 'ok', ...mobileAttachmentSupport, theme: mobileTheme(deps.db), projects: folderList.items,
       models, revision: choicesRevision, permissions, pinnedOnly, cards: [] as Card[], more: false,
@@ -526,6 +548,7 @@ function homeBoard(deps: MobileDeps, display: ReturnType<typeof mobileDisplay>, 
     const end = offset + page.cards.length
     page.more = end < cards.length
     page.prefixDigest = tracked && prefixAt(tracked, end)
+    offerProjects(folderList.projects)
     return page
   }
 }
@@ -552,63 +575,118 @@ function pin(deps: MobileDeps, raw: Record<string, unknown>, includeDone: boolea
   }
 }
 
-function startReceipt(deps: MobileDeps, id: string, hash?: string) {
+const startKey = (id: string) => 'start:' + id
+
+function startReceipt(deps: MobileDeps, id: string, hash?: string, pending = true) {
   const prior = stmt(deps.db, 'SELECT hash, status, card FROM mobile_starts WHERE id=?').get(id)
   if (!prior) return
   if (hash && hash !== prior.hash) return { status: 'conflict' }
+  if (prior.status === 'unknown' && pending && deliveryPending(deps.db, startKey(id))) return { status: 'sending' }
   if (prior.status !== 'accepted') return { status: String(prior.status) }
   return { status: 'accepted', session: String(prior.card) }
 }
 
+// Test the offered member by primary key first. If it moved, seek just until
+// another eligible run in this exact folder is found. No board rows are built.
+function projectMember(deps: MobileDeps, folder: string, witness: string | undefined, created?: string) {
+  const { db } = deps
+  const eligibleMember = (id: string) => {
+    const run = getRun(db, id)
+    const target = run && run.folder === folder && targetOf(run, true)
+    return !!target && !!selected(deps, target, run, true)
+  }
+  if (witness && witness !== created && eligibleMember(witness)) return witness
+  const visible = visibleProviders(deps)
+  if (!visible.length) return
+  const candidates = stmt(db, `SELECT r.id FROM runs r WHERE r.folder = ? AND r.id IS NOT ? AND r.id IS NOT ?
+    AND r.origin = 'orbit' AND r.native_ref <> '' AND r.provider IN (SELECT value FROM json_each(?))
+    AND coalesce(r.permission_profile, 'auto') = 'auto' AND r.stopping_at IS NULL AND r.stop_shortfall IS NULL
+    AND (r.done_at IS NULL OR r.done_at < coalesce(r.last_event_at, r.started_at)
+      OR r.done_at < (SELECT es.record_activity_at FROM external_sessions es WHERE ${RUN_SESSION_JOIN}))`)
+  for (const { id } of candidates.iterate(folder, witness ?? null, created ?? null, JSON.stringify(visible))) {
+    if (typeof id === 'string' && eligibleMember(id)) return id
+  }
+}
+
+function projectDirectory(folder: string) {
+  try { return assertFolder(folder) } catch { /* The folder may have moved or become inaccessible. */ }
+}
+
 // Reserve before awaiting any provider, then link the receipt and the new
 // card in one transaction. A crash mid-launch never creates a second card.
-async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string, active: () => boolean) {
+async function start(deps: MobileDeps, raw: Record<string, unknown>, id: string, active: () => boolean,
+  choicesNow: ReturnType<typeof startChoices>, offered: ReadonlyMap<string, Project>) {
   const { text, model, project, effort, revision } = raw
   const message = mobileMessage(text, raw.images)
   if (!message || typeof effort !== 'string') return { status: 'invalid' }
   const hash = digest([text, model, project, effort, revision, ...attachmentHashInput(message.images)])
-  const prior = startReceipt(deps, id, hash)
+  const prior = startReceipt(deps, id, hash, raw.pendingReceipt === true)
   if (prior) return prior
-  const choicesNow = choices(deps)
-  const option = choicesNow.options.find(o => o.wire.id === model)
-  const place = projects(deps, eligible(deps).map(r => r.run)).find(p => p.id === project)
-  if (!place || !option || choicesNow.revision !== revision ||
+  const currentChoices = choicesNow()
+  const option = currentChoices.options.find(o => o.wire.id === model)
+  const place = project === scratchProject.id ? scratchProject : typeof project === 'string' ? offered.get(project) : undefined
+  if (!place || !option || currentChoices.revision !== revision ||
       (option.wire.effort !== effort && !option.wire.efforts.includes(effort))) return { status: 'stale' }
   const { db } = deps
+  const key = startKey(id)
+  if (!deliveryRoom(db, key, key)) return { status: 'failed' }
+  const grant = deps.controlRevision?.()
+  const named = place.folder !== SCRATCH
+  const directory = named ? projectDirectory(place.folder) : undefined
+  let member = place.witness
   let refused = false
-  let created: string | undefined
-  const guard = () => {
-    if (!active() || choices(deps).revision !== revision ||
-        (place.folder !== SCRATCH && !eligible(deps, place.folder).some(({ run }) => run.id !== created))) {
-      refused = true
-      throw new Error('Mobile access changed')
-    }
+  let created: Run | undefined
+  let dispatched = false
+  const projectCurrent = () => !named || (!!directory && projectDirectory(place.folder) === directory &&
+    !!(member = projectMember(deps, place.folder, member, created?.id)))
+  const runCurrent = () => {
+    if (!created) return true
+    const run = getRun(db, created.id)
+    return !!run && (run.status === 'starting' || run.status === 'running') && !run.stopping && !run.stopUnfinished &&
+      run.folder === created.folder && run.model === created.model && run.effort === created.effort &&
+      run.fast === created.fast && run.permissionProfile === 'auto' && !run.extraFolders.length && !run.extraFoldersError
   }
+  if (named && (!directory || !(member = projectMember(deps, place.folder, member)))) return { status: 'stale' }
   stmt(db, "INSERT INTO mobile_starts(id,hash,status) VALUES(?,?,'unknown')").run(id, hash)
-  try {
-    const run = await startSession(deps, {
-      provider: option.provider, model: option.model, fast: option.fast, effort: effort && effort !== 'Default' ? effort : null,
-      folder: place.folder, permissionProfile: 'auto', ...message,
-    }, undefined, run => {
-      guard()
-      stmt(db, 'UPDATE mobile_starts SET run_id=? WHERE id=?').run(run.id, id)
-      created = run.id
-    }, undefined, guard)
-    if (!active()) return denied
-    if (!run.nativeRef) return { status: 'unknown' }
-    const session = cardId(run)
-    stmt(db, "UPDATE mobile_starts SET status='accepted',card=? WHERE id=?").run(session, id)
-    return { status: 'accepted', session }
-  } catch {
-    if (!active()) return denied
-    if (created && !refused) return { status: 'unknown' }
-    stmt(db, "UPDATE mobile_starts SET status='failed' WHERE id=?").run(id)
-    return { status: 'failed' }
-  }
+  return withDeliveryReceipt(db, key, key, raw.pendingReceipt, active, async lease => {
+    const current = () => active() && !lease.signal.aborted
+    const guard: DeliveryGuard = dispatch => {
+      if ((dispatch && dispatched) || !current() || deps.controlRevision?.() !== grant || choicesNow().revision !== revision ||
+          !runCurrent() || !projectCurrent()) {
+        refused = true
+        throw new Error('Mobile access changed')
+      }
+      if (dispatch) {
+        dispatched = true
+        lease.dispatched()
+      }
+    }
+    guard.startSignal = lease.signal
+    try {
+      const run = await oneDiscoveryPerAction(() => startSession(deps, {
+        provider: option.provider, model: option.model, fast: option.fast, effort: effort && effort !== 'Default' ? effort : null,
+        folder: place.folder, permissionProfile: 'auto', ...message,
+      }, undefined, run => {
+        created = run
+        guard()
+        stmt(db, 'UPDATE mobile_starts SET run_id=? WHERE id=?').run(run.id, id)
+      }, undefined, guard))
+      if (!current()) return denied
+      if (!run.nativeRef || !dispatched) return { status: 'unknown' }
+      const session = cardId(run)
+      stmt(db, "UPDATE mobile_starts SET status='accepted',card=? WHERE id=?").run(session, id)
+      return { status: 'accepted', session }
+    } catch {
+      if (!current()) return denied
+      if (dispatched || (created && !refused && raw.pendingReceipt !== true)) return { status: 'unknown' }
+      stmt(db, "UPDATE mobile_starts SET status='failed' WHERE id=?").run(id)
+      return { status: 'failed' }
+    }
+  })
 }
 
-function workStartScope(deps: MobileDeps) {
-  const { options } = choices(deps)
+function workStartScope(deps: MobileDeps, choicesNow: ReturnType<typeof startChoices>) {
+  const { options } = choicesNow()
   let byFolder: Map<string, Run[]> | undefined
   return {
     model: (provider: string, model: string) => options.find(option => option.provider === provider && option.model === model)?.wire.label,
@@ -668,6 +746,7 @@ function completionAction(
 }
 
 export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean, display = mobileDisplay(deps)) {
+  retireInactiveDeliveries(deps.db)
   // The grant's revision changes on consent changes. The connection nonce also fences a previous host or pairing.
   const connection = randomUUID()
   const transcript = transcriptWindow()
@@ -682,10 +761,18 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     completionTokens.set(run, { revision, mark: mark.doneRevision, done, wire })
     return wire
   }
-  const all = homeBoard(deps, display, false)
-  const pinned = homeBoard(deps, display, true)
+  const choicesNow = startChoices(deps)
+  let lastOffer: Project[] | undefined
+  let offered = new Map<string, Project>()
+  const offerProjects = (projects: Project[]) => {
+    if (projects === lastOffer) return
+    lastOffer = projects
+    offered = new Map(projects.map(project => [project.id, project]))
+  }
+  const all = homeBoard(deps, display, false, choicesNow, offerProjects)
+  const pinned = homeBoard(deps, display, true, choicesNow, offerProjects)
   let searchView: { runs: DisplayRun[]; scope: MobileSearchScope; revision?: number } | undefined
-  const work = mobileWork(deps, active, cardId, () => workStartScope(deps))
+  const work = mobileWork(deps, active, cardId, () => workStartScope(deps, choicesNow))
   return async (sender: string, raw: unknown) => {
     if (!active() || sender !== peer || !isRecord(raw)) return denied
     const { action, session, id } = raw
@@ -732,7 +819,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     if (session === undefined) {
       if (action === 'read') return (raw.pinnedOnly === true ? pinned : all)(raw, completion)
       if (typeof id !== 'string' || !id || id.length > 80) return denied
-      if (action === 'start') return start(deps, raw, id, active)
+      if (action === 'start') return start(deps, raw, id, active, choicesNow, offered)
       if (action === 'receipt') return startReceipt(deps, id) ?? { status: 'missing' }
       return denied
     }

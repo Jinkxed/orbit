@@ -3,10 +3,10 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FolderChecks } from '../../src/main/folderGrant'
 import { dbPath, scratchRoot } from '../../src/main/paths'
-import { DOT_NOT_CONNECTED, DotAdapter, type DotLink } from '../../src/main/providers/dot/adapter'
+import { DOT_CONNECTION_CHANGED, DOT_NOT_CONNECTED, DotAdapter, type DotLink } from '../../src/main/providers/dot/adapter'
 import { DotMirror } from '../../src/main/providers/dot/mirror'
 import { dotSource } from '../../src/main/providers/dot/source'
 import type { DotSyncEvents } from '../../src/main/providers/dot/sync'
@@ -18,6 +18,7 @@ import { openDb } from '../../src/main/store/db'
 import { getPending, getRun, listEventsForRun, listOpenPendingForRun } from '../../src/main/store/runs'
 import { NotSentError, RunSupervisor } from '../../src/main/supervisor'
 import { isRecorded } from '../../src/main/attachments'
+import { ATTACHMENTS_FOLDER } from '../../src/shared/attachments'
 import { deferred } from '../deferred'
 import type { TerminalManager } from '../../src/main/terminal/manager'
 import { SessionTerminals } from '../../src/main/terminal/sessionTerminals'
@@ -132,6 +133,94 @@ const newDot = (text: string, over: Record<string, unknown> = {}) => ({ provider
 const runCount = () => (db.prepare("SELECT count(*) AS n FROM runs WHERE provider = 'dot'").get() as { n: number }).n
 
 describe('a session with the dot', () => {
+  it.each([
+    { change: 'account', images: [] },
+    { change: 'room', images: [] },
+    { change: 'account', images: [{ mediaType: 'image/png', data: PNG }] },
+    { change: 'room', images: [{ mediaType: 'image/png', data: PNG }] },
+  ])('refuses a changed $change after accepting a first message with files $images', async ({ change, images }) => {
+    const originalUpload = vi.spyOn(api, 'upload')
+    const nextApi = { ...api, upload: vi.fn(api.upload), send: vi.fn(api.send) }
+    const room = change === 'room' ? { ...ROOM, id: 'replacement-room' } : ROOM
+    const identity = change === 'account' ? { ...OWNER, accountId: 'replacement-account' } : OWNER
+    const pending = startSession(deps, newDot('Keep this draft', { images }))
+    dot.connect({ api: nextApi, identity, room, sync: new FakeSync(), mirror })
+    ready = { roomId: room.id, name: 'Replacement' }
+
+    await expect(pending).rejects.toThrow(DOT_CONNECTION_CHANGED)
+    expect(originalUpload).not.toHaveBeenCalled()
+    expect(nextApi.upload).not.toHaveBeenCalled()
+    expect(nextApi.send).not.toHaveBeenCalled()
+    expect(sends).toEqual([])
+    expect(runCount()).toBe(0)
+    expect(boardLayout(db).pinned).toEqual([])
+    const saved = join(root, ATTACHMENTS_FOLDER)
+    expect(existsSync(saved) ? readdirSync(saved) : []).toEqual([])
+  })
+
+  it('rechecks the captured account after creating the run and retains the refused message and its file', async () => {
+    const oldUpload = vi.spyOn(api, 'upload')
+    const nextApi = { ...api, upload: vi.fn(api.upload), send: vi.fn(api.send) }
+    onBroadcast = () => {
+      onBroadcast = () => {}
+      dot.connect({ api: nextApi, identity: { ...OWNER, userId: 'replacement-person' }, room: ROOM, sync: new FakeSync(), mirror })
+      ready = { roomId: ROOM.id, name: 'Replacement' }
+    }
+    const pending = startSession(deps, newDot('Keep the file', { images: [{ mediaType: 'image/png', data: PNG }] }))
+    await expect(pending).rejects.toThrow(DOT_CONNECTION_CHANGED)
+    await expect(pending.catch(isRecorded)).resolves.toBe(true)
+    expect(oldUpload).not.toHaveBeenCalled()
+    expect(nextApi.upload).not.toHaveBeenCalled()
+    expect(nextApi.send).not.toHaveBeenCalled()
+    expect(sends).toEqual([])
+    expect(runCount()).toBe(1)
+    const { id } = db.prepare("SELECT id FROM runs WHERE provider = 'dot'").get() as { id: string }
+    expect(getRun(db, id)).toMatchObject({ status: 'failed', nativeRef: null })
+    expect(listEventsForRun(db, id)).toEqual([
+      expect.objectContaining({ type: 'message', text: 'Keep the file', images: [expect.objectContaining({ mediaType: 'image/png' })] }),
+      expect.objectContaining({ type: 'delivery.uncertain', resend: 'none' }),
+    ])
+    expect(readdirSync(join(root, ATTACHMENTS_FOLDER))).toHaveLength(1)
+    expect(boardChanges).toBe(0)
+    expect(boardLayout(db).pinned).toEqual([])
+  })
+
+  it('allows a renewed connection to the same account and room before dispatch', async () => {
+    const renewed = { ...api, upload: vi.fn(api.upload), send: vi.fn(api.send) }
+    const pending = startSession(deps, newDot('One post', { images: [{ mediaType: 'image/png', data: PNG }] }))
+    dot.connect({ api: renewed, identity: { ...OWNER }, room: { ...ROOM }, sync: new FakeSync(), mirror })
+    const run = await pending
+    expect(run.nativeRef).toBe(ROOM.id)
+    expect(renewed.upload).toHaveBeenCalledExactlyOnceWith(ROOM.id, expect.objectContaining({ mime: 'image/png' }))
+    expect(renewed.send).toHaveBeenCalledExactlyOnceWith(ROOM.id, expect.objectContaining({ fileIds: ['f'], text: 'One post' }))
+    expect(runCount()).toBe(1)
+    expect(boardLayout(db).pinned).toEqual([`dot:${ROOM.id}`])
+    expect(boardChanges).toBe(1)
+  })
+
+  it('associates an acknowledged post with its original room without pinning a replacement account', async () => {
+    const posting = deferred()
+    const finish = deferred()
+    const originalSend = api.send
+    api.send = async (roomId, message) => {
+      posting.resolve()
+      await finish.promise
+      return originalSend(roomId, message)
+    }
+    const nextApi = { ...api, send: vi.fn(api.send) }
+    const pending = startSession(deps, newDot('First post'))
+    await posting.promise
+    dot.connect({ api: nextApi, identity: { ...OWNER, accountId: 'replacement-account' }, room: ROOM, sync: new FakeSync(), mirror })
+    ready = { roomId: ROOM.id, name: 'Replacement' }
+    finish.resolve()
+    const run = await pending
+    expect(run.nativeRef).toBe(ROOM.id)
+    expect(nextApi.send).not.toHaveBeenCalled()
+    expect(sends.map((message) => message.text)).toEqual(['First post'])
+    expect(boardLayout(db).pinned).toEqual([])
+    expect(boardChanges).toBe(0)
+  })
+
   it('starts the dot run once, pinned and named after the dot, with no folder; the next start continues it', async () => {
     const first = await startSession(deps, newDot('Plan my week'))
     expect(first).toMatchObject({ provider: 'dot', nativeRef: ROOM.id, status: 'idle', folder: '' })

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { composerMarkdown, listLineBreak } from '../../src/renderer/composer/composerMarkdown'
+import { act, render } from '@testing-library/react'
+import { createElement } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { ComposerMarkdown, composerMarkdown, listLineBreak } from '../../src/renderer/composer/composerMarkdown'
+import { ComposerDecorations, visibleMarkdown } from '../../src/renderer/composer/ComposerDecorations'
 
 it('recognizes the composer block markers with the same spellings as the thread', () => {
   expect(composerMarkdown('```')).toEqual([{ kind: 'code', text: '```' }])
@@ -98,6 +101,148 @@ it('keeps quoted or listed examples inside a fence literal until a matching clos
 
 it('keeps list-only drafts in the plain textarea', () => {
   expect(composerMarkdown('1. Review the outline\n2. next\n- plain\n  + nested')).toBeNull()
+})
+
+it.each([20, 2_000])('reparses one trailing line and paints ten visible rows in a %i-line formatted paste', (count) => {
+  const markdown = new ComposerMarkdown()
+  const prefix = '# Heading one ...\n> Example two ..\n'.repeat(count / 2) + 'end '
+  expect(prefix).toHaveLength(35 * count / 2 + 4)
+  expect(markdown.sync(prefix)).toBe(count + 1)
+  const unchanged = markdown.lines[count - 2]!.decoration
+  const topOfLine = vi.fn((line: number) => line - (count - 10))
+  const before = visibleMarkdown(markdown, 10, 1, topOfLine)
+  expect(before).toHaveLength(10)
+  const edits = 'testing each key while streaming this reply'
+  for (let i = 1; i <= edits.length; i++) {
+    expect(markdown.sync(prefix + edits.slice(0, i))).toBe(1)
+    expect(markdown.lines[count - 2]!.decoration).toBe(unchanged)
+    topOfLine.mockClear()
+    expect(visibleMarkdown(markdown, 10, 1, topOfLine)).toEqual(before)
+    expect(topOfLine.mock.calls.length).toBeLessThanOrEqual(10 + Math.ceil(Math.log2(count + 1)) + 1)
+  }
+})
+
+it.each(['selection', 'untracked', 'append'] as const)('bounds source comparisons on a 35,004-character draft (%s)', (kind) => {
+  const markdown = new ComposerMarkdown()
+  const before = '# Heading one ...\n> Example two ..\n'.repeat(1000) + 'end '
+  const start = before.length - 2
+  const end = start + 1
+  const next = kind === 'append' ? before + 'x' : before.slice(0, start) + 'x' + before.slice(end)
+  markdown.sync(before)
+  const unchanged = markdown.lines[1999]!.decoration
+  const prefixSizes: number[] = []
+  const suffixSizes: number[] = []
+  let units = 0
+  const { startsWith, endsWith, charCodeAt } = String.prototype
+  const prefix = vi.spyOn(String.prototype, 'startsWith').mockImplementation(function(this: string, search, position) {
+    if (this === next) prefixSizes.push(search.length)
+    return startsWith.call(this, search, position)
+  })
+  const suffix = vi.spyOn(String.prototype, 'endsWith').mockImplementation(function(this: string, search, position) {
+    if (this === next) suffixSizes.push(search.length)
+    return endsWith.call(this, search, position)
+  })
+  const character = vi.spyOn(String.prototype, 'charCodeAt').mockImplementation(function(this: string, position) {
+    if (this === before || this === next) units++
+    return charCodeAt.call(this, position)
+  })
+  let parsed: number
+  try {
+    parsed = markdown.sync(next, kind === 'selection' ? { before, after: next, start, end } : undefined)
+  } finally {
+    character.mockRestore()
+    suffix.mockRestore()
+    prefix.mockRestore()
+  }
+  expect(parsed).toBe(1)
+  expect(markdown.lines[1999]!.decoration).toBe(unchanged)
+  expect(prefixSizes).toEqual(kind === 'untracked' ? [] : [kind === 'append' ? 35_004 : 35_002])
+  expect(suffixSizes).toEqual(kind === 'selection' ? [1] : [])
+  expect(units).toBe(kind === 'untracked' ? 2 * 35_004 : 0)
+})
+
+it('validates captured selection edges and preserves mixed line breaks through an edit and undo', () => {
+  const markdown = new ComposerMarkdown()
+  const before = '# Heading\r> Quote\r\n> Another\n---'
+  const start = before.indexOf('>')
+  const withCRLF = before.slice(0, start) + '\n' + before.slice(start)
+  markdown.sync(before)
+  markdown.sync(withCRLF, { before, after: withCRLF, start, end: start })
+  expect(markdown.runs()).toEqual(composerMarkdown(withCRLF))
+  markdown.sync(before)
+  expect(markdown.runs()).toEqual(composerMarkdown(before))
+
+  const earlier = before.replace('# Heading', 'A heading').replace('Another', 'Changed')
+  markdown.sync(earlier, { before, after: earlier, start: before.indexOf('Another'), end: before.indexOf('Another') + 7 })
+  expect(markdown.runs()).toEqual(composerMarkdown(earlier))
+})
+
+it('pairs ordinary textarea edits with their selection and lets undo and IME use the fallback', () => {
+  vi.useFakeTimers()
+  const markdown = new ComposerMarkdown()
+  const sync = vi.spyOn(markdown, 'sync')
+  const box = document.createElement('textarea')
+  Object.assign(box, { createValueRange: vi.fn() })
+  const boxRef = { current: box }
+  box.value = '# before'
+  const decoration = () => createElement(ComposerDecorations, { boxRef, markdown, text: box.value })
+  const view = render(decoration())
+  try {
+    act(() => vi.advanceTimersByTime(50))
+    expect(sync).toHaveBeenLastCalledWith('# before', undefined)
+
+    const input = (text: string, inputType: string, isComposing = false) => {
+      box.setSelectionRange(2, 8)
+      box.dispatchEvent(new InputEvent('beforeinput', { inputType, isComposing }))
+      box.value = text
+      box.dispatchEvent(new InputEvent('input', { inputType, isComposing }))
+      view.rerender(decoration())
+      act(() => vi.advanceTimersByTime(50))
+    }
+    input('# after', 'insertText')
+    expect(sync).toHaveBeenLastCalledWith('# after', { before: '# before', after: '# after', start: 2, end: 8 })
+    input('# before', 'historyUndo')
+    expect(sync).toHaveBeenLastCalledWith('# before', undefined)
+    input('# 新しい', 'insertText', true)
+    expect(sync).toHaveBeenLastCalledWith('# 新しい', undefined)
+    expect(markdown.runs()).toEqual([{ kind: 'heading', text: '# 新しい' }])
+  } finally {
+    view.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('reuses the suffix once fence and list context converge across edits and mixed line breaks', () => {
+  const markdown = new ComposerMarkdown()
+  const suffix = '> reused\r\n# reused\n---'
+  const edits = [
+    '- Parent\r\n  - Child\r\n\r  ```sh\n  - code\r\n  ```\r\n# End\r\n',
+    '- Parent\r\n  - Child\r\n\r  normal\n  - code\r\n  ```\r\n# End\r\n',
+    '- Parent\r\n  - Child\r\n\r\n  normal\n  - code\r\n  ```\r\n# End\r\n',
+    '- Parent\r\n  - Child\r\n\r\n  ```sh\n  - code\r\n  ```\r\n# End\r\n',
+    '- Parent\r\n  - Child\r\n\r\n  ```sh\n  - code\r\n  ```\r\n# End\r\nMore\r\n',
+  ]
+  markdown.sync(edits[0] + suffix)
+  const last = markdown.lines.at(-1)!.decoration
+  for (const source of edits) {
+    markdown.sync(source + suffix)
+    expect(markdown.runs()).toEqual(composerMarkdown(source + suffix))
+    expect(markdown.lines.at(-1)!.decoration).toBe(last)
+  }
+})
+
+it('looks up a nested item for Shift+Enter using the latest cached context', () => {
+  const markdown = new ComposerMarkdown()
+  const prefix = '# Heading one ...\n> Example two ..\n'.repeat(1000)
+  const nested = prefix + '- Parent\n  9. Item'
+  markdown.sync(nested)
+  const outside = markdown.lines[1998]!.decoration
+  const sync = vi.spyOn(markdown, 'sync')
+  expect(listLineBreak(nested + '!', nested.length + 1, markdown)).toEqual({ start: nested.length + 1, text: '\n  10. ' })
+  expect(sync.mock.results[0]!.value).toBe(1)
+  expect(markdown.lines[1998]!.decoration).toBe(outside)
+  const fenced = prefix + '- Parent\n  ```\n  9. Item'
+  expect(listLineBreak(fenced, fenced.length, markdown)).toBeNull()
 })
 
 describe('listLineBreak', () => {

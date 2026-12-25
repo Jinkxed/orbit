@@ -26,6 +26,8 @@ export function useThreadSnapshot({ bridge, sessionRef, opened, covered, seen, s
   const key = sessionKey(sessionRef)
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
   const data = snapshot?.data ?? null
+  const coveredNow = useRef(covered)
+  coveredNow.current = covered
   const refreshRevision = useRef(0)
   const readingThread = useRef(false)
   const waitingForSearch = useRef(false)
@@ -118,6 +120,8 @@ export function useThreadSnapshot({ bridge, sessionRef, opened, covered, seen, s
     setLoadError(null)
     const off = bridge.onChange((e) => {
       if (!active) return
+      // The ordinary trailing session batch will cover this read, including a late record write.
+      if (e.kind === 'thread' && e.firstOutput && coveredNow.current) return
       // A reply held for this session went out: the view (and voice) follows it to the run now driving it, if it moved,
       // and voice awaits the answer to the text that went out (held replies go out joined as one message).
       if (e.kind === 'thread' && e.key === key && e.movedTo) {

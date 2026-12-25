@@ -7,6 +7,7 @@ import type { SessionHit } from '../../shared/types'
 import { iso } from '../store/sqlite'
 import { liveJobs, recordRead } from '../store/external'
 import { messageMatches } from '../store/messageIndex'
+import { MESSAGE_QUERY_MAX } from '../store/largeMessages'
 import { matchSessions, createPaletteMatchReader, runsForMessages } from '../store/sessionIndex'
 import type { SessionMatch, Word } from '../store/sessionIndex'
 import { FIRST_LINE_READ, firstLine, boardRunTitle, routeField, runActivity } from './file'
@@ -53,7 +54,7 @@ function line(m: SessionMatch, home: string): SessionLine {
 }
 
 /** The longest search query Orbit takes (⌘K cuts one short; read_session refuses it). */
-export const MAX_QUERY = 200
+export const MAX_QUERY = MESSAGE_QUERY_MAX
 
 /**
  * The tracked sessions (on the board or gone quiet off it: outside sessions awaiting filing, and runs Orbit drives)
@@ -89,15 +90,22 @@ export async function searchPaletteSessions(db: DatabaseSync, home: string, quer
 
   // Only the best metadata hits can survive the addition of message-only results.
   const extra = [...matches.keys()].filter(id => !wanted.has(id))
-  if (extra.length) top.push(...rank(runsForMessages(db, extra, FIRST_LINE_READ), home, words))
+  if (extra.length) {
+    const scoped = folder?.replace(/\/+$/, '')
+    const rows = runsForMessages(db, extra, FIRST_LINE_READ)
+    top.push(...rank(scoped === undefined ? rows : rows.filter(row =>
+      !!row.folder && row.folder.replace(/\/+$/, '') === scoped), home, words))
+  }
   const shown = best(top)
   if (complete) await complete(shown.flatMap(({ row }) => row.kind === 'run' && !matches.has(row.id) ? [row.id] : []))
   if (signal?.aborted) return []
-  return shown.map(({ row }) => {
+  return shown.flatMap(({ row }) => {
     const hit = sessionHit(row)
     const excerpt = hit.kind === 'run' && matches.get(hit.id)
-    if (excerpt) hit.message = excerpt()
-    return hit
+    const message = excerpt ? excerpt() : undefined
+    if (message) hit.message = message
+    if (excerpt && !message && !wanted.has(hit.id)) return []
+    return [hit]
   })
 }
 
