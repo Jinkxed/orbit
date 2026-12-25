@@ -119,7 +119,7 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
   const managed = useManagedAgents(bridge, openRun, managedList, homeRef, () => {
     overview()
     if (focus) onFocused?.()
-  })
+  }, investigationAction)
   const editing = !!managed.editor
   useEffect(() => {
     if (!editing) setEditorResult(undefined)
@@ -237,7 +237,7 @@ export function Agents({ bridge, homeRef, onInvestigate, onDraft, timeZone = Int
   return (
     <div ref={pageRef} className={`${rail.layout} ${styles.workspace}`} data-panel={expanded && !editing ? 'open' : 'closed'}>
       <div className={styles.scroll}>
-        <div className={styles.page}>
+        <div className={styles.page} data-editing={editing || undefined}>
           <div className={styles.head}>
             <Text variant="heading-h3" as="h1">Agents</Text>
             {!editing && <>

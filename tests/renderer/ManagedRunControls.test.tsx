@@ -83,6 +83,7 @@ it('uses the saved schedule and Slack screening without claiming either ran', as
   await screen.findByRole('region', { name: 'Capability requirements' })
   expect(requirements().getByText(/Delivery unverified/)).toBeVisible()
   expect(requirements().getByText(/Slack screening requires an authorized Codex connection/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit schedule' }))
   fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '' } })
   expect(requirements().getByText(/Complete the schedule settings/)).toBeVisible()
   expect(requirements().getByText(/complete the Slack screening fields/)).toBeVisible()

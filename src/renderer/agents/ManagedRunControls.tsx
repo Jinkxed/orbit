@@ -1,24 +1,30 @@
 import { memo, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
-import { ArrowUpRight, CalendarClock, FolderOpen } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
 import { capabilityById, resolveCapability, type CapabilityId } from '../../shared/capabilities'
-import { hasManagedSchedule, managedModelError, type ManagedBridge } from '../../shared/managedRuns'
+import { hasManagedSchedule, managedModelError, type ManagedBridge, type ManagedProject } from '../../shared/managedRuns'
 import type { Revision } from '../../shared/portableAgents'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import type { CliProvider, OrbitBridge } from '../../shared/types'
 import { useDocumentVisible } from '../state/attended'
 import { useCovered } from '../state/covered'
 import { useAction } from '../state/useAction'
-import boardStyles from '../board/Board.module.css'
+import { effortLabel } from '../../shared/models'
+import { folderName } from '../../shared/folders'
+import type { Summary } from './weekly'
+import type { useInvestigation } from './FailureDetails'
 import styles from './ManagedAgents.module.css'
-import { ManagedRunHistory } from './ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat } from './ManagedScheduleFields'
+import { InspectorHistory } from './ManagedRunHistory'
+import { MANAGED_DEFAULT_EFFORT, scheduleLabel, SlackFields, ManagedCron, scheduleEdit, timingForm, ManagedDays, managedDate, ManagedEffort, ManagedRepeat } from './ManagedScheduleFields'
 import { useManagedState } from './useManagedState'
 
 const modelKey = (provider: string, id: string) => provider + '/' + id
 export function ManagedRunControls({
-  api, id, revision, instructions, changed, onChange, openRun, refreshRef, onDirty,
+  api, id, revision, instructions, changed, onChange, openRun, refreshRef, onDirty, hidden, snapshot, investigation,
 }: Revision & {
+  hidden?: boolean
+  snapshot?: Summary['snapshot']
+  investigation?: ReturnType<typeof useInvestigation>
   api: ManagedBridge
   instructions: string
   changed: boolean
@@ -27,10 +33,11 @@ export function ManagedRunControls({
   refreshRef?: Ref<() => Promise<void>>
   onDirty?: (dirty: boolean) => void
 }) {
-  const { state, readError, refresh } = useManagedState(api, { id, revision }, onChange)
+  const { state, readError, refresh } = useManagedState(api, { id, revision }, onChange, undefined, hidden)
   useImperativeHandle(refreshRef, () => refresh, [refresh])
   const [form, setForm] = useState<{ token: string | null; folder: string; model: string; effort: string | null } & ReturnType<typeof timingForm>>()
-  const [confirmReset, setConfirmReset] = useState(false)
+  const [page, setPage] = useState<'workspace' | 'schedule' | { reset: string }>()
+  const [review, setReview] = useState<{ project: ManagedProject; token: string | null; revision: number }>()
   const settings = useAction()
   const launch = useAction()
   const ref = { id, revision }
@@ -56,119 +63,189 @@ export function ManagedRunControls({
   const edit = (patch: Partial<Omit<NonNullable<typeof form>, 'token'>>) =>
     setForm({ token: form ? form.token : token, folder, model, effort, time, cadence, days, cron, slackCheck, ...patch })
   const modelError = model ? managedModelError(selected, effort) : null
-  const error = readError ?? settings.error ?? modelError ?? state?.error ?? launch.error
-  const ready = !dirty && !changed && !stale && !formStale && !readError && !modelError
+  const error = readError ?? settings.error ?? modelError ?? launch.error ?? state?.error
+  const canReset = !dirty && !changed && !stale && !formStale && !readError
+  const ready = canReset && !modelError
   const scheduleState = schedule.invalid ? 'invalid' : !hasManagedSchedule(schedule.timing) ? 'missing'
-    : !ready ? 'review' : saved?.enabled ? 'enabled' : 'paused'
+    : ready && saved.enabled ? 'enabled' : 'off'
+  const setup = !saved
+  const view = typeof page === 'object' ? page.reset === token ? 'reset' : 'overview'
+    : page ?? (setup || dirty ? 'workspace' : 'overview')
+  const reviewing = review && review.revision === revision && review.token === token
+  const blocked = newSession && (state?.busy || launch.busy)
+  const status = state?.busy || state?.needsYou ? state.status || 'Working'
+    : changed ? 'Unsaved draft'
+    : stale ? 'Awaiting approval'
+    : dirty ? 'Unsaved settings'
+    : 'Approved · Revision ' + revision
+  const invalid = changed || !selected || !!modelError || !folder || schedule.invalid || settings.busy || formStale || !!readError
+  const cancel = () => {
+    setPage(undefined)
+    setReview(undefined)
+    setForm(undefined)
+  }
+  const beginReview = () => void settings.run(async () => {
+    const project = await api.reviewFolder(folder)
+    setReview({ project, token, revision })
+  })
+  const modelName = (key: string) => options.find(option => option.value === key)?.label ?? key
+  const effortName = (value: string | null) => value ? effortLabel(value) : MANAGED_DEFAULT_EFFORT
+  if (hidden) return null
+
+  const previousSchedule = reviewing && saved ? scheduleLabel(saved) : null
+  const nextSchedule = reviewing ? scheduleLabel(schedule.timing) : null
+  const toggle = saved && hasManagedSchedule(saved) && (saved.enabled || ready) && (
+    <Button hierarchy="ghost" role="switch" aria-label={saved.enabled ? 'Pause schedule' : 'Enable schedule'}
+      aria-checked={saved.enabled} endIcon={saved.enabled ? <ToggleRight /> : <ToggleLeft />}
+      disabled={settings.busy} onClick={() => void settings.run(() => api.schedule(ref, saved.token, !saved.enabled))}>
+      {saved.enabled ? 'On' : 'Schedule paused'}
+    </Button>
+  )
+  const session = state?.runId && openRun && (
+    <Button hierarchy={state.busy || state.needsYou ? 'primary' : 'ghost'} endIcon={<ArrowUpRight />}
+      onClick={() => openRun(state.runId!)}>Open session</Button>
+  )
   return (
     <section aria-label="Local execution" className={styles.execution}>
-      <strong className={boardStyles.band}>
-        <CalendarClock size={15} color="var(--status-working)" aria-hidden />
-        Local execution
-      </strong>
       {state && <>
-        <div className={styles.actions}>
-          <Button hierarchy="secondary" startIcon={<FolderOpen />} disabled={settings.busy} onClick={() => void settings.run(async () => {
-            const path = await api.chooseFolder()
-            if (path) edit({ folder: path })
-          })}>
-            Choose project folder
-          </Button>
-          <span>{folder || 'Choose where the agent will work'}</span>
+        <div className={styles.line}>
+          <strong role="status">{status}</strong>
+          {(state.busy || state.needsYou) && session}
+          {!state.busy && view === 'overview' && !reviewing && saved && ready && state.canRun &&
+            <Button hierarchy={state.needsYou ? 'secondary' : 'primary'} startIcon={<Play />} disabled={settings.busy || launch.busy}
+              onClick={() => void launch.run(() => api.runNow(ref, saved.token))}>{launch.busy ? 'Starting…' : 'Run now'}</Button>}
         </div>
-        <div className={styles.executionSettings}>
-          <div className={styles.executionField}>
-            Model
-            <DropdownSelect
-              name="Provider and model"
-              options={options}
-              value={model}
-              onValueChange={(value) => { if (value !== model) edit({ model: value, effort: null }) }}
-              hierarchy="secondary"
-              disabled={!state.models.length || settings.busy}
-            />
+        {!reviewing && view === 'overview' && saved ? <>
+          <div className={styles.block}>
+            <div className={styles.line}><strong><CalendarDays size={16} />Schedule</strong>{toggle}</div>
+            <button type="button" aria-label="Edit schedule" className={styles.property} onClick={() => setPage('schedule')}>
+              {scheduleLabel(saved)} <Pencil size={14} />
+            </button>
+            {hasManagedSchedule(saved) && <span>{saved.enabled && state.nextAt !== null && <>Next run {managedDate(state.nextAt, state.timeZone)} · </>}{state.timeZone}</span>}
+            {saved.slackCheck && <span>Slack check · {saved.slackCheck.channelId}</span>}
           </div>
-          {selected && (selected.efforts.length > 0 || effort !== null) && (
-            <div className={styles.executionField}>
-              Reasoning effort
-              <ManagedEffort model={selected} effort={effort} disabled={settings.busy} onChange={(effort) => edit({ effort })} />
+          <div className={styles.block}>
+            <div className={styles.line}>
+              <strong><SlidersHorizontal size={16} />Run settings</strong>
+              <Button hierarchy="ghost" aria-label="Edit run settings" startIcon={<Pencil />} onClick={() => setPage('workspace')}>Edit</Button>
             </div>
-          )}
-          <div className={styles.executionSettings}>
-            {cadence !== 'cron' && cadence !== 'half-hour' && <label>
-              Schedule time
-              <Input type="time" value={time} onChange={(e) => edit({ time: e.target.value })} disabled={settings.busy} />
-            </label>}
-            <div className={styles.executionField}>
-              Repeat
-              <ManagedRepeat cadence={cadence} disabled={settings.busy} onChange={(cadence) => edit({ cadence })} />
-            </div>
+            <dl className={styles.facts}>
+              <dt>Project</dt><dd title={folder}>{folderName(folder)}</dd>
+              <dt>Model</dt><dd>{modelName(model)}</dd>
+              {(selected?.efforts.length || effort) ? <><dt>Reasoning</dt><dd>{effortName(effort)}</dd></> : null}
+              <dt>Permissions</dt><dd>Auto</dd>
+            </dl>
+            {stale && <Button hierarchy="primary" disabled={invalid} onClick={beginReview}>Review changes</Button>}
+            {state.runId && !state.busy && (canReset || !state.needsYou && openRun) && <details><summary>Session</summary><div className={styles.line}>
+              {!state.needsYou && session}
+              {canReset && <Button hierarchy="ghost" onClick={() => setPage({ reset: saved.token })}>Use a new session…</Button>}
+            </div></details>}
           </div>
-        </div>
-        {cadence === 'cron' && <ManagedCron value={cron} disabled={settings.busy} onChange={(cron) => edit({ cron })} />}
-        {cadence === 'custom' && <ManagedDays days={days} disabled={settings.busy} onChange={(days) => edit({ days })} />}
-        <SlackFields value={slackCheck} disabled={settings.busy} onChange={slackCheck => edit({ slackCheck })} />
-        <span>{state.timeZone}</span>
-        <Text variant="body-sm" tone="tertiary">
-          Uses Auto permissions. Scheduled checks run while Orbit is open, catching up only the latest missed time today.
-        </Text>
-        <CapabilityRequirements
-          instructions={instructions}
-          provider={modelError ? undefined : selected?.provider}
-          schedule={scheduleState}
-          slackScreening={!!slackCheck}
-          hasConversation={!newSession && !!state.runId}
-        />
-        {changed && <span>Save your draft changes before approving this revision. {saved?.enabled && 'The approved revision remains scheduled until you save or pause.'}</span>}
-        {formStale && <span>Run settings changed while you were editing. <Button hierarchy="ghost" onClick={() => setForm(undefined)}>Reload settings</Button></span>}
-        {newSession && state.runId && <span>{MANAGED_SESSION_CHANGE}</span>}
-        <div className={styles.actions}>
-          {(!saved || stale || dirty) && (
-            <Button hierarchy="secondary" disabled={changed || !selected || !!modelError || !folder || schedule.invalid || settings.busy || formStale || !!readError}
-              onClick={() => selected && void settings.run(async () => {
-                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing })
-                setForm(undefined)
+        </> : view === 'reset' && saved ? <div className={styles.block}>
+          <strong>Start a new session?</strong>
+          The schedule will pause. Your next run will start a new session.
+          {saved.enabled && toggle}
+          <div className={styles.line}>
+            <Button hierarchy="ghost" onClick={cancel}>Back</Button>
+            <Button hierarchy="primary" disabled={!canReset || settings.busy || state.busy || launch.busy}
+              onClick={() => void settings.run(async () => {
+                await api.resetSession(ref, saved.token)
+                cancel()
+              })}>New session and pause</Button>
+          </div>
+        </div> : <div className={styles.block}>
+          <div className={styles.line}>
+            <strong>{setup ? reviewing ? '3 of 3 · Review' : view === 'workspace' ? '1 of 3 · Workspace' : '2 of 3 · Schedule'
+              : reviewing ? 'Review changes' : view === 'workspace' ? 'Run settings' : 'Schedule'}</strong>
+            {saved?.enabled && toggle}
+          </div>
+          {reviewing ? <>
+            <dl className={styles.facts}>
+              <dt>Project</dt><dd>{saved && saved.folder !== review.project.folder && <del>{saved.folder}</del>}{review.project.folder}</dd>
+              <dt>Model</dt><dd>{saved && model !== savedModel && <del>{modelName(savedModel)}</del>}{modelName(model)}</dd>
+              <dt>Reasoning</dt><dd>{saved && effort !== savedEffort && <del>{effortName(savedEffort)}</del>}{effortName(effort)}</dd>
+              <dt>Schedule</dt><dd>{previousSchedule && previousSchedule !== nextSchedule && <del>{previousSchedule}</del>}
+                {nextSchedule} {hasManagedSchedule(schedule.timing) && state.timeZone}</dd>
+              {(saved?.slackCheck || slackCheck) && <><dt>Slack check</dt><dd>
+                {saved?.slackCheck && (saved.slackCheck.match !== slackCheck?.match || saved.slackCheck.channelId !== slackCheck?.channelId) && <del>{saved.slackCheck.channelId} · {saved.slackCheck.match}</del>}
+                {slackCheck ? slackCheck.channelId + ' · ' + slackCheck.match : 'Removed'}</dd></>}
+              <dt>Permissions</dt><dd>Auto</dd>
+            </dl>
+            {(hasManagedSchedule(schedule.timing) || saved?.enabled) &&
+              <span>{saved?.enabled ? 'Approval pauses the schedule.' : 'Approval leaves the schedule paused.'}</span>}
+          </> : view === 'workspace' ? <>
+            <div className={styles.actions}>
+              <Button hierarchy="secondary" startIcon={<FolderOpen />} disabled={settings.busy} onClick={() => void settings.run(async () => {
+                const path = await api.chooseFolder()
+                if (path) edit({ folder: path })
               })}>
-              Approve revision {revision}
-            </Button>
-          )}
-          {saved?.enabled && (
-            <Button hierarchy="secondary" disabled={settings.busy}
-              onClick={() => void settings.run(() => api.schedule(ref, saved.token, false))}>Pause schedule</Button>
-          )}
-          {saved && !saved.enabled && hasManagedSchedule(saved) && (
-            <Button hierarchy="secondary" disabled={!ready || settings.busy || !selected}
-              onClick={() => void settings.run(() => api.schedule(ref, saved.token, true))}>Enable schedule</Button>
-          )}
-          {saved && (
-            <Button disabled={!ready || !state.canRun || settings.busy || launch.busy}
-              onClick={() => void launch.run(() => api.runNow(ref, saved.token))}>Run now</Button>
-          )}
-        </div>
-        <div role="status">
-          {saved?.approved ? `Approved revision ${saved.revision}` : 'Awaiting approval'}
-          {saved?.enabled && state.nextAt !== null ? ' · Next run ' + managedDate(state.nextAt, state.timeZone)
-            : saved && hasManagedSchedule(saved) ? ' · Schedule paused' : ' · No schedule'}
-          {state.status && ' · ' + state.status}
-          {dirty && saved && ' · Saved folder: ' + saved.folder}
-        </div>
-        {state.runId && (
-          <div className={styles.actions}>
-            {openRun && <Button hierarchy="ghost" endIcon={<ArrowUpRight />} onClick={() => openRun(state.runId!)}>Open session</Button>}
-            {saved && !stale && (
-              <Button hierarchy="ghost" disabled={state.busy || settings.busy || changed || dirty} onClick={() => {
-                if (!confirmReset) setConfirmReset(true)
-                else void settings.run(async () => {
-                  await api.resetSession(ref, saved.token)
-                  setConfirmReset(false)
-                })
-              }}>{confirmReset ? 'Confirm new session and pause' : 'Use a new session…'}</Button>
+                Choose project folder
+              </Button>
+              {folder && <span>{folder}</span>}
+            </div>
+            <div className={styles.executionField}>
+              Model
+              <DropdownSelect
+                name="Provider and model"
+                options={options}
+                value={model}
+                onValueChange={(value) => { if (value !== model) edit({ model: value, effort: null }) }}
+                hierarchy="secondary"
+                disabled={!state.models.length || settings.busy}
+              />
+            </div>
+            {selected && (selected.efforts.length > 0 || effort !== null) && (
+              <div className={styles.executionField}>
+                Reasoning effort
+                <ManagedEffort model={selected} effort={effort} disabled={settings.busy} onChange={(effort) => edit({ effort })} />
+              </div>
             )}
+          </> : <>
+            <div className={styles.executionSettings}>
+              {cadence !== 'cron' && cadence !== 'half-hour' && <label>
+                Schedule time
+                <Input type="time" value={time} onChange={(e) => edit({ time: e.target.value })} disabled={settings.busy} />
+              </label>}
+              <div className={styles.executionField}>
+                Repeat
+                <ManagedRepeat cadence={cadence} disabled={settings.busy} onChange={(cadence) => edit({ cadence })} />
+              </div>
+            </div>
+            {cadence === 'cron' && <ManagedCron value={cron} disabled={settings.busy} onChange={(cron) => edit({ cron })} />}
+            {cadence === 'custom' && <ManagedDays days={days} disabled={settings.busy} onChange={(days) => edit({ days })} />}
+            <SlackFields value={slackCheck} disabled={settings.busy} onChange={slackCheck => edit({ slackCheck })} />
+            <span>{state.timeZone}{cadence !== 'cron' && cadence !== 'half-hour' && !slackCheck && ' · Leave the time blank for manual runs.'}</span>
+            <span>Checks run while Orbit is open. Orbit catches up only the latest missed time today.</span>
+          </>}
+          {newSession && state.runId && <span>The next run starts a new session.</span>}
+          {blocked && <strong>Wait for the current run to finish before approving.</strong>}
+          <div className={styles.line}>
+            {reviewing ? <>
+              <Button hierarchy="ghost" disabled={settings.busy} onClick={() => setReview(undefined)}>Back</Button>
+              {!blocked && <Button hierarchy="primary" disabled={invalid} onClick={() => selected && void settings.run(async () => {
+                await api.configure(ref, token, { folder, provider: selected.provider, model: selected.id, effort, ...schedule.timing }, review.project)
+                cancel()
+              })}>{stale ? 'Approve revision ' + revision : saved.enabled ? 'Approve and pause' : 'Approve settings'}</Button>}
+            </> : setup && view === 'workspace' ?
+              <Button hierarchy="primary" disabled={!folder || !selected || !!modelError || settings.busy} onClick={() => setPage('schedule')}>Continue</Button>
+            : <>
+              <Button hierarchy="ghost" disabled={settings.busy} onClick={() => setup ? setPage('workspace') : cancel()}>
+                {setup ? 'Back' : dirty ? 'Discard edits' : 'Done'}
+              </Button>
+              {(dirty || stale) && <Button hierarchy="primary" disabled={invalid} onClick={beginReview}>Review changes</Button>}
+            </>}
           </div>
-        )}
-        <ManagedRunHistory state={state} openRun={openRun} />
+        </div>}
+        {changed && <span>Save the draft before approval. {saved?.enabled && 'Saving pauses the current schedule.'}</span>}
+        {formStale && <div role="alert">The saved settings changed. Reload to discard your edits, or keep them and review all differences.
+          <Button hierarchy="ghost" onClick={cancel}>Reload settings</Button>
+          <Button hierarchy="secondary" onClick={() => { setForm({ ...form, token }); setReview(undefined) }}>Keep my edits</Button>
+        </div>}
+        <CapabilityRequirements instructions={instructions} provider={modelError ? undefined : selected?.provider}
+          schedule={scheduleState} slackScreening={!!slackCheck} hasConversation={!newSession && !!state.runId} />
       </>}
       {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
+      {state && <InspectorHistory state={state} openRun={openRun} draft={ref} snapshot={snapshot} investigation={investigation} />}
     </section>
   )
 }
@@ -176,8 +253,7 @@ export function ManagedRunControls({
 const scheduleRequirements = {
   missing: 'Optional for manual runs. Choose a schedule time or cron expression for automatic checks.',
   invalid: 'Setup needed. Complete the schedule settings.',
-  review: 'Setup needed. Review and approve the current run settings before enabling.',
-  paused: 'Setup needed. The schedule is paused.',
+  off: '',
   enabled: 'Delivery unverified. Review the recent runs to confirm the check ran.',
 }
 
@@ -202,7 +278,7 @@ const CapabilityRequirements = memo(function CapabilityRequirements({ instructio
           : resolved.supported ? 'Access unverified. ' + resolved.guidance : resolved.guidance
       ) })
     }
-    if (schedule !== 'missing' || /\b(?:(?:weekly|daily|monthly|recurring|scheduled) (?:checks?|runs?)|(?:run|check|repeat) (?:daily|weekly|monthly)|every (?:day|week|month|morning|weekday))\b/i.test(instructions))
+    if (schedule !== 'off' && (schedule === 'invalid' || slackScreening || /\b(?:(?:weekly|daily|monthly|recurring|scheduled) (?:checks?|runs?)|(?:run|check|repeat) (?:daily|weekly|monthly)|every (?:day|week|month|morning|weekday))\b/i.test(instructions)))
       add('managed-schedule', scheduleRequirements[schedule])
     if (/\b(?:(?:previous|prior|earlier|last) (?:reports?|checks?|runs?|results?)|baseline)\b/i.test(instructions))
       add('managed-history', hasConversation
@@ -221,8 +297,7 @@ const CapabilityRequirements = memo(function CapabilityRequirements({ instructio
   if (!requirements.length) return null
   return (
     <section aria-label="Capability requirements">
-      <Text as="h3" variant="body-emphasis-sm">Capability requirements</Text>
-      <ul>
+      <ul className={styles.requirements}>
         {requirements.map(({ id, title, detail }) => (
           <Text as="li" key={id} variant="body-sm" tone="secondary">
             <strong>{title}.</strong> {detail}

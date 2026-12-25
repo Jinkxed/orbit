@@ -6,8 +6,8 @@ import { PROVIDER_NAME } from '../../shared/providerNames'
 import { folderName } from '../board/folders'
 import { useAction } from '../state/useAction'
 import { ManagedRunHistory } from '../agents/ManagedRunHistory'
-import { MANAGED_SESSION_CHANGE, SlackFields, managedDate, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat } from '../agents/ManagedScheduleFields'
-import { ManagedInstructions, ManagedScheduleReview, scheduleLabel } from './ManagedScheduleReview'
+import { MANAGED_SESSION_CHANGE, scheduleLabel, SlackFields, managedDate, ManagedCron, scheduleEdit, timingForm, ManagedDays, ManagedEffort, ManagedRepeat } from '../agents/ManagedScheduleFields'
+import { ManagedInstructions, ManagedScheduleReview } from './ManagedScheduleReview'
 import styles from './ManagedScheduleCard.module.css'
 
 const modelKey = ({ provider, id }: Pick<ManagedState['models'][number], 'provider' | 'id'>) => `${provider}/${id}`

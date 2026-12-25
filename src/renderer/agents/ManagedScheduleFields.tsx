@@ -130,3 +130,13 @@ export function SlackFields({ value, disabled, onChange }: {
     <div><Button hierarchy="ghost" disabled={disabled} onClick={() => onChange()}>Remove Slack check</Button></div>
   </>
 }
+
+export function scheduleLabel(config: ManagedTiming) {
+  if (config.cron) return cronLabel(config.cron)
+  const { time } = config
+  if (!time) return 'Manual runs only'
+  const clock = new Date(`2000-01-01T${time}:00Z`).toLocaleTimeString(undefined, {
+    hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+  })
+  return `${managedDaysLabel(config)} at ${clock}`
+}

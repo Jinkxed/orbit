@@ -417,5 +417,11 @@
 }
 .failureHead { display: flex; align-items: center; gap: var(--gap-md); flex-wrap: wrap; }
 .failure h3 { display: flex; align-items: center; gap: var(--gap-md); color: var(--status-needs-you); }
-.reason { user-select: text; }
+.reason { user-select: text; white-space: pre-wrap; }
 .failure .latest { font-size: var(--type-body-xs-size); }
+
+.page[data-editing] {
+  padding-block: var(--padding-lg);
+  box-sizing: border-box;
+  height: 100%;
+}

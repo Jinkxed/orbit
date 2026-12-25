@@ -30,20 +30,29 @@ export function useInvestigation(launch?: Investigate) {
 export function FailureDetails({ draft, snapshot, attempt, timeZone, investigation }: {
   draft: Revision; snapshot: Snapshot; attempt: Attempt; timeZone: string; investigation: ReturnType<typeof useInvestigation>
 }) {
-  const reason = attempt.failure || 'Orbit didn’t record an error message for this attempt.'
-  const { folder } = attempt
-  const active = investigation?.attemptId === attempt.id
-
   return <section className={styles.failure} aria-label="Failure details">
     <div className={styles.failureHead}>
       <Text as="h3" variant="body-emphasis-sm"><CircleAlert size={14} />Failed</Text>
       <Text as="span" variant="body-xs" tone="secondary">{managedDate(attempt.at, timeZone)}</Text>
     </div>
-    <div className={styles.reason}>{reason}</div>
-    {folder && folder !== snapshot.folder && <span title={folder}>Original project · {folderName(folder)}</span>}
+    <FailureBody draft={draft} attempt={attempt} folder={snapshot.folder} investigation={investigation} />
+  </section>
+}
+
+export function FailureBody({ draft, attempt, folder, investigation }: {
+  draft?: Revision
+  attempt: Pick<Attempt, 'id' | 'failure' | 'folder'>
+  folder?: string
+  investigation?: ReturnType<typeof useInvestigation>
+}) {
+  const active = investigation?.attemptId === attempt.id
+  return <>
+    <div className={styles.reason}>{attempt.failure || 'Orbit didn’t record an error message for this attempt.'}</div>
+    {attempt.folder && attempt.folder !== folder &&
+      <span title={attempt.folder}>Original project · {folderName(attempt.folder)}</span>}
     {active && investigation?.error && <Text as="div" role="alert" variant="body-sm" tone="system-destructive">{investigation.error}</Text>}
-    {investigation && <button className={styles.latest} disabled={investigation.busy} onClick={() => void investigation.start(draft, attempt.id)}>
+    {draft && investigation && <button className={styles.latest} disabled={investigation.busy} onClick={() => void investigation.start(draft, attempt.id)}>
       {active && investigation.busy ? 'Starting…' : 'Investigate'} <ArrowRight size={13} />
     </button>}
-  </section>
+  </>
 }

@@ -130,13 +130,21 @@ See [the plugin guide](plugins.md) for packaging and approval details.
 
 You can ask the current session to create, update or move a managed agent for another project. Orbit can use the folder implied by the task. If several projects match, give the folder path. Check the full project path in **Review request** before confirming. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The session making the request keeps its own folder permissions and only sees run history from its own project.
 
+## Edit a managed agent
+
+In **Agents**, choose **Manage** on an agent card. The instructions fill the available height. Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
+
+For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approval leaves scheduling off. Turn on the schedule separately or choose **Run now** for a single run.
+
+Select a recent run to see its details, or **View all** for the available history. A completed turn means the agent finished responding. Open its session to check the result.
+
 ## Archive a managed agent
 
-Open the agent in **Agents › Orbit Managed**, choose **Archive**, then confirm **Archive agent**. Orbit deletes the schedule and removes the agent from the list. Saved revisions stay on your Mac, and existing conversations stay in Orbit. To stop scheduled runs and keep the agent available, choose **Pause schedule** instead.
+Open the agent in **Agents**, choose **More (…) › Archive**, then confirm **Archive agent**. Orbit deletes the schedule and removes the agent from the list. Saved revisions stay on your Mac, and existing conversations stay in Orbit. To stop scheduled runs and keep the agent available, switch off **Schedule**.
 
 ## Choose a managed agent’s reasoning effort
 
-Open a plan in **Agents › Orbit Managed** or click the agent count in the session action bar. The count includes agents configured for the project and drafts created in this session. If several agents appear, select the one you want. Pick a model, then choose **Reasoning effort** if the model supports it. **Provider default** leaves the choice to the provider. To use High from the first run, select **High** before approving the settings.
+Choose **Edit** beside **Run settings** in the agent editor or click the agent count in the session action bar. The count includes agents configured for the project and drafts created in this session. If several agents appear, select the one you want. Pick a model, then choose **Reasoning effort** if the model supports it. **Provider default** leaves the choice to the provider. To use High from the first run, select **High** before approving the settings.
 
 Changing the model or effort starts a new session on the next run. Review the settings and enable the schedule after approval. Scheduled runs follow the Mac’s local time. If Orbit was closed, it can catch up once later that same day.
 

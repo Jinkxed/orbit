@@ -126,3 +126,105 @@
   width: 100%;
   justify-content: space-between;
 }
+
+.frame {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-lg);
+}
+
+.frame:has(.editor[data-plan]) { flex: 1; min-height: 265px; }
+.editor[data-plan] {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 100% auto;
+  align-items: stretch;
+}
+.editor[data-plan] > .draft { max-width: none; min-height: 0; }
+.editor[data-plan]:has(.draftTitle) { min-height: 400px; }
+
+.editor[data-plan] .prompt {
+  flex: 1;
+  min-height: 124px;
+}
+
+.editor[data-plan] .instructions {
+  flex: 1;
+  resize: none;
+}
+
+.header {
+  display: flex;
+  gap: var(--gap-lg);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.header > :first-child { flex: 1 1 170px; min-width: 0; }
+.header input { font-weight: 600; }
+.header .toolbar { margin-left: auto; }
+.editor[data-plan] .toolbar > :nth-child(2) { margin-right: 0; }
+
+@container (min-width: 820px) {
+  .editor[data-plan] {
+    grid-template-columns: minmax(0, 1.7fr) minmax(330px, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .editor[data-plan] > .draft:only-child { grid-column: 1 / -1; }
+  .editor[data-plan] > [role] { grid-column: 1 / -1; }
+  .editor[data-plan] > .execution { position: relative; box-sizing: border-box; overflow-y: auto; align-self: start; max-height: 100%; }
+}
+
+.line, .line strong, .property {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-md);
+}
+
+.line, .property {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--padding-md);
+  border-top: 1px solid var(--border-divider);
+  padding-block: var(--padding-md);
+}
+
+.property {
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--fg-primary);
+}
+
+.property:hover { color: var(--fg-accent-blue); }
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--padding-md);
+  margin: 0;
+}
+
+.facts dd {
+  margin: 0;
+  text-align: right;
+  color: var(--fg-primary);
+  white-space: pre-wrap;
+}
+
+.facts del {
+  display: block;
+  color: var(--fg-tertiary);
+}
+
+.execution .requirements { margin: 0; padding-inline-start: var(--padding-lg); }

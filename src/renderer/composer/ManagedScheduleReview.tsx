@@ -2,19 +2,9 @@ import { Text } from '@orbit/design-system'
 import { effortLabel, modelLabel } from '../../shared/models'
 import { hasManagedSchedule, type ManagedConfig, type ManagedDraft, type ManagedTiming } from '../../shared/managedRuns'
 import { PROVIDER_NAME } from '../../shared/providerNames'
-import { MANAGED_DEFAULT_EFFORT, cronLabel, managedDaysLabel } from '../agents/ManagedScheduleFields'
+import { MANAGED_DEFAULT_EFFORT, scheduleLabel } from '../agents/ManagedScheduleFields'
 import { folderName } from '../board/folders'
 import styles from './ManagedScheduleCard.module.css'
-
-export function scheduleLabel(config: ManagedTiming) {
-  if (config.cron) return cronLabel(config.cron)
-  const { time } = config
-  if (!time) return 'Manual runs only'
-  const clock = new Date(`2000-01-01T${time}:00Z`).toLocaleTimeString(undefined, {
-    hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
-  })
-  return `${managedDaysLabel(config)} at ${clock}`
-}
 
 export function scheduleZone(config: ManagedTiming, timeZone: string) {
   if (!hasManagedSchedule(config)) return null

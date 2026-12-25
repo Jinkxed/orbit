@@ -173,6 +173,7 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/SearchCapabilities.test.tsx`, `tests/renderer/SupportedFeatures.test.tsx`,
   `tests/renderer/ManagedRunControls.test.tsx` and `tests/renderer/PluginSettings.test.tsx`.
   The portfolio defers changes while hidden and skips unchanged jobs (`tests/renderer/Agents.test.tsx`).
+  Export and revision history retain pending run edits and suspend automatic inspector reads (`tests/renderer/ManagedAgents.test.tsx`).
   The Agents count and bell share a status read and skip accounting outside Agents
   (`tests/renderer/Agents.test.tsx`, `tests/main/managedRuns.test.ts`).
   The Mac pairing mark stops while its window is hidden and resumes once per return

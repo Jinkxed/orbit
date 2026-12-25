@@ -1,7 +1,13 @@
-import type { ReactNode } from 'react'
+import { useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Button, Text } from '@orbit/design-system'
-import { ArrowUpRight, CalendarClock, Play } from 'lucide-react'
-import type { ManagedOutcome, ManagedState } from '../../shared/managedRuns'
+import { ArrowUpRight, CalendarClock, ChevronRight, CircleMinus, CircleX, Play, X } from 'lucide-react'
+import type { ManagedAttempt, ManagedOutcome, ManagedState } from '../../shared/managedRuns'
+import type { DraftList, Revision } from '../../shared/portableAgents'
+import { STATUS_LOOK } from '../board/look'
+import { DialogPortal } from '../DialogPortal'
+import dialog from '../dialog.module.css'
+import { FailureBody, type useInvestigation } from './FailureDetails'
 import { managedDate } from './ManagedScheduleFields'
 import styles from './ManagedRunHistory.module.css'
 
@@ -24,12 +30,19 @@ const LEGACY_OUTCOME: Record<NonNullable<ManagedState['lastAttempt']>, string> =
   interrupted: 'Interrupted',
 }
 
-export function ManagedRunHistory({ state, openRun, review, showFailure, failureId }: {
+type HistoryProps = {
+  state: Pick<ManagedState, 'history' | 'timeZone' | 'lastAt' | 'lastAttempt'>
+  openRun?: (id: string) => void
+}
+
+const compactRunDate = (timeZone: string) => new Intl.DateTimeFormat(undefined, {
+  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone,
+})
+
+export function ManagedRunHistory({ state, openRun, review, showFailure, failureId }: HistoryProps & {
   showFailure?: (id: string) => void
   failureId?: string
-  state: Pick<ManagedState, 'history' | 'timeZone' | 'lastAt' | 'lastAttempt'>
   review?: (id: string, date: string) => ReactNode
-  openRun?: (id: string) => void
 }) {
   if (!state.history.length) {
     if (state.lastAt === null || state.lastAttempt === null) return null
@@ -43,9 +56,7 @@ export function ManagedRunHistory({ state, openRun, review, showFailure, failure
       </section>
     )
   }
-  const compact = review && new Intl.DateTimeFormat(undefined, {
-    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: state.timeZone,
-  })
+  const compact = review && compactRunDate(state.timeZone)
   return (
     <section className={styles.history} data-compact={!!review} aria-label="Recent runs">
       <Text variant="body-emphasis-sm" as="h3">Recent runs</Text>
@@ -78,4 +89,110 @@ export function ManagedRunHistory({ state, openRun, review, showFailure, failure
       </ul>
     </section>
   )
+}
+
+const RUN_LOOK = {
+  quiet: STATUS_LOOK.ready,
+  filtered: { ...STATUS_LOOK.ready, Icon: CircleMinus },
+  starting: STATUS_LOOK.working,
+  handed_off: { ...STATUS_LOOK.working, Icon: ArrowUpRight },
+  completed: { ...STATUS_LOOK.done, color: 'var(--status-recent)' },
+  failed: { Icon: CircleX, color: 'var(--fg-system-destructive)' },
+  interrupted: STATUS_LOOK.needs_you,
+}
+
+function InspectorRunList({ attempts, format, select, selected }: {
+  attempts: ManagedAttempt[]
+  format: (at: number) => string
+  select: (id: string, event: MouseEvent<HTMLButtonElement>) => void
+  selected?: string
+}) {
+  return <ul className={styles.list}>
+    {attempts.map(({ id, outcome, at }) => {
+      const { Icon, color } = RUN_LOOK[outcome]
+      return <li key={id}>
+        <button type="button" className={styles.inspectorRow} onClick={event => select(id, event)}
+          aria-haspopup={selected === undefined ? 'dialog' : undefined}
+          aria-pressed={selected === undefined ? undefined : id === selected}>
+          <Icon size={14} color={color} aria-hidden />
+          <span>{OUTCOME[outcome]}</span>
+          <time dateTime={new Date(at).toISOString()}>{format(at)}</time>
+          {selected === undefined && <ChevronRight size={13} aria-hidden />}
+        </button>
+      </li>
+    })}
+  </ul>
+}
+
+type InspectorProps = HistoryProps & {
+  draft?: Revision
+  investigation?: ReturnType<typeof useInvestigation>
+  snapshot?: NonNullable<DraftList['portfolio']>[string]
+}
+
+export function InspectorHistory({ state, openRun, draft, investigation, snapshot }: InspectorProps) {
+  const [selectedId, select] = useState<string | null>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
+  const viewAll = useRef<HTMLButtonElement>(null)
+  const { history, timeZone } = state
+  const latest = history[0]
+  if (!latest) return <ManagedRunHistory state={state} />
+
+  const open = (id: string, event: MouseEvent<HTMLButtonElement>) => {
+    opener.current = event.currentTarget
+    select(id)
+  }
+  const selected = history.find(attempt => attempt.id === selectedId)
+  const { format } = compactRunDate(timeZone)
+
+  return <Dialog.Root open={selectedId !== null} onOpenChange={next => { if (!next) select(null) }}>
+    <section className={styles.history} aria-label="Recent runs">
+      <div className={styles.historyHead}>
+        <Text variant="body-emphasis-sm" as="h3">Recent runs</Text>
+        <Button ref={viewAll} hierarchy="ghost" size="xs" aria-haspopup="dialog" onClick={event => open(latest.id, event)}>View all</Button>
+      </div>
+      <InspectorRunList attempts={history.slice(0, 3)} format={format} select={open} />
+    </section>
+    <DialogPortal>
+      <Dialog.Overlay className={`${dialog.overlay} ${styles.activityOverlay}`} />
+      <Dialog.Content className={`${dialog.content} ${styles.activity}`} aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          event.preventDefault()
+          const target = opener.current?.isConnected ? opener.current : viewAll.current
+          target?.focus()
+        }}>
+        <header className={styles.historyHead}>
+          <Dialog.Title asChild><Text variant="heading-h3" as="h2">Run activity</Text></Dialog.Title>
+          <Dialog.Close asChild>
+            <Button hierarchy="ghost" size="xs" iconOnly startIcon={<X />} aria-label="Close run activity" />
+          </Dialog.Close>
+        </header>
+        <div className={styles.activityBody}>
+          <InspectorRunList attempts={history} format={format} select={select} selected={selectedId ?? undefined} />
+          {selected ? <InspectorRunDetails attempt={selected} timeZone={timeZone} openRun={openRun}
+            draft={draft} investigation={investigation} snapshot={snapshot} />
+            : <Text role="status" variant="body-sm">This run is no longer in history. Select another run.</Text>}
+        </div>
+      </Dialog.Content>
+    </DialogPortal>
+  </Dialog.Root>
+}
+
+function InspectorRunDetails({ attempt, timeZone, openRun, draft, investigation, snapshot }: Omit<InspectorProps, 'state'> & {
+  attempt: ManagedAttempt
+  timeZone: string
+}) {
+  const { id, outcome, at, trigger, runId } = attempt
+  const failed = outcome === 'failed'
+  return <section className={styles.runDetails} aria-label={failed ? 'Failure details' : 'Run details'}>
+    <Text variant="body-emphasis-sm" as="h3">{OUTCOME[outcome]}</Text>
+    <Text variant="body-xs" as="div" tone="secondary">
+      {trigger === 'scheduled' ? 'Scheduled' : 'Manual'} · <time dateTime={new Date(at).toISOString()}>{managedDate(at, timeZone)}</time>
+    </Text>
+    {failed && <FailureBody draft={draft} attempt={snapshot?.history.find(row => row.id === id) ?? attempt}
+      folder={snapshot?.folder} investigation={investigation} />}
+    {runId && openRun && <Dialog.Close asChild>
+      <Button hierarchy="ghost" size="xs" endIcon={<ArrowUpRight />} onClick={() => openRun(runId)}>Open session</Button>
+    </Dialog.Close>}
+  </section>
 }

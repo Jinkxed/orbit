@@ -79,6 +79,7 @@ it('opens a chat draft, sends only on request, clears stale results and keeps th
   await screen.findByText('Copy instructions')
   expect(api.openHost).not.toHaveBeenCalled()
   await click('Back to draft')
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
   await click('Export')
   await click('Save JSON file')
   await waitFor(() => expect(api.exportFile).toHaveBeenCalledWith({ ...REVIEWER, name: 'New title' }))
@@ -143,12 +144,15 @@ it('confirms the saved agent in place, preserves edits on cancel and returns to 
   await click(PLAN.name)
   expect(screen.queryByText(/Forget/)).toBeNull()
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved name' } })
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
   await click('Archive')
   const dialog = within(await screen.findByRole('dialog', { name: 'Archive Release watcher?' }))
   expect(dialog.getByText(/delete any schedule.*Unsaved changes/)).toBeInTheDocument()
   fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
   expect(api.archive).not.toHaveBeenCalled()
+  await waitFor(() => expect(screen.getByRole('button', { name: /More actions for/ })).toHaveFocus())
   expect(screen.getByLabelText('Name')).toHaveValue('Unsaved name')
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
   await click('Archive')
   await click('Archive agent')
   await screen.findByText(REVIEWER.name)
@@ -163,11 +167,13 @@ it('keeps the draft open if archive fails', async () => {
   await chatDraft(PLAN)
   vi.mocked(api.archive).mockRejectedValueOnce(new Error('This agent changed. Reopen it before continuing.'))
   await click(PLAN.name)
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
   await click('Archive')
   await click('Archive agent')
   expect(await screen.findByRole('alert')).toHaveTextContent(/agent changed/)
   await click('Cancel')
   expect(screen.getByLabelText('Name')).toHaveValue(PLAN.name)
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
   await click('Archive')
   expect(screen.queryByRole('alert')).toBeNull()
   await act(async () => api.archive({ id: 'a', revision: 1 }))
@@ -176,6 +182,10 @@ it('keeps the draft open if archive fails', async () => {
 })
 
 const CONFIG = { folder: '/fixture/project', provider: 'codex' as const, model: 'fixture-model', time: '09:30' }
+
+const PROJECT = { folder: CONFIG.folder, folderId: 'fixture' }
+const editSchedule = async () => fireEvent.click(await screen.findByRole('button', { name: 'Edit schedule' }))
+const editWorkspace = async () => fireEvent.click(await screen.findByRole('button', { name: 'Edit run settings' }))
 
 function localExecution(onRefresh?: () => Promise<void>) {
   const state: ManagedState = {
@@ -188,7 +198,7 @@ function localExecution(onRefresh?: () => Promise<void>) {
     answer: vi.fn(),
     state: vi.fn(async () => ({ ...state })),
     chooseFolder: vi.fn(async () => CONFIG.folder),
-    reviewFolder: vi.fn(),
+    reviewFolder: vi.fn(async folder => ({ folder, folderId: 'fixture' })),
     configure: vi.fn(async () => {}),
     schedule: vi.fn(async () => {}),
     investigate: vi.fn(), runNow: vi.fn(async () => {}),
@@ -260,6 +270,7 @@ it('keeps a schedule-only edit through refresh and asks before discarding it', a
   await chatDraft(PLAN)
   await click(PLAN.name)
   await screen.findByText(/Schedule paused/)
+  await editSchedule()
   fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '07:15' } })
   const button = screen.getByRole('button', { name: 'Refresh agents' })
   fireEvent.click(button)
@@ -305,6 +316,7 @@ it('keeps local execution actions and pickers at the schedule field size', async
   await chatDraft(PLAN)
   await click(PLAN.name)
   const panel = within(await screen.findByRole('region', { name: 'Local execution' }))
+  await editSchedule()
   const field = await panel.findByLabelText('Schedule time')
   const size = field.closest('[data-size]')?.getAttribute('data-size')
   expect(size).toBe('sm')
@@ -316,19 +328,22 @@ it('approves a saved revision, enables and pauses explicitly, and opens the real
   await chatDraft(PLAN)
   await click(PLAN.name)
   await screen.findByRole('region', { name: 'Local execution' })
-  expect(await screen.findByRole('button', { name: 'Approve revision 1' })).toBeDisabled()
+  expect(await screen.findByRole('button', { name: 'Continue' })).toBeDisabled()
+  expect(screen.queryByText('Approve revision 1')).toBeNull()
   await click('Choose project folder')
   fireEvent.click(await screen.findByRole('button', { name: /Provider and model:/ }))
   fireEvent.click(await screen.findByRole('option', { name: /Fixture Model/ }))
+  await click('Continue')
   fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: CONFIG.time } })
+  await click('Review changes')
   await click('Approve revision 1')
-  await waitFor(() => expect(managed.configure).toHaveBeenCalledWith({ id: 'a', revision: 1 }, null, { ...CONFIG, effort: null, cadence: 'daily' }))
+  await waitFor(() => expect(managed.configure).toHaveBeenCalledWith({ id: 'a', revision: 1 }, null, { ...CONFIG, effort: null, cadence: 'daily' }, PROJECT))
   expect(managed.runNow).not.toHaveBeenCalled()
   expect(managed.schedule).not.toHaveBeenCalled()
   state.binding = { ...CONFIG, token: 'approved', revision: 1, approved: true, enabled: false }
   state.canRun = true
   await refresh()
-  await click('Enable schedule')
+  fireEvent.click(await screen.findByRole('switch', { name: 'Enable schedule' }))
   expect(managed.schedule).toHaveBeenCalledWith({ id: 'a', revision: 1 }, 'approved', true)
   state.binding = { ...state.binding, token: 'scheduled', enabled: true }
   state.nextAt = Date.parse('2026-12-19T14:30:00Z')
@@ -341,10 +356,10 @@ it('approves a saved revision, enables and pauses explicitly, and opens the real
   state.canRun = false
   state.status = 'Working'
   await refresh()
-  expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
   await click('Open session')
   expect(openRun).toHaveBeenCalledWith('real-run')
-  await click('Pause schedule')
+  fireEvent.click(await screen.findByRole('switch', { name: 'Pause schedule' }))
   expect(managed.schedule).toHaveBeenCalledWith({ id: 'a', revision: 1 }, 'scheduled', false)
 })
 
@@ -356,15 +371,15 @@ it('blocks unsaved and stale revisions and keeps imported v2 plans in reference 
   state.canRun = true
   await refresh()
   fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Working copy.' } })
-  expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Pause schedule' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+  expect(screen.getByRole('switch', { name: 'Pause schedule' })).toBeEnabled()
   expect(managed.runNow).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: PLAN.instructions } })
   state.binding = { ...state.binding, approved: false, enabled: false }
   state.canRun = false
   state.error = 'Review and approve the saved revision.'
   await refresh()
-  expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
   expect(screen.getByRole('alert')).toHaveTextContent(state.error)
   await click('Close')
   await chatDraft({ ...PLAN, name: 'Imported watcher' }, true)
@@ -397,21 +412,26 @@ it('edits selected days and opens the session from an older attempt', async () =
   }]
   await chatDraft(PLAN)
   await click(PLAN.name)
+  await editSchedule()
   fireEvent.click(await screen.findByRole('button', { name: /Repeat:/ }))
   fireEvent.click(await screen.findByRole('option', { name: 'Specific days' }))
   const days = within(screen.getByRole('group', { name: 'Schedule days' }))
-  const approve = screen.getByRole('button', { name: 'Approve revision 1' })
+  const approve = screen.getByRole('button', { name: 'Review changes' })
   expect(approve).toBeDisabled()
   fireEvent.click(days.getByRole('button', { name: 'Sat' }))
   fireEvent.click(days.getByRole('button', { name: 'Mon' }))
   expect(days.getByRole('button', { name: 'Mon' })).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(approve)
+  await click('Approve and pause')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, effort: null, cadence: 'custom', days: [1, 6] },
+    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, effort: null, cadence: 'custom', days: [1, 6] }, PROJECT,
   ))
   const history = within(screen.getByRole('region', { name: 'Recent runs' }))
-  expect(history.getByText('Scheduled · Parent turn completed')).toBeVisible()
-  fireEvent.click(history.getByRole('button', { name: /Open session for scheduled run/ }))
+  fireEvent.click(history.getByRole('button', { name: /Parent turn completed/ }))
+  const details = within(screen.getByRole('region', { name: 'Run details' }))
+  expect(details.getByText(/Scheduled/)).toBeVisible()
+  expect(details.getByText('Parent turn completed')).toBeVisible()
+  fireEvent.click(details.getByRole('button', { name: 'Open session' }))
   expect(openRun).toHaveBeenCalledWith('old-parent')
 })
 
@@ -421,23 +441,27 @@ it('saves the selected effort and resets the choice when switching to a model wi
   state.models.push({ provider: 'codex', id: 'without-effort', label: 'Without effort', efforts: [] })
   await chatDraft(PLAN)
   await click(PLAN.name)
+  await editWorkspace()
   fireEvent.click(await screen.findByRole('button', { name: 'Reasoning effort: Provider default' }))
   expect(screen.queryByRole('option', { name: 'Low' })).toBeNull()
   fireEvent.click(await screen.findByRole('option', { name: 'High' }))
-  await click('Approve revision 1')
+  await click('Review changes')
+  await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'saved', { ...CONFIG, effort: 'high', cadence: 'daily' },
+    { id: 'a', revision: 1 }, 'saved', { ...CONFIG, effort: 'high', cadence: 'daily' }, PROJECT,
   ))
 
   state.binding = { ...state.binding, token: 'updated', effort: 'high' }
   await refresh()
+  await editWorkspace()
   expect(await screen.findByRole('button', { name: 'Reasoning effort: High' })).toBeVisible()
   fireEvent.click(await screen.findByRole('button', { name: /Provider and model: .*Fixture Model/ }))
   fireEvent.click(await screen.findByRole('option', { name: /Without effort/ }))
   expect(screen.queryByRole('button', { name: /Reasoning effort/ })).toBeNull()
-  await click('Approve revision 1')
+  await click('Review changes')
+  await click('Approve settings')
   await waitFor(() => expect(managed.configure).toHaveBeenLastCalledWith(
-    { id: 'a', revision: 1 }, 'updated', { ...CONFIG, model: 'without-effort', effort: null, cadence: 'daily' },
+    { id: 'a', revision: 1 }, 'updated', { ...CONFIG, model: 'without-effort', effort: null, cadence: 'daily' }, PROJECT,
   ))
 })
 
@@ -458,18 +482,20 @@ it('validates a recurring schedule and clears the previous local time', async ()
   state.binding = { ...CONFIG, token: 'scheduled', revision: 1, approved: true, enabled: true }
   await chatDraft(PLAN)
   await click(PLAN.name)
+  await editSchedule()
   fireEvent.click(await screen.findByRole('button', { name: /Repeat:/ }))
   fireEvent.click(await screen.findByRole('option', { name: 'Cron' }))
   const field = screen.getByLabelText('Cron expression')
-  const approve = screen.getByRole('button', { name: 'Approve revision 1' })
+  const approve = screen.getByRole('button', { name: 'Review changes' })
   fireEvent.change(field, { target: { value: '0 9 31 2 *' } })
   expect(approve).toBeDisabled()
   expect(screen.getByText(/never occurs/)).toBeVisible()
   const cron = '0 8,16 * * MON-FRI'
   fireEvent.change(field, { target: { value: cron } })
   fireEvent.click(approve)
+  await click('Approve and pause')
   await waitFor(() => expect(managed.configure).toHaveBeenCalledWith(
-    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, time: null, effort: null, cadence: 'cron', cron },
+    { id: 'a', revision: 1 }, 'scheduled', { ...CONFIG, time: null, effort: null, cadence: 'cron', cron }, PROJECT,
   ))
 })
 
@@ -514,12 +540,14 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   expect(vi.mocked(api.save).mock.calls).toEqual([[definition]])
   expect(screen.getByLabelText('Instructions')).toHaveValue(definition.instructions)
   expect(screen.queryByLabelText('Sources and scope')).toBeNull()
-  expect(screen.getByText('Approve revision 1').closest('button')).toBeDisabled()
+  expect(screen.getByText('Continue').closest('button')).toBeDisabled()
+  expect(screen.queryByText('Approve revision 1')).toBeNull()
   expect(managed.chooseFolder).not.toHaveBeenCalled()
   expect(managed.configure).not.toHaveBeenCalled()
   expect(managed.schedule).not.toHaveBeenCalled()
   expect(managed.runNow).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'My revision' } })
+  vi.mocked(api.save).mockResolvedValueOnce({ id: 'fresh', revision: 2, definition: { ...definition, name: 'My revision' }, updatedAt: '' })
   await click('Save draft')
   expect(api.save).toHaveBeenLastCalledWith({ ...definition, name: 'My revision' }, { id: 'fresh', revision: 1 }, undefined)
 })
@@ -544,4 +572,92 @@ it('keeps a failed install editable and discards changes without mutating the te
   await click('Back to templates')
   await click('Back to agents')
   expect(api.save).toHaveBeenCalledTimes(1)
+})
+
+it('reviews changed effort without detaching a busy session or running on approval', async () => {
+  const { state, managed, chatDraft, refresh, openRun } = localExecution()
+  state.binding = { ...CONFIG, token: 'original', revision: 1, approved: true, enabled: false }
+  state.runId = 'active'
+  state.busy = true
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editWorkspace()
+  fireEvent.click(screen.getByRole('button', { name: 'Reasoning effort: Provider default' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'High' }))
+  await click('Review changes')
+  await screen.findByText('Approval leaves the schedule paused.')
+  expect(screen.getByText('Provider default').tagName).toBe('DEL')
+  expect(screen.getByText('High')).toBeVisible()
+  expect(screen.getByText(/next run starts a new session/)).toBeVisible()
+  expect(screen.getByText(/Wait for the current run/)).toBeVisible()
+  expect(screen.queryByText('Approve settings')).toBeNull()
+  await click('Open session')
+  expect(openRun).toHaveBeenCalledWith('active')
+  expect(managed.configure).not.toHaveBeenCalled()
+  expect(managed.state).toHaveBeenCalledTimes(1)
+  state.busy = false
+  await refresh()
+  await click('Approve settings')
+  expect(managed.configure).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, 'original',
+    { ...CONFIG, cadence: 'daily', effort: 'high' }, PROJECT)
+  expect(managed.runNow).not.toHaveBeenCalled()
+  expect(managed.schedule).not.toHaveBeenCalled()
+})
+
+it('keeps schedule edits through export and a saved draft, and requires a fresh review after the binding changes', async () => {
+  const { state, managed, api, chatDraft, refresh } = localExecution()
+  state.binding = { ...CONFIG, token: 'active', revision: 1, approved: true, enabled: true }
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await editSchedule()
+  fireEvent.change(screen.getByLabelText('Schedule time'), { target: { value: '10:15' } })
+  fireEvent.click(screen.getByRole('button', { name: /More actions for/ }))
+  await click('Export')
+  await refresh()
+  await refresh()
+  expect(managed.state).toHaveBeenCalledTimes(1)
+  await click('Back to draft')
+  expect(managed.state).toHaveBeenCalledTimes(2)
+  expect(screen.getByLabelText('Schedule time')).toHaveValue('10:15')
+  await click('Review changes')
+  await screen.findByText('Approve and pause')
+  const definition = { ...PLAN, instructions: 'Review the report.' }
+  fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: definition.instructions } })
+  expect(screen.getByText('Approve and pause').closest('button')).toBeDisabled()
+  vi.mocked(api.save).mockImplementationOnce(async () => {
+    state.binding = { ...state.binding!, token: 'paused', enabled: false, approved: false }
+    return { id: 'a', revision: 2, definition, updatedAt: '' }
+  })
+  await click('Save draft')
+  await screen.findByText('Keep my edits')
+  expect(screen.getByLabelText('Schedule time')).toHaveValue('10:15')
+  expect(screen.getByText('Review changes').closest('button')).toBeDisabled()
+  await click('Keep my edits')
+  await click('Review changes')
+  await click('Approve revision 2')
+  expect(managed.configure).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 2 }, 'paused',
+    { ...CONFIG, time: '10:15', cadence: 'daily', effort: null }, PROJECT)
+  expect(managed.reviewFolder).toHaveBeenCalledTimes(2)
+})
+
+it('keeps manual runs available for an idle follow-up and allows reset after the model becomes unavailable', async () => {
+  const { state, managed, chatDraft, refresh } = localExecution()
+  state.binding = { ...CONFIG, token: 'idle', revision: 1, approved: true, enabled: false }
+  state.runId = 'conversation'
+  state.needsYou = true
+  state.canRun = true
+  await chatDraft(PLAN)
+  await click(PLAN.name)
+  await screen.findByRole('button', { name: 'Open session' })
+  await click('Run now')
+  expect(managed.runNow).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, 'idle')
+  state.models = []
+  state.canRun = false
+  await refresh()
+  expect(screen.queryByText('Run now')).toBeNull()
+  await click('Session')
+  await click('Use a new session…')
+  expect(managed.resetSession).not.toHaveBeenCalled()
+  await click('New session and pause')
+  expect(managed.resetSession).toHaveBeenCalledExactlyOnceWith({ id: 'a', revision: 1 }, 'idle')
 })

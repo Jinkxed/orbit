@@ -2,8 +2,8 @@ import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Button, HStack, Input, Text, Textarea, VStack } from '@orbit/design-system'
-import { Archive, FileText, ArrowUpRight } from 'lucide-react'
+import { Button, HStack, Input, Text, Textarea, useDropdown, VStack } from '@orbit/design-system'
+import { FileText, ArrowUpRight } from 'lucide-react'
 import {
   HOSTS,
   ARCHIVE_AGENT_EFFECT,
@@ -21,6 +21,8 @@ import {
 } from '../../shared/portableAgents'
 import { errorMessage } from '../../shared/errors'
 import type { OrbitBridge } from '../../shared/types'
+import { MoreMenu } from '../MenuList'
+import type { useInvestigation } from './FailureDetails'
 import { DialogPortal } from '../DialogPortal'
 import dialog from '../dialog.module.css'
 import { visibleReads } from '../state/visibleReads'
@@ -32,7 +34,7 @@ import { updateAttention, type ManagedAttention } from './overview'
 import { ManagedRunControls } from './ManagedRunControls'
 
 type Editing = { definition: PortableDefinition; current?: AgentDraft; imported?: true; template?: AgentTemplate }
-type Panel = 'edit' | 'history' | 'export' | 'hosts'
+type Panel = 'edit' | 'export' | 'hosts' | { history: AgentDraft[] }
 
 export const scheduleLabel = (schedule: NonNullable<DraftList['localSchedules']>[string] | undefined) =>
   schedule === undefined ? 'Local draft' : schedule === null ? 'Schedule paused'
@@ -165,6 +167,7 @@ export function useManagedAgents(
   shared: ManagedList | undefined,
   homeRef: Ref<() => void> | undefined,
   onHome: () => void,
+  investigation?: ReturnType<typeof useInvestigation>,
 ) {
   const api = bridge?.portable
   const onChange = bridge?.onChange
@@ -209,13 +212,14 @@ export function useManagedAgents(
         definition: { schemaVersion: 2, name: template.name, instructions: template.instructions },
       })} />
     ) : editing && api && onChange && (
-      <section aria-label="Edit agent" key={current?.id}>
+      <section aria-label="Edit agent" className={styles.frame} key={current?.id}>
         {current && latest && latest.revision !== current.revision && (
           <Text variant="body-sm" role="alert" tone="system-destructive">
             Revision {latest.revision} is available. Close and reopen this agent to load it. Your edits are still here.
           </Text>
         )}
         <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
+          snapshot={current && list.portfolio?.[current.id]} investigation={investigation}
           homeRef={homeRef} home={home} installed={edit} close={() => setView(editing.template ? 'templates' : null)} />
       </section>
     ),
@@ -230,6 +234,7 @@ function DraftEditor({
   openRun,
   refreshRun,
   installed,
+  snapshot, investigation,
   homeRef,
   home,
   close,
@@ -240,6 +245,8 @@ function DraftEditor({
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
   refreshRun: Ref<() => Promise<void>>
+  snapshot?: NonNullable<DraftList['portfolio']>[string]
+  investigation?: ReturnType<typeof useInvestigation>
   installed: (draft: AgentDraft) => void
   homeRef?: Ref<() => void>
   home: () => void
@@ -249,15 +256,16 @@ function DraftEditor({
   const { template } = editing
   const [scope, setScope] = useState('')
   const [panel, show] = useState<Panel>('edit')
-  const [history, setHistory] = useState<AgentDraft[]>([])
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
   const results = preview?.model === model ? preview.results : []
+  const menu = useDropdown()
   const [archiving, setArchiving] = useState(false)
   const [discard, setDiscard] = useState<'close' | 'home' | false>(false)
   const [scheduleDirty, setScheduleDirty] = useState(false)
   const { busy, error, run } = useAction()
   const current = editing.current
   const imported = editing.imported || current?.imported
+  const managed = current?.definition.schemaVersion === 2 && !imported ? api.managed : undefined
   const previous = current && { id: current.id, revision: current.revision }
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
@@ -280,8 +288,11 @@ function DraftEditor({
       const instructions = 'Sources and scope: ' + scope.trim() + '\n\n' + d.instructions
       installed(await api.save({ schemaVersion: 2, name: d.name, instructions }))
     } else {
-      await api.save(d, previous, imported)
-      close()
+      const saved = await api.save(d, previous, imported)
+      if (managed) {
+        update(saved.definition)
+        installed(saved)
+      } else close()
     }
   }
   const feedback = (
@@ -296,31 +307,71 @@ function DraftEditor({
   )
   const saveActions = (
     <>
-      <Button hierarchy="primary" size="sm" disabled={!ready || (!!current && !changed)} onClick={() => void run(save)}>
+      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!ready} onClick={() => void run(save)}>
         {template ? 'Install as draft' : 'Save draft'}
-      </Button>
+      </Button>}
       <Button hierarchy="ghost" onClick={() => (unsaved && discard !== 'close' ? setDiscard('close') : close())}>
         {discard === 'close' ? 'Discard changes' : unsaved ? 'Cancel' : template ? 'Back to templates' : 'Close'}
       </Button>
     </>
   )
+  const toolbar = (
+    <div className={styles.toolbar}>
+      {saveActions}
+      {d.schemaVersion === 1 && (
+        <Button
+          hierarchy="secondary"
+          disabled={!ready}
+          onClick={() =>
+            void run(async () => {
+              parseAgentDefinition(d)
+              show('hosts')
+            })
+          }
+        >
+          Compare hosts
+        </Button>
+      )}
+      {current && previous ? <>
+        <MoreMenu text={current.definition.name} label="Agent actions" dropdown={menu} items={[
+          { label: 'Export', disabled: !ready, onSelect: () => show('export') },
+          { label: 'History', onSelect: () => void run(async () => {
+            show({ history: await api.history(current.id) })
+          }) },
+          { label: 'Duplicate', disabled: !ready, onSelect: () => void run(async () => {
+            await api.save({ ...d, name: d.name.slice(0, 93) + ' (copy)' }, undefined, imported)
+            if (!unsaved) close()
+          }) },
+          { label: 'Archive', onSelect: () => setArchiving(true) },
+        ]} />
+        <Dialog.Root open={archiving} onOpenChange={setArchiving}>
+          {archiving && <ArchiveConfirm name={current.definition.name} changed={unsaved} restoreFocus={menu.close} archive={() => api.archive(previous)} />}
+        </Dialog.Root>
+      </> : <Button hierarchy="ghost" disabled={!ready} onClick={() => show('export')}>Export</Button>}
+    </div>
+  )
   return (
-    <fieldset className={styles.editor} disabled={busy}>
+    <fieldset className={styles.editor} disabled={busy} data-plan={panel === 'edit' && d.schemaVersion === 2 || undefined}>
       {discard === 'home' && <DiscardConfirm keep={() => setDiscard(false)} discard={home} />}
       {panel === 'edit' ? (
         <>
           <div className={styles.draft}>
-            <span className={styles.draftTitle}>
-              <FileText size={15} aria-hidden />
-              <span>
-                {current ? 'Revision ' + current.revision + ' · ' : ''}{template ? 'Agent template' : imported ? 'Imported reference' : 'Local draft'}
-                {d.schemaVersion === 1 && ' · Requests a private report and no external writes'}
+            {managed ? <div className={styles.header}>
+              <Input aria-label="Name" placeholder="Agent name" value={d.name} maxLength={100} onChange={e => update({ ...d, name: e.target.value })} />
+              {toolbar}
+            </div> : <>
+              <span className={styles.draftTitle}>
+                <FileText size={15} aria-hidden />
+                <span>
+                  {current ? 'Revision ' + current.revision + ' · ' : ''}{template ? 'Agent template' : imported ? 'Imported reference' : 'Local draft'}
+                  {d.schemaVersion === 1 && ' · Requests a private report and no external writes'}
+                </span>
               </span>
-            </span>
-            <label>
-              Name
-              <Input value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
-            </label>
+              <label>
+                Name
+                <Input value={d.name} maxLength={100} onChange={(e) => update({ ...d, name: e.target.value })} />
+              </label>
+            </>}
             {d.schemaVersion === 1 && (
               <div>
                 When <strong>{d.on[0].event === REVIEWER.on[0].event ? 'a GitHub pull request opens' : d.on[0].event}</strong> ·{' '}
@@ -334,11 +385,11 @@ function DraftEditor({
                   onChange={e => { setScope(e.target.value); setDiscard(false) }} />
               </label>
             )}
-            <label>
+            <label className={styles.prompt}>
               Instructions
               <Textarea
                 className={styles.instructions}
-                rows={d.schemaVersion === 2 ? 12 : 4}
+                rows={4}
                 value={d.instructions}
                 maxLength={template ? 10900 : 12000}
                 onChange={(e) => update({ ...d, instructions: e.target.value })}
@@ -405,61 +456,7 @@ function DraftEditor({
                 )}
               </>
             )}
-            {!template && <div className={styles.toolbar}>
-              {saveActions}
-              {d.schemaVersion === 1 && (
-                <Button
-                  hierarchy="secondary"
-                  disabled={!ready}
-                  onClick={() =>
-                    void run(async () => {
-                      parseAgentDefinition(d)
-                      show('hosts')
-                    })
-                  }
-                >
-                  Compare hosts
-                </Button>
-              )}
-              <Button hierarchy="ghost" disabled={!ready} onClick={() => show('export')}>
-                Export
-              </Button>
-              {current && previous && (
-                <>
-                  <Button
-                    hierarchy="ghost"
-                    onClick={() =>
-                      void run(async () => {
-                        setHistory(await api.history(current.id))
-                        show('history')
-                      })
-                    }
-                  >
-                    History
-                  </Button>
-                  <Button
-                    hierarchy="ghost"
-                    disabled={!ready}
-                    onClick={() =>
-                      void run(async () => {
-                        await api.save({ ...d, name: d.name.slice(0, 93) + ' (copy)' }, undefined, imported)
-                        close()
-                      })
-                    }
-                  >
-                    Duplicate
-                  </Button>
-                  <Dialog.Root open={archiving} onOpenChange={setArchiving}>
-                    <Dialog.Trigger asChild>
-                      <Button hierarchy="ghost" startIcon={<Archive />}>Archive</Button>
-                    </Dialog.Trigger>
-                    {archiving && (
-                      <ArchiveConfirm name={current.definition.name} changed={changed} archive={() => api.archive(previous)} />
-                    )}
-                  </Dialog.Root>
-                </>
-              )}
-            </div>}
+            {!template && !managed && toolbar}
           </div>
           {template && (
             <aside className={styles.execution} aria-label="Template setup">
@@ -472,10 +469,6 @@ function DraftEditor({
               <div className={styles.toolbar}>{saveActions}</div>
               {feedback}
             </aside>
-          )}
-          {current && current.definition.schemaVersion === 2 && !imported && api.managed && (
-            <ManagedRunControls api={api.managed} id={current.id} revision={current.revision} instructions={d.instructions}
-              changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
           )}
         </>
       ) : (
@@ -505,8 +498,8 @@ function DraftEditor({
               </Button>
             </>
           )}
-          {panel === 'history' &&
-            history.map((h) => (
+          {typeof panel === 'object' &&
+            panel.history.map((h) => (
               <details key={h.revision}>
                 <summary>
                   Revision {h.revision} · {new Date(h.updatedAt).toLocaleString()}
@@ -524,6 +517,11 @@ function DraftEditor({
               </details>
             ))}
         </div>
+      )}
+      {current && managed && (
+        <ManagedRunControls api={managed} id={current.id} revision={current.revision} instructions={d.instructions}
+          hidden={panel !== 'edit'} snapshot={snapshot} investigation={investigation}
+          changed={changed} onChange={onChange} openRun={openRun} refreshRef={refreshRun} onDirty={setScheduleDirty} />
       )}
       {!template && feedback}
     </fieldset>
@@ -561,13 +559,14 @@ function DiscardConfirm({ keep, discard }: { keep(): void; discard(): void }) {
   )
 }
 
-function ArchiveConfirm({ name, changed, archive }: { name: string; changed: boolean; archive(): Promise<void> }) {
+function ArchiveConfirm({ name, changed, archive, restoreFocus }: { name: string; changed: boolean; archive(): Promise<void>; restoreFocus(): void }) {
   const { busy, error, run } = useAction()
   return (
     <DialogPortal>
       <Dialog.Overlay className={dialog.overlay} />
       <Dialog.Content
         className={`${dialog.content} ${dialog.confirm}`}
+        onCloseAutoFocus={event => { event.preventDefault(); restoreFocus() }}
         onEscapeKeyDown={(e) => busy && e.preventDefault()}
         onPointerDownOutside={(e) => busy && e.preventDefault()}
       >
