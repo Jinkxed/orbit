@@ -1,48 +1,55 @@
 import { isProvider, type Provider } from './types'
 
-/** The scheme Orbit registers: `orbit://session/<provider>/<nativeRef>` opens that session's thread. */
 export const ORBIT_SCHEME = 'orbit'
 
-/** A provider session id as Orbit accepts one from outside (a forwarded request, an orbit:// link). */
+/** Session refs and opaque local object IDs share the same bounded path alphabet. */
 export const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
+const validId = (id: unknown): id is string => typeof id === 'string' && SESSION_ID.test(id)
 
-/** The orbit:// link that opens a provider session in Orbit (parseOrbitUrl reads it back). */
-export const sessionLink = (provider: Provider, nativeRef: string): string => `${ORBIT_SCHEME}://session/${provider}/${nativeRef}`
-
-/** The orbit:// link of a session or run, from its provider and native ref; null while it has no provider session. */
-export const runLink = (s: { provider: Provider; nativeRef: string | null }): string | null => (s.nativeRef ? sessionLink(s.provider, s.nativeRef) : null)
-
-const ORBIT_PREFIX = new RegExp(`^\\s*${ORBIT_SCHEME}:`, 'i')
-
-/** What an orbit:// link names: a provider session by its native ref. */
+/** Session-only callers, including handoffs, need the provider and native ref. */
 export interface OrbitLink {
   provider: Provider
   ref: string
 }
 
-/**
- * The session an `orbit://session/<provider>/<nativeRef>` URL names; null for anything else (another scheme or host, an
- * unknown provider, a ref that is not a plain session id, a missing or extra path segment, a query or hash). Main opens
- * what it names and an agent's message shows it as a link to that session, from this one rule.
- */
-export function parseOrbitUrl(url: string): OrbitLink | null {
-  // Most text it is asked about is no orbit:// URL: say so before a URL parse that would throw.
-  if (!ORBIT_PREFIX.test(url)) return null
-  let u: URL
-  try {
-    u = new URL(url)
-  } catch {
-    return null
-  }
-  if (u.protocol !== `${ORBIT_SCHEME}:` || u.host !== 'session' || u.username || u.password || u.search || u.hash) return null
-  const parts = u.pathname.split('/')
-  if (parts.length !== 3) return null
-  const [, provider, ref] = parts
-  if (!isProvider(provider) || !ref || !SESSION_ID.test(ref)) return null
-  return { provider, ref }
+const OBJECT_KINDS = ['task', 'site', 'agent', 'group', 'meeting', 'project', 'shift', 'reminder'] as const
+type ObjectKind = (typeof OBJECT_KINDS)[number]
+const isObjectKind = (kind: string): kind is ObjectKind => OBJECT_KINDS.some((value) => value === kind)
+
+export type OrbitTarget = ({ kind: 'session' } & OrbitLink) | { kind: ObjectKind; id: string }
+
+/** Existing session URLs stay usable in messages, notifications and saved records. */
+export const sessionLink = (provider: Provider, nativeRef: string): string => `${ORBIT_SCHEME}://session/${provider}/${nativeRef}`
+
+export const runLink = (s: { provider: Provider; nativeRef: string | null }): string | null => (s.nativeRef ? sessionLink(s.provider, s.nativeRef) : null)
+
+export function orbitUrl(target: OrbitTarget): string | null {
+  if (target.kind === 'session') return isProvider(target.provider) && validId(target.ref) ? sessionLink(target.provider, target.ref) : null
+  return isObjectKind(target.kind) && validId(target.id) ? `${ORBIT_SCHEME}://${target.kind}/${target.id}` : null
 }
 
-/** The orbit:// session links written anywhere in `text`, each as parseOrbitUrl reads it. */
+const PREFIX = /^orbit:\/\//i
+
+/** Read literal segments so URL normalization cannot strip controls or collapse dot segments. */
+export function parseOrbitTarget(url: string): OrbitTarget | null {
+  const input = url.trim()
+  if (!PREFIX.test(input)) return null
+  const parts = input.slice(ORBIT_SCHEME.length + 3).split('/', 4)
+  const [kind, id, ref] = parts
+  if (kind === 'session') {
+    return parts.length === 3 && isProvider(id) && validId(ref) ? { kind, provider: id, ref } : null
+  }
+  return parts.length === 2 && isObjectKind(kind) && validId(id) ? { kind, id } : null
+}
+
+/** Keep the session-only boundary even as new address kinds become available. */
+export function parseOrbitUrl(url: string): OrbitLink | null {
+  const target = parseOrbitTarget(url)
+  return target?.kind === 'session' ? { provider: target.provider, ref: target.ref } : null
+}
+
+/** A pasted session link can scope a read. Never grant it for a prefix of a longer path or query. */
 export function sessionLinksIn(text: string): OrbitLink[] {
-  return [...text.matchAll(/orbit:\/\/session\/\w+\/[\w-]+/gi)].flatMap(([match]) => parseOrbitUrl(match) ?? [])
+  const links = /(?<![\w:/])orbit:\/\/session\/\w+\/[\w-]+(?=$|[\s)\]}<>"*~”’»'`]|[.,;:!?](?=\s|$))/gi
+  return [...text.matchAll(links)].flatMap(([match]) => parseOrbitUrl(match) ?? [])
 }

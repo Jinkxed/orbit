@@ -24,3 +24,9 @@ Try **Run a shift** in ⌘K. Then search for **Shifts & schedule**.
 | Provider or integration | Keep live provider checks in the [adapters](../src/main/providers/) and comparisons in [provider features](../src/shared/providerFeatures.ts). Use [connector evidence](../src/main/sessionTools/connectorDiscovery.ts) only for the requesting session. Consult the [plugin guide](plugins.md) for service-specific features. |
 
 See [the change lifecycle and performance rules](../AGENTS.md) before building and shipping.
+
+## Orbit addresses
+
+[Orbit links](../src/shared/orbitLinks.ts) identify sessions by `orbit://session/<provider>/<nativeRef>` and other objects by `orbit://<kind>/<id>`. Use a stable, opaque ID for a task, site, agent, group, meeting, project, shift or reminder. IDs are case-sensitive and contain 1–128 ASCII letters, digits, underscores or hyphens. Keep the ID through renames and moves. Map provider keys containing URLs or paths to local IDs before linking. Never put a Site URL, title or credentials in an address.
+
+Use `orbitUrl` and `parseOrbitTarget` for typed addresses. Keep session-only operations on `parseOrbitUrl`. Recognizing an address grants no access and runs no action. Only sessions currently have a [desktop route](../src/main/deepLink.ts). Leave other kinds inert until their resolver can check current access and open the exact object. Never fall back to a title match.
