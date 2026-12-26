@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Agents } from '../../src/renderer/agents/Agents'
 import type { AgentsProps } from '../../src/renderer/agents/Agents'
@@ -15,7 +15,7 @@ import * as jobs from '../../src/shared/jobs'
 import { jobLabel } from '../../src/shared/jobs'
 import { STANDING_REFRESH_AFTER_MS } from '../../src/shared/standing'
 import type { StandingAgent, StandingList } from '../../src/shared/standing'
-import { submittedDefinition } from '../../src/renderer/agents/ManagedAgents'
+import { submittedDefinition, useManagedList } from '../../src/renderer/agents/ManagedAgents'
 import { sentPrompts } from '../../src/renderer/composer/promptHistory'
 import { REVIEWER, type DraftList, type PortableBridge } from '../../src/shared/portableAgents'
 import type { BackgroundJob } from '../../src/shared/types'
@@ -662,6 +662,37 @@ describe('runningNow', () => {
     // No rows, no jobs: nothing is read from anywhere else.
     expect(runningNow([], NOW)).toEqual([])
   })
+})
+
+it('keeps redundant calendar drafts out of both the bell and portfolio, and restores them on configuration changes', async () => {
+  const bridge = createFixtureBridge({})
+  const data: DraftList = {
+    drafts: ['linked', 'duplicate', 'other'].map(id => ({
+      id, revision: 1, updatedAt: ago(0), definition: { schemaVersion: 2, name: id, instructions: 'Review work' },
+    })),
+    portfolio: { linked: { folder: '/Calendar', provider: 'codex', history: [] } },
+    calendarDuplicates: { candidates: ['duplicate'], ids: ['duplicate'] },
+    model: null, problems: [],
+  }
+  const list = vi.fn(async () => structuredClone(data))
+  bridge.portable = { list } as unknown as PortableBridge
+  const emit = broadcasts(bridge)
+  const { result, rerender } = renderHook(details => useManagedList(bridge, details), { initialProps: false })
+  await waitFor(() => expect(result.current.attention.duplicate?.reason).toBeNull())
+  expect(list).toHaveBeenCalledExactlyOnceWith(undefined, 'status')
+  rerender(true)
+  await waitFor(() => expect(result.current.list.drafts.map(d => d.id)).toEqual(['linked', 'duplicate', 'other']))
+  await emit({ kind: 'managed', agentId: 'linked' })
+  expect(list).toHaveBeenLastCalledWith(['linked'])
+  expect(list).toHaveBeenCalledTimes(3)
+  await emit({ kind: 'portable', configuredId: 'linked' })
+  expect(list).toHaveBeenLastCalledWith(['linked'])
+  data.calendarDuplicates!.ids = []
+  await emit({ kind: 'portable', configuredId: 'linked', calendar: true })
+  expect(list).toHaveBeenLastCalledWith(['linked', 'duplicate'])
+  expect(list).toHaveBeenCalledTimes(5)
+  expect(result.current.attention.duplicate.reason).toBe('Review draft')
+  expect(result.current.list.drafts).toHaveLength(3)
 })
 
 it('counts live managed families and follows a side session waiting for approval', () => {

@@ -45,6 +45,19 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('Plan day workspace', () => {
+  it('stages a question for the selected block and date only when requested', () => {
+    const props = defaultProps()
+    render(<DayWorkspace {...props} />)
+    expect(props.onFollowUp).not.toHaveBeenCalled()
+    click('What needs my attention this morning?')
+    expect(props.onFollowUp).toHaveBeenCalledWith(expect.stringContaining(day))
+    click(/Wrap-up/)
+    expect(props.onFollowUp).toHaveBeenCalledTimes(1)
+    click('What’s still open today?')
+    expect(props.onFollowUp.mock.lastCall![0]).toContain('What’s still open today?')
+    expect(props.onFollowUp.mock.lastCall![0]).toContain(zone)
+  })
+
   it.each(['12:00', '12:10'])('carries the same commitment across a next call starting at %s', next => {
     const onFollowUp = vi.fn()
     const props = { ...defaultProps(), onFollowUp, now: at('12:01') }

@@ -6,6 +6,7 @@ import { Agents } from '../../src/renderer/agents/Agents'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
 import type { CalendarBridge } from '../../src/shared/calendarAgent'
+import { buildInboxPrompt } from '../../src/shared/planWorkflows'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 
@@ -59,6 +60,21 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calenda
   }
 }
 const click = async (text: string) => fireEvent.click(await screen.findByText(text))
+
+it('keeps a covered calendar draft reachable in Idle without asking for approval', async () => {
+  const { api, update } = mount()
+  vi.mocked(api.list).mockResolvedValue({
+    drafts: [{ id: 'proposal', revision: 1, updatedAt: '', definition: {
+      schemaVersion: 2, name: 'Calendar Agent', instructions: 'Review the day',
+    } }],
+    calendarDuplicates: { candidates: ['proposal'], ids: ['proposal'] },
+    problems: [], model: null,
+  })
+  await update({ kind: 'portable' })
+  expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
+  const idle = within(screen.getByRole('region', { name: 'Idle' }))
+  expect(idle.getByRole('button', { name: /Already set up in Plan.*View draft/ })).toBeVisible()
+})
 
 it('opens a chat draft, sends only on request, clears stale results and keeps the host mapping out of exports', async () => {
   const { api, chatDraft } = mount()
@@ -652,6 +668,110 @@ it('keeps a failed install editable and discards changes without mutating the te
   await click('Back to templates')
   await click('Overview')
   expect(api.save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['Focus follow-up', 'one explicitly chosen follow-up'],
+  ['End-of-day wrap-up', 'unfinished commitments'],
+])('offers %s in the Agents library as a scoped private draft', async (name, task) => {
+  const { api } = mount()
+  await click('Templates')
+  const productivity = screen.getByRole('region', { name: 'Productivity' })
+  fireEvent.click(within(productivity).getByRole('button', { name: new RegExp(name) }))
+  const instructions = screen.getByLabelText<HTMLTextAreaElement>('Instructions').value
+  expect(instructions).toContain(task)
+  expect(screen.getByRole('button', { name: 'Install as draft' })).toBeDisabled()
+  expect(api.save).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: 'Today’s fixture session notes' } })
+  vi.mocked(api.save).mockImplementation(async definition => ({ id: 'workflow', revision: 1, definition, updatedAt: '' }))
+  await click('Install as draft')
+  await screen.findByRole('button', { name: 'Close' })
+  const saved = screen.getByLabelText<HTMLTextAreaElement>('Instructions').value
+  expect(saved).toContain('Prepare a private review or draft here.')
+  expect(saved).toContain('Do not send, change records or files, schedule actions or request additional access.')
+  expect(saved).toContain('Today’s fixture session notes')
+  expect(saved).toContain(task)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith({ schemaVersion: 2, name, instructions: saved })
+})
+
+const savedTemplatesKey = 'orbit.plan.workflows.v1.templates'
+const savedWorkflow = {
+  id: 'fixture-profile', origin: 'Calendar Agent', name: 'My meeting review',
+  instructions: 'Summarize partner meetings.', meetingTypes: 'Partner reviews', exclusions: 'Personal meetings',
+  sources: 'Fixture calendar in the work account', verbosity: 'Short', cadence: 'Friday at 09:00',
+}
+
+it('preserves saved Plan profile content and scope without enabling calendar sync', async () => {
+  const original = JSON.stringify([savedWorkflow, { ...savedWorkflow, id: 'incomplete', name: 'Needs scope', sources: '' }])
+  localStorage.setItem(savedTemplatesKey, original)
+  const enable = vi.fn(async () => {})
+  const { api } = mount(undefined, undefined, { enable, status: vi.fn(), pause: vi.fn() })
+  await click('Templates')
+  const savedProfiles = screen.getByRole('region', { name: 'Saved Plan templates' })
+  fireEvent.click(within(savedProfiles).getByRole('button', { name: /Needs scope/ }))
+  expect(screen.getByRole('button', { name: 'Install as draft' })).toBeDisabled()
+  await click('Back to templates')
+  await click(savedWorkflow.name)
+  expect(screen.getByLabelText('Name')).toHaveValue(savedWorkflow.name)
+  expect(screen.getByLabelText('Sources and scope')).toHaveValue(savedWorkflow.sources)
+  expect(screen.getByLabelText('Instructions')).toHaveValue([
+    savedWorkflow.instructions, 'Meeting types — Partner reviews', 'Exclusions — Personal meetings',
+    'Detail level — Short', 'When to use — Friday at 09:00',
+  ].join('\n\n'))
+  expect(screen.getByRole('button', { name: 'Back to templates' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Enable Calendar Agent' })).toBeNull()
+  expect(api.save).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: 'Partner calendar only' } })
+  vi.mocked(api.save).mockImplementation(async definition => ({ id: 'saved-copy', revision: 1, definition, updatedAt: '' }))
+  await click('Install as draft')
+  await screen.findByRole('button', { name: 'Close' })
+  expect(api.save).toHaveBeenCalledExactlyOnceWith({
+    schemaVersion: 2, name: savedWorkflow.name, instructions: expect.stringContaining('Partner calendar only'),
+  })
+  const installed = screen.getByLabelText<HTMLTextAreaElement>('Instructions').value
+  expect(installed).toContain('When to use — Friday at 09:00')
+  expect(installed).not.toContain(savedWorkflow.sources)
+  expect(enable).not.toHaveBeenCalled()
+  expect(localStorage.getItem(savedTemplatesKey)).toBe(original)
+})
+
+it.each(['preset', 'saved profile'])('installs the inbox %s with the Plan result protocol and no active schedule', async source => {
+  const saved = source === 'saved profile'
+  const scope = 'Fixture inbox in the work account since yesterday at 17:00'
+  const name = saved ? 'My inbox review' : 'Overnight inbox'
+  if (saved) localStorage.setItem(savedTemplatesKey, JSON.stringify([{
+    ...savedWorkflow, name, origin: 'Overnight inbox', instructions: 'Use short replies.', sources: scope,
+  }]))
+  const { api, managed } = localExecution()
+  await click('Templates')
+  await click(name)
+  const instructions = screen.getByLabelText<HTMLTextAreaElement>('Instructions')
+  if (saved) {
+    expect(screen.getByLabelText('Sources and scope')).toHaveValue(scope)
+    expect(instructions.value).toContain('Use short replies.')
+    expect(instructions.value).toContain('When to use — Friday at 09:00')
+  } else {
+    expect(instructions.value).toContain('an unanswered request')
+    expect(screen.getByRole('button', { name: 'Install as draft' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Sources and scope'), { target: { value: scope } })
+    fireEvent.change(instructions, { target: { value: 'Prioritize direct requests.' } })
+  }
+  expect(api.save).not.toHaveBeenCalled()
+  const prompt = buildInboxPrompt(`Approved sources and scope — ${scope}\n\n${instructions.value}`)
+  const definition = { schemaVersion: 2 as const, name, instructions: prompt }
+  vi.mocked(api.save).mockResolvedValueOnce({ id: 'inbox-copy', revision: 1, definition, updatedAt: '' })
+  await click('Install as draft')
+  await screen.findByText(/Awaiting approval/)
+  expect(api.save).toHaveBeenCalledExactlyOnceWith(definition)
+  expect(screen.getByLabelText('Instructions')).toHaveValue(prompt)
+  expect(prompt).toContain('"protocol":"orbit-plan/v1","kind":"inbox"')
+  expect(prompt).toContain('Perform read-only work.')
+  expect(prompt).toContain('Never send a message, create an external draft')
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  expect(managed.chooseFolder).not.toHaveBeenCalled()
+  expect(managed.configure).not.toHaveBeenCalled()
+  expect(managed.schedule).not.toHaveBeenCalled()
+  expect(managed.runNow).not.toHaveBeenCalled()
 })
 
 it('reviews changed effort without detaching a busy session or running on approval', async () => {

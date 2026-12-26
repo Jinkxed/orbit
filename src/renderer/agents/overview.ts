@@ -120,16 +120,20 @@ export type ManagedAttention = Record<string, { name: string; reason: string | n
 /** Select only fields that can change a notice. A coverage patch checks just its own agents. */
 export function updateAttention(previous: ManagedAttention, next: DraftList, ids?: string[]): ManagedAttention {
   let result: ManagedAttention = ids ? previous : {}
+  const covered = new Set(next.calendarDuplicates?.ids)
   function update(id: string, name: string) {
     const snapshot = next.portfolio?.[id]
     const runs = snapshot ? [...linkedRuns(snapshot)].map(link => link.runId) : []
-    const value = { name, reason: attentionReason({ snapshot }), runs }
+    const value = { name, reason: covered.has(id) ? null : attentionReason({ snapshot }), runs }
     if (ids && sameData(previous[id], value)) return
     if (result === previous) result = { ...previous }
     result[id] = value
   }
   if (ids) {
-    for (const id of ids) if (previous[id] && next.portfolio?.[id]) update(id, previous[id].name)
+    const proposals = new Set(next.calendarDuplicates?.candidates)
+    for (const id of ids) {
+      if (previous[id] && (next.portfolio?.[id] || proposals.has(id))) update(id, previous[id].name)
+    }
   } else for (const draft of next.drafts) update(draft.id, draft.definition.name)
   return result
 }

@@ -98,6 +98,7 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
     }
     const dirty = new Set<string>()
     const linked = new Map<string, string>()
+    let calendarProposals: string[] = []
     let configured = new Set<string>()
     const { reread, refresh, dispose } = latestRead(async () => {
       queued = false
@@ -108,6 +109,7 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
     }, ({ ids, next, metrics }) => {
       if (queued) return
       if (!ids) configured = new Set(Object.keys(next.portfolio ?? {}))
+      if (!ids || next.calendarDuplicates) calendarProposals = next.calendarDuplicates?.candidates ?? []
       const patchSchedule = scheduleChanged
       scheduleChanged = false
       full = false
@@ -127,7 +129,8 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
       }
       if (!ids) setList(next)
       else setList(prev => prev && ({
-        ...prev, portfolio: { ...prev.portfolio, ...next.portfolio },
+        ...prev, ...(next.calendarDuplicates && { calendarDuplicates: next.calendarDuplicates }),
+        portfolio: { ...prev.portfolio, ...next.portfolio },
         ...(patchSchedule && { localSchedules: { ...prev.localSchedules, ...next.localSchedules } }),
       }))
     }, (err) => {
@@ -161,6 +164,8 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
       } else if (event.kind === 'portable' && event.configuredId && configured.has(event.configuredId)) {
         scheduleChanged = true
         dirty.add(event.configuredId)
+        // Re-evaluate only the unbound proposals on adoption or reconfiguration, never on pause.
+        if (event.calendar) for (const id of calendarProposals) dirty.add(id)
       } else if (event.kind === 'managed' && event.agentId) {
         if (!configured.has(event.agentId)) return
         dirty.add(event.agentId)
@@ -281,7 +286,8 @@ function DraftEditor({
 }) {
   const [d, set] = useState(editing.definition)
   const { template } = editing
-  const [scope, setScope] = useState('')
+  const initialScope = template?.initialScope ?? ''
+  const [scope, setScope] = useState(initialScope)
   const [panel, show] = useState<Panel>('edit')
   const [preview, setPreview] = useState<{ model: string; results: TestResult[] } | null>(null)
   const results = preview?.model === model ? preview.results : []
@@ -296,7 +302,7 @@ function DraftEditor({
   const previous = current && { id: current.id, revision: current.revision }
   const supported = d.schemaVersion === 1 && !unsupportedRequirements(d).length
   const changed = !!editing.imported || JSON.stringify(d) !== JSON.stringify(editing.definition)
-  const unsaved = changed || !!scope || scheduleDirty
+  const unsaved = changed || scope !== initialScope || scheduleDirty
   useImperativeHandle(blockedRef, () => busy || unsaved, [busy, unsaved])
   const leave = (after?: () => void) => {
     close()
@@ -325,8 +331,10 @@ function DraftEditor({
       await calendar.enable(active?.key)
       close()
     } else if (template) {
-      const instructions = 'Sources and scope: ' + scope.trim() + '\n\n' + d.instructions
-      installed(await api.save({ schemaVersion: 2, name: d.name, instructions }))
+      const instructions = template.formatInstructions?.(scope.trim(), d.instructions) ??
+        ('Sources and scope: ' + scope.trim() + '\n\n' + d.instructions)
+      if (instructions.length > 12000) throw new Error('Shorten the instructions or scope to fit the draft.')
+      installed(await api.save(parsePortableDefinition({ schemaVersion: 2, name: d.name, instructions })))
     } else {
       const saved = await api.save(d, previous, imported)
       if (managed) {
@@ -505,7 +513,9 @@ function DraftEditor({
                 <span>Start now and every hour using existing read access. Plan reuses its Calendar Agent. Editing this template creates a separate draft.</span>
               </> : <>
                 <strong>Required sources and scope</strong>
-                <span>{template.scope} Your scope becomes the first line of the draft. Leave out credentials.</span>
+                <span>{template.scope} {template.formatInstructions
+                  ? 'Orbit includes your scope and read-only instructions in the draft.'
+                  : 'Your scope becomes the first line of the draft.'} Leave out credentials.</span>
                 <strong>After installation</strong>
                 <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
               </>}

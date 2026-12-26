@@ -1,86 +1,58 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { VisuallyHidden } from '@orbit/design-system'
-import { ChevronDown, Inbox, Timer, SlidersHorizontal } from 'lucide-react'
-import { WorkflowFocus } from './WorkflowFocus'
-import { WorkflowInbox } from './WorkflowInbox'
-import { useWorkflowStorage, type WorkflowDraftHandler, type WorkflowMeeting } from './WorkflowState'
-import { isProfileList, WorkflowTemplates } from './WorkflowTemplates'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@orbit/design-system'
+import { useDocumentVisible } from '../state/attended'
+import { useCovered } from '../state/covered'
+import { SavedFocusDrafts } from './WorkflowFocus'
+import { WorkflowInbox, type ReplySessions } from './WorkflowInbox'
+import { hasReplyDrafts, type WorkflowDraftHandler, type WorkflowMeeting } from './WorkflowState'
 import styles from './Workflows.module.css'
 
-export interface WorkflowsProps {
-  /** Stage text and return false if declined. Call onDiscard only if cleared before submission. */
+interface WorkflowsProps {
   onDraft: WorkflowDraftHandler
   meeting: WorkflowMeeting | null
-  meetings?: WorkflowMeeting[]
+  meetings: WorkflowMeeting[]
+  sessions: ReplySessions
   sourceText?: string
-  /** The picker supplies this for correlated results. A body alone cannot verify a send. */
   sourceUrl?: string
   onSourceConsumed: () => void
 }
 
-const panels = [
-  { id: 'inbox', label: 'Inbox', Icon: Inbox },
-  { id: 'focus', label: 'Focus & wrap-up', Icon: Timer },
-  { id: 'templates', label: 'Templates', Icon: SlidersHorizontal },
-] as const
-type Panel = (typeof panels)[number]['id']
-
-/**
- * Drafts and imported excerpts stay in the renderer's local store. The picker associates results with
- * an existing session, and the composer controls delivery. The provider must enforce native approval,
- * a version condition, and idempotency for external delivery.
- */
-export function Workflows({ onDraft, meeting, meetings, sourceText, sourceUrl, onSourceConsumed }: WorkflowsProps) {
-  const id = useId()
-  const inbox = useRef<HTMLButtonElement>(null)
+/** Keep local drafts accessible without showing setup controls on an empty day. */
+export function Workflows({ meetings, meeting, ...props }: WorkflowsProps) {
+  const [saved, setSaved] = useState(hasReplyDrafts)
+  const [open, setOpen] = useState(false)
+  const [keepDrafts, setKeepDrafts] = useState(false)
+  const inbox = useRef<HTMLElement>(null)
+  const visible = useDocumentVisible()
+  const covered = useCovered()
+  const { sourceText, onSourceConsumed } = props
+  const incoming = visible && !covered && !!sourceText
   useLayoutEffect(() => {
-    if (sourceText) inbox.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [sourceText])
-  const [panel, setPanel] = useState<Panel | null>(null)
-  const [opened, setOpened] = useState<Panel[]>([])
-  const { value: profiles, save, storageError } = useWorkflowStorage('templates', [], isProfileList)
+    if (incoming) {
+      setOpen(true)
+      inbox.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [incoming, sourceText])
   const accessible = useMemo(() => {
     const byId = new Map<string, WorkflowMeeting>()
-    for (const item of meetings ?? []) {
+    for (const item of meetings) {
       byId.set(item.id, item)
       for (const id of item.aliases ?? []) byId.set(id, item)
     }
     return byId
   }, [meetings])
-  const selectedMeeting = (meeting && accessible.get(meeting.id)) ?? null
-  const content = {
-    inbox: () => <WorkflowInbox meeting={selectedMeeting} {...{ onDraft, accessible, sourceText, sourceUrl, onSourceConsumed, profiles }} />,
-    focus: () => <WorkflowFocus meeting={selectedMeeting} {...{ onDraft, accessible }} />,
-    templates: () => <>
-      <WorkflowTemplates {...{ profiles, save, onDraft }} />
-      {storageError && <p role="alert" className={styles.warning}>Local storage is unavailable. Template edits are kept until you leave the view.</p>}
-    </>,
-  }
-
-  return (
-    <section aria-labelledby={id + '-title'} className={styles.workflows}>
-      <VisuallyHidden role="heading" aria-level={2} id={id + '-title'}>Workflows</VisuallyHidden>
-      <div className={styles.controls}>
-        {panels.map(({ id: name, label, Icon }) => (
-          <button type="button" key={name} ref={name === 'inbox' ? inbox : undefined} id={id + '-' + name + '-button'} className={styles.toggle}
-            aria-expanded={panel === name} aria-controls={id + '-' + name}
-            onClick={() => {
-              setPanel(panel === name ? null : name)
-              if (!opened.includes(name)) setOpened([...opened, name])
-            }}>
-            <Icon size={14} aria-hidden="true" />
-            {label}
-            {name === 'inbox' && sourceText?.trim() && <span className={styles.pending}>Result ready</span>}
-            <ChevronDown className={styles.chevron} size={12} aria-hidden="true" />
-          </button>
-        ))}
-      </div>
-      {panels.map(({ id: name }) => (
-        <div key={name} id={id + '-' + name} role="region" aria-labelledby={id + '-' + name + '-button'}
-          className={styles.content} hidden={panel !== name}>
-          {opened.includes(name) && content[name]()}
-        </div>
-      ))}
-    </section>
-  )
+  return <>
+    <SavedFocusDrafts accessible={accessible} onDraft={props.onDraft} />
+    {!open && !incoming && saved && <Button size="xs" onClick={() => setOpen(true)}>Review saved replies</Button>}
+    {(open || incoming || keepDrafts) && <section className={styles.content} aria-label="Inbox replies" hidden={!open && !incoming} ref={inbox}>
+      <WorkflowInbox {...props} suspended={!visible || covered || (!open && !incoming)}
+        meeting={(meeting && accessible.get(meeting.id)) ?? null} accessible={accessible}
+        close={(hasDrafts, storageError) => {
+          if (sourceText) onSourceConsumed()
+          setSaved(hasDrafts)
+          setKeepDrafts(storageError)
+          setOpen(false)
+        }} />
+    </section>}
+  </>
 }

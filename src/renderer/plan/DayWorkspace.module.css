@@ -376,6 +376,23 @@
   overflow-wrap: anywhere;
 }
 
+.suggestion {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin: 0 0 8px;
+  color: var(--fg-secondary);
+  background: transparent;
+  border: 0;
+  padding: 3px 0;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.suggestion:hover,
+.suggestion:focus-visible { color: var(--fg-accent-blue); }
+
 .intro {
   margin: 0 0 12px;
   overflow-wrap: anywhere;

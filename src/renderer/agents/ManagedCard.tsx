@@ -38,11 +38,12 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   const title = <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
   const linkActions = <LinkActions kind="agent" objectKey={draft.id} />
   if (!snapshot) return <AgentItem row={row} itemRef={ref} bandActions={linkActions}>
-    <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state="needs-you" onClick={() => edit(draft)}>
+    <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state={group} onClick={() => edit(draft)}>
       <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
       <span className={styles.goal}>{draft.definition.instructions}</span>
       <span className={styles.summary}>{schedule} · r{draft.revision}</span>
-      <span className={styles.sessionBar}>Needs you <strong>Review draft <ArrowRight size={14} /></strong></span>
+      <span className={styles.sessionBar}>{group === 'idle' ? 'Already set up in Plan' : 'Needs you'}
+        <strong>{group === 'idle' ? 'View draft' : 'Review draft'} <ArrowRight size={14} /></strong></span>
     </button>
   </AgentItem>
   const latest = snapshot.history[0]

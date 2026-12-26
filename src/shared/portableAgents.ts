@@ -27,6 +27,8 @@ export type AgentDraft = Revision & { definition: PortableDefinition; updatedAt:
 export type TestResult = { actual: string; reason: string }
 export type DraftList = {
   drafts: AgentDraft[]
+  /** Unbound template proposals and the subset covered by the approved Plan schedule. */
+  calendarDuplicates?: { candidates: string[]; ids: string[] }
   /** Drafts still on disk that could not be read. Keep their group membership. */
   unreadableIds?: string[]
   problems: string[]

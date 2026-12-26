@@ -8,10 +8,11 @@ import { managedEditorUpdates, type ManagedEditorScope } from '../../src/main/ag
 import { upsertExternalSession } from '../../src/main/store/external'
 import * as runsStore from '../../src/main/store/runs'
 import type { ChangeEvent } from '../../src/shared/types'
+import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { slackScreen } from '../../src/main/managedSlack'
 import { calendarPlan } from '../../src/shared/calendarAgent'
-import { calendarFolder } from '../../src/main/agents/calendar'
+import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder } from '../../src/main/agents/calendar'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
@@ -24,13 +25,14 @@ import { macOSBlocks } from '../../src/main/folderGrant'
 import { sessionCapabilities } from '../../src/main/sessionTools/capabilities'
 import { ManagedAgentConversation } from '../../src/main/sessionTools/managedAgents'
 import { openDb, transaction } from '../../src/main/store/db'
+import { getSetting, setSetting } from '../../src/main/store/settings'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { markTurnsRead, recordWait, upsertOutsideTurns } from '../../src/main/store/agentTurns'
 import { addRecordUsage, costOfSession } from '../../src/main/store/costs'
 import { setScan } from '../../src/main/store/scans'
 import { NO_TOKENS } from '../../src/main/cost/types'
 import type { ManagedConfig } from '../../src/shared/managedRuns'
-import { DEFAULT_MODEL, setDiscovered } from '../../src/shared/models'
+import { DEFAULT_MODEL, GEMINI_FASTEST, MODELS_SHOWN_KEY, setDiscovered } from '../../src/shared/models'
 import { REVIEWER, type AgentPlan } from '../../src/shared/portableAgents'
 import templates from '../../src/renderer/agents/templates.json'
 
@@ -2191,10 +2193,10 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   const [draft] = agents.list().drafts
   expect(draft.definition.name).toBe('Calendar Agent')
   const { runId, binding, nextAt } = managed.state(draft)
-  expect(binding).toMatchObject({ enabled: true, cron: '0 * * * *', cadence: 'cron' })
+  expect(binding).toMatchObject({ enabled: true, cron: '0 * * * *', cadence: 'cron', model: HOUSEKEEPING_MODELS.codex, effort: 'medium' })
   expect(nextAt).toBe(local(18, 9))
   const first = codex.callsOf('start')[0]
-  expect(first.cfg.model).toBe(CODEX_MODEL)
+  expect(first.cfg).toMatchObject({ model: HOUSEKEEPING_MODELS.codex, effort: 'medium' })
   expect(first.firstMessage).toContain('<account>' + account + '</account>')
   expect(first.firstMessage).toContain('Plan date: 2026-12-18')
   expect(first.firstMessage).toContain('Use only existing read permissions')
@@ -2250,13 +2252,182 @@ it('adopts the scheduled template in the private folder on upgrade and signals a
   expect(provider.calls).toHaveLength(0)
 })
 
-it('pauses hourly sync if the private calendar folder becomes shared', async () => {
+it('reuses the only unbound exact native Calendar Agent draft and keeps existing drafts and bindings', async () => {
+  const draft = agents.save(calendarPlan, undefined, false, randomUUID())
+  const edited = agents.save(calendarPlan, agents.save(calendarPlan))
+  const custom = agents.save({ ...calendarPlan, instructions: calendarPlan.instructions + '\nReview another calendar.' })
+  const imported = agents.save(calendarPlan, undefined, true)
+  const bound = approve(true, calendarPlan)
+  const boundBefore = managed.state(bound).binding
+  const damaged = approve(false, calendarPlan)
+  db.prepare('UPDATE managed_runs SET binding = ? WHERE agent_id = ?').run('{}', damaged.id)
+  setSetting(db, CALENDAR_KEY, randomUUID()) // No binding remains for the former link.
+  const before = agents.list()
+  const list = vi.spyOn(agents, 'list')
+  try {
+    await Promise.all([managed.enableCalendar(config), managed.enableCalendar(config)])
+    expect(list).toHaveBeenCalledTimes(1)
+  } finally { list.mockRestore() }
+
+  expect(managed.calendarStatus()).toMatchObject({ id: draft.id, enabled: true, hourly: true })
+  const binding = managed.state(draft).binding
+  expect(binding).toMatchObject({ enabled: true, cron: HOURLY, folder: calendarFolder(), model: HOUSEKEEPING_MODELS.claude, effort: 'medium' })
+  expect(agents.list()).toEqual(before)
+  expect(managed.state(bound).binding).toEqual(boundBefore)
+  expect(managed.state(damaged).error).toBeTruthy()
+  for (const record of [edited, custom, imported]) expect(managed.state(record).binding).toBeNull()
+  expect(provider.callsOf('start')).toHaveLength(1)
+  const [start] = provider.callsOf('start')
+  expect(start.cfg).toMatchObject({ model: HOUSEKEEPING_MODELS.claude, effort: 'medium' })
+  expect(start.firstMessage).toContain('Do not read notes or transcripts.')
+})
+
+it('uses the native Gemini housekeeping model at medium effort for a new Calendar Agent', async () => {
+  const preferred = 'gemini-fixture-pro'
+  setDiscovered({ gemini: [
+    { id: preferred, provider: 'gemini', label: 'Fixture Pro' },
+    { id: GEMINI_FASTEST.model, provider: 'gemini', label: 'Fixture Hydrogen', efforts: ['low', 'medium'] },
+  ] })
+  await managed.enableCalendar({ provider: 'gemini', model: preferred })
+  const [draft] = agents.list().drafts
+  const expected = { provider: 'gemini', model: GEMINI_FASTEST.model, effort: 'medium' }
+  const state = managed.state(draft)
+  expect(state.binding).toMatchObject(expected)
+  expect(getRun(db, state.runId!)).toMatchObject(expected)
+})
+
+it('falls back to the preferred provider model for a new Calendar Agent without an available housekeeping model', async () => {
+  const model = 'codex-fixture-low'
+  setDiscovered({ codex: [{ id: model, provider: 'codex', label: 'Fixture Low', efforts: ['low'] }] })
+  await managed.enableCalendar({ provider: 'codex', model })
+  const [draft] = agents.list().drafts
+  expect(managed.state(draft).binding).toMatchObject({ provider: 'codex', model })
+  expect(managed.state(draft).binding?.effort).toBeUndefined()
+  const [start] = codex.callsOf('start')
+  expect(start.cfg.model).toBe(model)
+  expect(start.cfg.effort).toBeUndefined()
+  expect(provider.calls).toEqual([])
+})
+
+it('uses the existing preferred-provider fallback for Calendar Agent when the housekeeping model is hidden', async () => {
+  setSetting(db, MODELS_SHOWN_KEY, JSON.stringify({ [HOUSEKEEPING_MODELS.codex]: false }))
+  await managed.enableCalendar({ provider: 'codex', model: 'openrouter/auto-code' })
+  const [start] = codex.callsOf('start')
+  expect(start.cfg).toMatchObject({ model: CODEX_MODEL, effort: 'medium' })
+  expect(provider.calls).toEqual([])
+})
+
+it('preserves the saved provider, model and effort when re-enabling Calendar Agent', async () => {
+  const draft = agents.save(calendarPlan)
+  const settings = { provider: 'claude' as const, model: MODEL, effort: 'high' }
+  managed.configure(draft, null, { ...config, ...settings, folder: calendarFolder(true), time: null, cadence: 'cron', cron: HOURLY })
+  expect(managed.calendarStatus()).toMatchObject({ id: draft.id, enabled: false })
+
+  await managed.enableCalendar({ provider: 'codex', model: CODEX_MODEL })
+
+  expect(managed.state(draft).binding).toMatchObject({ ...settings, enabled: true })
+  const [start] = provider.callsOf('start')
+  expect(start.cfg).toMatchObject({ model: MODEL, effort: 'high' })
+  expect(codex.calls).toEqual([])
+})
+
+it('does not pick an arbitrary Calendar Agent draft when more than one is eligible', async () => {
+  const drafts = [agents.save(calendarPlan), agents.save(calendarPlan, undefined, false, randomUUID())]
+  await managed.enableCalendar(config)
+  expect(agents.list().drafts).toHaveLength(3)
+  expect(drafts.map(draft => draft.id)).not.toContain(managed.calendarStatus().id)
+  for (const draft of drafts) {
+    expect(agents.get(draft.id)).toEqual(draft)
+    expect(managed.state(draft).binding).toBeNull()
+  }
+  expect(provider.callsOf('start')).toHaveLength(1)
+})
+
+it('preserves a reused Calendar Agent draft and account setting when configuration fails', async () => {
+  const draft = agents.save(calendarPlan, undefined, false, randomUUID())
+  const previousAccount = JSON.stringify(['google', 'previous'])
+  const account = JSON.stringify(['google', 'sample'])
+  setSetting(db, CALENDAR_ACCOUNT, previousAccount)
+  db.exec(`CREATE TRIGGER fail_calendar_config BEFORE INSERT ON managed_runs
+    BEGIN SELECT RAISE(ABORT, 'Could not save the test binding'); END`)
+  await expect(managed.enableCalendar(config, account)).rejects.toThrow('Could not save the test binding')
+
+  expect(agents.get(draft.id)).toEqual(draft)
+  expect(agents.list().drafts).toEqual([draft])
+  expect(managed.state(draft).binding).toBeNull()
+  expect(getSetting(db, CALENDAR_ACCOUNT)).toBe(previousAccount)
+  expect(getSetting(db, CALENDAR_KEY)).toBeNull()
+  expect(provider.calls).toEqual([])
+  expect(onChange).not.toHaveBeenCalled()
+
+  db.exec('DROP TRIGGER fail_calendar_config')
+  provider.startError = new Error('Calendar test start failed')
+  await expect(managed.enableCalendar(config, account)).rejects.toThrow('Calendar test start failed')
+  expect(agents.get(draft.id)).toEqual(draft)
+  expect(managed.calendarStatus()).toMatchObject({ id: draft.id, enabled: true, hourly: true })
+  expect(managed.state(draft).lastAttempt).toBe('failed')
+  expect(getSetting(db, CALENDAR_ACCOUNT)).toBe(account)
+})
+
+it('marks only older, untouched session Calendar Agent drafts as redundant in both managed list modes', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(clock)
+    await managed.enableCalendar(config)
+    const [linked] = agents.list().drafts
+    const source = randomUUID()
+    agents.save(calendarPlan, undefined, false, source) // Same timestamp as the linked agent.
+    vi.setSystemTime(clock + 1)
+    agents.save(calendarPlan, undefined, false, source)
+    vi.setSystemTime(clock - 1)
+    const duplicate = agents.save(calendarPlan, undefined, false, source)
+    agents.save(calendarPlan) // Independently saved in Agents.
+    agents.save(calendarPlan, undefined, true, source)
+    agents.save(calendarPlan, agents.save(calendarPlan, undefined, false, source))
+    agents.save({ ...calendarPlan, instructions: calendarPlan.instructions + '\nCustom scope.' }, undefined, false, source)
+    const configured = agents.save(calendarPlan, undefined, false, source)
+    managed.configure(configured, null, config)
+    const damaged = agents.save(calendarPlan, undefined, false, source)
+    managed.configure(damaged, null, config)
+    db.prepare('UPDATE managed_runs SET binding = ? WHERE agent_id = ?').run('{}', damaged.id)
+
+    const before = agents.list()
+    for (const metrics of [true, false]) {
+      const details = managed.listDetails(before.drafts, metrics)
+      expect(details.calendarDuplicates?.ids).toEqual([duplicate.id])
+      expect(details.calendarDuplicates?.candidates).toContain(duplicate.id)
+      expect(details.portfolio[linked.id]).toBeDefined()
+      expect(details.localSchedules[duplicate.id]).toBeUndefined()
+    }
+    expect(managed.listDetails([linked], false).calendarDuplicates).toBeUndefined()
+    managed.pauseCalendar(linked.id)
+    expect(managed.listDetails(before.drafts).calendarDuplicates?.ids).toEqual([duplicate.id])
+    expect(agents.list()).toEqual(before)
+    const { token: version, provider, model, effort, folder } = managed.state(linked).binding!
+    managed.configure(linked, version, { provider, model, effort, folder, time: config.time })
+    expect(managed.listDetails(before.drafts).calendarDuplicates?.ids).toEqual([])
+    managed.archive(linked)
+    expect(managed.listDetails(agents.list().drafts).calendarDuplicates?.ids).toEqual([])
+    expect(agents.get(duplicate.id)).toEqual(duplicate)
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['shared', 'missing'])('pauses hourly sync if the private calendar folder becomes %s', async condition => {
   const draft = agents.save(calendarPlan)
   const folder = calendarFolder(true)
   managed.configure(draft, null, { ...config, folder, time: null, cadence: 'cron', cron: '0 * * * *' }, undefined, true)
-  chmodSync(folder, 0o755)
+  if (condition === 'shared') chmodSync(folder, 0o755)
+  else renameSync(folder, folder + '-moved')
+  onChange.mockClear()
   clock = local(18, 9)
   await managed.tick()
+  expect(onChange).toHaveBeenCalledWith({ kind: 'portable', configuredId: draft.id, calendar: true })
   expect(managed.calendarStatus().enabled).toBe(false)
   expect(provider.calls).toHaveLength(0)
+  if (condition === 'shared') chmodSync(folder, 0o700)
+  else renameSync(folder + '-moved', folder)
+  onChange.mockClear()
+  await managed.enableCalendar(config)
+  expect(onChange).toHaveBeenCalledWith({ kind: 'portable', configuredId: draft.id, calendar: true })
+  expect(managed.calendarStatus().enabled).toBe(true)
 })

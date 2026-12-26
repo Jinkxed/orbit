@@ -12,7 +12,10 @@ agent from the **Calendar Agent** template with your preferred provider and star
 on the hour while Orbit is available. Automatic reads request only calendar events and settings
 using existing access. Inspect the conversation, edit
 the schedule or pause the agent in **Agents**. The unedited template in **Agents → Templates**
-offers the same Enable action. Re-enabling the original hourly agent reuses it.
+offers the same Enable action. Orbit reuses a single untouched, unconfigured copy when available.
+New schedules prefer your provider’s housekeeping model at medium effort when supported. If that
+model is unavailable, Orbit uses the usual model selection for that provider. Re-enabling the
+original hourly agent keeps the model and effort you saved.
 
 Plan imports today's completed response when you view Plan. It keeps your calendar exclusions,
 private notes and existing meeting links. If access fails or the account changes, check the managed
@@ -23,10 +26,11 @@ The session supplies source identity, coverage and evidence. Check these against
 relying on them. Private time appears as busy. Exclusions hide details in Plan. Limit access at the
 provider if sensitive calendars must stay out of the agent session itself.
 
-Use **Inbox** to draft a scoped request for overnight replies. Review the session result and import
-it, or choose **Use reply → Add to workflow inbox** first. Edit each reply separately. **Draft a new
+Ask the Plan composer for a one-time inbox review, or set up **Overnight inbox** under
+**Agents → Templates** for regular checks. On a structured reply from that agent, choose
+**Use reply → Review inbox replies** and import the result. Edit each reply separately. **Draft a new
 session** prepares a private review of just that conversation. Starting the unchanged draft binds its
-new session when the provider assigns a link. You can also paste an existing session link. Use that
+new session when the provider assigns a link. You can also find an existing session by title. Use that
 session for revisions and a fresh original check. Import the checked response and verify the account,
 recipient and text before preparing a send request. Staging reserves that original against another
 attempt. If delivery is uncertain, check the source before taking further action. Delivery requires
@@ -45,13 +49,15 @@ next new session to the selected meeting. Leave it clear to work independently.
 
 After a call, review the evidence, owners and stated deadlines. Ambiguous claims, suggestions and
 others’ promises stay separate. **Draft follow-up** puts one of your commitments and its citations
-into the composer. Check the evidence before starting. Use **Focus & wrap-up** to resume an existing
-session, review open promises or prepare a shift. An occupied composer keeps its current draft.
+into the composer. Check the evidence before starting. Choose the question under the heading to draft a request
+for the selected date and time. You can edit it before sending or ask the composer to find a
+session. Private notes stay out of the request. An occupied composer keeps its current draft.
 
 ## Templates and local data
 
-Use **Templates** to personalize instructions, sources, meeting types, cadence and detail. Saving a personalized draft
-starts no schedule and grants no permissions. The session and its connector control access.
+Find **Overnight inbox**, **Focus follow-up**, **End-of-day wrap-up** and earlier saved Plan
+templates in **Agents → Templates**. Personalize the instructions and scope before installing a
+draft. Saving a draft starts no schedule and grants no permissions. The session and its connector control access.
 
 Calendar snapshots, private notes, inbox excerpts and draft preferences are local to this Orbit
 profile. **Use offline snapshot** pauses the agent and imports. **Revoke saved source** pauses the agent, removes the local calendar

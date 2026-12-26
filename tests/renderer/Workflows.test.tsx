@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { Covered } from '../../src/renderer/state/covered'
 import { Workflows } from '../../src/renderer/plan/Workflows'
 import { outsideRow } from './helpers'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
@@ -34,11 +35,26 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 const disclosure = (name: string) => fireEvent.click(screen.getByText(name, { selector: 'summary' }))
 
+const rows = [
+  outsideRow({ provider: 'codex', id: 'reply-test', title: 'Reply test' }),
+  outsideRow({ provider: 'codex', id: 'manual-choice', title: 'Manual choice' }),
+  outsideRow({ provider: 'claude', id: 'other-reply', title: 'Other reply' }),
+]
+const sessions = {
+  rows,
+  sessionName: ({ ref }: { ref: string }) => rows.find(row => row.id === ref)?.title ?? null,
+}
+function choose(title = 'Reply test') {
+  if (screen.queryByRole('button', { name: 'Change session' })) click('Change session')
+  fill('Find a session', title)
+  click(new RegExp('^' + title + ' ·'))
+}
+
 function setup() {
   const onDraft = vi.fn<WorkflowDraftHandler>()
   const onSourceConsumed = vi.fn()
   const view = (sourceText?: string, selected = meeting, sourceUrl = session, meetings = [meeting, selected]) => (
-    <Workflows onDraft={onDraft} meeting={selected} meetings={meetings} sourceText={sourceText} sourceUrl={sourceUrl} onSourceConsumed={onSourceConsumed} />
+    <Workflows sessions={sessions} onDraft={onDraft} meeting={selected} meetings={meetings} sourceText={sourceText} sourceUrl={sourceUrl} onSourceConsumed={onSourceConsumed} />
   )
   const app = render(view())
   return { ...app, view, onDraft, onSourceConsumed }
@@ -56,7 +72,6 @@ afterEach(() => vi.unstubAllGlobals())
 
 it('binds a late ID once to the exact original without replacing a manual choice', () => {
   const app = setup()
-  click('Inbox')
   app.rerender(app.view(inboxResult()))
   click('Import selected result')
   click('Draft a new session')
@@ -65,27 +80,26 @@ it('binds a late ID once to the exact original without replacing a manual choice
   const api = createFixtureBridge({}).links!
   const resolve = vi.fn((_id: string) => undefined as ReturnType<typeof outsideRow> | undefined)
   const hook = renderHook(revision => usePlanLinks(api, resolve, revision), { initialProps: 0 })
+  // Before the picker, an incomplete pasted link could be saved after each keystroke.
+  const storageKey = 'orbit.plan.workflows.v1.reply.' + target.key
+  localStorage.setItem(storageKey, JSON.stringify({ ...JSON.parse(localStorage.getItem(storageKey)!), session: 'orbit://session/' }))
   act(() => hook.result.current.started('first', target))
   expect(resolve).toHaveBeenCalledExactlyOnceWith('first')
-  expect(screen.getByLabelText('Existing reply session')).toHaveValue('')
+  expect(screen.getByLabelText('Find a session')).toHaveValue('')
   resolve.mockReturnValue(outsideRow({ provider: 'codex', id: 'reply-test' }))
   hook.rerender(1)
   hook.rerender(2)
   expect(resolve).toHaveBeenCalledTimes(2)
-  expect(screen.getByLabelText('Existing reply session')).toHaveValue(session)
-  fill('Existing reply session', 'orbit://session/codex/manual-choice')
+  expect(screen.getByRole('button', { name: 'Reply test' })).toBeVisible()
+  choose('Manual choice')
   act(() => hook.result.current.started('second', target))
-  expect(screen.getByLabelText('Existing reply session')).toHaveValue('orbit://session/codex/manual-choice')
+  expect(screen.getByRole('button', { name: 'Manual choice' })).toBeVisible()
   expect(hook.result.current.error).toMatch(/reply changed/)
 })
 
 it('imports three independent drafts explicitly, revises one, and preserves offline edits and the selected meeting link', () => {
   const app = setup()
-  expect(screen.getByRole('button', { name: 'Inbox' })).toHaveAttribute('aria-expanded', 'false')
-  click('Inbox')
-  fill('Inbox scope', 'Fixture account, yesterday 5 PM through now.')
-  click('Draft inbox review')
-  expect(app.onDraft).toHaveBeenCalledWith(expect.stringContaining('Fixture account, yesterday 5 PM through now.'), undefined, 'workflows')
+  expect(screen.queryByRole('button')).toBeNull()
   app.rerender(app.view(inboxResult()))
   expect(screen.queryByLabelText('Reply draft')).toBeNull()
   click('Import selected result')
@@ -101,10 +115,14 @@ it('imports three independent drafts explicitly, revises one, and preserves offl
     write.mockRestore()
   }
   click('Link to Guide review')
-  fill('Existing reply session', session)
+  choose()
   disclosure('Request a revision')
   fill('Revision instructions', 'Ask when the final version is due.')
   click('Draft revision request')
+  click('Change session')
+  click('Cancel')
+  choose()
+  expect(screen.getByText('Waiting for a revision result.')).toBeVisible()
   const [revision, revisionSession] = app.onDraft.mock.lastCall!
   expect(revisionSession).toBe(session)
   const shape = JSON.parse(revision.split('\n\n').at(-2)!)
@@ -118,12 +136,12 @@ it('imports three independent drafts explicitly, revises one, and preserves offl
   expect(screen.getByLabelText('Reply draft')).toHaveValue('Thursday works. When is the final due?')
   expect(screen.getByText('Linked in Plan to Guide review')).toBeVisible()
   fill('Conversation', choice(inbox[1]!))
-  fill('Existing reply session', session)
+  choose()
   expect(screen.getByText(/This session belongs to another reply/)).toBeVisible()
   disclosure('Request a revision')
   fill('Revision instructions', 'Use a shorter reply.')
   expect(screen.getByRole('button', { name: 'Draft revision request' })).toBeDisabled()
-  fill('Existing reply session', 'orbit://session/claude/other-reply')
+  choose('Other reply')
   expect(screen.getByRole('button', { name: 'Draft revision request' })).toBeEnabled()
   fill('Conversation', choice(inbox[0]!))
   app.rerender(app.view(inboxResult([], 'Fixture email access is unavailable.')))
@@ -131,20 +149,18 @@ it('imports three independent drafts explicitly, revises one, and preserves offl
   expect(screen.getByRole('status')).toHaveTextContent('Fixture email access is unavailable.')
   app.unmount()
   render(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
   expect(screen.getByLabelText('Reply draft')).toHaveValue('Thursday works. When is the final due?')
   disclosure('Request a revision')
   expect(screen.getByLabelText('Revision instructions')).toHaveValue('Ask when the final version is due.')
-  expect(app.onDraft).toHaveBeenCalledTimes(2)
+  expect(app.onDraft).toHaveBeenCalledTimes(1)
 })
 
 it('requires a new check after a change or cancellation, and stages one reviewed approval per original', () => {
   const app = setup()
   app.rerender(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
-  fill('Existing reply session', session)
+  choose()
   disclosure('Review send')
   const freshCheck = (current: ReplyOriginal | null) => {
     click('Draft original check')
@@ -190,9 +206,10 @@ it('requires a new check after a change or cancellation, and stages one reviewed
   expect(app.onDraft.mock.lastCall![0]).toContain('I will check the revised guide on Friday.')
   expect(app.onDraft.mock.lastCall![1]).toBe(session)
   expect(screen.getByText(/already prepared/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Change session' })).toBeDisabled()
   app.unmount()
   render(app.view())
-  click('Inbox')
+  click('Review saved replies')
   disclosure('Review send')
   expect(screen.getByText(/already prepared/)).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Draft original check' })).toBeNull()
@@ -201,9 +218,8 @@ it('requires a new check after a change or cancellation, and stages one reviewed
 it('declines new check and revision requests without recording an await or replacing accepted requests', () => {
   const app = setup()
   app.rerender(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
-  fill('Existing reply session', session)
+  choose()
   disclosure('Request a revision')
   fill('Revision instructions', 'Ask when the final version is due.')
   disclosure('Review send')
@@ -252,9 +268,8 @@ it('releases only a declined send reservation and lets the same confirmed review
   const other = inbox[1]!
   expect(reserveReviewedReply(other)).toBeTruthy()
   app.rerender(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
-  fill('Existing reply session', session)
+  choose()
   disclosure('Review send')
   click('Draft original check')
   app.rerender(app.view(mockOriginalCheck(app.onDraft.mock.lastCall![0], inbox[0]!)))
@@ -277,7 +292,7 @@ it('releases only a declined send reservation and lets the same confirmed review
   expect(screen.getByText(/already prepared/)).toBeVisible()
   app.unmount()
   render(app.view())
-  click('Inbox')
+  click('Review saved replies')
   disclosure('Review send')
   expect(screen.getByText(/already prepared/)).toBeVisible()
   expect(reviewedReplyLocked(other)).toBe(true)
@@ -286,9 +301,8 @@ it('releases only a declined send reservation and lets the same confirmed review
 it('releases a discarded composer attempt and preserves a newer reservation from a stale callback', () => {
   const app = setup()
   app.rerender(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
-  fill('Existing reply session', session)
+  choose()
   disclosure('Review send')
 
   function stageReviewedReply() {
@@ -318,19 +332,78 @@ it('releases a discarded composer attempt and preserves a newer reservation from
   expect(reviewedReplyLocked(inbox[0]!)).toBe(false)
 })
 
-it('resolves stored meeting IDs through current access for Focus prompts and inbox labels', () => {
+it('defers a selected result under Settings and closes an empty review without a saved draft prompt', () => {
+  const app = setup()
+  const view = (covered: boolean, result?: string) => <Covered.Provider value={covered}>{app.view(result)}</Covered.Provider>
+  app.rerender(view(true, inboxResult()))
+  const read = vi.spyOn(localStorage, 'getItem')
+  try {
+    expect(screen.queryByText('Import selected result')).toBeNull()
+    app.rerender(view(false, inboxResult()))
+    expect(read).toHaveBeenCalledWith('orbit.plan.workflows.v1.reply-index')
+    click('Close replies')
+    app.rerender(view(false))
+    expect(screen.queryByRole('button')).toBeNull()
+  } finally { read.mockRestore() }
+})
+
+it('can reach later matches, suspends linked title reads under Settings and can unlink a missing session', () => {
+  const many = Array.from({ length: 9 }, (_, i) => outsideRow({ id: String(i), title: 'Review', provider: 'codex' }))
+  const source = { rows: many, sessionName: vi.fn((): string | null => 'Review') }
+  const view = (covered: boolean) => <Covered.Provider value={covered}>
+    <Workflows sessions={source} onDraft={vi.fn()} meeting={null} meetings={[]}
+      sourceText={inboxResult()} onSourceConsumed={vi.fn()} />
+  </Covered.Provider>
+  const app = render(view(false))
+  click('Import selected result')
+  fill('Find a session', 'Review')
+  expect(screen.getAllByRole('button', { name: /^Review ·/ })).toHaveLength(8)
+  click('Show more sessions')
+  source.sessionName.mockReturnValueOnce(null)
+  fireEvent.click(screen.getAllByRole('button', { name: /^Review ·/ })[8])
+  expect(screen.getByRole('alert')).toHaveTextContent('no longer available')
+  fireEvent.click(screen.getAllByRole('button', { name: /^Review ·/ })[8])
+  expect(source.sessionName).toHaveBeenCalledWith(expect.objectContaining({ ref: '8' }))
+  source.sessionName.mockClear().mockReturnValue(null)
+  app.rerender(view(true))
+  expect(source.sessionName).not.toHaveBeenCalled()
+  app.rerender(view(false))
+  expect(source.sessionName).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('button', { name: 'Open session' })).toBeVisible()
+  click('Change session')
+  click('Unlink session')
+  expect(screen.getByText('Draft a new session')).toBeVisible()
+})
+
+it('searches only on input and requires an explicit choice, even for a single match', () => {
+  const read = vi.fn(() => rows)
+  const source = { ...sessions, get rows() { return read() } }
+  const view = () => <Workflows sessions={source} onDraft={vi.fn()} meeting={null} meetings={[]}
+    sourceText={inboxResult()} onSourceConsumed={vi.fn()} />
+  const app = render(view())
+  click('Import selected result')
+  expect(read).not.toHaveBeenCalled()
+  fill('Find a session', 'reply test')
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText('Change session')).toBeNull()
+  app.rerender(view())
+  expect(read).toHaveBeenCalledTimes(1)
+  click(/^Reply test ·/)
+  expect(screen.getByText('Change session')).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('resolves stored meeting IDs through current access for saved drafts and inbox labels', () => {
+  const focusKey = 'orbit.plan.workflows.v1.focus'
+  localStorage.setItem(focusKey, JSON.stringify({
+    mode: 'focus', drafts: { focus: { scope: 'Review the delivery checklist.', session, meetingId: meeting.id } },
+  }))
   const app = setup()
   app.rerender(app.view(inboxResult()))
-  click(/Inbox/)
   click('Import selected result')
   click('Link to Guide review')
   expect(screen.getByRole('option', { name: /Field guide.*Guide review/ })).toBeVisible()
 
-  click('Focus & wrap-up')
-  fill('Intended existing session', session)
-  fill('Next step and evidence', 'Review the delivery checklist.')
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Include meeting context for Guide review' }))
-  const focusKey = 'orbit.plan.workflows.v1.focus'
   const replyKey = 'orbit.plan.workflows.v1.reply.' + choice(inbox[0]!)
   expect(JSON.parse(localStorage.getItem(focusKey)!).drafts.focus).toHaveProperty('meetingId', meeting.id)
   expect(JSON.parse(localStorage.getItem(replyKey)!)).toHaveProperty('meetingId', meeting.id)
@@ -340,11 +413,9 @@ it('resolves stored meeting IDs through current access for Focus prompts and inb
   const other = { id: 'later', title: 'Sketch review' }
   const renamed = { ...meeting, title: 'Updated agenda' }
   app.rerender(app.view(undefined, other, session, [other, renamed]))
-  expect(screen.getByRole('checkbox', { name: 'Include meeting context for Updated agenda' })).toBeChecked()
-  click('Draft in composer')
+  click('Open saved follow-up')
   expect(app.onDraft.mock.lastCall![0]).toContain('Updated agenda')
   expect(app.onDraft.mock.lastCall![0]).not.toContain(other.title)
-  click('Inbox')
   expect(screen.getByText('Linked in Plan to Updated agenda')).toBeVisible()
   expect(screen.getByRole('option', { name: /Field guide.*Updated agenda/ })).toBeVisible()
 
@@ -352,80 +423,15 @@ it('resolves stored meeting IDs through current access for Focus prompts and inb
   expect(screen.getByText('Linked meeting unavailable')).toBeVisible()
   expect(screen.getByRole('option', { name: 'Field guide · guide@example.test' })).toBeVisible()
   expect(screen.queryByText(/Updated agenda/)).toBeNull()
-  click('Focus & wrap-up')
-  expect(screen.getByRole('checkbox', { name: 'Meeting context unavailable' })).toBeVisible()
-  click('Draft in composer')
-  const [prompt] = app.onDraft.mock.lastCall!
+  click('Open saved follow-up')
+  const [prompt, target] = app.onDraft.mock.lastCall!
+  expect(target).toBe(session)
   expect(prompt).toContain('Review the delivery checklist.')
   expect(prompt).not.toContain('Meeting title')
   expect(prompt).not.toContain(renamed.title)
   expect(prompt).not.toContain(meeting.title)
-})
-
-it('keeps a Focus draft for its intended meeting and independent copies of library templates', () => {
-  const app = setup()
-  click('Focus & wrap-up')
-  fill('Intended existing session', 'orbit://task/test')
-  fill('Next step and evidence', 'Review the delivery checklist.')
-  expect(screen.getByRole('button', { name: 'Draft in composer' })).toBeDisabled()
-  fill('Intended existing session', session)
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Include meeting context for Guide review' }))
-  fill('Action', 'wrap')
-  expect(screen.getByLabelText('Day and approved sources')).toHaveValue('')
-  fill('Action', 'focus')
-  app.rerender(app.view(undefined, { id: 'later', title: 'Sketch review' }))
-  click('Draft in composer')
-  expect(app.onDraft.mock.lastCall![0]).toContain('Guide review')
-  expect(app.onDraft.mock.lastCall![1]).toBe(session)
-  expect(app.onDraft.mock.lastCall![0]).not.toContain('Sketch review')
-  click('Templates')
-  fill('Starting point', 'Calendar Agent')
-  expect(screen.getByText(/Enable Calendar Agent in Plan/)).toBeVisible()
-  fill('Starting point', 'Promise tracker')
-  click('Save a copy')
-  expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Extract explicit promises')
-  fill('Name', 'Friday promises')
-  fill('Meeting types', 'Partner reviews')
-  fill('Approved sources and scope', 'Fixture partner notes')
-  fill('Exclusions', 'Personal mail')
-  fill('Detail level', 'Short')
-  fill('When to use', 'Friday afternoon')
-  fill('Starting point', 'Overnight inbox')
-  click('Save a copy')
-  fill('Name', 'Morning inbox')
-  fill('Approved sources and scope', 'Fixture inbox')
-  expect(app.onDraft).toHaveBeenCalledTimes(1)
-  app.unmount()
-  render(app.view())
-  click('Templates')
-  const picker = screen.getByLabelText('My workflow drafts') as HTMLSelectElement
-  const friday = Array.from(picker.options).find(option => option.label === 'Friday promises')
-  expect(friday).toBeDefined()
-  fill('My workflow drafts', friday!.value)
-  expect(screen.getByLabelText('Meeting types')).toHaveValue('Partner reviews')
-  expect(screen.getByLabelText('Approved sources and scope')).toHaveValue('Fixture partner notes')
-  click('Draft in composer')
-  expect(app.onDraft.mock.lastCall![0]).toContain('Friday afternoon')
-  expect(app.onDraft.mock.lastCall![0]).not.toContain('Fixture inbox')
-})
-
-it('installs a separately owned, inactive agent draft through the local draft editor API', async () => {
-  const save = vi.fn(async () => ({ id: 'fixture-agent' }))
-  vi.stubGlobal('orbit', { portable: { save } })
-  const app = setup()
-  click('Templates')
-  fill('Starting point', 'Overnight inbox')
-  click('Save a copy')
-  expect(screen.getByRole('button', { name: 'Install as agent draft' })).toBeDisabled()
-  fill('Approved sources and scope', 'Fixture mailbox since yesterday at 5 PM')
-  fill('When to use', 'Every weekday morning')
-  expect(save).not.toHaveBeenCalled()
-  click('Install as agent draft')
-  expect(await screen.findByRole('status')).toHaveTextContent('Overnight inbox is available in Agents for review.')
-  expect(app.onDraft).not.toHaveBeenCalled()
-  expect(save).toHaveBeenCalledExactlyOnceWith({
-    schemaVersion: 2, name: 'Overnight inbox', instructions: expect.stringContaining('Fixture mailbox since yesterday at 5 PM'),
-  })
+  click('Open in Plan composer')
+  expect(app.onDraft.mock.lastCall).toEqual([prompt])
 })
 
 it('a fresh renderer recovers only reservations that never reached submission', async () => {

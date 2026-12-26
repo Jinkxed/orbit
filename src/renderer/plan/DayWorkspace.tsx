@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
 import { Button } from '@orbit/design-system'
 import { addDays, dayLabel } from '../../shared/dates'
 import { SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
@@ -340,7 +340,7 @@ function DayWorkspaceBody({
             addButton.current?.focus()
           }} />}
           {selected
-            ? <DayBrief item={selected} onFollowUp={onFollowUp} time={time} now={now} rail={rail} note={noteKey ? notes[noteKey] ?? '' : ''}
+            ? <DayBrief day={day} item={selected} onFollowUp={onFollowUp} time={time} now={now} rail={rail} note={noteKey ? notes[noteKey] ?? '' : ''}
                 onNote={value => noteKey && writeNote(noteKey, value)} linkedItems={linkedItems} />
             : <section className={styles.briefSection} aria-label="Day brief">
                 <h1>{!missingSelection ? (onBreak ? 'Break' : googleHours?.length === 0 ? 'Day off' : 'Workday') : wanted?.meetingOnly ? 'Meeting unavailable' : 'Selected item unavailable'}</h1>
@@ -450,7 +450,8 @@ function uniqueMeetingTime(day: string, time: string, zone: string, onError: (me
   try { return uniqueInstant(day, time, zone) } catch (error) { onError((error as Error).message); return null }
 }
 
-function DayBrief({ item, time, now, rail, note, onNote, linkedItems, onFollowUp }: {
+function DayBrief({ day, item, time, now, rail, note, onNote, linkedItems, onFollowUp }: {
+  day: string
   onFollowUp?: DayWorkspaceProps['onFollowUp']
   item: DayRailItem
   time: Intl.DateTimeFormat
@@ -467,6 +468,10 @@ function DayBrief({ item, time, now, rail, note, onNote, linkedItems, onFollowUp
   const isMeeting = meeting && meeting.kind !== 'protected'
   const context = meeting?.brief
   const ended = Boolean(meeting && meeting.end <= now)
+  const question = isMeeting ? ended ? 'What should I follow up on?' : 'How should I prepare for this meeting?'
+    : item.kind === 'morning' ? 'What needs my attention this morning?'
+    : item.kind === 'wrap' ? 'What’s still open today?'
+    : item.kind === 'focus' ? 'What can I finish in this time?' : null
   const Icon = item.kind === 'morning' ? Sunrise : item.kind === 'wrap' ? Sunset
     : item.kind === 'focus' ? Crosshair : item.kind === 'protected' ? LockKeyhole : CalendarDays
   const caption = isMeeting ? meeting.recurring ? 'Recurring meeting' : meeting.kind === 'adhoc' ? 'Ad hoc meeting' : 'Meeting'
@@ -481,6 +486,15 @@ function DayBrief({ item, time, now, rail, note, onNote, linkedItems, onFollowUp
         <h1>{item.title}</h1>
         {!meeting && <DaySky />}
       </header>
+      {question && onFollowUp && <button className={styles.suggestion} type="button" title="Draft in composer"
+        onClick={() => onFollowUp([
+          question,
+          [day, timed, time.resolvedOptions().timeZone].join(' · '),
+          isMeeting && 'Meeting title (context only) ' + JSON.stringify(meeting.title),
+          'Link relevant sessions and suggest next steps. Keep this read-only.',
+        ].filter(Boolean).join('\n'))}>
+        {question} <ArrowUpRight size={14} aria-hidden />
+      </button>}
       {isMeeting ? <>
         {context?.purpose && <p className={styles.intro}>{context.purpose}</p>}
         {meeting.calendars?.length ? <div className={styles.tags}>{meeting.calendars.map(calendar => <span key={calendar}>{calendar}</span>)}</div> : null}

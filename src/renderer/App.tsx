@@ -90,7 +90,7 @@ import { LinkHost } from './links/LinkedWork'
 import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
 import type { Choice, Meeting } from './links/directory'
 import { Plan } from './plan/Plan'
-import type { PlanDestination } from './plan/WorkflowState'
+import type { ReplyTarget } from './plan/WorkflowState'
 import { usePlanLinks } from './plan/usePlanLinks'
 import { usePendingReminders } from './links/usePendingReminders'
 import { type View, PLAN, BOARD, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey } from './views'
@@ -274,8 +274,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
   const [planDraft] = useState(newDraft)
-  const planRequest = useRef<{ text: string; destination: PlanDestination }>()
-  const [planResult, setPlanResult] = useState<{ id: string; destination: 'day' | 'workflows' }>()
+  const planRequest = useRef<{ text: string; destination: ReplyTarget }>()
   const planDock = useRef<HTMLDivElement>(null)
   const [meetings, setMeetings] = useState<Meeting[]>([])
   const [linkedMeeting, setLinkedMeeting] = useState<string>()
@@ -392,13 +391,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       const request = planRequest.current
       return startSession(input, voice, id => {
         const destination = request?.text.trim() === input.text.trim() ? request.destination : undefined
-        plan.started(id, typeof destination === 'object' ? destination : undefined)
-        if (typeof destination === 'string') setPlanResult({ id, destination })
+        plan.started(id, destination)
         if (request === planRequest.current) planRequest.current = undefined
       })
     },
   } satisfies ComposerMode), [startSession, startMode, plan.started])
-  const planText = useCallback((text: string, url?: string, destination?: PlanDestination, onDiscard?: () => void, onSubmit?: () => void) => {
+  const planText = useCallback((text: string, url?: string, destination?: ReplyTarget, onDiscard?: () => void, onSubmit?: () => void) => {
     setPlanError(undefined)
     if (url) {
       const link = parseOrbitUrl(url)
@@ -1071,7 +1069,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}>
                       <Plan directory={{ bridge, orbit, shifts, meetings }} bridge={bridge} now={now} families={families} layout={orbit.boardLayout}
                         onViewSession={viewRow} onSetRowDone={familyDone.setDone}
-                        result={planResult} clearResult={() => setPlanResult(undefined)}
                         meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting}
                         onMeeting={item => { setLinkedMeeting(undefined); plan.onMeeting(item) }}
                         attach={plan.attach} setAttach={plan.setAttach} onDraft={planText} />

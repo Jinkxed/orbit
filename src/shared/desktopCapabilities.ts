@@ -3,13 +3,13 @@ import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
-  feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up', 'plan',
-    'Work through meetings, Focus windows and sessions alongside Home.', 'Open Plan. Review a day from a connected session or add a meeting yourself.',
-    'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts', 'calendar-agent'], 2),
+  feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up day composer', 'plan',
+    'Draft a question about the selected meeting, open time or workday in the Plan composer.', 'Open Plan. Review a day from a connected session or add a meeting yourself.',
+    'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts', 'calendar-agent'], 3),
   feature('calendar-agent', 'Orbit', 'Enable Calendar Agent', 'sync calendar working hours hourly google', 'plan',
     'Refresh today’s schedule and explicit Google Calendar hours automatically. Fall back to Orbit hours.',
-    'In the Plan day rail, enable the hourly agent with a provider that already has read access.',
-    'Runs locally while Orbit is available. Check failed reads in Agents.', 'review', ['day-plan', 'managed-schedule']),
+    'Enable hourly sync in Plan with existing read access. New schedules prefer the provider’s housekeeping model.',
+    'Runs locally while Orbit is available. Check failed reads in Agents.', 'review', ['day-plan', 'managed-schedule'], 2),
   feature('linked-work', 'Orbit', 'Link related work', 'orbit links backlinks copy attach session group task agent meeting', 'plan',
     'Connect work across views and follow it in either direction.', 'Use Linked work on an item, then search or paste an Orbit link.',
     'Links are local to this Mac. Linking never grants access.', 'none', ['day-plan', 'sites']),

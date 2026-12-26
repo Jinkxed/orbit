@@ -118,7 +118,7 @@ it('passes durable session links and imports only after choosing a destination',
   expect(current.onUseReply).toHaveBeenCalledExactlyOnceWith(final, 'day')
   expect(trigger).toHaveFocus()
   fireEvent.click(trigger)
-  fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Add to workflow inbox' }))
+  fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Review inbox replies' }))
   expect(current.onUseReply).toHaveBeenLastCalledWith(final, 'workflows')
   expect(before.onUseReply).not.toHaveBeenCalled()
 })

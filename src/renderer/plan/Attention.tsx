@@ -179,7 +179,7 @@ function ReplyMenu({ title, onSelect }: { title: string; onSelect: (destination:
       </Button>
       {open && <MenuList className={styles.replyMenu} label={label} onClose={close} items={[
         { label: 'Use in day plan', onSelect: () => onSelect('day') },
-        { label: 'Add to workflow inbox', onSelect: () => onSelect('workflows') },
+        { label: 'Review inbox replies', onSelect: () => onSelect('workflows') },
       ]} />}
     </div>
   )

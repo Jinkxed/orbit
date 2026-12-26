@@ -1,10 +1,3 @@
-.workflows {
-  min-width: 0;
-  color: var(--fg-primary);
-  font-size: 13px;
-}
-
-.controls,
 .actions {
   display: flex;
   align-items: center;
@@ -13,41 +6,8 @@
   min-width: 0;
 }
 
-.toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  border: 1px solid var(--border-cards);
-  border-radius: 6px;
-  padding: 4px 10px;
-  background: transparent;
-  color: var(--fg-secondary);
-  cursor: pointer;
-  font: inherit;
-}
-
-.toggle:hover {
-  background: var(--bg-interactive-ghost-hover);
-  color: var(--fg-primary);
-}
-
-.toggle[aria-expanded='true'] {
-  border-color: var(--border-primary);
-  background: var(--bg-interactive-ghost-light-selected);
-  color: var(--fg-primary);
-}
-
-.toggle[aria-expanded='true'] .chevron {
-  transform: rotate(180deg);
-}
-
-.pending {
-  color: var(--fg-accent-blue);
-  font-size: 11px;
-}
-
 .content {
+  font-size: 13px;
   margin-top: 10px;
   border: 1px solid var(--border-cards);
   border-radius: 10px;
@@ -59,12 +19,6 @@
   align-content: start;
   gap: 10px;
   min-width: 0;
-}
-
-.fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
-  gap: 9px;
 }
 
 .fieldRow {
@@ -113,7 +67,6 @@
   color: var(--fg-placeholder);
 }
 
-.toggle:focus-visible,
 .field :is(input, select, textarea):focus-visible,
 .disclosure summary:focus-visible {
   outline: 2px solid var(--fg-accent-blue);

@@ -168,6 +168,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Count indexed relationship lookups in `tests/main/store/linkedWork.test.ts`.
   Plan reads only the linked Calendar Agent’s settled attempts and coalesces hidden changes on return.
   Count reads and hourly starts in `tests/renderer/DayWorkspace.test.tsx` and `tests/main/managedRuns.test.ts`.
+  Searching for an inbox reply session reads the projection only on input. Count reads in
+  `tests/renderer/Workflows.test.tsx`. Calendar setup rechecks only its unbound proposals on configuration
+  changes and skips them on pause and hourly runs (`tests/renderer/Agents.test.tsx`).
   The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
   A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).

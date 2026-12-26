@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
 import { isRecord, isStrings } from '../../shared/guards'
-import { replyKey, sameOriginal, type InboxReply, type ReplyOriginal } from '../../shared/planWorkflows'
+import { replyKey, sameOriginal, workflowSession, type InboxReply, type ReplyOriginal } from '../../shared/planWorkflows'
 
 export type WorkflowMeeting = { id: string; title: string; aliases?: string[] }
 export type ReplyTarget = { key: string; version: string }
-export type PlanDestination = 'day' | 'workflows' | ReplyTarget
 export type WorkflowDraftHandler = (
-  text: string, sessionUrl?: string, destination?: PlanDestination, onDiscard?: () => void, onSubmit?: () => void,
+  text: string, sessionUrl?: string, destination?: ReplyTarget, onDiscard?: () => void, onSubmit?: () => void,
 ) => boolean | void
 
 export interface ReplyDraft {
@@ -152,6 +151,11 @@ function isReplyDraft(value: unknown): value is ReplyDraft {
 const indexKey = 'reply-index'
 const replyStorageKey = (key: string) => 'reply.' + key
 
+export function hasReplyDrafts() {
+  const keys = readStored(indexKey)
+  return isStrings(keys) && keys.length > 0
+}
+
 function restoreReplies(): ReplyDraft[] {
   const keys = readStored(indexKey)
   if (!isStrings(keys)) return []
@@ -168,9 +172,9 @@ export function bindReplySession(target: ReplyTarget, session: string): boolean 
   const key = replyStorageKey(target.key)
   const row = restoreMeetingId(readStored(key))
   if (!isReplyDraft(row) || replyKey(row.original) !== target.key || row.stale ||
-      row.original.originalVersion !== target.version || row.session) return false
+      row.original.originalVersion !== target.version || workflowSession(row.session)) return false
   try {
-    const next = { ...row, session }
+    const next = { ...row, session, check: undefined, revisionId: undefined }
     saveStored(key, next)
     window.dispatchEvent(new CustomEvent(bound, { detail: next }))
     return true

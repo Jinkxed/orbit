@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
-import { useCovered } from '../state/covered'
 import { MeetingLinks } from '../links/MeetingLinks'
 import { type Directory, type Meeting, rowUrl } from '../links/directory'
 import { Attention, type AttentionProps } from './Attention'
@@ -20,12 +19,10 @@ type Props = Omit<AttentionProps, 'onUseReply'> & {
   meeting: Meeting | null
   attach: boolean
   setAttach(value: boolean): void
-  result?: { id: string; destination: 'day' | 'workflows' }
-  clearResult(): void
   onDraft: WorkflowDraftHandler
 }
 
-export function Plan({ directory, result, clearResult, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, setAttach, onDraft, ...attention }: Props) {
+export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, setAttach, onDraft, ...attention }: Props) {
   const [day, setDay] = useState<Reply>()
   const [inbox, setInbox] = useState<Reply>()
   const [error, setError] = useState('')
@@ -52,37 +49,17 @@ export function Plan({ directory, result, clearResult, bridge, now, meetingId, m
       if (seq === request.current) setError('No completed reply is available. Open the session to check its progress.')
     }
   }, [bridge])
-  // Only an unchanged Plan request opts a new run into a preview. Never import or send it here.
-  const replyRow = result && directory.orbit.projection.sourceRun(result.id)
-  const covered = useCovered()
-  const visible = !covered && directory.orbit.projection.visible
-  const received = useRef<string>()
-  useEffect(() => {
-    if (!visible || !result || !replyRow || document.hidden || received.current === result.id) return
-    if (replyRow.lastTurn === 'failed' || replyRow.lastTurn === 'interrupted') {
-      clearResult()
-      setError('The Plan request stopped. Open the session to review the result.')
-    } else if (replyRow.lastTurn === 'completed' && rowUrl(replyRow)) {
-      received.current = result.id
-      void selectReply(replyRow, result.destination)
-    }
-  }, [result, replyRow, visible, selectReply, clearResult])
   const active = meeting && directory.meetings.find(item => item.id === meeting.id)
   const linkedItems = active && <MeetingLinks key={active.id} data={directory} meeting={active} />
   return <DayWorkspace bridge={bridge} linkedItems={linkedItems} now={now} meetingId={meetingId} onMeeting={onMeeting} onMeetings={onMeetings}
-    onFollowUp={text => onDraft(text)} sourceText={day?.text} onSourceConsumed={() => {
-      setDay(undefined)
-      if (result?.destination === 'day') clearResult()
-    }}>
+    onFollowUp={text => onDraft(text)} sourceText={day?.text} onSourceConsumed={() => setDay(undefined)}>
     {meeting && <label className={styles.attach}>
       <input type="checkbox" checked={attach} onChange={event => setAttach(event.target.checked)} />
       Link the next new session to {meeting.title}
     </label>}
     {error && <p ref={notice} className={styles.notice} role="alert">{error}</p>}
-    <Workflows meetings={directory.meetings} meeting={meeting} onDraft={onDraft} sourceText={inbox?.text} sourceUrl={inbox?.url} onSourceConsumed={() => {
-      setInbox(undefined)
-      if (result?.destination === 'workflows') clearResult()
-    }} />
+    <Workflows sessions={directory.orbit.projection} meetings={directory.meetings} meeting={meeting} onDraft={onDraft}
+      sourceText={inbox?.text} sourceUrl={inbox?.url} onSourceConsumed={() => setInbox(undefined)} />
     <Attention {...attention} onUseReply={selectReply} />
   </DayWorkspace>
 }

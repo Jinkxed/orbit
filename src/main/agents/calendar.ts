@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { calendarPlan, type CalendarStatus } from '../../shared/calendarAgent'
 import { dayAccountKey, parseDaySnapshot, sameCalendarAccount, planDayAt, planSchedule, planTimeZone } from '../../shared/planDay'
+import type { AgentDraft, PortableDefinition } from '../../shared/portableAgents'
 import { safeLine } from '../../shared/untrusted'
 import { SCHEDULE_KEY } from '../../shared/schedule'
 import { privateDirRefusal } from '../fsAtomic'
@@ -14,6 +15,14 @@ import { finalAnswerSince } from '../store/runs'
 export const CALENDAR_KEY = 'plan.calendarAgent'
 export const CALENDAR_ACCOUNT = 'plan.calendarAccount'
 export const HOURLY = '0 * * * *'
+
+export function isCalendarPlan(definition: PortableDefinition) {
+  return definition.schemaVersion === 2 && definition.name === calendarPlan.name && definition.instructions === calendarPlan.instructions
+}
+
+export function isUntouchedCalendarDraft(draft: AgentDraft) {
+  return draft.revision === 1 && !draft.imported && isCalendarPlan(draft.definition)
+}
 
 // Outside the data root in packaged Orbit so the workspace grants no access to the database.
 export function calendarFolder(create = false) {

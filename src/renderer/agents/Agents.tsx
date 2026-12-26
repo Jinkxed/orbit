@@ -239,11 +239,12 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   }
   const cards: OverviewCards = { 'needs-you': [], running: [], ran: [], idle: [] }
   if (active === 'Overview' && !editing) {
+    const covered = new Set(list.calendarDuplicates?.ids)
     const linked = managedWork?.running.length ? new Set<string>() : null
     for (const row of drafts.sort((a, b) => (b.snapshot?.history[0]?.at ?? 0) - (a.snapshot?.history[0]?.at ?? 0))) {
       const sessions = readSessions(row, byRun, managedWork?.active)
       if (linked) for (const session of sessions) linked.add(session.runId)
-      const group = groupOf(row, sessions)
+      const group = covered.has(row.id) ? 'idle' : groupOf(row, sessions)
       cards[group].push({
         id: row.id,
         card: <ManagedCard key={row.id} cards={cardState} sessions={sessions} group={group} row={row} selected={row === current}
