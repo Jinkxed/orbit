@@ -10,7 +10,7 @@ import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../share
 import { isObserved, startedIn } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { isFinalAnswer } from '../../shared/runs'
-import { ACTIVE_STATUSES, isActive, isTerminal, needsYouReason, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
+import { ACTIVE_STATUSES, isActive, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/codex/requests'
@@ -1190,9 +1190,7 @@ export function runDoneMark(db: DatabaseSync, run: Run) {
 }
 
 export function boardWaitingReason(run: Run, open: PendingRequest['kind'][]) {
-  const waiting = runWaitingReason(run, open)
-  return run.managedResult === 'failed' && !isActive(run.status) && !isObserved(run)
-    ? needsYouReason(waiting, 'failed') : waiting
+  return runWaitingReason(run, open)
 }
 
 const CAN_AUTO_DONE = `managed_personal = 0 AND NOT EXISTS (

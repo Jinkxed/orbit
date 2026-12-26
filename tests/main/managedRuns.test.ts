@@ -12,7 +12,7 @@ import { HOUSEKEEPING_MODELS } from '../../src/main/housekeeping/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { slackScreen } from '../../src/main/managedSlack'
 import { calendarPlan } from '../../src/shared/calendarAgent'
-import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder } from '../../src/main/agents/calendar'
+import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder, isCalendarPlan } from '../../src/main/agents/calendar'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { setPinned } from '../../src/main/store/board'
 import { sessionPlacement } from '../../src/shared/outside'
@@ -173,7 +173,7 @@ it('leaves reports and personal follow-ups visible, and exposes managed failures
   expect(placement(id)?.done).toBe(false)
   await managed.runNow(draft, token(draft))
   provider.emit(id, { type: 'run.failed', message: 'Temporarily unavailable' })
-  expect(placement(id)?.column).toBe('needs_you')
+  expect(placement(id)?.column).toBe('recent')
   await managed.runNow(draft, token(draft))
   answer(id)
   expect(placement(id)?.done).toBe(false)
@@ -183,7 +183,7 @@ it('leaves reports and personal follow-ups visible, and exposes managed failures
   expect(placement(id)?.done).toBe(true)
   await managed.runNow(draft, token(draft))
   provider.emit(id, { type: 'run.failed', message: 'Unavailable' })
-  expect(placement(id)).toMatchObject({ column: 'needs_you', reason: 'failed', done: false })
+  expect(placement(id)).toMatchObject({ column: 'recent', done: false })
   runsStore.setRunDone(db, id, true)
   expect(placement(id)?.column).toBe('previous')
 })
@@ -2302,7 +2302,7 @@ it('invalidates an editor for a newly attached grandchild and skips unrelated st
   } finally { stop(); descendantRead.mockRestore(); draftRead.mockRestore() }
 })
 
-it('keeps partial and stale refreshes actionable and does not file a question beside a snapshot', async () => {
+it('keeps partial and stale refreshes visible without requesting attention', async () => {
   await managed.enableCalendar(config)
   const [draft] = agents.list().drafts
   const run = managed.state(draft).runId!
@@ -2316,13 +2316,14 @@ it('keeps partial and stale refreshes actionable and does not file a question be
   }
   refresh('partial', start)
   expect(managed.calendarStatus().snapshot?.coverage).toBe('partial')
+  expect(managed.calendarStatus().error).toMatch(/partial schedule/)
   expect(managed.state(draft).history[0].outcome).toBe('failed')
-  expect(placement(run)?.column).toBe('needs_you')
+  expect(placement(run)?.column).toBe('recent')
   clock = local(18, 9)
   await managed.tick()
   refresh('complete', start)
   expect(managed.state(draft).history[0].outcome).toBe('failed')
-  expect(placement(run)?.column).toBe('needs_you')
+  expect(placement(run)?.column).toBe('recent')
   clock = local(18, 10)
   await managed.tick()
   refresh('complete', clock, '\nWhich account should I use?', '{account}\n')
@@ -2334,8 +2335,19 @@ it('keeps partial and stale refreshes actionable and does not file a question be
   providerAvailable = false
   clock = local(18, 12)
   await managed.tick()
-  expect(placement(run)?.column).toBe('needs_you')
+  expect(placement(run)?.column).toBe('recent')
   expect(onChange).toHaveBeenCalledWith({ kind: 'sessions', runIds: [run] })
+})
+
+it('recognizes the previous calendar template without accepting edited instructions', () => {
+  const oldCalendarLine = 'For each calendar include id, title, and visibility ("included" or "private"). Report partial coverage if any intended calendar could not be read. For private/excluded calendars use the title "Private calendar".'
+  const oldInstructions = calendarPlan.instructions.replace(
+    /For each calendar include id, title, and visibility \("included" or "private"\)\. For private\/excluded calendars use the title "Private calendar"\.\n\nCoverage is complete[^\n]+/,
+    oldCalendarLine,
+  )
+  expect(oldInstructions).not.toBe(calendarPlan.instructions)
+  expect(isCalendarPlan({ ...calendarPlan, instructions: oldInstructions })).toBe(true)
+  expect(isCalendarPlan({ ...calendarPlan, instructions: oldInstructions + ' Custom.' })).toBe(false)
 })
 
 it('enables one Calendar Agent, reads only its completed turn and reuses its hourly schedule', async () => {
@@ -2361,6 +2373,10 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   expect(first.firstMessage).toContain('Use only existing read permissions')
   expect(first.firstMessage).toContain('workingHours')
   expect(first.firstMessage).toContain('Do not read notes or transcripts.')
+  expect(calendarPlan.instructions).toContain('including every result page')
+  expect(calendarPlan.instructions).toContain('do not mark coverage partial solely because the source does not establish whether it exposes unknown exceptions')
+  expect(first.firstMessage).toContain('including every result page')
+  expect(first.firstMessage).toContain('do not mark coverage partial solely because the source does not establish whether it exposes unknown exceptions')
   expect(first.cfg.folder).not.toBe(config.folder)
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text })
   expect(managed.calendarStatus().snapshot).toBeUndefined()
@@ -2378,7 +2394,7 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   expect(codex.callsOf('send')).toHaveLength(1)
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: 'Unavailable' })
   codex.emit(runId!, { type: 'turn.completed' })
-  expect(placement(runId!)).toMatchObject({ column: 'needs_you', reason: 'failed', done: false })
+  expect(placement(runId!)).toMatchObject({ column: 'recent', done: false })
   expect(managed.calendarStatus().error).toMatch(/sync/)
   expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
   clock = local(18, 10)
@@ -2386,7 +2402,7 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: text.replace('sample', 'another') })
   codex.emit(runId!, { type: 'turn.completed' })
   expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
-  expect(placement(runId!)).toMatchObject({ column: 'needs_you', done: false })
+  expect(placement(runId!)).toMatchObject({ column: 'recent', done: false })
   managed.setAutoDone(draft, token(draft), false)
   expect(() => managed.pauseCalendar('other')).toThrow()
   managed.pauseCalendar(draft.id)
