@@ -435,7 +435,15 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     setSitesReadError(null)
   }, setSitesReadError), [bridge])
   const readSiteLayout = useMemo(() => orderedReader(() => bridge.sites.layout(), (layout) => {
-    setSiteLayout((old) => keep(old ?? undefined, layout))
+    // Pin edits leave the sorted group lists intact, and group edits leave shortcuts intact.
+    setSiteLayout(old => {
+      if (!old) return layout
+      const groups = keep(old.groups, layout.groups)
+      const groupOf = keep(old.groupOf, layout.groupOf)
+      const pinned = keep(old.pinned, layout.pinned)
+      if (groups === old.groups && groupOf === old.groupOf && pinned === old.pinned) return old
+      return { groups, groupOf, ...(pinned && { pinned }) }
+    })
     setSiteLayoutError(null)
   }, setSiteLayoutError), [bridge])
   // As with standing: a forced refresh replaces one still running, and only the latest request's outcome counts.

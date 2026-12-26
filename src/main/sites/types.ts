@@ -11,7 +11,7 @@ export interface SiteReader {
    * Its sites now. Empty when the store holds none or the provider is not installed: that is not a
    * problem. Throws when the store cannot be read; the message says why, in a sentence the tab can show.
    */
-  read(): Promise<Site[]>
+  read(mode?: 'pins'): Promise<Site[]>
   /**
    * For a source read over the network: fetches it again; read() answers from the last fetch. A refresh while a fetch
    * runs joins it, unless `force` (Chad's Refresh): then that fetch is stopped and a new one started.

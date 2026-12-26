@@ -15,7 +15,7 @@ const untitled = (url: string): string => `Artifact ${url.slice(url.lastIndexOf(
 export function claudeArtifactsReader(db: DatabaseSync, sessionOf: SessionOf): SiteReader {
   return {
     id: SOURCE,
-    read: async () =>
+    read: async (mode) =>
       storedArtifacts(db).map(
         (a): Site => ({
           key: `${SOURCE}:${a.url}`,
@@ -24,7 +24,7 @@ export function claudeArtifactsReader(db: DatabaseSync, sessionOf: SessionOf): S
           title: a.title ?? untitled(a.url),
           url: a.url,
           updatedAt: new Date(a.publishedAt).toISOString(),
-          session: a.sessionId ? sessionOf('claude', a.sessionId) : null,
+          session: !mode && a.sessionId ? sessionOf('claude', a.sessionId) : null,
         }),
       ),
   }

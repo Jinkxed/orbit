@@ -6,6 +6,7 @@ import type { Site, SiteSession } from '../../shared/sites'
 import { formatWhen } from '../../shared/status'
 import { agoWords } from '../agents/words'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
+import { PinButton } from '../board/status'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useCopy } from '../state/useCopy'
@@ -15,7 +16,9 @@ import styles from './Sites.module.css'
  * A row's part in grouping sites (useSiteDrag): it drags as its site, in no group takes another site dropped on it, and
  * in a group offers Remove from group (`onLeave`), which needs no drop target to reach.
  */
-export interface RowDrag {
+export interface RowActions {
+  pinned?: boolean
+  onPin?(pinned: boolean): Promise<unknown>
   drag?: HTMLAttributes<HTMLElement>
   drop?: DropSpot
   onLeave?(): Promise<unknown>
@@ -32,7 +35,7 @@ export function SiteRow({
   now: number
   onOpen(key: string): Promise<unknown>
   onGoTo(session: SiteSession): void
-} & RowDrag) {
+} & RowActions) {
   const { session } = site
   return (
     <PublishedRow
@@ -52,7 +55,7 @@ export function SiteRow({
 
 /** Shared across sources, collections and mixed groups. An edit runs independently of opening the site. */
 export function PublishedRow({
-  site, now, onOpen, drag, drop, onLeave, editor, detail, menu, editError,
+  site, now, onOpen, drag, drop, onLeave, pinned = false, onPin, editor, detail, menu, editError,
 }: {
   site: Site | CollectionSite
   now: number
@@ -61,7 +64,7 @@ export function PublishedRow({
   detail?: ReactNode
   menu?: ReactNode
   editError?: string | null
-} & RowDrag) {
+} & RowActions) {
   const { run, busy, error } = useAction()
   const { copied, copy } = useCopy(site.url ?? '')
   const failure = editError ?? error ?? (copied === 'failed' ? 'Could not copy the link' : null)
@@ -94,6 +97,9 @@ export function PublishedRow({
         {detail}
       </Text>
       <div className={styles.actions}>
+        {onPin && (site.url || pinned) && (
+          <PinButton title={site.title} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(!pinned))} />
+        )}
         {onLeave && (
           <HoverTooltip content="Remove from group" focusable={false}>
             <Button hierarchy="ghost" size="xs" iconOnly startIcon={<CircleMinus />} aria-label={`Remove ${site.title} from group`} disabled={busy} onClick={() => void run(onLeave)} />

@@ -6,6 +6,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { msFromIso } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
+import { sitePinIndex, type SitePin } from '../../shared/siteGroups'
 import { SITES_REFRESH_AFTER_MS, type Site, type SiteList, type SiteProblem, type SiteSourceId } from '../../shared/sites'
 import { getExternalSession } from '../store/external'
 import { getRun, refsOfSession } from '../store/runs'
@@ -32,6 +33,8 @@ export interface SitesHub {
    * something, a session that published, a title or address changed) let it go.
    */
   lastList(): Promise<SiteList>
+  /** Direct links from the current local listing, without fetching or resolving publishing sessions. */
+  pins(keys: string[]): Promise<SitePin[]>
   /**
    * Fetches the network sources again, each only when `force` or its last fetch is older than SITES_REFRESH_AFTER_MS;
    * tells the windows once (onChange) when a fetch found something different. A failed fetch is a problem its read
@@ -71,23 +74,27 @@ export function sitesHub(
   // Each listed site's address by key, from the last list: what Open takes, with no read of every source per click.
   let addresses = new Map<string, string>()
   let last: Promise<SiteList> | null = null
+  // Keep the shortcut index even for a partial listing. Search can retry independently.
+  let shortcuts: Promise<ReturnType<typeof sitePinIndex>> | null = null
   const changed = () => {
+    shortcuts = null
     last = null
     onChange()
   }
-  async function list(): Promise<SiteList> {
+  async function list(mode?: 'pins'): Promise<SiteList> {
     const sites: Site[] = []
     const problems: SiteProblem[] = []
-    const reads = await Promise.allSettled(readers.map((r) => r.read()))
+    const reads = await Promise.allSettled(readers.map((r) => r.read(mode)))
     reads.forEach((read, i) => {
       if (read.status === 'fulfilled') sites.push(...read.value)
       else problems.push({ source: readers[i]!.id, message: errorMessage(read.reason) })
     })
     const listed = collections?.read() ?? []
     addresses = new Map([...sites.map((s): [string, string] => [s.key, s.url]), ...listed.flatMap((c) => c.sites.flatMap((s): [string, string][] => (s.url ? [[s.key, s.url]] : [])))])
-    return { sites: sites.sort(compareSites), problems, collections: listed, collectionProblems: collections?.problems() ?? [] }
+    return { sites: mode ? sites : sites.sort(compareSites), problems, collections: listed, collectionProblems: collections?.problems() ?? [] }
   }
   const read = (): Promise<SiteList> => {
+    shortcuts = null
     const reading = list()
     last = reading
     // A read that failed, or where a source or collection could not be read, is not held: the next search reads again.
@@ -102,6 +109,7 @@ export function sitesHub(
     try {
       return await change
     } finally {
+      shortcuts = null
       last = null
     }
   }
@@ -109,6 +117,14 @@ export function sitesHub(
     list: read,
     collectionHint: collections?.collectionHint,
     lastList: () => last ?? read(),
+    async pins(keys) {
+      if (!shortcuts) {
+        const index = (last ?? list('pins')).then(sitePinIndex)
+        shortcuts = index
+        index.catch(() => { if (shortcuts === index) shortcuts = null })
+      }
+      return (await shortcuts)(keys)
+    },
     async refresh(force = false) {
       const results = await Promise.all(
         fetchers.map(async (r) => {

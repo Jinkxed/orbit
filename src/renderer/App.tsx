@@ -914,6 +914,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           <div className={styles.pane}>
             <div className={styles.strip} {...inertWhen(asking)}>
               <PinnedRow
+                bridge={bridge}
                 start={
                   <HistoryButtons
                     back={settingsOpen ? dismissSettings : back && (() => leaveAgents(() => history.current.back?.()))}

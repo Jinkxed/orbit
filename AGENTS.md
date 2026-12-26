@@ -170,6 +170,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   `tests/renderer/ManagedScheduleCard.test.tsx`.
   Session start proposals coalesce hidden changes into one read on return (`tests/renderer/ThreadView.test.tsx`).
   Live MCP status reads only the active run and coalesces hidden or covered changes on return (`tests/renderer/LiveStatus.test.tsx`, `tests/renderer/ThreadView.test.tsx`).
+  The Pins menu reads site shortcuts only while open and coalesces hidden updates on return
+  (`tests/renderer/PinnedTabs.test.tsx`). Check shortcut lookups and source reads in `tests/main/sites/index.test.ts`.
   Session links missing from the board defer their lookup while hidden (`tests/renderer/Markdown.test.tsx`).
   Grouping agent cards does not reread providers. Only the affected Agents card updates when turn coverage or usage arrives (`tests/main/hours.test.ts`,
   `tests/renderer/AgentPortfolio.test.tsx`).

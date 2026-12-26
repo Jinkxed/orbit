@@ -102,3 +102,8 @@
 .groupMark {
   color: var(--fg-tertiary);
 }
+
+.external {
+  margin-left: auto;
+  color: var(--fg-tertiary);
+}

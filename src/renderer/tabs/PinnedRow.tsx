@@ -1,7 +1,11 @@
 import { Button, DropdownMenu, Text, VisuallyHidden, useDropdown } from '@orbit/design-system'
-import { Layers, Pin } from 'lucide-react'
+import { ArrowUpRight, Globe, Layers, Pin } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DragEvent, MouseEvent, ReactNode } from 'react'
+import type { SitePin } from '../../shared/siteGroups'
+import type { ChangeEvent, OrbitBridge } from '../../shared/types'
+import { useAction } from '../state/useAction'
+import { useBridgeRead } from '../state/useBridgeRead'
 import { CardIcon } from '../board/status'
 import { TicketMark } from '../board/TicketChip'
 import { placementLook } from '../board/look'
@@ -13,6 +17,7 @@ import { rovingFocus } from './rovingFocus'
 import { TabMenu } from './TabMenu'
 
 export interface PinnedRowProps {
+  bridge: Pick<OrbitBridge, 'sites' | 'onChange'>
   /** Pinned cards as tabs, in pin order. */
   pins: PinnedTab[]
   /** The card key of the pinned tab standing for what is on screen; null when none does. */
@@ -73,8 +78,14 @@ export function PinnedRow({ start, trail, end, blocked, ...props }: PinnedRowPro
   )
 }
 
-function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowProps & { close(): void }) {
-  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null)
+const sitesChanged = (e: ChangeEvent) => e.kind === 'sites' || (e.kind === 'siteGroups' && e.pinKey !== undefined)
+const failedRead: SitePin[] = []
+
+function PinList({ bridge, pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowProps & { close(): void }) {
+  // Only the open menu needs site shortcuts. The hub resolves current links without refreshing providers.
+  const sites = useBridgeRead(bridge.onChange, bridge.sites.pins, sitesChanged, { retryFallback: failedRead })
+  const action = useAction()
+  const [menu, setMenu] = useState<{ site: boolean; key: string; x: number; y: number } | null>(null)
   const closeMenu = useCallback(() => {
     setMenu(null)
     rowRef.current?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')?.focus()
@@ -97,12 +108,12 @@ function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowPr
     onMove(key, moved[moved.indexOf(key) + 1] ?? null)
   }
 
-  const order = keys.join('\n')
+  const order = [...keys, ...(sites ?? []).map(s => s.pinKey)].join('\n')
   useEffect(() => {
     const row = rowRef.current
     if (!row) return
     const active = row.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')
-    if (!row.contains(document.activeElement)) (active ?? row).focus({ preventScroll: true })
+    if (row === document.activeElement || !row.contains(document.activeElement)) (active ?? row).focus({ preventScroll: true })
     if (selected) active?.scrollIntoView?.({ block: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
   }, [selected, order])
 
@@ -113,13 +124,14 @@ function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowPr
 
   const handlers = {
     onContextMenu: (e: MouseEvent) => {
-      const key = keyAt(e.target)
-      if (!key) return
+      const target = (e.target as Element).closest<HTMLElement>('[role="tab"]')
+      const key = target?.dataset.pin ?? target?.dataset.sitePin
+      if (!target || !key) return
       e.preventDefault()
-      const tab = (e.target as Element).closest('[role="tab"]')!.getBoundingClientRect()
+      const tab = target.getBoundingClientRect()
       // A keyboard-opened menu has no pointer position; it opens under the tab.
       const fromKeyboard = e.clientX === 0 && e.clientY === 0
-      setMenu({ key, x: Math.min(fromKeyboard ? tab.left : e.clientX, window.innerWidth - 220), y: Math.min(fromKeyboard ? tab.bottom : e.clientY, window.innerHeight - 160) })
+      setMenu({ key, site: !!target.dataset.sitePin, x: Math.min(fromKeyboard ? tab.left : e.clientX, window.innerWidth - 220), y: Math.min(fromKeyboard ? tab.bottom : e.clientY, window.innerHeight - 160) })
     },
     onDragStart: (e: DragEvent) => {
       drag(keyAt(e.target))
@@ -141,12 +153,13 @@ function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowPr
   }
 
   // A menu whose pin has left the row closes, so it never reopens on its own.
-  const menuShown = menu !== null && keys.includes(menu.key)
+  const menuSite = menu?.site && sites?.find(s => s.pinKey === menu.key)
+  const menuPin = menu && !menu.site ? pins.find(p => p.card.key === menu.key) : undefined
+  const menuShown = Boolean(menuSite || menuPin)
   useEffect(() => {
     if (menu && !menuShown) setMenu(null)
   }, [menu, menuShown])
 
-  const menuPin = menu ? pins.find((p) => p.card.key === menu.key) : undefined
   const menuIndex = menuPin ? keys.indexOf(menuPin.card.key) : -1
 
   // One keyboard stop: the selected tab, or the first.
@@ -162,8 +175,12 @@ function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowPr
           <Text as="span" variant="body-xs" tone="tertiary">⌘P</Text>
         </div>
         <div ref={rowRef} className={styles.row} tabIndex={-1}>
-          {!pins.length && <Text as="p" variant="body-sm" tone="tertiary" className={styles.empty}>No pins yet</Text>}
-          {pins.length > 0 && (
+          {sites === failedRead && <Text as="p" variant="body-sm" role="alert">Couldn’t load pinned sites.</Text>}
+          {action.error && <Text as="p" variant="body-sm" tone="system-destructive" role="alert">{action.error}</Text>}
+          {!pins.length && sites !== failedRead && !sites?.length && (
+            <Text as="p" variant="body-sm" tone="tertiary" className={styles.empty}>{sites ? 'No pins yet' : 'Loading pins…'}</Text>
+          )}
+          {(pins.length > 0 || !!sites?.length) && (
             <div role="tablist" aria-label="Pinned" aria-orientation="vertical" className={styles.list} onKeyDown={rovingFocus} {...handlers}>
               {pins.map((p) => {
                 const key = p.card.key
@@ -184,10 +201,38 @@ function PinList({ pins, selected, onOpen, onMove, onUnpin, close }: PinnedRowPr
                   </button>
                 )
               })}
+              {sites?.map((site, index) => (
+                <button
+                  key={`site:${site.pinKey}`}
+                  role="tab"
+                  data-site-pin={site.pinKey}
+                  aria-selected={false}
+                  aria-description={site.url}
+                  tabIndex={!stop && index === 0 ? 0 : -1}
+                  className={styles.tab}
+                  title={site.url}
+                  onClick={async () => {
+                    if (await action.run(() => bridge.sites.open(site.key)) && rowRef.current) close()
+                  }}
+                >
+                  <Globe size={14} aria-hidden />
+                  <TabTitle title={site.title} emphasis={false} iconOnly={false} />
+                  <ArrowUpRight size={14} aria-hidden className={styles.external} />
+                </button>
+              ))}
             </div>
           )}
         </div>
       </DropdownMenu>
+      {menu && menuSite && (
+        <TabMenu
+          x={menu.x}
+          y={menu.y}
+          label={`${menuSite.title} site`}
+          onClose={closeMenu}
+          items={[{ label: 'Unpin', onSelect: () => void action.run(() => bridge.sites.pin(menuSite.pinKey, false)) }]}
+        />
+      )}
       {menu && menuPin && (
         <TabMenu
           x={menu.x}

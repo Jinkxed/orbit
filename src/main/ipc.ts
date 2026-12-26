@@ -50,7 +50,7 @@ import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
 import { getRun, markOutputSeen, refsOfSession } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
-import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from './store/siteGroups'
+import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSitePinned, siteLayout, sitePinKeys, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { transaction } from './store/sqlite'
@@ -1389,6 +1389,17 @@ export function registerIpc(
     return v
   }
   early('orbit:sites:layout', () => siteLayout(db))
+  handle('orbit:sites:pins', async () => {
+    const keys = sitePinKeys(db)
+    if (keys.length === 0) return []
+    const hub = sites()
+    return hub ? hub.pins(keys) : []
+  })
+  handle('orbit:sites:pin', (_e, key: unknown, pinned: unknown) => {
+    if (typeof pinned !== 'boolean') throw new Error('Invalid pinned')
+    const pinKey = siteKey(key)
+    if (setSitePinned(db, pinKey, pinned)) broadcast({ kind: 'siteGroups', pinKey })
+  })
   mutate(
     'orbit:sites:group',
     (keys: unknown, label: unknown) => {

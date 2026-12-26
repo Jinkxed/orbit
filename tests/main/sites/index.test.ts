@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
+import { collectionPinKey } from '../../../src/shared/siteGroups'
 import { sitesHub } from '../../../src/main/sites/index'
 import { siteCollectionsReader } from '../../../src/main/sites/mcp/reader'
 import type { SiteReader } from '../../../src/main/sites/types'
@@ -32,6 +33,44 @@ describe('sitesHub', () => {
       collections: [],
       collectionProblems: [],
     })
+  })
+
+  it('indexes pins once across repeated menu opens and pin edits even with a partial listing', async () => {
+    const visit = vi.fn(() => 'claude-artifacts:other')
+    const unrelated = { ...site('other', null), get key() { return visit() } }
+    const read = vi.fn(async () => [site('plan', null), unrelated])
+    const broken = vi.fn(async () => { throw new Error('Offline') })
+    const hub = sitesHub([{ id: 'claude-artifacts', read }, { id: 'chatgpt-sites', read: broken }], { onChange: () => {} })
+    const key = 'claude-artifacts:plan'
+    expect(await hub.pins([key])).toMatchObject([{ key }])
+    expect(read).toHaveBeenCalledExactlyOnceWith('pins')
+    visit.mockClear()
+    expect(await hub.pins([key, 'gone'])).toMatchObject([{ key }])
+    expect(visit).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(broken).toHaveBeenCalledTimes(1)
+    hub.changed()
+    expect(await hub.pins([key])).toMatchObject([{ key }])
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('never transfers a pin to another installation that publishes the same site ID', async () => {
+    const cli = standInCli([{ name: 'prod', serverName: 'pages' }, { name: 'stage', serverName: 'pages', stores: [] }])
+    const collections = siteCollectionsReader({ open: async name => name === 'claude' ? cli.open() : null })
+    const hub = sitesHub([], { onChange: () => {}, collections })
+    await hub.refresh(true)
+    const prod = collections.read()[0]!
+    const page = prod.sites[0]!
+    const keys = [collectionPinKey(prod, page)]
+    expect(await hub.pins(keys)).toMatchObject([{ key: page.key }])
+    cli.set('stage', { stores: [{}] })
+    await hub.refresh(true)
+    expect(collections.read()).toHaveLength(2)
+    expect(await hub.pins(keys)).toMatchObject([{ key: page.key }])
+    cli.set('prod', { stores: [] })
+    await hub.refresh(true)
+    expect(collections.read().map(c => c.key)).toEqual(['mcp:claude:stage:'])
+    expect(await hub.pins(keys)).toEqual([])
   })
 
   it('fetches a network source only when forced or stale, and tells the windows only when a fetch changed the list', async () => {

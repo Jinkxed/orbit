@@ -3,6 +3,9 @@ import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
+  feature('site-pins', 'Orbit', 'Pin published sites', 'pins pinned websites favorites bookmarks shortcuts', 'sites',
+    'Keep frequently used sites at the top of Sites and open them from Pins.', 'Click the pin beside a site. Open Pins with ⌘P from any view.',
+    'Pins stay on this Mac. Only listed sites with an address can open.', 'none', ['sites']),
   feature('agent-groups', 'Orbit', 'Group agent cards', 'drag drop organize agents project folder rename dissolve', 'agents',
     'Keep related agents together under a name on this Mac.', 'In Agents → Overview, drag one agent onto another and type a name.',
     'Grouping leaves schedules and project folders unchanged. Background jobs stay separate.', 'none', ['managed-schedule']),

@@ -166,6 +166,9 @@ describe('chatgptSitesReader', () => {
     const reader = chatgptSitesReader({ codexBinary: async () => '/bin/codex', sessionOf, fetch })
     expect(await reader.read()).toEqual([])
     expect(await reader.refresh!()).toEqual({ changed: true, ok: true })
+    sessionOf.mockClear()
+    expect(await reader.read('pins')).toHaveLength(2)
+    expect(sessionOf).not.toHaveBeenCalled()
     expect(await reader.read()).toEqual([
       {
         key: 'chatgpt-sites:appgprj_1',

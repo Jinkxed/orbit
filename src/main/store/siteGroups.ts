@@ -4,7 +4,7 @@ import { SITE_GROUP_MAX } from '../../shared/siteGroups'
 import type { SiteGroup, SiteLayout } from '../../shared/siteGroups'
 import { stmt, transaction } from './sqlite'
 
-/** Chad's live site groups by when he made them (dissolved ones left out), and which live group each grouped site is in. */
+/** Live site groups in creation order, their membership, and pinned site keys. */
 export function siteLayout(db: DatabaseSync): SiteLayout {
   const groups = stmt(db, 'SELECT id, label FROM site_groups WHERE dissolved_at IS NULL ORDER BY created_at, id').all() as { id: string; label: string }[]
   const members = stmt(
@@ -12,7 +12,18 @@ export function siteLayout(db: DatabaseSync): SiteLayout {
     `SELECT m.site_key AS key, m.group_id AS groupId FROM site_group_members m
      JOIN site_groups g ON g.id = m.group_id WHERE g.dissolved_at IS NULL`,
   ).all() as { key: string; groupId: string }[]
-  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])) }
+  const pinned = sitePinKeys(db)
+  return { groups, groupOf: Object.fromEntries(members.map((m) => [m.key, m.groupId])), ...(pinned.length ? { pinned } : {}) }
+}
+
+export function sitePinKeys(db: DatabaseSync): string[] {
+  const rows = stmt(db, 'SELECT site_key FROM site_pins ORDER BY position').all() as { site_key: string }[]
+  return rows.map((row) => row.site_key)
+}
+
+export function setSitePinned(db: DatabaseSync, key: string, pinned: boolean): boolean {
+  const sql = pinned ? 'INSERT INTO site_pins (site_key) VALUES (?) ON CONFLICT(site_key) DO NOTHING' : 'DELETE FROM site_pins WHERE site_key = ?'
+  return stmt(db, sql).run(key).changes !== 0
 }
 
 const groupOf = (db: DatabaseSync, key: string): string | null =>

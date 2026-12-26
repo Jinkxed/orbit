@@ -204,7 +204,7 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
   const fetches = latestFetch(fetchOnce, STOPPED)
   return {
     id: SOURCE,
-    async read() {
+    async read(mode) {
       if (!last) return []
       if ('error' in last) throw new Error(last.error)
       return last.sites.map(
@@ -215,7 +215,7 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
           title: s.title,
           url: s.url,
           updatedAt: s.updatedAt,
-          session: s.threadId ? deps.sessionOf('codex', s.threadId) : null,
+          session: !mode && s.threadId ? deps.sessionOf('codex', s.threadId) : null,
         }),
       )
     },

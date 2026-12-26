@@ -191,6 +191,7 @@ describe('capability registry', () => {
       expect(reads.mock.calls).toEqual([[id], [id]])
       expect(scans).not.toHaveBeenCalled()
       expect(lookup('chrome').access).toBe('denied')
+      expect(lookup('site-pins')).toMatchObject({ approval: 'none', guidance: expect.stringContaining('⌘P') })
       expect(lookup('skills').access).toBe('unverified')
       expect(skillHint).toHaveBeenCalledWith(id, 'codex', folder)
       reads.mockClear()

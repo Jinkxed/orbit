@@ -141,6 +141,20 @@ const GROUPED: SiteLayout = {
 }
 
 describe('Site groups', () => {
+  it('pins grouped sites and collection rows with opaque IDs without changing the group', async () => {
+    const sites = { ...SITE_LIST, collections: [{ ...ACME, sites: [...ACME.sites, teamSite('v1\ndocs', 'Reference', 2)] }] }
+    const bridge = await renderHarness(GROUPED, { sites })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
+    await screen.findByRole('button', { name: 'Open pinned site Launch plan' })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Reference' }))
+    await screen.findByRole('button', { name: 'Open pinned site Reference' })
+    expect((await bridge.sites.pins()).map(p => p.key)).toEqual([`${COLLECTION_KEY}:plan`, `${COLLECTION_KEY}:v1\ndocs`])
+    expect(rowNames('Launch')).toEqual(['Launch plan', 'Liability table'])
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin Launch plan' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open pinned site Launch plan' })).toBeNull())
+    expect((await bridge.sites.layout()).groupOf).toEqual(GROUPED.groupOf)
+  })
+
   it('sorts each section locally, preserving group membership and the original recent order', async () => {
     const sites = {
       ...SITE_LIST,
@@ -511,6 +525,15 @@ describe('useOrbit site layout', () => {
     await act(() => result.current.select(SITES))
     await waitFor(() => expect(result.current.siteLayout).toEqual(GROUPED))
     const list = vi.spyOn(bridge.sites, 'list')
+    const layout = result.current.siteLayout!
+    await act(() => result.current.siteGroups.pin('claude-artifacts:a1', true))
+    expect(result.current.siteLayout?.groups).toBe(layout.groups)
+    expect(result.current.siteLayout?.groupOf).toBe(layout.groupOf)
+    const pins = result.current.siteLayout?.pinned
+    expect(pins).toEqual(['claude-artifacts:a1'])
+    await act(() => result.current.siteGroups.renameGroup('g1', 'Docs'))
+    expect(result.current.siteLayout?.pinned).toBe(pins)
+    await act(() => result.current.siteGroups.pin('claude-artifacts:a1', false))
     await act(() => result.current.siteGroups.ungroup('g1'))
     await waitFor(() => expect(result.current.siteLayout).toEqual(EMPTY_SITE_LAYOUT))
     // A group change is the database's alone: the sources are not read again for it.

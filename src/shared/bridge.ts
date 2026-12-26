@@ -18,7 +18,7 @@ import type { VoiceBridge } from './voice'
 import type { ThemeFiles, WindowGround } from './themes'
 import type { CollectionSite } from './siteCollections'
 import type { SiteList } from './sites'
-import type { SiteGroup, SiteLayout } from './siteGroups'
+import type { SiteGroup, SiteLayout, SitePin } from './siteGroups'
 import type { StandingList } from './standing'
 import type { AgentActionResult, AgentAuth, AgentDetection, UpdatableProvider } from './agents'
 import type { CommandListing, CommandTarget } from './commands'
@@ -463,8 +463,12 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * link; without it such a change is refused before it reaches the server. A 'sites' change follows.
      */
     changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
-    /** Chad's groups of sites (siteGroups.ts): live groups in the order made, and which group each grouped key is in. */
+    /** Live groups, their membership, and saved pin keys. */
     layout(): Promise<SiteLayout>
+    /** Pins or unpins a stable site key. New pins go last. A 'siteGroups' change follows. */
+    pin(key: string, pinned: boolean): Promise<void>
+    /** Pinned sites with a current address, in pin order, from the last local listing. */
+    pins(): Promise<SitePin[]>
     /**
      * Makes a group of these sites (at least two distinct keys) under label, each leaving any group it was in (one left
      * with fewer than two sites dissolves); resolves to it. A 'siteGroups' change follows, as after each change below.

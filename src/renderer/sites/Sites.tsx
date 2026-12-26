@@ -1,15 +1,15 @@
 import { SearchButton } from '../search/SearchButton'
 import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
-import { ArrowUpRight, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, Pin, RefreshCw } from 'lucide-react'
 import { useContext, useMemo, useRef, useState } from 'react'
-import { type CollectionSite, type SiteCollection, siteGroupKey } from '../../shared/siteCollections'
-import { EMPTY_SITE_LAYOUT, type SiteGroup, type SiteLayout } from '../../shared/siteGroups'
+import { type CollectionSite, type SiteCollection, shownAddress, siteGroupKey } from '../../shared/siteCollections'
+import { EMPTY_SITE_LAYOUT, collectionPinKey, isSiteKey, sitePinIndex, type SiteGroup, type SiteLayout, type SitePin } from '../../shared/siteGroups'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { SITE_SOURCES } from '../../shared/sites'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
 import { HostFilter } from '../board/HostFilter'
-import { ColumnHead } from '../board/status'
+import { ColumnHead, PinButton } from '../board/status'
 import { OpenExternal } from '../openExternal'
 import { useAction } from '../state/useAction'
 import { useLandOn } from '../state/useFocusFlash'
@@ -51,8 +51,8 @@ export interface SitesProps {
    * drop, so no change can move a site out of a group the page cannot show. Refresh reads them again.
    */
   groupsUnreadable?: boolean
-  /** Makes, joins, leaves, renames and dissolves groups; each rejects with why. */
-  groups: Pick<OrbitBridge['sites'], 'group' | 'join' | 'leave' | 'renameGroup' | 'ungroup'>
+  /** Changes local site groups and pins. Each action rejects with a reason. */
+  groups: Pick<OrbitBridge['sites'], 'group' | 'join' | 'leave' | 'renameGroup' | 'ungroup' | 'pin'>
   /** A site to land on (a search result picked, by its key): it flashes once the tab lists it. */
   focus?: LandOn | null
   /** The landing was handled, so a later return to the tab does not repeat it. */
@@ -77,15 +77,15 @@ const newestMemberFirst = (a: Member, b: Member): number =>
  * Which group each listed site shows in: its group, while at least two of that group's sites are listed (one deleted at
  * its provider leaves the other in its own section, never a group of one); null for none.
  */
-function shownGroups(sites: SiteList | null, layout: SiteLayout): (key: string) => string | null {
+function shownGroups(sites: SiteList | null, membership: SiteLayout['groupOf']): (key: string) => string | null {
   const listed = [...(sites?.sites ?? []).map((s) => s.key), ...(sites?.collections ?? []).flatMap((c) => c.sites.map((s) => siteGroupKey(c, s)))]
   const counts = new Map<string, number>()
   for (const key of listed) {
-    const id = layout.groupOf[key]
+    const id = membership[key]
     if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1)
   }
   return (key) => {
-    const id = layout.groupOf[key]
+    const id = membership[key]
     return id !== undefined && (counts.get(id) ?? 0) >= 2 ? id : null
   }
 }
@@ -94,8 +94,8 @@ function shownGroups(sites: SiteList | null, layout: SiteLayout): (key: string) 
  * Each of Chad's groups with the sites in it that show under the host filter, in the order he made them; a group with
  * none showing is left out.
  */
-function groupMembers(sites: SiteList | null, layout: SiteLayout, groupOf: (key: string) => string | null, host: Provider | null, alphabetical: boolean): { group: SiteGroup; members: Member[] }[] {
-  const byGroup = new Map<string, Member[]>(layout.groups.map((g) => [g.id, []]))
+function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key: string) => string | null, host: Provider | null, alphabetical: boolean): { group: SiteGroup; members: Member[] }[] {
+  const byGroup = new Map<string, Member[]>(groups.map((g) => [g.id, []]))
   const add = (m: Member) => byGroup.get(groupOf(m.key) ?? '')?.push(m)
   for (const site of sites?.sites ?? []) if (host === null || site.provider === host) add({ key: site.key, kind: 'source', site })
   for (const collection of sites?.collections ?? []) {
@@ -104,7 +104,7 @@ function groupMembers(sites: SiteList | null, layout: SiteLayout, groupOf: (key:
     }
   }
   const compare = alphabetical ? (a: Member, b: Member) => byTitle(a.site, b.site) : newestMemberFirst
-  return layout.groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(compare) })).filter((g) => g.members.length > 0)
+  return groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(compare) })).filter((g) => g.members.length > 0)
 }
 
 /**
@@ -147,23 +147,30 @@ export function Sites({
   const dropping = useAction()
   const [naming, setNaming] = useState<string | null>(null)
   // Moving between drop targets should only change the highlight, never re-sort the lists.
-  const groupOf = useMemo(() => shownGroups(sites, layout), [sites, layout])
+  const groupOf = useMemo(() => shownGroups(sites, layout.groupOf), [sites, layout.groupOf])
   const drag = useSiteDrag({ ...groups, groupOf, run: dropping.run, onGrouped: (g) => setNaming(g.id) })
-  const grouped = useMemo(() => new Set(Object.keys(layout.groupOf).filter((key) => groupOf(key) !== null)), [layout, groupOf])
+  const grouped = useMemo(() => new Set(Object.keys(layout.groupOf).filter((key) => groupOf(key) !== null)), [layout.groupOf, groupOf])
+  const pinned = useMemo(() => new Set(layout.pinned), [layout.pinned])
+  const hasPins = pinned.size > 0
+  const resolvePins = useMemo(() => sites && hasPins ? sitePinIndex(sites) : null, [sites, hasPins])
+  const shortcuts = useMemo(() => resolvePins?.(pinned, host) ?? [], [resolvePins, pinned, host])
   // A row drags as its site (by the key its group holds it by); one in no group also takes a dragged site, to make a
   // group of the two; one in a group offers Remove from group.
-  const rowDrag = (key: string) => {
+  const rowActions = (key: string, pinKey = key) => {
     if (!canGroup) return {}
     const group = groupOf(key)
-    return group === null
-      ? { drag: drag.source(key), drop: drag.item(key) }
-      : { drag: drag.source(key), onLeave: () => groups.leave(key) }
+    return {
+      pinned: pinned.has(pinKey),
+      onPin: isSiteKey(pinKey) ? (value: boolean) => groups.pin(pinKey, value) : undefined,
+      drag: drag.source(key),
+      ...(group === null ? { drop: drag.item(key) } : { onLeave: () => groups.leave(key) }),
+    }
   }
   // A section takes a grouped site dropped on it, out of its group.
   const sectionDrop = (id: string) => (canGroup ? drag.section(id) : undefined)
   // Change address for a group's collection sites (each collection's own section has its own).
   const address = useChangeAddress(onChangeAddress, pageRef, (key) => sites?.collections.find((c) => c.key === key))
-  const shownGroupList = useMemo(() => groupMembers(sites, layout, groupOf, host, alphabetical), [sites, layout, groupOf, host, alphabetical])
+  const shownGroupList = useMemo(() => groupMembers(sites, layout.groups, groupOf, host, alphabetical), [sites, layout.groups, groupOf, host, alphabetical])
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
   const shown = useMemo(() => {
@@ -226,6 +233,16 @@ export function Sites({
           {host === null ? 'No published sites yet.' : `No published sites from ${HOST[host]}.`}
         </Text>
       )}
+      {shortcuts.length > 0 && (
+        <section aria-label="Pinned sites" className={styles.section}>
+          <ColumnHead className={styles.sectionHead} icon={<Pin size={14} aria-hidden />} label="Pinned" count={shortcuts.length} />
+          <ul className={styles.shortcuts}>
+            {shortcuts.map(site => (
+              <SiteShortcut key={site.pinKey} site={site} onOpen={onOpen} onPin={groups.pin} />
+            ))}
+          </ul>
+        </section>
+      )}
       {shownGroupList.map(({ group, members }) => (
         <GroupSection
           className={styles.section} headingClassName={styles.sectionHead}
@@ -241,7 +258,7 @@ export function Sites({
           <ul className={styles.rows} aria-label={`Sites in ${group.label}`}>
             {members.map((m) =>
               m.kind === 'source' ? (
-                <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(m.key)} />
+                <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowActions(m.key)} />
               ) : (
                 <CollectionRow
                   key={m.site.key}
@@ -251,7 +268,7 @@ export function Sites({
                   onOpen={onOpen}
                   onChangeTitle={onChangeTitle}
                   onChangeAddress={() => address.open(m.site, m.collection)}
-                  {...rowDrag(m.key)}
+                  {...rowActions(m.key, collectionPinKey(m.collection, m.site))}
                 />
               ),
             )}
@@ -269,7 +286,7 @@ export function Sites({
           onChangeAddress={onChangeAddress}
           reveal={focus?.key}
           grouped={grouped}
-          rowDrag={(site) => rowDrag(siteGroupKey(c, site))}
+          rowActions={(site) => rowActions(siteGroupKey(c, site), collectionPinKey(c, site))}
           drop={sectionDrop(c.key)}
         />
       ))}
@@ -316,7 +333,7 @@ export function Sites({
                 </li>
               )}
               {rows.map((site) => (
-                <SiteRow key={site.key} site={site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowDrag(site.key)} />
+                <SiteRow key={site.key} site={site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowActions(site.key)} />
               ))}
               {problems.map((p) => (
                 <li key={p.source} className={styles.problem}>
@@ -331,5 +348,21 @@ export function Sites({
       })}
       {address.dialog}
     </div>
+  )
+}
+
+/** A direct link above the lists. The full row stays in its group or collection for editing and search. */
+function SiteShortcut({ site, onOpen, onPin }: { site: SitePin; onOpen: SitesProps['onOpen']; onPin: SitesProps['groups']['pin'] }) {
+  const { run, busy, error } = useAction()
+  return (
+    <li className={styles.shortcut}>
+      <button type="button" className={styles.link} title={site.url} aria-label={`Open pinned site ${site.title}`}
+        disabled={busy} onClick={() => void run(() => onOpen(site.key))}>
+        <Text variant="body-emphasis-sm" as="span" className={styles.clip}>{site.title}</Text>
+        <Text variant="body-xs" tone="tertiary" as="span" className={styles.clip}>{shownAddress(site.url)}</Text>
+      </button>
+      <PinButton title={`shortcut to ${site.title}`} pinned disabled={busy} onToggle={() => void run(() => onPin(site.pinKey, false))} />
+      {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
+    </li>
   )
 }

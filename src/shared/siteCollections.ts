@@ -57,6 +57,8 @@ export interface SiteCollection {
    * installations of one server in a CLI each take their key instead, so they never share it.
    */
   identity: string
+  /** Server identity before duplicate installations are distinguished for grouping. */
+  serverIdentity?: string
   label: string
   /** The CLI whose sign-in makes the calls. */
   via: SiteCli

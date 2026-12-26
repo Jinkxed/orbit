@@ -46,7 +46,7 @@ function renderSites(props: Partial<SitesProps> = {}, openExternal = vi.fn()) {
     onChangeTitle: vi.fn(async () => {}),
     onChangeAddress: vi.fn(async () => {}),
     layout: EMPTY_SITE_LAYOUT,
-    groups: { group: vi.fn(), join: vi.fn(), leave: vi.fn(), renameGroup: vi.fn(), ungroup: vi.fn() },
+    groups: { pin: vi.fn(), group: vi.fn(), join: vi.fn(), leave: vi.fn(), renameGroup: vi.fn(), ungroup: vi.fn() },
     ...props,
   }
   const view = render(
@@ -176,7 +176,7 @@ describe('Sites', () => {
     fireEvent.click(within(outline).getByRole('button', { name: 'from Outline the board deck' }))
     expect(props.onGoTo).toHaveBeenLastCalledWith(fromRun)
     const orphan = within(region('Claude artifacts')).getByRole('listitem', { name: 'Orphan' })
-    expect(within(orphan).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Copy link to Orphan', 'Open Orphan'])
+    expect(within(orphan).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Pin Orphan', 'Copy link to Orphan', 'Open Orphan'])
   })
 
   it('the host filter narrows the page to that provider’s sources', () => {
@@ -420,6 +420,37 @@ describe('Sites: an agent CLI that could not be checked for site collections', (
 
 describe('the Sites tab in the app', () => {
   afterEach(() => localStorage.clear())
+
+  it('shares site pins with the menu and keeps shortcuts above the filtered, sortable lists', async () => {
+    const bridge = createFixtureBridge(sampleSeed())
+    const open = vi.spyOn(bridge.sites, 'open')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Sites' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Q4 launch microsite' }))
+    expect(await screen.findByRole('region', { name: 'Pinned sites' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Pin Customer onboarding guide' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Pricing tier comparison' }))
+    const shortcuts = () => within(region('Pinned sites'))
+    fireEvent.click(await shortcuts().findByRole('button', { name: 'Open pinned site Pricing tier comparison' }))
+    expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers')
+    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
+    expect(sectionNames()[0]).toBe('Pinned sites')
+    expect(shortcuts().getAllByRole('listitem')[0]).toHaveTextContent('Q4 launch microsite')
+    const filter = within(screen.getByRole('heading', { name: 'Sites' }).parentElement!)
+    fireEvent.click(filter.getByRole('button', { name: 'OpenAI only' }))
+    expect(shortcuts().queryByText('Q4 launch microsite')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pins' }))
+    const pin = await screen.findByRole('tab', { name: 'Q4 launch microsite' })
+    fireEvent.contextMenu(pin)
+    expect(screen.queryByRole('menuitem', { name: 'Move up' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }))
+    await waitFor(() => expect(pin).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Pins' }))
+    fireEvent.click(filter.getByRole('button', { name: 'OpenAI only' }))
+    expect(screen.getByRole('button', { name: 'Pin Q4 launch microsite' })).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(shortcuts().getByRole('button', { name: 'Unpin shortcut to Pricing tier comparison' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Pinned sites' })).toBeNull())
+  })
 
   it('opens from its tab with the sample, goes to a publishing session, and the host filter shows and narrows it', async () => {
     const bridge = createFixtureBridge(sampleSeed())

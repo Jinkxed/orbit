@@ -12,7 +12,7 @@ import { useInlineEdit } from '../state/useInlineEdit'
 import { ChangeAddress } from './ChangeAddress'
 import own from './Collections.module.css'
 import { byTitle } from './siteOrder'
-import { litClass, PublishedRow, type RowDrag } from './SiteRow'
+import { litClass, PublishedRow, type RowActions } from './SiteRow'
 import styles from './Sites.module.css'
 
 export interface CollectionSectionProps {
@@ -29,8 +29,8 @@ export interface CollectionSectionProps {
   reveal?: string | null
   /** Sites listed in one of Chad's groups instead, by siteGroupKey: left out here. */
   grouped?: ReadonlySet<string>
-  /** A row's part in grouping sites (useSiteDrag). */
-  rowDrag?(site: CollectionSite): RowDrag
+  /** Grouping and pinning actions for this site. */
+  rowActions?(site: CollectionSite): RowActions
   /** Makes the section a drop target: a grouped site dropped on it leaves its group. */
   drop?: DropSpot
 }
@@ -57,7 +57,7 @@ function headNote(c: SiteCollection, now: number): string {
  * in one of Chad's groups. A collection that could not be read says why in its rows' place, above the list it kept.
  * Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, alphabetical = false, grouped, rowDrag, drop }: CollectionSectionProps) {
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, alphabetical = false, grouped, rowActions, drop }: CollectionSectionProps) {
   const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
   const listed = useMemo(() => grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites, [c, grouped])
   // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
@@ -115,7 +115,7 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
             onOpen={onOpen}
             onChangeTitle={onChangeTitle}
             onChangeAddress={() => address.open(site, c)}
-            {...rowDrag?.(site)}
+            {...rowActions?.(site)}
           />
         ))}
       </ul>
@@ -166,9 +166,8 @@ export function CollectionRow({
   onOpen,
   onChangeTitle,
   onChangeAddress,
-  drag,
-  drop,
   onLeave,
+  ...actions
 }: {
   site: CollectionSite
   collection: SiteCollection
@@ -177,7 +176,7 @@ export function CollectionRow({
   onChangeTitle: CollectionSectionProps['onChangeTitle']
   /** Opens Change address for this site. */
   onChangeAddress(): void
-} & RowDrag) {
+} & RowActions) {
   const changing = useAction()
   const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(c.key, site.id, title)))
   const more = useDropdown<HTMLButtonElement>()
@@ -192,8 +191,7 @@ export function CollectionRow({
       site={site}
       now={now}
       onOpen={onOpen}
-      drag={drag}
-      drop={drop}
+      {...actions}
       editError={changing.error}
       editor={edit.editing ? <Input {...edit.inputProps} aria-label={`Title of ${site.title}`} /> : undefined}
       detail={owner && <span className={styles.clip} title={owner}>By <span>{owner}</span></span>}

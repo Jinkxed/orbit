@@ -89,6 +89,8 @@ describe('claudeArtifactsReader', () => {
         ],
       }),
     )
+    const shortcuts = await claudeArtifactsReader(db, () => { throw new Error('Unnecessary session lookup') }).read('pins')
+    expect(shortcuts.map(s => s.url)).toEqual([B, A])
     const sites = await claudeArtifactsReader(db, sessionOfIn(db)).read()
     expect(sites.map((s) => [s.key, s.provider, s.title, s.url, s.updatedAt])).toEqual([
       [`claude-artifacts:${B}`, 'claude', 'Artifact BBBBBBBBBBBBBBBBBBBBBB', B, new Date(T + 1).toISOString()],

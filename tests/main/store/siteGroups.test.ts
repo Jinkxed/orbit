@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
-import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, siteLayout, ungroupSites } from '../../../src/main/store/siteGroups'
+import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSitePinned, siteLayout, sitePinKeys, ungroupSites } from '../../../src/main/store/siteGroups'
 import { SITE_GROUP_MAX } from '../../../src/shared/siteGroups'
 
 let root: string
@@ -208,5 +208,28 @@ describe('layout', () => {
     // A row naming a dissolved group (which the store never leaves) still shows no group.
     db.prepare('INSERT INTO site_group_members (site_key, group_id) VALUES (?, ?)').run(E, gone.id)
     expect(siteLayout(db)).toEqual({ groups: [live], groupOf: { [A]: live.id, [B]: live.id } })
+  })
+})
+
+describe('site pins', () => {
+  it('persists unique pins in insertion order across reopening, independently of groups', () => {
+    const g = makeSiteGroup(db, [A, B], 'Launch')
+    setSitePinned(db, B, true)
+    setSitePinned(db, C, true)
+    setSitePinned(db, A, true)
+    setSitePinned(db, B, true)
+    expect(sitePinKeys(db)).toEqual([B, C, A])
+    expect(siteLayout(db)).toEqual({ groups: [g], groupOf: { [A]: g.id, [B]: g.id }, pinned: [B, C, A] })
+    setSitePinned(db, C, false)
+    setSitePinned(db, D, false)
+    setSitePinned(db, C, true)
+    ungroupSites(db, g.id)
+    db.close()
+    db = openDb(dbPath())
+    expect(siteLayout(db)).toEqual({ groups: [], groupOf: {}, pinned: [B, A, C] })
+
+    for (const key of [B, A, C]) setSitePinned(db, key, false)
+    expect(sitePinKeys(db)).toEqual([])
+    expect(siteLayout(db)).toEqual({ groups: [], groupOf: {} })
   })
 })

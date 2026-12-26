@@ -108,10 +108,12 @@ const withSite = (sites: McpSite[], site: McpSite): McpSite[] => [site, ...sites
 const views = (all: Known[]): SiteCollection[] => all.map((k) => view(k, all.some((o) => o !== k && o.identity === k.identity)))
 
 function view(k: Known, shared: boolean): SiteCollection {
+  const serverIdentity = `mcp-server:${k.identity.replace('\0', ':')}`
   return {
     key: k.key,
     // Its own prefix, so a server's identity never reads as some installation's key.
-    identity: shared ? k.key : `mcp-server:${k.identity.replace('\0', ':')}`,
+    identity: shared ? k.key : serverIdentity,
+    ...(shared && { serverIdentity }),
     label: k.label,
     via: k.cli,
     sites: k.sites.map((s) => ({ key: `${k.key}:${s.id}`, ...s })),

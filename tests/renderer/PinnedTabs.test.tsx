@@ -1,12 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
 import { App } from '../../src/renderer/App'
 import { Board } from '../../src/renderer/board/Board'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, sampleSites } from '../../src/renderer/fixtures/orbit.fixture'
 import { FLASH_MS } from '../../src/renderer/state/useFocusFlash'
 import { PinnedRow } from '../../src/renderer/tabs/PinnedRow'
 import { pinnedTabs } from '../../src/renderer/tabs/pinnedTabs'
+import { collectionPinKey } from '../../src/shared/siteGroups'
 import { childPinKey, pinnedOnBoard, sessionCardKey } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
@@ -97,6 +99,78 @@ const expectRowAboveMain = (list: HTMLElement) => {
 }
 
 describe('The pinned row in the app', () => {
+  it('opens saved sites from Home before visiting Sites and keeps them separate from card ordering', async () => {
+    const bridge = createFixtureBridge({
+      ...seed(['claude:s1']), sites: sampleSites(), siteLayout: { groups: [], groupOf: {}, pinned: ['chatgpt-sites:pricing-tiers'] },
+    })
+    const read = vi.spyOn(bridge.sites, 'pins')
+    const refresh = vi.spyOn(bridge.sites, 'refresh')
+    const open = vi.spyOn(bridge.sites, 'open')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('listitem', { name: 'Vendor review' })
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'p', metaKey: true })
+    const link = await screen.findByRole('tab', { name: 'Pricing tier comparison' })
+    const card = pinTab('Vendor review')
+    fireEvent.keyDown(card, { key: 'ArrowDown' })
+    expect(link).toHaveFocus()
+    expect(link).not.toHaveAttribute('draggable', 'true')
+    fireEvent.click(link)
+    await waitFor(() => expect(trigger()).toHaveAttribute('aria-expanded', 'false'))
+    expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers')
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    await shownView(bridge, 'board')
+  })
+
+  it('does not dismiss a reopened menu when an earlier Open finishes', async () => {
+    const bridge = createFixtureBridge({ sites: sampleSites() })
+    await bridge.sites.pin('chatgpt-sites:pricing-tiers', true)
+    const opening = deferred()
+    vi.spyOn(bridge.sites, 'open').mockReturnValueOnce(opening.promise)
+    render(<PinnedRow bridge={bridge} pins={[]} selected={null} onOpen={vi.fn()} onMove={vi.fn()} onUnpin={vi.fn()} />)
+    fireEvent.click(trigger())
+    fireEvent.click(await screen.findByRole('tab', { name: 'Pricing tier comparison' }))
+    fireEvent.click(trigger())
+    fireEvent.click(trigger())
+    const current = await screen.findByRole('tab', { name: 'Pricing tier comparison' })
+    await act(async () => opening.resolve())
+    expect(current).toHaveFocus()
+  })
+
+  it('reads sites once on opening, coalesces hidden changes and stops listening when closed', async () => {
+    const sites = sampleSites()
+    const collection = sites.collections[0]!
+    const bridge = createFixtureBridge({ sites })
+    const read = vi.spyOn(bridge.sites, 'pins')
+    render(<PinnedRow bridge={bridge} pins={[]} selected={null} onOpen={vi.fn()} onMove={vi.fn()} onUnpin={vi.fn()} />)
+    const key = 'chatgpt-sites:pricing-tiers'
+    await act(async () => bridge.sites.pin(key, true))
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(trigger())
+    expect(await screen.findByRole('tab', { name: 'Pricing tier comparison' })).toHaveFocus()
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => { await bridge.sites.group([key, 'mcp-server:fieldnotes:staff:fs1'], 'Docs') })
+    expect(read).toHaveBeenCalledTimes(1)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      await act(async () => {
+        await bridge.sites.pin(key, false)
+        await bridge.sites.pin(collectionPinKey(collection, collection.sites[0]!), true)
+      })
+      expect(read).toHaveBeenCalledTimes(1)
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(screen.getByRole('tab', { name: 'Renewal pricing one-pager' })).toHaveFocus()
+      fireEvent.click(trigger())
+      await act(async () => bridge.sites.pin(key, true))
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
   it.each(['top', 'left'] as const)(
     'the top navigation keeps only Home, Agents, Tasks, Sites and Shifts; pinned cards are the row tabs, in pin order (%s)',
     async (layout) => {
@@ -516,7 +590,7 @@ describe("the dot's pinned tab", () => {
   const dot = (over: Partial<OutsideRow> = {}) => session('pip', 'Pip', { provider: 'dot', cardKey: 'dot:room-pip', ...over })
   const layout: BoardLayout = { groups: [], groupOf: {}, pinned: ['claude:a', 'claude:pm', 'dot:room-pip'] }
   const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), dot()], NOW), layout)
-  const props = () => ({ pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
+  const props = () => ({ bridge: createFixtureBridge(), pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
 
   it('comes first though it was pinned last; the others keep their pin order', () => {
     expect(pins.map((t) => t.card.key)).toEqual(['dot:room-pip', 'claude:a', 'claude:pm'])
@@ -545,7 +619,7 @@ describe("the dot's pinned tab", () => {
 describe('PinnedRow', () => {
   const xray: BoardLayout = { groups: [{ id: 'x', label: 'Xray' }], groupOf: { 'claude:x1': 'x', 'claude:x2': 'x' }, pinned: ['claude:a', 'claude:pm', 'group:x'] }
   const pins = pinnedTabs(sessionFamilies([session('a', 'Alpha'), session('pm', 'Pricing model'), session('x1', 'Xray one'), session('x2', 'Xray two')], NOW), xray)
-  const props = () => ({ pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
+  const props = () => ({ bridge: createFixtureBridge(), pins, selected: null as string | null, onOpen: vi.fn(), onMove: vi.fn(), onUnpin: vi.fn() })
 
   it('a click opens a pinned tab by its card key', () => {
     const p = props()
@@ -754,12 +828,12 @@ describe('PinnedRow', () => {
     expect(mark().querySelector('.lucide-circle-dashed')).not.toBeNull()
   })
 
-  it('with no pins, the row still draws its end', () => {
+  it('with no pins, the row still draws its end', async () => {
     render(<PinnedRow {...props()} pins={[]} end={<input aria-label="End" />} />)
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'End' })).toBeInTheDocument()
     fireEvent.click(trigger())
-    expect(screen.getByText('No pins yet')).toBeInTheDocument()
+    expect(await screen.findByText('No pins yet')).toBeInTheDocument()
   })
 })
 

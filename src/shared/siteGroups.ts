@@ -4,6 +4,10 @@
  * site's siteGroupKey), from any source or collection; a site is in at most one group. Labels follow board groups' rules (checkGroupLabel, fitGroupLabel).
  */
 
+import type { CollectionSite, SiteCollection } from './siteCollections'
+import type { SiteList } from './sites'
+import type { Provider } from './types'
+
 export interface SiteGroup {
   id: string
   label: string
@@ -13,6 +17,43 @@ export interface SiteGroup {
 export interface SiteLayout {
   groups: SiteGroup[]
   groupOf: Record<string, string>
+  /** Stable site keys in pin order. Omitted when there are no pins. */
+  pinned?: string[]
+}
+
+export interface SitePin {
+  pinKey: string
+  /** The current key for sites.open, which can change when a collection switches CLI. */
+  key: string
+  title: string
+  url: string
+}
+
+/** Include the installation even when it is the only one today. A second install may publish the same ID.
+ * The same named installation can move between CLIs. JSON keeps opaque IDs distinct and on one line. */
+export function collectionPinKey(collection: SiteCollection, site: CollectionSite): string {
+  const installation = collection.key.replace(/^mcp:(claude|codex):/, '')
+  return JSON.stringify([collection.serverIdentity ?? collection.identity, installation, site.id])
+    .replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
+}
+
+/** Index once per listing. Opening the menu or changing pins then visits just the saved keys. */
+export function sitePinIndex({ sites, collections }: SiteList) {
+  const byKey = new Map<string, { site: { key: string; title: string; url: string | null }; provider: Provider }>()
+  for (const site of sites) byKey.set(site.key, { site, provider: site.provider })
+  for (const collection of collections) {
+    for (const site of collection.sites) byKey.set(collectionPinKey(collection, site), { site, provider: collection.via })
+  }
+  return (keys: Iterable<string>, host: Provider | null = null): SitePin[] => {
+    const pins: SitePin[] = []
+    for (const pinKey of keys) {
+      const row = byKey.get(pinKey)
+      if (!row || (host !== null && row.provider !== host)) continue
+      const { key, title, url } = row.site
+      if (url) pins.push({ pinKey, key, title, url })
+    }
+    return pins
+  }
 }
 
 /** Sites with no groups. */

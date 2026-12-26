@@ -11,7 +11,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadUpdate } from '../../src/shared/threadUpdates'
 import { GROUP_LABEL_MAX } from '../../src/shared/board'
-import { SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
+import { collectionPinKey, SITE_GROUP_MAX, SITE_KEY_MAX } from '../../src/shared/siteGroups'
+import type { SiteCollection } from '../../src/shared/siteCollections'
+import type { SiteCollectionsReader } from '../../src/main/sites/mcp/reader'
 import type { CliProvider, ForYouOp, RenameReach, SearchResults } from '../../src/shared/types'
 import { EMPTY_MESSAGE, UNREADABLE_FILE } from '../../src/shared/attachments'
 import type { ApprovalHookPaths } from '../../src/main/hooks/approvalHook'
@@ -2351,9 +2353,9 @@ describe('the Sites tab', () => {
   type SiteReader = import('../../src/main/sites/types').SiteReader
   const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }
   /** Registers the channels over a hub of `readers` (none: before the launch made it). */
-  const setup = (readers?: SiteReader[]) => {
+  const setup = (readers?: SiteReader[], collections?: SiteCollectionsReader) => {
     const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
-    const hub = readers && sitesHub(readers, { onChange: () => broadcast({ kind: 'sites' }) })
+    const hub = readers && sitesHub(readers, { onChange: () => broadcast({ kind: 'sites' }), collections })
     registerIpc(db, sup, NO_JOBS, { agents: AGENTS, sites: () => hub })
     return (channel: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(channel)!(renderer.event, ...args))
   }
@@ -2363,6 +2365,8 @@ describe('the Sites tab', () => {
     await expect(call('orbit:sites:list')).resolves.toEqual({ sites: [], problems: [], collections: [], collectionProblems: [] })
     await expect(call('orbit:sites:refresh')).resolves.toBeUndefined()
     await expect(call('orbit:sites:open', 'claude-artifacts:A')).rejects.toThrow('Sites are not read yet.')
+    await call('orbit:sites:pin', site.key, true)
+    await expect(call('orbit:sites:pins')).resolves.toEqual([])
   })
 
   it('refresh checks force, and open opens only the address main listed for the key', async () => {
@@ -2393,6 +2397,102 @@ describe('the Sites tab', () => {
   const X = 'claude-artifacts:A'
   const Y = 'chatgpt-sites:faq'
   const Z = 'collection:acme:site-1'
+
+  it('reads pins lazily from the held site list, without refreshing', async () => {
+    const other = { ...site, key: 'claude-artifacts:B', title: 'Notes', url: 'https://claude.ai/artifact/B' }
+    const read = vi.fn(async () => [site, other])
+    const refresh = vi.fn(async () => ({ changed: false, ok: true }))
+    const call = setup([{ id: 'claude-artifacts', read, refresh }])
+    const sent = vi.fn()
+    recordChange = sent
+
+    await expect(call('orbit:sites:pins')).resolves.toEqual([])
+    expect(read).not.toHaveBeenCalled()
+    await expect(call('orbit:sites:pin', site.key, true)).resolves.toBeUndefined()
+    await call('orbit:sites:pin', Y, true)
+    await call('orbit:sites:pin', other.key, true)
+    await expect(call('orbit:sites:layout')).resolves.toEqual({ groups: [], groupOf: {}, pinned: [site.key, Y, other.key] })
+    await call('orbit:sites:pin', other.key, true)
+    expect(sent.mock.calls).toEqual([site.key, Y, other.key].map(pinKey => [{ kind: 'siteGroups', pinKey }]))
+    expect(read).not.toHaveBeenCalled()
+    const expected = [
+      { pinKey: site.key, key: site.key, title: site.title, url: site.url },
+      { pinKey: other.key, key: other.key, title: other.title, url: other.url },
+    ]
+    await expect(call('orbit:sites:pins')).resolves.toEqual(expected)
+    await expect(call('orbit:sites:pins')).resolves.toEqual(expected)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    await call('orbit:sites:pin', site.key, false)
+    await expect(call('orbit:sites:pins')).resolves.toEqual(expected.slice(1))
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(sent).toHaveBeenLastCalledWith({ kind: 'siteGroups', pinKey: site.key })
+  })
+
+  it('keeps a collection pin when the CLI changes and resolves the current open key and address', async () => {
+    const { shell } = await import('electron')
+    const openExternal = vi.mocked(shell.openExternal)
+    openExternal.mockClear()
+    const collection: SiteCollection = {
+      key: 'mcp:claude:example:site',
+      identity: 'mcp-server:example:site',
+      label: 'Example sites',
+      via: 'claude',
+      sites: [],
+      error: null,
+      readAt: null,
+      hasMine: false,
+      canChangeTitle: false,
+      canChangeAddress: false,
+      addressBreaksLinks: false,
+    }
+    const page = {
+      id: 'docs', key: `${collection.key}:docs`, title: 'Docs', url: 'https://example.com/docs',
+      updatedAt: '2026-12-01T00:00:00Z', name: null, mine: null, owner: null,
+    }
+    const draft = { ...page, id: 'draft', key: `${collection.key}:draft`, url: null }
+    collection.sites = [page, draft]
+    const refresh = vi.fn(async () => ({ changed: true, ok: true }))
+    const call = setup([], {
+      read: () => [collection],
+      problems: () => [],
+      refresh,
+      changeTitle: async () => { throw new Error('Unexpected title change') },
+      changeAddress: async () => { throw new Error('Unexpected address change') },
+      dispose: async () => {},
+      savedAt: null,
+    })
+    const pinKey = collectionPinKey(collection, page)
+    const draftKey = collectionPinKey(collection, draft)
+    await call('orbit:sites:pin', draftKey, true)
+    await call('orbit:sites:pin', pinKey, true)
+    await expect(call('orbit:sites:pins')).resolves.toEqual([{ pinKey, key: page.key, title: page.title, url: page.url }])
+    expect(refresh).not.toHaveBeenCalled()
+
+    collection.key = 'mcp:codex:example:site'
+    collection.via = 'codex'
+    const current = { ...page, key: `${collection.key}:docs`, title: 'New docs', url: 'https://example.com/new-docs' }
+    collection.sites = [current]
+    await call('orbit:sites:refresh', true)
+    await expect(call('orbit:sites:pins')).resolves.toEqual([{ pinKey, key: current.key, title: current.title, url: current.url }])
+    await expect(call('orbit:sites:layout')).resolves.toEqual({ groups: [], groupOf: {}, pinned: [draftKey, pinKey] })
+    await call('orbit:sites:open', current.key)
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(current.url)
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(true)
+  })
+
+  it('refuses invalid pin keys and flags without writing or broadcasting', async () => {
+    await withSiteGroups(async (call, sent) => {
+      for (const key of [undefined, 7, '', 'two\nlines', 'x'.repeat(SITE_KEY_MAX + 1)]) {
+        await expect(call('orbit:sites:pin', key, true)).rejects.toThrow('Invalid site')
+      }
+      for (const pinned of [undefined, null, 0, 'true']) {
+        await expect(call('orbit:sites:pin', X, pinned)).rejects.toThrow('Invalid pinned')
+      }
+      await expect(call('orbit:sites:layout')).resolves.toEqual({ groups: [], groupOf: {} })
+      expect(sent).toEqual([])
+    })
+  })
 
   it('groups, joins, leaves, renames and ungroups sites before any are read, telling the windows after each write', async () => {
     await withSiteGroups(async (call, sent) => {

@@ -102,8 +102,8 @@ export type ChangeEvent =
   | { kind: 'managed-request'; runId: string }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
   | { kind: 'sites' }
-  /** Chad's groups of sites changed (sites.layout); the list itself did not. */
-  | { kind: 'siteGroups' }
+  /** The local Sites layout changed. Group edits leave the Pins menu alone. */
+  | { kind: 'siteGroups'; pinKey?: string }
   /** A provider's phone connection changed (remote control turned on or off, connected, lost); remoteControl.status() reads it. */
   | { kind: 'remoteControl'; provider: RemoteControlProvider }
   /** The ChatGPT dot's state changed (found, lost, live or polling, failed); dot.status() reads it. */

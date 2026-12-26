@@ -674,6 +674,12 @@ CREATE TABLE IF NOT EXISTS site_group_members (
 );
 CREATE INDEX IF NOT EXISTS idx_site_group_members_group ON site_group_members(group_id);
 
+-- One row per pinned site, by stable source or installation key. SQLite assigns the position on insert.
+CREATE TABLE IF NOT EXISTS site_pins (
+  position INTEGER PRIMARY KEY,
+  site_key TEXT NOT NULL UNIQUE
+);
+
 -- Messages Orbit holds for a run (kind 'run', key the run id) or an outside session not yet filed (kind 'outside', key its
 -- id) until they may go: behind a slash command, or until the session is quiet where it runs. A row goes once the run
 -- records its message, or once it is sent or dropped; what is left at a launch goes out then (outbox.ts).

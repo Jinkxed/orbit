@@ -81,7 +81,7 @@ import { STANDING_REFRESH_AFTER_MS } from '../../shared/standing'
 import type { AgentRun, StandingAgent, StandingList, StandingSourceId } from '../../shared/standing'
 import { SITE_SOURCES, SITES_REFRESH_AFTER_MS } from '../../shared/sites'
 import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
-import { isSiteKey, SITE_GROUP_MAX } from '../../shared/siteGroups'
+import { isSiteKey, sitePinIndex, SITE_GROUP_MAX } from '../../shared/siteGroups'
 import type { SiteGroup, SiteLayout } from '../../shared/siteGroups'
 import type { CollectionSite, SiteCollection } from '../../shared/siteCollections'
 import type {
@@ -406,6 +406,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   /** Chad's site groups, kept like main's site_groups and site_group_members (a dissolved group's id is remembered). */
   const siteGroups: SiteGroup[] = clone(seed.siteLayout?.groups ?? [])
   const siteGroupOf = new Map(Object.entries(seed.siteLayout?.groupOf ?? {}))
+  const sitePinKeys = new Set(seed.siteLayout?.pinned)
   const dissolvedSiteGroups = new Set<string>()
   const siteGroup = (id: string) => {
     const g = siteGroups.find((x) => x.id === id)
@@ -1887,7 +1888,20 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
           }),
         )
       },
-      layout: async () => clone({ groups: siteGroups, groupOf: Object.fromEntries(siteGroupOf) }),
+      layout: async () => clone({
+        groups: siteGroups,
+        groupOf: Object.fromEntries(siteGroupOf),
+        ...(sitePinKeys.size ? { pinned: [...sitePinKeys] } : {}),
+      }),
+      pin: async (key, pinned) => {
+        if (typeof pinned !== 'boolean') throw new Error('Invalid pinned')
+        checkSiteKey(key)
+        if (sitePinKeys.has(key) === pinned) return
+        if (pinned) sitePinKeys.add(key)
+        else sitePinKeys.delete(key)
+        emit({ kind: 'siteGroups', pinKey: key })
+      },
+      pins: async () => sitePinIndex(sites)(sitePinKeys),
       // Like main: at least two distinct site keys, each leaving its old group.
       group: async (siteKeys, label) => {
         if (!Array.isArray(siteKeys) || siteKeys.length > SITE_GROUP_MAX) throw new Error('Invalid sites')

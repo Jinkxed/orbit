@@ -213,3 +213,44 @@
 .row[draggable='true'] {
   cursor: grab;
 }
+
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: var(--gap-md);
+  list-style: none;
+  margin: var(--padding-md) 0 0;
+  padding: 0;
+}
+
+.shortcut {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-right: var(--padding-sm);
+  border: var(--border-width-thin) solid var(--border-primary);
+  border-radius: var(--border-radius-sm);
+}
+
+.shortcut [role='alert'] {
+  grid-column: 1 / -1;
+  padding: var(--padding-sm);
+}
+
+.shortcut:is(:hover, :focus-within) {
+  background: var(--bg-interactive-ghost-hover);
+}
+
+.link {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  gap: var(--gap-xs);
+  padding: var(--padding-lg);
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--fg-primary);
+  cursor: pointer;
+}
