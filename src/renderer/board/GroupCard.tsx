@@ -10,6 +10,7 @@ import { familyOpens, rowTitle } from '../../shared/outside'
 import type { SessionFamily } from '../../shared/outside'
 import { formatAgo } from '../../shared/status'
 import type { OutsideRow } from '../../shared/types'
+import { sessionMenuId } from './boardCards'
 import { COLUMN_LOOK, placementLook } from './look'
 import { LinkActions } from '../links/LinkActions'
 import { useAction } from '../state/useAction'
@@ -229,7 +230,7 @@ function MemberRow({
       }
       below={
         open && children.length > 0 && (
-          <ul aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
+          <ul data-parent-menu={sessionMenuId(row.cardKey)} aria-label={`Side sessions of ${line}`} className={`${sideStyles.list} ${sideStyles.nested}`}>
             <SideRows rows={children} lastId={lastId} now={now} busy={busy} onView={onView} onOpen={onOpen} onSetDone={onSetDone} sessionExtensions={sessionExtensions} />
           </ul>
         )

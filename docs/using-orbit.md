@@ -11,7 +11,7 @@ See the [README](../README.md#install) for installation and the [feature table](
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.
 - Press **⌘K** or click the magnifying glass in the top bar to find sessions, tasks, sites and agents. Click a result heading to search just that category, or start with the search icon on Tasks or Agents. Use the arrow keys and Return to open a result. Press Escape to close search.
 - Search from the session panel to find the parent, its side sessions and the subagents listed there. Click the folder name under a session title to find sessions with the same primary folder. Remove the scope with **×** or choose **Search all of Orbit** to keep your query and look everywhere.
-- On a session card, use **•••** to rename it or open it in its provider’s app when available. The provider mark before the folder shows the estimated cost on hover when usage is available.
+- On a session card, use **⋮** to rename the session or open it in its provider’s app when available. Once the session has a provider ID, the menu also offers **Copy session link** and **Linked work**. The provider mark before the folder shows the estimated cost on hover when usage is available.
 - Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
@@ -110,7 +110,7 @@ available version. To add a plugin directly, choose **Add from GitHub** and past
 `orbit-plugin.zip` asset. Choose **Review release** for public downloads or **Review with GitHub CLI** for a
 private release you can access. Check the publisher, repository, plugin ID, version, tab and Home action.
 
-On Home, open a session’s **•••** menu to use a plugin action such as **Link to Linear**. For a grouped
+On Home, open a session’s **⋮** menu to use a plugin action such as **Link to Linear**. For a grouped
 session or side session, expand the group or parent and use the menu on that session’s row. Linked issues
 and project labels stay visible on the card.
 

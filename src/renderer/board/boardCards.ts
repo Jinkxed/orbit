@@ -1,6 +1,7 @@
 import type { BoardCard } from '../../shared/board'
 import type { BoardColumn } from '../../shared/outside'
 
+export const sessionMenuId = (cardKey: string) => `session-actions-${cardKey}`
 export const cardSelector = ({ cardKey }: { cardKey: string }) => `[data-card-key="${CSS.escape(cardKey)}"]`
 
 /** Partition once for the four columns. Focus uses a card key, while a run can

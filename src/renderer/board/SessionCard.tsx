@@ -1,10 +1,8 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
-import { Button, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
-import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers, Pencil } from 'lucide-react'
+import { Button, DropdownMenu, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
+import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers } from 'lucide-react'
 import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref, RefObject } from 'react'
-import { parseCardKey } from '../../shared/board'
-import { orbitUrl } from '../../shared/orbitLinks'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -13,17 +11,20 @@ import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
-import { LinkActions } from '../links/LinkActions'
+import { rowUrl } from '../links/directory'
+import { showLinks } from '../links/LinkActions'
 import { MoreMenu, type MenuItem } from '../MenuList'
 import { sameData } from '../state/shareRows'
 import { useAction } from '../state/useAction'
+import { useCopy } from '../state/useCopy'
 import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import { CardSignals } from '../state/signals'
 import { useSideList, type SideFilter, type SideVisits } from './sideVisits'
 import sideStyles from './sideSessions.module.css'
-import { HOST, HostBadge, HostMark, OrbitManagedMark, WorktreeBadge } from './brands'
+import { sessionMenuId } from './boardCards'
+import { HOST, HostBadge, OrbitManagedMark, WorktreeBadge } from './brands'
 import { folderSummary } from './folders'
 import { COLUMN_LOOK, placementLook } from './look'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, StatusIcon, type ApproveAction } from './status'
@@ -255,7 +256,7 @@ const CardView = memo(function CardView({
   const { run, busy, error } = useAction()
   // The dot always leads its column and cannot be pinned or marked done.
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
-  const link = sessionLinkForRow(row)
+  const link = rowUrl(row)
   const line = rowTitle(row)
   const folders = row.folder ? folderSummary(row.folder, row.extraFolders) : null
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
@@ -326,15 +327,15 @@ const CardView = memo(function CardView({
         )}
         {assistant && unseen && <Tag color="lilac" aria-hidden className={styles.newTag}>New</Tag>}
         <div className={styles.iconActions}>
-          {link && <LinkActions url={link} />}
           {!assistant && (
             <>
               <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
               <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
             </>
           )}
-          {(row.opensIn || onRename || sessionExtensions) && (
+          {(row.opensIn || onRename || link || sessionExtensions) && (
             <SessionMenu
+              link={link}
               title={line}
               titleButton={titleButton}
               row={row}
@@ -390,7 +391,7 @@ const CardView = memo(function CardView({
       </div>
       {waitingOn && <ReviewRow row={waitingOn} reason={reason} onOpen={onView} onApprove={onApprove} />}
       {family && visible && (
-        <ul {...trackFocus} aria-label="Side sessions" className={`${sideStyles.side} ${sideStyles.list}`}>
+        <ul {...trackFocus} data-parent-menu={sessionMenuId(row.cardKey)} aria-label="Side sessions" className={`${sideStyles.side} ${sideStyles.list}`}>
           <SideRows
             rows={visible}
             lastId={lastId}
@@ -603,7 +604,7 @@ export function SessionRow({
   const step = liveTurn(placement, [{ row, placement: ownPlacement }])
   const time = step ? <TurnTimer {...step} /> : formatAgo(at, now)
   const titleButton = useRef<HTMLButtonElement>(null)
-  const link = sessionLinkForRow(row)
+  const link = rowUrl(row)
   const hasActions = !!actions || !!sessionExtensions || !!link
   const out = app && (
     <HoverTooltip content={`Open in ${app}`} focusable={false} className={hasActions ? undefined : styles.outWrap}>
@@ -636,8 +637,7 @@ export function SessionRow({
           <div className={sideStyles.actions}>
             {out}
             {actions}
-            {link && <LinkActions url={link} />}
-            {sessionExtensions && <SessionMenu title={line} titleButton={titleButton} row={row} sessionExtensions={sessionExtensions} disabled={busy} />}
+            {(link || sessionExtensions) && <SessionMenu link={link} title={line} titleButton={titleButton} row={row} sessionExtensions={sessionExtensions} disabled={busy} />}
           </div>
         ) : (
           out
@@ -685,13 +685,9 @@ function ReviewRow({ row, reason, onOpen, onApprove }: {
   )
 }
 
-function sessionLinkForRow(row: OutsideRow): string | null {
-  const key = parseCardKey(row.cardKey)
-  return key?.kind === 'session' ? orbitUrl({ kind: 'session', provider: key.provider, ref: key.nativeRef }) : null
-}
-
 /** Full cards and compact rows share a menu for actions on this particular session. */
-function SessionMenu({ title, titleButton, row, sessionExtensions, disabled, onOpen, onRename }: {
+function SessionMenu({ title, titleButton, row, link, sessionExtensions, disabled, onOpen, onRename }: {
+  link: string | null
   title: string
   titleButton: RefObject<HTMLButtonElement | null>
   row: OutsideRow
@@ -701,6 +697,10 @@ function SessionMenu({ title, titleButton, row, sessionExtensions, disabled, onO
   onRename?: () => void
 }) {
   const dropdown = useDropdown()
+  const { copied, copy, reset } = useCopy(link ?? '', 2000)
+  useLayoutEffect(() => {
+    if (dropdown.open) reset()
+  }, [dropdown.open, reset])
   // Removing the last action can remove the focused menu and its trigger together.
   const { rootRef } = dropdown
   useLayoutEffect(() => {
@@ -711,29 +711,32 @@ function SessionMenu({ title, titleButton, row, sessionExtensions, disabled, onO
   }, [rootRef, titleButton])
   // Compact rows already have an out-arrow. Close if a link or plugin change would retarget Enter.
   const app = onOpen && row.opensIn
-  const actions = `${app}:${!!onRename}:${sessionExtensions?.menuKey}`
+  const actions = `${app}:${!!onRename}:${link}:${sessionExtensions?.menuKey}`
   const previous = useRef(actions)
   useLayoutEffect(() => {
     if (previous.current !== actions && dropdown.open) dropdown.close()
     previous.current = actions
   }, [actions, dropdown.open, dropdown.close])
   const items: MenuItem[] = []
-  if (app && onOpen) {
-    const label = `Open in ${PROVIDER_LABEL[app]}`
-    items.push({
-      label, disabled, onSelect: onOpen,
-      content: <span className={styles.menuItem}><HostMark provider={app} />{label}<ArrowUpRight size={13} aria-hidden /></span>,
-    })
+  if (dropdown.open) {
+    if (app && onOpen) items.push({ label: `Open in ${PROVIDER_LABEL[app]}`, disabled, onSelect: onOpen })
+    if (onRename) items.push({ label: 'Rename', disabled, onSelect: onRename })
+    if (link) {
+      items.push({ label: 'Copy session link', onSelect: copy })
+      items.push({ label: 'Linked work', onSelect: () => showLinks({ url: link }) })
+    }
+    if (sessionExtensions) items.push(...sessionExtensions.items(row, disabled))
   }
-  if (onRename) {
-    items.push({
-      label: 'Rename', disabled, onSelect: onRename,
-      content: <span className={styles.menuItem}><Pencil size={13} aria-hidden />Rename</span>,
-    })
-  }
-  if (dropdown.open && sessionExtensions) items.push(...sessionExtensions.items(row, disabled))
   // MoreMenu keys its list by label. A generated title arriving must not reset the keyboard selection.
-  return <MoreMenu text={title} label="Session actions" items={items} dropdown={dropdown} />
+  return (
+    <MoreMenu compact triggerId={sessionMenuId(row.cardKey)} text={title} label="Session actions" items={items} dropdown={dropdown}
+      feedback={copied && (
+        <DropdownMenu className={styles.copyResult} role={copied === 'yes' ? 'status' : 'alert'}>
+          <Text variant="body-xs">{copied === 'yes' ? 'Link copied' : 'Could not copy link'}</Text>
+        </DropdownMenu>
+      )}
+    />
+  )
 }
 
 type SideGroups = Record<SideFilter, SessionFamily['children']>

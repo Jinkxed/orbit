@@ -1,4 +1,4 @@
-import { mockClipboard } from './helpers'
+import { broadcasts, mockClipboard, outsideRow } from './helpers'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
@@ -208,6 +208,31 @@ describe('Board sessions on the fixture bridge', () => {
     expect(await screen.findByText('Copied')).toBeVisible()
     expect(writeText).toHaveBeenCalledWith('claude --resume o7')
     expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
+  })
+
+  it.each(['card', 'side', 'grouped side'])('restores focus when a %s session moves columns during Linked work', async kind => {
+    const side = kind !== 'card'
+    const grouped = kind === 'grouped side'
+    const parent = outsideRow({ id: 'parent', title: 'Review' })
+    const row = outsideRow({ id: 'moving', title: 'Review notes', lastTurn: 'in_progress', parentId: side ? parent.id : null })
+    const other = outsideRow({ id: 'other', title: 'Other' })
+    const bridge = createFixtureBridge({ board: grouped ? {
+      groups: [{ id: 'g', label: 'Notes' }], groupOf: { [parent.cardKey]: 'g', [other.cardKey]: 'g' }, pinned: [],
+    } : undefined })
+    const fire = broadcasts(bridge)
+    bridge.outside.list = async () => [{ ...row }, parent, other]
+    render(<App bridge={bridge} />)
+    if (side) fireEvent.click(await screen.findByRole('button', { name: grouped ? '+1 side session' : '1 side session' }))
+    const name = 'More actions for Review notes'
+    const trigger = await screen.findByRole('button', { name })
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Linked work' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Linked work' })
+    row.lastTurn = 'completed'
+    await fire({ kind: 'outside', outsideIds: [row.id] })
+    expect(trigger).not.toBeInTheDocument()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.getByRole('button', { name: side ? 'More actions for Review' : name })).toHaveFocus())
   })
 
   it("a run's card marks done through the session calls, an outside card through the outside calls; each renames as its own kind", async () => {

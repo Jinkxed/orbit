@@ -251,10 +251,13 @@
   align-items: center;
 }
 
-.menuItem {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-md);
+.copyResult.copyResult {
+  left: auto;
+  right: 0;
+  padding: var(--padding-xs) var(--padding-sm);
+  border-radius: var(--border-radius-xs);
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .review {

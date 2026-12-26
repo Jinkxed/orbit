@@ -1,5 +1,5 @@
 import { Button, DropdownMenu, DropdownMenuList, HoverTooltip, MenuOption, type useDropdown } from '@orbit/design-system'
-import { MoreHorizontal } from 'lucide-react'
+import { MoreHorizontal, MoreVertical } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import dialogStyles from './dialog.module.css'
@@ -125,11 +125,17 @@ export function MoreMenu({
   label,
   items,
   dropdown,
+  triggerId,
+  compact = false,
+  feedback,
   className,
 }: {
   text: string
   label: string
   items: MenuItem[]
+  triggerId?: string
+  compact?: boolean
+  feedback?: ReactNode
   dropdown: ReturnType<typeof useDropdown<HTMLButtonElement>>
   className?: string
 }) {
@@ -140,10 +146,11 @@ export function MoreMenu({
       <HoverTooltip content="More" focusable={false}>
         <Button
           ref={triggerRef}
+          id={triggerId}
           hierarchy="ghost"
           size="xs"
           iconOnly
-          startIcon={<MoreHorizontal />}
+          startIcon={compact ? <MoreVertical /> : <MoreHorizontal />}
           className={styles.moreButton}
           aria-label={`More actions for ${text}`}
           aria-haspopup="menu"
@@ -151,8 +158,9 @@ export function MoreMenu({
           onClick={() => setOpen(!open)}
         />
       </HoverTooltip>
+      {!open && feedback}
       {/* Keyed by its label, so Move to's choices mount as a new menu that takes focus. */}
-      {open && <MenuList key={label} label={label} items={items} onClose={close} className={styles.menu} />}
+      {open && <MenuList key={label} label={label} items={items} onClose={close} className={compact ? `${styles.menu} ${styles.compact}` : styles.menu} />}
     </div>
   )
 }

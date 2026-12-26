@@ -49,6 +49,7 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const version = useRef(0)
+  const opener = useRef<{ button: HTMLElement; parentMenu?: string } | null>(null)
   const close = () => { version.current++; setPanel(undefined); setError(''); setBusy(false) }
 
   async function run(action: (api: LinkAPI, context: Directory) => Promise<(() => void) | undefined>) {
@@ -85,7 +86,14 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   })
   useEffect(() => {
     const follow = (e: Event) => void open((e as CustomEvent<string>).detail)
-    const inspect = (e: Event) => void show((e as CustomEvent<Address>).detail)
+    const inspect = (e: Event) => {
+      // Capture before loading. A session can change columns while its links are read.
+      const button = document.activeElement
+      opener.current = button instanceof HTMLElement
+        ? { button, parentMenu: button.closest<HTMLElement>('[data-parent-menu]')?.dataset.parentMenu }
+        : null
+      void show((e as CustomEvent<Address>).detail)
+    }
     window.addEventListener(CANCEL_LINK, close)
     window.addEventListener(OPEN_LINK, follow)
     window.addEventListener(SHOW_LINKS, inspect)
@@ -121,7 +129,18 @@ export function LinkHost({ data, navigate }: { data: Directory; navigate(item: C
   return <Dialog.Root open onOpenChange={v => { if (!v) close() }}>
     <DialogPortal>
       <Dialog.Overlay className={styles.overlay} />
-      <Dialog.Content className={styles.panel} aria-describedby={undefined}>
+      <Dialog.Content className={styles.panel} aria-describedby={undefined}
+        onCloseAutoFocus={() => {
+          const origin = opener.current
+          opener.current = null
+          if (!origin || document.activeElement !== document.body) return
+          const { button, parentMenu } = origin
+          // A side session may be folded away on the new card. Return to the parent menu then.
+          const target = button.isConnected ? button : document.getElementById(button.id)
+          if (target) target.focus()
+          else if (parentMenu) document.getElementById(parentMenu)?.focus()
+        }}
+      >
         <div className={styles.bar}>
           <Dialog.Title>Linked work</Dialog.Title>
           <Dialog.Close aria-label="Close linked work"><X size={16}/></Dialog.Close>

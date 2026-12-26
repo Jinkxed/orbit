@@ -1,5 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
+import { mockClipboard } from './helpers'
 import { useCopy } from '../../src/renderer/state/useCopy'
 
 describe('useCopy', () => {
@@ -14,6 +16,16 @@ describe('useCopy', () => {
     await waitFor(() => expect(result.current.copied).toBe('yes'))
     expect(writeText).toHaveBeenCalledWith('https://old.example.test/')
     rerender({ text: 'https://new.example.test/' })
+    expect(result.current.copied).toBeNull()
+  })
+
+  it('ignores a late clipboard result after the menu resets feedback', async () => {
+    const pending = deferred()
+    mockClipboard().writeText.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useCopy('link'))
+    act(() => result.current.copy())
+    act(() => result.current.reset())
+    await act(async () => pending.resolve())
     expect(result.current.copied).toBeNull()
   })
 

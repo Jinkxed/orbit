@@ -6,6 +6,7 @@ import { pluginKey, type InstalledPlugin } from '../../src/shared/plugins/instal
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { flushSync } from 'react-dom'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { SHOW_LINKS } from '../../src/renderer/links/LinkActions'
 import { trackPointerFocus } from '../../src/renderer/pointerFocus'
 import { App } from '../../src/renderer/App'
 import { SideVisits } from '../../src/renderer/board/sideVisits'
@@ -19,7 +20,7 @@ import { sessionFamilies } from '../../src/shared/outside'
 import type { BoardGroup, BoardLayout, OutsideRow, SessionStep } from '../../src/shared/types'
 import * as signals from '../../src/renderer/state/signals'
 import * as cost from '../../src/shared/cost'
-import { broadcasts, dt, memorySettings, outsideRow } from './helpers'
+import { broadcasts, dt, memorySettings, mockClipboard, outsideRow } from './helpers'
 import { fakeJobs } from '../fakeJobs'
 
 type BoardOfProps = Omit<BoardProps, 'families'> & { outside?: OutsideRow[] }
@@ -497,6 +498,7 @@ describe('Board tracks outside sessions', () => {
     const rows = [
       session({ id: 'app', firstMessage: 'In Claude desktop' }),
       session({ id: 'cx', provider: 'codex', firstMessage: 'In Codex', opensIn: 'codex' }),
+      session({ id: 'starting', kind: 'run', cardKey: 'run:starting', title: 'Starting', opensIn: null }),
       session({ id: 'term', firstMessage: 'In a terminal', opensIn: null, resumeCommand: 'claude --resume 1234' }),
     ]
     render(<BoardOf now={NOW} onOpenOutside={onOpenOutside} onViewSession={onViewSession} outside={rows} />)
@@ -514,8 +516,10 @@ describe('Board tracks outside sessions', () => {
     }
     await waitFor(() => expect(vi.mocked(onOpenOutside).mock.calls).toEqual([['app'], ['cx']]))
     expect(onViewSession).toHaveBeenCalledTimes(2)
-    // No app and no rename handler means no empty menu.
-    expect(within(screen.getByRole('listitem', { name: 'In a terminal' })).queryByRole('button', { name: /More actions/ })).toBeNull()
+    const terminal = cardMenu(screen.getByRole('listitem', { name: 'In a terminal' }))
+    expect(terminal.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy session link', 'Linked work'])
+    // No app, session ID or rename handler means no empty menu.
+    expect(within(screen.getByRole('listitem', { name: 'Starting' })).queryByRole('button', { name: /More actions/ })).toBeNull()
     for (const b of screen.getAllByRole('button')) expect(b.querySelector('button')).toBeNull()
   })
 
@@ -810,8 +814,59 @@ describe('Board tracks outside sessions', () => {
     expect(screen.getByRole('textbox', { name: 'Session name' })).toHaveValue('Project notes')
   })
 
-  it('a session without a provider app link still offers Rename alone', () => {
-    setup({ outside: [session({ id: 'g', provider: 'gemini', opensIn: null, title: 'Notes' })] })
+  it('copies the native link straight from a text-only menu and keeps Linked work on the same session', async () => {
+    const { writeText } = mockClipboard()
+    const inspect = vi.fn()
+    window.addEventListener(SHOW_LINKS, inspect)
+    onTestFinished(() => window.removeEventListener(SHOW_LINKS, inspect))
+    setup({ outside: [session({ id: 'local', title: 'Notes', provider: 'codex', opensIn: 'codex', cardKey: 'codex:native-id' })] })
+    const card = screen.getByRole('listitem', { name: 'Notes' })
+    const trigger = within(card).getByRole('button', { name: 'More actions for Notes' })
+    expect(trigger.querySelector('.lucide-ellipsis-vertical')).not.toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Linked work' })).toBeNull()
+    const menu = cardMenu(card)
+    expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Open in Codex', 'Rename', 'Copy session link', 'Linked work'])
+    expect(screen.getByRole('menu').querySelector('svg')).toBeNull()
+    fireEvent.click(menu.getByRole('menuitem', { name: 'Copy session link' }))
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('orbit://session/codex/native-id')
+    expect(inspect).not.toHaveBeenCalled()
+    expect(await within(card).findByText('Link copied')).toBeVisible()
+    expect(trigger).toHaveFocus()
+    fireEvent.click(cardMenu(card).getByRole('menuitem', { name: 'Linked work' }))
+    expect(within(card).queryByText('Link copied')).toBeNull()
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { url: 'orbit://session/codex/native-id' } }))
+  })
+
+  it('offers link actions on a side session without plugins and reports a failed copy', async () => {
+    const { writeText } = mockClipboard()
+    writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    setup({ outside: [session({ id: 'p', title: 'Parent' }), session({ id: 'c', title: 'Child', parentId: 'p' })] })
+    fireEvent.click(screen.getByRole('button', { name: '1 side session' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Child' }))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Enter' })
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('orbit://session/claude/c')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy link')
+  })
+
+  it('closes the side menu when a native link arrives ahead of the highlighted plugin action', () => {
+    const parent = session({ id: 'p', title: 'Parent' })
+    const child = session({ kind: 'run', id: 'c', title: 'Child', parentId: 'p', opensIn: null })
+    const sessionExtensions = { menuKey: 'test', items: () => [{ label: 'Inspect', onSelect: vi.fn() }], labels: () => null }
+    const board = (cardKey: string) => <BoardOf now={NOW} outside={[parent, { ...child, cardKey }]} sessionExtensions={sessionExtensions} />
+    const view = render(board('run:c'))
+    fireEvent.click(screen.getByRole('button', { name: '1 side session' }))
+    const trigger = screen.getByRole('button', { name: 'More actions for Child' })
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menuitem', { name: 'Inspect' })).toHaveAttribute('data-active')
+    view.rerender(board('claude:native'))
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(trigger).toHaveFocus()
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menuitem', { name: 'Copy session link' })).toBeVisible()
+  })
+
+  it('a run without a provider app or session link still offers Rename alone', () => {
+    setup({ outside: [session({ id: 'g', kind: 'run', cardKey: 'run:g', provider: 'gemini', opensIn: null, title: 'Notes' })] })
     const menu = cardMenu(screen.getByRole('listitem', { name: 'Notes' }))
     expect(menu.getAllByRole('menuitem')).toHaveLength(1)
     expect(menu.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument()
@@ -1796,9 +1851,17 @@ describe('Board card tools: pin and group', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions for Alpha' }))
     expect(screen.getByRole('menu')).toHaveFocus()
     view.rerender(<BoardOf {...props} />)
-    expect(screen.getByRole('button', { name: 'Open Alpha' })).toHaveFocus()
-    expect(screen.queryByRole('button', { name: 'More actions for Alpha' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'More actions for Alpha' })).toHaveFocus()
+    expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.queryByText('ABC-21 · Active')).toBeNull()
+    // A run without a session ID loses its entire menu when the plugin goes away.
+    const starting = [session('r', 'Starting', { kind: 'run', cardKey: 'run:r', opensIn: null })]
+    view.rerender(<BoardOf {...props} outside={starting} sessionExtensions={extensions} />)
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for Starting' }))
+    expect(screen.getByRole('menu')).toHaveFocus()
+    view.rerender(<BoardOf {...props} outside={starting} />)
+    expect(screen.getByRole('button', { name: 'Open Starting' })).toHaveFocus()
+    expect(screen.queryByRole('button', { name: 'More actions for Starting' })).toBeNull()
   })
 
   it('closes an open menu when the plugin behind a highlighted action changes', () => {
