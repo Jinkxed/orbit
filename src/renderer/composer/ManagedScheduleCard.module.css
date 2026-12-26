@@ -51,7 +51,8 @@
 }
 
 .dialog {
-  width: min(560px, calc(100vw - 2 * var(--padding-lg)));
+  width: 800px;
+  max-width: calc(100vw - 2 * var(--padding-lg));
   max-height: calc(100dvh - 2 * var(--padding-lg));
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -60,11 +61,44 @@
   box-shadow: 0 14px 48px var(--bg-underlay);
 }
 
-.dialogBody {
-  position: relative;
-  overflow: auto;
+.details {
   display: grid;
   gap: var(--padding-lg);
+  align-items: start;
+  min-width: 0;
+}
+
+@media (min-width: 960px) {
+  .dialog[data-wide] {
+    width: 1120px;
+  }
+
+  .details {
+    grid-template-columns: minmax(320px, 1fr) minmax(0, 2fr);
+    gap: var(--padding-2xl);
+  }
+
+  .details .instructions {
+    border-top: none;
+    padding-top: 0;
+    border-inline-start: 1px solid var(--border-divider);
+    padding-inline-start: var(--padding-2xl);
+  }
+}
+
+.dialogBody, .reviewBody {
+  position: relative;
+  display: grid;
+  gap: var(--padding-lg);
+  overflow: auto;
+}
+
+/* Keep the review and its controls in one scroll area when space is tight. */
+@media (max-height: 480px) {
+  .reviewBody { overflow: visible; }
+}
+
+.dialogBody {
   padding: var(--padding-xs);
   margin: calc(-1 * var(--padding-xs));
 }
@@ -148,4 +182,12 @@
 
 .footer {
   justify-content: end;
+}
+
+.footer > [role="alert"] {
+  position: relative;
+  flex-basis: 100%;
+  max-height: 20dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }

@@ -55,12 +55,14 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
 
   if (review) return (
     <>
-      <Text variant="body-emphasis-sm" as="h3">Review proposed settings</Text>
-      <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={review.timeZone} showAgent={false} />
+      <div className={styles.reviewBody}>
+        <Text variant="body-emphasis-sm" as="h3">Review proposed settings</Text>
+        <ManagedScheduleReview draft={draft} config={{ ...review.config, folder: review.project.folder }} timeZone={review.timeZone} showAgent={false} />
+      </div>
       {hasManagedSchedule(review.config) && <ScheduleApproval enabled={enable} disabled={unavailable}
         onChange={enableOverride => setForm({ ...form, enableOverride })} />}
-      {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
       <div className={styles.footer}>
+        {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
         <Button hierarchy="ghost" disabled={action.busy} onClick={() => setReview(null)} autoFocus>Back to editing</Button>
         <Button hierarchy="primary" disabled={unavailable || !!modelError} onClick={() => apply(() => api.configure(draft, token, review.config, review.project, { enable, timeZone: review.timeZone }))}>
           Approve revision {draft.revision}
@@ -98,54 +100,56 @@ export function ManagedScheduleEditor({ api, draft, state, readError, close, ope
         )}
       </div>
       {(error ?? state.error) && <Text variant="body-sm" tone="system-destructive" role="alert">{error ?? state.error}</Text>}
-      <div className={styles.fields}>
-        <div className={styles.field}>
-          <Text variant="body-emphasis-sm" as="span">Project folder</Text>
-          <Button className={styles.folder} startIcon={<FolderOpen />} title={form.folder || undefined}
-            aria-label={form.folder ? `Project folder: ${folderName(form.folder)}. Choose project folder` : 'Choose project folder'}
-            disabled={unavailable} onClick={() => void action.run(async () => {
-              const folder = await api.chooseFolder()
-              if (folder) setForm((prev) => ({ ...prev, folder }))
-            })}>
-            {form.folder ? folderName(form.folder) : 'Choose folder…'}
-          </Button>
-        </div>
-        <div className={styles.field}>
-          <Text variant="body-emphasis-sm" as="span">Model</Text>
-          <DropdownSelect name="Model" options={options} hierarchy="secondary" value={form.model}
-            disabled={unavailable || !state.models.length}
-            onValueChange={(model) => setForm((prev) => model === prev.model ? prev : { ...prev, model, effort: null })} />
-        </div>
-        {selected && (selected.efforts.length > 0 || form.effort !== null) && (
+      <div className={styles.details}>
+        <div className={styles.fields}>
           <div className={styles.field}>
-            <Text variant="body-emphasis-sm" as="span">Reasoning effort</Text>
-            <ManagedEffort model={selected} effort={form.effort} disabled={unavailable}
-              onChange={(effort) => setForm((prev) => ({ ...prev, effort }))} />
+            <Text variant="body-emphasis-sm" as="span">Project folder</Text>
+            <Button className={styles.folder} startIcon={<FolderOpen />} title={form.folder || undefined}
+              aria-label={form.folder ? `Project folder: ${folderName(form.folder)}. Choose project folder` : 'Choose project folder'}
+              disabled={unavailable} onClick={() => void action.run(async () => {
+                const folder = await api.chooseFolder()
+                if (folder) setForm((prev) => ({ ...prev, folder }))
+              })}>
+              {form.folder ? folderName(form.folder) : 'Choose folder…'}
+            </Button>
           </div>
-        )}
-        <div className={styles.repeat}>
           <div className={styles.field}>
-            <Text variant="body-emphasis-sm" as="span">Repeat</Text>
-            <ManagedRepeat cadence={form.cadence} disabled={unavailable}
-              onChange={(cadence) => setForm((prev) => ({ ...prev, cadence }))} />
+            <Text variant="body-emphasis-sm" as="span">Model</Text>
+            <DropdownSelect name="Model" options={options} hierarchy="secondary" value={form.model}
+              disabled={unavailable || !state.models.length}
+              onValueChange={(model) => setForm((prev) => model === prev.model ? prev : { ...prev, model, effort: null })} />
           </div>
-          {form.cadence !== 'cron' && form.cadence !== 'half-hour' && <label className={styles.field}>
-            <Text variant="body-emphasis-sm" as="span">Local time</Text>
-            <Input type="time" value={form.time} disabled={unavailable}
-              onChange={(event) => setForm({ ...form, time: event.target.value })} />
-          </label>}
+          {selected && (selected.efforts.length > 0 || form.effort !== null) && (
+            <div className={styles.field}>
+              <Text variant="body-emphasis-sm" as="span">Reasoning effort</Text>
+              <ManagedEffort model={selected} effort={form.effort} disabled={unavailable}
+                onChange={(effort) => setForm((prev) => ({ ...prev, effort }))} />
+            </div>
+          )}
+          <div className={styles.repeat}>
+            <div className={styles.field}>
+              <Text variant="body-emphasis-sm" as="span">Repeat</Text>
+              <ManagedRepeat cadence={form.cadence} disabled={unavailable}
+                onChange={(cadence) => setForm((prev) => ({ ...prev, cadence }))} />
+            </div>
+            {form.cadence !== 'cron' && form.cadence !== 'half-hour' && <label className={styles.field}>
+              <Text variant="body-emphasis-sm" as="span">Local time</Text>
+              <Input type="time" value={form.time} disabled={unavailable}
+                onChange={(event) => setForm({ ...form, time: event.target.value })} />
+            </label>}
+          </div>
+          {form.cadence === 'cron' && <ManagedCron value={form.cron} disabled={unavailable}
+            onChange={(cron) => setForm((prev) => ({ ...prev, cron }))} />}
+          {form.cadence === 'custom' && <ManagedDays days={form.days} disabled={unavailable}
+            onChange={(days) => setForm((prev) => ({ ...prev, days }))} />}
+          <SlackFields value={form.slackCheck} disabled={unavailable}
+            onChange={slackCheck => setForm(prev => ({ ...prev, slackCheck }))} />
+          <Text variant="body-sm" tone="tertiary">
+            {form.cadence !== 'cron' && form.cadence !== 'half-hour' && 'Leave time blank for manual runs. '}Orbit uses Auto permissions while open and catches up only the latest missed time today.
+          </Text>
         </div>
-        {form.cadence === 'cron' && <ManagedCron value={form.cron} disabled={unavailable}
-          onChange={(cron) => setForm((prev) => ({ ...prev, cron }))} />}
-        {form.cadence === 'custom' && <ManagedDays days={form.days} disabled={unavailable}
-          onChange={(days) => setForm((prev) => ({ ...prev, days }))} />}
-        <SlackFields value={form.slackCheck} disabled={unavailable}
-          onChange={slackCheck => setForm(prev => ({ ...prev, slackCheck }))} />
+        <ManagedInstructions draft={draft} />
       </div>
-      <Text variant="body-sm" tone="tertiary">
-        {form.cadence !== 'cron' && form.cadence !== 'half-hour' && 'Leave time blank for manual runs. '}Orbit uses Auto permissions while open and catches up only the latest missed time today.
-      </Text>
-      <ManagedInstructions draft={draft} />
       {state.runId && (
         <section className={styles.history} aria-label="Current session">
           {state.status && <Text variant="body-sm" tone="secondary">{state.status}</Text>}

@@ -197,11 +197,13 @@ export function ManagedScheduleCard({ runId, api, onChange, openRun, side, revie
           openRun={openRun} editAgent={setEditorId} fallbackFocus={() => restoreFocus(true)} />
       )}
       {reviewing && (
-        <ScheduleDialog title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
+        <ScheduleDialog wide={!!request.config} title={reviewCopy(request).action} description={reviewCopy(request).effect} busy={answer.busy}
           close={() => setReviewingFrom(undefined)} fallbackFocus={() => restoreFocus(reviewingFrom.bar)}>
-          <RequestReview request={request} />
-          {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
+          <div className={styles.reviewBody}>
+            <RequestReview request={request} />
+          </div>
           <div className={styles.footer}>
+            {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
             <Button hierarchy="ghost" disabled={answer.busy}
               onClick={() => void decide(request, false)}>Dismiss request</Button>
             <Button hierarchy="primary" disabled={answer.busy || !!readError}
@@ -225,7 +227,7 @@ function ScheduleSettings({ runId, draft, drafts, api, onChange, openRun, editAg
   const settings = useAction()
   const description = drafts.length > 1 ? `${drafts.length} agents` : draft.definition.name
   return (
-    <ScheduleDialog title="Schedule settings" description={description} busy={settings.busy} close={() => editAgent()} fallbackFocus={fallbackFocus}>
+    <ScheduleDialog wide title="Schedule settings" description={description} busy={settings.busy} close={() => editAgent()} fallbackFocus={fallbackFocus}>
       {drafts.length > 1 && (
         <DropdownSelect name="Managed agent" options={drafts.map(({ id, definition }) => ({ value: id, label: definition.name }))}
           hierarchy="secondary" value={draft.id} disabled={settings.busy} onValueChange={editAgent} />
@@ -240,7 +242,8 @@ function ScheduleSettings({ runId, draft, drafts, api, onChange, openRun, editAg
   )
 }
 
-function ScheduleDialog({ title, description, close, busy, fallbackFocus, children }: {
+function ScheduleDialog({ wide, title, description, close, busy, fallbackFocus, children }: {
+  wide: boolean
   title: string
   description: string
   close(): void
@@ -255,6 +258,7 @@ function ScheduleDialog({ title, description, close, busy, fallbackFocus, childr
       <DialogPortal>
         <Dialog.Overlay className={dialog.overlay} />
         <Dialog.Content className={`${dialog.content} ${styles.dialog}`}
+          data-wide={wide || undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
             heading.current?.focus()

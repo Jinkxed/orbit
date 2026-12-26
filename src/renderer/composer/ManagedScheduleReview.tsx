@@ -16,7 +16,7 @@ export function ManagedInstructions({ draft }: { draft: ManagedDraft }) {
   return (
     <section className={styles.instructions}>
       <Text variant="body-emphasis-sm" as="h3">Instructions · Revision {draft.revision}</Text>
-      <Text variant="body-sm" tone="secondary" className={styles.instructionText}>{draft.definition.instructions}</Text>
+      <Text variant="body-md" className={styles.instructionText}>{draft.definition.instructions}</Text>
     </section>
   )
 }
@@ -30,7 +30,7 @@ export function ManagedScheduleReview({ draft, config, timeZone, showAgent = tru
   const model = modelLabel(config.model, config.provider)
   const localZone = scheduleZone(config, timeZone)
   return (
-    <>
+    <div className={styles.details}>
       <dl className={styles.facts}>
         {showAgent && <><dt>Agent</dt><dd>{draft.definition.name}</dd></>}
         <dt>Schedule</dt><dd>{scheduleLabel(config)}
@@ -50,6 +50,6 @@ export function ManagedScheduleReview({ draft, config, timeZone, showAgent = tru
         <dt>Permissions</dt><dd>Auto</dd>
       </dl>
       <ManagedInstructions draft={draft} />
-    </>
+    </div>
   )
 }
