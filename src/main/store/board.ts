@@ -82,6 +82,11 @@ const groupOf = (db: DatabaseSync, key: string): string | null =>
 const isPinned = (db: DatabaseSync, key: string): boolean =>
   stmt(db, 'SELECT 1 FROM board_cards WHERE card_key = ? AND pinned_at IS NOT NULL').get(key) !== undefined
 
+export function pinnedOnBoard(db: DatabaseSync, key: string): boolean {
+  const group = groupOf(db, key)
+  return isPinned(db, group ? groupCardKey(group) : key) || isPinned(db, childPinKey(key))
+}
+
 const memberCount = (db: DatabaseSync, groupId: string): number =>
   (stmt(db, 'SELECT count(*) AS n FROM board_cards WHERE group_id = ?').get(groupId) as { n: number }).n
 

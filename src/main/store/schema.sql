@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS runs (
   -- Tasks' mark: JSON {key, endedAt} of the newest completed turn queued (or seen); key null when none had
   -- completed yet. Null until the run is first seen. Only completed turns after it are queued (todo_inputs).
   followups_through TEXT,
+  -- Only the current managed turn. Manual Done or reopen takes ownership of the mark.
+  managed_result TEXT,
+  managed_personal INTEGER NOT NULL DEFAULT 0,
   done_at INTEGER,
   -- A mobile confirmation expires on a mark, reopen or status change, even if the run returns to idle.
   done_revision INTEGER NOT NULL DEFAULT 0,

@@ -12,6 +12,7 @@ export const WAITING: Record<NeedsYouReason | 'managed', string> = {
   managed: 'Waiting on the user to review a request in the composer',
   approval: 'Waiting on the user to approve a tool call',
   question: 'Waiting on the user to answer its question',
+  failed: 'The managed run failed',
   text: 'Waiting on the user (its reply asks something)',
 }
 

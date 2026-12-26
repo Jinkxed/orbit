@@ -344,10 +344,10 @@ describe('registerIpc before the launch check finishes', () => {
     const notify = vi.fn()
     const closeIdle = vi.fn(async () => {})
     const completion = sessionCompletion(db, notify, { closeIdle })
-    const before = runDoneMark(db, run.id)!
+    const before = runDoneMark(db, run)!
     expect(before.doneAt).toBeNull()
     completion.save([{ type: 'run', id: run.id }], true)
-    expect(runDoneMark(db, run.id)).toEqual({ doneAt: expect.any(String), doneRevision: before.doneRevision + 1 })
+    expect(runDoneMark(db, run)).toEqual({ doneAt: expect.any(String), doneRevision: before.doneRevision + 1 })
     expect(notify).toHaveBeenCalledExactlyOnceWith({ kind: 'sessions', runIds: [run.id] })
     expect(closeIdle).toHaveBeenCalledExactlyOnceWith(new Set(['run:' + run.id]))
     expect(handlers.size).toBe(0)

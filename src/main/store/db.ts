@@ -28,6 +28,8 @@ const ADDED_RUN_COLUMNS: { column: string; decl: string }[] = [
   { column: 'generated_title', decl: 'TEXT' },
   { column: 'recovery_checked_at', decl: 'INTEGER' },
   { column: 'followups_through', decl: 'TEXT' },
+  { column: 'managed_result', decl: 'TEXT' },
+  { column: 'managed_personal', decl: 'INTEGER NOT NULL DEFAULT 0' },
   { column: 'done_at', decl: 'INTEGER' },
   { column: 'done_revision', decl: 'INTEGER NOT NULL DEFAULT 0' },
   { column: 'parent_ref', decl: 'TEXT' },
@@ -264,6 +266,16 @@ export function migrate(db: DatabaseSync): void {
         UNION SELECT json_extract(binding, '$.runId') FROM managed_runs
       ) AND json_extract(e.payload, '$.role') = 'user' AND json_extract(e.payload, '$.requiresFreshInputs') = 1
     )`)
+    // A scheduled check can follow an unread personal turn. Older versions kept only
+    // the latest read flag, so err on the side of showing mixed sessions until viewed.
+    // Only linked sessions can be reused. Search their indexed user prompts once.
+    if (!runs.has('managed_personal')) db.exec(`UPDATE runs SET managed_personal = 1
+      WHERE id IN (SELECT json_extract(binding, '$.runId') FROM managed_runs WHERE json_valid(binding))
+        AND started_by_managed_agent AND output_seen_at IS NULL AND (done_at IS NULL OR done_at < last_event_at)
+        AND EXISTS (SELECT 1 FROM events INDEXED BY idx_events_user
+          WHERE run_id = runs.id AND type = 'message' AND json_extract(payload, '$.role') = 'user'
+            AND at > coalesce(runs.done_at, 0) AND json_extract(payload, '$.historical') IS NULL
+            AND json_extract(payload, '$.requiresFreshInputs') IS NOT 1)`)
     // Keep desktop_awaiting until the provider refreshes it. It may represent an open approval.
     if (backfillSessions) db.exec(`UPDATE external_sessions SET agent_started = 1
       WHERE parent_ref IS NOT NULL OR run_id IN (SELECT id FROM runs WHERE agent_started = 1)`)

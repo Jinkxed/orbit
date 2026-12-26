@@ -10,6 +10,9 @@ import { errorMessage } from '../shared/errors'
 import { isRecord } from '../shared/guards'
 import { hasManagedSchedule, managedDays, managedEffort, managedModelError, managedSchedule, managedTiming, sameManagedTiming, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
 import { availableDefault, effectiveModelVisibility, effortsFor, GEMINI_FASTEST, listedModels, MODELS_SHOWN_KEY, parseShown } from '../shared/models'
+import { sessionCardKey } from '../shared/board'
+import { pinnedOnBoard } from './store/board'
+import { hasManagedReview } from './managedRequests'
 import { isObserved } from '../shared/outside'
 import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/portableAgents'
 import { MANAGED_TOOLS } from '../shared/sessionToolNames'
@@ -28,13 +31,13 @@ import { sessionRefKey } from './outside/file'
 import { liveUnder } from './sessionTools/tools'
 import { CONNECTOR_USE_GUIDANCE, heldElsewhere, sendInOrbit, startSession, type SessionsDeps } from './sessions'
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
-import { attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff, type PortfolioMode } from './store/managedAttempts'
-import { getRun, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
+import { PARTIAL_CALENDAR, attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff, type PortfolioMode, type SettledTurn } from './store/managedAttempts'
+import { canAutoDone, finalAnswerSince, getRun, lastMessageSeq, setManagedResult, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
 import { getSetting, setSetting } from './store/settings'
 import { sameCalendarAccount } from '../shared/planDay'
 import { calendarPlan, type CalendarStatus } from '../shared/calendarAgent'
 import {
-  CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarContext, calendarFolder, calendarResult,
+  CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarContext, calendarFolder, calendarResult, calendarReader,
   isCalendarFolder, isCalendarPlan, isUntouchedCalendarDraft,
 } from './agents/calendar'
 
@@ -47,6 +50,7 @@ interface Attempt {
 }
 
 interface LocalRun extends ManagedConfig {
+  autoDone?: boolean
   /** Older local bindings had only a path and must be approved again. */
   folderId?: string
   token: string
@@ -65,6 +69,7 @@ interface LocalRun extends ManagedConfig {
   last: Attempt | null
 }
 
+const SUCCESS_LINE = 'Run complete.'
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 const digest = (plan: AgentPlan) => createHash('sha256').update(JSON.stringify(plan)).digest('hex')
 const scheduleFor = (time: string, binding: LocalRun, zone: string) => ({
@@ -82,7 +87,8 @@ function configOf(raw: unknown): ManagedConfig {
 function decode(raw: string): LocalRun {
   const v = JSON.parse(raw) as LocalRun
   const config = configOf(v)
-  if ((v.folderId !== undefined && (typeof v.folderId !== 'string' || !v.folderId)) ||
+  if ((v.autoDone !== undefined && typeof v.autoDone !== 'boolean') ||
+      (v.folderId !== undefined && (typeof v.folderId !== 'string' || !v.folderId)) ||
       typeof v.token !== 'string' || !Number.isSafeInteger(v.revision) || typeof v.digest !== 'string' ||
       (v.enabledAt !== null && !Number.isFinite(v.enabledAt)) ||
       (v.lastDay !== null && (typeof v.lastDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.lastDay))) ||
@@ -181,7 +187,7 @@ export class ManagedRuns {
   constructor(
     private readonly agents: PortableAgents,
     private readonly sessions: SessionsDeps,
-    private readonly changed: (event: Extract<ChangeEvent, { kind: 'managed' | 'portable' }>) => void,
+    private readonly changed: (event: Extract<ChangeEvent, { kind: 'managed' | 'portable' | 'managed-preference' | 'sessions' }>) => void,
     private readonly quitting: () => boolean,
     private readonly now = Date.now,
     private readonly screen?: SlackScreen,
@@ -554,7 +560,7 @@ export class ManagedRuns {
     const now = this.now()
     const enabledAt = enable ? (keepSlot ? prior.enabledAt : null) ?? now : null
     this.write(ref.id, {
-      ...config, ...project, token: randomUUID(), revision: ref.revision, digest: digest(plan), enabledAt,
+      ...config, ...project, autoDone: prior?.autoDone, token: randomUUID(), revision: ref.revision, digest: digest(plan), enabledAt,
       lastDay: prior?.lastDay ?? null, lastTime: prior?.lastTime,
       slackSince: prior && prior.folderId !== project.folderId ? now : prior?.slackSince,
       ...(sameCheck && { slackCursor: prior.slackCursor, slackPending: prior.slackPending }),
@@ -565,6 +571,59 @@ export class ManagedRuns {
       isCalendarPlan(plan) && isCalendarFolder(project.folder) && config.cron === HOURLY && !config.slackCheck
     if (calendar && !owner) setSetting(this.sessions.db, CALENDAR_KEY, ref.id)
     afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }))
+  }
+
+  private autoDone(id: string, binding: LocalRun) {
+    return binding.autoDone ?? (id === getSetting(this.sessions.db, CALENDAR_KEY))
+  }
+
+  setAutoDone(ref: Revision, token: unknown, enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid completion setting.')
+    this.draft(ref)
+    const binding = this.read(ref.id)
+    if (!binding || binding.token !== token) throw new Error('Run settings changed. Review them again.')
+    if (this.autoDone(ref.id, binding) === enabled) return
+    if (this.preparing.has(ref.id)) throw new Error('Wait for the agent to finish starting.')
+    this.write(ref.id, { ...binding, autoDone: enabled, token: randomUUID() })
+    this.changed({ kind: 'managed-preference', agentId: ref.id })
+  }
+
+  /** The supervisor matched the managed prompt. A steer makes this a conversation again. */
+  turnSettled(id: string, runId: string, turn: SettledTurn) {
+    const { db } = this.sessions
+    if (turn.outcome === 'interrupted') return
+    const binding = this.read(id)
+    if (!binding || binding.runId !== runId) return
+    const calendar = id === getSetting(db, CALENDAR_KEY)
+    const auto = binding.autoDone ?? calendar
+    if (!calendar && !auto && turn.outcome === 'completed') return
+    const run = getRun(db, runId)
+    if (!run || isObserved(run) || run.stopping || runWorking(run, this.now()) || lastMessageSeq(db, runId) !== turn.messageSeq) return
+    if (turn.outcome === 'failed') return setManagedResult(db, runId, 'failed')
+    if (run.status !== 'idle' || run.error || run.stopUnfinished || hasManagedReview(db, runId)) return
+    if (calendar) {
+      const reader = calendarReader(db, this.now())
+      if (binding.enabledAt === null || binding.enabledAt > turn.at) return
+      const answer = reader.current(turn.at) ? reader.read(runId, turn.afterSeq) : undefined
+      // Providers can report the supplied capture instant to whole seconds.
+      const fresh = answer && answer.snapshot.capturedAt >= Math.floor(turn.at / 1000) * 1000
+      if (!fresh || answer.snapshot.coverage !== 'complete') {
+        const failure = fresh ? PARTIAL_CALENDAR : 'Calendar sync did not return a current schedule for this account.'
+        stmt(db, "UPDATE managed_attempts SET outcome = 'failed', failure = ? WHERE id = ?").run(failure, turn.id)
+        return setManagedResult(db, runId, 'failed')
+      }
+      if (!answer.dataOnly) return
+    }
+    if (!turn.latest && managedHistory(db, id, this.preparing.get(id), undefined, 1)[0]?.outcome === 'failed')
+      return setManagedResult(db, runId, 'failed')
+    if (!auto || turn.unconfirmed || !turn.latest || this.sessions.waitingFor?.(runId).length || pinnedOnBoard(db, sessionCardKey(run.provider, run.nativeRef, runId))) return
+    if (!calendar) {
+      if (!canAutoDone(db, runId)) return
+      const answer = finalAnswerSince(db, runId, turn.afterSeq, true)?.trim()
+      // Provider completion alone can also mean a blocker described in prose.
+      if (answer !== SUCCESS_LINE && !answer?.endsWith('\n' + SUCCESS_LINE)) return
+    }
+    setManagedResult(db, runId, 'done')
   }
 
   schedule(ref: Revision, token: unknown, enabled: unknown) {
@@ -682,7 +741,7 @@ export class ManagedRuns {
         }
       }
       const enabled = b.enabledAt !== null && isApproved
-      const binding: ManagedBinding = { ...configOf(b), token: b.token, revision: b.revision, approved: isApproved, enabled }
+      const binding: ManagedBinding = { ...configOf(b), autoDone: this.autoDone(ref.id, b), token: b.token, revision: b.revision, approved: isApproved, enabled }
       const run = b.runId ? getRun(this.sessions.db, b.runId) : null
       const scope: ManagedEditorScope | undefined = observe && b.runId ? {
         runId: b.runId, keys: run?.nativeRef ? new Set([sessionRefKey(run.provider, run.nativeRef)]) : new Set(),
@@ -809,6 +868,12 @@ export class ManagedRuns {
       transaction(this.sessions.db, () => {
         this.write(ref.id, { ...current, runId, last, ...(paused && { enabledAt: null, pausedByFolder: true, token: randomUUID() }) })
         settleManagedHandoff(this.sessions.db, attemptId, last.state === 'sent' ? 'handed_off' : 'failed', last.error)
+        // A failed preflight has no new prompt to displace the previous automatic mark.
+        if (last.state === 'failed' && runId && runId === binding.runId) {
+          const reopened = stmt(this.sessions.db, `UPDATE runs SET managed_result = 'failed', done_at = NULL,
+            done_revision = done_revision + 1 WHERE id = ? AND managed_result = 'done' AND done_at = last_event_at`).run(runId)
+          if (reopened.changes) afterCommit(this.sessions.db, () => this.changed({ kind: 'sessions', runIds: [runId] }))
+        }
       })
     }
     // Claim the slot and record the attempt together before the first await. Manual runs leave the claim alone.
@@ -876,6 +941,9 @@ export class ManagedRuns {
         'Only if you still need history guidance, look up {"id":"managed-history"} if orbit_capabilities is listed.',
         'Follow the saved instructions below. Leave agent settings and schedules alone. Stop and ask here if approval is needed.',
         ...(!run ? [CONNECTOR_USE_GUIDANCE] : []),
+        ...(!calendar && binding.autoDone ? [
+          `Only when the whole check succeeds and nothing needs attention, end your reply with “${SUCCESS_LINE}” on its own line so Orbit can mark it done. Omit that line on errors, partial results, questions, or if the saved output format prevents it.`,
+        ] : []),
         plan.instructions + source + (calendar ? calendarContext(this.sessions.db, at) : ''),
       ].join('\n\n')
       if (run) {

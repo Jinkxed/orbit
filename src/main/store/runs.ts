@@ -10,7 +10,7 @@ import { folderListJson, readFolderList, RUN_FOLDERS_DAMAGED } from '../../share
 import { isObserved, startedIn } from '../../shared/outside'
 import { describePending } from '../../shared/pendingPrompt'
 import { isFinalAnswer } from '../../shared/runs'
-import { ACTIVE_STATUSES, isActive, isTerminal, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
+import { ACTIVE_STATUSES, isActive, isTerminal, needsYouReason, runWaitingReason, TERMINAL_STATUSES } from '../../shared/status'
 import { type NeedsYouReason, type PendingRequest, type RunOutside, type StartedIn, type PermissionProfile, type Provider, type RecoveryRecord, type Run, type RunStatus, type SessionStep } from '../../shared/types'
 import { parseJsonObject } from '../jsonl'
 import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/codex/requests'
@@ -41,6 +41,7 @@ interface RunRow {
   generated_title: string | null
   /** RUN_WAITS_ON_YOU_SQL: its own turn's judgment, or, observed, its session's. */
   waits_on_you: number
+  managed_result: 'done' | 'failed' | null
   /** Joined from the run's session row (external_sessions); null when it has none. */
   outside_started_in: string | null
   outside_last_turn: string | null
@@ -113,6 +114,7 @@ function toRun(r: RunRow): Run {
     ...(r.stopping_at !== null ? { stopping: true as const } : {}),
     ...(r.stop_shortfall !== null ? { stopUnfinished: true as const } : {}),
     waitsOnYou: r.waits_on_you === 1,
+    ...((r.managed_result === 'done' || r.managed_result === 'failed') && { managedResult: r.managed_result }),
     // The run's session row: a filed outside session, or a Claude session Orbit started (driven until continued
     // elsewhere). Its jobs and step count while its record is read (recordRead): observed, or driven with no turn in Orbit.
     outside:
@@ -318,7 +320,11 @@ export function reportsToAgent(db: DatabaseSync, runId: string): boolean {
 /** Records whether the run's latest turn waits on Chad in text (see Run.waitsOnYou). Returns true when it changed. */
 export function setWaitsOnYou(db: DatabaseSync, runId: string, waits: boolean): boolean {
   return Number(
-    stmt(db, 'UPDATE runs SET waits_on_you_at = ?1 WHERE id = ?2 AND (waits_on_you_at IS NOT NULL) != ?3').run(waits ? Date.now() : null, runId, waits ? 1 : 0).changes,
+    stmt(db, `UPDATE runs SET waits_on_you_at = ?1,
+      done_at = CASE WHEN ?3 AND managed_result = 'done' THEN NULL ELSE done_at END,
+      done_revision = done_revision + (?3 AND managed_result IS 'done'),
+      managed_result = CASE WHEN ?3 AND managed_result = 'done' THEN NULL ELSE managed_result END
+      WHERE id = ?2 AND (waits_on_you_at IS NOT NULL) != ?3`).run(waits ? Date.now() : null, runId, waits ? 1 : 0).changes,
   ) === 1
 }
 
@@ -658,7 +664,17 @@ export function appendEvent(db: DatabaseSync, runId: string, e: NormalizedEvent)
     if (e.type === 'delivery.resolved' && e.savedMessageSeq !== undefined) {
       stmt(db, 'DELETE FROM saved_replies WHERE run_id = ? AND message_seq = ?').run(runId, e.savedMessageSeq)
     }
-    stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
+    if (e.type === 'turn.started' || (e.type === 'message' && e.role === 'user' && !e.historical)) {
+      // A scheduled check reuses the conversation. Preserve an unread personal exchange until seen or dismissed.
+      const personal = e.type === 'message' && !e.requiresFreshInputs
+      stmt(db, `UPDATE runs SET last_event_at = ?, managed_result = NULL,
+        managed_personal = managed_personal OR (started_by_managed_agent AND ?),
+        done_at = CASE WHEN managed_result = 'done' THEN NULL ELSE done_at END WHERE id = ?`).run(now, Number(personal), runId)
+    } else if (e.type === 'turn.completed') {
+      // A duplicate provider end carries no new work.
+      stmt(db, `UPDATE runs SET last_event_at = ?1, done_at = CASE
+        WHEN managed_result = 'done' AND done_at = last_event_at THEN ?1 ELSE done_at END WHERE id = ?2`).run(now, runId)
+    } else stmt(db, 'UPDATE runs SET last_event_at = ? WHERE id = ?').run(now, runId)
     if (seed && !isActive(seed.status)) return seq
     nextSeq.set(runId, seq + 1)
     touchedAt.set(runId, now)
@@ -987,7 +1003,8 @@ export function listChildRuns(db: DatabaseSync, parentRef: string): Run[] {
 
 /** Records that a run's final output was seen. Returns false when there was no unseen output. */
 export function markOutputSeen(db: DatabaseSync, runId: string): boolean {
-  const res = stmt(db, 'UPDATE runs SET output_seen_at = ? WHERE id = ? AND has_output = 1 AND output_seen_at IS NULL')
+  const res = stmt(db, `UPDATE runs SET output_seen_at = ?, managed_personal = 0
+    WHERE id = ? AND has_output = 1 AND output_seen_at IS NULL`)
     .run(Date.now(), runId)
   return Number(res.changes) === 1
 }
@@ -1141,7 +1158,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     const id = r.approval_id
     if (id) open.push('approval')
     if (r.open_question) open.push('question')
-    const waitingReason = runWaitingReason(run, open)
+    const waitingReason = boardWaitingReason(run, open)
     const prompt = parseJsonObject<Record<string, unknown>>(r.approval_prompt)
     const view = prompt ? describePending({ kind: 'approval', prompt }) : null
     // Read connector actions in the thread before answering them.
@@ -1151,7 +1168,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
       run,
       instruction: r.instruction,
       ...(r.started_by_managed_agent === 1 ? { startedByManagedAgent: true as const } : {}),
-      doneAt: iso(r.done_at),
+      doneAt: effectiveDoneAt(run, r.done_at),
       doneRevision: r.done_revision,
       ...(waitingReason ? { waitingReason } : {}),
       ...(id && canApprove ? { approvalId: id } : {}),
@@ -1162,15 +1179,38 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
 }
 
 
+function effectiveDoneAt(run: Run, at: number | null) {
+  return run.managedResult === 'done' && run.outside?.jobs.length ? null : iso(at)
+}
+
 /** Read only the completion state and revision for a single phone action. */
-export function runDoneMark(db: DatabaseSync, runId: string) {
-  const row = stmt(db, 'SELECT done_at, done_revision FROM runs WHERE id = ?').get(runId)
-  return row ? { doneAt: iso(row.done_at as number | null), doneRevision: Number(row.done_revision) } : undefined
+export function runDoneMark(db: DatabaseSync, run: Run) {
+  const row = stmt(db, 'SELECT done_at, done_revision FROM runs WHERE id = ?').get(run.id)
+  return row ? { doneAt: effectiveDoneAt(run, row.done_at as number | null), doneRevision: Number(row.done_revision) } : undefined
+}
+
+export function boardWaitingReason(run: Run, open: PendingRequest['kind'][]) {
+  const waiting = runWaitingReason(run, open)
+  return run.managedResult === 'failed' && !isActive(run.status) && !isObserved(run)
+    ? needsYouReason(waiting, 'failed') : waiting
+}
+
+const CAN_AUTO_DONE = `managed_personal = 0 AND NOT EXISTS (
+  SELECT 1 FROM pending_requests WHERE run_id = runs.id AND state = 'open')`
+
+export function canAutoDone(db: DatabaseSync, runId: string) {
+  return !!stmt(db, `SELECT 1 FROM runs WHERE id = ? AND ${CAN_AUTO_DONE}`).get(runId)
+}
+
+export function setManagedResult(db: DatabaseSync, runId: string, result: 'done' | 'failed') {
+  stmt(db, `UPDATE runs SET managed_result = ?1, done_revision = done_revision + 1,
+    done_at = CASE WHEN ?1 = 'done' THEN last_event_at END WHERE id = ?2 AND
+    (?1 = 'failed' OR (${CAN_AUTO_DONE}))`).run(result, runId)
 }
 
 /** Chad is done with a run (it moves to Previous work unless pinned), or not after all; false when there is no such run. */
 export function setRunDone(db: DatabaseSync, runId: string, done: boolean, at = Date.now()): boolean {
-  return Number(stmt(db, 'UPDATE runs SET done_at = ?1, done_revision = done_revision + (done_at IS NOT ?1) WHERE id = ?2')
+  return Number(stmt(db, 'UPDATE runs SET managed_result = NULL, managed_personal = 0, done_at = ?1, done_revision = done_revision + (done_at IS NOT ?1) WHERE id = ?2')
     .run(done ? at : null, runId).changes) === 1
 }
 

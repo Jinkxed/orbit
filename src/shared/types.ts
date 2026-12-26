@@ -21,7 +21,7 @@ export type StatusKind = 'ready' | 'working' | 'needs_you' | 'ready_to_review' |
  * Why a card in Needs you waits on Chad: a tool approval, a question card, or a follow-up in text that housekeeping
  * identified in its latest answer. When several apply the most explicit wins (needsYouReason).
  */
-export type NeedsYouReason = 'approval' | 'question' | 'text'
+export type NeedsYouReason = 'approval' | 'question' | 'text' | 'failed'
 
 /** An open request the board can approve once, addressed to the same handler as its thread card. */
 export interface BoardApproval {
@@ -103,6 +103,7 @@ export type ChangeEvent =
   | { kind: 'standing' }
   | { kind: 'portable'; calendar?: true; archivedId?: string; configuredId?: string; savedId?: string }
   | { kind: 'managed'; agentId?: string; handedOff?: true }
+  | { kind: 'managed-preference'; agentId: string }
   | { kind: 'managed-editor'; watch: string }
   | { kind: 'managed-coverage'; agentIds: string[] }
   /** The run's composer requests changed: its managed agent request or the side session starts it proposed. */
@@ -593,6 +594,7 @@ export interface Run {
    * did not fail (waitsOnYou in status.ts).
    */
   waitsOnYou: boolean
+  managedResult?: 'done' | 'failed'
   /**
    * The run's session as its own record shows it: a filed outside session (origin 'external'), or a Claude session
    * Orbit started. Observed (not driven) while it runs outside Orbit; driven while Orbit runs it. Null when it has no

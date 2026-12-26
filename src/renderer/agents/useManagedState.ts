@@ -72,7 +72,7 @@ export function useManagedState(api: ManagedBridge, draft: Revision, onChange: O
         (!!runId && event.runIds?.includes(runId)) || (!!linked && event.runIds?.includes(linked)))
       const ambiguous = !api.stopState && (linked || runId) &&
         ((event.kind === 'outside' && !event.outsideIds && !event.pairedWithSessions) || (event.kind === 'sessions' && !event.runIds))
-      if (event.kind === 'managed' || event.kind === 'portable' || (event.kind === 'settings' && modelKeys.has(event.key)) ||
+      if ((event.kind === 'managed-preference' && event.agentId === id) || event.kind === 'managed' || event.kind === 'portable' || (event.kind === 'settings' && modelKeys.has(event.key)) ||
           event.kind === 'models' || (event.kind === 'managed-editor' && event.watch === watch) || direct || ambiguous) request()
     })
     document.addEventListener('visibilitychange', visibility)

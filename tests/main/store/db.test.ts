@@ -589,7 +589,7 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
     'r-opinion': { done_at: expect.any(Number) },
   }
   const runs = db.prepare('SELECT rowid, * FROM runs ORDER BY rowid').all()
-  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, done_revision: 0, agent_started: 0, started_by_managed_agent: 0, fast_known: 0, extra_folders: null, ...changed[r['id'] as string] })))
+  expect(runs).toEqual(without(before.runs, GOAL_RUN_COLUMNS).map((r) => ({ ...r, managed_result: null, managed_personal: 0, done_revision: 0, agent_started: 0, started_by_managed_agent: 0, fast_known: 0, extra_folders: null, ...changed[r['id'] as string] })))
   expect(runs.find((r) => (r as { id: string }).id === 'r-memo')).toMatchObject({ waits_on_you_at: 1500, done_at: null })
   expect(runs.map((r) => [(r as { rowid: number }).rowid, (r as { id: string }).id, (r as { instruction: string }).instruction])).toEqual([
     [10, 'r-memo', 'Draft the quokkafish memo'],
@@ -654,6 +654,26 @@ function expectGoalEraMigrated(prepare: (db: DatabaseSync) => void): void {
 }
 
 describe('store', () => {
+  it('preserves unread personal turns on upgrade without keeping routine syncs on Home', () => {
+    const old = openDb(dbPath())
+    old.exec(`ALTER TABLE runs DROP COLUMN managed_personal;
+      INSERT INTO runs (id, provider, status, instruction, started_by_managed_agent, has_output) VALUES
+        ('personal', 'codex', 'idle', 'Explain', 1, 1), ('scheduled', 'codex', 'idle', 'Sync', 1, 1);
+      INSERT INTO managed_runs (agent_id, binding) VALUES ('a', '{"runId":"personal"}'), ('b', '{"runId":"scheduled"}');
+      INSERT INTO events (run_id, seq, type, payload, at) VALUES
+        ('personal', 1, 'message', '{"role":"user","requiresFreshInputs":true}', 1),
+        ('personal', 2, 'message', '{"role":"user"}', 2),
+        ('personal', 3, 'message', '{"role":"user","requiresFreshInputs":true}', 3),
+        ('scheduled', 1, 'message', '{"role":"user","requiresFreshInputs":true}', 1)`)
+    old.close()
+    const db = openDb(dbPath())
+    try {
+      expect(db.prepare('SELECT id FROM runs WHERE managed_personal').all()).toEqual([{ id: 'personal' }])
+    } finally {
+      db.close()
+    }
+  })
+
   it('backfills managed starts and persistent sessions with first-prompt evidence and keeps them after archive', () => {
     const old = openDb(dbPath())
     old.exec(`ALTER TABLE runs DROP COLUMN started_by_managed_agent;

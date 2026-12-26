@@ -161,9 +161,18 @@ export function sameCalendarAccount(a: string, b: string) {
 
 /** The response is data. Only known, bounded fields are retained and all private event text is dropped. */
 export function parseDaySnapshot(text: string, scope: 'calendar' | 'review' = 'review'): DaySnapshot {
+  return parseDayResponse(text, scope).snapshot
+}
+
+export function parseDayResponse(text: string, scope: 'calendar' | 'review') {
   if (text.length > 450_000) throw new Error('The Plan snapshot is too large.')
   const fences = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*$/gim)]
-  const raw = record(JSON.parse(fences.length === 1 ? fences[0][1] : text))
+  const fence = fences.length === 1 ? fences[0] : undefined
+  return { snapshot: readSnapshot(fence ? fence[1] : text, scope), dataOnly: !fence || text.trim() === fence[0].trim() }
+}
+
+function readSnapshot(text: string, scope: 'calendar' | 'review'): DaySnapshot {
+  const raw = record(JSON.parse(text))
   if (raw.version !== 1) throw new Error('Use a version 1 Plan snapshot.')
   const account = record(raw.account)
   const provider = word(account.provider, 80).toLowerCase()

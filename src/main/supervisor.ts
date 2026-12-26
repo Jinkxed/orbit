@@ -71,7 +71,7 @@ import {
   type StoredUserTurn,
 } from './store/runs'
 import { cancelManagedReview } from './managedRequests'
-import { finishManagedTurn } from './store/managedAttempts'
+import { finishManagedTurn, type SettledTurn } from './store/managedAttempts'
 import { directoryKey, realOrResolved } from './paths'
 import { isMissing } from './fsErrors'
 import { afterCommit, stmt, transaction } from './store/db'
@@ -342,8 +342,8 @@ export const RECORD_RETRIES = 10
 export const APP_HELD_MS = 60_000
 
 export interface SupervisorOptions {
-  /** A managed attempt settled, including a recovered end that did not move its session. */
-  onManagedTurn?: (agentId: string, runId: string) => void
+  /** Settle managed board state inside the turn transaction. Publish changes only after commit. */
+  onManagedTurn?: (agentId: string, runId: string, turn: SettledTurn) => void
   /** A heartbeat advanced this row's activity. Include it the next time the board refreshes. */
   onHeartbeat?: (runId: string) => void
   /** Default AWAY_RECHECK_MS; tests shorten it. */
@@ -962,10 +962,12 @@ export class RunSupervisor {
     if (outcome.kind === 'recovered') {
       // Read from the record at launch, not seen live: replayed, as observe.ts marks the answers it imports.
       appendEvent(this.db, run.id, { type: 'message', role: 'assistant', text: outcome.assistantFinal, final: true, recovered: true, replayed: true })
-      finishManagedTurn(this.db, run.id, 'completed', this.opts.onManagedTurn, run.provider === 'codex' ? outcome : {})
       this.transition(run, 'idle', { error: null, hasOutput: true, allowTerminal: true })
       // The turn those requests belonged to is over, and the CLI that held them is gone: they can never be answered.
       expirePending(this.db, run.id)
+      // A recovered Gemini transcript has text but no stop reason to confirm success.
+      finishManagedTurn(this.db, run.id, 'completed', this.opts.onManagedTurn,
+        run.provider === 'codex' ? outcome : { unconfirmed: run.provider === 'gemini' })
       return { runId: run.id, uptoSeq: lastEventSeq(this.db, run.id), completed: true }
     }
     if (outcome.kind === 'delivery_uncertain') {
@@ -2808,7 +2810,14 @@ export class RunSupervisor {
     const { cardMoved, seq, ended } = transaction(this.db, () => {
       const cardMoved = e.type === 'run.started' && setNativeRef(this.db, runId, e.nativeRef)
       const seq = appendEvent(this.db, runId, e)
-      return { cardMoved, seq, ended: this.applyRecorded(run, e) }
+      const ended = this.applyRecorded(run, e)
+      // A replay can report several ends. An earlier unmatched end can move the session's status without settling this prompt.
+      if (e.type === 'turn.completed') {
+        finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', this.opts.onManagedTurn, e)
+      } else if (e.type === 'run.failed') {
+        finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)
+      }
+      return { cardMoved, seq, ended }
     })
     const liveMessage = e.type === 'message' && !e.historical && !e.replayed && !e.recovered ? e : null
     afterCommit(this.db, () => {
@@ -2896,12 +2905,6 @@ export class RunSupervisor {
   /** Applies an event just stored in the same transaction. Returns the turn it ended, if it did. */
   private applyRecorded(run: Run, e: NormalizedEvent): TurnEnd | null {
     const runId = run.id
-    // A replay can report several ends. An earlier unmatched end can move the session's status without settling this prompt.
-    if (e.type === 'turn.completed') {
-      finishManagedTurn(this.db, runId, e.interrupted || run.stopping ? 'interrupted' : 'completed', this.opts.onManagedTurn, e)
-    } else if (e.type === 'run.failed') {
-      finishManagedTurn(this.db, runId, 'failed', this.opts.onManagedTurn, e)
-    }
     // What a child the run has moved on from said: part of the log, but neither the current turn's nor its status.
     if ((e.type === 'message' || e.type === 'tool.started') && e.historical) return null
     // Whatever the status: the run is recorded at the speed it really has, so a resume stops asking for fast mode.

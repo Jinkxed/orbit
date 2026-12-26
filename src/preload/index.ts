@@ -231,6 +231,7 @@ const orbit: OrbitBridge = {
       chooseFolder: () => ipcRenderer.invoke('orbit:managed:folder'),
       reviewFolder: (folder) => ipcRenderer.invoke('orbit:managed:reviewFolder', folder),
       configure: (ref, token, config, expectedProject, schedule) => ipcRenderer.invoke('orbit:managed:configure', ref, token, config, expectedProject, schedule),
+      setAutoDone: (ref, token, enabled) => ipcRenderer.invoke('orbit:managed:autoDone', ref, token, enabled),
       schedule: (ref, token, enabled) => ipcRenderer.invoke('orbit:managed:schedule', ref, token, enabled),
       investigate: (ref, attemptId, choice) => ipcRenderer.invoke('orbit:managed:investigate', ref, attemptId, choice),
       runNow: (ref, token) => ipcRenderer.invoke('orbit:managed:run', ref, token),

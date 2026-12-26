@@ -9,7 +9,7 @@ import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import { openWays } from '../../../src/main/outside/openWays'
 import { setAppStates, upsertExternalSession } from '../../../src/main/store/external'
-import { createRun } from '../../../src/main/store/runs'
+import { createRun, setManagedResult } from '../../../src/main/store/runs'
 import { CHECK_STALE_MS } from '../../../src/shared/todos'
 import {
   closeChecksOfDoneSessions,
@@ -560,6 +560,15 @@ describe('todos store', () => {
       const late = fromSession('Try it again', 'check')
       expect(setSessionDone(db, { type: 'outside', id: session }, true)).toBe(1)
       expect(row(late.id).state).toBe('done')
+    })
+
+    it('automatically filing a managed turn leaves checks open until a manual Done', () => {
+      const run = createRun(db, { instruction: 'Sync', provider: 'claude', model: 'm', effort: null, permissionProfile: 'auto', folder: '', nativeRef: 's1' })
+      setManagedResult(db, run.id, 'done')
+      const check = fromSession('Review the data', 'check')
+      expect(closeChecksOfDoneSessions(db)).toBe(0)
+      expect(row(check.id).state).toBe('open')
+      expect(setSessionDone(db, { type: 'run', id: run.id }, true)).toBe(1)
     })
 
     it("a run's done mark closes a check made for its session after it", () => {

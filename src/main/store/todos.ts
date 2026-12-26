@@ -452,7 +452,8 @@ const doneMarkBatch = (ref: SessionRef, markedAt: number): string => `session-do
  * with its session row `es` joined by RUN_SESSION_JOIN.
  */
 const OUTSIDE_MARK = `es.marked_done_at AS at, max(coalesce(es.record_activity_at, es.last_activity_at), es.last_activity_at) AS worked`
-const RUN_MARK = `r.done_at AS at,
+// Filing a successful managed turn is not a decision to close its linked checks.
+const RUN_MARK = `CASE WHEN r.managed_result IS NOT 'done' THEN r.done_at END AS at,
   max(coalesce(es.record_activity_at, r.last_event_at, r.started_at, 0), coalesce(r.last_event_at, r.started_at, 0)) AS worked`
 
 /** A session row with its done mark, as markRows reads it. */
@@ -571,7 +572,7 @@ function sessionCheckIds(db: DatabaseSync, provider: Provider, nativeRef: string
  * that mark and leaves open a check Chad brought back since (restoredSince); an explicit un-mark (`done` false) reopens the ones this
  * mark closed (their closing event is in its batch), so a check closed by hand, or by an earlier mark that lapsed,
  * stays closed, and each reopen restarts its stale clock. A done mark that lapses on its own, through new activity in
- * the session, does not come through here and reopens nothing. Every done mark goes through here, so none leaves a
+ * the session, does not come through here and reopens nothing. Every manual done mark goes through here, so none leaves a
  * moot check open. Returns null when the session is unknown (or an outside one no longer awaiting filing), else how
  * many checks closed or reopened.
  */

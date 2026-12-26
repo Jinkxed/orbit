@@ -887,7 +887,7 @@ export class GeminiAdapter implements ProviderAdapter {
       }))
       request
         .then(
-          () => this.onPromptEnd(session, current),
+          result => this.onPromptEnd(session, current, (result as { stopReason?: string } | null)?.stopReason),
           (err: unknown) => this.onPromptError(session, current, err),
         )
         .finally(() => this.endIfRetired(session.conn))
@@ -916,12 +916,13 @@ export class GeminiAdapter implements ProviderAdapter {
    * A prompt resolved. Only the last one outstanding ends the turn (an earlier one resolves end_turn as soon as a steer
    * arrives); any stopReason, cancelled included, completes it with the text so far as the final answer.
    */
-  private onPromptEnd(session: Session, turn: Turn): void {
+  private onPromptEnd(session: Session, turn: Turn, reason?: string): void {
     if (this.promptDone(turn) || turn.over) return
     this.flush(session, turn, true)
     this.endTurn(session, turn)
     this.closeRequests(session.runId, turn)
-    this.emit(session.runId, { type: 'turn.completed' })
+    // Partial text after a cancellation or refusal is not a successful managed check.
+    this.emit(session.runId, { type: 'turn.completed', ...(reason !== 'end_turn' && { interrupted: true }) })
   }
 
   /**

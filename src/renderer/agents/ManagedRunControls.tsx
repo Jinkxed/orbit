@@ -1,4 +1,4 @@
-import { memo, useEffect, useImperativeHandle, useMemo, useState, type Ref } from 'react'
+import { memo, useEffect, useId, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { Button, DropdownSelect, Input, Text } from '@orbit/design-system'
 import { ArrowUpRight, CalendarDays, CircleCheck, CircleDashed, ClipboardList, FolderOpen, Pencil, Play, SlidersHorizontal, ToggleLeft, ToggleRight } from 'lucide-react'
 import { capabilityById, resolveCapability, type CapabilityId } from '../../shared/capabilities'
@@ -40,8 +40,11 @@ export function ManagedRunControls({
   const [review, setReview] = useState<ScheduleReview & { token: string | null; revision: number }>()
   const settings = useAction()
   const launch = useAction()
+  const autoDoneHint = useId()
   const ref = { id, revision }
   const saved = state?.binding
+  const { setAutoDone } = api
+  const autoDone = saved?.autoDone ?? false
   const token = saved?.token ?? null
   const savedModel = saved ? modelKey(saved.provider, saved.model) : ''
   const folder = form?.folder ?? saved?.folder ?? ''
@@ -139,6 +142,16 @@ export function ManagedRunControls({
               {(selected?.efforts.length || effort) ? <><dt>Reasoning</dt><dd>{effortName(effort)}</dd></> : null}
               <dt>Permissions</dt><dd>Auto</dd>
             </dl>
+            {setAutoDone && <>
+              <Button hierarchy="ghost" role="switch" aria-checked={autoDone} aria-describedby={autoDoneHint}
+                endIcon={autoDone ? <ToggleRight /> : <ToggleLeft />} disabled={settings.busy}
+                onClick={() => void settings.run(() => setAutoDone(ref, saved.token, !autoDone))}>
+                Automatically mark successful runs as done
+              </Button>
+              <Text id={autoDoneHint} variant="body-sm" tone="secondary">
+                Unpinned sessions move to Previous work on Home. You can still open them in Recent runs.
+              </Text>
+            </>}
             {stale && <Button hierarchy="primary" disabled={invalid} onClick={beginReview}>Review changes</Button>}
             {state.runId && !state.busy && (canReset || !state.needsYou && openRun) && <details><summary>Session</summary><div className={styles.line}>
               {!state.needsYou && session}

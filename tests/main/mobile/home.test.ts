@@ -8,6 +8,7 @@ import * as fileBoundary from '../../../src/shared/attachments'
 import * as atomic from '../../../src/main/fsAtomic'
 import * as tickets from '../../../src/main/store/tickets'
 import * as reviews from '../../../src/main/managedRequests'
+import { trackOrbitSession } from '../../../src/main/store/external'
 import { setSetting } from '../../../src/main/store/settings'
 import { APPEARANCE_KEY, mobileColors, WINDOW_GROUND_KEY } from '../../../src/shared/themes'
 import { threadTickets } from '../../../src/main/mobile/tickets'
@@ -21,7 +22,7 @@ import * as sharedBoard from '../../../src/shared/board'
 import { boardLayout, makeGroup, setPinned, ungroup } from '../../../src/main/store/board'
 import { transaction } from '../../../src/main/store/db'
 import { createTodo, setSessionDone } from '../../../src/main/store/todos'
-import { appendEvent, createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setNativeRef, setRunDone, setRunModel, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
+import { appendEvent, createRun, getRun, listBoardRuns, markOutputSeen, runDoneMark, setManagedResult, setNativeRef, setRunDone, setRunModel, setRunStatus, setWaitsOnYou } from '../../../src/main/store/runs'
 import { renameInOrbit } from '../../../src/main/store/sessionTitles'
 import { choiceForModel, listedModels } from '../../../src/shared/models'
 import { arrangeBoard, boardFamilies, childPinKey, groupCardKey, sessionRefKey } from '../../../src/shared/board'
@@ -531,6 +532,22 @@ function pinRequest(card: Board['cards'][number], pinned = !card.pin!.pinned) {
   return { action: 'pin', session: card.session, generation: card.pin!.generation, pinned }
 }
 
+it('keeps a late background job readable and pinnable after automatic completion', async () => {
+  const h = await setup()
+  const { db } = h.deps
+  h.controls(true)
+  setManagedResult(db, h.runId, 'done')
+  expect((await h.board()).cards).toEqual([])
+  trackOrbitSession(db, h.runId)
+  const jobs = [{ id: 'job', kind: 'shell', name: 'Check', startedAt: null, activity: null }]
+  db.prepare('UPDATE external_sessions SET record_activity_at = ?, background_job_list = ? WHERE run_id = ?')
+    .run(Date.parse(getRun(db, h.runId)!.lastEventAt!), JSON.stringify(jobs), h.runId)
+  const [card] = (await h.board()).cards
+  expect(card).toMatchObject({ section: 'Working' })
+  expect(runDoneMark(db, getRun(db, h.runId)!)?.doneAt).toBeNull()
+  expect(await h.send(pinRequest(card!))).toEqual({ status: 'ok' })
+})
+
 it('writes canonical pins, broadcasts once, and rejects replay even after desktop returns to the original state', async () => {
   const h = await setup()
   const { db } = h.deps
@@ -993,7 +1010,7 @@ async function completionSetup() {
   const send = (input: object) => handle('phone', input)
   const card = async (id: string, pinnedOnly = false) => (await send({ action: 'read', includeDone: true, pinnedOnly }) as Board)
     .cards.find(card => card.session.startsWith(id + ':'))!
-  const state = (id: string) => runDoneMark(db, id)
+  const state = (id: string) => runDoneMark(db, getRun(db, id)!)
   return { ...h, db, deps, connect, handle, send, card, state, save, projection, revoke: () => { active = false } }
 }
 

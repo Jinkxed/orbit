@@ -173,7 +173,7 @@ export class Notifications {
     transaction(this.db, () => {
       const remove = stmt(this.db, `DELETE FROM session_notices WHERE link = ?1 AND (
         EXISTS (SELECT 1 FROM runs WHERE provider = ?2 AND native_ref = ?3
-          AND done_at > session_notices.created_at)
+          AND managed_result IS NOT 'done' AND done_at > session_notices.created_at)
         OR EXISTS (SELECT 1 FROM external_sessions WHERE provider = ?2 AND native_ref = ?3
           AND (marked_done_at > session_notices.created_at OR seen_at > session_notices.created_at))
       )`)

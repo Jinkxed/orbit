@@ -146,6 +146,8 @@ export interface ManagedProject {
 }
 
 export interface ManagedBinding extends ManagedConfig {
+  /** Local board preference. Never part of a portable plan or proposed run configuration. */
+  autoDone?: boolean
   token: string
   revision: number
   approved: boolean

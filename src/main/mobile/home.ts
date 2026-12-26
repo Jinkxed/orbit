@@ -5,7 +5,7 @@ import { arrangeBoard, boardFamilies, childPinKey, sessionToOpen } from '../../s
 import { isRecord } from '../../shared/guards'
 import { catalog, defaultEffort, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown, visibleChoice } from '../../shared/models'
 import { activityAt, familyMembers, isLive, markHolds, nextPlacementChange, rowTitle } from '../../shared/outside'
-import { backgroundSnapshot, isActive, NEEDS_YOU_LABEL, runWaitingReason } from '../../shared/status'
+import { backgroundSnapshot, isActive, NEEDS_YOU_LABEL } from '../../shared/status'
 import { isScratchName, SCRATCH } from '../../shared/thread'
 import { CLI_PROVIDERS, type AgentChoice, type OutsideRow, type Provider, type Run } from '../../shared/types'
 import { boardRows, boardRunTitle, firstLine, runActivity, runRows } from '../outside/file'
@@ -15,7 +15,7 @@ import { oneDiscoveryPerAction } from '../skills/discover'
 import { boardLayout, boardRevision, setPinned } from '../store/board'
 import { stmt } from '../store/db'
 import { externalSessionsOfRuns, RUN_SESSION_JOIN, type ExternalSession } from '../store/external'
-import { getRun, listBoardRuns, listOpenPendingForRun, runDoneMark, type BoardRun } from '../store/runs'
+import { boardWaitingReason, getRun, listBoardRuns, listOpenPendingForRun, runDoneMark, type BoardRun } from '../store/runs'
 import { getSetting } from '../store/settings'
 import { sessionTicketsRevision } from '../store/tickets'
 import { assertFolder } from '../supervisor'
@@ -185,18 +185,25 @@ function freshView(deps: MobileDeps, includeDone = false) {
   }
 }
 
+// Jobs discovered after automatic completion can still keep the session on Home.
+// Both readers recheck the effective mark against the parsed live jobs.
+const OPEN_CANDIDATE = `r.done_at IS NULL OR r.done_at < coalesce(r.last_event_at, r.started_at)
+      OR EXISTS (SELECT 1 FROM external_sessions es WHERE ${RUN_SESSION_JOIN}
+        AND (r.done_at < es.record_activity_at OR (r.managed_result = 'done' AND es.background_job_list IS NOT NULL)))`
+
 function eligible(deps: MobileDeps, includeDone = false) {
   const { db } = deps
   const show = canShow(deps)
   const ids = stmt(db, `SELECT r.id FROM runs r WHERE r.origin='orbit'
-    AND r.native_ref IS NOT NULL AND (? OR r.done_at IS NULL OR r.done_at < coalesce(r.last_event_at, r.started_at)
-      OR r.done_at < (SELECT es.record_activity_at FROM external_sessions es WHERE ${RUN_SESSION_JOIN}))`).all(Number(includeDone)).map(r => String(r.id))
+    AND r.native_ref IS NOT NULL AND (? OR ${OPEN_CANDIDATE})`).all(Number(includeDone)).map(r => String(r.id))
   if (!ids.length) return []
   const sessions = externalSessionsOfRuns(db, ids)
-  return listBoardRuns(db, ids).filter(({ run }) => show(run, sessions.get(run.id) ?? null))
+  return listBoardRuns(db, ids).filter(({ run, doneAt }) =>
+    (includeDone || !markHolds(doneAt, runActivity(run))) && show(run, sessions.get(run.id) ?? null))
 }
 
-function mobileState(run: Run, waiting: boolean): MobileState {
+function mobileState(run: Run, waiting: DisplayRun['waitingReason']): MobileState {
+  if (waiting === 'failed') return 'failed'
   if (waiting) return 'needsYou'
   if (isActive(run.status)) return 'working'
   return run.status === 'failed' || run.status === 'interrupted' ? 'failed' : 'idle'
@@ -208,7 +215,7 @@ export function mobileSummary(deps: MobileDeps) {
 
 export function summaryCards(runs: DisplayRun[]) {
   return runs.map(entry => ({
-    entry, session: cardId(entry.run), state: mobileState(entry.run, !!entry.waitingReason),
+    entry, session: cardId(entry.run), state: mobileState(entry.run, entry.waitingReason),
   }))
 }
 
@@ -219,7 +226,7 @@ function searchSessions(entries: DisplayRun[]): SearchSession[] {
       id: run.id, session: cardId(run), project: digest(scratch ? SCRATCH : run.folder),
       title: excerpt(recordedText(boardRunTitle(run, firstLine(instruction))), 160),
       folder: scratch ? 'Scratch' : excerpt(basename(run.folder), 100),
-      state: mobileState(run, !!waitingReason),
+      state: mobileState(run, waitingReason),
     }
   }).sort((a, b) => a.session < b.session ? -1 : a.session > b.session ? 1 : 0)
 }
@@ -602,8 +609,7 @@ function projectMember(deps: MobileDeps, folder: string, witness: string | undef
   const candidates = stmt(db, `SELECT r.id FROM runs r WHERE r.folder = ? AND r.id IS NOT ? AND r.id IS NOT ?
     AND r.origin = 'orbit' AND r.native_ref <> '' AND r.provider IN (SELECT value FROM json_each(?))
     AND coalesce(r.permission_profile, 'auto') = 'auto' AND r.stopping_at IS NULL AND r.stop_shortfall IS NULL
-    AND (r.done_at IS NULL OR r.done_at < coalesce(r.last_event_at, r.started_at)
-      OR r.done_at < (SELECT es.record_activity_at FROM external_sessions es WHERE ${RUN_SESSION_JOIN}))`)
+    AND (${OPEN_CANDIDATE})`)
   for (const { id } of candidates.iterate(folder, witness ?? null, created ?? null, JSON.stringify(visible))) {
     if (typeof id === 'string' && eligibleMember(id)) return id
   }
@@ -724,7 +730,7 @@ function completionAction(
   const run = getRun(deps.db, session.split(':')[0]!)
   const target = run && targetOf(run, true)
   if (!run || !target || cardId(run) !== session || !selected(deps, target, run, true, true)) return unavailable
-  const mark = runDoneMark(deps.db, run.id)
+  const mark = runDoneMark(deps.db, run)
   if (!mark) return unavailable
   const completion = completionFor(run, mark)
   const runIds = []
@@ -810,8 +816,8 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
         const run = getRun(deps.db, card.split(':')[0]!)
         const target = run && targetOf(run, true)
         if (!run || !target || cardId(run) !== card || !selected(deps, target, run, true, !!completion)) return unavailable
-        const waiting = runWaitingReason(run, listOpenPendingForRun(deps.db, run.id).map(request => request.kind))
-        response = mobileExplore(deps, run, card, mobileState(run, !!waiting), raw)
+        const waiting = boardWaitingReason(run, listOpenPendingForRun(deps.db, run.id).map(request => request.kind))
+        response = mobileExplore(deps, run, card, mobileState(run, waiting), raw)
       }
       if (!active()) return denied
       if (!deps.interactive?.()) return exploreLocked
@@ -829,7 +835,7 @@ export function mobileHome(deps: MobileDeps, peer: string, active: () => boolean
     const run = getRun(deps.db, session.split(':')[0]!)
     const target = run && targetOf(run, true)
     const wantsCompletion = action === 'read' || action === 'sessionDoneOptions'
-    const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run.id) : undefined
+    const completionMark = wantsCompletion && completion && run ? runDoneMark(deps.db, run) : undefined
     const threadCompletion = completion && completionMark && run ? completion(run, completionMark) : undefined
     if (!target || !run || cardId(run) !== session || !selected(deps, target, run, true, threadCompletion?.done)) return unavailable
     if (action === 'sessionDoneOptions' && completion && threadCompletion) {

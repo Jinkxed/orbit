@@ -14,6 +14,8 @@ import { slackScreen } from '../../src/main/managedSlack'
 import { calendarPlan } from '../../src/shared/calendarAgent'
 import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarFolder } from '../../src/main/agents/calendar'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
+import { setPinned } from '../../src/main/store/board'
+import { sessionPlacement } from '../../src/shared/outside'
 import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
 import type { ProviderAdapter } from '../../src/main/providers/types'
@@ -73,7 +75,12 @@ function openEngine() {
   db = openDb(join(root, 'orbit.db'))
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {}, { onManagedTurn })
+  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {}, {
+    onManagedTurn: (id, runId, turn) => {
+      onManagedTurn(id, runId)
+      managed.turnSettled(id, runId, turn)
+    },
+  })
   managed = service()
 }
 
@@ -105,6 +112,104 @@ function approve(enabled = false, plan = PLAN) {
   return draft
 }
 const token = (draft: ReturnType<typeof approve>) => managed.state(draft).binding!.token
+
+function placement(id: string, pinned = false) {
+  const [row] = boardRows(db, [], { only: 'runs', runIds: [id] })
+  return sessionPlacement(row, Date.now(), pinned)
+}
+
+it('keeps auto-done local to the agent across restart and schedule edits without changing its next run', async () => {
+  const draft = approve(true)
+  const before = managed.state(draft)
+  expect(before.binding?.autoDone).toBe(false)
+  const old = token(draft)
+  expect(() => managed.setAutoDone(draft, old, 'yes')).toThrow(/Invalid/)
+  managed.setAutoDone(draft, old, true)
+  expect(onChange).toHaveBeenLastCalledWith({ kind: 'managed-preference', agentId: draft.id })
+  expect(() => managed.setAutoDone(draft, old, false)).toThrow(/changed/)
+  expect(managed.state(draft)).toMatchObject({ nextAt: before.nextAt, binding: { enabled: true, approved: true, autoDone: true } })
+  managed.configure(draft, token(draft), { ...config, time: '10:00' }, projectFolder(config.folder), true)
+  managed.dispose()
+  db.close()
+  openEngine()
+  expect(managed.state(draft).binding?.autoDone).toBe(true)
+  expect(managed.state(approve(false, MORNING_BRIEF)).binding?.autoDone).toBe(false)
+  clock = local(18, 10)
+  await managed.tick()
+  const id = managed.state(draft).runId!
+  expect(placement(id)?.column).toBe('working')
+  expect(provider.callsOf('start')[0].firstMessage).toContain('“Run complete.” on its own line')
+  provider.emit(id, { type: 'message', role: 'assistant', text: 'Updated\nRun complete.', final: true })
+  provider.emit(id, { type: 'turn.completed' })
+  expect(placement(id)).toMatchObject({ column: 'previous', done: true, unseen: false })
+  expect(placement(id, true)).toMatchObject({ column: 'recent', done: true })
+  expect(managed.state(draft).history[0]?.outcome).toBe('completed')
+  runsStore.setWaitsOnYou(db, id, true)
+  expect(placement(id)).toMatchObject({ column: 'needs_you', done: false })
+  runsStore.setRunDone(db, id, true)
+  expect(placement(id)?.done).toBe(true)
+})
+
+it('leaves reports and personal follow-ups visible, and exposes managed failures', async () => {
+  const draft = approve()
+  const answer = (id: string) => {
+    provider.emit(id, { type: 'message', role: 'assistant', text: 'Report\nRun complete.', final: true })
+    provider.emit(id, { type: 'turn.completed' })
+  }
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  answer(id)
+  expect(placement(id)).toMatchObject({ column: 'recent', done: false })
+  managed.setAutoDone(draft, token(draft), true)
+  await managed.runNow(draft, token(draft))
+  answer(id)
+  expect(placement(id)?.done).toBe(true)
+  await supervisor.continueRun(id, { text: 'Explain the change', images: [] })
+  expect(placement(id)?.column).toBe('working')
+  answer(id)
+  expect(placement(id)).toMatchObject({ column: 'recent', done: false })
+  await managed.runNow(draft, token(draft))
+  answer(id)
+  expect(placement(id)?.done).toBe(false)
+  await managed.runNow(draft, token(draft))
+  provider.emit(id, { type: 'run.failed', message: 'Temporarily unavailable' })
+  expect(placement(id)?.column).toBe('needs_you')
+  await managed.runNow(draft, token(draft))
+  answer(id)
+  expect(placement(id)?.done).toBe(false)
+  runsStore.markOutputSeen(db, id)
+  await managed.runNow(draft, token(draft))
+  answer(id)
+  expect(placement(id)?.done).toBe(true)
+  await managed.runNow(draft, token(draft))
+  provider.emit(id, { type: 'run.failed', message: 'Unavailable' })
+  expect(placement(id)).toMatchObject({ column: 'needs_you', reason: 'failed', done: false })
+  runsStore.setRunDone(db, id, true)
+  expect(placement(id)?.column).toBe('previous')
+})
+
+it.each(['pin', 'question', 'interrupt', 'steer'] as const)('keeps managed work visible after a %s', async reason => {
+  const draft = approve()
+  managed.setAutoDone(draft, token(draft), true)
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  if (reason === 'pin') setPinned(db, boardRows(db, [], { only: 'runs', runIds: [id] })[0].cardKey, true)
+  if (reason === 'steer') runsStore.appendEvent(db, id, { type: 'message', role: 'user', text: 'Explain', steer: true, final: true })
+  provider.emit(id, { type: 'message', role: 'assistant', text: reason === 'question' ? 'Can you approve this? I am blocked until then.' : 'Updated\nRun complete.', final: true })
+  provider.emit(id, { type: 'turn.completed', ...(reason === 'interrupt' && { interrupted: true }) })
+  expect(placement(id)).toMatchObject({ column: 'recent', done: false })
+})
+
+it('does not hide an unanswered approval on a successful managed turn', async () => {
+  const draft = approve()
+  managed.setAutoDone(draft, token(draft), true)
+  await managed.runNow(draft, token(draft))
+  const id = managed.state(draft).runId!
+  provider.emit(id, { type: 'request.opened', kind: 'approval', providerRequestId: 'check', prompt: 'Continue?' })
+  provider.emit(id, { type: 'message', role: 'assistant', text: 'Updated\nRun complete.', final: true })
+  provider.emit(id, { type: 'turn.completed' })
+  expect(placement(id)).toMatchObject({ column: 'needs_you', reason: 'approval', done: false })
+})
 
 it('excludes Copilot from managed settings and automatic dispatch', async () => {
   const copilot = { provider: 'copilot' as const, model: 'copilot-default' }
@@ -2197,6 +2302,42 @@ it('invalidates an editor for a newly attached grandchild and skips unrelated st
   } finally { stop(); descendantRead.mockRestore(); draftRead.mockRestore() }
 })
 
+it('keeps partial and stale refreshes actionable and does not file a question beside a snapshot', async () => {
+  await managed.enableCalendar(config)
+  const [draft] = agents.list().drafts
+  const run = managed.state(draft).runId!
+  const start = clock
+  const refresh = (coverage: string, capturedAt: number, question = '', prefix = '') => {
+    const snapshot = JSON.stringify({ version: 1, day: '2026-12-18', zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      capturedAt: new Date(capturedAt).toISOString(), account: { provider: 'Google', id: 'sample', label: 'Work' },
+      coverage, calendars: [], occurrences: [], evidence: [] })
+    provider.emit(run, { type: 'message', role: 'assistant', final: true, text: prefix + '```json\n' + snapshot + '\n```' + question })
+    provider.emit(run, { type: 'turn.completed' })
+  }
+  refresh('partial', start)
+  expect(managed.calendarStatus().snapshot?.coverage).toBe('partial')
+  expect(managed.state(draft).history[0].outcome).toBe('failed')
+  expect(placement(run)?.column).toBe('needs_you')
+  clock = local(18, 9)
+  await managed.tick()
+  refresh('complete', start)
+  expect(managed.state(draft).history[0].outcome).toBe('failed')
+  expect(placement(run)?.column).toBe('needs_you')
+  clock = local(18, 10)
+  await managed.tick()
+  refresh('complete', clock, '\nWhich account should I use?', '{account}\n')
+  expect(placement(run)?.column).toBe('recent')
+  clock = local(18, 11)
+  await managed.tick()
+  refresh('complete', clock)
+  expect(placement(run)?.done).toBe(true)
+  providerAvailable = false
+  clock = local(18, 12)
+  await managed.tick()
+  expect(placement(run)?.column).toBe('needs_you')
+  expect(onChange).toHaveBeenCalledWith({ kind: 'sessions', runIds: [run] })
+})
+
 it('enables one Calendar Agent, reads only its completed turn and reuses its hourly schedule', async () => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const text = JSON.stringify({ version: 1, day: '2026-12-18', zone, capturedAt: new Date(clock).toISOString(),
@@ -2210,6 +2351,7 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   const [draft] = agents.list().drafts
   expect(draft.definition.name).toBe('Calendar Agent')
   const { runId, binding, nextAt } = managed.state(draft)
+  expect(binding?.autoDone).toBe(true)
   expect(binding).toMatchObject({ enabled: true, cron: '0 * * * *', cadence: 'cron', model: HOUSEKEEPING_MODELS.codex, effort: 'medium' })
   expect(nextAt).toBe(local(18, 9))
   const first = codex.callsOf('start')[0]
@@ -2223,6 +2365,7 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text })
   expect(managed.calendarStatus().snapshot).toBeUndefined()
   codex.emit(runId!, { type: 'turn.completed' })
+  expect(placement(runId!)).toMatchObject({ column: 'previous', done: true })
   expect(managed.calendarStatus().snapshot?.account.provider).toBe('google')
   await managed.enableCalendar(choice, JSON.stringify(['google calendar', 'sample']))
   await expect(managed.enableCalendar(choice, JSON.stringify(['google', 'another']))).rejects.toThrow(/another account/)
@@ -2235,6 +2378,7 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   expect(codex.callsOf('send')).toHaveLength(1)
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: 'Unavailable' })
   codex.emit(runId!, { type: 'turn.completed' })
+  expect(placement(runId!)).toMatchObject({ column: 'needs_you', reason: 'failed', done: false })
   expect(managed.calendarStatus().error).toMatch(/sync/)
   expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
   clock = local(18, 10)
@@ -2242,6 +2386,8 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: text.replace('sample', 'another') })
   codex.emit(runId!, { type: 'turn.completed' })
   expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
+  expect(placement(runId!)).toMatchObject({ column: 'needs_you', done: false })
+  managed.setAutoDone(draft, token(draft), false)
   expect(() => managed.pauseCalendar('other')).toThrow()
   managed.pauseCalendar(draft.id)
   expect(managed.calendarStatus().enabled).toBe(false)
@@ -2252,6 +2398,9 @@ it('enables one Calendar Agent, reads only its completed turn and reuses its hou
   expect(agents.list().drafts).toHaveLength(1)
   expect(codex.callsOf('send')).toHaveLength(3)
   expect(codex.callsOf('send')[2].text).toContain('<account>' + account + '</account>')
+  codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: JSON.stringify({ ...JSON.parse(text), capturedAt: new Date(clock).toISOString() }) })
+  codex.emit(runId!, { type: 'turn.completed' })
+  expect(placement(runId!)).toMatchObject({ column: 'recent', done: false })
   managed.archive(draft)
   expect(managed.calendarStatus()).toEqual({ enabled: false })
 })

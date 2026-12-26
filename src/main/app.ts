@@ -143,7 +143,7 @@ import { CopilotAdapter } from './providers/copilot/adapter'
 import { copilotSource } from './outside/sources/copilot'
 import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
-import { openOrbitDb } from './store/db'
+import { afterCommit, openOrbitDb } from './store/db'
 import { prepareMessageIndex, resumeMessageIndex } from './store/messageIndex'
 import { ensureSessionIndex } from './store/sessionIndex'
 import { rewatchCodexTurns, stopCodexWatcher } from './providers/codex/watcher'
@@ -984,7 +984,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         if (run.status === 'failed' && handlesTurnNotice(run)) notifyTurnEnd(run, seq)
       },
       onTurnCompleted: (run, seq) => {
-        if (!handlesTurnNotice(run) || run.stopping || !run.hasOutput || !sessionDesktop || !workNoticeOn('notices.finished')) return
+        if (run.managedResult || !handlesTurnNotice(run) || run.stopping || !run.hasOutput || !sessionDesktop || !workNoticeOn('notices.finished')) return
         housekeeperJobs.afterWaiting(run.id, seq, current => notifyTurnEnd(current, seq))
       },
     }),
@@ -993,9 +993,16 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     // while their socket listens.
     // Each run gets Chrome by its provider's setting (Settings > Providers) when Chrome is installed.
     {
-      onManagedTurn: (agentId, runId) => {
-        settledAgents.add(agentId)
-        throttledSessions(runId)
+      onManagedTurn: (agentId, runId, turn) => {
+        try {
+          managed.runs.turnSettled(agentId, runId, turn)
+        } catch (error) {
+          console.warn('[orbit] could not update the managed session card', error)
+        }
+        afterCommit(db, () => {
+          settledAgents.add(agentId)
+          throttledSessions(runId)
+        })
       },
       onHeartbeat: (id) => {
         includeHeartbeat(id)

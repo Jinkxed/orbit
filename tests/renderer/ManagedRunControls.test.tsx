@@ -4,6 +4,7 @@ import { ManagedRunControls } from '../../src/renderer/agents/ManagedRunControls
 import { resolveCapability } from '../../src/shared/capabilities'
 import type { OrbitBridge } from '../../src/shared/types'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
+import { deferred } from '../deferred'
 
 vi.mock('../../src/shared/capabilities', async (importOriginal) => {
   const catalog = await importOriginal<typeof import('../../src/shared/capabilities')>()
@@ -12,7 +13,7 @@ vi.mock('../../src/shared/capabilities', async (importOriginal) => {
 
 beforeEach(() => { vi.mocked(resolveCapability).mockClear() })
 
-function setup(instructions: string, binding: ManagedState['binding'] = null) {
+function setup(instructions: string, binding: ManagedState['binding'] = null, overrides: Partial<ManagedBridge> = {}) {
   const state: ManagedState = {
     binding,
     models: [
@@ -25,11 +26,69 @@ function setup(instructions: string, binding: ManagedState['binding'] = null) {
   const api: ManagedBridge = {
     conversation: vi.fn(), answer: vi.fn(), state: vi.fn(async () => state), chooseFolder: vi.fn(),
     reviewFolder: vi.fn(), configure: vi.fn(), schedule: vi.fn(), investigate: vi.fn(), runNow: vi.fn(), resetSession: vi.fn(),
+    ...overrides,
   }
   const props = { api, id: 'agent', revision: 2, instructions, changed: false, onChange: vi.fn<OrbitBridge['onChange']>(() => () => {}) }
   const rendered = render(<ManagedRunControls {...props} />)
-  return { api, onChange: props.onChange, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
+  return { api, state, onChange: props.onChange, rerender: (next: string) => rendered.rerender(<ManagedRunControls {...props} instructions={next} />) }
 }
+
+const autoDoneName = 'Automatically mark successful runs as done'
+const configured: NonNullable<ManagedState['binding']> = {
+  provider: 'codex', model: 'fixture-model', folder: '/fixture/project', time: '09:00',
+  approved: true, enabled: true, revision: 2, token: 'saved',
+}
+
+it('saves auto-done directly and reflects the binding after a managed change', async () => {
+  const saving = deferred()
+  const setAutoDone = vi.fn().mockReturnValueOnce(saving.promise).mockResolvedValueOnce(undefined)
+  const { api, state, onChange } = setup('Check the build.', configured, { setAutoDone })
+  const toggle = await screen.findByRole('switch', { name: autoDoneName, checked: false })
+  expect(toggle).toHaveAccessibleDescription(/Previous work on Home.*Recent runs/)
+
+  fireEvent.click(toggle)
+  expect(setAutoDone).toHaveBeenNthCalledWith(1, { id: 'agent', revision: 2 }, 'saved', true)
+  expect(toggle).toBeDisabled()
+  expect(toggle).not.toBeChecked()
+
+  await act(async () => saving.resolve())
+  expect(toggle).not.toBeChecked()
+  vi.mocked(api.state).mockResolvedValueOnce({ ...state, binding: { ...configured, autoDone: true, token: 'updated' } })
+  const [emit] = onChange.mock.calls.at(-1)!
+  const reads = vi.mocked(api.state).mock.calls.length
+  await act(async () => emit({ kind: 'managed-preference', agentId: 'other' }))
+  expect(api.state).toHaveBeenCalledTimes(reads)
+  await act(async () => emit({ kind: 'managed-preference', agentId: 'agent' }))
+  expect(api.state).toHaveBeenCalledTimes(reads + 1)
+  expect(screen.getByRole('switch', { name: autoDoneName, checked: true })).toBe(toggle)
+
+  await act(async () => { fireEvent.click(toggle) })
+  expect(setAutoDone).toHaveBeenNthCalledWith(2, { id: 'agent', revision: 2 }, 'updated', false)
+  expect(api.schedule).not.toHaveBeenCalled()
+  expect(api.reviewFolder).not.toHaveBeenCalled()
+  expect(api.configure).not.toHaveBeenCalled()
+  expect(screen.getByRole('switch', { name: 'Pause schedule', checked: true })).toBeEnabled()
+  expect(screen.getByRole('status')).toHaveTextContent('Approved · Revision 2')
+})
+
+it('shows a save error and retains the saved switch state', async () => {
+  const setAutoDone = vi.fn().mockRejectedValue(new Error('The saved settings changed.'))
+  setup('Check the build.', { ...configured, autoDone: true }, { setAutoDone })
+  const toggle = await screen.findByRole('switch', { name: autoDoneName, checked: true })
+  fireEvent.click(toggle)
+  expect(await screen.findByRole('alert')).toHaveTextContent('The saved settings changed.')
+  expect(toggle).toBeChecked()
+  expect(toggle).toBeEnabled()
+})
+
+it.each([
+  { condition: 'the bridge does not support it', binding: configured, overrides: {}, button: 'Edit run settings' },
+  { condition: 'the agent is unconfigured', binding: null, overrides: { setAutoDone: vi.fn() }, button: 'Choose project folder' },
+])('hides auto-done when $condition', async ({ binding, overrides, button }) => {
+  setup('Check the build.', binding, overrides)
+  await screen.findByRole('button', { name: button })
+  expect(screen.queryByRole('switch', { name: autoDoneName })).not.toBeInTheDocument()
+})
 
 it('skips managed state reads for behavior preferences and still refreshes the available models', async () => {
   const { api, onChange } = setup('Check the build.')

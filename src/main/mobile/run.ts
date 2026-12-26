@@ -69,7 +69,7 @@ export function selected(deps: MobileDeps, target: Target, run = getRun(deps.db,
   if (!run || targetOf(run, home)?.nativeRef !== target.nativeRef || run.folder !== target.folder ||
       heldElsewhere(deps, run) || deps.providerShown?.(run.provider) === false) return
   if (!allowDone) {
-    const mark = runDoneMark(db, run.id)
+    const mark = runDoneMark(db, run)
     if (!mark || (home ? markHolds(mark.doneAt, runActivity(run)) : mark.doneAt !== null)) return
   }
   return run

@@ -274,6 +274,17 @@ describe('Notifications from sessions', () => {
     expect(versions(store)).toEqual(['Keep'])
   })
 
+  it('keeps earlier notices when a later managed turn is filed automatically', async () => {
+    const { boardRun } = await import('./outside/builders')
+    const { setNativeRef, setManagedResult } = await import('../../src/main/store/runs')
+    const store = launch('0.1.0', NONE)
+    const run = boardRun(db)
+    setNativeRef(db, run.id, 'abc')
+    store.addSessionNotice(notice('Review required'), 100)
+    setManagedResult(db, run.id, 'done')
+    expect(versions(launch('0.1.0', NONE))).toEqual(['Review required'])
+  })
+
   it('cleans up old notices only through a recorded visit or done mark, including outside sessions', async () => {
     const { upsertExternalSession, markSeen } = await import('../../src/main/store/external')
     const { boardRun } = await import('./outside/builders')

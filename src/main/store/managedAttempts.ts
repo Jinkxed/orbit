@@ -8,7 +8,7 @@ import type { Provider } from '../../shared/types'
 import { sessionRefKey } from '../../shared/board'
 import { managedTurn } from './agentTurns'
 import { costOfSession } from './costs'
-import { afterCommit, stmt } from './sqlite'
+import { stmt } from './sqlite'
 
 const HISTORY_LIMIT = 10
 const FAILURE_LIMIT = 500
@@ -53,7 +53,20 @@ export function settleManagedHandoff(db: DatabaseSync, id: string, outcome: 'han
     WHERE id = ? AND outcome = 'starting'`).run(outcome, outcome === 'failed' ? failureText(error) : null, outcome, id)
 }
 
+export const PARTIAL_CALENDAR = 'Calendar sync returned only part of today’s schedule.'
+
+export interface SettledTurn {
+  id: string
+  latest: boolean
+  unconfirmed?: boolean
+  outcome: 'completed' | 'failed' | 'interrupted'
+  afterSeq: number
+  messageSeq: number
+  at: number
+}
+
 type EndEvidence = {
+  unconfirmed?: boolean
   turnId?: string
   requestId?: string
   replayed?: true
@@ -63,20 +76,21 @@ type EndEvidence = {
 
 /** Settle only the prompt that still owns the turn. Unmatched replay evidence leaves it eligible for a later end. */
 export function finishManagedTurn(
-  db: DatabaseSync, runId: string, outcome: 'completed' | 'failed' | 'interrupted',
-  onSettled: ((agentId: string, runId: string) => void) | undefined, evidence: EndEvidence = {}, retryRecovery = false,
+  db: DatabaseSync, runId: string, outcome: SettledTurn['outcome'],
+  onSettled: ((agentId: string, runId: string, turn: SettledTurn) => void) | undefined, evidence: EndEvidence = {}, retryRecovery = false,
 ) {
   const replayedAt = evidence.replayed ? Date.parse(evidence.completedAt ?? '') : undefined
   const untimed = replayedAt !== undefined && !Number.isFinite(replayedAt)
   // A follow-up steered into this turn can be the last prompt recovered. Only a new turn supersedes the attempt.
-  const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq,
+  const attempts = stmt(db, `SELECT a.id, a.agent_id AS agentId, a.after_seq AS afterSeq, a.message_seq AS messageSeq, a.at AS startedAt,
+    a.id = (SELECT id FROM managed_attempts WHERE agent_id = a.agent_id ORDER BY rowid DESC LIMIT 1) AS latest,
     msg.at, json_extract(msg.payload, '$.requestId') AS requestId
     FROM managed_attempts a JOIN events msg ON msg.run_id = a.run_id AND msg.seq = a.message_seq
     WHERE a.run_id = ?1 AND a.message_seq IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM events WHERE run_id = a.run_id AND seq > a.message_seq AND type = 'message'
         AND json_extract(payload, '$.role') = 'user' AND json_extract(payload, '$.steer') IS NULL
         AND json_extract(payload, '$.historical') IS NULL
-    )`).all(runId) as { id: string; agentId: string; afterSeq: number; at: number; requestId: string | null }[]
+    )`).all(runId) as { id: string; agentId: string; afterSeq: number; messageSeq: number; startedAt: number; latest: number; at: number; requestId: string | null }[]
   for (const attempt of attempts) {
     const starts = stmt(db, `SELECT json_extract(payload, '$.turnId') AS turnId, json_extract(payload, '$.replayed') AS replayed
       FROM events WHERE run_id = ? AND seq > ? AND type = 'turn.started' ORDER BY seq LIMIT 2`)
@@ -97,7 +111,9 @@ export function finishManagedTurn(
     stmt(db, `UPDATE managed_attempts SET outcome = ?, failure = ?,
       message_seq = CASE WHEN ? THEN message_seq ELSE NULL END WHERE id = ?`)
       .run(outcome, outcome === 'failed' ? failureText(evidence.message) : null, retryRecovery ? 1 : 0, attempt.id)
-    if (onSettled) afterCommit(db, () => onSettled(attempt.agentId, runId))
+    onSettled?.(attempt.agentId, runId, {
+      id: attempt.id, latest: !!attempt.latest, unconfirmed: evidence.unconfirmed, outcome, afterSeq: attempt.afterSeq, messageSeq: attempt.messageSeq, at: attempt.startedAt,
+    })
   }
 }
 
@@ -139,7 +155,7 @@ function attempt({ id, at, trigger, runId, provider, nativeRef, outcome }: Histo
 /** The most recent managed attempts, with the prompt boundary for reading their answers. */
 export function managedResults(db: DatabaseSync, agentId: string, preparing: string | undefined, since: number) {
   return historyRows(db, agentId, undefined, 'details').filter(row => row.at >= since)
-    .map(row => ({ ...attempt(row, preparing), afterSeq: row.afterSeq }))
+    .map(row => ({ ...attempt(row, preparing), afterSeq: row.afterSeq, partial: row.failure === PARTIAL_CALENDAR }))
 }
 
 export function managedHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, project?: ManagedProject | null, limit = HISTORY_LIMIT): ManagedAttempt[] {

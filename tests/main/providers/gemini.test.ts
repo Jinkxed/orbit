@@ -1330,6 +1330,10 @@ describe('GeminiAdapter', () => {
     }
     agent().emitLine({ jsonrpc: '2.0', id, result: { stopReason: result === 'stop' ? 'end_turn' : result } })
     await expect(confirmed).resolves.toBe(result === 'end_turn')
+    if (result === 'refusal' || result === 'cancelled') {
+      await waitFor(() => of('turn.completed').length === 1)
+      expect(of('turn.completed')[0]).toMatchObject({ interrupted: true })
+    }
   })
 
   it('a turn that ends with a request still open closes its card', async () => {
