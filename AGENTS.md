@@ -139,6 +139,17 @@ feature and a successful lookup in `tests/main/sessionTools/capabilities.test.ts
   rewrites his Claude and Codex approval hooks and takes the `orbit://` scheme (it happened on 2026-12-03). A check
   that must exercise LaunchServices copies the app and gives the copy its own bundle id first.
 
+## Reusing UI
+
+Before adding a view of existing work, find the component, state, actions and regression tests that already
+serve it. Reuse those pieces. Extend a shared component with a small optional prop for a genuine contextual
+difference. If the existing behavior cannot be shared, explain the constraint and cover the difference in tests.
+
+Home and Plan render session cards with `src/renderer/board/SessionCard.tsx`. Use `useOrderedCards` with the
+shell's `BoardOrder` and `useCardActions` from `src/renderer/board/useSessionCards.ts`. Filter the ordered cards
+for the view. Sorting again by activity makes live cards jump. Exercise the same updates across views, including
+navigation, new arrivals, pins and side sessions, in `tests/renderer/Attention.test.tsx` and `Board.test.tsx`.
+
 ## Performance rules
 
 Orbit's work is proportional to what changed, not to how many sessions exist. Features have put that cost back

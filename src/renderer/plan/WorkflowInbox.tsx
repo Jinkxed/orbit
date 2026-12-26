@@ -26,7 +26,7 @@ export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, acc
   accessible: ReadonlyMap<string, WorkflowMeeting>
   sourceText?: string
   sourceUrl?: string
-  onSourceConsumed: () => void
+  onSourceConsumed?: () => void
   sessions: ReplySessions
   suspended: boolean
   close: (hasDrafts: boolean, storageError: boolean) => void
@@ -78,7 +78,7 @@ export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, acc
           : 'The session could not verify the original. You can keep editing your local draft.')
       }
     }
-    onSourceConsumed()
+    onSourceConsumed?.()
   }
 
   return (
@@ -113,7 +113,7 @@ export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, acc
               })}
             </select>
           </label>
-          <ReplyEditor links={links} sessions={sessions} key={replyKey(draft.original)} row={draft} meeting={meeting} update={update} onDraft={onDraft}
+          <ReplyEditor acceptsResults={!!onSourceConsumed} links={links} sessions={sessions} key={replyKey(draft.original)} row={draft} meeting={meeting} update={update} onDraft={onDraft}
             linkedMeeting={draft.meetingId ? accessible.get(draft.meetingId) : undefined} sessionInUse={(session) => drafts.some(other => other !== draft && workflowSession(other.session) === session)} />
         </>
       )}
@@ -160,8 +160,9 @@ function ReplySessionPicker({ sessions, choose }: { sessions: ReplySessions; cho
   </div>
 }
 
-function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onDraft, sessionInUse }: {
+function ReplyEditor({ acceptsResults, links, sessions, row, meeting, linkedMeeting, update, onDraft, sessionInUse }: {
   links?: LinkAPI
+  acceptsResults: boolean
   sessions: ReplySessions
   row: ReplyDraft
   meeting: WorkflowMeeting | null
@@ -209,7 +210,9 @@ function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onD
           ...row, original: replacement, replacement: undefined, stale: false, check: undefined, revisionId: undefined,
         })}>Use this original and keep my draft</Button>
       </div>}
-      {row.stale && !row.replacement && <p className={styles.warning}>Import an updated original to continue send review.</p>}
+      {row.stale && !row.replacement && <p className={styles.warning}>
+        {acceptsResults ? 'Import an updated original to continue send review.' : 'The original has changed. Check the latest conversation before using this draft.'}
+      </p>}
       <label className={styles.field}>Reply draft
         <textarea value={row.draft} rows={4} maxLength={16_000} onChange={event => update({
           ...row, draft: event.target.value, revisionId: undefined, check: undefined,
@@ -241,7 +244,8 @@ function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onD
       {links && linkedMeeting && session && link && !conflictingSession && !row.stale &&
         <ReplyMeetingLink key={JSON.stringify([linkedMeeting.id, session, row.original.originalVersion])}
           api={links} meeting={linkedMeeting} session={session} sessions={sessions} />}
-      <details className={styles.disclosure}>
+      {!acceptsResults && locked && <p className={styles.muted}>A send approval request was already prepared for this original. Check the existing session for the outcome.</p>}
+      {acceptsResults && <details className={styles.disclosure}>
         <summary>Request a revision</summary>
         <div className={styles.stack}>
           <label className={styles.field}>Revision instructions
@@ -259,8 +263,8 @@ function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onD
             {row.revisionId && <span className={styles.muted}>Waiting for a revision result.</span>}
           </div>
         </div>
-      </details>
-      <details className={styles.disclosure}>
+      </details>}
+      {acceptsResults && <details className={styles.disclosure}>
         <summary>Review send</summary>
         <div className={styles.stack}>
           {locked ? (
@@ -320,7 +324,7 @@ function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onD
             </div>}
           </>}
         </div>
-      </details>
+      </details>}
     </div>
   )
 }

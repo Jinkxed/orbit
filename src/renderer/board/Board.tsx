@@ -2,7 +2,7 @@ import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { History, ListTodo } from 'lucide-react'
 import { HoverTooltip, Text } from '@orbit/design-system'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { arrangeBoard, EMPTY_LAYOUT, groupCardKey, steadyOrder } from '../../shared/board'
+import { arrangeBoard, EMPTY_LAYOUT, groupCardKey } from '../../shared/board'
 import type { BoardCard } from '../../shared/board'
 import type { SessionFamily } from '../../shared/outside'
 import type { BoardGroup, BoardLayout, OrbitBridge, OutsideRow } from '../../shared/types'
@@ -16,7 +16,8 @@ import styles from './Board.module.css'
 import type { SideVisits } from './sideVisits'
 import { GroupCard } from './GroupCard'
 import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { FoldToggle, SessionCard, type SessionCardProps } from './SessionCard'
+import { useCardActions, useOrderedCards, type BoardOrder } from './useSessionCards'
+import { FoldToggle, SessionCard } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { PreviousWork, PreviousPosition } from './PreviousWork'
 import { useCardDrag } from './useCardDrag'
@@ -115,11 +116,7 @@ export function usePreviousFold(settings: OrbitBridge['settings']): PreviousFold
   return { collapsed: value, onChange: (next) => write(next, [[FOLD_KEY, next ? '1' : '0']]), error }
 }
 
-/** The order a board last showed its cards in, per ownership and host combination, for steadyOrder. */
-export type BoardOrder = Map<string, BoardCard[]>
-
-/** A BoardOrder that lasts as long as the component holding it. */
-export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Map())[0]
+export { useBoardOrder, type BoardOrder } from './useSessionCards'
 
 /**
  * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed by time and by what it waits
@@ -196,9 +193,7 @@ export function Board({
   // next column), not on a drag's renders, and held to the order this filter last showed (steadyOrder) so a working
   // column does not reshuffle on every tool call. The host filter picks sessions before they are grouped, so a group
   // lists (and is placed by) its matching members only.
-  const ownOrder = useBoardOrder()
-  const shown = order ?? ownOrder
-  const { cards, arriving } = useMemo(() => {
+  const { visible, arriving } = useMemo(() => {
     // Search and pins can open a session outside the filter. Pick up its
     // family and group during the existing filter pass for a possible fallback.
     const arriving: SessionFamily[] = []
@@ -210,8 +205,9 @@ export function Board({
         (group !== undefined && layout.groupOf[f.row.cardKey] === group))) arriving.push(f)
       return (!managed || f.row.startedByManagedAgent) && matchesHost(host, f.row.provider)
     })
-    return { cards: steadyOrder(shown.get(orderKey) ?? [], arrangeBoard(visible, layout)), arriving }
-  }, [families, layout, host, managed, filtered, orderKey, shown, victoryLap])
+    return { visible, arriving }
+  }, [families, layout, host, managed, filtered, victoryLap])
+  const cards = useOrderedCards(visible, layout, order, orderKey)
   const index = useMemo(() => partitionCards(cards), [cards])
   const [viewedOpen, setViewedOpen] = useState(false)
   const { Unread, Pinned, Viewed } = index.recent
@@ -228,26 +224,11 @@ export function Board({
     return rows
   }, [index, viewedOpen])
   const prepareLap = useVictoryLap(pageRef, families, index, layout, victoryLap, arriving)
-  // Session rows survive incremental refreshes. Their callbacks can change even then
-  // (marking done, for example, consults the current families). Share one set of dispatchers.
-  const actions = {
-    onView: onViewSession, onOpen: onOpenOutside,
-    onSetDone: (row: OutsideRow, done: boolean) => onSetRowDone(row, done, prepareLap(row, done)),
-    onPin: board.pin,
+  const handlers = useCardActions({
+    onView: onViewSession, onOpen: onOpenOutside, onPin: board.pin,
+    onSetDone: (row, done) => onSetRowDone(row, done, prepareLap(row, done)),
     onRename: onRenameRow, onApprove, onViewShift,
-  }
-  const latest = useRef(actions)
-  useLayoutEffect(() => { latest.current = actions })
-  const handlers = useMemo(() => ({
-    onView: (row) => latest.current.onView(row),
-    onOpen: (id) => latest.current.onOpen(id),
-    onSetDone: (row, done) => latest.current.onSetDone(row, done),
-    onPin: (key, pinned) => latest.current.onPin(key, pinned),
-    onRename: (row, title) => latest.current.onRename!(row, title),
-    onApprove: (approval) => latest.current.onApprove!(approval),
-    onViewShift: (id) => latest.current.onViewShift!(id),
-  }) satisfies Partial<SessionCardProps>, [])
-  useEffect(() => void shown.set(orderKey, cards), [shown, orderKey, cards])
+  })
   // A focused card hidden by the host filter or a folded Previous work is shown first. A card the filter shows sits where
   // the filtered board puts it (a group by its matching members only), so its column unfolds and the filter stays; a
   // card the filter hides brings back every host, and then sits where the whole board puts it. The flash waits until its
@@ -336,9 +317,6 @@ export function Board({
         jobs={c.jobs}
         now={now}
         {...handlers}
-        onApprove={onApprove && handlers.onApprove}
-        onViewShift={onViewShift && handlers.onViewShift}
-        onRename={onRenameRow && handlers.onRename}
         sessionExtensions={sessionExtensions}
         pinned={c.pinned}
         // A session card on the board is in no group: grouped sessions sit on their group's card.

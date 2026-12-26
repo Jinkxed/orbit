@@ -735,7 +735,7 @@ it('preserves saved Plan profile content and scope without enabling calendar syn
   expect(localStorage.getItem(savedTemplatesKey)).toBe(original)
 })
 
-it.each(['preset', 'saved profile'])('installs the inbox %s with the Plan result protocol and no active schedule', async source => {
+it.each(['preset', 'saved profile'])('installs the inbox %s with an in-session briefing and no active schedule', async source => {
   const saved = source === 'saved profile'
   const scope = 'Fixture inbox in the work account since yesterday at 17:00'
   const name = saved ? 'My inbox review' : 'Overnight inbox'
@@ -764,7 +764,9 @@ it.each(['preset', 'saved profile'])('installs the inbox %s with the Plan result
   await screen.findByText(/Awaiting approval/)
   expect(api.save).toHaveBeenCalledExactlyOnceWith(definition)
   expect(screen.getByLabelText('Instructions')).toHaveValue(prompt)
-  expect(prompt).toContain('"protocol":"orbit-plan/v1","kind":"inbox"')
+  expect(prompt).toContain('Write a readable briefing in this session.')
+  expect(prompt).toContain('private suggested reply')
+  expect(prompt).not.toContain('orbit-plan/v1')
   expect(prompt).toContain('Perform read-only work.')
   expect(prompt).toContain('Never send a message, create an external draft')
   expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()

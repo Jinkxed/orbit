@@ -111,9 +111,8 @@ export function buildInboxPrompt(scope: string): string {
   return [
     'Review incoming conversations since my last workday, using the date range and authorized sources specified below. Ask for clarification if the time window, sources or account are ambiguous.',
     readOnly,
-    'Return at most 20 conversations with a clear unanswered request for me. Exclude newsletters, automated mail, replies already sent and conversations with ambiguous recipients. Produce one private suggested reply per conversation. Use stable provider identifiers and a provider value that changes when the latest conversation state changes. If these are unavailable, report the gap in note and omit the conversation. Include only the excerpt needed to review the reply. Never infer a successful read. If no conversations can be reviewed, return an empty list and explain the coverage in note.',
-    'Return only JSON matching this shape. Replace the example field values with observed values.',
-    envelope({ kind: 'inbox', conversations: [{ ...originalShape, subject: 'short subject', excerpt: 'source excerpt', draft: 'suggested reply' }], note: 'coverage or access gaps' }),
+    'Write a readable briefing in this session. State the account, coverage and any access gaps. Never infer a successful read.',
+    'Include at most 20 conversations with a clear unanswered request for me. Exclude newsletters, automated mail, replies already sent and conversations with ambiguous recipients. For each, give the subject, intended recipient, source link when available, the request and a private suggested reply. Quote only the excerpt needed for review.',
     'My inbox scope and preferences:',
     scope,
   ].join('\n\n')

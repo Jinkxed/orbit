@@ -16,7 +16,7 @@ interface WorkflowsProps {
   sessions: ReplySessions
   sourceText?: string
   sourceUrl?: string
-  onSourceConsumed: () => void
+  onSourceConsumed?: () => void
 }
 
 /** Keep local drafts accessible without showing setup controls on an empty day. */
@@ -50,7 +50,7 @@ export function Workflows({ meetings, meeting, ...props }: WorkflowsProps) {
       <WorkflowInbox {...props} suspended={!visible || covered || (!open && !incoming)}
         meeting={(meeting && accessible.get(meeting.id)) ?? null} accessible={accessible}
         close={(hasDrafts, storageError) => {
-          if (sourceText) onSourceConsumed()
+          if (sourceText) onSourceConsumed?.()
           setSaved(hasDrafts)
           setKeepDrafts(storageError)
           setOpen(false)

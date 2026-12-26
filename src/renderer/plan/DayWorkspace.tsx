@@ -19,6 +19,7 @@ import {
   type DaySelection, type DayStorage,
 } from './DayStorage'
 import { useCalendarAgent, type CalendarControl } from './useCalendarAgent'
+import { planComposerMeeting, type PlanComposerMeeting } from './PlanMeetingContext'
 import styles from './DayWorkspace.module.css'
 
 type MeetingTarget = Pick<DayMeeting, 'id' | 'title' | 'aliases'>
@@ -29,8 +30,9 @@ export interface DayWorkspaceProps {
   onFollowUp?: (text: string, meeting?: MeetingTarget) => void
   children: ReactNode
   onMeeting: (item: MeetingTarget | null | undefined) => void
+  onComposerMeeting?: (item: PlanComposerMeeting | null) => void
   sourceText?: string
-  onSourceConsumed: () => void
+  onSourceConsumed?: () => void
   onMeetings: (items: MeetingTarget[]) => void
   linkedItems?: (item: MeetingTarget) => ReactNode
   onCreateTask?: (id: string, input: NewTodo) => Promise<void>
@@ -57,7 +59,7 @@ function ScheduledDayWorkspace({ bridge, ...props }: DayWorkspaceProps & { bridg
 }
 
 function DayWorkspaceBody({
-  now, meetingId, agent, onFollowUp, children, onMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, onCreateTask, schedule, scheduleReady,
+  now, meetingId, agent, onFollowUp, children, onMeeting, onComposerMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, onCreateTask, schedule, scheduleReady,
 }: DayWorkspaceProps & { agent?: CalendarControl; schedule?: WorkSchedule; scheduleReady: boolean }) {
   const zone = useMemo(() => planTimeZone(schedule?.timeZone), [schedule?.timeZone])
   const today = useMemo(() => planDayAt(now, zone), [now, zone])
@@ -156,6 +158,10 @@ function DayWorkspaceBody({
   }, [scheduleReady, selected?.id, incoming, selection])
 
   const selectedMeeting = selected?.meeting?.kind === 'protected' ? undefined : selected?.meeting
+  const composerMeeting = useMemo(() => onComposerMeeting && scheduleReady ? planComposerMeeting(selectedMeeting, zone) : null,
+    [onComposerMeeting, scheduleReady, selectedMeeting, zone])
+  useLayoutEffect(() => { onComposerMeeting?.(composerMeeting) }, [onComposerMeeting, composerMeeting])
+  useLayoutEffect(() => () => { onComposerMeeting?.(null) }, [onComposerMeeting])
   const selectedId = selectedMeeting?.id
   const noteKey = selectedId && !notes[selectedId]
     ? selectedMeeting?.aliases?.find(id => notes[id]) ?? selectedId
@@ -234,7 +240,7 @@ function DayWorkspaceBody({
       if (automatic) return
       if (!wanted && source.day !== day) choose({ day: source.day })
       setImportError('')
-      onSourceConsumed()
+      onSourceConsumed?.()
     } catch (error) {
       setImportError((error as Error).message)
     }
@@ -337,7 +343,7 @@ function DayWorkspaceBody({
         <div className={styles.pane}>
           {sourceText && <div ref={preview}>
             <DaySourceReview sourceText={sourceText} data={data} blocked={blocked}
-              onCancel={() => { setImportError(''); onSourceConsumed() }} onConfirm={accept} />
+              onCancel={() => { setImportError(''); onSourceConsumed?.() }} onConfirm={accept} />
           </div>}
           {importError && <p role="alert">{importError}</p>}
           {storageError && <p role="alert">Local storage is unavailable. Recent changes may be lost when Plan closes.</p>}

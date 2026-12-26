@@ -2,8 +2,20 @@
 
 Open **Plan** next to Home in either navigation layout. The composer at the bottom has its own
 unsent draft. **Needs You**, **Working**, **Recent** and **Pinned** use the same sessions as Home.
-A waiting side session opens directly. Recent distinguishes an idle session, a final reply and work
-you marked done. A calendar selection never hides an unrelated decision.
+Working cards keep their places as sessions report progress and when you switch between Home and
+Plan. Plan lists side sessions separately so you can open each waiting question directly. A calendar
+selection never hides an unrelated decision.
+
+## Prepare for a meeting
+
+Select a meeting and type “Find my emails and other context for this meeting. Summarize open
+questions and link the sources.” Check the title and time above the composer before sending.
+**Include meeting context** is checked for references such as “this meeting.” You can clear it or
+check it for a differently worded request. Orbit adds only the displayed title and time to your
+message. Private notes and protected calendar blocks stay out of the prompt.
+
+Your chosen provider uses its available connectors and permissions. Review the answer in the
+session. You can find it again under **Linked work** for that meeting.
 
 ## Before the first call
 
@@ -24,22 +36,15 @@ session. **Calendar sources · Saved only** means automatic updates are linked t
 You can still view saved snapshots for the selected account. To switch sync accounts, pause the
 Calendar Agent in **Agents**, select the new account in Plan, then choose **Enable Calendar Agent**
 from the unedited template in **Agents → Templates**.
-To review a response manually, choose **Use reply → Use in day plan** on a session,
-check the account, date, coverage and included calendars, then **Confirm and save snapshot**.
 
 The session supplies source identity, coverage and evidence. Check these against the source before
 relying on them. Private time appears as busy. Exclusions hide details in Plan. Limit access at the
 provider if sensitive calendars must stay out of the agent session itself.
 
-Ask the Plan composer for a one-time inbox review, or set up **Overnight inbox** under
-**Agents → Templates** for regular checks. On a structured reply from that agent, choose
-**Use reply → Review inbox replies** and import the result. Edit each reply separately. **Draft a new
-session** prepares a private review of just that conversation. Starting the unchanged draft binds its
-new session when the provider assigns a link. You can also find an existing session by title. Use that
-session for revisions and a fresh original check. Import the checked response and verify the account,
-recipient and text before preparing a send request. Staging reserves that original against another
-attempt. If delivery is uncertain, check the source before taking further action. Delivery requires
-the provider to enforce authorization, current version and duplicate protection. Plan sends no mail.
+You can also ask the Plan composer for a one-time inbox review. New **Overnight inbox**
+templates put the briefing and suggested replies in the session. Existing agents keep their
+saved instructions. Previously saved inbox drafts remain editable under **Review saved replies**.
+Plan sends no mail.
 
 ## Between meetings
 

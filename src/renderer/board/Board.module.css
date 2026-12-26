@@ -128,11 +128,9 @@
   cursor: grab;
 }
 
-.board .card {
-  background: var(--bg-base);
-}
-
 .card {
+  background: var(--bg-base);
+  min-width: 0;
   --card-padding-block: var(--padding-md);
   display: flex;
   flex-direction: column;
@@ -222,7 +220,7 @@
 }
 
 /* Derive ink from the column's original theme before overriding it on a tinted card. */
-.cards[data-board-column='recent'] {
+.cards {
   --unread-title: light-dark(var(--fg-primary), color-mix(in srgb, var(--fg-primary) 73%, white));
   --unread-meta: light-dark(var(--fg-secondary), color-mix(in srgb, var(--fg-secondary) 73%, white));
 }

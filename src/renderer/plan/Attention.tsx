@@ -1,31 +1,32 @@
-import { Button, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
-import { ChevronDown, CornerDownRight, Pin } from 'lucide-react'
-import { type CSSProperties, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { rowUrl } from '../../shared/board'
-import { rowTitle, type SessionFamily } from '../../shared/outside'
-import { NEEDS_YOU_LABEL } from '../../shared/status'
-import type { BoardLayout, OutsideRow } from '../../shared/types'
-import { HOST, HostMark } from '../board/brands'
-import { folderSummary } from '../board/folders'
-import { STATUS_LABEL, STATUS_LOOK } from '../board/look'
-import { CardIcon, ColumnIcon, DoneCheck } from '../board/status'
-import { LinkActions } from '../links/LinkActions'
-import { MenuList } from '../MenuList'
-import { useAction } from '../state/useAction'
-import { sameData } from '../state/shareRows'
+import { Button, Text, VisuallyHidden } from '@orbit/design-system'
+import { Pin } from 'lucide-react'
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import type { BoardActions, BoardProps } from '../board/Board'
+import type { SessionFamily } from '../../shared/outside'
+import { SessionCard, type SessionCardProps, sameSingleCardTime } from '../board/SessionCard'
+import { ColumnIcon } from '../board/status'
+import { useCardActions, useOrderedCards } from '../board/useSessionCards'
+import { useDot } from '../state/useDot'
 import { rovingFocus } from '../tabs/rovingFocus'
-import { attentionByFamily, attentionStatus, type AttentionItem, type AttentionTab } from './AttentionRows'
+import { attentionByFamily, type AttentionTab, type SideCardOrder } from './AttentionRows'
 import styles from './Attention.module.css'
 
-export interface AttentionProps {
-  families: SessionFamily[]
-  layout: BoardLayout
-  onViewSession: (row: OutsideRow) => void
-  onSetRowDone: (row: OutsideRow, done: boolean) => Promise<unknown>
-  onUseReply: (row: OutsideRow, destination: 'day' | 'workflows') => void
-}
+export type AttentionProps = Required<Pick<BoardProps, 'families' | 'layout' | 'onViewSession' | 'onSetRowDone' | 'onOpenOutside' | 'now'>> &
+  { board: Pick<BoardActions, 'pin'>; sideOrder?: MutableRefObject<SideCardOrder> } &
+  Pick<BoardProps, 'order' | 'onRenameRow' | 'onApprove' | 'onViewShift' | 'sessionExtensions'>
 
-type Actions = Pick<AttentionProps, 'onViewSession' | 'onSetRowDone' | 'onUseReply'>
+// Standalone session cards have no drag handlers or nested rows to update.
+const SingleCard = memo(function SingleCard(props: SessionCardProps) {
+  return <SessionCard {...props} />
+}, (before, after) => {
+  const keys = Object.keys(before) as (keyof SessionCardProps)[]
+  return keys.length === Object.keys(after).length &&
+    keys.every(key => key === 'now' || before[key] === after[key]) &&
+    sameSingleCardTime(before.row, before.now, after.now)
+})
+
+// Recent includes individually completed sessions and can run to thousands of rows.
+const RECENT_PAGE = 100
 
 const TABS = [
   { id: 'needs_you', label: 'Needs You', empty: 'No sessions need you right now.' },
@@ -34,28 +35,43 @@ const TABS = [
   { id: 'pinned', label: 'Pinned', empty: 'No pinned sessions.' },
 ] as const
 
-export function Attention({ families, layout, ...actions }: AttentionProps) {
+export function Attention({ families, layout, order, sideOrder, now, board, onViewSession, onSetRowDone,
+  onOpenOutside, onRenameRow, onApprove, onViewShift, sessionExtensions }: AttentionProps) {
   const [selected, setSelected] = useState<AttentionTab>('needs_you')
+  const [recentLimit, setRecentLimit] = useState(RECENT_PAGE)
   const id = useId()
   const section = useRef<HTMLElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
-  const latest = useRef(actions)
-  useLayoutEffect(() => { latest.current = actions }, [actions])
-  const handlers = useMemo<Actions>(() => ({
-    onViewSession: row => latest.current.onViewSession(row),
-    onSetRowDone: (row, done) => latest.current.onSetRowDone(row, done),
-    onUseReply: (row, destination) => latest.current.onUseReply(row, destination),
-  }), [])
-  const classify = useMemo(() => attentionByFamily(layout), [layout])
-  const sections = useMemo(() => families.map(classify), [families, classify])
+  const handlers = useCardActions({
+    onView: onViewSession, onSetDone: onSetRowDone, onOpen: onOpenOutside, onPin: board.pin,
+    onRename: onRenameRow, onApprove, onViewShift,
+  })
+  const dot = useDot().status
+  const cards = useOrderedCards(families, layout, order)
+  // Keep the board's order but expose each waiting child and directly pinned session in its own tab.
+  const local = useRef<SideCardOrder>(new Map())
+  const previous = sideOrder ?? local
+  const classify = useMemo(() => attentionByFamily(layout, previous), [layout, previous])
+  const { sections, sides } = useMemo(() => {
+    const sides: SideCardOrder = new Map()
+    const section = (family: SessionFamily) => {
+      const rows = classify(family)
+      if (family.children.length) sides.set(family.row.cardKey, rows)
+      return rows
+    }
+    const sections = cards.flatMap(card => card.kind === 'session' ? section(card.family) : card.members.map(section))
+    return { sections, sides }
+  }, [cards, classify])
+  useLayoutEffect(() => { previous.current = sides }, [previous, sides])
   const counts = useMemo(() => {
     const counts = { needs_you: 0, working: 0, recent: 0, pinned: 0 }
     for (const section of sections) {
-      for (const { id } of TABS) counts[id] += section.rows[id].length
+      for (const { id } of TABS) counts[id] += section[id].length
     }
     return counts
   }, [sections])
-  const shown = useMemo(() => sections.filter(({ rows }) => rows[selected].length).sort((a, b) => b.at - a.at), [sections, selected])
+  const shown = useMemo(() => sections.flatMap(section => section[selected]), [sections, selected])
+  const page = selected === 'recent' ? shown.slice(0, recentLimit) : shown
   const tab = TABS.find(tab => tab.id === selected)!
 
   return (
@@ -93,94 +109,20 @@ export function Attention({ families, layout, ...actions }: AttentionProps) {
       <div role="tabpanel" id={`${id}-list`} aria-labelledby={`${id}-${selected}`} tabIndex={shown.length ? undefined : 0}>
         {shown.length ? (
           <ul className={styles.list} aria-label={tab.label}>
-            {shown.map(({ key, rows }) => <FamilyRows key={key} items={rows[selected]} actions={handlers} />)}
+            {page.map(({ row, placement, pinned, pinKey, pinTitle, parentTitle }) => (
+              <SingleCard key={row.cardKey} row={row} {...placement} now={now} {...handlers}
+                pinned={pinned} pinKey={pinKey} pinTitle={pinTitle} parentTitle={parentTitle}
+                polling={row.provider === 'dot' && dot?.state === 'ready' && dot.live === false}
+                sessionExtensions={sessionExtensions} />
+            ))}
           </ul>
         ) : <Text variant="body-sm" tone="secondary" className={styles.empty}>{tab.empty}</Text>}
+        {page.length < shown.length && (
+          <Button hierarchy="ghost" size="sm" onClick={() => setRecentLimit(limit => limit + RECENT_PAGE)}>
+            Show more sessions
+          </Button>
+        )}
       </div>
     </section>
-  )
-}
-
-const FamilyRows = memo(function FamilyRows({ items, actions }: { items: AttentionItem[]; actions: Actions }) {
-  return <>{items.map(item => <AttentionRow key={item.row.cardKey} item={item} actions={actions} />)}</>
-})
-
-type RowProps = { item: AttentionItem; actions: Actions }
-
-const AttentionRow = memo(function AttentionRow({ item, actions }: RowProps) {
-  const { row, parentTitle, pinned, placement } = item
-  const title = rowTitle(row)
-  const url = rowUrl(row)
-  const { status, label } = attentionStatus(row, placement)
-  const { busy, error, run } = useAction()
-  const folder = row.folder && folderSummary(row.folder, row.extraFolders)
-  const provider = row.route ?? row.provider
-
-  return (
-    <li className={styles.row} aria-label={title} style={{ '--state': STATUS_LOOK[status].color } as CSSProperties}>
-      <div className={styles.band}>
-        <button type="button" className={styles.open} aria-label={`Open ${title}`} onClick={() => actions.onViewSession(row)}>
-          <CardIcon {...placement} />
-          <Text as="span" variant="body-emphasis-sm" className={styles.title} title={title}>{title}</Text>
-        </button>
-        <div className={styles.actions}>
-          {url && <LinkActions url={url} />}
-          <DoneCheck
-            title={title}
-            done={placement.done}
-            tooltip={placement.done ? 'Mark not done' : 'Mark done'}
-            disabled={busy}
-            onToggle={() => void run(() => actions.onSetRowDone(row, !placement.done))}
-          />
-        </div>
-      </div>
-      <div className={styles.details}>
-        <Text as="span" variant="body-xs" tone="inherit" className={styles.state}>
-          {placement.column === 'needs_you' && placement.reason ? NEEDS_YOU_LABEL[placement.reason] : label ?? STATUS_LABEL[status]}
-        </Text>
-        {placement.done && status !== 'done' && <Text as="span" variant="body-xs">Done</Text>}
-        <Text as="span" variant="body-xs" tone="secondary" className={styles.host} title={folder ? folder.title : HOST[provider]}>
-          <HostMark provider={provider} /><VisuallyHidden>{HOST[provider]}</VisuallyHidden>
-          {folder && <span className={styles.title}>{folder.label}</span>}
-        </Text>
-        {pinned && <Text as="span" variant="body-xs" tone="secondary" className={styles.context}>
-          <Pin aria-hidden size={11} />Pinned
-        </Text>}
-        <ReplyMenu title={title} onSelect={destination => actions.onUseReply(row, destination)} />
-      </div>
-      {parentTitle !== null && (
-        <Text as="span" variant="body-xs" tone="secondary" className={styles.context} title={`Side session of ${parentTitle}`}>
-          <CornerDownRight aria-hidden size={11} />
-          <VisuallyHidden>Side session of </VisuallyHidden><span className={styles.title}>{parentTitle}</span>
-        </Text>
-      )}
-      {error && <Text role="alert" variant="body-xs" tone="system-destructive" className={styles.error}>{error}</Text>}
-    </li>
-  )
-}, (a, b) => a.actions === b.actions && a.item.row === b.item.row && a.item.parentTitle === b.item.parentTitle &&
-  a.item.pinned === b.item.pinned && sameData(a.item.placement, b.item.placement))
-
-function ReplyMenu({ title, onSelect }: { title: string; onSelect: (destination: 'day' | 'workflows') => void }) {
-  const { open, setOpen, close, rootRef, triggerRef } = useDropdown()
-  const label = `Use latest reply from ${title}`
-  return (
-    <div ref={rootRef} className={styles.reply}>
-      <Button
-        ref={triggerRef}
-        size="xs"
-        hierarchy="ghost"
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        endIcon={<ChevronDown />}
-        onClick={() => setOpen(!open)}
-      >
-        Use reply
-      </Button>
-      {open && <MenuList className={styles.replyMenu} label={label} onClose={close} items={[
-        { label: 'Use in day plan', onSelect: () => onSelect('day') },
-        { label: 'Review inbox replies', onSelect: () => onSelect('workflows') },
-      ]} />}
-    </div>
   )
 }

@@ -109,6 +109,16 @@ export function boardCardKey(layout: BoardLayout, cardKey: string): string {
   return group === null ? cardKey : groupCardKey(group)
 }
 
+// A direct child pin survives its parent leaving the board or its own card joining a group.
+export function sessionPinKey(layout: BoardLayout, row: OutsideRow, pins?: ReadonlySet<string>): string {
+  const direct = childPinKey(row.cardKey)
+  const pinned = (key: string) => pins ? pins.has(key) : layout.pinned.includes(key)
+  if (pinned(direct)) return direct
+  const card = boardCardKey(layout, row.cardKey)
+  if (pinned(card)) return card
+  return row.parentId || row.dotTask ? direct : card
+}
+
 /**
  * Which rows are pinned (sessionFamilies' pinned: on the board past PREVIOUS_MS of quiet, never in Previous work): a
  * session Chad pinned, or one in a group he pinned.
@@ -174,6 +184,11 @@ export function oneRowPerCard<T extends Pick<OutsideRow, 'id' | 'kind' | 'cardKe
   return rows.filter((r) => keptRows.has(r)).map((r) => (r.parentId && movedTo.has(r.parentId) ? { ...r, parentId: movedTo.get(r.parentId)! } : r))
 }
 
+function sessionBoardCard(family: SessionFamily, pinned: boolean): BoardCard {
+  const lead = PROVIDER_TRAITS[family.row.provider].oneConversation
+  return { ...family.placement, kind: 'session', family, key: family.row.cardKey, at: family.at, pinned, ...(lead && { lead }) }
+}
+
 /**
  * The board's cards, sorted for their columns (byBandThenNewest): every session family (sessionFamilies'
  * output over oneRowPerCard's rows, already filtered as the board shows it) on a card of its own unless its top session
@@ -187,10 +202,8 @@ export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): Bo
   const membersOf = new Map<string, SessionFamily[]>()
   for (const family of families) {
     const key = family.row.cardKey
-    // The dot's card leads its column, on its own (groupIdOf: out of any group it was put in before).
-    const lead = PROVIDER_TRAITS[family.row.provider].oneConversation
     const group = groupIdOf(layout, key)
-    if (group === null) cards.push({ ...family.placement, kind: 'session', family, key, at: family.at, pinned: pinned.has(key) || pinned.has(childPinKey(key)), ...(lead && { lead }) })
+    if (group === null) cards.push(sessionBoardCard(family, pinned.has(key) || pinned.has(childPinKey(key))))
     else membersOf.set(group, [...(membersOf.get(group) ?? []), family])
   }
   for (const group of layout.groups) {
@@ -218,7 +231,7 @@ export function arrangeBoard(families: SessionFamily[], layout: BoardLayout): Bo
  * is in `shown` keeps its place among the others that stayed, and an item that arrived goes before them, in its fresh
  * order (arrivals tie, so the stable sort keeps it).
  */
-function keepPlaces<T>(shown: T[], items: T[], spot: (item: T) => string): T[] {
+export function keepPlaces<T>(shown: T[], items: T[], spot: (item: T) => string): T[] {
   const was = new Map(shown.map((item, i) => [spot(item), i]))
   const place = new Map(items.map((item) => [item, was.get(spot(item)) ?? -1]))
   return [...items].sort((a, b) => place.get(a)! - place.get(b)!)
@@ -270,6 +283,38 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
     const rank = homeBand(a)
     return homeBand(b) - rank || (rank === 2 ? b.at - a.at : 0)
   })
+}
+
+/**
+ * Rebuild only changed cards when their places still hold. A change to membership, column,
+ * band or an activity-sorted position needs the full ordering pass. The layout must be unchanged.
+ */
+export function patchSteadyCards(shown: BoardCard[], families: SessionFamily[]): BoardCard[] | undefined {
+  const current = new Map<string, SessionFamily>()
+  for (const family of families) current.set(family.row.cardKey, family)
+  const unchanged = (member: SessionFamily) => current.get(member.row.cardKey) === member
+  let count = 0
+  let result: BoardCard[] | undefined
+  for (let i = 0; i < shown.length; i++) {
+    const card = shown[i]!
+    count += card.kind === 'session' ? 1 : card.members.length
+    if (card.kind === 'group') {
+      // Group ties and arrivals depend on the original input order.
+      if (!card.members.every(unchanged)) return
+      continue
+    }
+    const family = current.get(card.key)
+    if (family === card.family) continue
+    if (!family || family.placement.column !== card.column || family.row.provider !== card.family.row.provider) return
+    const next = recentCard(sessionBoardCard(family, card.pinned))
+    if (homeBand(next) !== homeBand(card)) return
+    if ((card.column === 'previous' || homeBand(card) === 2) && next.at !== card.at) return
+    // Previous work uses the incoming row order to break ties in recorded activity.
+    if (card.column === 'previous' && compareBoardRows(card.family.row, family.row) !== 0) return
+    result ??= shown.slice()
+    result[i] = next
+  }
+  return count === families.length ? result ?? shown : undefined
 }
 
 /** What a card is called: a group's label, else its session's title. */

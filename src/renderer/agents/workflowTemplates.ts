@@ -37,7 +37,7 @@ export function profileContext(profile: WorkflowProfile): string {
 }
 
 const inboxName = 'Overnight inbox'
-const inboxReview = 'Check the account, coverage and suggested replies. Import the structured result into Plan to review each reply.'
+const inboxReview = 'Review the account, coverage, source links and suggested replies in the session.'
 const scopedPreferences = (scope: string, instructions: string) => 'Approved sources and scope — ' + scope + '\n\n' + instructions
 
 function inboxInstructions(scope: string, instructions: string): string {
@@ -55,7 +55,7 @@ export const planTemplates: readonly AgentTemplate[] = [
   {
     category: 'Productivity',
     name: inboxName,
-    summary: 'Find unanswered requests and prepare suggested replies for Plan.',
+    summary: 'Find unanswered requests and suggest replies in the session.',
     scope: 'Specify the approved inbox sources, account and time window.',
     instructions: 'Find conversations since my last workday that contain an unanswered request for me. Draft a concise reply for each using the conversation evidence. Surface ambiguity and access gaps.',
     review: inboxReview,

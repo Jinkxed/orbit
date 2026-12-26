@@ -277,8 +277,12 @@ it('links each Plan send and quick task to the displayed moment, even across a d
   const [origin, task] = change.mock.calls[0]
   expect(task).toMatch(/^orbit:\/\/task\//)
   expect(create).toHaveBeenCalledExactlyOnceWith({ text: 'Reserve the studio', dueOn: null })
-  await send('Prepare the studio brief')
+  type('My next steps', 'Keep this private')
+  await send('Get my emails and context for this meeting')
   await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
+  expect(start.mock.calls[0][0].text).toContain('Get my emails and context for this meeting')
+  expect(start.mock.calls[0][0].text).toContain('Studio planning')
+  expect(start.mock.calls[0][0].text).not.toContain('Keep this private')
   pick(/Morning work/)
   await act(async () => accepted.resolve())
   await waitFor(() => expect(change).toHaveBeenCalledTimes(2))

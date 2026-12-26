@@ -34,59 +34,18 @@
 }
 
 .list {
+  composes: cards from '../board/Board.module.css';
   margin: var(--padding-md) 0 0;
   padding: 0;
   list-style: none;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
   gap: var(--padding-md);
-  align-items: stretch;
+  align-items: start;
 }
 
-.row {
-  composes: card fresh from '../board/Board.module.css';
-  --card-status: color-mix(in srgb, var(--state) 66%, transparent);
-  min-width: 0;
-  padding-bottom: var(--padding-sm);
-}
-
-.band { composes: band from '../board/Board.module.css'; }
-.actions { composes: iconActions from '../board/Board.module.css'; }
-.details { composes: foot from '../board/Board.module.css'; }
-.state { color: var(--state); }
-
-.open {
-  composes: open from '../board/Board.module.css';
-  flex: 1;
-  flex-direction: row;
-  align-items: center;
-  gap: var(--gap-sm);
-}
-
-.row button { scroll-margin-top: 48px; }
-.open:hover .title { text-decoration: underline; text-underline-offset: 2px; }
-.title { composes: titleLine from '../board/Board.module.css'; }
-
-.host,
-.context {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--gap-xs);
-  min-width: 0;
-}
-
-.host { flex: 1 1 36px; gap: var(--gap-sm); }
-.host > svg, .context > svg { flex: none; }
-
-.reply {
-  composes: menuRoot from '../dialog.module.css';
-  margin-left: auto;
-  color: var(--fg-secondary);
-}
-
-.replyMenu { composes: menu from '../MenuList.module.css'; }
+.list button { scroll-margin-top: 48px; }
 .empty { padding-block: var(--padding-xl); }
-.error { overflow-wrap: anywhere; }
 
 @container (width < 480px) {
   .tabs { gap: 12px; flex-wrap: wrap; }

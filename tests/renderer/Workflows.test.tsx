@@ -587,3 +587,17 @@ it('skips automatic links on continuations but honors explicit follow-up links',
   act(() => hook.result.current.started('existing', undefined, true))
   await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith('orbit://meeting/morning', session, 'link'))
 })
+
+it('keeps existing drafts editable without offering steps that require a reply import', () => {
+  const app = setup()
+  app.rerender(app.view(inboxResult()))
+  click('Import selected result')
+  fill('Reply draft', 'My saved edit')
+  app.unmount()
+  render(<Workflows sessions={sessions} meetings={[]} meeting={null} onDraft={vi.fn()} />)
+  click('Review saved replies')
+  expect(screen.getByLabelText('Reply draft')).toHaveValue('My saved edit')
+  expect(screen.queryByText('Request a revision')).toBeNull()
+  expect(screen.queryByText('Review send')).toBeNull()
+  expect(screen.queryByText('Import selected result')).toBeNull()
+})

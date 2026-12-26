@@ -529,6 +529,27 @@
   line-height: 1.45;
 }
 
+.composerMeeting {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--fg-primary);
+  font-size: 12px;
+}
+
+.composerMeeting input {
+  align-self: start;
+  margin: 2px 0 0;
+}
+
+.composerMeeting small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+  font-size: inherit;
+}
+
 .workflow {
   min-width: 0;
 }

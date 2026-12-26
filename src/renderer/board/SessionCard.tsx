@@ -61,6 +61,15 @@ export function unreadFill(ageMs: number) {
   return `${4 + Math.round(20 * 2 ** (-minutes / 15))}%`
 }
 
+/** A single session's freshness, unread shading and age only change at elapsed minute
+ * boundaries or local midnight. A running timer has its own subscription. */
+export function sameSingleCardTime(row: OutsideRow, before: number, after: number) {
+  if (before === after) return true
+  const iso = activityAt(row)
+  const at = Date.parse(iso)
+  return Math.floor((before - at) / 60_000) === Math.floor((after - at) / 60_000) && sameAge(iso, before, after)
+}
+
 /** A live turn on a card: whose it is (for its step's words) and its step, with when the turn began when known. */
 export interface LiveTurn {
   provider: OutsideRow['provider']
@@ -148,6 +157,10 @@ export interface SessionCardProps {
   onRename?(row: OutsideRow, title: string): Promise<unknown>
   /** Pinned cards stay on the board and collapse when read in Recent. */
   pinned?: boolean
+  /** An individually displayed member can pin its group or have a direct child pin. */
+  pinKey?: string
+  pinTitle?: string
+  parentTitle?: string
   /** Pins or unpins it by its card key. */
   onPin?(cardKey: string, pinned: boolean): Promise<unknown>
   /** Makes it draggable and a drop target (useCardDrag). */
@@ -269,6 +282,9 @@ const CardView = memo(function CardView({
   onSetDone,
   onRename,
   pinned = false,
+  pinKey,
+  pinTitle,
+  parentTitle,
   onPin = async () => {},
   dragProps,
   dropActive = false,
@@ -355,7 +371,7 @@ const CardView = memo(function CardView({
         <div className={styles.iconActions}>
           {!assistant && (
             <>
-              <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
+              <PinButton title={pinTitle ?? line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(pinKey ?? row.cardKey, !pinned))} />
               <DoneCheck title={line} done={done} pinned={pinned} disabled={busy} onToggle={() => void run(() => onSetDone(row, !done))} />
             </>
           )}
@@ -373,6 +389,11 @@ const CardView = memo(function CardView({
           )}
         </div>
       </div>
+      {parentTitle && (
+        <Text variant="body-xs" tone="secondary" className={styles.titleLine} title={`Side session of ${parentTitle}`}>
+          <CornerDownRight aria-hidden size={11} /> <VisuallyHidden>Side session of </VisuallyHidden>{parentTitle}
+        </Text>
+      )}
       {sessionExtensions?.labels(row)}
       <CardSignals rows={[row, ...sideSessions.map((c) => c.row)]} onView={onView} />
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}

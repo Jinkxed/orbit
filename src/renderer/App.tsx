@@ -10,7 +10,7 @@ import { createSessionExtensions } from './plugins/SessionExtensions'
 import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { SideVisits } from './board/sideVisits'
-import { Board, useBoardOrder, usePreviousFold } from './board/Board'
+import { Board, useBoardOrder, usePreviousFold, type BoardProps } from './board/Board'
 import { PreviousPosition } from './board/PreviousWork'
 import { useHomeSky } from './board/HomeSky'
 import { useHostFilter } from './board/HostFilter'
@@ -29,7 +29,7 @@ import { useFamilyDone } from './board/useFamilyDone'
 import { WorktreeConfirm } from './board/WorktreeConfirm'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, Ref, RefObject } from 'react'
-import { boardCardKey, childPinKey, compareBoardRows, groupCardKey, sessionCardKey } from '../shared/board'
+import { boardCardKey, childPinKey, compareBoardRows, groupCardKey, sessionCardKey, sessionPinKey } from '../shared/board'
 import { familyMembers, rowTitle, sideSessionsUnder } from '../shared/outside'
 import { openTaskCounts } from '../shared/todos'
 import { SCHEDULE_KEY } from '../shared/schedule'
@@ -92,6 +92,8 @@ import { LinkHost } from './links/LinkedWork'
 import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
 import type { Choice, Meeting } from './links/directory'
 import { Plan } from './plan/Plan'
+import type { SideCardOrder } from './plan/AttentionRows'
+import { PlanMeetingContextToggle } from './plan/PlanMeetingContext'
 import type { ReplyTarget, PlanDraftHandler } from './plan/WorkflowState'
 import { usePlanLinks } from './plan/usePlanLinks'
 import { usePendingReminders } from './links/usePendingReminders'
@@ -167,6 +169,7 @@ function StartDock({
   dockRef,
   blocked,
   backdrop,
+  composerContext,
   children,
 }: {
   mode: ComposerMode
@@ -176,6 +179,7 @@ function StartDock({
   blocked?: string
   dockRef?: Ref<HTMLDivElement>
   backdrop?: ReactNode
+  composerContext?: ReactNode
   children: ReactNode
 }) {
   // Reuse the composer element when only the page changes. The composer still follows its draft and contexts.
@@ -188,7 +192,7 @@ function StartDock({
       {backdrop}
       <div className={styles.boardScroll}>{children}</div>
       <div ref={dockRef} className={composerStyles.dock}>
-        <div className={styles.measure}>{composer}</div>
+        <div className={styles.measure}>{composerContext}{composer}</div>
       </div>
     </div>
   )
@@ -280,6 +284,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const homeSky = useHomeSky(solarSystemBackground.ready && solarSystemBackground.enabled)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
+  const sideCardOrder = useRef<SideCardOrder>(new Map())
   const [previousPosition] = useState(() => new PreviousPosition())
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
@@ -395,13 +400,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     ...startMode,
     onStart: (input, voice) => {
       const request = planRequest.current
-      return startSession(input, voice, (id, continued) => {
+      return startSession(voice ? input : plan.withMeetingContext(input), voice, (id, continued) => {
         const destination = request?.text.trim() === input.text.trim() ? request.destination : undefined
         plan.started(id, destination, continued)
         if (request === planRequest.current) planRequest.current = undefined
       })
     },
-  } satisfies ComposerMode), [startSession, startMode, plan.started])
+  } satisfies ComposerMode), [startSession, startMode, plan.started, plan.withMeetingContext])
   const planText = useCallback<PlanDraftHandler>((text, url, request, onDiscard, onSubmit) => {
     setPlanError(undefined)
     if (url) {
@@ -504,9 +509,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const viewedMember = family && viewedId ? familyMembers(family).find((m) => m.row.id === viewedId) : undefined
   // A direct pin still points to the same child if its parent leaves the board or its own card joins a group.
   const directPinKey = viewedRow && childPinKey(viewedRow.cardKey)
-  const pinKey = viewedRow && directPinKey && (viewedRow.parentId || viewedRow.dotTask || orbit.boardLayout.pinned.includes(directPinKey)
-    ? directPinKey
-    : boardCardKey(orbit.boardLayout, viewedRow.cardKey))
+  const pinKey = viewedRow && sessionPinKey(orbit.boardLayout, viewedRow)
   const pinGroup = orbit.boardLayout.groups.find((g) => groupCardKey(g.id) === pinKey)
 
   // Select the exact pin first, then the card or group containing the session.
@@ -948,6 +951,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </>
   )
 
+  const sessionCards = {
+    families, now, order: boardOrder, layout: orbit.boardLayout, board: orbit.board,
+    onOpenOutside: orbit.openOutside, onSetRowDone: familyDone.setDone,
+    onRenameRow: orbit.renameRow, onViewSession: viewRow, onViewShift: viewShift,
+    onApprove: (approval) => approval.source === 'outside'
+      ? bridge.approvals.answer(approval.id, 'allow')
+      : bridge.pending.answer(approval.id, { kind: 'approval', decision: 'accept' }),
+    sessionExtensions,
+  } satisfies BoardProps
   const linkDirectory = { bridge, orbit, shifts, meetings }
   return (
     // Ticket chips and links in agent messages open through the bridge (web pages, and files for message links); a
@@ -1079,10 +1091,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     )
                   ) : view.kind === 'plan' ? (
                     <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}
+                      composerContext={<PlanMeetingContextToggle draft={planDraft} context={plan.meetingContext} />}
                       blocked={plan.meeting === undefined ? 'Loading your day…' : undefined}>
-                      <Plan directory={{ bridge, orbit, shifts, meetings }} bridge={bridge} now={now} families={families} layout={orbit.boardLayout}
-                        onViewSession={viewRow} onSetRowDone={familyDone.setDone}
-                        meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting ?? null}
+                      <Plan directory={linkDirectory} bridge={bridge} {...sessionCards} sideOrder={sideCardOrder}
+                        onComposerMeeting={plan.onComposerMeeting} meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting ?? null}
                         onMeeting={item => { if (item !== undefined) setLinkedMeeting(undefined); plan.onMeeting(item) }}
                         attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} onTaskError={setPlanError} />
                     </StartDock>
@@ -1210,18 +1222,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : (
                     <StartDock key="board" backdrop={homeSky} mode={startMode} draft={homeDraft} voice={bridge}>
                       <Board
-                        families={families}
-                        now={now}
-                        onOpenOutside={orbit.openOutside}
-                        onSetRowDone={familyDone.setDone}
+                        {...sessionCards}
                         victoryLap={orbit.intent?.victoryLap}
-                        onRenameRow={orbit.renameRow}
-                        onViewSession={viewRow}
-                        onApprove={(approval) => approval.source === 'outside'
-                          ? bridge.approvals.answer(approval.id, 'allow')
-                          : bridge.pending.answer(approval.id, { kind: 'approval', decision: 'accept' })}
-                        sessionExtensions={sessionExtensions}
-                        onViewShift={viewShift}
                         fold={previousFold}
                         tasks={{
                           selected: showHomeTasks,
@@ -1238,11 +1240,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                             />
                           ),
                         }}
-                        order={boardOrder}
                         previousPosition={previousPosition}
                         sideVisits={sideVisits}
-                        layout={orbit.boardLayout}
-                        board={orbit.board}
                         focus={orbit.listsReady ? boardFocus : null}
                         onFocused={() => setBoardFocus(null)}
                         hostFilter={hostFilter}

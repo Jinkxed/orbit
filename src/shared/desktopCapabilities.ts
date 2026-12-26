@@ -3,9 +3,9 @@ import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
-  feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up day composer linked work add task', 'plan',
-    'Draft a question in Plan. New tasks and sessions link to the selected meeting or work block.', 'Open Plan. Review a day from a connected session or add a meeting yourself.',
-    'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts', 'calendar-agent'], 4),
+  feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up day composer linked work add task meeting context email', 'plan',
+    'Ask for meeting context in the Plan composer. New tasks and sessions link to the selected meeting or work block.', 'Select a meeting and check whether to include its title and time before sending.',
+    'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts', 'calendar-agent'], 5),
   feature('calendar-agent', 'Orbit', 'Enable Calendar Agent', 'sync calendar working hours hourly google', 'plan',
     'Refresh today’s schedule and explicit Google Calendar hours automatically. Fall back to Orbit hours.',
     'Choose a default provider that supports managed agents. Enable hourly sync in Plan with calendar read access.',

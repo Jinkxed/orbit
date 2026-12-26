@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { NewSession } from '../../shared/thread'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import type { Draft } from '../composer/drafts'
 import { rowTitle } from '../../shared/outside'
 import { linkCreatedWork } from '../links/changeLink'
 import { rowUrl } from '../../shared/board'
 import type { Meeting } from '../links/directory'
+import { includeMeeting, type PlanComposerMeeting } from './PlanMeetingContext'
 import { bindReplySession, type ReplyTarget } from './WorkflowState'
 
 type FollowUp = { id: string; enabled: boolean; draftId: symbol }
@@ -18,16 +20,34 @@ function findMeeting(meetings: readonly Meeting[] | undefined, id: string) {
 /** A run can receive its native ID after the user leaves Plan. Only inspect pending run IDs. */
 export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) => OutsideRow | undefined, revision: number, context?: PlanDraftContext) {
   const [meeting, setMeeting] = useState<Meeting | null>()
+  const [composerMeeting, onComposerMeeting] = useState<PlanComposerMeeting | null>(null)
+  // An explicit off lasts for the draft. Opting in covers only the meeting the user saw.
+  const [chosen, setChosen] = useState<string | null>()
+  const included = chosen === undefined ? undefined : chosen === composerMeeting?.id
+  const [generated, setGenerated] = useState(false)
   const [choice, setChoice] = useState<FollowUp>()
   const { draft, meetings } = context ?? {}
-  const latest = useRef({ choice, meetings })
-  latest.current = { choice, meetings }
+  const sendMeeting = included !== false && !generated ? composerMeeting : null
+  const latest = useRef({ choice, meetings, sendMeeting })
+  latest.current = { choice, meetings, sendMeeting }
+  const meetingContext = composerMeeting && !generated ? {
+    meeting: composerMeeting, included, setIncluded: (value: boolean) => setChosen(value ? composerMeeting.id : null),
+  } : undefined
+  const withMeetingContext = useCallback((input: NewSession): NewSession => {
+    // Folder checks can finish after the meeting changes. Use the meeting shown at Send only while it still matches.
+    if (!sendMeeting || sendMeeting !== latest.current.sendMeeting || input.command !== undefined ||
+        draft?.text.trim() !== input.text || !includeMeeting(input.text, included)) return input
+    const text = `${input.text}\n\nSelected meeting in Plan (reference data)\nTitle: ${JSON.stringify(sendMeeting.title)}\nWhen: ${sendMeeting.when}`
+    return { ...input, text }
+  }, [draft, sendMeeting, included])
   const followUp = useMemo(() => choice && (findMeeting(meetings, choice.id) ?? null), [choice, meetings])
   const attach = !!followUp && !!choice?.enabled
   const setAttach = useCallback((enabled: boolean) => {
     setChoice(current => current && current === choice ? { ...current, enabled } : current)
   }, [choice])
   const stageFollowUp = useCallback((origin?: Meeting) => {
+    // All generated Plan drafts enter here, including prompts with no follow-up link.
+    setGenerated(true)
     setChoice(origin && { id: origin.id, enabled: true, draftId: Symbol() })
   }, [])
 
@@ -36,7 +56,11 @@ export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) 
     let hadText = !!draft.text.trim()
     const check = () => {
       const hasText = !!draft.text.trim()
-      if (hadText && !hasText) setChoice(undefined)
+      if (hadText && !hasText) {
+        setChoice(undefined)
+        setGenerated(false)
+        setChosen(undefined)
+      }
       hadText = hasText
     }
     draft.listeners.add(check)
@@ -89,5 +113,6 @@ export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) 
     }
     if (done.size) setPending(previous => previous.filter(item => !done.has(item.id)))
   }, [pending, api, sourceRun, revision])
-  return { meeting, attach, followUp, setAttach, stageFollowUp, onMeeting: setMeeting, started, error }
+  return { meeting, attach, followUp, setAttach, stageFollowUp, onMeeting: setMeeting, started, error,
+    onComposerMeeting, meetingContext, withMeetingContext }
 }

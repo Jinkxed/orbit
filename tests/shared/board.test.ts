@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrangeBoard, boardCardKey, byBandThenNewest, checkGroupLabel, EMPTY_LAYOUT, fitGroupLabel, GROUP_LABEL_MAX, groupCardKey, pinnedOnBoard, oneRowPerCard, parseCardKey, sessionToOpen, steadyOrder } from '../../src/shared/board'
+import { arrangeBoard, boardCardKey, byBandThenNewest, checkGroupLabel, EMPTY_LAYOUT, fitGroupLabel, GROUP_LABEL_MAX, groupCardKey, pinnedOnBoard, oneRowPerCard, parseCardKey, patchSteadyCards, sessionToOpen, steadyOrder } from '../../src/shared/board'
 import type { BoardCard } from '../../src/shared/board'
 import { PREVIOUS_MS, RECENT_MS, sessionFamilies, sessionPlacement } from '../../src/shared/outside'
 import type { BoardLayout, OutsideRow } from '../../src/shared/types'
@@ -292,6 +292,33 @@ describe('steadyOrder', () => {
   const working = (id: string, msAgo: number, over: Partial<OutsideRow> = {}) => row(id, { lastTurn: 'in_progress', recordActivityAt: at(msAgo), lastActivityAt: at(msAgo), ...over })
   const keys = (cards: BoardCard[]) => cards.map((c) => c.key)
   const working3 = [working('a', 1_000), working('b', 2_000), working('c', 3_000)]
+
+  it('reorders Previous work when only the tie breaker changes', () => {
+    const previous = (id: string, ago: number) =>
+      row(id, { lastActivityAt: at(RECENT_MS + ago), recordActivityAt: at(RECENT_MS + 60_000) })
+    const a = previous('a', 2000)
+    const shown = steadyOrder([], arrange([a, previous('b', 3000)], EMPTY_LAYOUT))
+    const updated = sessionFamilies([previous('b', 1000), a], NOW)
+    expect(keys(shown)).toEqual(['claude:a', 'claude:b'])
+    expect(keys(steadyOrder(shown, arrangeBoard(updated, EMPTY_LAYOUT)))).toEqual(['claude:b', 'claude:a'])
+    expect(patchSteadyCards(shown, updated)).toBeUndefined()
+  })
+
+  it('patches one working family in place and defers membership and rank changes to the full order', () => {
+    const families = sessionFamilies(working3, NOW)
+    const shown = steadyOrder([], arrangeBoard(families, EMPTY_LAYOUT))
+    const [changed] = sessionFamilies([working('c', 10)], NOW)
+    const updated = [changed!, ...families.slice(0, 2)]
+    const result = patchSteadyCards(shown, updated)!
+    expect(result).toEqual(steadyOrder(shown, arrangeBoard(updated, EMPTY_LAYOUT)))
+    expect(result.filter((card, index) => card !== shown[index])).toHaveLength(1)
+    expect(patchSteadyCards(shown, updated.slice(1))).toBeUndefined()
+    expect(patchSteadyCards(shown, [...updated, ...sessionFamilies([working('d', 5)], NOW)])).toBeUndefined()
+    expect(patchSteadyCards(shown, sessionFamilies([row('c'), ...working3.slice(0, 2)], NOW))).toBeUndefined()
+    const unread = (age: number) => sessionFamilies([row('x', { seenAt: null, recordActivityAt: at(age), lastActivityAt: at(age) })], NOW)
+    const first = steadyOrder([], arrangeBoard(unread(3000), EMPTY_LAYOUT))
+    expect(patchSteadyCards(first, unread(1000))).toBeUndefined()
+  })
 
   it('with nothing shown yet is arrangeBoard order', () => {
     const cards = arrange(working3, EMPTY_LAYOUT)
