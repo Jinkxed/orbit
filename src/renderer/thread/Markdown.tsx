@@ -1,10 +1,10 @@
 import { Button } from '@orbit/design-system'
 import { Check, ChevronRight, Copy, Play } from 'lucide-react'
-import { Fragment, memo, useContext, useEffect, useMemo, useState } from 'react'
+import { Fragment, memo, useContext, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { localImageRef } from '../../shared/localImages'
 import type { LocalImageRef } from '../../shared/localImages'
-import { parseOrbitUrl, type OrbitLink } from '../../shared/orbitLinks'
+import { desktopTarget } from '../../shared/orbitLinks'
 import { basename } from '../../shared/text'
 import { hasHidden } from '../../shared/visibleText'
 import { highlight } from './highlight'
@@ -13,10 +13,7 @@ import { isOpenableHref, parseMarkdown } from '../../shared/parseMarkdown'
 import type { Block, Inline } from '../../shared/parseMarkdown'
 import shared from '../shared.module.css'
 import { OpenLink } from '../openExternal'
-import { orbitObjectPlace } from '../../shared/navigate'
-import { requestOpenLink } from '../links/LinkActions'
-import { SessionLinkCheck, SessionNames, sessionLinkLabel } from '../sessionNames'
-import { visibleReads } from '../state/visibleReads'
+import { InlineOrbitLink } from '../links/InlineOrbitLink'
 import { useCopy } from '../state/useCopy'
 import styles from './Markdown.module.css'
 
@@ -242,14 +239,13 @@ function renderInline(nodes: Inline[], links: Links, rowed = false): ReactNode[]
         if (!isOpenableHref(n.href, links.folder !== null)) {
           return <span key={i} className={styles.unlinked} title={n.href}>{renderInline(n.c, links)}</span>
         }
-        const session = parseOrbitUrl(n.href)
-        if (!session) return anchor(n.href, links, renderInline(n.c, links, rowed), i)
+        if (!desktopTarget(n.href)) return anchor(n.href, links, renderInline(n.c, links, rowed), i)
         const only = n.c.length === 1 ? n.c[0] : undefined
         const bare = n.c.length === 0 || (only?.t === 'text' && only.v === n.href)
         return (
-          <SessionLink key={`${i}:${n.href}`} link={session} href={n.href} links={links}>
+          <InlineOrbitLink key={`${i}:${n.href}`} href={n.href} open={links.open} folder={links.folder}>
             {bare ? null : renderInline(n.c, links, rowed)}
-          </SessionLink>
+          </InlineOrbitLink>
         )
       }
     }
@@ -262,44 +258,11 @@ function anchor(href: string, links: Links, words: ReactNode, key?: number) {
       // Not the click of a control around it either (a finding's checkbox label).
       e.preventDefault()
       e.stopPropagation()
-      const place = orbitObjectPlace(href)
-      if (place) requestOpenLink(place)
-      else links.open(href, links.folder)
+      links.open(href, links.folder)
     }}>
       {words}
     </a>
   )
-}
-
-/** A well-formed URL can still name a private task worker. Only offer links the native opener knows. */
-function SessionLink({ link, href, links, children }: { link: OrbitLink; href: string; links: Links; children: ReactNode }) {
-  const name = useContext(SessionNames)(link)
-  const words = children ?? sessionLinkLabel(link, name)
-  const active = anchor(href, links, words)
-  if (name !== null) return active
-  return <UnlistedSession href={href} fallback={children ?? 'Session unavailable'}>{active}</UnlistedSession>
-}
-
-/** Mounted only for board misses, keyed by URL so a late answer cannot enable a different link. */
-function UnlistedSession({ href, children, fallback }: { href: string; children: ReactNode; fallback: ReactNode }) {
-  const check = useContext(SessionLinkCheck)
-  const [found, setFound] = useState(false)
-  useEffect(() => {
-    if (!check) return
-    let current = true
-    const reads = visibleReads()
-    reads.request(() => {
-      reads.dispose()
-      void check(href).catch(() => false).then((ok) => {
-        if (current) setFound(ok)
-      })
-    })
-    return () => {
-      current = false
-      reads.dispose()
-    }
-  }, [check, href])
-  return found ? children : fallback
 }
 
 /**

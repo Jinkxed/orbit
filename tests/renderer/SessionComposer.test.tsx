@@ -104,6 +104,24 @@ describe('SessionComposer', () => {
     await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: 'First revised draft' })))
   })
 
+  it('previews each Orbit target once and sends the untouched address and Markdown', async () => {
+    const draft = newDraft()
+    const mode = startMode()
+    render(<SessionComposer mode={mode} draft={draft} />)
+    await screen.findByRole('button', { name: 'Folder: harbor' })
+    const input = box()
+    const message = 'See [pricing](orbit://site/book) and orbit://site/book, then orbit://task/finish.'
+    type(message)
+    const links = within(screen.getByRole('group', { name: 'Orbit links in draft' })).getAllByRole('link')
+    expect(links).toHaveLength(2)
+    expect(links[0]).toHaveAccessibleName('pricing')
+    expect(links[1]).toHaveAttribute('data-orbit-link', 'task')
+    expect(input).toHaveValue(message)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith(expect.objectContaining({ text: message })))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Orbit links in draft' })).toBeNull())
+  })
+
   it('decorates Markdown as it is entered and sends the same multiline source', async () => {
     const draft = newDraft()
     const mode = startMode()

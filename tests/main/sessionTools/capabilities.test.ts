@@ -42,6 +42,7 @@ describe('capability registry', () => {
     ['run a shift', 'shifts'], ['release notes', 'release-notes'], ['voice', 'voice'], ['approval hooks', 'session-approvals'],
     ['group agent cards', 'agent-groups'], ['Plan your day', 'day-plan'], ['day composer', 'day-plan'], ['sync calendar', 'calendar-agent'], ['Link related work', 'linked-work'],
     ['automatically mark successful runs as done', 'managed-auto-done'],
+    ['inline link previews', 'linked-work'],
     ['failed agent run', 'managed-failure'], ['previous reports', 'managed-history'], ['weekly checks', 'managed-schedule'], ['linked work', 'linear-projects'],
     ['new parent session', 'start_parent_session'], ['remind me', 'set_reminder'], ['send a notification', 'notify'], ['quiet Slack checks', 'managed-slack'],
     ['link a session to a Linear issue', 'linear-projects'], ['tracker operations', 'connectors'],

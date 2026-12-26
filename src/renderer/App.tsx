@@ -86,6 +86,7 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { useSessionVoiceOn, VoiceProvider } from './voice/VoiceProvider'
+import { InlineNamesProvider } from './links/InlineNames'
 import { LinkHost } from './links/LinkedWork'
 import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
 import type { Choice, Meeting } from './links/directory'
@@ -945,6 +946,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     </>
   )
 
+  const linkDirectory = { bridge, orbit, shifts, meetings }
   return (
     // Ticket chips and links in agent messages open through the bridge (web pages, and files for message links); a
     // failure shows on the error line.
@@ -954,6 +956,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     <Signals.Provider value={signals.value}>
     <SessionLinkCheck.Provider value={bridge.isDismissedSessionLink}>
     <SessionNames.Provider value={sessionName}>
+    <InlineNamesProvider data={linkDirectory}>
       {/* While setup shows, dialogs (rendered under document.body, outside the inert parts) and Settings' Escape stand down. */}
       <SetupCovers.Provider value={asking}>
         <SearchContext.Provider value={{
@@ -972,7 +975,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           onOpenCapability: openCapability,
         }}>
         {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
-        <LinkHost data={{ bridge, orbit, shifts, meetings }} navigate={navigateObject} />
+        <LinkHost data={linkDirectory} navigate={navigateObject} />
         <ImageViewer>
         <div className={styles.shell} data-layout={layout} data-show-footer={viewReady && !covered || undefined}>
           <div className={styles.strip} {...inertWhen(asking)}>
@@ -1288,6 +1291,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         </ImageViewer>
         </SearchContext.Provider>
       </SetupCovers.Provider>
+    </InlineNamesProvider>
     </SessionNames.Provider>
     </SessionLinkCheck.Provider>
     </Signals.Provider>

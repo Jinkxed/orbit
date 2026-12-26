@@ -1,0 +1,28 @@
+.link {
+  color: var(--text-link);
+  background: color-mix(in srgb, var(--fg-accent-blue) 12%, transparent);
+  border-radius: var(--border-radius-xs);
+  padding: 0.07em 0.3em;
+  font-weight: 500;
+  text-decoration: none;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
+}
+
+.link > svg {
+  display: inline;
+  vertical-align: -0.16em;
+  margin-inline-end: 0.25em;
+}
+
+.link:hover,
+.link:focus-visible {
+  background: color-mix(in srgb, var(--fg-accent-blue) 20%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.link:focus-visible {
+  outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus);
+  outline-offset: var(--border-width-thin);
+}

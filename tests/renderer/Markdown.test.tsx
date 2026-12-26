@@ -88,6 +88,15 @@ describe('Markdown file links', () => {
 })
 
 describe('Markdown object links', () => {
+  it('keeps author formatting inside a native link and leaves web links alone', () => {
+    show('See [**Notes**](orbit://meeting/one) and [the page](https://example.com).')
+    const notes = screen.getByRole('link', { name: 'Notes' })
+    expect(notes).toHaveAttribute('data-orbit-link', 'meeting')
+    expect(notes.querySelector('strong')).toHaveTextContent('Notes')
+    expect(notes.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByRole('link', { name: 'the page' })).not.toHaveAttribute('data-orbit-link')
+  })
+
   it('opens a supported target in Orbit and leaves deferred or unknown links inert', () => {
     const onOpenLink = vi.fn()
     render(<Markdown text="[Read the task](ORBIT://task/local-task) [Project](orbit://project/deferred) orbit://unknown/id" onOpenLink={onOpenLink} />)

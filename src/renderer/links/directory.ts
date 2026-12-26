@@ -87,12 +87,14 @@ export async function directory(data: Directory, kind?: string): Promise<Map<str
 }
 
 /** Resolve only requested endpoints. Share expensive lists within one panel read. */
-export function lookup(data: Directory) {
+export function lookup(data: Directory, mode: 'navigation' | 'inline' = 'navigation') {
   const byKind = new Map<string, Promise<Map<string, Choice>>>()
   let planZone: Promise<string> | undefined
-  const { bridge, orbit } = data
+  const { bridge, orbit, shifts, meetings } = data
+  const inline = mode === 'inline'
   return async (address: Address): Promise<Choice | undefined> => {
     if ('url' in address) {
+      if (inline) return undefined
       const session = parseOrbitUrl(address.url)
       const name = session && orbit.projection.sessionName(session)
       if (name) return { address, name }
@@ -126,12 +128,28 @@ export function lookup(data: Directory) {
       return site?.key === objectKey ? { address, name: site.title } : undefined
     }
     if (kind === 'shift') {
+      const loaded = inline && (shifts?.active.find(r => r.id === objectKey) ?? shifts?.past.find(r => r.id === objectKey))
+      if (loaded) return { address, name: loaded.name }
       const run = await bridge.shifts.run(objectKey)
       return run?.id === objectKey ? { address, name: run.name } : undefined
     }
     if (kind === 'reminder') {
       const row = (await bridge.links?.reminders([objectKey]))?.find(r => r.id === objectKey)
       return row && { address, name: row.message, detail: new Date(row.dueAt).toLocaleString() }
+    }
+    if (inline) {
+      // Inline labels can use what the shell already holds. Opening the link can load its destination.
+      let name: string | undefined
+      if (kind === 'meeting') name = (meetings.find(m => m.id === objectKey) ?? meetings.find(m => m.aliases?.includes(objectKey)))?.title
+      if (kind === 'group') {
+        const id = objectKey.slice(objectKey.indexOf(':') + 1)
+        if (objectKey.startsWith('session:')) name = orbit.boardLayout.groups.find(g => g.id === id)?.label
+        if (objectKey.startsWith('task:')) name = orbit.taskGroups.find(g => g.id === id)?.name
+        if (objectKey.startsWith('shift:')) name = shifts?.groups.find(g => g.id === id)?.name
+        if (objectKey.startsWith('site:')) name = orbit.siteLayout?.groups.find(g => g.id === id)?.label
+        if (objectKey.startsWith('agent:')) name = loadAgentGroups().find(g => g.id === id)?.label
+      }
+      return name ? { address, name } : undefined
     }
     const list = byKind.get(kind) ?? directory(data, kind)
     byKind.set(kind, list)

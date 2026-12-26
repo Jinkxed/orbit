@@ -413,11 +413,19 @@ function citedFile(attributes: string): { path: string; label: string } | null {
   return { path, label: where ? `${name} · ${where}` : name }
 }
 
+/** Offsets cover the whole link token in the original inline source. Only explicit links have a label. */
+type InlineLinkVisitor = (start: number, end: number, href: string, label?: Inline[]) => void
+type InlineCodeVisitor = (start: number, end?: number) => void
+
 /**
  * Inline Markdown as a tree. A newline inside a paragraph is a soft break (a space), two spaces or a backslash before
  * it a hard one. Inside a link's label (`inLink`) nothing becomes a link again, so links never nest.
  */
-export function parseInline(s: string, inLink = false): Inline[] {
+export function parseInline(s: string, inLink = false, onLink?: InlineLinkVisitor, onCode?: InlineCodeVisitor): Inline[] {
+  return readInline(s, inLink, onLink, 0, onCode)
+}
+
+function readInline(s: string, inLink: boolean, onLink: InlineLinkVisitor | undefined, offset: number, onCode?: InlineCodeVisitor): Inline[] {
   const out: Inline[] = []
   let text = ''
   let runStart = 0
@@ -428,9 +436,10 @@ export function parseInline(s: string, inLink = false): Inline[] {
     if (text) out.push({ t: 'text', v: text })
     text = ''
   }
-  const push = (node: Inline, from: number, next: number) => {
+  const push = (node: Inline, from: number, next: number, explicit = false) => {
     flush(from)
     out.push(node)
+    if (onLink && node.t === 'link') onLink(offset + from, offset + next, node.href, explicit ? node.c : undefined)
     runStart = next
     return next
   }
@@ -478,6 +487,7 @@ export function parseInline(s: string, inLink = false): Inline[] {
 
     if (ch === '`') {
       const { run, close: end } = codeSpan(s, i)
+      onCode?.(offset + i, end === -1 ? undefined : offset + end + run)
       if (end !== -1) {
         let v = s.slice(i + run, end).replace(/\n/g, ' ')
         if (v.length > 1 && v.startsWith(' ') && v.endsWith(' ') && v.trim()) v = v.slice(1, -1)
@@ -519,7 +529,7 @@ export function parseInline(s: string, inLink = false): Inline[] {
     if (ch === '[' && !inLink) {
       const link = readLink(s, i)
       if (link) {
-        i = push({ t: 'link', href: link.href, c: parseInline(link.label, true) }, i, link.end)
+        i = push({ t: 'link', href: link.href, c: parseInline(link.label, true) }, i, link.end, true)
         continue
       }
     }
@@ -537,7 +547,7 @@ export function parseInline(s: string, inLink = false): Inline[] {
     if (ch === '~' && s[i + 1] === '~') {
       const end = close(i + 2, '~~')
       if (end !== -1) {
-        i = push({ t: 'del', c: parseInline(s.slice(i + 2, end), inLink) }, i, end + 2)
+        i = push({ t: 'del', c: readInline(s.slice(i + 2, end), inLink, onLink, offset + i + 2, onCode) }, i, end + 2)
         continue
       }
     }
@@ -551,7 +561,7 @@ export function parseInline(s: string, inLink = false): Inline[] {
       if (!wordUnderscore && open < s.length && !/\s/.test(s[open]!)) {
         const end = close(open, mark)
         if (end !== -1 && !(ch === '_' && /\w/.test(s[end + mark.length] ?? ''))) {
-          i = push({ t: double ? 'strong' : 'em', c: parseInline(s.slice(open, end), inLink) }, i, end + mark.length)
+          i = push({ t: double ? 'strong' : 'em', c: readInline(s.slice(open, end), inLink, onLink, offset + open, onCode) }, i, end + mark.length)
           continue
         }
       }
@@ -628,7 +638,7 @@ function trimUrl(url: string): string {
   let end = url.length
   while (end > 0) {
     const c = url[end - 1]!
-    if (TRAILING_PUNCTUATION.includes(c)) end--
+    if (TRAILING_PUNCTUATION.includes(c) || ('”’»'.includes(c) && /^orbit:/i.test(url))) end--
     else if (c === ')' && closes > opens) {
       closes--
       end--

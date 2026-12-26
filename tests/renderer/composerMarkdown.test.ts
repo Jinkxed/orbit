@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { ComposerMarkdown, composerMarkdown, listLineBreak } from '../../src/renderer/composer/composerMarkdown'
 import { ComposerDecorations, visibleMarkdown } from '../../src/renderer/composer/ComposerDecorations'
+import * as inlineMarkdown from '../../src/shared/parseMarkdown'
 
 it('recognizes the composer block markers with the same spellings as the thread', () => {
   expect(composerMarkdown('```')).toEqual([{ kind: 'code', text: '```' }])
@@ -101,6 +102,193 @@ it('keeps quoted or listed examples inside a fence literal until a matching clos
 
 it('keeps list-only drafts in the plain textarea', () => {
   expect(composerMarkdown('1. Review the outline\n2. next\n- plain\n  + nested')).toBeNull()
+})
+
+it('records whole native link tokens and plain labels at line-relative UTF-16 offsets', () => {
+  const markdown = new ComposerMarkdown()
+  const session = 'orbit://session/codex/synthetic-session'
+  const meeting = 'ORBIT://meeting/synthetic-meeting'
+  const bare = session
+  const angle = '<' + meeting + '>'
+  const code = '`' + session + '`'
+  const explicit = '[open **this** `draft` \\*](' + meeting + ' "details")'
+  const line = '	🔗 (' + bare + '.), ~~*' + angle + '*~~ and ' + code + ' or ' + explicit + '.'
+
+  markdown.sync('Before\r\n' + line)
+  const links = markdown.lines[1]!.decoration.links!
+  expect(markdown.hasStyles).toBe(true)
+  expect(links).toEqual([
+    { start: 5, end: 5 + bare.length, href: session },
+    { start: line.indexOf(angle), end: line.indexOf(angle) + angle.length, href: meeting },
+    { start: line.indexOf(code), end: line.indexOf(code) + code.length, href: session },
+    { start: line.indexOf(explicit), end: line.indexOf(explicit) + explicit.length, href: meeting, label: 'open this draft *' },
+  ])
+  expect(links.map(({ start, end }) => line.slice(start, end))).toEqual([bare, angle, code, explicit])
+})
+
+it('leaves invalid destinations, web links and URLs inside ordinary code spans or link labels unstyled', () => {
+  const markdown = new ComposerMarkdown()
+  const native = 'orbit://site/synthetic-site'
+  markdown.sync([
+    'https://example.com <https://example.com> [web](https://example.com)',
+    'orbit://settings [invalid](orbit://project/synthetic-project) <orbit://task/synthetic-task?query=1>',
+    'xorbit://task/synthetic-task ' + native + '/extra',
+    '`open ' + native + '` [' + native + '](https://example.com)',
+  ].join('\n'))
+  expect(markdown.hasStyles).toBe(false)
+  expect(markdown.lines.every(({ decoration }) => !decoration.links)).toBe(true)
+})
+
+it.each([
+  ['- ', '  '],
+  ['- - ', '    '],
+  ['> > ', '> > '],
+  ['> - ', '>   '],
+  ['- > ', '  > '],
+])('updates link spans around a fence opened with %j and reuses unaffected lines', (opener, indent) => {
+  const markdown = new ComposerMarkdown()
+  const native = 'orbit://agent/synthetic-agent'
+  const body = indent + native + '\r\n'
+  const fenced = opener + '```txt\r\n' + body + indent + '```\r\n' + native
+  markdown.sync(fenced)
+  const outside = markdown.lines.at(-1)!.decoration
+  expect(markdown.lines.map(({ decoration }) => decoration.links?.length)).toEqual([undefined, undefined, undefined, 1])
+
+  const prose = fenced.replace('```txt', 'example').replace(indent + '```', indent + 'done')
+  expect(markdown.sync(prose)).toBe(3)
+  expect(markdown.lines[1]!.decoration.links).toEqual([{ start: indent.length, end: indent.length + native.length, href: native }])
+  expect(markdown.lines.at(-1)!.decoration).toBe(outside)
+
+  expect(markdown.sync(fenced)).toBe(3)
+  expect(markdown.lines[1]!.decoration.links).toBeUndefined()
+  expect(markdown.lines.at(-1)!.decoration).toBe(outside)
+})
+
+it('hides draft links inside a matched multiline code span and restores them when the closing backtick is removed', () => {
+  const markdown = new ComposerMarkdown()
+  const href = 'orbit://task/example'
+  const unclosed = '`example\n' + href + '\nend'
+  const closed = unclosed + '`'
+  markdown.sync(unclosed)
+  expect(markdown.lines[1]!.decoration.links?.[0]?.href).toBe(href)
+
+  markdown.sync(closed)
+  expect(markdown.lines[1]!.decoration.links).toBeUndefined()
+  expect(markdown.hasStyles).toBe(false)
+
+  const changed = closed.replace(href, href + '-edited')
+  expect(markdown.sync(changed)).toBe(1)
+  expect(markdown.lines[1]!.decoration.links).toBeUndefined()
+
+  markdown.sync(changed.slice(0, -1))
+  expect(markdown.lines[1]!.decoration.links?.[0]?.href).toBe(href + '-edited')
+})
+
+it('follows quote depth for multiline code and stops at a heading', () => {
+  const markdown = new ComposerMarkdown()
+  const href = 'orbit://task/example'
+  const quote = '> `example\n> ' + href + '\n> end`'
+  markdown.sync(quote)
+  expect(markdown.lines[1]!.decoration.links).toBeUndefined()
+  markdown.sync(quote.slice(0, -1))
+  expect(markdown.lines[1]!.decoration.links?.[0]?.href).toBe(href)
+  markdown.sync('# `example\n' + href + '\nend`')
+  expect(markdown.lines[1]!.decoration.links?.[0]?.href).toBe(href)
+})
+
+it.each(['  ', '    '])('keeps multiline code quoted in a list literal with indent %j', indent => {
+  const markdown = new ComposerMarkdown()
+  markdown.sync('- > `Example\n' + indent + '> orbit://task/demo\n' + indent + '> end`')
+  expect(markdown.lines[1]!.decoration.links).toBeUndefined()
+})
+
+it('updates the target of a split label without exposing links in its text', () => {
+  const markdown = new ComposerMarkdown()
+  const prefix = '[Read orbit://task/example\nthe report](orbit://site/'
+  for (const site of ['old', 'next']) {
+    markdown.sync(prefix + site + ')')
+    for (const row of markdown.lines) {
+      expect(row.decoration.links?.map(link => link.href)).toEqual(['orbit://site/' + site])
+    }
+  }
+})
+
+it('rechecks quoted list context when an edit changes only the indentation', () => {
+  const markdown = new ComposerMarkdown()
+  const example = '- > `Example\n    > orbit://task/demo\n    > end`'
+  const deeper = example.replace('    > orbit:', '      > orbit:')
+  for (const source of [deeper, example, deeper]) {
+    markdown.sync(source)
+    const fresh = new ComposerMarkdown()
+    fresh.sync(source)
+    expect(markdown.lines[1]!.decoration.links).toEqual(fresh.lines[1]!.decoration.links)
+  }
+})
+
+it('does no multiline lookahead for brackets in closed code spans', () => {
+  const markdown = new ComposerMarkdown()
+  const parse = vi.spyOn(inlineMarkdown, 'parseInline')
+  try {
+    markdown.sync('Use `items[` then orbit://task/demo\n'.repeat(1000) + '[Report](orbit://task/demo)')
+    expect(parse).toHaveBeenCalledTimes(1001)
+  } finally {
+    parse.mockRestore()
+  }
+})
+
+it('appends newlines and ticks locally after closed spans', () => {
+  const markdown = new ComposerMarkdown()
+  const text = 'Use `x` then orbit://task/demo today\n'.repeat(2000)
+  markdown.sync(text)
+  expect(markdown.sync(text + '`')).toBe(1)
+  expect(markdown.sync(text)).toBe(1)
+  expect(markdown.sync(text + '\n')).toBe(2)
+})
+
+it('edits one trailing word after closed code even in long paragraphs', () => {
+  const markdown = new ComposerMarkdown()
+  for (const source of [('Use `x` then orbit://task/demo today\n').repeat(2000).trimEnd(),
+    '`example\n' + 'orbit://task/demo\n'.repeat(2000) + 'end` today']) {
+    markdown.sync(source)
+    expect(markdown.sync(source + '!')).toBe(1)
+  }
+})
+
+it('keeps unmatched backticks from masking links across paragraph breaks', () => {
+  const markdown = new ComposerMarkdown()
+  const href = 'orbit://task/example'
+  markdown.sync('`example\n\n' + href + '\nend`\n\n' + href)
+  expect(markdown.lines[2]!.decoration.links?.[0]?.href).toBe(href)
+  expect(markdown.lines[5]!.decoration.links?.[0]?.href).toBe(href)
+})
+
+it('runs inline parsing only on changed lines that can contain a native link', () => {
+  const markdown = new ComposerMarkdown()
+  const parse = vi.spyOn(inlineMarkdown, 'parseInline')
+  const native = 'orbit://task/synthetic-task'
+  const prefix = ('ordinary prose\n' + native + '\n').repeat(1_000)
+  const before = prefix + 'tail'
+  const after = before + ' ' + native
+  try {
+    expect(markdown.sync(before)).toBe(2_001)
+    expect(parse).toHaveBeenCalledTimes(1_000)
+    const unchanged = markdown.lines[1_999]!.decoration
+    parse.mockClear()
+
+    expect(markdown.sync(after)).toBe(1)
+    expect(parse).toHaveBeenCalledTimes(1)
+    expect(markdown.lines[1_999]!.decoration).toBe(unchanged)
+
+    parse.mockClear()
+    expect(markdown.sync(before)).toBe(1)
+    expect(parse).toHaveBeenCalledTimes(0)
+    expect(markdown.lines.at(-1)!.decoration.links).toBeUndefined()
+    expect(markdown.hasStyles).toBe(true)
+    markdown.sync('ordinary prose')
+    expect(markdown.hasStyles).toBe(false)
+  } finally {
+    parse.mockRestore()
+  }
 })
 
 it.each([20, 2_000])('reparses one trailing line and paints ten visible rows in a %i-line formatted paste', (count) => {

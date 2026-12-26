@@ -25,7 +25,7 @@ export function continueList(box: HTMLTextAreaElement, markdown?: ComposerMarkdo
 // Chromium inserts the marker without scrolling to it. Its value ranges measure the
 // caret even on wrapped lines, but aren't in TypeScript's DOM declarations yet.
 export type TextareaGeometry = HTMLTextAreaElement & {
-  createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect(): void }
+  createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; getClientRects?(): DOMRectList; disconnect(): void }
 }
 
 function revealListItem(box: TextareaGeometry) {

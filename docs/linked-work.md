@@ -51,6 +51,11 @@ Open **Linked work** from a session header or an item. The panel groups results 
 result to open it in its own view. Use **Copy Orbit Link** for the local address. A Site's separate
 **Copy link** action still copies its web address.
 
+Paste an Orbit link into a message, or use Markdown to give it a label. The composer shows a
+preview below the text. You can still edit, copy and send the original address. In conversation,
+the icon identifies the destination and the label opens it. Hover to see the address. Previewing a
+link leaves the relationship store unchanged.
+
 ### 1. Reliable addresses
 
 Home, Plan and the Mac menu use one card-to-address conversion. A pending run receives a session

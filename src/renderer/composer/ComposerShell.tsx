@@ -14,8 +14,8 @@ import type { VoiceAnswer } from '../voice/useTurnVoice'
 import type { ComposerVoice } from '../voice/useComposerVoice'
 import { useVoiceFor } from '../voice/VoiceProvider'
 import { AttachmentProblem, AttachmentStrip } from './Attachments'
-import { ComposerDecorations } from './ComposerDecorations'
-import { ComposerMarkdown } from './composerMarkdown'
+import { ComposerDecorations, DraftPreviews } from './ComposerDecorations'
+import { ComposerMarkdown, type DraftLink } from './composerMarkdown'
 import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
@@ -427,7 +427,13 @@ function ComposerInput({
   const mirror = useMemo(() => {
     if (typingShell || nativeGeometry) return null
     markdown.sync(text)
-    return markdown.runs()
+    const runs = markdown.runs()
+    if (!runs) return null
+    const links = new Map<string, DraftLink>()
+    for (const { decoration } of markdown.lines) {
+      for (const link of decoration.links ?? []) if (!links.has(link.href)) links.set(link.href, link)
+    }
+    return { runs, links: [...links.values()] }
   }, [markdown, text, typingShell, nativeGeometry])
   const decorations = useRef<HTMLDivElement>(null)
   const scrollDecorations = (box: HTMLTextAreaElement | null) => {
@@ -497,7 +503,7 @@ function ComposerInput({
         {nativeGeometry && !typingShell && <ComposerDecorations boxRef={boxRef} markdown={markdown} text={text} />}
         {mirror && (
           <div ref={decorations} className={styles.markdownDraft} aria-hidden>
-            {mirror.map(({ kind, text }, index) => (
+            {mirror.runs.map(({ kind, text }, index) => (
               <div key={index} data-markdown-block={kind}>{text}{text.endsWith('\n') && '\u200b'}</div>
             ))}
           </div>
@@ -512,6 +518,7 @@ function ComposerInput({
           onKeyDown={onKeyDown}
           onScroll={nativeGeometry ? undefined : ({ currentTarget }) => scrollDecorations(currentTarget)}
         />
+        {mirror && <DraftPreviews links={mirror.links} />}
         {hint && <div className={styles.suggestion} aria-hidden>{hint.text}</div>}
       </div>
     </>

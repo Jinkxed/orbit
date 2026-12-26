@@ -179,7 +179,8 @@ it('caps item count and reply size while counting every eligible card and keepin
 it('reads only the changed event or newly selected item across foreground and background samples', async () => {
   const h = await setup()
   const { db } = h.deps
-  const at = Date.now()
+  // The replay below targets the first alert. Keep every filler older even if setup yielded.
+  const at = Date.parse(getRun(db, h.runId)!.startedAt)
   db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 210)
     INSERT INTO runs(id, instruction, provider, native_ref, status, folder, permission_profile, started_at)
     SELECT 'sample-' || i, 'Example', 'codex', 'ref-' || i, 'idle', ?, 'auto', ? - i FROM n`).run(h.root, at)

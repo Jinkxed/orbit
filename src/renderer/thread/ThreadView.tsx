@@ -45,6 +45,8 @@ import { useVoiceFollow } from '../voice/VoiceProvider'
 import { itemSize, leftOffWriter, markBefore, readLeftOff } from './leftOff'
 import { LiveStatus, unshownStep } from './LiveStatus'
 import { Markdown } from './Markdown'
+import { InlineOrbitLink } from '../links/InlineOrbitLink'
+import { ComposerMarkdown } from '../composer/composerMarkdown'
 import { NextStepCard } from './NextStepCard'
 import { OutsideApprovalCard } from './OutsideApprovalCard'
 import { RunBlock, ShellBlock } from './ShellBlock'
@@ -1091,12 +1093,35 @@ function PendingUserMessage({
  */
 export function UserText({ text }: { text: string | null | undefined }) {
   const trimmed = text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd()
+  const words = useMemo(() => trimmed && userWords(trimmed), [trimmed])
   if (!trimmed) return null
   return (
     <Text variant="body-md" tone="inherit" className={styles.userText}>
-      {trimmed}
+      {words}
     </Text>
   )
+}
+
+/** Preserve the literal prompt around exactly the same links the draft preview offered. */
+function userWords(text: string): ReactNode {
+  if (!/orbit:\/\//i.test(text)) return text
+  const draft = new ComposerMarkdown()
+  draft.sync(text)
+  const parts: ReactNode[] = []
+  let cursor = 0
+  for (const { start, decoration } of draft.lines) {
+    for (const link of decoration.links ?? []) {
+      if (link.continued) {
+        cursor = start + link.end
+        continue
+      }
+      const offset = start + link.start
+      parts.push(text.slice(cursor, offset), <InlineOrbitLink key={offset} href={link.href}>{link.label}</InlineOrbitLink>)
+      cursor = start + link.end
+    }
+  }
+  parts.push(text.slice(cursor))
+  return parts
 }
 
 /** The line above what came after Chad was last here, labelled in the empty gutter left of the thread. */
