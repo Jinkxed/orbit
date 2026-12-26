@@ -2,17 +2,18 @@ import { Dropdown, Input, Text, ToggleGroup, useDropdown } from '@orbit/design-s
 import { Globe, LoaderCircle } from 'lucide-react'
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { type CollectionSite, type SiteCollection, siteGroupKey, titleEditable } from '../../shared/siteCollections'
+import { collectionPinKey } from '../../shared/siteGroups'
 import { agoWords } from '../agents/words'
 import { ColumnHead } from '../board/status'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
-import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { ChangeAddress } from './ChangeAddress'
 import own from './Collections.module.css'
 import { litClass, PublishedRow, type RowActions } from './SiteRow'
 import styles from './Sites.module.css'
+import { createSiteEdits, type SiteEdits, useSiteEdit } from './useSiteEdit'
 
 export interface CollectionSectionProps {
   collection: SiteCollection
@@ -20,15 +21,17 @@ export interface CollectionSectionProps {
   /** Opens a site's address in the browser; rejects with why. */
   onOpen(key: string): Promise<unknown>
   /** Changes a site's title through its collection; rejects with the server's sentence. */
-  onChangeTitle(collectionKey: string, id: string, title: string): Promise<unknown>
+  onChangeTitle(collectionKey: string, id: string, title: string, expectedServer: string): Promise<unknown>
   /** Changes a site's address; `confirmed` is the explicit confirm of a change that breaks the old link. */
-  onChangeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<unknown>
+  onChangeAddress(collectionKey: string, id: string, name: string, confirmed: boolean, expectedServer: string): Promise<unknown>
   /** A site being landed on (a search result picked): when Mine hides it, the section switches to Everyone. */
   reveal?: string | null
   /** Sites listed in one of Chad's groups instead, by siteGroupKey: left out here. */
   grouped?: ReadonlySet<string>
   /** Grouping and pinning actions for this site. */
-  rowActions?(site: CollectionSite): RowActions
+  rowActions?(site: CollectionSite, pinKey: string): RowActions
+  /** Shared with the same rows in Pinned. */
+  edits?: SiteEdits
   /** Makes the section a drop target: a grouped site dropped on it leaves its group. */
   drop?: DropSpot
 }
@@ -55,7 +58,8 @@ function headNote(c: SiteCollection, now: number): string {
  * in one of Chad's groups. A collection that could not be read says why in its rows' place, above the list it kept.
  * Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, grouped, rowActions, drop }: CollectionSectionProps) {
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, grouped, rowActions, edits: shared, drop }: CollectionSectionProps) {
+  const [edits] = useState(() => shared ?? createSiteEdits())
   const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
   const listed = useMemo(() => grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites, [c, grouped])
   // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
@@ -101,18 +105,23 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
             </Text>
           </li>
         )}
-        {rows.map((site) => (
-          <CollectionRow
-            key={site.key}
-            site={site}
-            collection={c}
-            now={now}
-            onOpen={onOpen}
-            onChangeTitle={onChangeTitle}
-            onChangeAddress={() => address.open(site, c)}
-            {...rowActions?.(site)}
-          />
-        ))}
+        {rows.map((site) => {
+          const pinKey = collectionPinKey(c, site)
+          return (
+            <CollectionRow
+              key={pinKey}
+              pinKey={pinKey}
+              edits={edits}
+              site={site}
+              collection={c}
+              now={now}
+              onOpen={onOpen}
+              onChangeTitle={onChangeTitle}
+              onChangeAddress={() => address.open(site, c)}
+              {...rowActions?.(site, pinKey)}
+            />
+          )
+        })}
       </ul>
       {address.dialog}
     </section>
@@ -130,13 +139,19 @@ export function useChangeAddress(
   scope: RefObject<HTMLElement | null>,
   collectionOf: (key: string) => SiteCollection | undefined,
 ) {
-  const [of, setOf] = useState<{ collectionKey: string; id: string } | null>(null)
+  const [of, setOf] = useState<{ collectionKey: string; id: string; pinKey: string; shortcut: boolean } | null>(null)
+  // A refresh can retire the dialog and open a new one while a previous save is in flight.
+  const generation = useRef(0)
   const collection = of ? collectionOf(of.collectionKey) : undefined
-  const site = (of && collection?.sites.find((s) => s.id === of.id)) ?? null
+  const candidate = of && collection?.sites.find(s => s.id === of.id)
+  const site = candidate && collection && collectionPinKey(collection, candidate) === of.pinKey ? candidate : null
   // A site no longer listed closes the dialog for good: listed again later, it does not reopen by itself.
   const gone = of !== null && site === null
   useEffect(() => {
-    if (gone) setOf(null)
+    if (gone) {
+      generation.current++
+      setOf(null)
+    }
   }, [gone])
   const dialog = (
     <ChangeAddress
@@ -144,17 +159,29 @@ export function useChangeAddress(
       breaksLinks={collection?.addressBreaksLinks ?? false}
       onClose={() => setOf(null)}
       onChange={async (name) => {
-        await onChangeAddress(collection!.key, site!.id, name, collection!.addressBreaksLinks)
+        const submitted = generation.current
+        await onChangeAddress(collection!.key, site!.id, name, collection!.addressBreaksLinks, collection!.serverIdentity ?? collection!.identity)
+        if (submitted !== generation.current) return
         setOf(null)
-        requestAnimationFrame(() => scope.current?.querySelector<HTMLElement>(`[data-site-key="${CSS.escape(site!.key)}"]`)?.focus())
+        // The same site may also appear under Pinned. Return to the row that opened the dialog.
+        const selector = `[data-site-key="${CSS.escape(site!.key)}"]${of!.shortcut ? '[data-shortcut]' : ':not([data-shortcut])'}`
+        requestAnimationFrame(() => {
+          if (submitted === generation.current) scope.current?.querySelector<HTMLElement>(selector)?.focus()
+        })
       }}
     />
   )
-  return { open: (site: CollectionSite, collection: SiteCollection) => setOf({ collectionKey: collection.key, id: site.id }), dialog }
+  function open(site: CollectionSite, collection: SiteCollection, shortcut = false) {
+    generation.current++
+    setOf({ collectionKey: collection.key, id: site.id, pinKey: collectionPinKey(collection, site), shortcut })
+  }
+  return { open, dialog }
 }
 
 /** Only offer edits supported by this collection and site, including when it appears in a group. */
 export function CollectionRow({
+  edits,
+  pinKey,
   site,
   collection: c,
   now,
@@ -164,6 +191,8 @@ export function CollectionRow({
   onLeave,
   ...actions
 }: {
+  edits: SiteEdits
+  pinKey: string
   site: CollectionSite
   collection: SiteCollection
   now: number
@@ -172,8 +201,8 @@ export function CollectionRow({
   /** Opens Change address for this site. */
   onChangeAddress(): void
 } & RowActions) {
-  const changing = useAction()
-  const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(c.key, site.id, title)))
+  const changing = useSiteEdit(edits, pinKey, site.title)
+  const edit = useInlineEdit(site.title, (title) => void changing.run(() => onChangeTitle(c.key, site.id, title, c.serverIdentity ?? c.identity)))
   const more = useDropdown<HTMLButtonElement>()
   const items: MenuItem[] = [
     ...(c.canChangeTitle && titleEditable(site.title) ? [{ label: 'Change title', onSelect: edit.begin }] : []),

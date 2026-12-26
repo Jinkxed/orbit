@@ -10,7 +10,7 @@ export const defaultGroupLabel = (a: string | null, b: string | null): string =>
 export const onCard = (event: DragEvent) => (event.target as Element).closest('li') !== null
 
 type Target<Item, Group> =
-  | { kind: 'item'; item: Item }
+  | { kind: 'item'; item: Item; copy: boolean }
   | { kind: 'group'; group: Group }
   | { kind: 'section'; id: string }
 
@@ -32,7 +32,7 @@ export function useGroupDrag<Item, Group extends { id: string } = { id: string }
 }: Options<Item, Group>) {
   const { source, target, dragging } = useDragDrop<Item, Target<Item, Group>>({
     type, run,
-    targetId: t => t.kind === 'item' ? 'item:' + key(t.item) : t.kind === 'group' ? 'group:' + t.group.id : 'section:' + t.id,
+    targetId: t => t.kind === 'item' ? (t.copy ? 'copy:' : 'item:') + key(t.item) : t.kind === 'group' ? 'group:' + t.group.id : 'section:' + t.id,
     refuses: (event, t) => t.kind === 'section' && !!refusesSection?.(event),
     actionFor: (item, t) => {
       if (accepts && !accepts(item, t)) return null
@@ -44,7 +44,8 @@ export function useGroupDrag<Item, Group extends { id: string } = { id: string }
   return {
     dragging,
     source: useCallback((item: Item) => source(item, key(item)), [source, key]),
-    item: (item: Item) => target({ kind: 'item', item }),
+    // A second visible copy shares the item identity, but only the hovered row lights up.
+    item: (item: Item, copy = false) => target({ kind: 'item', item, copy }),
     group: (group: Group) => target({ kind: 'group', group }),
     section: (id: string) => target({ kind: 'section', id }),
   }

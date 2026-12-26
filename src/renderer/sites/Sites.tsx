@@ -1,14 +1,14 @@
 import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, Pin, RefreshCw } from 'lucide-react'
 import { useContext, useMemo, useRef, useState } from 'react'
-import { type CollectionSite, type SiteCollection, shownAddress, siteGroupKey } from '../../shared/siteCollections'
-import { EMPTY_SITE_LAYOUT, collectionPinKey, isSiteKey, sitePinIndex, type SiteGroup, type SiteLayout, type SitePin } from '../../shared/siteGroups'
-import type { Site, SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
+import { siteGroupKey } from '../../shared/siteCollections'
+import { EMPTY_SITE_LAYOUT, collectionPinKey, isSiteKey, sitePinRows, type SiteGroup, type SiteLayout, type SiteMember } from '../../shared/siteGroups'
+import type { SiteList, SiteSession, SiteSourceId } from '../../shared/sites'
 import { SITE_SOURCES } from '../../shared/sites'
 import type { OrbitBridge, Provider } from '../../shared/types'
 import { HOST, HOST_COLOR, HostMark } from '../board/brands'
 import { HostFilter } from '../board/HostFilter'
-import { ColumnHead, PinButton } from '../board/status'
+import { ColumnHead } from '../board/status'
 import { OpenExternal } from '../openExternal'
 import { useAction } from '../state/useAction'
 import { useLandOn } from '../state/useFocusFlash'
@@ -19,6 +19,7 @@ import { GroupSection } from '../grouping/GroupSection'
 import { newestMemberFirst } from './siteOrder'
 import { litClass, SiteRow } from './SiteRow'
 import styles from './Sites.module.css'
+import { createSiteEdits } from './useSiteEdit'
 import { useSiteDrag } from './useSiteDrag'
 
 export interface SitesProps {
@@ -60,8 +61,7 @@ export interface SitesProps {
 
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
 
-/** A site in one of Chad's groups, by the key its group holds it by: a source's, or a collection's with its collection. */
-type Member = { key: string } & ({ kind: 'source'; site: Site } | { kind: 'collection'; site: CollectionSite; collection: SiteCollection })
+const groupKeyOf = (m: SiteMember) => m.kind === 'source' ? m.site.key : siteGroupKey(m.collection, m.site)
 
 /**
  * Which group each listed site shows in: its group, while at least two of that group's sites are listed (one deleted at
@@ -84,13 +84,13 @@ function shownGroups(sites: SiteList | null, membership: SiteLayout['groupOf']):
  * Each of Chad's groups with the sites in it that show under the host filter, in the order he made them; a group with
  * none showing is left out.
  */
-function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key: string) => string | null, host: Provider | null): { group: SiteGroup; members: Member[] }[] {
-  const byGroup = new Map<string, Member[]>(groups.map((g) => [g.id, []]))
-  const add = (m: Member) => byGroup.get(groupOf(m.key) ?? '')?.push(m)
-  for (const site of sites?.sites ?? []) if (host === null || site.provider === host) add({ key: site.key, kind: 'source', site })
+function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key: string) => string | null, host: Provider | null): { group: SiteGroup; members: SiteMember[] }[] {
+  const byGroup = new Map<string, SiteMember[]>(groups.map((g) => [g.id, []]))
+  const add = (m: SiteMember) => byGroup.get(groupOf(groupKeyOf(m)) ?? '')?.push(m)
+  for (const site of sites?.sites ?? []) if (host === null || site.provider === host) add({ kind: 'source', site })
   for (const collection of sites?.collections ?? []) {
     if (host === null || collection.via === host) {
-      for (const site of collection.sites) add({ key: siteGroupKey(collection, site), kind: 'collection', site, collection })
+      for (const site of collection.sites) add({ kind: 'collection', site, collection })
     }
   }
   return groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(newestMemberFirst) })).filter((g) => g.members.length > 0)
@@ -140,25 +140,56 @@ export function Sites({
   const grouped = useMemo(() => new Set(Object.keys(layout.groupOf).filter((key) => groupOf(key) !== null)), [layout.groupOf, groupOf])
   const pinned = useMemo(() => new Set(layout.pinned), [layout.pinned])
   const hasPins = pinned.size > 0
-  const resolvePins = useMemo(() => sites && hasPins ? sitePinIndex(sites) : null, [sites, hasPins])
+  const resolvePins = useMemo(() => sites && hasPins ? sitePinRows(sites) : null, [sites, hasPins])
   const shortcuts = useMemo(() => resolvePins?.(pinned, host) ?? [], [resolvePins, pinned, host])
-  // A row drags as its site (by the key its group holds it by); one in no group also takes a dragged site, to make a
-  // group of the two; one in a group offers Remove from group.
-  const rowActions = (key: string, pinKey = key) => {
+  const [hiddenErrors, setHiddenErrors] = useState<{ id: number; message: string }[]>([])
+  const [edits] = useState(() => {
+    let id = 0
+    return createSiteEdits(message => {
+      const failure = { id: ++id, message }
+      setHiddenErrors(current => [...current, failure])
+    })
+  })
+  // Both rows can group sites. Only the group itself offers removal.
+  const rowActions = (key: string, pinKey = key, shortcut = false) => {
     if (!canGroup) return {}
-    const group = groupOf(key)
-    return {
+    const pin = {
       pinned: pinned.has(pinKey),
       onPin: isSiteKey(pinKey) ? (value: boolean) => groups.pin(pinKey, value) : undefined,
-      drag: drag.source(key),
-      ...(group === null ? { drop: drag.item(key) } : { onLeave: () => groups.leave(key) }),
+      shortcut,
     }
+    // An opaque collection ID may be valid in an encoded pin key but invalid in a group key.
+    if (!isSiteKey(key)) return pin
+    const source = { ...pin, drag: drag.source(key) }
+    if (groupOf(key) === null) return { ...source, drop: drag.item(key, shortcut) }
+    return shortcut ? source : { ...source, onLeave: () => groups.leave(key) }
   }
   // A section takes a grouped site dropped on it, out of its group.
   const sectionDrop = (id: string) => (canGroup ? drag.section(id) : undefined)
-  // Change address for a group's collection sites (each collection's own section has its own).
+  // Mixed sections share the dialog. Each collection has its own.
   const address = useChangeAddress(onChangeAddress, pageRef, (key) => sites?.collections.find((c) => c.key === key))
   const shownGroupList = useMemo(() => groupMembers(sites, layout.groups, groupOf, host), [sites, layout.groups, groupOf, host])
+  const memberRow = (m: SiteMember, shortcutKey?: string) => {
+    const key = groupKeyOf(m)
+    const pinKey = shortcutKey ?? (m.kind === 'source' ? key : collectionPinKey(m.collection, m.site))
+    const actions = rowActions(key, pinKey, !!shortcutKey)
+    return m.kind === 'source' ? (
+      <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...actions} />
+    ) : (
+      <CollectionRow
+        key={JSON.stringify([pinKey, m.site.key])}
+        pinKey={pinKey}
+        edits={edits}
+        site={m.site}
+        collection={m.collection}
+        now={now}
+        onOpen={onOpen}
+        onChangeTitle={onChangeTitle}
+        onChangeAddress={() => address.open(m.site, m.collection, !!shortcutKey)}
+        {...actions}
+      />
+    )
+  }
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
   const shown = useMemo(() => {
@@ -198,6 +229,12 @@ export function Sites({
           {error}
         </Text>
       ))}
+      {hiddenErrors.map(failure => (
+        <div role="alert" key={failure.id}>
+          <Text variant="body-sm" tone="system-destructive" as="span">{failure.message}</Text>
+          <Button hierarchy="ghost" size="xs" onClick={() => setHiddenErrors(current => current.filter(item => item !== failure))}>Dismiss</Button>
+        </div>
+      ))}
       {dropping.error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">
           {dropping.error}
@@ -211,10 +248,8 @@ export function Sites({
       {shortcuts.length > 0 && (
         <section aria-label="Pinned sites" className={styles.section}>
           <ColumnHead className={styles.sectionHead} icon={<Pin size={14} aria-hidden />} label="Pinned" count={shortcuts.length} />
-          <ul className={styles.shortcuts}>
-            {shortcuts.map(site => (
-              <SiteShortcut key={site.pinKey} site={site} onOpen={onOpen} onPin={groups.pin} />
-            ))}
+          <ul className={styles.rows}>
+            {shortcuts.map(({ row, pinKey }) => memberRow(row, pinKey))}
           </ul>
         </section>
       )}
@@ -231,22 +266,7 @@ export function Sites({
           onNamed={() => setNaming(null)}
         >
           <ul className={styles.rows} aria-label={`Sites in ${group.label}`}>
-            {members.map((m) =>
-              m.kind === 'source' ? (
-                <SiteRow key={m.site.key} site={m.site} now={now} onOpen={onOpen} onGoTo={onGoTo} {...rowActions(m.key)} />
-              ) : (
-                <CollectionRow
-                  key={m.site.key}
-                  site={m.site}
-                  collection={m.collection}
-                  now={now}
-                  onOpen={onOpen}
-                  onChangeTitle={onChangeTitle}
-                  onChangeAddress={() => address.open(m.site, m.collection)}
-                  {...rowActions(m.key, collectionPinKey(m.collection, m.site))}
-                />
-              ),
-            )}
+            {members.map(m => memberRow(m))}
           </ul>
         </GroupSection>
       ))}
@@ -260,7 +280,8 @@ export function Sites({
           onChangeAddress={onChangeAddress}
           reveal={focus?.key}
           grouped={grouped}
-          rowActions={(site) => rowActions(siteGroupKey(c, site), collectionPinKey(c, site))}
+          edits={edits}
+          rowActions={(site, pinKey) => rowActions(siteGroupKey(c, site), pinKey)}
           drop={sectionDrop(c.key)}
         />
       ))}
@@ -322,21 +343,5 @@ export function Sites({
       })}
       {address.dialog}
     </div>
-  )
-}
-
-/** A direct link above the lists. The full row stays in its group or collection for editing and search. */
-function SiteShortcut({ site, onOpen, onPin }: { site: SitePin; onOpen: SitesProps['onOpen']; onPin: SitesProps['groups']['pin'] }) {
-  const { run, busy, error } = useAction()
-  return (
-    <li className={styles.shortcut}>
-      <button type="button" className={styles.link} title={site.url} aria-label={`Open pinned site ${site.title}`}
-        disabled={busy} onClick={() => void run(() => onOpen(site.key))}>
-        <Text variant="body-emphasis-sm" as="span" className={styles.clip}>{site.title}</Text>
-        <Text variant="body-xs" tone="tertiary" as="span" className={styles.clip}>{shownAddress(site.url)}</Text>
-      </button>
-      <PinButton title={`shortcut to ${site.title}`} pinned disabled={busy} onToggle={() => void run(() => onPin(site.pinKey, false))} />
-      {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
-    </li>
   )
 }

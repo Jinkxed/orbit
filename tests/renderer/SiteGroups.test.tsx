@@ -1,6 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
+import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import * as siteOrder from '../../src/renderer/sites/siteOrder'
 import { Sites } from '../../src/renderer/sites/Sites'
@@ -145,14 +147,111 @@ describe('Site groups', () => {
     const sites = { ...SITE_LIST, collections: [{ ...ACME, sites: [...ACME.sites, teamSite('v1\ndocs', 'Reference', 2)] }] }
     const bridge = await renderHarness(GROUPED, { sites })
     fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
-    await screen.findByRole('button', { name: 'Open pinned site Launch plan' })
+    const pins = within(await screen.findByRole('region', { name: 'Pinned sites' }))
+    expect(pins.getByRole('button', { name: 'Open Launch plan' })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Pin Reference' }))
-    await screen.findByRole('button', { name: 'Open pinned site Reference' })
+    await pins.findByRole('button', { name: 'Open Reference' })
+    expect(pins.getByRole('listitem', { name: 'Reference' })).not.toHaveAttribute('draggable')
     expect((await bridge.sites.pins()).map(p => p.key)).toEqual([`${COLLECTION_KEY}:plan`, `${COLLECTION_KEY}:v1\ndocs`])
     expect(rowNames('Launch')).toEqual(['Launch plan', 'Liability table'])
-    fireEvent.click(screen.getByRole('button', { name: 'Unpin Launch plan' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open pinned site Launch plan' })).toBeNull())
+    fireEvent.click(within(region('Launch')).getByRole('button', { name: 'Unpin Launch plan' }))
+    await waitFor(() => expect(pins.queryByRole('button', { name: 'Open Launch plan' })).toBeNull())
     expect((await bridge.sites.layout()).groupOf).toEqual(GROUPED.groupOf)
+  })
+
+  it.each([true, false])('keeps one title save and reports a failure after unpinning (original visible: %s)', async visible => {
+    let fail!: (err: Error) => void
+    const onChangeTitle = vi.fn(() => new Promise<void>((_, reject) => { fail = reject }))
+    const acme = { ...ACME, hasMine: true, sites: [{ ...ACME.sites[0]!, mine: false }, ACME.sites[1]!] }
+    await renderHarness(EMPTY_SITE_LAYOUT, { onChangeTitle, sites: { ...SITE_LIST, collections: [acme] } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Everyone' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
+    const pins = within(await screen.findByRole('region', { name: 'Pinned sites' }))
+    fireEvent.click(pins.getByRole('button', { name: 'Manage Launch plan' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Change title' }))
+    const field = pins.getByRole('textbox', { name: 'Title of Launch plan' })
+    fireEvent.change(field, { target: { value: 'Revised plan' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(screen.getAllByRole('status', { name: 'Saving Launch plan' })).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Manage Launch plan' })).toBeNull()
+    expect(onChangeTitle).toHaveBeenCalledTimes(1)
+    if (!visible) fireEvent.click(screen.getByRole('radio', { name: 'Mine' }))
+    fireEvent.click(pins.getByRole('button', { name: 'Unpin Launch plan' }))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Pinned sites' })).toBeNull())
+    fail(new Error('Title refused'))
+    if (visible) expect(await within(region('Acme Sites')).findByRole('alert')).toHaveTextContent('Title refused')
+    else {
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(/Launch plan.*Title refused/)
+      fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
+      expect(alert).not.toBeInTheDocument()
+    }
+  })
+
+  it('keeps each failed save visible until dismissed when both sites are hidden', async () => {
+    const saves = [deferred(), deferred()]
+    const onChangeTitle = vi.fn().mockReturnValueOnce(saves[0]!.promise).mockReturnValueOnce(saves[1]!.promise)
+    const acme = { ...ACME, hasMine: true, sites: ACME.sites.map(site => ({ ...site, mine: false })) }
+    await renderHarness(EMPTY_SITE_LAYOUT, { onChangeTitle, sites: { ...SITE_LIST, collections: [acme] } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Everyone' }))
+    for (const { title } of acme.sites) {
+      fireEvent.click(screen.getByRole('button', { name: 'Manage ' + title }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Change title' }))
+      const field = screen.getByRole('textbox', { name: 'Title of ' + title })
+      fireEvent.change(field, { target: { value: title + ' revised' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+    }
+    fireEvent.click(screen.getByRole('radio', { name: 'Mine' }))
+    await act(async () => saves.forEach(save => save.reject(new Error('Refused'))))
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts).toHaveLength(2)
+    expect(alerts[0]).toHaveTextContent(/Launch plan.*Refused/)
+    fireEvent.click(within(alerts[0]!).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/Team notes.*Refused/)
+  })
+
+  it('keeps a pin but drops its title draft when the collection changes sign-in', async () => {
+    const bridge = createFixtureBridge({ sites: SITE_LIST })
+    const onChangeTitle = vi.fn(async () => {})
+    const { rerender } = render(<Harness bridge={bridge} onChangeTitle={onChangeTitle} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Launch plan' }))
+    const pins = within(await screen.findByRole('region', { name: 'Pinned sites' }))
+    fireEvent.click(pins.getByRole('button', { name: 'Manage Launch plan' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Change title' }))
+    fireEvent.change(pins.getByRole('textbox'), { target: { value: 'Unsaved' } })
+    const key = ACME.key.replace('claude', 'codex')
+    const collection = { ...ACME, key, via: 'codex' as const, sites: ACME.sites.map(site => ({ ...site, key: `${key}:${site.id}` })) }
+    rerender(<Harness bridge={bridge} onChangeTitle={onChangeTitle} sites={{ ...SITE_LIST, collections: [collection] }} />)
+    expect(pins.queryByRole('textbox')).toBeNull()
+    expect(pins.getByRole('button', { name: 'Manage Launch plan' })).toBeVisible()
+    expect(onChangeTitle).not.toHaveBeenCalled()
+  })
+
+  it('groups two pinned rows without changing their pin order', async () => {
+    const bridge = await renderHarness()
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
+    const pins = within(await screen.findByRole('region', { name: 'Pinned sites' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Pricing tiers' }))
+    const pricing = await pins.findByRole('listitem', { name: 'Pricing tiers' })
+    await dragOnto(pricing, pins.getByRole('listitem', { name: 'Launch plan' }))
+    await waitFor(() => expect(rowNames('New group')).toEqual(['Launch plan', 'Pricing tiers']))
+    expect(rowNames('Pinned sites')).toEqual(['Launch plan', 'Pricing tiers'])
+    expect((await bridge.sites.layout()).groups).toHaveLength(1)
+  })
+
+  it('keeps group ordering and the search target when another site is pinned', async () => {
+    const bridge = createFixtureBridge({ sites: SITE_LIST, siteLayout: { ...GROUPED, pinned: ['claude-artifacts:a2'] }, settings: { 'ui.selected': 'sites' } })
+    const compare = vi.spyOn(siteOrder, 'newestMemberFirst')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('region', { name: 'Pinned sites' })
+    expect(compare).toHaveBeenCalled()
+    compare.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
+    const copy = await within(region('Pinned sites')).findByRole('listitem', { name: 'Launch plan' })
+    expect(copy).not.toHaveAttribute('data-land-key')
+    expect(within(region('Launch')).getByRole('listitem', { name: 'Launch plan' })).toHaveAttribute('data-land-key', ACME.sites[0]!.key)
+    expect(compare).not.toHaveBeenCalled()
+    compare.mockRestore()
   })
 
   it('keeps each section newest first and does not re-sort groups during a drag', async () => {
@@ -220,22 +319,25 @@ describe('Site groups', () => {
     const title = within(row('Launch plan')).getByRole('textbox', { name: 'Title of Launch plan' })
     fireEvent.change(title, { target: { value: 'Launch plan v2' } })
     fireEvent.keyDown(title, { key: 'Enter' })
-    await waitFor(() => expect(onChangeTitle).toHaveBeenCalledWith(COLLECTION_KEY, 'plan', 'Launch plan v2'))
+    await waitFor(() => expect(onChangeTitle).toHaveBeenCalledWith(COLLECTION_KEY, 'plan', 'Launch plan v2', 'mcp-server:acme:staff'))
   })
 
-  it('changes a grouped collection site’s address through its dialog, then focuses its Copy link', async () => {
+  it.each(['Launch', 'Pinned sites'])('returns to the Copy link in %s after editing a pinned group member there', async section => {
     const onChangeAddress = vi.fn(async () => {})
     await renderHarness(GROUPED, { onChangeAddress })
-    fireEvent.click(within(row('Launch plan')).getByRole('button', { name: 'Manage Launch plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Launch plan' }))
+    await screen.findByRole('region', { name: 'Pinned sites' })
+    const target = within(region(section))
+    fireEvent.click(target.getByRole('button', { name: 'Manage Launch plan' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Change address' }))
     const dialog = await screen.findByRole('dialog')
     const field = within(dialog).getByRole('textbox')
     expect(field).toHaveValue('plan')
     fireEvent.change(field, { target: { value: 'plan-v2' } })
     fireEvent.click(within(dialog).getByRole('button', { name: /change address/i }))
-    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(COLLECTION_KEY, 'plan', 'plan-v2', false))
+    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(COLLECTION_KEY, 'plan', 'plan-v2', false, 'mcp-server:acme:staff'))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    await waitFor(() => expect(within(row('Launch plan')).getByRole('button', { name: 'Copy link to Launch plan' })).toHaveFocus())
+    await waitFor(() => expect(target.getByRole('button', { name: 'Copy link to Launch plan' })).toHaveFocus())
   })
 
   it('drops a site on a group to join it, and a grouped site on another section to take it out', async () => {

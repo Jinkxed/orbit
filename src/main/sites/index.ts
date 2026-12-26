@@ -46,9 +46,9 @@ export interface SitesHub {
   /** The address of the site `key` names, as the sources last listed it; rejects when none lists it. */
   link(key: unknown): Promise<string>
   /** Changes a collection site's title through its collection (site MCPs); resolves with the site as it now is. */
-  changeTitle(collectionKey: string, id: string, title: string): Promise<CollectionSite>
+  changeTitle(collectionKey: string, id: string, title: string, expectedServer?: string): Promise<CollectionSite>
   /** Changes a collection site's address; `confirmed` is the explicit confirm of a change that breaks the old link. */
-  changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
+  changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean, expectedServer?: string): Promise<CollectionSite>
   /** Stops every reader's fetch; settles once each is gone. */
   dispose(): Promise<void>
 }
@@ -157,13 +157,13 @@ export function sitesHub(
       if (!url) throw new Error('This site is no longer listed.')
       return url
     },
-    async changeTitle(collectionKey, id, title) {
+    async changeTitle(collectionKey, id, title, expectedServer) {
       if (!collections) throw new Error('No site collection is listed.')
-      return thenForget(collections.changeTitle(collectionKey, id, title))
+      return thenForget(collections.changeTitle(collectionKey, id, title, expectedServer))
     },
-    async changeAddress(collectionKey, id, name, confirmed) {
+    async changeAddress(collectionKey, id, name, confirmed, expectedServer) {
       if (!collections) throw new Error('No site collection is listed.')
-      return thenForget(collections.changeAddress(collectionKey, id, name, confirmed))
+      return thenForget(collections.changeAddress(collectionKey, id, name, confirmed, expectedServer))
     },
     async dispose() {
       await Promise.all([...readers.map((r) => r.dispose?.()), collections?.dispose()])

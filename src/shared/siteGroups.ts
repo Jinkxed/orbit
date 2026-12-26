@@ -5,7 +5,7 @@
  */
 
 import type { CollectionSite, SiteCollection } from './siteCollections'
-import type { SiteList } from './sites'
+import type { Site, SiteList } from './sites'
 import type { Provider } from './types'
 
 export interface SiteGroup {
@@ -37,23 +37,33 @@ export function collectionPinKey(collection: SiteCollection, site: CollectionSit
     .replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029')
 }
 
+/** The full row shown in a mixed list of sites from different providers and collections. */
+export type SiteMember = { kind: 'source'; site: Site } | { kind: 'collection'; site: CollectionSite; collection: SiteCollection }
+
 /** Index once per listing. Opening the menu or changing pins then visits just the saved keys. */
-export function sitePinIndex({ sites, collections }: SiteList) {
-  const byKey = new Map<string, { site: { key: string; title: string; url: string | null }; provider: Provider }>()
-  for (const site of sites) byKey.set(site.key, { site, provider: site.provider })
+export function sitePinRows({ sites, collections }: SiteList) {
+  const byKey = new Map<string, SiteMember>()
+  for (const site of sites) byKey.set(site.key, { kind: 'source', site })
   for (const collection of collections) {
-    for (const site of collection.sites) byKey.set(collectionPinKey(collection, site), { site, provider: collection.via })
+    for (const site of collection.sites) byKey.set(collectionPinKey(collection, site), { kind: 'collection', site, collection })
   }
-  return (keys: Iterable<string>, host: Provider | null = null): SitePin[] => {
-    const pins: SitePin[] = []
+  return (keys: Iterable<string>, host: Provider | null = null) => {
+    const pins: { pinKey: string; row: SiteMember; url: string }[] = []
     for (const pinKey of keys) {
       const row = byKey.get(pinKey)
-      if (!row || (host !== null && row.provider !== host)) continue
-      const { key, title, url } = row.site
-      if (url) pins.push({ pinKey, key, title, url })
+      if (!row?.site.url) continue
+      if (host !== null && (row.kind === 'source' ? row.site.provider : row.collection.via) !== host) continue
+      pins.push({ pinKey, row, url: row.site.url })
     }
     return pins
   }
+}
+
+/** Only the shortcut fields cross the bridge to the Pins menu. */
+export function sitePinIndex(list: SiteList) {
+  const resolve = sitePinRows(list)
+  return (keys: Iterable<string>, host: Provider | null = null): SitePin[] =>
+    resolve(keys, host).map(({ pinKey, row: { site }, url }) => ({ pinKey, key: site.key, title: site.title, url }))
 }
 
 /** Sites with no groups. */

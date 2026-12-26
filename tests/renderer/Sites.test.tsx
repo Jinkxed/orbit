@@ -437,7 +437,8 @@ describe('the Sites tab in the app', () => {
     await waitFor(() => expect(path).not.toBeInTheDocument())
   })
 
-  it('shares site pins with the menu and keeps shortcuts above the filtered lists', async () => {
+  it('shares site pins with the menu and shows standard rows in pin order above the filtered lists', async () => {
+    const { writeText } = mockClipboard()
     const bridge = createFixtureBridge(sampleSeed())
     const open = vi.spyOn(bridge.sites, 'open')
     render(<App bridge={bridge} />)
@@ -447,10 +448,17 @@ describe('the Sites tab in the app', () => {
     expect(screen.queryByRole('button', { name: 'Pin Customer onboarding guide' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Pin Pricing tier comparison' }))
     const shortcuts = () => within(region('Pinned sites'))
-    fireEvent.click(await shortcuts().findByRole('button', { name: 'Open pinned site Pricing tier comparison' }))
+    fireEvent.click(await shortcuts().findByRole('button', { name: 'Open Pricing tier comparison' }))
     expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers')
     expect(sectionNames()[0]).toBe('Pinned sites')
-    expect(shortcuts().getAllByRole('listitem')[0]).toHaveTextContent('Q4 launch microsite')
+    expect(rowNames('Pinned sites')).toEqual(['Q4 launch microsite', 'Pricing tier comparison'])
+    expect(shortcuts().getByRole('heading', { name: 'Pinned' })).toBeVisible()
+    expect(shortcuts().getByRole('button', { name: 'Manage Q4 launch microsite' })).toBeVisible()
+    const pricing = shortcuts().getByRole('listitem', { name: 'Pricing tier comparison' })
+    expect(pricing).toHaveTextContent('Updated')
+    expect(within(pricing).getByRole('button', { name: /from Rebuild the tier comparison/ })).toBeVisible()
+    fireEvent.click(within(pricing).getByRole('button', { name: 'Copy link to Pricing tier comparison' }))
+    expect(writeText).toHaveBeenCalledWith('https://pricing-tiers.fieldnotes.chatgpt.site')
     const filter = within(screen.getByRole('group', { name: 'Filter by host' }))
     fireEvent.click(filter.getByRole('button', { name: 'OpenAI only' }))
     expect(shortcuts().queryByText('Q4 launch microsite')).toBeNull()
@@ -463,7 +471,7 @@ describe('the Sites tab in the app', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pins' }))
     fireEvent.click(filter.getByRole('button', { name: 'OpenAI only' }))
     expect(screen.getByRole('button', { name: 'Pin Q4 launch microsite' })).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.click(shortcuts().getByRole('button', { name: 'Unpin shortcut to Pricing tier comparison' }))
+    fireEvent.click(shortcuts().getByRole('button', { name: 'Unpin Pricing tier comparison' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Pinned sites' })).toBeNull())
   })
 
@@ -513,7 +521,7 @@ describe('the Sites tab in the app', () => {
     const field = within(pricing).getByRole('textbox', { name: 'Title of Q4 launch microsite' })
     fireEvent.change(field, { target: { value: 'Q4 launch site' } })
     fireEvent.keyDown(field, { key: 'Enter' })
-    await waitFor(() => expect(changeTitle).toHaveBeenCalledWith('mcp:claude:claude.ai Fieldnotes Sites:staff', 'fs3', 'Q4 launch site'))
+    await waitFor(() => expect(changeTitle).toHaveBeenCalledWith('mcp:claude:claude.ai Fieldnotes Sites:staff', 'fs3', 'Q4 launch site', 'mcp-server:fieldnotes:staff'))
     await waitFor(() => expect(rowNames('Fieldnotes Sites')).toEqual(['Q4 launch site', 'Renewal pricing one-pager', 'Customer onboarding guide']))
 
     // A board session's title links to it; the session opens in Orbit.

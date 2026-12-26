@@ -457,12 +457,12 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
      * Changes a collection site's title through its collection's MCP server (site MCPs), on the CLI's own sign-in.
      * Rejects with the server's sentence when it refuses. A 'sites' change follows.
      */
-    changeTitle(collectionKey: string, id: string, title: string): Promise<CollectionSite>
+    changeTitle(collectionKey: string, id: string, title: string, expectedServer: string): Promise<CollectionSite>
     /**
      * Changes a collection site's address. `confirmed` is the user's explicit confirm when the change breaks the old
      * link; without it such a change is refused before it reaches the server. A 'sites' change follows.
      */
-    changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
+    changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean, expectedServer: string): Promise<CollectionSite>
     /** Live groups, their membership, and saved pin keys. */
     layout(): Promise<SiteLayout>
     /** Pins or unpins a stable site key. New pins go last. A 'siteGroups' change follows. */

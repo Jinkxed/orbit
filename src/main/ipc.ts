@@ -1369,17 +1369,18 @@ export function registerIpc(
     if (!hub) throw new Error('Sites are not read yet.')
     await openExternalUrl(await hub.link(key), (u) => shell.openExternal(u))
   })
-  // A collection site's change goes through its collection's CLI; main checks every argument's type and size first.
-  handle('orbit:sites:changeTitle', async (_e, collectionKey: unknown, siteId: unknown, title: unknown) => {
+  // Check edit fields here. The server name is only compared with the exact identity main listed;
+  // it is never passed to the CLI or used to select a connection.
+  handle('orbit:sites:changeTitle', async (_e, collectionKey: unknown, siteId: unknown, title: unknown, expectedServer: unknown) => {
     const hub = sites()
     if (!hub) throw new Error('Sites are not read yet.')
-    return hub.changeTitle(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(title, 'title', TITLE_EDIT_MAX))
+    return hub.changeTitle(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(title, 'title', TITLE_EDIT_MAX), id(expectedServer, 'site server'))
   })
-  handle('orbit:sites:changeAddress', async (_e, collectionKey: unknown, siteId: unknown, name: unknown, confirmed: unknown) => {
+  handle('orbit:sites:changeAddress', async (_e, collectionKey: unknown, siteId: unknown, name: unknown, confirmed: unknown, expectedServer: unknown) => {
     const hub = sites()
     if (!hub) throw new Error('Sites are not read yet.')
     if (typeof confirmed !== 'boolean') throw new Error('Invalid confirm')
-    return hub.changeAddress(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(name, 'address name', 512), confirmed)
+    return hub.changeAddress(id(collectionKey, 'collection', 512), id(siteId, 'site id', 512), id(name, 'address name', 512), confirmed, id(expectedServer, 'site server'))
   })
   // Chad's groups of sites: the database's alone, so they read early (changes wait for the launch, as board's do). Keys,
   // group ids and labels are checked here; the store checks the rest (at least two distinct sites, that a group is live and not full).

@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
 import { CollectionSection, type CollectionSectionProps } from '../../src/renderer/sites/CollectionSection'
 import type { CollectionSite, SiteCollection } from '../../src/shared/siteCollections'
 import { previewAddress, shownAddress } from '../../src/shared/siteCollections'
@@ -128,7 +129,7 @@ describe('CollectionSection', () => {
     field = begin()
     fireEvent.change(field, { target: { value: 'taken' } })
     fireEvent.keyDown(field, { key: 'Enter' })
-    expect(onChangeTitle).toHaveBeenCalledWith(KEY, 'a', 'taken')
+    expect(onChangeTitle).toHaveBeenCalledWith(KEY, 'a', 'taken', 'mcp-server:acme:staff')
     expect(await within(section).findByRole('alert')).toHaveTextContent('That title is not allowed here.')
   })
 
@@ -144,7 +145,7 @@ describe('CollectionSection', () => {
     fireEvent.change(within(dialog).getByLabelText('Address name'), { target: { value: 'board-deck' } })
     expect(within(dialog).getByText('board-deck.sites.example.test')).toBeInTheDocument()
     fireEvent.click(confirm)
-    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'board-deck', true))
+    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'board-deck', true, 'mcp-server:acme:staff'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(document.activeElement).toHaveAttribute('aria-label', 'Copy link to Site a'))
   })
@@ -164,7 +165,7 @@ describe('CollectionSection', () => {
     // What was typed stays.
     expect(within(dialog).getByLabelText('Address name')).toHaveValue('board-deck')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Change Address and Break Old Link' }))
-    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'board-deck', true))
+    await waitFor(() => expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'board-deck', true, 'mcp-server:acme:staff'))
   })
 
   it('follows a rename made elsewhere while untouched, so Enter never sends the old name back; keeps what was typed', async () => {
@@ -209,7 +210,7 @@ describe('CollectionSection', () => {
     fireEvent.change(within(dialog).getByLabelText('Address name'), { target: { value: 'launch' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Change Address' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The address launch is taken.')
-    expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'launch', false)
+    expect(onChangeAddress).toHaveBeenCalledWith(KEY, 'a', 'launch', false, 'mcp-server:acme:staff')
   })
 })
 
@@ -255,6 +256,28 @@ describe('CollectionSection while changing', () => {
     )
     expect(rowNames(section)).toEqual([])
     expect(within(section).queryByText('None of these are yours yet')).toBeNull()
+  })
+
+  it('retires a pending edit when a replacement server reuses the site ID and leaves its new draft alone', async () => {
+    const save = deferred()
+    const handlers = { onOpen: vi.fn(), onChangeTitle: vi.fn(), onChangeAddress: vi.fn(() => save.promise) }
+    const { rerender } = render(<CollectionSection collection={collection({ addressBreaksLinks: false })} now={NOW} {...handlers} />)
+    const editAddress = async (value: string) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Manage Site a' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Change address' }))
+      const dialog = within(await screen.findByRole('dialog'))
+      fireEvent.change(dialog.getByLabelText('Address name'), { target: { value } })
+      return dialog
+    }
+    const first = await editAddress('first')
+    fireEvent.click(first.getByRole('button', { name: 'Change Address' }))
+    expect(handlers.onChangeAddress).toHaveBeenCalledTimes(1)
+    rerender(<CollectionSection collection={collection({ serverIdentity: 'replacement' })} now={NOW} {...handlers} />)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await editAddress('second')
+    await act(async () => save.resolve())
+    expect(screen.getByLabelText('Address name')).toHaveValue('second')
+    expect(handlers.onChangeAddress).toHaveBeenCalledTimes(1)
   })
 
   it('shows a spinner in place of the menu while a title is saved', async () => {

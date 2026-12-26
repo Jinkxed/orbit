@@ -107,8 +107,10 @@ const withSite = (sites: McpSite[], site: McpSite): McpSite[] => [site, ...sites
  */
 const views = (all: Known[]): SiteCollection[] => all.map((k) => view(k, all.some((o) => o !== k && o.identity === k.identity)))
 
+const serverId = (k: Known) => `mcp-server:${k.identity.replace('\0', ':')}`
+
 function view(k: Known, shared: boolean): SiteCollection {
-  const serverIdentity = `mcp-server:${k.identity.replace('\0', ':')}`
+  const serverIdentity = serverId(k)
   return {
     key: k.key,
     // Its own prefix, so a server's identity never reads as some installation's key.
@@ -139,9 +141,9 @@ export interface SiteCollectionsReader {
    */
   refresh(force?: boolean): Promise<RefreshResult>
   /** Changes a site's title through its collection's CLI; resolves with the site as the server now has it. */
-  changeTitle(collectionKey: string, id: string, title: string): Promise<CollectionSite>
+  changeTitle(collectionKey: string, id: string, title: string, expectedServer?: string): Promise<CollectionSite>
   /** Changes a site's address; `confirmed` is the user's explicit confirm when the change breaks the old link. */
-  changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean): Promise<CollectionSite>
+  changeAddress(collectionKey: string, id: string, name: string, confirmed: boolean, expectedServer?: string): Promise<CollectionSite>
   /** Stops every read and change; settles once each CLI it started is gone. */
   dispose(): Promise<void>
   /** When the read its saved copy held at launch was made (epoch ms); null with none, or one whose read did not work in full. */
@@ -175,7 +177,7 @@ export function siteCollectionsReader({
   /** The changes under way, each with its stop: dispose() stops them and waits for their CLIs to exit. */
   const changes = new Map<Promise<unknown>, AbortController>()
   /** The changes that landed since the last read finished: a read running puts the ones after its start over its list. */
-  const changed: { key: string; site: McpSite }[] = []
+  const changed: { key: string; identity: string; site: McpSite }[] = []
   /** Why an installed CLI could not be read on the last read. */
   let problems: CollectionProblem[] = []
   let disposed = false
@@ -238,7 +240,7 @@ export function siteCollectionsReader({
             const key = `mcp:${cli}:${server.name}:${collection.prefix}`
             const display = shownName(server)
             const label = collection.title ?? (collections.length > 1 && collection.prefix ? `${display} · ${collection.prefix}` : display)
-            const last = known.find((k) => k.key === key)
+            const last = known.find((k) => k.key === key && k.identity === identity)
             const k: Known = { key, identity, label, cli, server: server.name, connector: server.connector, collection, sites: last?.sites ?? [], error: null, readAt: last?.readAt ?? null }
             result.push(k)
             reads.push(
@@ -288,8 +290,8 @@ export function siteCollectionsReader({
     if (signal.aborted) return STOPPED
     // A change that landed while this read ran is newer than what the read found; put over it with no wait between this
     // and the list taking its place, so none lands in between.
-    for (const { key, site } of changed.slice(changedBefore)) {
-      const k = next.find((r) => r.key === key)
+    for (const { key, identity, site } of changed.slice(changedBefore)) {
+      const k = next.find((r) => r.key === key && r.identity === identity)
       if (k) k.sites = withSite(k.sites, site)
     }
     known = next
@@ -307,10 +309,12 @@ export function siteCollectionsReader({
   const fetches = latestFetch(readAll, STOPPED)
 
   /** Runs a change on one collection, through a CLI started for it, and puts the site the server answers in the list. */
-  async function change(collectionKey: string, run: (call: CallTool, c: Collection) => Promise<McpSite>): Promise<CollectionSite> {
+  async function change(collectionKey: string, expectedServer: string | undefined, run: (call: CallTool, c: Collection) => Promise<McpSite>): Promise<CollectionSite> {
     if (disposed) throw new Error('Orbit is quitting.')
     const k = known.find((x) => x.key === collectionKey)
     if (!k) throw new Error('This collection is no longer listed.')
+    // The window may still be showing the previous provider at this installation.
+    if (expectedServer !== undefined && serverId(k) !== expectedServer) throw new Error('This collection changed. Refresh, then try again.')
     const stop = new AbortController()
     const done = withClis([k.cli], stop.signal, k.server, async (started) => {
       const { session, servers, error } = await started.get(k.cli)!
@@ -338,9 +342,9 @@ export function siteCollectionsReader({
       changes.delete(done)
     }
     // On the collection as it is now (a read may have replaced it meanwhile), and kept for a read still running.
-    const current = known.find((x) => x.key === collectionKey)
+    const current = known.find((x) => x.key === collectionKey && x.identity === k.identity)
     if (current) current.sites = withSite(current.sites, site)
-    changed.push({ key: collectionKey, site })
+    changed.push({ key: collectionKey, identity: k.identity, site })
     save()
     onChange()
     return { key: `${k.key}:${site.id}`, ...site }
@@ -359,12 +363,12 @@ export function siteCollectionsReader({
     problems: () => problems,
     savedAt: saved?.fetchedAt ?? null,
     refresh: (force) => fetches.refresh(force),
-    changeTitle: (collectionKey, id, title) =>
-      change(collectionKey, (call, c) => {
+    changeTitle: (collectionKey, id, title, expectedServer) =>
+      change(collectionKey, expectedServer, (call, c) => {
         if (!c.updateTitle) throw new ToolCallError("This collection can't change a site's title.")
         return updateTitle(call, c.updateTitle, id, title)
       }),
-    changeAddress: (collectionKey, id, name, confirmed) => change(collectionKey, (call, c) => updateName(call, c, id, name, confirmed)),
+    changeAddress: (collectionKey, id, name, confirmed, expectedServer) => change(collectionKey, expectedServer, (call, c) => updateName(call, c, id, name, confirmed)),
     async dispose() {
       disposed = true
       for (const stop of changes.values()) stop.abort()

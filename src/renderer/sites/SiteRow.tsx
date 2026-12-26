@@ -17,6 +17,8 @@ import styles from './Sites.module.css'
  * in a group offers Remove from group (`onLeave`), which needs no drop target to reach.
  */
 export interface RowActions {
+  /** Only the original row is a search landing. */
+  shortcut?: boolean
   pinned?: boolean
   onPin?(pinned: boolean): Promise<unknown>
   drag?: HTMLAttributes<HTMLElement>
@@ -55,7 +57,7 @@ export function SiteRow({
 
 /** Shared across sources, collections and mixed groups. An edit runs independently of opening the site. */
 export function PublishedRow({
-  site, now, onOpen, drag, drop, onLeave, pinned = false, onPin, editor, detail, menu, editError,
+  site, now, onOpen, drag, drop, onLeave, shortcut, pinned = false, onPin, editor, detail, menu, editError,
 }: {
   site: Site | CollectionSite
   now: number
@@ -69,7 +71,7 @@ export function PublishedRow({
   const { copied, copy } = useCopy(site.url ?? '')
   const failure = editError ?? error ?? (copied === 'failed' ? 'Could not copy the link' : null)
   return (
-    <li {...(editor ? {} : drag)} {...drop?.props} className={litClass(styles.row, drop, styles.dropOn)} aria-label={site.title} data-land-key={site.key}>
+    <li {...(editor ? {} : drag)} {...drop?.props} className={litClass(styles.row, drop, styles.dropOn)} aria-label={site.title} data-land-key={shortcut ? undefined : site.key}>
       {drag && !editor && (
         <span className={styles.grip} title="Drag onto another site to create a group, or onto a group to join it">
           <GripVertical size={15} aria-hidden />
@@ -108,7 +110,7 @@ export function PublishedRow({
         {site.url && (
           <>
             <Button hierarchy="ghost" size="xs" startIcon={copied === 'yes' ? <Check /> : <Link />}
-              aria-label={`${copied === 'yes' ? 'Copied' : 'Copy'} link to ${site.title}`} data-site-key={site.key} onClick={copy}>
+              aria-label={`${copied === 'yes' ? 'Copied' : 'Copy'} link to ${site.title}`} data-site-key={site.key} data-shortcut={shortcut || undefined} onClick={copy}>
               {copied === 'yes' ? 'Copied' : 'Copy link'}
             </Button>
             <Button hierarchy="ghost" size="xs" endIcon={<ArrowUpRight />} aria-label={`Open ${site.title}`}

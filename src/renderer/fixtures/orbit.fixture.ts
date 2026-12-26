@@ -432,10 +432,11 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     if (siteGroupSize(id) < 2) dissolveSiteGroup(id)
   }
   /** Changes a collection site in place, as now, newest first again; tells the windows. */
-  const changeSite = (collectionKey: string, id: string, change: (s: CollectionSite) => void): CollectionSite => {
+  const changeSite = (collectionKey: string, id: string, expectedServer: string, change: (s: CollectionSite) => void): CollectionSite => {
     const c = sites.collections.find((x) => x.key === collectionKey)
     const site = c?.sites.find((s) => s.id === id)
     if (!c || !site) throw new Error(`Unknown site ${id}`)
+    if ((c.serverIdentity ?? c.identity) !== expectedServer) throw new Error('This collection changed. Refresh, then try again.')
     change(site)
     site.updatedAt = new Date().toISOString()
     c.sites.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -1876,13 +1877,13 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         if (!sites.sites.some((s) => s.key === key) && !sites.collections.some((c) => c.sites.some((s) => s.key === key && s.url))) throw new Error(`Unknown site ${key}`)
       },
       // Like a conforming server: the change lands at once and the site moves to the top; a taken name is refused.
-      changeTitle: async (collectionKey, id, title) => clone(changeSite(collectionKey, id, (s) => (s.title = title))),
-      changeAddress: async (collectionKey, id, name, confirmed) => {
+      changeTitle: async (collectionKey, id, title, expectedServer) => clone(changeSite(collectionKey, id, expectedServer, (s) => (s.title = title))),
+      changeAddress: async (collectionKey, id, name, confirmed, expectedServer) => {
         const c = sites.collections.find((x) => x.key === collectionKey)
         if (c?.addressBreaksLinks && !confirmed) throw new Error('Changing the address breaks the old link: confirm it first.')
         if (c?.sites.some((s) => s.name === name)) throw new Error(`The address ${name} is taken.`)
         return clone(
-          changeSite(collectionKey, id, (s) => {
+          changeSite(collectionKey, id, expectedServer, (s) => {
             if (s.url && s.name) s.url = s.url.replace(s.name, name)
             s.name = name
           }),

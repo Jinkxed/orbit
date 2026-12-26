@@ -3,6 +3,7 @@ import { siteCollectionsReader } from '../../../../src/main/sites/mcp/reader'
 import { ToolCallError } from '../../../../src/main/sites/mcp/types'
 import type { OpenCli } from '../../../../src/main/sites/mcp/types'
 import type { SiteCli } from '../../../../src/shared/siteCollections'
+import { deferred } from '../../../deferred'
 import { standInCli } from './standIn'
 
 const NOW = new Date('2026-12-07T12:00:00.000Z')
@@ -244,6 +245,55 @@ describe('siteCollectionsReader', () => {
       ['acme', 3, "Couldn't read acme: its server isn't connected right now."],
       ['beta', 3, "Couldn't read beta: its server isn't connected right now."],
     ])
+  })
+
+  it.each(['before', 'after'])('keeps a save finishing %s a server replacement out of the new listing', async timing => {
+    const original = standInCli([{ name: 'pages', serverName: 'first' }])
+    const replacement = standInCli([{ name: 'pages', serverName: 'second' }])
+    let current = original
+    const saving = deferred()
+    const saved = deferred()
+    const listing = deferred()
+    const listed = deferred()
+    const reader = siteCollectionsReader({ open: async cli => {
+      if (cli !== 'claude') return null
+      const provider = current
+      const session = await provider.open()
+      return {
+        ...session,
+        call: async (server, tool, args) => {
+          const answer = await session.call(server, tool, args)
+          if (provider === replacement) {
+            listing.resolve()
+            await listed.promise
+          } else if (tool !== 'list_sites') {
+            saving.resolve()
+            await saved.promise
+          }
+          return answer
+        },
+      }
+    } })
+    await reader.refresh()
+    const { key, identity } = reader.read()[0]!
+    const change = reader.changeTitle(key, 's1', 'Old server edit', identity)
+    await saving.promise
+    current = replacement
+    const refresh = reader.refresh(true)
+    await listing.promise
+    if (timing === 'before') {
+      saved.resolve()
+      await change
+    }
+    listed.resolve()
+    await refresh
+    saved.resolve()
+    await change
+    expect(reader.read()[0]!.sites.find(s => s.id === 's1')!.title).not.toBe('Old server edit')
+    const opens = replacement.stats.opened
+    await expect(reader.changeTitle(key, 's1', 'Stale edit', identity)).rejects.toThrow('collection changed')
+    await expect(reader.changeAddress(key, 's1', 'stale', true, identity)).rejects.toThrow('collection changed')
+    expect(replacement.stats.opened).toBe(opens)
   })
 
   it('keeps a change that lands while a read runs over the older list that read found', async () => {

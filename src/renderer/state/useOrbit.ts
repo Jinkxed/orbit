@@ -856,8 +856,8 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
     refreshSites: () => refreshSites(true),
     /** Opens a site's address in the browser; rejects to the row, which shows why. */
     openSite: (key: string) => bridge.sites.open(key),
-    changeSiteTitle: (collectionKey: string, id: string, title: string) => bridge.sites.changeTitle(collectionKey, id, title),
-    changeSiteAddress: (collectionKey: string, id: string, name: string, confirmed: boolean) => bridge.sites.changeAddress(collectionKey, id, name, confirmed),
+    changeSiteTitle: (...args: Parameters<OrbitBridge['sites']['changeTitle']>) => bridge.sites.changeTitle(...args),
+    changeSiteAddress: (...args: Parameters<OrbitBridge['sites']['changeAddress']>) => bridge.sites.changeAddress(...args),
     /** Chad's groups of sites, read on the Sites tab; null until a read works. */
     siteLayout,
     /** The groups' read failed and none worked before: the sites list without groups, and grouping waits for a read. */
