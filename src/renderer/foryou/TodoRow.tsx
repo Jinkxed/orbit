@@ -14,6 +14,7 @@ import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { TabMenu } from '../tabs/TabMenu'
+import { LinkActions } from '../links/LinkActions'
 import styles from './ForYou.module.css'
 import { KIND_WORDS } from './TaskSections'
 import { OriginTag, VerdictTag } from './tags'
@@ -204,6 +205,7 @@ export function TodoRow({
               </HoverTooltip>
             </span>
           )}
+          <LinkActions kind="task" objectKey={todo.id} />
           <MoreMenu text={todo.text} label={menuLabel} items={actions} dropdown={more} className={styles.more} />
         </div>
         <div className={styles.facts}>

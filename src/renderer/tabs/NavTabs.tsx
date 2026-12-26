@@ -1,9 +1,9 @@
 import { Text, TooltipButton, VerticalTabs, VisuallyHidden } from '@orbit/design-system'
-import { Bot, Globe, House, ListTodo, MoonStar, Puzzle } from 'lucide-react'
+import { Bot, CalendarDays, Globe, House, ListTodo, MoonStar, Puzzle } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import styles from './NavTabs.module.css'
-import { AGENTS, BOARD, FOR_YOU, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
+import { AGENTS, BOARD, FOR_YOU, PLAN, SHIFTS, SITES, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, View } from '../views'
 import { ColumnIcon, FoldButton } from '../board/status'
 import { RailEdge } from './RailEdge'
@@ -38,12 +38,13 @@ export interface NavTabsProps {
 }
 
 /**
- * The tabs, in order, in the rail and the strip alike: Home, Agents (what runs without Chad), Tasks' todos (with
+ * The tabs, in order, in the rail and the strip alike: Home, Plan, Agents (what runs without Chad), Tasks' todos (with
  * its count of due follow-ups), Sites (the pages his agents published), and Shifts (work queued to run
  * later as ordinary sessions, read back in a morning brief).
  */
 const FIXED = [
   { view: BOARD, name: 'Home', Icon: House },
+  { view: PLAN, name: 'Plan', Icon: CalendarDays },
   { view: AGENTS, name: 'Agents', Icon: Bot },
   { view: FOR_YOU, name: 'Tasks', Icon: ListTodo },
   { view: SITES, name: 'Sites', Icon: Globe },

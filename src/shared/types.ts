@@ -65,6 +65,7 @@ export type ChangeEvent =
   /** Named outside rows stay on that list. Structural changes refresh both unless paired with a sessions event.
    * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
   | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true }
+  | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }
   | { kind: 'foryou' }
   /** Without runIds, refresh every run. Heartbeats only change the board's activity time. */

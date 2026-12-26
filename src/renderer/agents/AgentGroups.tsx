@@ -2,7 +2,7 @@ import { Button, HoverTooltip, Text } from '@orbit/design-system'
 import { Bot, CircleMinus } from 'lucide-react'
 import { createContext, useContext, useMemo, useState, type ReactNode, type Ref } from 'react'
 import { checkGroupLabel } from '../../shared/board'
-import { isRecord, isStrings } from '../../shared/guards'
+import { loadAgentGroups, storageKey, type AgentGroup } from './groupStorage'
 import type { DraftList } from '../../shared/portableAgents'
 import { ColumnHead, ColumnIcon } from '../board/status'
 import board from '../board/Board.module.css'
@@ -13,22 +13,10 @@ import { sectionOrder, groups, type Group } from './overview'
 import type { Summary } from './weekly'
 import styles from './Agents.module.css'
 
-type AgentGroup = { id: string; label: string; members: string[] }
-const storageKey = 'orbit.agents.groups.v1'
-
 const agentKey = (row: Summary) => row.id
 
-function load(): AgentGroup[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
-    if (Array.isArray(saved)) return saved.filter((g): g is AgentGroup =>
-      isRecord(g) && typeof g.id === 'string' && typeof g.label === 'string' && isStrings(g.members))
-  } catch { /* A storage failure is reported when a change is attempted. */ }
-  return []
-}
-
 function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading: boolean) {
-  const [layout, setLayout] = useState(load)
+  const [layout, setLayout] = useState(loadAgentGroups)
   const [naming, setNaming] = useState<string | null>(null)
   const { run, error } = useAction()
   const actions = useMemo(() => {
@@ -85,8 +73,8 @@ function useAgentGroups({ drafts, unreadableIds, problems }: DraftList, loading:
 const Grouping = createContext<ReturnType<typeof useAgentGroups>['items'] | null>(null)
 
 /** Keep drag feedback outside the memoized agent content and its session lookups. */
-export function AgentItem({ row, itemRef, detail, children }: {
-  row: Summary; itemRef: Ref<HTMLLIElement>; detail?: boolean; children: ReactNode
+export function AgentItem({ row, itemRef, detail, bandActions, children }: {
+  row: Summary; itemRef: Ref<HTMLLIElement>; detail?: boolean; bandActions?: ReactNode; children: ReactNode
 }) {
   const grouping = useContext(Grouping)
   const from = grouping?.membership.get(row.id) ?? null
@@ -95,11 +83,12 @@ export function AgentItem({ row, itemRef, detail, children }: {
     {...grouping?.source(row)} {...drop?.props}
     className={drop?.active ? `${styles.item} ${board.dropTarget}` : styles.item}>
     {children}
-    {grouping && from !== null && <span className={styles.remove}>
-      <HoverTooltip content="Remove from group" focusable={false}>
+    {(bandActions || from !== null) && <span className={styles.remove} data-two-actions={(!!bandActions && from !== null) || undefined}>
+      {bandActions}
+      {grouping && from !== null && <HoverTooltip content="Remove from group" focusable={false}>
         <Button hierarchy="ghost" size="xs" iconOnly startIcon={<CircleMinus />} aria-label={`Remove ${row.name} from group`}
           onClick={() => grouping.leave(row)} />
-      </HoverTooltip>
+      </HoverTooltip>}
     </span>}
   </li>
 }
@@ -140,7 +129,7 @@ export function AgentSections({ cards, list, loading }: { cards: OverviewCards; 
     {error && <Text variant="body-sm" tone="system-destructive" role="alert">{error}</Text>}
     {layout.map(group => {
       const items = members.get(group.id)!
-      return items.length > 0 && <GroupSection key={group.id} group={group} count={items.length}
+      return items.length > 0 && <GroupSection key={group.id} group={group} linkKey={`agent:${group.id}`} count={items.length}
         className={styles.section} headingClassName={styles.columnHead} drop={drag.group(group)}
         naming={naming === group.id} onNamed={onNamed} onRename={onRename} onDissolve={onDissolve}>
         <ul className={styles.rows} aria-label={`Agents in ${group.label}`}>{items}</ul>

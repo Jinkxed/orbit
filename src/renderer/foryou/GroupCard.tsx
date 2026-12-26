@@ -7,6 +7,7 @@ import boardStyles from '../board/Board.module.css'
 import { GroupLabel } from '../board/GroupCard'
 import { GroupMenu, useGroupCard } from '../grouping/groupControls'
 import type { DropSpot } from '../state/useDragDrop'
+import { LinkActions } from '../links/LinkActions'
 import styles from './ForYou.module.css'
 
 export interface TaskGroupCardProps {
@@ -53,15 +54,22 @@ export function TaskGroupCard({
   const card = useGroupCard({ name: group.name, onRename: (name) => onRename(group.id, name), naming, onNamed })
   const unsent = open.some(isUnsent)
   const { sentCount } = group
+  const landKey = `task:${group.id}`
   return (
     <GroupCardFrame
       name={group.name}
+      landKey={landKey}
       highlight={open.some(t => isDue(t.dueOn, today)) ? 'due' : 'open'}
       drop={drop}
       label={<GroupLabel name={group.name} edit={card.edit} busy={card.busy} />}
       count={open.length}
       countLabel={`${open.length} open`}
-      end={<GroupMenu name={group.name} onRename={card.edit.begin} onDissolve={() => void card.run(() => onDissolve(group))} />}
+      end={
+        <>
+          <LinkActions kind="group" objectKey={landKey} />
+          <GroupMenu name={group.name} onRename={card.edit.begin} onDissolve={() => void card.run(() => onDissolve(group))} />
+        </>
+      }
       error={card.error}
     >
       <ul className={`${styles.rows} ${styles.groupRows}`} aria-label={`Tasks in ${group.name}`}>
@@ -96,6 +104,7 @@ export function TaskGroupCard({
  */
 export function GroupCardFrame({
   name,
+  landKey,
   highlight,
   drop,
   label,
@@ -106,6 +115,7 @@ export function GroupCardFrame({
   children,
 }: {
   name: string
+  landKey?: string
   highlight?: 'due' | 'open'
   drop?: DropSpot | undefined
   /** The band's lead: the group's mark and name (GroupLabel). */
@@ -119,7 +129,7 @@ export function GroupCardFrame({
   children: ReactNode
 }) {
   return (
-    <li {...drop?.props} data-highlight={highlight} className={`${boardStyles.card} ${styles.groupCard}${highlight ? ` ${boardStyles.fresh}` : ''}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
+    <li {...drop?.props} data-land-key={landKey} data-highlight={highlight} className={`${boardStyles.card} ${styles.groupCard}${highlight ? ` ${boardStyles.fresh}` : ''}${drop?.active ? ` ${boardStyles.dropTarget}` : ''}`} aria-label={name}>
       <div className={boardStyles.band}>
         {label}
         <Text variant="body-xs" tone="tertiary" as="span" aria-label={countLabel}>

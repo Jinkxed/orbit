@@ -13,6 +13,8 @@ import { isOpenableHref, parseMarkdown } from '../../shared/parseMarkdown'
 import type { Block, Inline } from '../../shared/parseMarkdown'
 import shared from '../shared.module.css'
 import { OpenLink } from '../openExternal'
+import { orbitObjectPlace } from '../../shared/navigate'
+import { requestOpenLink } from '../links/LinkActions'
 import { SessionLinkCheck, SessionNames, sessionLinkLabel } from '../sessionNames'
 import { visibleReads } from '../state/visibleReads'
 import { useCopy } from '../state/useCopy'
@@ -260,7 +262,9 @@ function anchor(href: string, links: Links, words: ReactNode, key?: number) {
       // Not the click of a control around it either (a finding's checkbox label).
       e.preventDefault()
       e.stopPropagation()
-      links.open(href, links.folder)
+      const place = orbitObjectPlace(href)
+      if (place) requestOpenLink(place)
+      else links.open(href, links.folder)
     }}>
       {words}
     </a>

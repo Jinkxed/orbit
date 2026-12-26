@@ -2349,6 +2349,24 @@ describe('Agents tab channels', () => {
   })
 })
 
+it('round trips opaque link keys and reverse edges, rejecting unknown actions', async () => {
+  const sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  registerIpc(db, sup, NO_JOBS, { agents: AGENTS })
+  const call = (name: string, ...args: unknown[]) => Promise.resolve().then(() =>
+    handlers.get('orbit:links:' + name)!(renderer.event, ...args))
+  const site = await call('address', 'site', 'fixture:example')
+  const task = await call('address', 'task', 'one')
+  expect(site).not.toContain('example')
+  expect(await call('key', site)).toBe('fixture:example')
+  await expect(call('change', task, site, 'unknown')).rejects.toThrow('Unknown link action')
+  expect(await call('change', task, site, 'link')).toBe(true)
+  expect(await call('list', site)).toEqual([{ url: task, source: 'manual' }])
+  expect(await call('change', site, task, 'unlink')).toBe(true)
+  expect(await call('list', task)).toEqual([])
+  expect(await call('reminders', ['absent'])).toEqual([])
+  await expect(call('reminders', [null])).rejects.toThrow('Invalid reminder IDs')
+})
+
 describe('the Sites tab', () => {
   type SiteReader = import('../../src/main/sites/types').SiteReader
   const site = { key: 'claude-artifacts:A', source: 'claude-artifacts' as const, provider: 'claude' as const, title: 'Plan', url: 'https://claude.ai/artifact/A', updatedAt: null, session: null }

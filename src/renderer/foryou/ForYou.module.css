@@ -222,6 +222,12 @@
   min-width: 0;
 }
 
+.reminderText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .empty {
   padding: var(--padding-md) 0;
 }

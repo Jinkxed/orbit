@@ -1266,7 +1266,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     shown: () => getSetting(db, UPDATE_SHOWN_KEY),
     markShown: (version) => setSetting(db, UPDATE_SHOWN_KEY, version),
   })
-  const reminders = new Reminders(db, () => broadcast({ kind: 'notifications' }), sessionDesktop)
+  const reminders = new Reminders(db, () => broadcast({ kind: 'notifications' }), sessionDesktop,
+    ids => broadcast({ kind: 'reminders', ids }))
   stopReminders = () => {
     powerMonitor.off('resume', reminders.wake)
     reminders.stop()

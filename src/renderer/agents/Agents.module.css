@@ -176,7 +176,8 @@
 .item { position: relative; min-width: 0; border-radius: var(--border-radius-sm); }
 .item[draggable=true] .inspect, .item[draggable=true] .draft { cursor: grab; }
 .item:has(> .remove) .tile > :first-child { padding-right: calc(var(--size-height-standard-xs) + var(--padding-lg)); }
-.remove { position: absolute; right: var(--padding-md); top: calc((var(--band-height) - var(--size-height-standard-xs)) / 2); }
+.item:has(> .remove[data-two-actions]) .tile > :first-child { padding-right: calc(2 * var(--size-height-standard-xs) + var(--padding-lg)); }
+.remove { position: absolute; display: flex; right: var(--padding-md); top: calc((var(--band-height) - var(--size-height-standard-xs)) / 2); }
 .tile {
   --card-status: var(--agent-color);
   --agent-color: var(--status-ready);

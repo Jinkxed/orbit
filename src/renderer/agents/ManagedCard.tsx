@@ -18,6 +18,7 @@ import { OUTCOME } from './ManagedRunHistory'
 import { attentionReason, type Group, type RecentSession } from './overview'
 import { activity, dollars, hours, outcomes, type Controls, type Summary } from './weekly'
 import { agoWords } from './words'
+import { LinkActions } from '../links/LinkActions'
 import styles from './Agents.module.css'
 
 export function ManageButton({ label = 'Manage agent', onClick }: { label?: string; onClick(): void }) {
@@ -35,7 +36,8 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
   const { draft, snapshot } = row
   if (!draft) return null
   const title = <Text variant="body-emphasis-sm" as="span" className={boardStyles.titleLine} title={row.name}>{row.name}</Text>
-  if (!snapshot) return <AgentItem row={row} itemRef={ref}>
+  const linkActions = <LinkActions kind="agent" objectKey={draft.id} />
+  if (!snapshot) return <AgentItem row={row} itemRef={ref} bandActions={linkActions}>
     <button className={`${styles.card} ${styles.tile} ${styles.draft}`} data-state="needs-you" onClick={() => edit(draft)}>
       <span className={boardStyles.band}><OrbitManagedMark size={16} alt="Orbit Managed" />{title}</span>
       <span className={styles.goal}>{draft.definition.instructions}</span>
@@ -66,6 +68,7 @@ export const ManagedCard = memo(function ManagedCard({ cards, row, controls, now
         </button>
         <span className={styles.spacer} />
         <ProviderMark provider={snapshot.provider} />
+        {linkActions}
         <ManageButton label={`Manage ${row.name}`} onClick={() => edit(draft)} />
       </div>
       <span className={styles.goal}>{draft.definition.instructions}</span>

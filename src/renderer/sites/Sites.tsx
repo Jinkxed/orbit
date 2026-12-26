@@ -258,6 +258,7 @@ export function Sites({
           className={styles.section} headingClassName={styles.sectionHead}
           key={group.id}
           group={group}
+          linkKey={`site:${group.id}`}
           count={members.length}
           onRename={groups.renameGroup}
           onDissolve={groups.ungroup}

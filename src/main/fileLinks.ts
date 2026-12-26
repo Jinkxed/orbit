@@ -78,7 +78,7 @@ export async function openLink(href: unknown, folder: unknown, deps: LinkDeps): 
   if (typeof href === 'string') {
     const kind = linkKind(href)
     if (kind === 'web') return deps.openWeb(href)
-    if (kind === 'session') return deps.openSession(href)
+    if (kind === 'session' || kind === 'orbit-object') return deps.openSession(href)
   }
   // The real file decides: a `notes.md` symlink to an app or script is that app or script, which macOS would open.
   const { real, info } = await realFile(href, folder, deps)

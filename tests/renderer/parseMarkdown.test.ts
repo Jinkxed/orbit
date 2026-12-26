@@ -156,7 +156,7 @@ describe('parseInline', () => {
     expect(parseInline('the file: field')).toEqual([{ t: 'text', v: 'the file: field' }])
   })
 
-  it("links a session's orbit:// link bare, bracketed or in code, and leaves other orbit:// text alone", () => {
+  it("links a session's orbit:// link bare, bracketed or in code", () => {
     const url = 'orbit://session/claude/00000002-0000-4000-8000-000000000001'
     const link = { t: 'link', href: url, c: [{ t: 'text', v: url }] }
     expect(parseInline(`It's running now: ${url}. It will:`)).toEqual([{ t: 'text', v: "It's running now: " }, link, { t: 'text', v: '. It will:' }])
@@ -169,6 +169,16 @@ describe('parseInline', () => {
     // Inside a word it is text, and so is bare orbit:// text that names no session (a placeholder, another page).
     expect(parseInline(`xorbit://session/claude/abc`)).toEqual([{ t: 'text', v: 'xorbit://session/claude/abc' }])
     for (const v of ['see orbit://settings now', 'like orbit://session/claude/<id>', 'at <orbit://settings>']) expect(parseInline(v), v).toEqual([{ t: 'text', v }])
+  })
+
+  it('recognizes a desktop object link in the same inline forms and keeps unsupported URLs inert', () => {
+    const href = 'orbit://meeting/local-meeting'
+    const node = { t: 'link', href, c: [{ t: 'text', v: href }] }
+    for (const input of [href, '<' + href + '>', '`' + href + '`']) expect(parseInline(input)).toEqual([node])
+    for (const unsupported of ['orbit://project/local-project', 'orbit://unknown/local-object', 'orbit://task/id?extra=1']) {
+      expect(parseInline(unsupported)).toEqual([{ t: 'text', v: unsupported }])
+      expect(isOpenableHref(unsupported, true)).toBe(false)
+    }
   })
 
   it('reads escapes and hard breaks, and never turns HTML into anything but text', () => {

@@ -50,10 +50,13 @@ describe('httpUrl', () => {
 })
 
 describe('linkKind', () => {
-  it("names a session's orbit:// link, and no other orbit:// link", () => {
+  it('recognizes sessions separately from other supported Orbit places', () => {
     expect(linkKind('orbit://session/codex/019a7c3e-55d1')).toBe('session')
     expect(linkKind(' orbit://session/claude/abc ')).toBe('session')
-    for (const href of ['orbit://settings', 'orbit://session/claude', 'orbit://session/claude/abc#x', 'orbit://session/x/abc']) expect(linkKind(href), href).toBeNull()
+    for (const kind of ['task', 'site', 'agent', 'group', 'meeting', 'shift', 'reminder']) {
+      expect(linkKind(`orbit://${kind}/local-object`)).toBe('orbit-object')
+    }
+    for (const href of ['orbit://project/local-project', 'orbit://unknown/local-object', 'orbit://site/id/extra', 'orbit://settings', 'orbit://session/claude', 'orbit://session/claude/abc#x', 'orbit://session/x/abc']) expect(linkKind(href), href).toBeNull()
   })
 
   it('refuses protocol-relative, backslash authority-relative and C0 control-char URLs so they never render or open as local files', () => {

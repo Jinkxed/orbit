@@ -6,7 +6,7 @@ import boardStyles from '../../src/renderer/board/Board.module.css'
 import { createFixtureBridge, sampleSeed, withShiftsPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import type { FixtureSeed, FixtureShiftRun, FixtureShifts } from '../../src/renderer/fixtures/orbit.fixture'
 import { FOLDER_KEY } from '../../src/renderer/composer/StartComposer'
-import { Shifts } from '../../src/renderer/shifts/Shifts'
+import { Shifts, type ShiftsProps } from '../../src/renderer/shifts/Shifts'
 import { findRun, useShiftsState } from '../../src/renderer/shifts/useShifts'
 import { runDay } from '../../src/renderer/shifts/words'
 import { setDiscovered } from '../../src/shared/models'
@@ -66,7 +66,7 @@ const fiveRun: FixtureShiftRun = {
 const seedWith = (shifts: FixtureShifts, settings: Record<string, string> = {}): FixtureSeed => ({ settings: { ...SETTLED, ...settings }, shifts })
 
 /** The page on a fixture bridge, its run pick kept as App keeps it, the open callbacks spied; `prepare` sees the bridge before the page reads it. */
-function showPage(seed: FixtureSeed = seedWith(preview()), runId?: string, prepare?: (bridge: OrbitBridge) => void) {
+function showPage(seed: FixtureSeed = seedWith(preview()), runId?: string, prepare?: (bridge: OrbitBridge) => void, focus?: ShiftsProps['focus']) {
   const bridge = createFixtureBridge(seed)
   prepare?.(bridge)
   const onOpenSession = vi.fn()
@@ -80,6 +80,7 @@ function showPage(seed: FixtureSeed = seedWith(preview()), runId?: string, prepa
         bridge={bridge}
         state={state}
         selectedRunId={picked}
+        focus={focus}
         now={NOW}
         onSelectRun={(id) => {
           onSelectRun(id)
@@ -121,6 +122,17 @@ const dragOnto = async (from: HTMLElement, to: HTMLElement) => {
 }
 
 describe('the Shifts page', () => {
+  it('reveals a shift group by its durable key without starting it', async () => {
+    const shifts = preview()
+    const group = shifts.groups.find(g => g.name === 'Docs pass')!
+    const { bridge } = showPage(seedWith(shifts), undefined, undefined, { key: `shift:${group.id}` })
+    const start = vi.spyOn(bridge.shifts, 'start')
+    await screen.findByRole('list', { name: 'Shift groups' })
+    expect(groupCard(group.name)).toHaveAttribute('data-flash')
+    expect(within(groupCard(group.name)).getByRole('button', { name: 'Linked work' })).toBeInTheDocument()
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('lists what runs now, Night shift first, then the groups, Queued and Past, under when Night shift runs', async () => {
     const { onOpenSettings } = showPage()
     await screen.findByRole('list', { name: 'Shift groups' })
@@ -157,7 +169,7 @@ describe('the Shifts page', () => {
     expect(within(queued()).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual(['Investigate why search slows down on big ledgers'])
     const past = screen.getByRole('region', { name: 'Past' })
     const runs = preview().runs
-    expect(within(past).getAllByRole('button').map((b) => b.textContent)).toEqual([
+    expect(within(past).getAllByRole('button', { name: /\bdone\b/ }).map((b) => b.textContent)).toEqual([
       `${runDay(runs[1]!)} · Night shift · 2 of 4 done · 2 need you`,
       `${runDay(runs[2]!)} · Release prep · 1 of 2 done`,
     ])

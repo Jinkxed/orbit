@@ -6,6 +6,13 @@ import type { ChangeEvent, OrbitBridge } from '../shared/types'
 import type { VoiceEvent } from '../shared/voice'
 
 const orbit: OrbitBridge = {
+  links: {
+    address: (kind, key) => ipcRenderer.invoke('orbit:links:address', kind, key),
+    key: url => ipcRenderer.invoke('orbit:links:key', url),
+    list: url => ipcRenderer.invoke('orbit:links:list', url),
+    change: (from, to, action) => ipcRenderer.invoke('orbit:links:change', from, to, action),
+    reminders: ids => ipcRenderer.invoke('orbit:links:reminders', ids),
+  },
   pluginSurface: {
     onProjects(cb) {
       const listener = (_e: unknown, notice: import('../shared/plugins/projects').ProjectNotice) => cb(notice)

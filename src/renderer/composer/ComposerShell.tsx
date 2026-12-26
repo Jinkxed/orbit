@@ -19,7 +19,7 @@ import { ComposerMarkdown } from './composerMarkdown'
 import { labelled } from './labelled'
 import type { FolderMenu } from './FolderSet'
 import { PlusMenu } from './PlusMenu'
-import { updateDraft, useDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
+import { beginDraftSubmission, updateDraft, useDraft, useDraftHolder, useDraftSnapshot, useDraftValue, type Draft } from './drafts'
 import { composing, continueList, type TextareaGeometry } from './keys'
 import { recordSent, sentPrompts, usePromptHistory } from './promptHistory'
 import { StartedNavigation } from './send'
@@ -174,6 +174,7 @@ export function ComposerShell({
   const addToBox = (words: string) => updateDraft(kept, { text: joinWords(kept.text, words) })
   const addToShift = async (to: ShellShift) => {
     const typed = kept.text
+    if (!beginDraftSubmission(kept)) return
     if (await shiftAdd.add(to.shifts, () => to.item(typed))) clearIfUnchanged(typed)
   }
 
@@ -185,6 +186,7 @@ export function ComposerShell({
    */
   const submit = async (message: string, go: (text: string, images: Attachment[]) => Promise<unknown>, withFiles = true): Promise<Submitted> => {
     if (kept.sending) return 'failed'
+    if (withFiles && !beginDraftSubmission(kept)) return 'failed'
     const showing = voice.showing()
     const { images, done } = withFiles ? attachments.take() : { images: [], done: () => {} }
     const typed = kept.textRevision
@@ -252,6 +254,7 @@ export function ComposerShell({
     if (command !== null) {
       void run(async () => {
         if (!command) throw new Error(EMPTY_COMMAND)
+        if (!beginDraftSubmission(kept)) return
         if (watched) await onShell!(command, true)
         else await onShell!(command)
         clearIfUnchanged(text)

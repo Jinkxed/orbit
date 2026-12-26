@@ -10,6 +10,7 @@ import { PinButton } from '../board/status'
 import { useAction } from '../state/useAction'
 import type { DropSpot } from '../state/useDragDrop'
 import { useCopy } from '../state/useCopy'
+import { LinkActions } from '../links/LinkActions'
 import styles from './Sites.module.css'
 
 /**
@@ -57,11 +58,13 @@ export function SiteRow({
 
 /** Shared across sources, collections and mixed groups. An edit runs independently of opening the site. */
 export function PublishedRow({
-  site, now, onOpen, drag, drop, onLeave, shortcut, pinned = false, onPin, editor, detail, menu, editError,
+  site, now, onOpen, drag, drop, onLeave, shortcut, pinned = false, onPin, editor, detail, menu, editError, linkKey = site.key,
 }: {
   site: Site | CollectionSite
   now: number
   onOpen(key: string): Promise<unknown>
+  /** A collection's durable key, kept across a switch of CLI. */
+  linkKey?: string
   editor?: ReactNode
   detail?: ReactNode
   menu?: ReactNode
@@ -119,6 +122,7 @@ export function PublishedRow({
             </Button>
           </>
         )}
+        <LinkActions kind="site" objectKey={linkKey} />
         {menu}
       </div>
       {failure && <Text variant="body-sm" tone="system-destructive" role="alert" className={styles.rowError}>{failure}</Text>}

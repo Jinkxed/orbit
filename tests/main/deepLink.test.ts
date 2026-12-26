@@ -258,12 +258,42 @@ describe('DeepLinks', () => {
     expect(log).not.toHaveBeenCalled()
   })
 
+  it('queues a canonical object link before ready and follows object links without resolving a session', () => {
+    const w = fakeWindow()
+    const resolve = vi.fn(() => null)
+    const { deps, log } = linkDeps({ window: () => w.win, resolve })
+    const links = new DeepLinks()
+    links.open(' ORBIT://task/local-task ')
+    expect(links.take()).toBeNull()
+    links.ready(deps)
+    expect(links.take()).toBe('orbit://task/local-task')
+    for (const kind of ['site', 'agent', 'group', 'meeting', 'shift', 'reminder']) {
+      links.follow(`ORBIT://${kind}/local-object`)
+      expect(links.take()).toBe(`orbit://${kind}/local-object`)
+    }
+    expect(resolve).not.toHaveBeenCalled()
+    expect(w.sent).toEqual(Array.from({ length: 7 }, () => [NAVIGATE_CHANNEL]))
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending object when an unsupported or malformed object link arrives', () => {
+    const w = fakeWindow()
+    const { deps, log } = linkDeps({ window: () => w.win })
+    const links = new DeepLinks()
+    links.ready(deps)
+    links.open('orbit://agent/local-agent')
+    for (const url of ['orbit://project/deferred', 'orbit://unknown/id', 'orbit://site/id?bad=1']) links.open(url)
+    expect(w.sent).toEqual([[NAVIGATE_CHANNEL]])
+    expect(log).toHaveBeenCalledTimes(3)
+    expect(links.take()).toBe('orbit://agent/local-agent')
+  })
+
   it('ignores and logs a malformed link', () => {
     const { deps, log } = linkDeps()
     const links = new DeepLinks()
     links.ready(deps)
     links.open('orbit://session/cursor/abc')
-    expect(log).toHaveBeenCalledWith('[orbit] ignored link orbit://session/cursor/abc: not orbit://session/<provider>/<session id>')
+    expect(log).toHaveBeenCalledWith('[orbit] ignored link orbit://session/cursor/abc: not orbit://session/<provider>/<session id> or a supported Orbit object')
     expect(links.take()).toBeNull()
   })
 
@@ -325,5 +355,6 @@ describe('linkInArgv', () => {
   it('is null when the launch carried none', () => {
     expect(linkInArgv(['/Applications/Orbit.app/Contents/MacOS/Orbit', 'https://example.com', 'orbital'])).toBeNull()
     expect(linkInArgv([])).toBeNull()
+    expect(linkInArgv(['--flag', 'ORBIT://meeting/example'])).toBe('ORBIT://meeting/example')
   })
 })

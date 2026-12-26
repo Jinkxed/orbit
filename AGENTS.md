@@ -162,6 +162,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
 - **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
   thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
   idle terminal is polled slowly, and the preview port check stops behind another page.
+  Plan reuses the board projection. Count changed child renders, visible schedule reads, selected meeting
+  links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
+  and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
+  Count indexed relationship lookups in `tests/main/store/linkedWork.test.ts`.
   The local day clock pauses both timers while hidden and catches up on return (`tests/renderer/useToday.test.tsx`).
   A named title edit recomputes only its affected family and jobs. Keep the incremental index in sync with a
   full calculation (`tests/renderer/boardProjection.test.ts`, `tests/renderer/quietUpdates.test.tsx`).

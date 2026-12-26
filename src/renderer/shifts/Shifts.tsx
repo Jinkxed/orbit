@@ -1,11 +1,13 @@
 import { Button, Text, VStack } from '@orbit/design-system'
 import { ChevronRight, Circle } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { DEFAULT_SHIFT_SETTINGS, type ShiftGroup, type ShiftItem, type ShiftRun, type ShiftRunItem, type ShiftSettings, type ShiftsState } from '../../shared/shifts'
 import type { OrbitBridge } from '../../shared/types'
 import { ColumnIcon } from '../board/status'
 import { Section } from '../foryou/ForYou'
 import taskStyles from '../foryou/ForYou.module.css'
+import { LinkActions } from '../links/LinkActions'
+import { useLandOn, type LandOn } from '../state/useFocusFlash'
 import { useAction } from '../state/useAction'
 import { AddBox } from './AddBox'
 import { ShiftBrief } from './ShiftBrief'
@@ -24,6 +26,9 @@ export interface ShiftsProps {
   /** The run whose brief shows (the view's), when one is. */
   selectedRunId: string | undefined
   now: number
+  /** A shift group to reveal by its `shift:<id>` key when the queue is shown. */
+  focus?: LandOn | null
+  onFocused?(): void
   /** Opens a run's brief, or goes back to the queue (undefined): the view follows, so the pick restores. */
   onSelectRun(runId: string | undefined): void
   /** Opens an item's session in Orbit, from a run's line or its brief. */
@@ -40,7 +45,7 @@ export interface ShiftsProps {
  * the Tasks page's tasks do (useShiftDrag): onto an item in Queued to make a group of the two (its name opens), onto a
  * group to join it, onto Queued to leave its group. With a run picked, its brief shows in place of the queue.
  */
-export function Shifts({ bridge, state, selectedRunId, now, onSelectRun, onOpenSession, onOpenSettings }: ShiftsProps) {
+export function Shifts({ bridge, state, selectedRunId, now, focus, onFocused, onSelectRun, onOpenSession, onOpenSettings }: ShiftsProps) {
   const settings = useShiftSettings(bridge.settings, bridge.onChange)
   const listed = selectedRunId ? findRun(state, selectedRunId) : undefined
   // A run the state's recent ones leave out (an older brief, restored) is read by its id.
@@ -72,7 +77,7 @@ export function Shifts({ bridge, state, selectedRunId, now, onSelectRun, onOpenS
   return (
     <div key="queue" className={styles.view}>
       <div className={styles.scroll}>
-        <Queue bridge={bridge} state={state} settings={settings} now={now} onSelectRun={onSelectRun} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} />
+        <Queue bridge={bridge} state={state} settings={settings} now={now} focus={focus} onFocused={onFocused} onSelectRun={onSelectRun} onOpenSession={onOpenSession} onOpenSettings={onOpenSettings} />
       </div>
       <div className={composerStyles.dock}>
         {/* Once both are read, so it never shows the wrong model or where the work goes. */}
@@ -83,9 +88,11 @@ export function Shifts({ bridge, state, selectedRunId, now, onSelectRun, onOpenS
 }
 
 /** The page above the add box: its head, Running, the groups, Queued and Past. */
-function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpenSettings }: Omit<ShiftsProps, 'selectedRunId'> & { settings: ShiftSettings | null }) {
+function Queue({ bridge, state, settings, now, focus, onFocused, onSelectRun, onOpenSession, onOpenSettings }: Omit<ShiftsProps, 'selectedRunId'> & { settings: ShiftSettings | null }) {
   // A drop's failure shows at the top of the list; a group a drop made opens its name.
   const dropAction = useAction()
+  const pageRef = useRef<HTMLDivElement>(null)
+  useLandOn(pageRef, focus, state !== null, onFocused)
   const [naming, setNaming] = useState<string | null>(null)
   const drag = useShiftDrag({ group: bridge.shifts.group, move: bridge.shifts.move, run: dropAction.run, onGrouped: (g) => setNaming(g.id) })
   const folders: FolderSource = useMemo(() => ({ recent: bridge.sessions.folders, choose: bridge.sessions.chooseFolder }), [bridge.sessions])
@@ -112,7 +119,7 @@ function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpe
   }
 
   return (
-    <div className={taskStyles.page}>
+    <div ref={pageRef} className={taskStyles.page}>
       <div className={taskStyles.head}>
         <Text variant="heading-h3" as="h1">
           Shifts
@@ -167,12 +174,15 @@ function Queue({ bridge, state, settings, now, onSelectRun, onOpenSession, onOpe
         <Section label="Past" icon={<ColumnIcon column="previous" />} count={past.length}>
           {past.map((run) => (
             <li key={run.id} className={taskStyles.row}>
-              <button type="button" className={`${taskStyles.line} ${styles.pastRow}`} onClick={() => onSelectRun(run.id)}>
-                <Text variant="body-md" as="span" className={taskStyles.textLine}>
-                  {pastLine(run)}
-                </Text>
-                <ChevronRight size={14} aria-hidden className={styles.pastArrow} />
-              </button>
+              <div className={taskStyles.line}>
+                <button type="button" className={`${taskStyles.line} ${styles.pastRow}`} onClick={() => onSelectRun(run.id)}>
+                  <Text variant="body-md" as="span" className={taskStyles.textLine}>
+                    {pastLine(run)}
+                  </Text>
+                  <ChevronRight size={14} aria-hidden className={styles.pastArrow} />
+                </button>
+                <LinkActions kind="shift" objectKey={run.id} />
+              </div>
             </li>
           ))}
         </Section>
@@ -190,6 +200,7 @@ function RunningRun({ bridge, run, now, onOpenSession }: { bridge: Pick<OrbitBri
         <Text variant="body-emphasis-sm" as="span" className={`${taskStyles.textLine} ${styles.runName}`}>
           {runningLine(run, now)}
         </Text>
+        <LinkActions kind="shift" objectKey={run.id} />
         <Button hierarchy="secondary" size="xs" disabled={stop.busy} onClick={() => void stop.run(() => bridge.shifts.stop(run.id))}>
           Stop
         </Button>

@@ -1,0 +1,10 @@
+.attach {
+  display: flex;
+  gap: var(--padding-sm);
+  align-items: center;
+  margin: 8px 0 12px;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}

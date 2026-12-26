@@ -33,6 +33,9 @@ interface DraftState {
  * box has gone (a started session opens its thread first) still lands, and a box mounted again meanwhile shows it.
  */
 export interface Draft extends DraftState {
+  /** Release a staged reservation only on an explicit editor clear before any send attempt. */
+  onDiscard?: () => void
+  onSubmit?: () => void
   listeners: Set<() => void>
   revision: number
   textRevision: number
@@ -51,6 +54,20 @@ export const newDraft = (): Draft => ({
   textRevision: 0,
 })
 
+// A spoken reply can be sent while an unrelated text draft stays in the box.
+export function beginDraftSubmission(draft: Draft): boolean {
+  if (!draft.onDiscard && !draft.onSubmit) return true
+  try {
+    draft.onSubmit?.()
+    draft.onSubmit = undefined
+    draft.onDiscard = undefined
+    return true
+  } catch {
+    updateDraft(draft, { problem: 'Could not verify the staged review. Check the original in Plan.' })
+    return false
+  }
+}
+
 /** Writes `change` to the draft and tells every box showing it. */
 export function updateDraft(draft: Draft, change: Partial<DraftState>) {
   const textChanged = change.text !== undefined && change.text !== draft.text
@@ -59,6 +76,10 @@ export function updateDraft(draft: Draft, change: Partial<DraftState>) {
     (change.extraFolders !== undefined && change.extraFolders !== draft.extraFolders) ||
     ('delegation' in change && change.delegation !== draft.delegation) ||
     (change.reading !== undefined && change.reading.count !== draft.reading.count)) draft.revision++
+  if (textChanged && !change.text) {
+    draft.onDiscard = undefined
+    draft.onSubmit = undefined
+  }
   Object.assign(draft, change)
   for (const listener of draft.listeners) listener()
 }
@@ -90,7 +111,12 @@ export function useDraftSnapshot<T>(draft: Draft, snapshot: () => T): T {
 export function useDraft(draft: Draft): [string, Dispatch<SetStateAction<string>>] {
   const text = useDraftValue(draft, 'text')
   const setText = useCallback<Dispatch<SetStateAction<string>>>(
-    (next) => updateDraft(draft, { text: typeof next === 'function' ? next(draft.text) : next }),
+    (next) => {
+      const value = typeof next === 'function' ? next(draft.text) : next
+      const discard = !value && draft.text ? draft.onDiscard : undefined
+      updateDraft(draft, { text: value })
+      discard?.()
+    },
     [draft],
   )
   return [text, setText]

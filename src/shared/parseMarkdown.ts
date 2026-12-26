@@ -6,7 +6,6 @@
  * Hand-written on purpose: Orbit takes no Markdown dependency, and this subset is what the two agents produce.
  */
 import { basename } from './text'
-import { parseOrbitUrl } from './orbitLinks'
 import { httpUrl, linkKind } from './urls'
 
 export type Inline =
@@ -359,7 +358,7 @@ function cells(row: string): string[] {
 
 /**
  * A web, `file:` or `orbit:` URL from the sticky position it is matched at; main decides what a `file:` one opens
- * (openLink), and an `orbit:` one is a link only when it names a session (linkKind). A new scheme here also needs its
+ * (openLink), and an `orbit:` one must name a supported destination (linkKind). A new scheme here also needs its
  * first letters in URL_START and its colon in parseInline's check.
  */
 const URL_SOURCE = String.raw`(?:https?|file|orbit):\/\/[^\s<>]+`
@@ -389,8 +388,13 @@ function codeSpan(s: string, i: number): { run: number; close: number } {
 }
 
 const urlLink = (href: string): Inline => ({ t: 'link', href, c: [{ t: 'text', v: href }] })
-/** Whether a matched URL is a link: an `orbit:` one only when it names a session, so other orbit:// text stays prose. */
-const linksTo = (href: string): boolean => !/^orbit:/i.test(href) || parseOrbitUrl(href) !== null
+const isOrbitLink = (href: string): boolean => {
+  const kind = linkKind(href)
+  return kind === 'session' || kind === 'orbit-object'
+}
+
+/** Keep unrecognized Orbit URLs in the text. */
+const linksTo = (href: string): boolean => !/^orbit:/i.test(href) || isOrbitLink(href)
 
 /** A directive's quoted `key="value"` attributes (`\"` is a quote); an unquoted one (`start=10`) is skipped. */
 const attributesOf = (attributes: string): Record<string, string | undefined> =>
@@ -477,9 +481,8 @@ export function parseInline(s: string, inLink = false): Inline[] {
       if (end !== -1) {
         let v = s.slice(i + run, end).replace(/\n/g, ' ')
         if (v.length > 1 && v.startsWith(' ') && v.endsWith(' ') && v.trim()) v = v.slice(1, -1)
-        // Agents put a session's orbit:// link in backticks like any URL, but its id means nothing to read: it is the
-        // session's link (named by Markdown), where any other code stays code.
-        i = push(!inLink && parseOrbitUrl(v) ? urlLink(v.trim()) : { t: 'code', v }, i, end + run)
+        // Agents also quote Orbit links in inline code.
+        i = push(!inLink && /^orbit:/i.test(v.trimStart()) && isOrbitLink(v) ? urlLink(v.trim()) : { t: 'code', v }, i, end + run)
         continue
       }
       i += run
@@ -635,11 +638,11 @@ function trimUrl(url: string): string {
 }
 
 /**
- * Links a message opens (linkKind): a web link in the browser, a session's orbit:// link in Orbit and a local file, a
+ * Links a message opens (linkKind): a web link in the browser, a supported orbit:// link in Orbit and a local file, a
  * relative one only when the message has a folder to find it in. Another scheme (mailto:, an app's own) and an in-page
  * `#anchor` show as text.
  */
 export const isOpenableHref = (href: string, hasFolder: boolean): boolean => {
   const kind = linkKind(href)
-  return kind === 'web' || kind === 'session' || kind === 'file' || (kind === 'relative' && hasFolder)
+  return kind === 'web' || kind === 'session' || kind === 'orbit-object' || kind === 'file' || (kind === 'relative' && hasFolder)
 }

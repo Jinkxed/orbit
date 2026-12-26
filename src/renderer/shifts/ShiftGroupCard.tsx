@@ -6,6 +6,7 @@ import boardStyles from '../board/Board.module.css'
 import { GroupLabel } from '../board/GroupCard'
 import taskStyles from '../foryou/ForYou.module.css'
 import { GroupCardFrame } from '../foryou/GroupCard'
+import { LinkActions } from '../links/LinkActions'
 import { GroupMenu, useGroupCard } from '../grouping/groupControls'
 import type { DropSpot } from '../state/useDragDrop'
 import styles from './Shifts.module.css'
@@ -37,9 +38,11 @@ export function ShiftGroupCard({ group, row, onStart, onRename, onDissolve, drop
   const night = group.kind === 'night'
   const card = useGroupCard({ name: group.name, onRename: (name) => onRename(group.id, name), naming, onNamed, fixed: night })
   const count = group.items.length
+  const landKey = `shift:${group.id}`
   return (
     <GroupCardFrame
       name={group.name}
+      landKey={landKey}
       drop={drop}
       label={
         night ? (
@@ -57,6 +60,7 @@ export function ShiftGroupCard({ group, row, onStart, onRename, onDissolve, drop
       countLabel={`${count} waiting`}
       end={
         <span className={styles.bandEnd}>
+          <LinkActions kind="group" objectKey={landKey} />
           <Button hierarchy="secondary" size="xs" disabled={card.busy || count === 0} onClick={() => void card.run(() => onStart(group))}>
             {night ? 'Start now' : 'Start'}
           </Button>

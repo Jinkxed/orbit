@@ -7,7 +7,7 @@ import {
   useRefs,
 } from '@orbit/design-system'
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, Compass, Globe, ListTodo, MessageSquare } from 'lucide-react'
-import { forwardRef, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { featureTarget } from './featureTargets'
 import { findCapabilities, type Capability, type CapabilityDestination } from '../../shared/capabilities'
@@ -24,14 +24,18 @@ import { useDocumentVisible } from '../state/attended'
 import { StatusIcon } from '../board/status'
 import type { PanelRow } from '../thread/ConversationPanel'
 import { folderName } from '../board/folders'
+import { orbitObjectPlace } from '../../shared/navigate'
+import { linkKind } from '../../shared/urls'
+import { requestOpenLink } from '../links/LinkActions'
+import { OpenLink } from '../openExternal'
 import styles from './Search.module.css'
 
 /** Typing settles this long before a search runs, so each keystroke is not its own query. */
 const DEBOUNCE_MS = 150
 
-/** A task, site or agent result picked: the tab it lives on, and its row's key there (a task's id, a site's or agent's key). */
+/** A desktop view and the exact key of the row to reveal there. */
 export interface SearchTarget {
-  view: 'for-you' | 'sites' | 'agents'
+  view: 'for-you' | 'sites' | 'agents' | 'shifts'
   key: string
   /** A site's provider, by which the host filter shows or hides it. */
   provider?: Provider
@@ -56,7 +60,7 @@ export interface SearchBarProps extends Partial<SearchLists> {
 /** The sections, in screen order. */
 const labels = { sessions: 'Sessions', tasks: 'Tasks', sites: 'Sites', agents: 'Agents' }
 type SectionId = keyof typeof labels
-type GroupId = SectionId | 'capabilities'
+type GroupId = SectionId | 'capabilities' | 'links'
 const sectionIcons = { sessions: MessageSquare, tasks: ListTodo, sites: Globe, agents: Bot }
 
 function SectionHeading({ id, label, onScope }: { id: SectionId; label: string; onScope(id: SectionId): void }) {
@@ -83,6 +87,7 @@ export function scopeLabel(scope: SearchScope): string {
 }
 
 type Item =
+  | { kind: 'link'; href: string; route: 'session' | 'orbit-object' }
   | { kind: 'conversation'; row: PanelRow | null; title: string }
   | { kind: 'session'; session: SessionHit; recentKey?: string }
   | { kind: 'task'; task: TaskHit; target: SearchTarget }
@@ -158,6 +163,8 @@ const TASK_STATE: Record<Exclude<TaskHit['state'], 'open'>, string> = { done: 'D
 /** A result row's face: what it is called, a second line when it has one, and what sits at its end. */
 function face(item: Item, now: number, today: string): { label: ReactNode; description?: ReactNode; count: ReactNode } {
   switch (item.kind) {
+    case 'link':
+      return { label: named(<ArrowUpRight size={14} aria-hidden />, 'Open Orbit link'), description: under(item.href), count: '' }
     case 'conversation':
       return {
         label: named(item.row ? <StatusIcon status={item.row.look} /> : <MessageSquare size={14} aria-hidden />, item.title),
@@ -213,6 +220,8 @@ function face(item: Item, now: number, today: string): { label: ReactNode; descr
 
 function itemKey(item: Item): string {
   switch (item.kind) {
+    case 'link':
+      return item.href
     case 'conversation':
       return item.row ? `child:${item.row.id}` : 'parent'
     case 'session':
@@ -294,10 +303,13 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const clear = () => changeScope(null)
 
   const visible = useDocumentVisible()
+  const openLink = useContext(OpenLink)
+  const text = query.trim()
+  const linkRoute = /^orbit:/i.test(text) ? linkKind(text) : null
+  const link = linkRoute === 'session' ? text : linkRoute === 'orbit-object' ? orbitObjectPlace(text) : null
   useEffect(() => {
     if (!visible) return
-    const text = query.trim()
-    if (family || (!text && !folder)) {
+    if (link || family || (!text && !folder)) {
       setAnswer(null)
       return
     }
@@ -318,9 +330,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
       clearTimeout(timer)
       if (pending) void cancelSearch?.().catch(() => {})
     }
-  }, [query, search, cancelSearch, asked, folder, family, visible])
-
-  const text = query.trim()
+  }, [text, link, search, cancelSearch, asked, folder, family, visible])
   // The answer for the text in the field, as last asked. An older one (another text, or this text before the field was
   // left and come back to) stays drawn while the new one is on its way, so the list does not jump, but its results are
   // not choices: Enter only opens what matches now, never a session filed or dismissed since.
@@ -328,12 +338,15 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   const answered = answerHere?.query === text && answerHere.asked === asked ? answerHere : null
   const recent = !text && !folder && !family
   const recentSessions = useRecentSessions(recent && (!scope || scope === 'sessions') ? boardRows : undefined)
-  const live = recent || !!family || !!answered
-  const capabilityQuery = onOpenCapability && focused && visible && !scope ? text : ''
+  const live = !!link || recent || !!family || !!answered
+  const capabilityQuery = !link && onOpenCapability && focused && visible && !scope ? text : ''
   const capabilities = useMemo<Item[]>(() => capabilityQuery
     ? findCapabilities(capabilityQuery).map((entry) => ({ kind: 'capability', entry }))
     : [], [capabilityQuery])
   const recordSections = useMemo(() => {
+    if (link && (linkRoute === 'session' || linkRoute === 'orbit-object')) {
+      return [sectionOf('links', 'Orbit links', [{ kind: 'link', href: link, route: linkRoute }], expanded)]
+    }
     if (family) return conversations(family, text)
     if (recent) {
       const sessions = recentSessions.map(({ row, key }): Item => ({ kind: 'session', session: sessionHit(row), recentKey: key }))
@@ -349,7 +362,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     const results = answerHere ?? NO_RESULTS
     const groups = sectionsOf(results, results.sessions.map((session) => ({ kind: 'session', session })), expanded)
     return typeof scope === 'string' ? groups.filter((s) => s.id === scope) : groups
-  }, [family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope])
+  }, [link, linkRoute, family, text, recent, recentSessions, today, todos, sites, standing, expanded, answerHere, scope])
   const sections = useMemo(() => capabilities.length
     ? [...recordSections, sectionOf('capabilities', 'Capabilities', capabilities, expanded)]
     : recordSections, [recordSections, capabilities, expanded])
@@ -381,7 +394,10 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
     setQuery('')
     inputRef.current?.blur()
     onDismiss?.(true)
-    if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
+    if (item.kind === 'link') {
+      if (item.route === 'orbit-object') requestOpenLink(item.href)
+      else openLink(item.href, null)
+    } else if (item.kind === 'conversation') family?.open(item.row?.id ?? null)
     else if (item.kind === 'session') onOpenSession(item.session)
     else if (item.kind === 'capability') onOpenCapability?.(item.entry.destination)
     else onLand(item.target)
@@ -482,7 +498,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
                     <Compass size={15} className={styles.category} />
                     {section.label}
                   </div>
-                ) : !scope && <SectionHeading id={section.id} label={section.label} onScope={changeScope} />}
+                ) : section.id !== 'links' && !scope && <SectionHeading id={section.id} label={section.label} onScope={changeScope} />}
                 {section.shown.map((item) => option(item, live || section.id === 'capabilities'))}
               </div>
             ))}

@@ -47,7 +47,8 @@ export function useBridgeRead<T>(
   onChange: OrbitBridge['onChange'],
   read: () => Promise<T>,
   rereads: (e: ChangeEvent) => boolean,
-  { intervalMs, same, refreshRef, retryFallback }: {
+  { intervalMs, same, refreshRef, retryFallback, paused = false }: {
+    paused?: boolean
     /** Replace stale data on failure and retry when the window next shows. */
     retryFallback?: T
     intervalMs?: number
@@ -59,6 +60,7 @@ export function useBridgeRead<T>(
   const manualRead = useRef<() => Promise<void>>()
   useImperativeHandle(refreshRef, () => async () => { await manualRead.current?.() }, [])
   useEffect(() => {
+    if (paused) return
     let dirty = false
     const failed = retryFallback === undefined ? undefined : () => {
       dirty = true
@@ -96,6 +98,6 @@ export function useBridgeRead<T>(
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [onChange, read, rereads, intervalMs, same, retryFallback])
+  }, [onChange, read, rereads, intervalMs, same, retryFallback, paused])
   return value
 }

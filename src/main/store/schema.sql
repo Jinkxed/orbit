@@ -1106,3 +1106,24 @@ CREATE TABLE IF NOT EXISTS plugin_retained_launches (
   workspace TEXT NOT NULL, account TEXT NOT NULL, item TEXT, project TEXT, started_at INTEGER NOT NULL,
   PRIMARY KEY (source, run_id)
 );
+
+-- Stable local addresses for keys that need to stay inside the host.
+CREATE TABLE IF NOT EXISTS orbit_object_ids (
+  kind TEXT NOT NULL CHECK (kind IN ('task', 'site', 'agent', 'group', 'meeting', 'project', 'shift', 'reminder')),
+  id TEXT NOT NULL,
+  object_key TEXT NOT NULL,
+  PRIMARY KEY (kind, id),
+  UNIQUE (kind, object_key)
+) WITHOUT ROWID;
+
+-- One unordered edge. A dismissed row prevents refreshes from restoring the relationship.
+CREATE TABLE IF NOT EXISTS linked_work (
+  first_url TEXT NOT NULL,
+  second_url TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('manual', 'agent')),
+  dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
+  PRIMARY KEY (first_url, second_url),
+  CHECK (first_url < second_url)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_linked_work_first ON linked_work (first_url, second_url, source) WHERE dismissed = 0;
+CREATE INDEX IF NOT EXISTS idx_linked_work_second ON linked_work (second_url, first_url, source) WHERE dismissed = 0;

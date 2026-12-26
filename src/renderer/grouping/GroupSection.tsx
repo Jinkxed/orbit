@@ -5,11 +5,13 @@ import { GROUP_LABEL_MAX } from '../../shared/board'
 import { ColumnHead } from '../board/status'
 import type { DropSpot } from '../state/useDragDrop'
 import { GroupMenu, useGroupCard } from './groupControls'
+import { LinkActions } from '../links/LinkActions'
 import styles from './GroupSection.module.css'
 
 /** A named drop target. Pages keep their own row layout and count only visible members. */
-export function GroupSection({ group, count, children, onRename, onDissolve, drop, naming, onNamed, className, headingClassName }: {
+export function GroupSection({ group, count, children, onRename, onDissolve, drop, naming, onNamed, className, headingClassName, linkKey }: {
   group: { id: string; label: string }
+  linkKey?: string
   count: number
   children: ReactNode
   className: string
@@ -24,7 +26,7 @@ export function GroupSection({ group, count, children, onRename, onDissolve, dro
     name: group.label, onRename: label => onRename(group.id, label), naming, onNamed,
   })
   return (
-    <section {...drop?.props} aria-label={group.label} className={drop?.active ? `${className} ${styles.dropOn}` : className}>
+    <section {...drop?.props} data-land-key={linkKey} aria-label={group.label} className={drop?.active ? `${className} ${styles.dropOn}` : className}>
       <ColumnHead
         className={headingClassName}
         icon={<Layers size={14} aria-hidden className={styles.groupMark} />}
@@ -45,7 +47,12 @@ export function GroupSection({ group, count, children, onRename, onDissolve, dro
           )
         }
         count={count}
-        action={<GroupMenu name={group.label} onRename={edit.begin} onDissolve={() => void run(() => onDissolve(group.id))} />}
+        action={
+          <>
+            {linkKey && <LinkActions kind="group" objectKey={linkKey} />}
+            <GroupMenu name={group.label} onRename={edit.begin} onDissolve={() => void run(() => onDissolve(group.id))} />
+          </>
+        }
       />
       {error && (
         <Text variant="body-sm" tone="system-destructive" role="alert">

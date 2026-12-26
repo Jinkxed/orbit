@@ -5,7 +5,7 @@ import { PROVIDERS } from '../../src/shared/types'
 import { linkKind } from '../../src/shared/urls'
 
 describe('Orbit addresses', () => {
-  it('round-trips opaque IDs without treating unhandled kinds as navigable sessions', () => {
+  it('round-trips opaque IDs without treating object addresses as sessions', () => {
     for (const kind of ['task', 'site', 'agent', 'group', 'meeting', 'project', 'shift', 'reminder'] as const) {
       const target = { kind, id: 'Work_1-a' }
       const url = `orbit://${kind}/Work_1-a`
@@ -13,7 +13,7 @@ describe('Orbit addresses', () => {
       expect(parseOrbitTarget(url)).toEqual(target)
       expect(parseOrbitUrl(url)).toBeNull()
       expect(sessionLinksIn(url)).toEqual([])
-      expect(linkKind(url)).toBeNull()
+      expect(linkKind(url)).toBe(kind === 'project' ? null : 'orbit-object')
     }
   })
 

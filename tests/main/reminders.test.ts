@@ -19,6 +19,7 @@ let folder: string
 let db: DatabaseSync
 let reminders: Reminders
 const changed = vi.fn()
+const pending = vi.fn()
 const show = vi.fn<ShowNotice>(async () => 'shown')
 const request = { action: 'set', date: '2030-01-07', timeZone: 'America/New_York', message: 'Review the sample' }
 
@@ -33,7 +34,7 @@ const bell = () => new Notifications(db, 'dev', () => ({ releases: null, error: 
 
 function launch(desktop: ShowNotice = show) {
   db = openDb(join(folder, 'fixture.db'))
-  reminders = new Reminders(db, changed, desktop)
+  reminders = new Reminders(db, changed, desktop, pending)
   reminders.wake()
 }
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2030-01-07T13:59:00Z'))
   folder = mkdtempSync(join(tmpdir(), 'orbit-alarm-'))
   changed.mockClear()
+  pending.mockClear()
   show.mockClear()
   launch()
   caller = session('demo')
@@ -60,7 +62,7 @@ it('keeps a single alarm, deduplicates equivalent requests and delivers exactly 
   const saved = call(request)
   expect(saved).toMatchObject({ local: '2030-01-07T09:00', timeZone: request.timeZone, instant: '2030-01-07T14:00:00.000Z' })
   expect(call({ ...request, timeZone: 'UTC', time: '14:00' })).toEqual(saved)
-  call({ ...request, message: 'Second', time: '09:01' })
+  const second = call({ ...request, message: 'Second', time: '09:01' })
   expect(vi.getTimerCount()).toBe(1)
   vi.advanceTimersByTime(59_999)
   expect(show).not.toHaveBeenCalled()
@@ -71,6 +73,7 @@ it('keeps a single alarm, deduplicates equivalent requests and delivers exactly 
   vi.advanceTimersByTime(60_000)
   expect(show).toHaveBeenCalledTimes(2)
   expect(changed).toHaveBeenCalledTimes(2)
+  expect(pending.mock.calls).toEqual([[[saved.id]], [[second.id]], [[saved.id]], [[second.id]]])
   expect(vi.getTimerCount()).toBe(0)
 })
 

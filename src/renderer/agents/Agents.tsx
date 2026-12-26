@@ -156,7 +156,13 @@ export function Agents({ bridge, homeRef, trail, reviewRef, blockedRef, onInvest
   }, [focus, editing])
   const managedTarget = focus && managed.list.drafts.find(d => d.id === focus.key)
   const awaitingDetails = focus && managedList?.attention[focus.key] && managedList.loading
-  useLandOn(pageRef, focus, !awaitingDetails && (managedTarget ? !editing : standing !== null), onFocused)
+  const groupTarget = focus?.key.startsWith('agent:')
+  // An unconfigured draft may only be known once the portfolio arrives.
+  const standingReady = standing !== null && (!managed.loading || (focus !== null && standing.agents.some(agent => agent.key === focus.key)))
+  const overviewReady = !editing && view === 'Overview'
+  const canLand = groupTarget ? overviewReady && !managed.loading && standing !== null
+    : managedTarget ? overviewReady : standingReady
+  useLandOn(pageRef, focus, !awaitingDetails && canLand, onFocused)
   const refresh = async () => {
     const asked = ++refreshes.current
     setRefreshing(true)

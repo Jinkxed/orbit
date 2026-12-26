@@ -216,6 +216,7 @@ export function CollectionRow({
       now={now}
       onOpen={onOpen}
       {...actions}
+      linkKey={pinKey}
       editError={changing.error}
       editor={edit.editing ? <Input {...edit.inputProps} aria-label={`Title of ${site.title}`} /> : undefined}
       detail={owner && <span className={styles.clip} title={owner}>By <span>{owner}</span></span>}

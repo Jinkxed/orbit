@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { requestOpenLink } from '../../src/renderer/links/LinkActions'
 import { Markdown } from '../../src/renderer/thread/Markdown'
 import { SessionLinkCheck, SessionNames } from '../../src/renderer/sessionNames'
 import type { OrbitLink } from '../../src/shared/orbitLinks'
+
+vi.mock('../../src/renderer/links/LinkActions', () => ({ requestOpenLink: vi.fn() }))
 
 const RULINGS = '<details><summary>Rulings I made, in order</summary>\n\n1. First **item**\n2. Second item\n   - a detail\n</details>'
 
@@ -81,6 +84,18 @@ describe('Markdown file links', () => {
     render(<Markdown text={`Here's the link:\n\n**${url}**`} onOpenLink={(href, folder) => opened.push([href, folder])} />)
     fireEvent.click(screen.getByRole('link', { name: url }))
     expect(opened).toEqual([[url, null]])
+  })
+})
+
+describe('Markdown object links', () => {
+  it('opens a supported target in Orbit and leaves deferred or unknown links inert', () => {
+    const onOpenLink = vi.fn()
+    render(<Markdown text="[Read the task](ORBIT://task/local-task) [Project](orbit://project/deferred) orbit://unknown/id" onOpenLink={onOpenLink} />)
+    fireEvent.click(screen.getByRole('link', { name: 'Read the task' }))
+    expect(requestOpenLink).toHaveBeenCalledExactlyOnceWith('orbit://task/local-task')
+    expect(onOpenLink).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('link')).toHaveLength(1)
+    expect(screen.getByText('Project')).toBeVisible()
   })
 })
 

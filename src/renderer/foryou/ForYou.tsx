@@ -36,6 +36,7 @@ import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import { isTextField } from '../textField'
 import styles from './ForYou.module.css'
+import { ReminderRow, type PendingReminder } from './ReminderRow'
 import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
 import { SendDialog } from './SendDialog'
@@ -47,6 +48,8 @@ import { useTaskDrag } from './useTaskDrag'
 export interface ForYouProps {
   /** Open follow-ups and those closed lately, as todos.list returns them. */
   todos: Todo[]
+  /** Pending reminders from the desktop links reader. Null while the first read is in flight. */
+  reminders?: readonly PendingReminder[] | null
   counts: ReturnType<typeof openTaskCounts>
   suggestions: TodoSuggestion[]
   /** The local day (YYYY-MM-DD), from the shell's useToday, so the sections turn at midnight. */
@@ -133,6 +136,7 @@ export interface ForYouProps {
  */
 export function ForYou({
   todos,
+  reminders,
   counts,
   suggestions,
   today,
@@ -204,8 +208,10 @@ export function ForYou({
   }, [cards])
   // A task landed on in a collapsed section opens it, drawn open at once (so the landing finds the row) and kept open after.
   const landed = focus === null ? undefined : todos.find((t) => t.id === focus.key)
+  const landedGroup = focus?.key.startsWith('task:') ? liveGroups.find((g) => g.id === focus.key.slice('task:'.length)) : undefined
+  const groupFold = landedGroup?.kind === 'agent' || landedGroup?.kind === 'check' ? landedGroup.kind : null
   const landsIn: Fold | null = !landed
-    ? null
+    ? groupFold
     : done.some((t) => t.id === landed.id)
       ? 'done'
       : landed.state === 'open' && landed.kind !== 'yours'
@@ -235,8 +241,10 @@ export function ForYou({
   const waiting = suggestions.filter((s) => s.state === 'pending')
   const quickRef = useRef<HTMLInputElement>(null)
   const pageRef = useRef<HTMLDivElement>(null)
-  // The tasks are read at launch: a landing never waits on them.
-  useLandOn(pageRef, focus, true, () => {
+  // Tasks are read at launch. A reminder landing can wait for its own read.
+  const reminderNow = reminders?.length ? Date.now() : 0
+  const waitingForReminder = focus?.key.startsWith('reminder:') && !reminders?.some(row => 'reminder:' + row.id === focus.key)
+  useLandOn(pageRef, focus, !waitingForReminder, () => {
     // Search can land on this same page without remounting it. Keep type-to-add ready.
     pageRef.current?.focus({ preventScroll: true })
     onFocused?.()
@@ -410,6 +418,11 @@ export function ForYou({
           </VStack>
         )}
         <VStack gap="padding-xl" className={styles.other}>
+          {!!reminders?.length && (
+            <Section label="Reminders" icon={<CalendarClock size={14} aria-hidden />} count={reminders.length}>
+              {reminders.map((reminder) => <ReminderRow key={reminder.id} reminder={reminder} now={reminderNow} />)}
+            </Section>
+          )}
           {waiting.length > 0 && (
             <Section label="Suggested" icon={<Sparkles size={14} aria-hidden className={styles.suggestIcon} />} count={waiting.length}>
               {waiting.map((s) => (

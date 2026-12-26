@@ -2,13 +2,15 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ForYou } from '../../src/renderer/foryou/ForYou'
 import type { ForYouProps } from '../../src/renderer/foryou/ForYou'
+import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { usePendingReminders } from '../../src/renderer/links/usePendingReminders'
 import { useToday } from '../../src/renderer/state/useToday'
 import { todayLocal } from '../../src/shared/dates'
 import { startingChoice } from '../../src/shared/models'
 import * as taskLists from '../../src/shared/todos'
 import { GROUP_NEEDS_HOUSEKEEPING } from '../../src/shared/todos'
 import type { GroupSimilarResult, TaskGroup, TodoSuggestion } from '../../src/shared/types'
-import { dt, todo } from './helpers'
+import { broadcasts, dt, todo } from './helpers'
 import tooltipStyles from '../../src/design-system/HoverTooltip.module.css'
 import { tooltipOf } from './tooltip'
 import { deferred } from '../deferred'
@@ -1487,6 +1489,68 @@ describe('ForYou by kind', () => {
     render(<ForYou {...props({ todos: all, focus: { key: 'c3' } })} />)
     expect(section('Checks').getByText('Look at the push copy')).toBeInTheDocument()
     expect(section('Agent backlog').getByRole('button', { name: /Agent backlog/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('opens the collapsed section for a task group addressed by its own ID', () => {
+    const group = taskGroup({ id: 'g-check', name: 'Verify the fix', kind: 'check' })
+    const check = todo({ id: 'check-in-group', text: 'Check the recovery path', kind: 'check', groupId: group.id })
+    render(<ForYou {...props({ todos: [check], taskGroups: [group], focus: { key: 'task:g-check' } })} />)
+    const card = section('Checks').getByRole('listitem', { name: group.name })
+    expect(card).toHaveAttribute('data-land-key', 'task:g-check')
+    expect(card).toHaveAttribute('data-flash')
+  })
+
+  it('waits for pending reminders and flashes only the matching reminder ID', () => {
+    const onFocused = vi.fn()
+    const initial = props({ reminders: null, focus: { key: 'reminder:second' }, onFocused })
+    const view = render(<ForYou {...initial} />)
+    expect(onFocused).not.toHaveBeenCalled()
+    const reminder = { id: 'first', message: 'Review draft', dueAt: NOW + 3_600_000, taskId: null, link: 'orbit://session/claude/example-session' }
+    view.rerender(<ForYou {...initial} reminders={[reminder, { ...reminder, id: 'second' }]} />)
+    const items = section('Reminders').getAllByRole('listitem')
+    expect(items[0]).not.toHaveAttribute('data-flash')
+    expect(items[1]).toHaveAttribute('data-flash')
+    expect(onFocused).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for the current Tasks visit to read its reminder before consuming the landing', async () => {
+    const bridge = createFixtureBridge()
+    const emit = broadcasts(bridge)
+    const old = { id: 'first', message: 'Review the first draft', dueAt: NOW + 3_600_000, taskId: null, link: 'orbit://session/claude/example-session' }
+    const next = deferred<(typeof old)[]>()
+    const read = vi.spyOn(bridge.links!, 'reminders').mockResolvedValueOnce([old]).mockReturnValueOnce(next.promise)
+    const onFocused = vi.fn()
+    const focus = { key: 'reminder:second' }
+    const initial = props({ onFocused })
+    function Page({ active, follow }: { active: boolean; follow?: boolean }) {
+      const reminders = usePendingReminders(bridge, active)
+      return active ? <ForYou {...initial} reminders={reminders} focus={follow ? focus : null} /> : null
+    }
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      const view = render(<Page active />)
+      await screen.findByText(old.message)
+      view.rerender(<Page active={false} />)
+      await emit({ kind: 'reminders', ids: ['second'] })
+      expect(read.mock.calls).toEqual([[undefined]])
+
+      hidden.mockReturnValue(true)
+      view.rerender(<Page active follow />)
+      expect(screen.queryByText(old.message)).not.toBeInTheDocument()
+      expect(onFocused).not.toHaveBeenCalled()
+      expect(read.mock.calls).toEqual([[undefined]])
+
+      hidden.mockReturnValue(false)
+      fireEvent(document, new Event('visibilitychange'))
+      expect(read.mock.calls).toEqual([[undefined], [undefined]])
+      expect(onFocused).not.toHaveBeenCalled()
+      await act(async () => next.resolve([{ ...old, id: 'second', message: 'Review the second draft' }]))
+      expect(section('Reminders').getByRole('listitem')).toHaveAttribute('data-flash')
+      expect(onFocused).toHaveBeenCalledTimes(1)
+    } finally {
+      hidden.mockRestore()
+    }
   })
 
   it('a suggested add with no kind (stored before kinds) reads as Yours, never undefined', () => {

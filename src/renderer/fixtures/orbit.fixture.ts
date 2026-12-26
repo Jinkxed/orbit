@@ -1053,7 +1053,30 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
   }
 
   const threadUpdates = new ThreadUpdates()
+  const addresses = new Map<string, string>()
+  const edges = new Map<string, Set<string>>()
   const bridge: FixtureBridge = {
+    links: {
+      address: async (kind, key) => {
+        for (const [url, value] of addresses) if (value === key && url.startsWith(`orbit://${kind}/`)) return url
+        const url = `orbit://${kind}/${kind !== 'site' && /^[a-z0-9_-]+$/i.test(key) ? key : 'local_' + addresses.size}`
+        addresses.set(url, key)
+        return url
+      },
+      key: async url => addresses.get(url) ?? null,
+      reminders: async () => [],
+      list: async url => [...edges.get(url) ?? []].map(url => ({ url, source: 'manual' as const })),
+      change: async (a, b, action) => {
+        const existed = edges.get(a)?.has(b)
+        for (const [from, to] of [[a, b], [b, a]]) {
+          const adjacent = edges.get(from) ?? new Set<string>()
+          if (action === 'link') adjacent.add(to)
+          else adjacent.delete(to)
+          edges.set(from, adjacent)
+        }
+        return !!existed !== (action === 'link')
+      },
+    },
     pluginSurface: {
       openReference: async () => {},
       open: async () => ({ returnAvailable: false }),

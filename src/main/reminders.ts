@@ -31,7 +31,7 @@ function details(row: Pending) {
 export class Reminders {
   private timer?: NodeJS.Timeout
 
-  constructor(private db: DatabaseSync, private changed: () => void, private show?: ShowNotice) {}
+  constructor(private db: DatabaseSync, private changed: () => void, private show?: ShowNotice, private pendingChanged?: (ids: string[]) => void) {}
 
   stop(): void {
     clearTimeout(this.timer)
@@ -52,13 +52,16 @@ export class Reminders {
         return due.sort((a, b) => a.due_at - b.due_at).map(row => {
           const notice: SessionNotice = { title: 'Reminder', body: row.message, session: row.session, link: row.link }
           keepNotice(this.db, { ...notice, at })
-          return notice
+          return { notice, id: row.id }
         })
       })
       this.arm()
       // The bell and dequeue are durable before the single best-effort desktop attempt.
-      if (notices.length) this.changed()
-      for (const notice of notices) {
+      if (notices.length) {
+        this.changed()
+        this.pendingChanged?.(notices.map(n => n.id))
+      }
+      for (const { notice } of notices) {
         this.show?.(notice).catch(error => console.warn('[orbit] Reminder saved in bell, desktop failed:', errorMessage(error)))
       }
     } catch (error) {
@@ -88,6 +91,7 @@ export class Reminders {
       if (action === 'cancel') {
         stmt(this.db, 'DELETE FROM reminders WHERE id = ?').run(id)
         this.arm()
+        this.pendingChanged?.([id])
         return JSON.stringify({ status: 'cancelled', ...details(prior) })
       }
       if (message != null || taskId != null) throw new Error('Reschedule only changes the time')
@@ -118,6 +122,7 @@ export class Reminders {
       : stmt(this.db, 'INSERT INTO reminders (id, link, session, task_id, message, due_at, time_zone) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *')
         .get(key, link, runDisplayTitle(run), task, body, due, zone)
     this.arm()
+    this.pendingChanged?.([key])
     return JSON.stringify({ status: 'scheduled', ...details(saved as unknown as Pending), link })
   }
 }

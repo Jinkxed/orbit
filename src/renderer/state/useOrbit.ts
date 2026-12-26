@@ -13,7 +13,7 @@ import { errorMessage } from '../../shared/errors'
 import { useOpensStarted, StartedNavigation } from '../composer/send'
 import type { NewSession, SessionRef } from '../../shared/thread'
 import { sessionFromKey } from '../../shared/thread'
-import { settingsSectionOf } from '../../shared/navigate'
+import { orbitObjectPlace, settingsSectionOf } from '../../shared/navigate'
 import { initialHistory, visit, destination, moveVisits, replaceVisit } from './history'
 import { BOARD, sessionView, viewFromKey, viewKey } from '../views'
 import type { Layout, NavLabels, ThreadWidth, View, VoiceStart } from '../views'
@@ -127,6 +127,7 @@ export interface OrbitHooks {
   /** An explicit visit dismisses Settings. Restoring a view or filing a held reply preserves it. */
   onVisit?(): void
   /** A Settings page was asked for (Release notes, from the menu bar; the page a sending notice names), by its section. */
+  onObject?(url: string): void
   onSettings?(section: string): void
 }
 
@@ -142,6 +143,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const hooksLatest = useRef(hooks)
   hooksLatest.current = hooks
   const [ready, setReady] = useState(false)
+  const [listsReady, setListsReady] = useState(false)
   /** Main's launch has finished (bridge.launched): from then on a session's thread can be read. */
   const [launched, setLaunched] = useState(false)
   const layout = useSettingsChoice<Layout>(bridge.settings, 'top', readLayout)
@@ -242,8 +244,20 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       },
     )
     const reads = visibleReads()
-    function listReader<T>(read: () => Promise<T>, apply: (value: T) => void) {
-      const load = orderedReader(read, (value) => live && apply(value), (error) => live && setRefreshError(error))
+    // Cold object links may resolve before their cards exist. Do not consume their focus until
+    // the initial session rows, layout, tasks and groups have settled, including empty lists.
+    const loading = new Set(['outside', 'run', 'layout', 'tasks', 'groups'])
+    const settled = (key: string) => {
+      if (live && loading.delete(key) && !loading.size) setListsReady(true)
+    }
+    function listReader<T>(read: () => Promise<T>, apply: (value: T) => void, key?: string) {
+      const load = orderedReader(read, (value) => {
+        if (live) apply(value)
+        if (key) settled(key)
+      }, (error) => {
+        if (live) setRefreshError(error)
+        if (key) settled(key)
+      })
       reads.request(load)
       return load
     }
@@ -289,11 +303,13 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
             if (!changed) linkExpiry = Infinity
             for (const row of rows) if (row.shift?.expiresAt !== undefined) linkExpiry = Math.min(linkExpiry, row.shift.expiresAt)
             projection.updateRows(kind, rows, changed, Date.now())
+            settled(kind)
             settle(readers, null)
           } catch (err) {
             if (!live || request !== reading) return
             const message = errorMessage(err)
             if (!readers) setRefreshError(message)
+            settled(kind)
             settle(readers, message)
             const again = full || pending.size > 0
             full = true
@@ -330,10 +346,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         const suggestions = shareRows(old.suggestions, next.suggestions)
         return todos === old.todos && suggestions === old.suggestions ? old : { todos, suggestions }
       })
-    })
-    const loadTaskGroups = listReader(() => bridge.tasks.groups(), (next) => setTasks((old) => keep(old, next)))
+    }, 'tasks')
+    const loadTaskGroups = listReader(() => bridge.tasks.groups(), (next) => setTasks((old) => keep(old, next)), 'groups')
     const loadForYou = listReader(() => bridge.foryou.status(), (status) => setForYouPaused(status.paused))
-    const loadBoard = listReader(() => bridge.board.layout(), (next) => projection.updateLayout(next, Date.now()))
+    const loadBoard = listReader(() => bridge.board.layout(), (next) => projection.updateLayout(next, Date.now()), 'layout')
     // While main launches, the lists above hold what the last quit left; its change events at the end of the launch
     // read them again, like any change.
     void bridge.launched().then(
@@ -576,9 +592,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const opensStarted = useOpensStarted(bridge)
   // Starts a session from the board's composer, opening its thread unless the current setting says to stay.
   // A spoken start always opens the thread and carries voice with it. A failure goes back to the composer.
-  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart) => {
+  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart, started?: (id: string) => void) => {
     const open = input.agentInterview || (await opensStarted(voice))
     const run = await bridge.sessions.start(input)
+    started?.(run.id)
     if (input.agentInterview && selected.current !== 'agents') return
     if (open) return new StartedNavigation(select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null))
   }, [bridge, opensStarted, select])
@@ -594,6 +611,11 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
       void act(async () => {
         const key = await bridge.pendingNavigate()
         if (key === null) return
+        const object = orbitObjectPlace(key)
+        if (object) {
+          hooksLatest.current.onObject?.(object)
+          return
+        }
         const section = settingsSectionOf(key)
         if (section !== null) {
           hooksLatest.current.onSettings?.(section)
@@ -686,6 +708,7 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
 
   return {
     // Apply the stored layout and pane preferences before showing the restored view.
+    listsReady,
     ready: ready && layout.ready && topLabels.ready && railLabels.ready && railWidth.ready &&
       (view.kind !== 'session' || (threadWidth.ready && sessionSidebar.ready)),
     /** Main's launch has finished; until then a session's thread is not read. */

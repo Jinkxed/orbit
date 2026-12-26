@@ -11,11 +11,12 @@ export type NavLabels = 'text' | 'icons'
 export type ThreadWidth = 'standard' | 'wide'
 
 /**
- * What the content area shows: the board, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
+ * What the content area shows: the board, Plan, Tasks, Agents, Sites, Shifts (with the run whose brief shows there, when one
  * is), or one board session's thread.
  */
 export type View =
   | { kind: 'board' }
+  | { kind: 'plan' }
   | { kind: 'for-you' }
   | { kind: 'agents' }
   | { kind: 'sites' }
@@ -23,6 +24,7 @@ export type View =
   | { kind: 'session'; ref: SessionRef }
   | { kind: 'plugin'; plugin: string }
 
+export const PLAN: View = { kind: 'plan' }
 export const BOARD: View = { kind: 'board' }
 export const FOR_YOU: View = { kind: 'for-you' }
 export const AGENTS: View = { kind: 'agents' }
@@ -36,6 +38,7 @@ export const shiftRunView = (runId: string): View => ({ kind: 'shifts', runId })
  */
 export function hasComposer(view: View): boolean {
   switch (view.kind) {
+    case 'plan':
     case 'board':
     case 'session':
     case 'for-you':
@@ -61,7 +64,7 @@ export interface VoiceStart {
 }
 
 /**
- * A view as one string: 'board', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
+ * A view as one string: 'board', 'plan', 'for-you', 'agents', 'sites', 'shifts', 'shifts:<run id>' or
  * 'session:<outside|run>:<id>'. The 'ui.selected' setting and the tab values use it.
  */
 export function viewKey(view: View): string {
@@ -75,6 +78,7 @@ export function viewKey(view: View): string {
 export function viewFromKey(key: string | null | undefined): View {
   if (!key || key === 'board') return BOARD
   if (key === 'for-you') return FOR_YOU
+  if (key === 'plan') return PLAN
   if (key === 'agents') return AGENTS
   if (key === 'sites') return SITES
   if (key === 'shifts') return SHIFTS

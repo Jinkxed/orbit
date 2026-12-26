@@ -86,7 +86,14 @@ import { UsageCorner } from './usage/UsageCorner'
 import { UsageProvider } from './usage/useUsage'
 import { WeekHoursProvider } from './usage/useWeekHours'
 import { useSessionVoiceOn, VoiceProvider } from './voice/VoiceProvider'
-import { type View, BOARD, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey } from './views'
+import { LinkHost } from './links/LinkedWork'
+import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
+import type { Choice, Meeting } from './links/directory'
+import { Plan } from './plan/Plan'
+import type { PlanDestination } from './plan/WorkflowState'
+import { usePlanLinks } from './plan/usePlanLinks'
+import { usePendingReminders } from './links/usePendingReminders'
+import { type View, PLAN, BOARD, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey } from './views'
 import { inertWhen } from './inert'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import composerStyles from './composer/SessionComposer.module.css'
@@ -225,12 +232,15 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [settingsSection, setSettingsSection] = useState<SettingsSection | 'schedule' | null>(null)
   const [capabilityLanding, setCapabilityLanding] = useState<View | SettingsSection | null>(null)
   const orbit = useOrbit(bridge, {
+    onObject: requestOpenLink,
     onVisit: () => {
+      cancelPendingLink()
       setSettingsSection(null)
       // A newer message hit in the same session also supersedes a pending terminal request.
       setCapabilityLanding(target => typeof target === 'object' && target?.kind === 'session' ? null : target)
     },
     onSettings: (section) => {
+      cancelPendingLink()
       if (isSettingsSection(section)) setSettingsSection(section)
       else console.warn(`[orbit] ignored a link to Settings > ${section}: no such page`)
     },
@@ -263,6 +273,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
+  const [planDraft] = useState(newDraft)
+  const planRequest = useRef<{ text: string; destination: PlanDestination }>()
+  const [planResult, setPlanResult] = useState<{ id: string; destination: 'day' | 'workflows' }>()
+  const planDock = useRef<HTMLDivElement>(null)
+  const [meetings, setMeetings] = useState<Meeting[]>([])
+  const [linkedMeeting, setLinkedMeeting] = useState<string>()
+  const [planError, setPlanError] = useState<string>()
   const [agentDraft] = useState(newDraft)
   const editorBlocked = useRef(false)
   const reviewDefinition = useRef<(definition: PortableDefinition) => void>(null)
@@ -368,6 +385,49 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [projection])
+  const plan = usePlanLinks(bridge.links, projection.sourceRun, boardRevision)
+  const planMode = useMemo(() => ({
+    ...startMode,
+    onStart: (input, voice) => {
+      const request = planRequest.current
+      return startSession(input, voice, id => {
+        const destination = request?.text.trim() === input.text.trim() ? request.destination : undefined
+        plan.started(id, typeof destination === 'object' ? destination : undefined)
+        if (typeof destination === 'string') setPlanResult({ id, destination })
+        if (request === planRequest.current) planRequest.current = undefined
+      })
+    },
+  } satisfies ComposerMode), [startSession, startMode, plan.started])
+  const planText = useCallback((text: string, url?: string, destination?: PlanDestination, onDiscard?: () => void, onSubmit?: () => void) => {
+    setPlanError(undefined)
+    if (url) {
+      const link = parseOrbitUrl(url)
+      const row = link && projection.byCard.get(sessionCardKey(link.provider, link.ref))
+      if (!row) {
+        setPlanError('This session is unavailable. Choose another before drafting.')
+        return false
+      }
+      const ref = { type: row.kind, id: row.id }
+      const target = draftFor(threadDrafts, sessionKey(ref))
+      if (target.sending || target.text.trim() || target.files.length) {
+        setPlanError('The destination has an unsent draft. Review it before adding this request.')
+        return false
+      }
+      updateDraft(target, { text })
+      target.onDiscard = onDiscard
+      target.onSubmit = onSubmit
+      void viewSession(ref)
+      return
+    }
+    if (planDraft.text.trim() || planDraft.sending || planDraft.files.length) {
+      setPlanError('Review your current Plan draft before preparing another.')
+      focusDock(planDock)
+      return false
+    }
+    planRequest.current = destination ? { text, destination } : undefined
+    updateDraft(planDraft, { text })
+    focusDock(planDock)
+  }, [planDraft, projection, threadDrafts, viewSession])
   const familyDone = useFamilyDone(families, orbit.setRowDone)
   const refreshShifts = useRef<() => Promise<void>>(null)
   const shifts = useShiftsState(bridge, refreshShifts)
@@ -452,6 +512,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Settings covers the content area while the view under it stays mounted, hidden: an unsent draft, its attachments
   // and a live voice conversation are all still there on Back. Only an explicit visit dismisses Settings.
   const settingsOpen = settingsSection !== null
+  useLayoutEffect(() => { if (settingsOpen) cancelPendingLink() }, [settingsOpen])
   const delegation = useDelegationControls(bridge, setSettingsSection)
   const openReleaseNotes = useCallback(() => setSettingsSection('releases'), [])
   // A session opened from elsewhere (the bell) shows: Settings goes even when it was over that same session.
@@ -561,6 +622,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // Only titles that Tasks displays can invalidate the page.
   const taskRuns = useMemo(() => new Set(orbit.todos.flatMap((t) => [t.sent?.runId, t.source?.runId])), [orbit.todos])
   const tasksShown = view.kind === 'for-you'
+  const reminders = usePendingReminders(bridge, tasksShown && !covered)
   const titles = useSharedData(useMemo(() => Object.fromEntries(tasksShown
     ? [...taskRuns].flatMap(id => {
       const row = id && projection.sourceRun(id)
@@ -639,6 +701,31 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }, [view.kind, landing])
   const landingOn = (target: SearchTarget['view']) => (landing?.view === target ? landing : null)
   // A session a row points at (an agent's job, a site's publisher): its thread.
+  const navigateObject = ({ address, landing }: Choice) => leaveAgents(() => {
+    if ('url' in address) return
+    const key = landing ?? address.objectKey
+    setSettingsSection(null)
+    switch (address.kind) {
+      case 'agent': return openAgent(key)
+      case 'task': return openTask(key)
+      case 'reminder': return openTask('reminder:' + key)
+      case 'site': setHost(null); return showTarget({ view: 'sites', key })
+      case 'meeting':
+        setLinkedMeeting(key)
+        return void select(PLAN)
+      case 'shift': return void select(shiftRunView(key))
+      case 'group':
+        if (key.startsWith('session:')) return openOnHome(key.slice(8))
+        if (key.startsWith('site:')) { setHost(null); return showTarget({ view: 'sites', key }) }
+        if (key.startsWith('agent:')) return openAgent(key)
+        if (key.startsWith('task:')) return openTask(key)
+        if (key.startsWith('shift:')) {
+          landingReached.current = false
+          setLanding({ view: 'shifts', key })
+          void select(SHIFTS)
+        }
+    }
+  })
   const goToSession = ({ ref }: Pick<SiteSession, 'ref'>) => void orbit.viewSession(ref)
   // A run's brief on the Shifts tab, from a card's shift line, a thread's strip or an item's row in Running now.
   const viewShift = (shiftRunId: string) => {
@@ -835,7 +922,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // rail fold or width that could not be saved (the rail is back as it was) or read, while the rail shows or Settings
   // (with its Left nav row) does.
   const railError = layout === 'left' || settingsOpen ? (orbit.railLabelsError ?? orbit.railWidthError) : null
-  const shellError = orbit.error ?? railError ?? signals.error ?? orbit.sessionSidebarError
+  const shellError = orbit.error ?? (view.kind === 'plan' ? planError ?? plan.error : undefined) ?? railError ?? signals.error ?? orbit.sessionSidebarError
   // After it, the same way, why a worktree just removed left its merged branch on the remote: news, not an error.
   const shellLines = (
     <>
@@ -880,6 +967,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           onOpenCapability: openCapability,
         }}>
         {/* An agent's image thumbnails, on any page, open full size here; inside SetupCovers, so the viewer stands down too. */}
+        <LinkHost data={{ bridge, orbit, shifts, meetings }} navigate={navigateObject} />
         <ImageViewer>
         <div className={styles.shell} data-layout={layout} data-show-footer={viewReady && !covered || undefined}>
           <div className={styles.strip} {...inertWhen(asking)}>
@@ -979,9 +1067,19 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         }}
                       />
                     )
+                  ) : view.kind === 'plan' ? (
+                    <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}>
+                      <Plan directory={{ bridge, orbit, shifts, meetings }} bridge={bridge} now={now} families={families} layout={orbit.boardLayout}
+                        onViewSession={viewRow} onSetRowDone={familyDone.setDone}
+                        result={planResult} clearResult={() => setPlanResult(undefined)}
+                        meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting}
+                        onMeeting={item => { setLinkedMeeting(undefined); plan.onMeeting(item) }}
+                        attach={plan.attach} setAttach={plan.setAttach} onDraft={planText} />
+                    </StartDock>
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
                       <Tasks
+                        reminders={reminders}
                         counts={taskCounts}
                         todos={orbit.todos}
                         suggestions={orbit.suggestions}
@@ -1026,7 +1124,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onOpenRun={openRun}
                         onStartTask={startTask}
                         onOpenOnHome={openOnHome}
-                        focus={landingOn('for-you')}
+                        focus={orbit.listsReady ? landingOn('for-you') : null}
                         onFocused={clearLanding}
                       />
                     </StartDock>
@@ -1087,6 +1185,8 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                     />
                   ) : view.kind === 'shifts' ? (
                     <Shifts
+                      focus={landingOn('shifts')}
+                      onFocused={clearLanding}
                       bridge={bridge}
                       state={shifts}
                       selectedRunId={view.runId}
@@ -1132,7 +1232,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         sideVisits={sideVisits}
                         layout={orbit.boardLayout}
                         board={orbit.board}
-                        focus={boardFocus}
+                        focus={orbit.listsReady ? boardFocus : null}
                         onFocused={() => setBoardFocus(null)}
                         hostFilter={hostFilter}
                       />

@@ -1,0 +1,68 @@
+.trigger, .panel button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  color: var(--fg-secondary);
+  padding: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.trigger { flex: none; vertical-align: middle; }
+.trigger:hover, .panel button:enabled:hover { background: var(--bg-elevation-2); color: var(--fg-primary); }
+.overlay { position: fixed; inset: 0; z-index: 80; background: #0006; }
+.panel {
+  position: fixed;
+  top: 16vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(510px, 92vw);
+  max-height: 70vh;
+  overflow: auto;
+  z-index: 81;
+  padding: 20px;
+  border: 1px solid var(--border-primary);
+  border-radius: 15px;
+  color: var(--fg-primary);
+  background: var(--bg-elevation-1);
+  box-shadow: 0 16px 48px #0003;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.panel h2 { margin: 0; font-size: 18px; }
+.panel h3 { margin: 18px 0 8px; font-size: 13px; }
+.panel p, .panel small, .panel button:disabled { color: var(--fg-tertiary); }
+.panel button:disabled { cursor: default; }
+.panel input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 10px;
+  color: inherit;
+  background: var(--bg-base);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  margin: 12px 0 7px;
+}
+.bar { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 5px 0; }
+.bar > :first-child { flex: 1; min-width: 0; }
+.bar > button:last-child, .panel svg { flex: none; }
+.panel .result { display: flex; width: 100%; }
+.related { display: flex; gap: 5px; flex-wrap: wrap; }
+.related button {
+  background: var(--bg-elevation-1);
+  border-radius: 6px;
+  border: 1px solid var(--border-primary);
+  color: var(--fg-secondary);
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.related button:hover { color: var(--fg-primary); border-color: currentColor; }
+.related svg { margin-right: 5px; vertical-align: middle; }

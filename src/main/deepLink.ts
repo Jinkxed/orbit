@@ -1,15 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
-import { NAVIGATE_CHANNEL } from '../shared/navigate'
+import { NAVIGATE_CHANNEL, orbitObjectPlace } from '../shared/navigate'
 import { type SessionRef, sessionKey } from '../shared/thread'
 import { ORBIT_SCHEME, type OrbitLink, parseOrbitUrl } from '../shared/orbitLinks'
 import { stmt } from './store/db'
+
+const ORBIT_PREFIX = `${ORBIT_SCHEME}://`
 
 /**
  * The orbit:// link on a second launch's command line, or null. macOS hands a link to the running app as open-url; a
  * second launch's arguments carry one only when it was started with the link (`open -n`, a script).
  */
-export const linkInArgv = (argv: readonly string[]): string | null => argv.find((arg) => arg.startsWith(`${ORBIT_SCHEME}://`)) ?? null
+export const linkInArgv = (argv: readonly string[]): string | null =>
+  argv.find((arg) => arg.slice(0, ORBIT_PREFIX.length).toLowerCase() === ORBIT_PREFIX) ?? null
 
 function outsideTarget(db: DatabaseSync, link: OrbitLink) {
   return stmt(db, 'SELECT id, state FROM external_sessions WHERE provider = ? AND native_ref = ?').get(link.provider, link.ref) as
@@ -52,7 +55,7 @@ export interface DeepLinkDeps {
 }
 
 /**
- * Opens the sessions orbit:// links name. The newest link's session key waits here until the page takes it: the page
+ * Opens the places orbit:// links name. The newest link's place waits here until the page takes it: the page
  * takes it once its first load is in, and again each time it is told a link arrived, so a link that arrives while the
  * page loads or reloads is not lost and cannot be overwritten by the stored selection. A link that arrives before the
  * app is ready (macOS launching Orbit for it) is resolved at ready(), as the database is not open before then. A link
@@ -83,7 +86,7 @@ export class DeepLinks {
     this.early = []
   }
 
-  /** What waits to be shown (a session key, or a Settings page's place, settingsPlace: showPlace), cleared as it is taken; null when nothing does. */
+  /** The pending session key, Orbit object URL or Settings place, cleared as it is taken. */
   take(): string | null {
     const key = this.pending
     this.pending = null
@@ -117,8 +120,7 @@ export class DeepLinks {
   }
 
   /**
-   * Opens the session a link in an agent's message names (a click inside Orbit). Throws why when it names none Orbit
-   * lists, so the thread shows it, where a link from outside is only logged.
+   * Follows a link from inside Orbit. A failure is reported to the caller so the UI can show it.
    */
   follow(url: string): void {
     if (!this.deps) throw new Error('Orbit is not ready to open sessions yet')
@@ -135,10 +137,15 @@ export class DeepLinks {
     }
   }
 
-  /** Shows the session the link names; why not when it names none Orbit lists, else null. */
+  /** Queues a desktop place. Only session URLs use the session resolver. */
   private navigate(deps: DeepLinkDeps, url: string): string | null {
+    const place = orbitObjectPlace(url)
+    if (place) {
+      this.place(deps, place)
+      return null
+    }
     const link = parseOrbitUrl(url)
-    if (!link) return 'not orbit://session/<provider>/<session id>'
+    if (!link) return 'not orbit://session/<provider>/<session id> or a supported Orbit object'
     const ref = deps.resolve(link)
     if (!ref) return `Orbit lists no ${link.provider} session ${link.ref}`
     this.place(deps, sessionKey(ref))

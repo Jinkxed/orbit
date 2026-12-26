@@ -4,10 +4,17 @@ import { sessionHit } from '../../src/shared/outside'
 import type { SearchResults, SessionHit } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
 import { PATHS } from '../../src/renderer/board/brands'
+import { requestOpenLink } from '../../src/renderer/links/LinkActions'
+import { OpenLink } from '../../src/renderer/openExternal'
 import { SearchBar } from '../../src/renderer/search/Search'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import type { FixtureSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { outsideRow, run } from './helpers'
+
+vi.mock('../../src/renderer/links/LinkActions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/renderer/links/LinkActions')>(),
+  requestOpenLink: vi.fn(),
+}))
 
 // Search lists the newest first, so each row's activity is set: left to outsideRow's default (now, read per row), the two
 // tied or split by whichever millisecond each was built in, and a loaded machine flipped their order.
@@ -522,6 +529,37 @@ describe('Search: sessions', () => {
 })
 
 describe('SearchBar', () => {
+  it('opens pasted Orbit URLs by Enter or pointer, using the existing session opener for session URLs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const search = vi.fn(none)
+    const openLink = vi.fn()
+    const onLand = vi.fn()
+    render(<OpenLink.Provider value={openLink}>
+      <SearchBar today="2026-12-08" onLand={onLand} search={search} onOpenSession={vi.fn()} />
+    </OpenLink.Provider>)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: ' ORBIT://task/local-task ' } })
+    expect(screen.getByRole('option', { name: /Open Orbit link/ })).toHaveTextContent('orbit://task/local-task')
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(search).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(requestOpenLink).toHaveBeenCalledExactlyOnceWith('orbit://task/local-task')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'orbit://session/claude/example-session' } })
+    fireEvent.click(screen.getByRole('option', { name: /Open Orbit link/ }))
+    expect(openLink).toHaveBeenCalledExactlyOnceWith('orbit://session/claude/example-session', null)
+    expect(search).not.toHaveBeenCalled()
+    expect(onLand).not.toHaveBeenCalled()
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'orbit://project/deferred' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(screen.queryByRole('option', { name: /Open Orbit link/ })).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(requestOpenLink).toHaveBeenCalledTimes(1)
+  })
+
   const now = Date.now()
   const hit = (id: string, title: string, minutes: number): SessionHit =>
     sessionHit(outsideRow({ id, title, firstMessage: title, folder: '~/code', lastActivityAt: new Date(now - minutes * 60_000).toISOString() }))

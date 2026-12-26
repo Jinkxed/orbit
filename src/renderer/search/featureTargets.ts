@@ -1,6 +1,6 @@
 import type { CapabilityDestination } from '../../shared/capabilities'
 import type { SettingsSection } from '../settings/SettingsPage'
-import { AGENTS, FOR_YOU, SHIFTS, SITES, type View } from '../views'
+import { AGENTS, FOR_YOU, PLAN, SHIFTS, SITES, type View } from '../views'
 
 type FeatureTarget =
   | { kind: 'view'; view: View; label: string; setup?: SettingsSection }
@@ -11,6 +11,7 @@ type FeatureTarget =
 export function featureTarget(destination: CapabilityDestination): FeatureTarget {
   switch (destination) {
     case 'agents': return { kind: 'view', view: AGENTS, label: 'Agents' }
+    case 'plan': return { kind: 'view', view: PLAN, label: 'Plan' }
     case 'tasks': return { kind: 'view', view: FOR_YOU, label: 'Tasks', setup: 'for-you' }
     case 'sites': return { kind: 'view', view: SITES, label: 'Sites' }
     case 'shift-queue': return { kind: 'view', view: SHIFTS, label: 'Shifts', setup: 'shifts' }

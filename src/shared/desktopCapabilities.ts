@@ -3,6 +3,12 @@ import { MANAGED_TOOLS, START_TOOL } from './sessionToolNames'
 
 /** Reviewed Mac workflows. The renderer decides where to navigate. No action is dispatched by lookup. */
 export const desktopCapabilities = [
+  feature('day-plan', 'Orbit', 'Plan your day', 'calendar meetings focus needs you recent inbox wrap up', 'plan',
+    'Work through meetings, Focus windows and sessions alongside Home.', 'Open Plan. Review a day from a connected session or add a meeting yourself.',
+    'Source access depends on the session. Review drafts before sending.', 'review', ['linked-work', 'shifts']),
+  feature('linked-work', 'Orbit', 'Link related work', 'orbit links backlinks copy attach session group task agent meeting', 'plan',
+    'Connect work across views and follow it in either direction.', 'Use Linked work on an item, then search or paste an Orbit link.',
+    'Links are local to this Mac. Linking never grants access.', 'none', ['day-plan', 'sites']),
   feature('site-pins', 'Orbit', 'Pin published sites', 'pins pinned websites favorites bookmarks shortcuts', 'sites',
     'Keep frequently used sites at the top of Sites and open them from Pins.', 'Click the pin beside a site. Open Pins with ⌘P from any view.',
     'Pins stay on this Mac. Only listed sites with an address can open.', 'none', ['sites']),

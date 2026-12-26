@@ -1,3 +1,4 @@
+import { orbitObjectPlace } from './navigate'
 import { parseOrbitUrl } from './orbitLinks'
 
 /** The URL when `s` parses as an http or https URL, else null. */
@@ -20,17 +21,18 @@ export const LINE_SUFFIX = new RegExp(`:${LINE}$`)
 const BARE_FILE_AT_LINE = new RegExp(`^[^:/]*\\.[^:/]+:${LINE}$`)
 
 /**
- * What a link in an agent's message names: a web page (http, https), a session in Orbit (`orbit://session/...`), a
- * local file (`file:`, absolute or `~/`), a file relative to the message's folder, or nothing Orbit opens (another
- * scheme, an in-page anchor). The renderer decides what shows as a link and main what it opens from this one rule, so a
- * link never shows that main would refuse.
+ * Classifies web URLs, Orbit sessions, other supported Orbit objects, and local or relative file links.
+ * Unsupported schemes and in-page anchors return null.
  */
-export function linkKind(href: string): 'web' | 'session' | 'file' | 'relative' | null {
+export function linkKind(href: string): 'web' | 'session' | 'orbit-object' | 'file' | 'relative' | null {
   const h = href.trim()
   // WHATWG URL parsing strips C0 controls (`\u0000`-`\u001f`) and treats `/` and `\` alike in authority-relative prefixes.
   if (!h || C0_CONTROL.test(h) || h.startsWith('#') || /^[\\/]{2}/.test(h)) return null
   if (httpUrl(h)) return 'web'
-  if (parseOrbitUrl(h)) return 'session'
+  if (/^orbit:/i.test(h)) {
+    if (parseOrbitUrl(h)) return 'session'
+    return orbitObjectPlace(h) ? 'orbit-object' : null
+  }
   // A file on another host (`file://server/a.md`, `file://~/a.md`) is not one Orbit can open.
   if (/^file:/i.test(h)) return localFileUrl(h) ? 'file' : null
   if (SCHEME.test(h) && !BARE_FILE_AT_LINE.test(h)) return null

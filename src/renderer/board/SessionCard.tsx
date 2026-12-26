@@ -3,6 +3,8 @@ import { Button, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } f
 import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers, Pencil } from 'lucide-react'
 import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref, RefObject } from 'react'
+import { parseCardKey } from '../../shared/board'
+import { orbitUrl } from '../../shared/orbitLinks'
 import { costLines } from '../../shared/cost'
 import { activityAt, familyOpens, isLive, rowTitle } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
@@ -11,6 +13,7 @@ import { SESSION_TITLE_MAX } from '../../shared/thread'
 import type { BoardColumn, Placement, SessionFamily } from '../../shared/outside'
 import type { NeedsYouReason, OutsideRow, SessionStep } from '../../shared/types'
 import { PROVIDER_LABEL } from '../composer/send'
+import { LinkActions } from '../links/LinkActions'
 import { MoreMenu, type MenuItem } from '../MenuList'
 import { sameData } from '../state/shareRows'
 import { useAction } from '../state/useAction'
@@ -252,6 +255,7 @@ const CardView = memo(function CardView({
   const { run, busy, error } = useAction()
   // The dot always leads its column and cannot be pinned or marked done.
   const assistant = PROVIDER_TRAITS[row.provider].oneConversation
+  const link = sessionLinkForRow(row)
   const line = rowTitle(row)
   const folders = row.folder ? folderSummary(row.folder, row.extraFolders) : null
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
@@ -322,6 +326,7 @@ const CardView = memo(function CardView({
         )}
         {assistant && unseen && <Tag color="lilac" aria-hidden className={styles.newTag}>New</Tag>}
         <div className={styles.iconActions}>
+          {link && <LinkActions url={link} />}
           {!assistant && (
             <>
               <PinButton title={line} pinned={pinned} disabled={busy} onToggle={() => void run(() => onPin(row.cardKey, !pinned))} />
@@ -598,7 +603,8 @@ export function SessionRow({
   const step = liveTurn(placement, [{ row, placement: ownPlacement }])
   const time = step ? <TurnTimer {...step} /> : formatAgo(at, now)
   const titleButton = useRef<HTMLButtonElement>(null)
-  const hasActions = !!actions || !!sessionExtensions
+  const link = sessionLinkForRow(row)
+  const hasActions = !!actions || !!sessionExtensions || !!link
   const out = app && (
     <HoverTooltip content={`Open in ${app}`} focusable={false} className={hasActions ? undefined : styles.outWrap}>
       <Button hierarchy="ghost" size="xs" iconOnly startIcon={<ArrowUpRight />} aria-label={`Open ${line} in ${app}`} disabled={busy} onClick={() => onOpen(row.id)} />
@@ -630,6 +636,7 @@ export function SessionRow({
           <div className={sideStyles.actions}>
             {out}
             {actions}
+            {link && <LinkActions url={link} />}
             {sessionExtensions && <SessionMenu title={line} titleButton={titleButton} row={row} sessionExtensions={sessionExtensions} disabled={busy} />}
           </div>
         ) : (
@@ -676,6 +683,11 @@ function ReviewRow({ row, reason, onOpen, onApprove }: {
       <ReasonTag reason={reason} row={row} onApprove={onApprove} approvalOnly />
     </div>
   )
+}
+
+function sessionLinkForRow(row: OutsideRow): string | null {
+  const key = parseCardKey(row.cardKey)
+  return key?.kind === 'session' ? orbitUrl({ kind: 'session', provider: key.provider, ref: key.nativeRef }) : null
 }
 
 /** Full cards and compact rows share a menu for actions on this particular session. */

@@ -80,6 +80,28 @@ const rowNames = (name: string) =>
     .map((li) => li.getAttribute('aria-label'))
 
 describe('Agents', () => {
+  it('waits for the detailed list to land on an unconfigured draft when standing agents arrive first', async () => {
+    const pending = deferred<DraftList>()
+    const list = vi.fn(() => pending.promise)
+    const bridge = createFixtureBridge()
+    bridge.portable = { list } as unknown as PortableBridge
+    const onFocused = vi.fn()
+    renderAgents({ bridge, focus: { key: 'local-draft' }, onFocused })
+
+    expect(list).toHaveBeenCalledExactlyOnceWith()
+    expect(onFocused).not.toHaveBeenCalled()
+
+    await act(async () => pending.resolve({
+      drafts: [{
+        id: 'local-draft', revision: 1, updatedAt: ago(0),
+        definition: { schemaVersion: 2, name: 'Review the brief', instructions: 'Review work' },
+      }],
+      problems: [], model: null,
+    }))
+    expect(screen.getByRole('listitem', { name: 'Review the brief' })).toHaveAttribute('data-flash')
+    expect(onFocused).toHaveBeenCalledTimes(1)
+  })
+
   it('skips unchanged running jobs when the shell rebuilds its rows for another session', () => {
     const elapsed = vi.spyOn(jobs, 'formatElapsed')
     const standing = { agents: [], problems: [] }
@@ -837,7 +859,8 @@ describe('the Agents tab in the app', () => {
       expect(list).toHaveBeenLastCalledWith(['1'])
       expect(coverage).not.toHaveBeenCalled()
     } finally { coverage.mockRestore() }
-    fireEvent.click(within(draft).getByRole('button'))
+    expect(within(draft).getByRole('button', { name: 'Linked work' })).toBeInTheDocument()
+    fireEvent.click(within(draft).getByRole('button', { name: /Review draft/ }))
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved changes' } })
     bell()
     fireEvent.click(notices().getByRole('button', { name: /Checks.*Failed/ }))

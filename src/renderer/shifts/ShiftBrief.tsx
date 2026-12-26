@@ -1,6 +1,7 @@
-import { Button, Text } from '@orbit/design-system'
+import { Button, HStack, Text } from '@orbit/design-system'
 import { ArrowLeft } from 'lucide-react'
 import { briefOrder, changesWords, CHECK_WORDS, PHASE_WORDS, type ShiftRun, type ShiftRunItem } from '../../shared/shifts'
+import { LinkActions } from '../links/LinkActions'
 import { folderName } from '../board/folders'
 import { CheckMark, PhaseMark } from './marks'
 import styles from './Shifts.module.css'
@@ -17,9 +18,12 @@ export function ShiftBrief({ run, onBack, onOpenSession }: { run: ShiftRun; onBa
       <Button hierarchy="ghost" size="xs" startIcon={<ArrowLeft />} className={styles.back} onClick={onBack}>
         Shifts
       </Button>
-      <Text variant="heading-h3" as="h1">
-        {briefTitle(run)}
-      </Text>
+      <HStack align="center" gap="gap-sm">
+        <Text variant="heading-h3" as="h1">
+          {briefTitle(run)}
+        </Text>
+        <LinkActions kind="shift" objectKey={run.id} />
+      </HStack>
       <ol className={styles.briefItems} aria-label="Items">
         {briefOrder(run.items).map((item) => (
           <BriefItem key={item.id} item={item} onOpenSession={onOpenSession} />

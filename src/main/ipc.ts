@@ -53,7 +53,9 @@ import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, se
 import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSitePinned, siteLayout, sitePinKeys, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
-import { transaction } from './store/sqlite'
+import { stmt, transaction } from './store/sqlite'
+import { objectUrl, objectKey, linkedWork, linkWork, unlinkWork } from './store/linkedWork'
+import type { NonSessionKind } from '../shared/linkedWork'
 import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
 import { goneFolders, listableExtraFolders, validateExtraFolders } from './extraFolders'
 import { readThemeFiles, setGround } from './themes'
@@ -497,6 +499,22 @@ export function registerIpc(
   void launch?.then(tellRereads, tellRereads)
   // The launch, as a page follows it: answers once `ready` settles, or fails with it.
   handle('orbit:launched', () => {})
+  handle('orbit:links:address', (_e, kind: NonSessionKind, key: string) => objectUrl(db, kind, key))
+  handle('orbit:links:key', (_e, url: string) => objectKey(db, url))
+  handle('orbit:links:list', (_e, url: string) => linkedWork(db, url))
+  handle('orbit:links:change', (_e, from: string, to: string, action: unknown) => {
+    if (action === 'link') return linkWork(db, from, to, 'manual')
+    if (action === 'unlink') return unlinkWork(db, from, to)
+    throw new Error('Unknown link action')
+  })
+  handle('orbit:links:reminders', (_e, ids?: unknown) => {
+    const select = 'SELECT id, message, due_at AS dueAt, task_id AS taskId, link FROM reminders WHERE due_at > ?'
+    const at = Date.now()
+    if (ids === undefined) return stmt(db, select + ' ORDER BY due_at').all(at)
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw new Error('Invalid reminder IDs')
+    const byId = stmt(db, select + ' AND id = ?')
+    return [...new Set(ids)].flatMap(id => byId.all(at, id))
+  })
 
   async function chooseFolder(e: IpcMainInvokeEvent, props: OpenDialogOptions) {
     const win = BrowserWindow.fromWebContents(e.sender)

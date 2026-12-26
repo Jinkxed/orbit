@@ -1,0 +1,113 @@
+.attention {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 800px;
+  min-width: 0;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+
+.tabs {
+  composes: tabs from '../tabs/NavTabs.module.css';
+  gap: clamp(12px, 4cqw, 28px);
+  margin-top: var(--padding-xs);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.tab {
+  composes: tab from '../tabs/NavTabs.module.css';
+  gap: var(--gap-sm);
+  padding-block: var(--padding-sm);
+  white-space: nowrap;
+}
+
+.tabs .tab:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-thick));
+}
+
+.count {
+  color: var(--fg-secondary);
+  background: var(--bg-interactive-tertiary-enabled);
+  border-radius: 99px;
+  padding-inline: var(--padding-xs);
+  min-width: 1.4em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--gap-xs) var(--gap-md);
+  align-items: center;
+  padding-block: var(--padding-sm);
+  border-bottom: var(--border-width-thin) solid var(--border-primary);
+}
+
+.session {
+  display: grid;
+  gap: var(--gap-xs);
+  min-width: 0;
+}
+
+.open {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  min-width: 0;
+  width: fit-content;
+  max-width: 100%;
+  border: none;
+  padding: 0;
+  border-radius: var(--border-radius-sm);
+  background: none;
+  color: var(--fg-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.open:hover .title { text-decoration: underline; text-underline-offset: 2px; }
+.open:focus-visible { outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus); }
+.host { display: inline-flex; color: var(--fg-secondary); }
+.title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.details {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-xs) var(--gap-md);
+  min-width: 0;
+}
+
+.context {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-xs);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.context > svg { flex: none; }
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-xs);
+}
+
+.reply { composes: menuRoot from '../dialog.module.css'; }
+.replyMenu { composes: menu from '../MenuList.module.css'; }
+
+.error { grid-column: 1 / -1; }
+.empty { padding-block: var(--padding-xl); }
+
+@container (width < 400px) {
+  .row { grid-template-columns: minmax(0, 1fr); }
+  .actions { justify-content: flex-end; }
+}

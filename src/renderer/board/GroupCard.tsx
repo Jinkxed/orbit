@@ -11,6 +11,7 @@ import type { SessionFamily } from '../../shared/outside'
 import { formatAgo } from '../../shared/status'
 import type { OutsideRow } from '../../shared/types'
 import { COLUMN_LOOK, placementLook } from './look'
+import { LinkActions } from '../links/LinkActions'
 import { useAction } from '../state/useAction'
 import { useInlineEdit } from '../state/useInlineEdit'
 import type { BoardActions } from './Board'
@@ -110,6 +111,7 @@ export function GroupCard({
           {live && <TurnTimer {...live} />}
         </Text>
         <div className={styles.iconActions}>
+          <LinkActions kind="group" objectKey={`session:${group.id}`} />
           <PinButton title={label} pinned={pinned} disabled={busy} onToggle={() => void run(() => board.pin(card.key, !pinned))} />
           <HoverTooltip content="Ungroup" focusable={false}>
             <Button
