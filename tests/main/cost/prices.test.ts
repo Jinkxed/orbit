@@ -10,6 +10,23 @@ const bucket = (model: string, tokens: Partial<Tokens>, variant = ''): UsageBuck
 const usd = (value: number | null): number | null => (value === null ? null : Math.round(value * 10_000) / 10_000)
 
 describe('Anthropic prices', () => {
+  it.each([
+    ['claude-opus-5-6', 0.024, 0.054],
+    ['claude-sonnet-5-6', 0.012, 0.027],
+  ] as const)('includes %s in session estimates and prices both cache durations and reads', (model, standard, cached) => {
+    const usage = bucket(model, { input: 1_000, output: 1_000 })
+    const cost = sessionCost([{ provider: 'claude', bucket: usage }])
+    expect(cost.unpriced).toEqual([])
+    expect(usd(cost.usd)).toBe(standard)
+    const cache = bucket(model, { cacheWrite5m: 2_000, cacheWrite1h: 3_000, cacheRead: 100_000 })
+    expect(usd(priceBucket('claude', cache))).toBe(cached)
+  })
+
+  it('prices fast mode for Opus 5.6 and leaves unsupported Sonnet 5.6 fast usage unpriced', () => {
+    expect(usd(priceBucket('claude', bucket('claude-opus-5.6[1m]', { input: M, output: M }, 'fast')))).toBe(48)
+    expect(priceBucket('claude', bucket('claude-sonnet-5-6', { input: M }, 'fast'))).toBeNull()
+  })
+
   it('prices each token category of Claude Opus 5.5 at its own rate', () => {
     expect(usd(priceBucket('claude', bucket('claude-opus-5-5', { cacheWrite1h: M })))).toBe(8)
     expect(usd(priceBucket('claude', bucket('claude-opus-5-5', { cacheWrite5m: M })))).toBe(5)

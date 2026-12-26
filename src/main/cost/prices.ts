@@ -3,7 +3,7 @@
  * list prices for each provider's API, standard tier: what the same work would have cost there, not what a
  * subscription billed.
  *
- * Sources, all read on 2026-12-04:
+ * Sources read on 2026-12-04. Opus and Sonnet 5.6 rates checked on 2026-12-26.
  * - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (base, cache writes and reads; fast mode at 2x
  *   every token rate, cache writes and reads included, on the models that have it; US-only inference at 1.1x of every
  *   token category; web search at $10 per 1,000 searches).
@@ -80,6 +80,8 @@ const openai = (input: number, read: number, output: number, longInput: number, 
 /** A Google row: input, cached input (a cache read), output; no cache write tier. */
 const google = (input: number, read: number, output: number): ModelPrice => ({ base: rates(input, null, null, read, output) })
 
+const OPUS_5_5_AND_5_6 = anthropic(4, 5, 8, 0.2, 20, { fast: FAST })
+const SONNET_5_5_AND_5_6 = anthropic(2, 2.5, 4, 0.1, 10)
 const OPUS_4 = anthropic(5, 6.25, 10, 0.5, 25)
 const SONNET_4 = anthropic(3, 3.75, 6, 0.3, 15)
 
@@ -89,13 +91,15 @@ const PRICES: Record<CliProvider, Record<string, ModelPrice>> = {
     'claude-fable-5-2': anthropic(8, 10, 16, 0.2, 40, { fast: FAST }),
     'claude-fable-5-1': anthropic(10, 12.5, 20, 0.25, 50),
     'claude-fable-5': anthropic(10, 12.5, 20, 1, 50),
-    'claude-opus-5-5': anthropic(4, 5, 8, 0.2, 20, { fast: FAST }),
+    'claude-opus-5-6': OPUS_5_5_AND_5_6,
+    'claude-opus-5-5': OPUS_5_5_AND_5_6,
     'claude-opus-5': anthropic(5, 6.25, 10, 0.5, 25, { fast: FAST }),
     'claude-opus-4-8': OPUS_4,
     'claude-opus-4-7': OPUS_4,
     'claude-opus-4-6': OPUS_4,
     'claude-opus-4-5': OPUS_4,
-    'claude-sonnet-5-5': anthropic(2, 2.5, 4, 0.1, 10),
+    'claude-sonnet-5-6': SONNET_5_5_AND_5_6,
+    'claude-sonnet-5-5': SONNET_5_5_AND_5_6,
     'claude-sonnet-5': anthropic(2, 2.5, 4, 0.2, 10),
     'claude-sonnet-4-6': SONNET_4,
     'claude-sonnet-4-5': SONNET_4,
