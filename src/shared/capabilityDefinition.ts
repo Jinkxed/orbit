@@ -1,6 +1,6 @@
 export type CapabilityDestination =
   | 'plan' | 'agents' | 'tasks' | 'sites' | 'shift-queue' | 'session-terminal'
-  | 'general' | 'behavior' | 'mobile' | 'appearance' | 'voice' | 'providers' | 'approvals' | 'tracker'
+  | 'general' | 'behavior' | 'mobile' | 'appearance' | 'voice' | 'providers' | 'approvals'
   | 'delegation' | 'for-you' | 'shifts' | 'plugins' | 'experimental' | 'export' | 'releases'
 type Owner = 'Orbit' | 'Orbit tool' | 'Orbit plugin' | 'Provider' | 'Local skill'
 export type Approval = 'none' | 'scope' | 'review'

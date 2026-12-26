@@ -33,7 +33,8 @@ describe('reviewing preferences in a session', () => {
     confirm.mockImplementation(async detail => {
       expect(detail).toContain('Ticket completion → Close once verified')
       expect(detail).toContain('Delegation → Balanced')
-      expect(detail).toContain('This changes no access grants')
+      expect(detail).toContain('All sessions can create, update, comment on, complete and delete tickets')
+      expect(detail).toContain('share conversation content')
       expect(getSetting(db, 'tickets.completion')).toBeNull()
       expect(changed).not.toHaveBeenCalled()
       return true

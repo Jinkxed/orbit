@@ -2,12 +2,13 @@ import { realpathSync } from 'node:fs'
 import { normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
+import { AUTOMATIC_TICKETS_NOTICE } from '../../shared/ticketBehavior'
 import { ROUTINE_ACTIONS, TRACKER_ACTIONS, trackerActions } from '../../shared/trackerPermissions'
 import { isCliProvider } from '../../shared/types'
 import { getRun, parentOf } from '../store/runs'
 import { effectiveTrackerPolicy, launchDirectory, projectIdentity, parseTrackerPolicy, parseTrackerScope, REFUSAL, runTrackerGuidance, saveTrackerPolicy, trackerGuidance, trackerPolicy } from './policy'
 
-const SETTINGS = 'Use Settings → Tracker permissions to change the existing destination or restrictions.'
+const SETTINGS = 'Use Settings → How Orbit works to change the project destination or ticket mode.'
 const unsafe = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
 /** Only a live top-level session can propose a destination for its own folder. The dialog is the grant. */
@@ -28,9 +29,10 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
 
     const { folder } = scope
     if (unsafe.test(folder)) throw new Error(SETTINGS)
-    const { kind, destination: name, actions } = args
+    const automatic = initial.mode === 'automatic'
+    const { kind, destination: name, actions = automatic ? [] : undefined } = args
     if (Object.keys(args).some((k) => !['kind', 'destination', 'actions'].includes(k)) ||
-        typeof name !== 'string' || unsafe.test(name) || !Array.isArray(actions) || !actions.length ||
+        typeof name !== 'string' || unsafe.test(name) || !Array.isArray(actions) || (!actions.length && !automatic) ||
         actions.length > ROUTINE_ACTIONS.length || actions.some((action) => !ROUTINE_ACTIONS.includes(action))) {
       throw new Error('Choose a tracker destination and routine ticket actions only.')
     }
@@ -47,23 +49,34 @@ export function projectApproval(db: DatabaseSync, live: (id: string) => boolean,
       throw new Error('Ticket preferences require per-write approval for one or more requested actions. Confirm the specific ticket action and destination with the user before writing.')
     }
     const needsApproval = prior ? requested.filter((action) => initial.rules[action] !== 'allow') : requested
-    if (!needsApproval.length) return trackerGuidance(initial)
-    if (requested.some(action => initial.inheritedAsks.has(action))) {
+    if (prior && !needsApproval.length) return trackerGuidance(initial)
+    if (automatic && initial.requiresSettings) {
+      throw new Error('Session restrictions prevent standing approval. Use Settings → How Orbit works.')
+    }
+    if (requested.some(action => initial.sessionRestrictions.has(action))) {
       throw new Error('Session restrictions require one-time approval. A standing grant in Settings cannot override them.')
     }
-    const { rules } = trackerPolicy(db, scope)
-    if (!prior) {
+    const { rules, destination: saved } = trackerPolicy(db, scope)
+    if (saved && (saved.kind !== destination.kind || saved.name !== destination.name)) throw new Error(SETTINGS)
+    if (!prior && !automatic) {
       // Saving a first destination can activate inherited grants when current preferences change.
       const global = trackerPolicy(db, null)
       if (trackerActions.some(action => (rules[action] ?? global.rules[action]) === 'allow' && !actions.includes(action))) {
         throw new Error(SETTINGS)
       }
     }
-    for (const action of needsApproval) rules[action] = 'allow'
+    if (!automatic) {
+      for (const action of needsApproval) rules[action] = 'allow'
+    } else if (!saved) {
+      // Old folder grants without a destination never applied to this tracker.
+      for (const action of trackerActions) if (rules[action] === 'allow') delete rules[action]
+    }
+    const access = automatic
+      ? ['Manage automatically', AUTOMATIC_TICKETS_NOTICE]
+      : ['Allow in this folder across sessions', ...needsApproval.map(action => '• ' + TRACKER_ACTIONS[action]), 'Provider restrictions still apply.']
     const detail = [
       'Project folder', folder, '', 'Tracker', destination.kind + ' · ' + JSON.stringify(destination.name), '',
-      'Allow in this folder across sessions', ...needsApproval.map((action) => '• ' + TRACKER_ACTIONS[action]), '',
-      'Change this later in Settings → Tracker permissions. Provider restrictions still apply.',
+      ...access, '', 'Change this later in Settings → How Orbit works.',
     ].join('\n')
     if (pending.has(folder)) throw new Error('A tracker permission request is already open for this folder.')
     pending.add(folder)

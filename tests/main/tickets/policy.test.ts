@@ -14,7 +14,7 @@ import type { SessionRef } from '../../../src/main/store/scans'
 import { setSetting } from '../../../src/main/store/settings'
 import { projectApproval } from '../../../src/main/tickets/projectApproval'
 import { trackerWrite } from '../../../src/main/tickets/trackerWrite'
-import { saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
+import { connectorRestriction, editableTrackerPolicy, projectIdentity, saveEditedPolicy, codexTrackerGuidance, runTrackerGuidance, trackerPolicy, effectiveTrackerPolicy, parseTrackerPolicy, parseTrackerScope, recordTrackerRefusal, saveTrackerPolicy, trackerGuidance } from '../../../src/main/tickets/policy'
 import { answerMcp } from '../../../src/main/sessionTools/mcp'
 
 const FOLDER = realpathSync(mkdtempSync(join(tmpdir(), 'orbit-tracker-')))
@@ -60,7 +60,7 @@ describe('Tracker policy', () => {
     saveTrackerPolicy(db, null, { rules: { close: 'allow' } })
     setSetting(db, 'tickets.completion', 'open')
     const guidance = runTrackerGuidance(db, run.id)
-    expect(guidance).toContain('Settings → Tracker permissions')
+    expect(guidance).toContain('Settings → How Orbit works')
     expect(guidance).not.toContain('request_project_tracker_approval')
   })
 
@@ -193,7 +193,7 @@ describe('Tracker policy', () => {
   it('keeps automatic restrictions across destination edits until the user changes that action', () => {
     const legacy = { rules: { close: 'allow' }, destination: { ...project.destination, linear: { team: randomUUID() } } }
     db.prepare('INSERT INTO tracker_policies VALUES (?, ?, ?)').run('folder:' + FOLDER, JSON.stringify(legacy), 'old')
-    const prior = trackerPolicy(db, scope)
+    const prior = editableTrackerPolicy(db, scope)
     saveEditedPolicy(db, scope, { ...prior, destination: { kind: 'Linear', name: 'New team' } }, prior)
     saveTrackerPolicy(db, null, { rules: { close: 'deny' } })
     const hidden = trackerPolicy(db, scope)
@@ -375,6 +375,17 @@ describe('Standing project approval', () => {
     expect(runTrackerGuidance(db, linked.id)).toContain('DENY: Create tickets')
   })
 
+  it('matches a custom tracker refusal through an ordinary parent path before destination confirmation', () => {
+    const child = join(FOLDER, 'custom-tracker')
+    mkdirSync(child)
+    saveTrackerPolicy(db, scope, { rules: {}, destination: { kind: 'Other', name: 'Demo Board' } })
+    setSetting(db, 'tickets.mode', 'automatic')
+    const other = { provider: 'codex', nativeRef: 'custom' } as const
+    const active = fixtureRun(other, child + '/..')
+    recordTrackerRefusal(db, other.provider, other.nativeRef)
+    expect(connectorRestriction(db, other, active.id)?.blocks('demo-board', 'add_record')).toBe(true)
+  })
+
   it('rejects a stale Settings save and accepts an edit to the newly approved policy', async () => {
     const stale = trackerPolicy(db, scope)
     await projectApproval(db, () => true, allow)(run.id, args)
@@ -436,7 +447,11 @@ describe('Standing project approval', () => {
     const fresh = fixtureRun({ provider: 'codex', nativeRef: 'new-session' })
     await projectApproval(db, () => true, allow)(fresh.id, { ...args, destination: 'Demo team', actions: ['create'] })
     expect(runTrackerGuidance(db, run.id)).toContain('ALLOW: Complete tickets.')
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(runTrackerGuidance(db, run.id)).toContain('ALLOW: Complete tickets.')
+    expect(runTrackerGuidance(db, run.id)).toContain('Start a new session for automatic access')
     expect(runTrackerGuidance(db, run.id)).toContain('ASK: Create tickets')
+    setSetting(db, 'tickets.mode', 'inherit')
     const saved = trackerPolicy(db, scope)
     saveEditedPolicy(db, scope, { ...saved, rules: { ...saved.rules, close: 'ask' } }, saved)
     await projectApproval(db, () => true, allow)(fresh.id, { ...args, destination: 'Demo team' })
@@ -491,18 +506,154 @@ describe('Ticket workflow preferences', () => {
     expect(runTrackerGuidance(db, run.id)).toBe(guidance)
   })
 
-  it.each([
-    ['automatic', 'Handle routine ticket work'],
-    ['requested', 'only when the user explicitly requests the ticket action'],
-  ] as const)('adds %s guidance without granting access or changing completion defaults', (mode, guidance) => {
-    saveTrackerPolicy(db, scope, { ...project, rules: { create: 'allow', update: 'deny', close: 'allow' } })
-    saveTrackerPolicy(db, OWN, { rules: { close: 'ask' } })
+  const allAllowed = { create: 'allow', update: 'allow', comment: 'allow', close: 'allow', conversation: 'allow', delete: 'allow' }
+  const allActions = 'ALLOW: Create tickets, Update tickets, Comment on tickets, Complete tickets, Share conversation content, Delete tickets.'
+
+  it('uses one automatic choice across existing, new and side sessions without overwriting saved project rules', () => {
+    const saved = { ...project, rules: { create: 'ask', update: 'deny' } } as const
+    saveTrackerPolicy(db, scope, saved, projectIdentity(FOLDER)!)
+    saveTrackerPolicy(db, null, { rules: { delete: 'deny' } })
     const prior = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
-    setSetting(db, 'tickets.mode', mode)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const second = fixtureRun({ provider: 'codex', nativeRef: 'next' })
+    const child = fixtureRun({ provider: 'gemini', nativeRef: 'worker' }, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    for (const id of [run.id, second.id, child.id]) {
+      expect(runTrackerGuidance(db, id)).toContain(allActions)
+      expect(runTrackerGuidance(db, id)).toContain('verify it shipped')
+    }
+    expect(codexTrackerGuidance(db, 'next', second.id)).toContain(allActions)
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toEqual(allAllowed)
+    expect(trackerPolicy(db, scope)).toEqual(saved)
+    setSetting(db, 'tickets.mode', 'requested')
     expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toEqual(prior.rules)
-    expect(runTrackerGuidance(db, run.id)).toContain(guidance)
+    expect(runTrackerGuidance(db, run.id)).toContain('only when the user explicitly requests the ticket action')
     expect(runTrackerGuidance(db, run.id)).not.toContain('associated with this work')
+  })
+
+  it('confirms a missing destination once, discloses all six actions and persists no automatic grants', async () => {
+    setSetting(db, 'tickets.mode', 'automatic')
+    const confirm = vi.fn<Parameters<typeof projectApproval>[2]>(async () => true)
+    const request = projectApproval(db, () => true, confirm)
+    const args = { kind: 'Linear', destination: 'Demo team', actions: ['create'] }
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+    expect(runTrackerGuidance(db, run.id)).toContain('confirm the project destination')
+    expect(await request(run.id, args)).toContain(allActions)
+    expect(confirm.mock.calls[0]![0]).toContain('delete tickets')
+    expect(confirm.mock.calls[0]![0]).toContain('share conversation content')
+    expect(trackerPolicy(db, scope)).toEqual({ destination: project.destination, rules: {} })
+    expect(await request(run.id, { ...args, actions: ['update', 'close'] })).toContain(allActions)
+    expect(confirm).toHaveBeenCalledTimes(1)
     expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).not.toContain('ALLOW:')
+    setSetting(db, 'tickets.mode', 'inherit')
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+  })
+
+  it('keeps explicit session restrictions, completion preferences and provider refusals in automatic mode', () => {
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    saveTrackerPolicy(db, OWN, { rules: { create: 'ask', delete: 'deny' } })
+    const side = { provider: 'gemini', nativeRef: 'side' } as const
+    const child = fixtureRun(side, FOLDER, sessionRefKey(OWN.provider, OWN.nativeRef))
+    for (const [choice, close] of [['ask', 'ask'], ['open', 'deny'], ['verified', 'allow']] as const) {
+      setSetting(db, 'tickets.completion', choice)
+      expect(effectiveTrackerPolicy(db, FOLDER, side, child.id).rules).toEqual({ ...allAllowed, create: 'ask', delete: 'deny', close })
+    }
+    recordTrackerRefusal(db, OWN.provider, OWN.nativeRef)
+    expect(runTrackerGuidance(db, child.id)).toContain('stop the tracker operation')
+    expect(runTrackerGuidance(db, child.id)).not.toContain('ALLOW:')
+  })
+
+  it('does not expand access for an unverified launch at an older destination without a directory identity', () => {
+    saveTrackerPolicy(db, scope, { rules: {}, destination: project.destination })
+    setSetting(db, 'tickets.mode', 'automatic')
+    db.prepare('UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(run.id)
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+    expect(runTrackerGuidance(db, run.id)).not.toContain('Demo team')
+  })
+
+  it('requires confirmation before giving a replacement folder automatic access to an older path-only destination', async () => {
+    const folder = join(FOLDER, 'legacy-automatic')
+    mkdirSync(folder)
+    saveTrackerPolicy(db, { folder }, project)
+    renameSync(folder, folder + '-old')
+    mkdirSync(folder)
+    const fresh = fixtureRun({ ...OWN, nativeRef: 'legacy-replacement' }, folder)
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(runTrackerGuidance(db, fresh.id)).not.toContain('ALLOW:')
+    const confirm = vi.fn(async () => true)
+    await expect(projectApproval(db, () => true, confirm)(fresh.id, { kind: 'Jira', destination: 'Other' })).rejects.toThrow('Settings')
+    expect(confirm).not.toHaveBeenCalled()
+    const original = editableTrackerPolicy(db, { folder })
+    expect(original).toMatchObject({ confirmDestination: true })
+    saveEditedPolicy(db, { folder }, original, original)
+    expect(editableTrackerPolicy(db, { folder })).toMatchObject({ ...project, confirmDestination: false })
+    expect(runTrackerGuidance(db, fresh.id)).toContain(allActions)
+  })
+
+  it('rejects a stale confirmation when the selected folder is replaced while Settings is open', () => {
+    const folder = join(FOLDER, 'stale-confirmation')
+    mkdirSync(folder)
+    saveTrackerPolicy(db, { folder }, project)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const original = editableTrackerPolicy(db, { folder })
+    renameSync(folder, folder + '-old')
+    mkdirSync(folder)
+    expect(() => saveEditedPolicy(db, { folder }, original, original)).toThrow('folder changed')
+    expect(runTrackerGuidance(db, fixtureRun({ ...OWN, nativeRef: 'stale' }, folder).id)).not.toContain('ALLOW:')
+  })
+
+  it('does not activate old global grants when saving a new destination under project rules', () => {
+    saveTrackerPolicy(db, null, { rules: { create: 'allow', delete: 'allow' } })
+    saveEditedPolicy(db, scope, { destination: project.destination, rules: {} }, editableTrackerPolicy(db, scope))
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toMatchObject({ create: 'ask', delete: 'deny' })
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+  })
+
+  it('can confirm just a destination without activating dormant folder or global grants after automatic mode ends', async () => {
+    setSetting(db, 'tickets.mode', 'automatic')
+    saveTrackerPolicy(db, null, { rules: { delete: 'allow' } })
+    saveTrackerPolicy(db, scope, { rules: { conversation: 'allow' } })
+    saveTrackerPolicy(db, OWN, { rules: { create: 'deny', update: 'deny', close: 'deny', comment: 'deny' } })
+    const confirm = vi.fn(async () => true)
+    const request = projectApproval(db, () => true, confirm)
+    const args = { kind: 'Linear', destination: 'Demo team' }
+    expect(await request(run.id, args)).toContain('ALLOW: Share conversation content, Delete tickets.')
+    expect(await request(run.id, args)).toContain('DENY: Create tickets, Update tickets, Comment on tickets, Complete tickets.')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    setSetting(db, 'tickets.mode', 'inherit')
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+    await expect(request(run.id, args)).rejects.toThrow('routine ticket actions')
+  })
+
+  it('asks about sharing and deletion after leaving automatic even with old grants', () => {
+    saveTrackerPolicy(db, scope, { rules: { conversation: 'allow', delete: 'allow' }, destination: project.destination }, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    expect(runTrackerGuidance(db, run.id)).toContain(allActions)
+    setSetting(db, 'tickets.mode', 'ask')
+    expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toMatchObject({ conversation: 'ask', delete: 'ask' })
+    expect(runTrackerGuidance(db, run.id)).not.toContain('ALLOW:')
+  })
+
+  it('binds a destination saved in Settings to the original folder and a verified launch', () => {
+    const folder = join(FOLDER, 'automatic')
+    mkdirSync(folder)
+    const current = fixtureRun({ ...OWN, nativeRef: 'current' }, folder)
+    setSetting(db, 'tickets.mode', 'automatic')
+    saveEditedPolicy(db, { folder }, { destination: project.destination, rules: {} }, editableTrackerPolicy(db, { folder }))
+    expect(runTrackerGuidance(db, current.id)).toContain(allActions)
+    db.prepare('UPDATE tracker_run_folders SET directory = NULL WHERE run_id = ?').run(current.id)
+    const invalidated = runTrackerGuidance(db, current.id)
+    expect(invalidated).toContain('Start a new session for automatic access')
+    expect(invalidated).not.toContain('request_project_tracker_approval')
+    expect(invalidated).not.toContain('ALLOW:')
+    db.prepare('DELETE FROM tracker_run_folders WHERE run_id = ?').run(current.id)
+    expect(runTrackerGuidance(db, current.id)).not.toContain('ALLOW:')
+    renameSync(folder, folder + '-old')
+    mkdirSync(folder)
+    const replacement = fixtureRun({ ...OWN, nativeRef: 'replacement' }, folder)
+    expect(runTrackerGuidance(db, replacement.id)).not.toContain('ALLOW:')
+    expect(runTrackerGuidance(db, replacement.id)).not.toContain('Demo team')
+    expect(runTrackerGuidance(db, replacement.id)).toContain('request_project_tracker_approval')
   })
 
   it('requires approval per write in ask mode while preserving standing decisions for later', () => {
@@ -511,10 +662,10 @@ describe('Ticket workflow preferences', () => {
     const policy = effectiveTrackerPolicy(db, FOLDER, OWN, run.id)
     expect(policy.rules).toEqual({ create: 'ask', update: 'ask', comment: 'deny', close: 'ask', conversation: 'deny', delete: 'deny' })
     expect(policy.standingRules).toMatchObject({ create: 'allow', comment: 'deny', close: 'allow' })
-    expect(policy.perWriteApproval).toEqual(['create', 'update', 'comment', 'close'])
-    expect(runTrackerGuidance(db, run.id)).toContain('explicit approval before each routine ticket write')
+    expect(policy.perWriteApproval).toEqual(['create', 'update', 'comment', 'close', 'conversation', 'delete'])
+    expect(runTrackerGuidance(db, run.id)).toContain('explicit approval before each ticket write or disclosure')
     expect(trackerGuidance(effectiveTrackerPolicy(db, '/different/project', null))).not.toContain('request_project_tracker_approval')
-    setSetting(db, 'tickets.mode', 'automatic')
+    setSetting(db, 'tickets.mode', 'inherit')
     expect(effectiveTrackerPolicy(db, FOLDER, OWN, run.id).rules).toEqual(policy.standingRules)
   })
 

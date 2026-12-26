@@ -15,7 +15,7 @@ export type { Capability, CapabilityDestination } from './capabilityDefinition'
 const tool = 'Orbit tool'
 const running = 'An active Orbit session with the tool listed.'
 const agent = 'Choose a local project folder and a model in Agents.'
-const tracker = 'Check Tracker permissions and the current destination first.'
+const tracker = 'Check ticket permissions and the current destination first.'
 const refusal = 'A provider refusal stops the operation. Never change accounts or retry elsewhere.'
 
 /** Only reviewed public metadata. Never interpolate provider, plugin, account or session text here. */
@@ -72,12 +72,12 @@ export const CAPABILITIES = [
     'Only the affected agent is eligible. Requires composer approval and never retries the failed run.', 'review', ['managed-failure', MANAGED_TOOLS.verify]),
   feature(PREFERENCES_TOOL, tool, 'How Orbit works', 'configure change settings preferences onboarding defaults behavior automatically close tickets delegation notifications schedule', 'behavior',
     'Describe your preferences in a session and review the changes on this Mac.', 'Ask in the Mac composer in a top-level session or open Settings → How Orbit works.',
-    'Requires confirmation on this Mac. Tracker permissions are separate.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL]),
-  feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket', 'tracker',
+    'Requires confirmation on this Mac. Automatic ticket management allows all six actions, including sharing conversation content and deleting tickets.', 'review', ['delegation-settings', 'task-preferences', 'shift-schedule', TRACKER_POLICY_TOOL], 2),
+  feature(TRACKER_POLICY_TOOL, tool, 'Check tracker permissions', 'tracker restrictions destination policy ticket', 'behavior',
     'Read ticket handling and completion preferences and restrictions before working with a tracker, including guidance on optional Linear issue estimates.',
-    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 5),
-  feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'tracker',
-    'Ask once for routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL]),
+    running, refusal, 'none', [PROJECT_APPROVAL_TOOL, PREFERENCES_TOOL], 6),
+  feature(PROJECT_APPROVAL_TOOL, tool, 'Review project tracker access', 'routine issues permissions approval', 'behavior',
+    'Confirm the project destination in automatic mode or request routine project permissions when needed.', tracker, refusal, 'review', [TRACKER_POLICY_TOOL], 2),
   feature(UPDATE_STATUS_TOOL, tool, 'Check the installed version', 'running release version update status', 'general',
     'Read the current Orbit update status.', running, 'A staged update needs a restart.', 'none', [UPDATE_CHECK_TOOL]),
   feature(UPDATE_CHECK_TOOL, tool, 'Look for an update', 'check new releases download update', 'general',

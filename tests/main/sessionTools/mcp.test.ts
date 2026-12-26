@@ -175,6 +175,15 @@ describe('the orbit MCP server', () => {
     }
   })
 
+  it('offers a destination-only confirmation for automatic management', async () => {
+    const tools = boundHandlers()
+    const listing = await ask(listTools, tools) as { result: { tools: { name: string; inputSchema: { required: string[] } }[] } }
+    expect(listing.result.tools.find(tool => tool.name === PROJECT_APPROVAL_TOOL)?.inputSchema.required).toEqual(['kind', 'destination'])
+    const args = { kind: 'Jira', destination: 'Fixture team' }
+    await ask(callTool(PROJECT_APPROVAL_TOOL, args), tools)
+    expect(tools.projectApproval).toHaveBeenCalledExactlyOnceWith('run-1', args, undefined)
+  })
+
   it('forwards tracker approval arguments, caller and signal to the approval handler', async () => {
     const tools = boundHandlers()
     const signal = new AbortController().signal

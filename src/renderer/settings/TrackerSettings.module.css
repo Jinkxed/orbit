@@ -1,13 +1,31 @@
+.project {
+  border-top: var(--border-width-thin) solid var(--border-primary);
+  margin-top: var(--padding-md);
+  padding-top: var(--padding-sm);
+}
+
 .path {
+  display: block;
   overflow-wrap: anywhere;
+}
+
+.form {
+  display: grid;
+  gap: var(--gap-sm);
+}
+
+.destination {
+  display: grid;
+  gap: var(--gap-xs);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--gap-sm);
 }
 
 .dialog {
   width: min(540px, calc(100vw - 2 * var(--padding-2xl)));
-}
-
-.dialogBody {
-  position: relative;
-  max-height: calc(100dvh - 4 * var(--padding-2xl));
-  overflow: auto;
+  overflow-wrap: anywhere;
 }

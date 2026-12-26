@@ -87,15 +87,17 @@ Open **Settings → How Orbit works** to revisit the choices from setup. For a n
 
 In a top-level session on the Mac, ask in your own words. For example, “Suggest changes to my tasks, turn off suggested replies and let me know when work finishes.” You can also set work hours, Night shift days and times, and whether new sessions open immediately. Orbit shows the proposed settings for this Mac. Choose **Save preferences** to apply them or **Cancel** to leave them unchanged. If a setting changes during review, ask again with the latest choices. A request to bring outside approvals into Orbit has a separate review for each provider because it changes that provider’s hook file.
 
-For tracked work, try “Close tickets once you’ve verified the work is complete.” **Close once verified** directs the agent to check the work, ship when required, and verify the ticket status after closing. Ending a turn or marking a card done does not itself close a ticket. **Ask first**, **Only when I ask** and **Off** still restrict ticket actions. Grant standing access separately for the intended project.
+For tracked work, try “Close tickets once you’ve verified the work is complete.” **Close once verified** directs the agent to check the work, ship when required, and verify the ticket status after closing. Ending a turn or marking a card done does not itself close a ticket. **Ask first**, **Only when I ask** and **Off** still restrict ticket actions.
 
 ## Set ticket permissions
 
 A session uses its provider’s connector to work with Linear and other trackers. Check the account, workspace and required operation in that provider. Orbit can link a recognized ticket to a session card without granting access to the tracker. The optional Linear plugin has its own setup.
 
-In **Settings › Tracker permissions**, choose global defaults and name the destination for a project folder. Routine writes default to Ask. Conversation sharing and deletion default to Deny. Use the shield beside a session’s title to require approval or deny an action for that session and its children.
+In **Settings → How Orbit works → Project tickets**, set **External tickets** to **Manage automatically** to allow all sessions to create, update, comment on, complete and delete tickets, and share conversation content with each project’s configured tracker. This also applies if you already had **Manage automatically** selected. **Ticket completion** defaults to **Close once verified** in this mode. You can still choose **Ask before closing** or **Leave open**.
 
-A top-level session can request standing permission for routine actions. **Allow for Project** saves the selected actions for future sessions in that exact folder, including scheduled runs. A replaced folder needs new approval. The provider still checks its own permissions. If it refuses an operation, stop. Project approval cannot clear the refusal.
+Use **Choose project folder** to set or change a folder’s tracker and destination. A top-level session can also ask you to confirm a missing destination once. If an older destination was saved by path alone, choose **Confirm destination** to verify the folder before automatic access starts. Automatic access applies only to that destination and ends when you switch modes. **Follow project rules** uses saved approvals. Without them, routine actions require approval and sharing conversation content and deletion are denied.
+
+Use the shield beside a session’s title to restrict that session and its children. A replaced folder needs new approval. The provider still checks its own permissions. If it refuses an operation, stop. Project approval cannot clear the refusal.
 
 Orbit no longer uses a Linear API key or posts cost estimates to tickets. Review any permissions previously tied to a native team or account before using the provider connector. If you issued a key solely for the old integration, you can revoke it in Linear.
 

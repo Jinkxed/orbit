@@ -27,6 +27,10 @@ export type TrackerDestination = { kind: typeof TRACKER_KINDS[number]; name: str
 export interface TrackerPolicy {
   rules: TrackerRules
   destination?: TrackerDestination
+  /** Settings checks the selected folder again before saving. */
+  directory?: string | null
+  /** Read-only Settings hint for older destinations without a verified folder. */
+  confirmDestination?: boolean
 }
 
 export const isTrackerDecision = (value: unknown): value is TrackerDecision =>

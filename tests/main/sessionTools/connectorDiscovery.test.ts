@@ -1,6 +1,7 @@
 import { StatementSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openDb } from '../../../src/main/store/db'
+import { setSetting } from '../../../src/main/store/settings'
 import { createRun } from '../../../src/main/store/runs'
 import { recordTrackerRefusal, saveTrackerPolicy } from '../../../src/main/tickets/policy'
 import { discoverConnectors, type ConnectorSource } from '../../../src/main/sessionTools/connectorDiscovery'
@@ -109,6 +110,9 @@ it('honors an inherited refusal before and during a lookup without suggesting an
   for (const [service, operation] of [['Asana', 'create_task'], ['demo-board', 'add_record'], ['Custom', 'create_ticket']]) {
     expect(JSON.parse(await discoverConnectors(db, child, { service, operation }, source)).access).toBe('denied')
   }
+  expect(source).toHaveBeenCalledTimes(1)
+  setSetting(db, 'tickets.mode', 'automatic')
+  expect(JSON.parse(await discoverConnectors(db, child, { service: 'demo-board', operation: 'add_record' }, source)).access).toBe('denied')
   expect(source).toHaveBeenCalledTimes(1)
   for (const operation of ['list_branches', 'list_pull_request_review_comments', 'add_comment_to_pending_review', 'pull_request.add_comment', 'pull_request__add_comment']) {
     const code = await discoverConnectors(db, child, { service: 'GitHub', operation }, async () => [

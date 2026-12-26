@@ -524,7 +524,7 @@ const TOOLS = [
     description: 'When asked to change how Orbit works on this Mac, send all requested changes together as named arguments. ' +
       'Include at least one setting, e.g. {"delegation":"balanced","replies":"off"}. Omit settings the user did not request. ' +
       'Use a direct Mac composer turn in a top-level session. Orbit asks for confirmation before saving. Never retry a declined change. ' +
-      'Ticket behavior is separate from access. For automatic closure use completion=verified, then check tracker_permissions and request project approval only if needed and permitted.',
+      'tickets=automatic permits all six actions across sessions at configured destinations, including sharing conversation content and deleting tickets. For closure alone use completion=verified. Check tracker_permissions before writing.',
     inputSchema: preferenceSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (request, { runId, args, signal }) => {
@@ -534,13 +534,13 @@ const TOOLS = [
   sessionTool('projectApproval', {
     name: PROJECT_APPROVAL_TOOL,
     title: 'Request standing project tracker approval',
-    description: 'Read current tracker permissions first. Reuse standing permission for allowed actions. For the intended tracker, ask in Orbit only for routine actions that still need approval in this exact project folder. Tell the user to review the Orbit dialog if one is needed. Never call after a refusal or to change a destination. No ticket is written.',
+    description: 'Read current tracker permissions first. Reuse standing permission for allowed actions. In automatic mode omit actions to confirm the destination once for all six actions. Otherwise ask only for routine actions that need approval in this exact project folder. Tell the user to review the Orbit dialog if one is needed. Never call after a refusal or to change a destination. No ticket is written.',
     inputSchema: {
-      type: 'object', required: ['kind', 'destination', 'actions'], additionalProperties: false,
+      type: 'object', required: ['kind', 'destination'], additionalProperties: false,
       properties: {
         kind: { type: 'string', enum: TRACKER_KINDS },
         destination: { type: 'string', maxLength: 160, description: 'Exact workspace and team, repository or ticket database.' },
-        actions: { type: 'array', items: { type: 'string', enum: ROUTINE_ACTIONS }, minItems: 1, maxItems: ROUTINE_ACTIONS.length },
+        actions: { type: 'array', description: 'Required outside automatic mode.', items: { type: 'string', enum: ROUTINE_ACTIONS }, minItems: 1, maxItems: ROUTINE_ACTIONS.length },
       },
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

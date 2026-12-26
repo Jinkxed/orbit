@@ -6,6 +6,7 @@ import { DAY_SHORT, isDays, isTime, parseSchedule } from '../../shared/schedule'
 import { settingValueFits, type WindowSettingKey } from '../../shared/settingKeys'
 import { parseShiftSettings } from '../../shared/shifts'
 import { currentComposerRequest } from './directedChild'
+import { AUTOMATIC_TICKETS_NOTICE, ticketCompletion } from '../../shared/ticketBehavior'
 import { CROSS_NOTICE, preferenceSchema, workChoices } from '../../shared/workPreferences'
 import { getRun, parentOf } from '../store/runs'
 import { getSetting, setSetting } from '../store/settings'
@@ -66,8 +67,14 @@ function proposal(db: DatabaseSync, args: Record<string, unknown>) {
     lines.push('These background features use session content with their configured models.')
   }
   if (args.tickets || args.completion) {
-    lines.push('Tracker permissions still apply. This changes no access grants.')
     const mode = args.tickets ?? read('tickets.mode')
+    if (mode === 'automatic') {
+      lines.push(AUTOMATIC_TICKETS_NOTICE)
+      const completion = ticketCompletion(mode, args.completion ?? read('tickets.completion'))
+      if (completion && (!args.completion || args.completion === 'inherit')) {
+        lines.push('Ticket completion → ' + workChoices.completion.labels[completion])
+      }
+    }
     if (mode === 'off' && args.completion === 'verified') throw new Error('Ticket management is off. Choose a ticket mode before enabling completion.')
     if (mode === 'ask' || mode === 'requested') lines.push('Ticket mode still requires your input before closing.')
   }

@@ -2667,9 +2667,14 @@ export class CodexAdapter implements ProviderAdapter {
   ): Promise<T> {
     session.sentIds.set(clientUserMessageId, promptText(params.input))
     try {
-      const input = session.tools !== 'none' && (this.opts.trackerGuidance || session.reviewer === 'auto_review')
-        ? [...params.input, this.trackerContext(session.threadId, session.runId)] : params.input
-      return await this.call<T>(method, { ...params, input, clientUserMessageId }, beforeWrite)
+      const request = { ...params, clientUserMessageId }
+      return await this.call<T>(method, request, () => {
+        // The user can revoke ticket access while the connection is opening.
+        if (session.tools !== 'none' && (this.opts.trackerGuidance || session.reviewer === 'auto_review')) {
+          request.input = [...params.input, this.trackerContext(session.threadId, session.runId)]
+        }
+        beforeWrite?.()
+      })
     } catch (err) {
       if (!(err instanceof CallTimeoutError)) session.sentIds.delete(clientUserMessageId)
       throw err

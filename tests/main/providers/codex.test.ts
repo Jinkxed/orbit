@@ -507,7 +507,11 @@ describe('CodexAdapter', () => {
     expect(read('turn/start')).toContain('close only tickets associated with this work')
     await waitFor(() => types().includes('turn.started'))
     server().handlers.set('turn/steer', (params) => ({ turnId: params.expectedTurnId }))
-    setSetting(db, 'tickets.mode', 'off')
+    const call = adapter.call.bind(adapter)
+    vi.spyOn(adapter, 'call').mockImplementation(async (method, params, beforeRequest) => {
+      if (method === 'turn/steer') setSetting(db, 'tickets.mode', 'off')
+      return call(method, params, beforeRequest)
+    })
     await adapter.send('run-1', msg('Check first'))
     expect(read('turn/steer')).toContain('Routine ticket writes are off.')
     server().emitLine({ method: 'item/autoApprovalReview/completed', params: {

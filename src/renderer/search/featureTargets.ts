@@ -34,6 +34,5 @@ export const setupLabels: Record<SettingsSection, string> = {
   providers: 'Provider setup',
   releases: 'Release notes',
   shifts: 'Shifts & schedule',
-  tracker: 'Tracker permissions',
   voice: 'Voice settings',
 }

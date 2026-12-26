@@ -1,7 +1,8 @@
 import { DropdownSelect, Text } from '@orbit/design-system'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ComponentProps } from 'react'
 import { APPROVAL_HOOK_KEYS, HOOK_PROVIDERS } from '../../shared/approvalHook'
 import { isDelegationStrategy } from '../../shared/delegation'
+import { AUTOMATIC_TICKETS_NOTICE, ticketCompletion } from '../../shared/ticketBehavior'
 import type { OrbitBridge } from '../../shared/types'
 import { CROSS_NOTICE, workChoices } from '../../shared/workPreferences'
 import { useSettingsChoice } from '../state/useSettingsChoice'
@@ -10,6 +11,7 @@ import { STRATEGY_HINT, useDelegationChoice } from './DelegationSettings'
 import { ForYouSettings } from './ForYouSettings'
 import { HousekeepingPicker, SettingsError } from './HousekeepingPicker'
 import { SettingRow } from './SettingRow'
+import { ProjectTicketDestination } from './TrackerSettings'
 import styles from './Settings.module.css'
 import css from './WorkPreferences.module.css'
 
@@ -17,17 +19,19 @@ type Settings = OrbitBridge['settings']
 type SimpleChoice = 'tickets' | 'completion' | 'finished' | 'blocked' | 'approval' | 'replies'
 type ChoiceName = SimpleChoice | 'delegation' | 'crossProvider'
 
-function Choice({ name, current, disabled, save }: {
+function Choice({ name, current, disabled, save, automatic }: {
   name: ChoiceName
   current: string
+  automatic?: boolean
   disabled: boolean
   save(next: string): void
 }) {
   const choice = workChoices[name]
+  const values = automatic && name === 'completion' ? choice.values.filter(value => value !== 'inherit') : choice.values
   return (
     <SettingRow label={choice.label} hint="">
       <DropdownSelect name={choice.label} hierarchy="secondary" disabled={disabled}
-        options={choice.values.map(value => ({ value, label: choice.labels[value]! }))}
+        options={values.map(value => ({ value, label: choice.labels[value]! }))}
         value={current} onValueChange={save} />
     </SettingRow>
   )
@@ -50,9 +54,9 @@ function usePreference(settings: Settings, name: SimpleChoice, report: Saving) {
   }, [choice])
   const { value, loaded, write, saving, error } = useSettingsChoice<string>(settings, choice.fallback, read)
   useSaving(saving, report)
-  const row = (disabled = false) => (
+  const row = (disabled = false, current = value, automatic = false) => (
     <>
-      <Choice name={name} current={value} disabled={!loaded || saving || disabled}
+      <Choice name={name} current={current} automatic={automatic} disabled={!loaded || saving || disabled}
         save={next => write(next, [[choice.key, next]])} />
       {error && <SettingsError error={error} />}
     </>
@@ -66,20 +70,24 @@ function Preference({ name, settings, report }: EditorProps & { name: SimpleChoi
   return usePreference(settings, name, report).row()
 }
 
-function Tickets({ settings, report, openTracker }: EditorProps & Pick<WorkProps, 'openTracker'>) {
+const ticketModeNotes: Record<string, string> = {
+  inherit: 'Agents follow the project’s ticket rules.',
+  automatic: AUTOMATIC_TICKETS_NOTICE,
+  ask: 'Agents ask before each ticket change or disclosure.',
+  requested: 'Agents act on tickets only when you ask.',
+  off: 'Agents leave tickets alone.',
+}
+
+function TicketChoices({ settings, report }: EditorProps) {
   const mode = usePreference(settings, 'tickets', report)
   const completion = usePreference(settings, 'completion', report)
-  const tickets = mode.value
+  const effectiveCompletion = ticketCompletion(mode.value, completion.value) ?? 'inherit'
   return (
-    <section>
-      <h3>Project tickets</h3>
+    <>
       {mode.row()}
-      {completion.row(!mode.loaded || mode.saving || tickets === 'off')}
-      {mode.loaded && <p>{tickets === 'off' ? 'Agents leave tickets alone.' : tickets === 'requested' ? 'Agents act on tickets only when you ask.' :
-        tickets === 'ask' ? 'Agents ask before each change, including closing.' : 'Agents follow project and provider permissions. Automatic closing requires permission to complete tickets.'}</p>}
-      {openTracker ? <button className={css.link} type="button" onClick={openTracker}>Review tracker permissions</button> :
-        <p>Set up each project in Settings → Tracker permissions.</p>}
-    </section>
+      {completion.row(!mode.loaded || mode.saving || mode.value === 'off', effectiveCompletion, mode.value === 'automatic')}
+      {mode.loaded && <p>{ticketModeNotes[mode.value]}</p>}
+    </>
   )
 }
 
@@ -104,11 +112,11 @@ export interface WorkProps {
   settings: Settings
   approvalHook?: OrbitBridge['approvalHook']
   onSaving?(busy: boolean): void
-  openTracker?(): void
+  projectTickets?: ComponentProps<typeof ProjectTicketDestination>
   version?(key: string): string
 }
 
-export function WorkPreferences({ settings, approvalHook, onSaving, openTracker, version = key => key }: WorkProps) {
+export function WorkPreferences({ settings, approvalHook, onSaving, projectTickets, version = key => key }: WorkProps) {
   const [tasks, setTasks] = useState(false)
   const [housekeeping, setHousekeeping] = useState(false)
   const [claude, setClaude] = useState(false)
@@ -127,7 +135,11 @@ export function WorkPreferences({ settings, approvalHook, onSaving, openTracker,
       </Text>
       <div className={css.grid}>
         <Delegation key={version('delegation')} settings={settings} report={report} />
-        <Tickets key={version('tickets')} settings={settings} report={report} openTracker={openTracker} />
+        <section>
+          <h3>Project tickets</h3>
+          <TicketChoices key={version('tickets')} settings={settings} report={report} />
+          {projectTickets && <ProjectTicketDestination {...projectTickets} />}
+        </section>
         <section>
           <h3>Personal tasks</h3>
           <ForYouSettings key={version('foryou')} settings={settings} onSaving={setTasks} />

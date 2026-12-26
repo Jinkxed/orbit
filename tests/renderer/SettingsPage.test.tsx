@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
+import { AUTOMATIC_TICKETS_NOTICE } from '../../src/shared/ticketBehavior'
 import type { BoardLayout } from '../../src/shared/types'
 import { outsideRow } from './helpers'
 import { SETTINGS_SECTIONS as SECTIONS, sectionTab as section } from './settingsPage'
@@ -76,9 +77,52 @@ describe('Settings page', () => {
     expect(JSON.parse((await bridge.settings.get('delegation'))!)).toEqual({ strategy: 'balanced', crossProvider: false, limits, roles })
     fireEvent.click(section('Tasks'))
     expect(await screen.findByRole('button', { name: 'Mode: Suggests only' })).toBeInTheDocument()
+  })
+
+  it.each([
+    [undefined, 'Close once verified'],
+    ['inherit', 'Close once verified'],
+    ['ask', 'Ask before closing'],
+    ['open', 'Leave open'],
+  ] as const)('shows the automatic completion choice for stored completion %s without writing it', async (stored, label) => {
+    const bridge = await start({ 'tickets.mode': 'automatic', ...(stored ? { 'tickets.completion': stored } : {}) })
+    const set = vi.spyOn(bridge.settings, 'set')
+    await openSettings()
     fireEvent.click(section('How Orbit works'))
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Review tracker permissions' })) })
-    expect(section('Tracker permissions')).toHaveAttribute('aria-selected', 'true')
+    const panel = within(screen.getByRole('tabpanel', { name: 'How Orbit works' }))
+    expect(await panel.findByRole('button', { name: 'External tickets: Manage automatically' })).toBeEnabled()
+    expect(panel.getByRole('button', { name: `Ticket completion: ${label}` })).toBeEnabled()
+    expect(panel.getByText(AUTOMATIC_TICKETS_NOTICE)).toBeVisible()
+    fireEvent.click(panel.getByRole('button', { name: /^Ticket completion:/ }))
+    expect(screen.queryByRole('option', { name: 'Follow project rules' })).not.toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Close once verified' })).toBeVisible()
+    expect(set.mock.calls.filter(([key]) => key === 'tickets.completion')).toEqual([])
+  })
+
+  it('keeps the folder destination editor inline and preserves its draft through a mode refresh', async () => {
+    const bridge = await start()
+    const read = vi.spyOn(bridge.tracker!, 'policy')
+    const choose = vi.spyOn(bridge.sessions, 'chooseFolder').mockResolvedValue('/demo/project')
+    await openSettings()
+    fireEvent.click(section('How Orbit works'))
+    const panel = within(screen.getByRole('tabpanel', { name: 'How Orbit works' }))
+    expect(screen.queryByRole('tab', { name: 'Tracker permissions' })).not.toBeInTheDocument()
+    expect(panel.queryByRole('button', { name: 'Review tracker permissions' })).not.toBeInTheDocument()
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(panel.getByRole('button', { name: 'Choose project folder…' }))
+    fireEvent.click(await panel.findByRole('button', { name: 'Project tracker: No tracker' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Linear' }))
+    const name = panel.getByRole('textbox', { name: 'Destination' })
+    fireEvent.change(name, { target: { value: 'Demo workspace / ENG' } })
+    fireEvent.click(section('General'))
+    await act(async () => bridge.settings.set('tickets.mode', 'automatic'))
+    fireEvent.click(section('How Orbit works'))
+    expect(await panel.findByRole('button', { name: 'External tickets: Manage automatically' })).toBeEnabled()
+    expect(panel.getByRole('button', { name: 'Ticket completion: Close once verified' })).toBeEnabled()
+    expect(panel.getByRole('textbox', { name: 'Destination' })).toBe(name)
+    expect(name).toHaveValue('Demo workspace / ENG')
+    expect(choose).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls).toEqual([[{ folder: '/demo/project' }]])
   })
 
   it('refreshes only the reviewed choice and waits until a detailed editor is visible before reading it', async () => {
@@ -353,7 +397,6 @@ describe('Settings page', () => {
       Delegation: (p) => within(p).queryByRole('table', { name: 'Delegation roles' }),
       'Shifts & schedule': (p) => within(p).queryByRole('group', { name: 'Shifts' }),
       Approvals: (p) => within(p).queryByRole('heading', { name: 'Approvals' }),
-      'Tracker permissions': (p) => within(p).queryByRole('button', { name: 'Choose project folder…' }),
       'Tasks': (p) => within(p).queryByRole('heading', { name: 'Tasks' }),
       Appearance: (p) => within(p).queryByRole('group', { name: 'Appearance' }),
       Mobile: (p) => within(p).queryByRole('button', { name: 'Pair iPhone' }),

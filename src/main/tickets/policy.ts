@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, normalize } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { isRecord } from '../../shared/guards'
-import { TICKET_COMPLETIONS, TICKET_MODES, type TicketCompletion, type TicketMode } from '../../shared/ticketBehavior'
+import { ticketCompletion, TICKET_MODES, type TicketCompletion, type TicketMode } from '../../shared/ticketBehavior'
 import { isTrackerDecision, LINEAR_ESTIMATE_GUIDANCE, ROUTINE_ACTIONS, TRACKER_ACTIONS, TRACKER_DEFAULTS, TRACKER_KINDS, trackerActions, type TrackerAction, type TrackerPolicy, type TrackerScope } from '../../shared/trackerPermissions'
 import { SESSION_ID } from '../../shared/orbitLinks'
 import { parseCardKey, sessionRefKey } from '../../shared/board'
@@ -51,7 +51,7 @@ export function parseTrackerPolicy(scope: TrackerScope, raw: unknown): TrackerPo
   }
   if (raw.destination === undefined) return { rules }
   if (!scope || !('folder' in scope) || !isRecord(raw.destination)) throw new Error('Choose a project for this destination.')
-  if ('linear' in raw.destination) throw new Error('Reopen Tracker permissions to review this destination.')
+  if ('linear' in raw.destination) throw new Error('Reopen How Orbit works to review this destination.')
   const { kind, name } = raw.destination
   const selected = TRACKER_KINDS.find((item) => item === kind)
   if (!selected || typeof name !== 'string' || !name.trim() || name.length > 160 || /[\u0000-\u001f\u007f]/.test(name)) {
@@ -85,7 +85,7 @@ interface StoredPolicy extends TrackerPolicy {
 }
 
 // Settings reads omit runId. A session with no verified launch passes null.
-function policyRow(db: DatabaseSync, key: string, runId?: string | null, globalRules?: TrackerPolicy['rules']): { policy: TrackerPolicy; revision: string; identity?: ApprovalIdentity; review?: TrackerAction[] } {
+function policyRow(db: DatabaseSync, key: string, runId?: string | null, globalRules?: TrackerPolicy['rules']): { policy: TrackerPolicy; revision: string; identity?: ApprovalIdentity; review?: TrackerAction[]; restricted?: 'retired' | 'unverified' } {
   const row = stmt(db, 'SELECT body, revision FROM tracker_policies WHERE scope = ?').get(key) as { body: string; revision: string } | undefined
   if (!row) return { policy: { rules: {} }, revision: '' }
   const { identity, destination, rules, review } = JSON.parse(row.body) as StoredPolicy
@@ -106,7 +106,10 @@ function policyRow(db: DatabaseSync, key: string, runId?: string | null, globalR
     const launch = identity && runId && launchDirectory(db, runId)
     if (identity && (identity.directory !== current?.directory || (runId && launch !== undefined && launch !== identity.directory))) {
       for (const action of trackerActions) if (policy.rules[action] === 'allow') delete policy.rules[action]
-      return { policy: { rules: policy.rules }, review, revision: row.revision + ':unavailable' }
+      // A fresh session in a replacement folder can confirm a new destination.
+      // A stale or invalidated launch cannot make that request.
+      const staleLaunch = runId && (!launch || launch !== current?.directory)
+      return { policy: { rules: policy.rules }, review, restricted: staleLaunch ? 'unverified' : undefined, revision: row.revision + ':unavailable' }
     }
     if (retired || (runId !== undefined && !launch)) {
       const inherited = globalRules ?? policyRow(db, 'global').policy.rules
@@ -121,13 +124,22 @@ function policyRow(db: DatabaseSync, key: string, runId?: string | null, globalR
           else policy.rules[action] = TRACKER_DEFAULTS[action]
         }
       }
-      return { policy, review: pending, revision: row.revision + (retired ? ':retired' : ':unverified'), identity: current ?? undefined }
+      return { policy, restricted: retired ? 'retired' : 'unverified', review: pending, revision: row.revision + (retired ? ':retired' : ':unverified'), identity: current ?? undefined }
     }
   }
   return { policy, revision: row.revision, identity, review }
 }
 
 export const trackerPolicy = (db: DatabaseSync, scope: TrackerScope): TrackerPolicy => policyRow(db, scopeKey(scope)).policy
+
+// Older destinations entered in Settings may only have a path. Reconfirm the folder
+// before extending automatic access to whatever is now at that path.
+export function editableTrackerPolicy(db: DatabaseSync, scope: TrackerScope) {
+  const { policy, identity, restricted } = policyRow(db, scopeKey(scope))
+  if (!scope || !('folder' in scope)) return policy
+  const directory = identity?.directory ?? projectIdentity(scope.folder)?.directory ?? null
+  return { ...policy, directory, confirmDestination: !!policy.destination && (!identity || !!restricted) }
+}
 
 export function saveTrackerPolicy(db: DatabaseSync, scope: TrackerScope, policy: TrackerPolicy, identity?: ApprovalIdentity): TrackerPolicy {
   const inherited = identity ? trackerPolicy(db, null).rules : undefined
@@ -136,6 +148,15 @@ export function saveTrackerPolicy(db: DatabaseSync, scope: TrackerScope, policy:
   // A rename or unrelated approval does not settle a pending action, even while a global Deny hides it.
   const review = old?.review?.filter(action => policy.rules[action] === old.policy.rules[action])
   if (identity && old && inherited) {
+    // A new destination must not activate grants left over from the old global editor.
+    // Keep only explicit approvals for this destination.
+    if (!unchanged && policy.destination) {
+      const rules = { ...policy.rules }
+      for (const action of trackerActions) {
+        if (!rules[action] && inherited[action] === 'allow') rules[action] = TRACKER_DEFAULTS[action]
+      }
+      policy = { ...policy, rules }
+    }
     const previous = ROUTINE_ACTIONS.filter(action =>
       (!old.identity || old.identity.previous?.includes(action)) &&
       (old.policy.rules[action] ?? inherited[action]) === 'allow' &&
@@ -152,14 +173,20 @@ export function saveTrackerPolicy(db: DatabaseSync, scope: TrackerScope, policy:
 export function saveEditedPolicy(db: DatabaseSync, scope: TrackerScope, raw: unknown, original: unknown) {
   const current = policyRow(db, scopeKey(scope))
   if (!isDeepStrictEqual(current.policy, parseTrackerPolicy(scope, original))) {
-    throw new Error('Tracker permissions changed. Reopen Tracker permissions and review your edits before saving.')
+    throw new Error('Tracker permissions changed. Reopen How Orbit works and review your edits before saving.')
   }
   const next = parseTrackerPolicy(scope, raw)
-  if (current.identity && !isDeepStrictEqual(current.policy.destination, next.destination)) {
-    if (trackerActions.some((action) => next.rules[action] === 'allow')) {
+  const changedDestination = !isDeepStrictEqual(current.policy.destination, next.destination)
+  if (scope && 'folder' in scope && (changedDestination || (next.destination && (!current.identity || current.restricted)))) {
+    if (changedDestination && trackerActions.some((action) => next.rules[action] === 'allow')) {
       throw new Error('Remove standing approvals before changing the tracker destination.')
     }
-    return saveTrackerPolicy(db, scope, next)
+    const identity = projectIdentity(scope.folder) ?? undefined
+    if (next.destination && (!identity || !isRecord(original) || original.directory !== identity.directory)) {
+      throw new Error('The project folder changed. Reopen Settings and choose the folder again.')
+    }
+    const saved = saveTrackerPolicy(db, scope, next, next.destination ? identity : undefined)
+    return { ...saved, directory: identity?.directory ?? null }
   }
   return saveTrackerPolicy(db, scope, next, current.identity)
 }
@@ -199,55 +226,60 @@ function trackerRestrictions(db: DatabaseSync, session: TrackerScope, runId?: st
   return { refused: refusal !== null, refusedOperation: verifiedOperation(refusal), incomplete: !!key }
 }
 
-export function effectiveTrackerPolicy(db: DatabaseSync, folder: string | null, session: TrackerScope, runId?: string) {
-  // A normal subfolder/.. must still honor the project's restrictions. Never trust a lexical
-  // collapse across a symlink, or a path whose actual destination cannot be established.
-  let ambiguous = false
-  if (folder?.split('/').includes('..')) {
-    const normalized = normalize(folder).replace(/\/$/, '')
-    try {
-      // Both spellings may share a symlinked ancestor, such as /tmp on macOS.
-      ambiguous = realpathSync.native(folder) !== realpathSync.native(normalized)
-    } catch {
-      ambiguous = true
-    }
-    folder = ambiguous ? null : normalized
+// Honor ordinary subfolder/.. paths, but never collapse a symlink into a different project.
+function trackerFolder(folder: string | null): string | null {
+  if (!folder?.split('/').includes('..')) return folder
+  const normalized = normalize(folder).replace(/\/$/, '')
+  try {
+    return realpathSync.native(folder) === realpathSync.native(normalized) ? normalized : null
+  } catch {
+    return null
   }
+}
+
+export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, session: TrackerScope, runId?: string) {
+  const folder = trackerFolder(path)
+  const ambiguous = path !== null && folder === null
+  const savedMode = getSetting(db, 'tickets.mode')
+  const savedCompletion = getSetting(db, 'tickets.completion')
+  const mode = TICKET_MODES.find(value => value === savedMode)
+  const completion = ticketCompletion(mode, savedCompletion)
   const global = policyRow(db, 'global')
   const project = folder && validProject(folder) ? policyRow(db, scopeKey({ folder }), runId ?? (session ? null : undefined), global.policy.rules) : null
-  const destination = project?.policy.destination
-  const standingRules = { ...TRACKER_DEFAULTS, ...global.policy.rules, ...project?.policy.rules }
-  const inheritedAsks = new Set<TrackerAction>()
+  const automatic = mode === 'automatic'
+  const unverified = automatic && project?.restricted === 'unverified'
+  const needsConfirmation = automatic && !!project?.policy.destination && (!project.identity || project.restricted === 'retired')
+  const destination = needsConfirmation ? undefined : project?.policy.destination
+  // Automatic access belongs to the mode, never to a saved action. Apply it before session restrictions.
+  const standingRules = { ...TRACKER_DEFAULTS }
+  if (!automatic || (unverified && destination)) Object.assign(standingRules, global.policy.rules, project?.policy.rules)
+  else if (destination) for (const action of trackerActions) standingRules[action] = 'allow'
+  const sessionRestrictions = new Set<TrackerAction>()
   const revisions = [global.revision, project?.revision ?? '']
   const { refused, refusedOperation, incomplete } = trackerRestrictions(db, session, runId, key => {
     const local = policyRow(db, 'session:' + key)
     revisions.push(key, local.revision)
     for (const action of trackerActions) {
       const restriction = local.policy.rules[action]
-      if (restriction === 'ask') inheritedAsks.add(action)
+      if (restriction) sessionRestrictions.add(action)
       if (restriction === 'deny' || (restriction === 'ask' && standingRules[action] === 'allow')) standingRules[action] = restriction
     }
   })
   if (incomplete || ambiguous) for (const action of trackerActions) standingRules[action] = 'deny'
 
-  const savedMode = getSetting(db, 'tickets.mode')
-  const savedCompletion = getSetting(db, 'tickets.completion')
-  const mode = TICKET_MODES.find(value => value === savedMode)
-  const completion = TICKET_COMPLETIONS.find(value => value === savedCompletion)
   if (mode || completion) revisions.push(JSON.stringify([mode, completion]))
-
-  // Preferences can narrow standing permissions. Keep the underlying rules available when checking
-  // which existing grants a first destination would activate, including if preferences change later.
   const rules = { ...standingRules }
-  const perWriteApproval = ROUTINE_ACTIONS.filter(action => mode === 'ask' || (action === 'close' && completion === 'ask'))
+  const perWriteApproval: TrackerAction[] = mode === 'ask' ? trackerActions : completion === 'ask' ? ['close'] : []
   for (const action of perWriteApproval) if (rules[action] === 'allow') rules[action] = 'ask'
   if (completion === 'open') rules.close = 'deny'
   if (mode === 'off') for (const action of trackerActions) rules[action] = 'deny'
   // A first destination would activate these grants even if a session or preference temporarily masks them.
-  const requiresSettings = !destination && trackerActions.some(action =>
-    (project?.policy.rules[action] ?? global.policy.rules[action]) === 'allow' &&
-    (!ROUTINE_ACTIONS.some(routine => routine === action) || rules[action] !== 'allow'))
-  return { destination, rules, standingRules, mode, completion, perWriteApproval, inheritedAsks, requiresSettings, refused, refusedOperation, revision: JSON.stringify(revisions) }
+  const requiresSettings = !destination && (automatic
+    ? incomplete || ambiguous || sessionRestrictions.size === trackerActions.length
+    : trackerActions.some(action =>
+      (project?.policy.rules[action] ?? global.policy.rules[action]) === 'allow' &&
+      (!ROUTINE_ACTIONS.some(routine => routine === action) || rules[action] !== 'allow')))
+  return { destination, rules, standingRules, mode, completion, needsConfirmation, unverified, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperation, revision: JSON.stringify(revisions) }
 }
 
 const trackerNames = new Set(TRACKER_KINDS.filter(kind => kind !== 'Other').map(kind => kind.toLowerCase()))
@@ -271,9 +303,11 @@ export function connectorRestriction(db: DatabaseSync, session: TrackerScope, ru
         .get(ref.provider, ref.nativeRef)
       if (typeof row?.folder === 'string') folders.add(row.folder)
     }
-    for (const folder of folders) {
-      if (!folder) continue
-      const destination = effectiveTrackerPolicy(db, folder, null).destination
+    for (const path of folders) {
+      const folder = trackerFolder(path)
+      if (!folder || !validProject(folder)) continue
+      // Refusals still cover saved custom trackers awaiting destination confirmation.
+      const destination = trackerPolicy(db, { folder }).destination
       if (destination?.kind === 'Other') custom.add(labelKey(destination.name))
     }
     return custom
@@ -325,9 +359,9 @@ export const QUEUED_TRACKER_GUIDANCE = common +
   'Follow the current policy even if the queued message includes approval. If permitted, close only tickets associated with this work.'
 
 const modeGuidance = {
-  automatic: 'Handle routine ticket work when the user’s task or the project workflow calls for it and permissions allow the action.',
-  ask: 'Ask the user for explicit approval before each routine ticket write. A standing project approval does not replace this confirmation.',
-  requested: 'Propose or make routine ticket writes only when the user explicitly requests the ticket action. Follow the tracker permissions for that action.',
+  automatic: 'Manage tickets automatically for this work. Use allowed actions without asking again.',
+  ask: 'Ask the user for explicit approval before each ticket write or disclosure. A standing project approval does not replace this confirmation.',
+  requested: 'Propose or make ticket writes or disclosures only when the user explicitly requests the ticket action. Follow the tracker permissions for that action.',
   off: 'Routine ticket writes are off. Do not create, update, comment on, or complete tickets.',
 } satisfies Record<TicketMode, string>
 
@@ -342,16 +376,20 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
   if (policy.refused) return policy.refusedOperation ? REFUSAL + ' Recorded operation: ' + policy.refusedOperation + '.' : REFUSAL
   let context = destination
     ? `The configured project tracker is ${destination.kind} at ${JSON.stringify(destination.name)}. Standing permission applies only there, for work the user asked for or the project workflow requires. Do not ask again for allowed actions. `
+    : policy.needsConfirmation ? 'Confirm the saved tracker for this folder in Settings → How Orbit works before writing. '
     : 'No project tracker is saved here. '
-  if (!destination && mode !== 'off') {
-    if (policy.requiresSettings) context += 'Review inherited grants in Settings → Tracker permissions before saving a first destination. '
-    else if (mode === 'ask') context += 'Require explicit destination and action approval before each ticket write. '
+  if (policy.unverified) context += 'This launch could not be verified. Start a new session for automatic access. '
+  if (!destination && !policy.needsConfirmation && !policy.unverified && mode !== 'off') {
+    if (policy.requiresSettings) context += 'Set the project destination in Settings → How Orbit works. '
+    else if (mode === 'automatic') {
+      context += 'Ask once to confirm the project destination using request_project_tracker_approval without actions when available. Until then, require explicit destination and action approval. '
+    } else if (mode === 'ask') context += 'Require explicit destination and action approval before each ticket write. '
     else {
       context += 'For a standing project workflow with a known destination, use request_project_tracker_approval when available to ask once in Orbit for the required routine actions. Otherwise require explicit destination and action approval. '
       if (completion === 'ask' || completion === 'open') context += 'Exclude completion from requests for standing project approval. '
     }
   }
-  const restricted = ROUTINE_ACTIONS.filter(action => policy.inheritedAsks.has(action) && rules[action] === 'ask')
+  const restricted = trackerActions.filter(action => policy.sessionRestrictions.has(action) && rules[action] === 'ask')
   if (restricted.length) context += 'Session restrictions require one-time approval for ' +
     restricted.map(action => TRACKER_ACTIONS[action]).join(', ') + '. Do not request standing approval for these actions. '
   const groups = (['allow', 'ask', 'deny'] as const).flatMap((decision) => {

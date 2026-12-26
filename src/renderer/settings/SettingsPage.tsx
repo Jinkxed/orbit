@@ -1,7 +1,7 @@
 import { Button, DropdownSelect, Text, VerticalTabs } from '@orbit/design-system'
 import {
   ArrowLeft, Blocks, CalendarClock, ChevronRight, FlaskConical, FolderOpen, GitFork,
-  ListChecks, Palette, ScrollText, ShieldCheck, TicketCheck, SlidersHorizontal, Smartphone, Speech,
+  ListChecks, Palette, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, Speech,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { APPROVAL_HOOK_KEYS, HOOK_PROVIDERS } from '../../shared/approvalHook'
@@ -28,7 +28,6 @@ import { SuggestedRepliesSetting } from './SuggestedRepliesSetting'
 import { FeatureFinder } from './FeatureFinder'
 import { SupportedFeatures } from './SupportedFeatures'
 import { UpdateSettings } from './UpdateSettings'
-import { TrackerSettings } from './TrackerSettings'
 import { VoiceSettings } from './VoiceSettings'
 import { PluginSettings } from '../plugins/PluginSettings'
 import { NavigationSettings, type NavigationPreferences } from './NavigationSettings'
@@ -67,10 +66,6 @@ export const SECTIONS = [
   {
     value: 'approvals', label: 'Approvals', icon: ShieldCheck,
     description: 'Install a hook to bring tool requests from sessions outside Orbit into Needs you. You still decide which actions to allow.',
-  },
-  {
-    value: 'tracker', label: 'Tracker permissions', icon: TicketCheck, onlyShown: true,
-    description: 'Choose which tracker actions sessions can take through their provider’s connectors.',
   },
   {
     value: 'delegation', label: 'Delegation', icon: GitFork,
@@ -210,7 +205,9 @@ export function SettingsPage({
   const sectionBody = (value: SettingsSection) => {
     switch (value) {
       case 'behavior':
-        return <WorkPreferences version={guidedVersion} {...guided} openTracker={() => onSection('tracker')} />
+        return <WorkPreferences version={guidedVersion} {...guided} projectTickets={tracker && chooseTrackerFolder ? {
+          bridge: tracker, chooseFolder: chooseTrackerFolder, onChange, active: section === 'behavior' && !setupCovers,
+        } : undefined} />
       case 'general':
         return (
           <>
@@ -247,8 +244,6 @@ export function SettingsPage({
             </div>
           </>
         )
-      case 'tracker':
-        return tracker && chooseTrackerFolder ? <TrackerSettings bridge={tracker} chooseFolder={chooseTrackerFolder} onChange={onChange} /> : null
       case 'delegation':
         return <DelegationPanel key={version('delegation')} settings={detailed.settings} />
       case 'shifts': {

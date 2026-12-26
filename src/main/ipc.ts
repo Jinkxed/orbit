@@ -1,5 +1,5 @@
 import type { McpProgress } from './providers/mcpProgress'
-import { parseTrackerScope, saveEditedPolicy, trackerPolicy } from './tickets/policy'
+import { editableTrackerPolicy, parseTrackerScope, saveEditedPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
 import { sendToTrustedRenderer, sendToTrustedRenderers, trustedHandle } from './trustedIpc'
 import { managedEditorUpdates, type ManagedEditorScope } from './agents/editorUpdates'
@@ -609,7 +609,7 @@ export function registerIpc(
     if (markOutputSeen(db, runId)) broadcast({ kind: 'sessions', runIds: [runId] })
   })
 
-  handle('orbit:tracker:policy', (_e, scope: unknown) => trackerPolicy(db, parseTrackerScope(scope)))
+  handle('orbit:tracker:policy', (_e, scope: unknown) => editableTrackerPolicy(db, parseTrackerScope(scope)))
   handle('orbit:tracker:savePolicy', (_e, rawScope: unknown, raw: unknown, original: unknown) => {
     return saveEditedPolicy(db, parseTrackerScope(rawScope), raw, original)
   })
