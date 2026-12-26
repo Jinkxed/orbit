@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { startedIn } from '../../shared/outside'
-import type { BackgroundJob, NeedsYouReason, Provider, RunStatus, SessionStep, SessionSync, StartedIn } from '../../shared/types'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
+import { PROVIDERS, type BackgroundJob, type NeedsYouReason, type Provider, type RunStatus, type SessionStep, type SessionSync, type StartedIn } from '../../shared/types'
 import type { AppState, OutsideSession } from '../outside/sources/types'
 import { ACTIVE_STATUSES, isActive, liveBackgroundJobs, needsYouReason } from '../../shared/status'
 import { parseJsonObject } from '../jsonl'
@@ -302,13 +303,16 @@ export function setTrackedRecord(
   )
 }
 
+const analyzedProviders = sqlList(PROVIDERS.filter((provider) => PROVIDER_TRAITS[provider].analyzed))
+
 /**
- * SQL true for the session rows (alias `es`) the waiting check judges: tracked (new), and filed ones Orbit only observes
- * (no driver), whose record is the one place their turns land. A session Orbit drives is left out: its record shows
+ * SQL true for rows (alias `es`) from analyzed providers that the waiting check judges: tracked (new), and filed
+ * ones Orbit only observes (no driver), whose record is the one place their turns land. A session Orbit drives is left out: its record shows
  * Orbit's own turns, judged as they end (runs.waits_on_you_at), and a turn written elsewhere makes it observed
  * (markContinuedElsewhere).
  */
 const waitingJudgedSql = (es: string): string => `${es}.agent_started = 0
+  AND ${es}.provider IN (${analyzedProviders})
   AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = ${es}.run_id AND r.agent_started = 1)
   AND (${es}.state = 'new' OR (${es}.state = 'filed' AND ${es}.driven_at IS NULL))`
 

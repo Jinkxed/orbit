@@ -26,7 +26,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   broadcasts = 0
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => broadcasts++)
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => broadcasts++)
 })
 afterEach(() => {
   delete process.env['ORBIT_HOME']

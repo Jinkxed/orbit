@@ -27,7 +27,7 @@ async function setup(provider: 'codex' | 'gemini') {
   const codex = new CodexAdapter({ binPath: '/fake/codex', spawn: () => server, injectSkills: noSkills })
   const gemini = new GeminiAdapter({ binPath: '/fake/agy', spawn: () => acp.spawn(), instanceId: 'fixture', injectSkills: noSkills })
   const supervisor = new RunSupervisor(db, { codex, gemini,
-    claude: new FakeAdapter('claude'), dot: new FakeAdapter('dot') }, () => {})
+    claude: new FakeAdapter('claude'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   onTestFinished(async () => {
     if (provider === 'codex') await codex.closeForSmoke()
     else await gemini.dispose()

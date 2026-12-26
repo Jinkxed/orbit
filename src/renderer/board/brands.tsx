@@ -16,6 +16,7 @@ export const HOST_COLOR: Record<HostKey, string> = {
   claude: 'var(--host-claude)',
   codex: 'var(--host-codex)',
   gemini: 'var(--host-gemini)',
+  copilot: 'var(--host-copilot)',
   dot: 'var(--host-dot)',
   openrouter: 'var(--host-openrouter)',
 }

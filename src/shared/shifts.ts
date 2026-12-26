@@ -6,11 +6,11 @@
  */
 import type { DelegationStrategy } from './delegation'
 import { isRecord } from './guards'
-import { modelLabel, storedChoice } from './models'
+import { findModel, modelLabel, storedChoice } from './models'
 import { DAY_SHORT, isDays, isTime, nextWorkdayStart, type WorkSchedule } from './schedule'
 import { formatTime } from './status'
 import { plural } from './text'
-import type { AgentChoice } from './types'
+import { isAutomationProvider, type AgentChoice, type AutomationProvider, type Provider } from './types'
 
 /** The built-in Night shift (one, always there, the only one run on a schedule) or a group the user made. */
 export type ShiftGroupKind = 'night' | 'custom'
@@ -267,6 +267,11 @@ export function shiftModel(item: Pick<ShiftItem, 'model' | 'effort'>, s: Pick<Sh
   return s.model !== null ? { model: s.model, effort: s.effort } : null
 }
 
+/** A shift can start only on a provider that supports automation. */
+export function assertShiftProvider(provider: Provider): asserts provider is AutomationProvider {
+  if (!isAutomationProvider(provider)) throw new Error('Choose a provider that supports Shifts.')
+}
+
 /**
  * What an item starts on (shiftModel), else `fallback()`, the default model. Its own model no longer offered fails it,
  * saying so; a shift model from Settings > Shifts no longer offered stands in for the default, as a retired Settings
@@ -275,9 +280,14 @@ export function shiftModel(item: Pick<ShiftItem, 'model' | 'effort'>, s: Pick<Sh
 export function shiftStartingChoice(item: Pick<ShiftItem, 'model' | 'effort'>, s: Pick<ShiftSettings, 'model' | 'effort'>, fallback: () => AgentChoice): AgentChoice {
   const m = shiftModel(item, s)
   const c = m ? storedChoice(m.model, m.effort) : undefined
-  if (c) return c
-  if (m && item.model !== null) throw new Error(`${modelLabel(m.model)} is no longer offered`)
-  return fallback()
+  if (!c && m) {
+    const model = findModel(m.model)
+    if (model) assertShiftProvider(model.provider)
+    if (item.model !== null) throw new Error(`${modelLabel(m.model)} is no longer offered`)
+  }
+  const choice = c ?? fallback()
+  assertShiftProvider(choice.provider)
+  return choice
 }
 
 /** "1:00 AM, every day", "1:00 AM, Mon–Fri", "1:00 AM, Sun, Tue"; "Off" with no day on. */

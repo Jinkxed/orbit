@@ -304,7 +304,10 @@ describe('Search: sessions', () => {
     // Session results keep their order and precedence when the query also matches a capability.
     const all = screen.getAllByRole('option').map((o) => o.textContent)
     expect(all.slice(0, 3)).toEqual(names)
-    expect(all.slice(3)).toEqual([expect.stringContaining('Check browser access')])
+    expect(all.slice(3)).toEqual([
+      expect.stringContaining('Check browser access'),
+      expect.stringContaining('Choose providers and models'),
+    ])
     expect(within(group).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
     expect(search).toHaveBeenCalledWith('login')
   })

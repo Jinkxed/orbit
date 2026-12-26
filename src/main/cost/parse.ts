@@ -92,6 +92,7 @@ export class UsageLineReader {
     const readers: Record<CliProvider, (line: Record<string, unknown>) => void> = {
       claude: (l) => this.claude(l),
       codex: (l) => this.codex(l),
+      copilot: () => {}, // Context size does not measure billed usage.
       gemini: (l) => this.gemini(l),
     }
     this.read = readers[provider]

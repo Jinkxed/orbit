@@ -12,8 +12,8 @@ import { isInside, orbitHome, realOrSelf, scratchRoot, shiftWorkspacesDir } from
  * `files` and `filePrefixes` on the file name.
  */
 export const PROTECTED_EDIT_PATHS = {
-  dirs: ['.git', '.githooks', '.hg', '.svn', '.vscode', '.idea', '.cursor', '.envrc', '.gemini', '.claude', '.codex', '.agents', '.husky', '.circleci', '.ssh', '.aws'],
-  sequences: [['.github', 'workflows'], ['.github', 'actions'], ['library', 'launchagents'], ['.local', 'bin'], ['.config', 'git']],
+  dirs: ['.git', '.githooks', '.hg', '.svn', '.vscode', '.idea', '.cursor', '.envrc', '.gemini', '.copilot', '.claude', '.codex', '.agents', '.husky', '.circleci', '.ssh', '.aws'],
+  sequences: [['.github', 'workflows'], ['.github', 'actions'], ['.github', 'copilot'], ['.github', 'hooks'], ['.github', 'skills'], ['library', 'launchagents'], ['.local', 'bin'], ['.config', 'git']],
   files: [
     '.npmrc',
     '.yarnrc',

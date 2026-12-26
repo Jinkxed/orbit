@@ -31,7 +31,7 @@ async function setup() {
     await codex.closeForSmoke()
     db.close()
   })
-  const supervisor = new RunSupervisor(db, { codex, claude: new FakeAdapter('claude'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  const supervisor = new RunSupervisor(db, { codex, claude: new FakeAdapter('claude'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   const run = await supervisor.startRun('codex', msg('Check the totals'), { folder: home })
   const target = targetOf(run, true)!
   const threadId = target.nativeRef

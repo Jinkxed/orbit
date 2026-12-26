@@ -5,7 +5,7 @@ export interface ProviderReaderDeps<T> {
    * Reads one provider. The signal aborts when the reader stops, so a CLI still running is stopped. A fetcher that
    * throws instead of rejecting is read as a rejection.
    */
-  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<T>>
+  fetchers: Record<Exclude<CliProvider, 'copilot'>, (signal: AbortSignal) => Promise<T>>
   /**
    * What a read that settled does with its outcome, and whether that changed anything. Never called for a read the
    * reader's stop aborted: that read never lands.
@@ -65,7 +65,7 @@ export function createProviderReader<T>(deps: ProviderReaderDeps<T>): ProviderRe
   let interval: ReturnType<typeof setInterval> | undefined
 
   function readOne(provider: CliProvider): Promise<{ changed: boolean; outcome: PromiseSettledResult<T> | null }> {
-    if (stopped) return Promise.resolve({ changed: false, outcome: null })
+    if (stopped || provider === 'copilot') return Promise.resolve({ changed: false, outcome: null })
     const pending = inFlight.get(provider)
     if (pending) return pending
     const fetcher = deps.fetchers[provider]

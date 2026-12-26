@@ -183,19 +183,20 @@ export interface ForYouHookDeps {
 /**
  * The supervisor hooks that queue Orbit's own runs' turn endings. A new run starts a fresh session, so it is marked
  * seen with no turn yet and its first completed turn is queued; each completed turn then reads the run's record
- * through its adapter and queues what is new. Runs without a native ref are skipped; the dot's never reach these hooks
- * (analyzedOnly). While Tasks is off the record is not read: the run's mark moves to now, so turning Tasks back on
- * never backfills. Only queues work: a read that fails is logged.
+ * through its adapter and queues what is new. Only analyzed providers are marked or read, and a history read needs
+ * a native ref. While Tasks is off the mark moves to now without a history read, so turning Tasks back on never
+ * backfills. A read that fails is logged.
  */
 export function forYouRunHooks(db: DatabaseSync, deps: ForYouHookDeps): RunHooks {
   return {
     onRunStarted(run) {
+      if (!PROVIDER_TRAITS[run.provider].analyzed) return
       const holder = { kind: 'run' as const, id: run.id }
       if (getMark(db, holder) === undefined) setMark(db, holder, NO_MARK)
     },
     onTurnCompleted(run) {
       const target = runTarget(run)
-      if (!target || isForYouSession(db, target.nativeRef)) return
+      if (!target || !PROVIDER_TRAITS[target.provider].analyzed || isForYouSession(db, target.nativeRef)) return
       if (readForYouMode(db) === 'off') return setMark(db, target, { key: null, endedAt: new Date().toISOString() })
       const through = historyThrough(db, target)
       const read = through === undefined ? deps.readHistory(target.provider, target.nativeRef) : deps.readHistory(target.provider, target.nativeRef, through)

@@ -1,6 +1,6 @@
 import { agentFor, type DetectedAgents } from './agents'
 import { availableDefault, effortAllowed, findModel, GEMINI_FASTEST } from './models'
-import { CLI_PROVIDERS, type CliProvider, isCliProvider } from './types'
+import { AUTOMATION_PROVIDERS, type AutomationProvider, type CliProvider, isAutomationProvider, isCliProvider } from './types'
 
 /** The setting that holds the Tasks mode. Unset or unknown reads as the default. */
 export const FOR_YOU_MODE_KEY = 'foryou.mode'
@@ -24,9 +24,9 @@ export const FOR_YOU_PROVIDER_KEY = 'foryou.provider'
 /** The setting that holds the Tasks session's model; unset, or another provider's model, reads as the provider's default. */
 export const FOR_YOU_MODEL_KEY = 'foryou.model'
 
-/** The providers Tasks runs on: every agent CLI (never the dot). */
-export const FOR_YOU_PROVIDERS = CLI_PROVIDERS
-export type ForYouProvider = (typeof FOR_YOU_PROVIDERS)[number]
+/** The providers that can run the tool-less Tasks session. */
+export const FOR_YOU_PROVIDERS = AUTOMATION_PROVIDERS
+export type ForYouProvider = AutomationProvider
 
 /**
  * Each provider's default Tasks model and the lowest effort it accepts: `low` for Claude (through --effort), none
@@ -49,26 +49,27 @@ export function forYouEffort(provider: ForYouProvider, model: string): string | 
 }
 
 /** Whether a stored value names a provider Tasks can run on. */
-export const isForYouProvider = isCliProvider
+export const isForYouProvider = isAutomationProvider
 
-export interface ForYouChoice {
-  /** The provider Tasks runs on, and its model. */
-  provider: ForYouProvider
-  model: string
-  /** What Settings shows: the stored provider (the preferred agent when unset) and its model, kept while stale. */
-  shown: { provider: ForYouProvider; model: string }
-  /** A stored provider found missing, which runs on the preferred agent instead; null otherwise. */
-  stale: CliProvider | null
+export type ForYouModel = { provider: ForYouProvider; model: string }
+const unavailable = { provider: null, model: null } as const
+type Selection = ForYouModel | typeof unavailable
+
+export type ForYouChoice = Selection & {
+  /** Settings keeps an eligible stored selection visible while it is missing. */
+  shown: Selection
+  /** A missing stored provider for which Tasks uses an eligible fallback. */
+  stale: ForYouProvider | null
 }
 
 /**
- * What the Tasks settings mean, for main and the Settings page alike: the provider as stored when it is one, else
- * the preferred agent, and one found missing runs on the preferred agent (agentFor). Each provider's model is the
- * stored one when it is among that provider's catalog models and not retired (its CLI no longer lists it), else the
- * provider's Tasks default, else, when that is retired too, the provider's available default (availableDefault).
+ * Tasks follows its stored provider or the preferred agent. A missing stored provider can fall back to an
+ * eligible preferred agent. An interactive-only choice blocks delivery until an eligible provider is selected.
+ * The selected model must be in the provider's catalog and current, or Tasks uses that provider's default.
  */
 export function forYouChoice(stored: { provider: string | null; model: string | null }, preferred: CliProvider, detected: DetectedAgents | null): ForYouChoice {
   const kept = isForYouProvider(stored.provider) ? stored.provider : null
+  if (!kept && isCliProvider(stored.provider)) return { ...unavailable, shown: unavailable, stale: null }
   const { agent, stale } = agentFor(kept, preferred, detected)
   const model = findModel(stored.model ?? undefined, kept ?? undefined)
   const modelOf = (p: ForYouProvider) => {
@@ -77,5 +78,7 @@ export function forYouChoice(stored: { provider: string | null; model: string | 
     return findModel(fallback, p)?.retired ? availableDefault(p) : fallback
   }
   const shown = kept ?? preferred
-  return { provider: agent, model: modelOf(agent), shown: { provider: shown, model: modelOf(shown) }, stale }
+  const selection = isForYouProvider(shown) ? { provider: shown, model: modelOf(shown) } : unavailable
+  if (!isForYouProvider(agent)) return { ...unavailable, shown: selection, stale: null }
+  return { provider: agent, model: modelOf(agent), shown: selection, stale: isForYouProvider(stale) ? stale : null }
 }

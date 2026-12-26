@@ -61,7 +61,7 @@ async function setup(provider: 'gemini' | 'claude', tools: boolean, status: 'idl
     permissionProfile: 'auto', status })
   if (status === 'running') appendEvent(db, run.id, { type: 'turn.started', turnId: 'fixture-turn' })
   const wake = (id: string) => wakeFollowUps(db, [id])
-  const supervisor = new RunSupervisor(db, { claude, gemini, codex: new FakeAdapter('codex'), dot: new FakeAdapter('dot') },
+  const supervisor = new RunSupervisor(db, { claude, gemini, codex: new FakeAdapter('codex'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') },
     wake, {}, { sessionTools: () => tools, onDeliveryIdle: wake })
   const homeRequest = mobileHome({ db, supervisor, home, claude, sources: [], folderChecks: macOSBlocks(),
     interactive: () => true, providerShown: candidate => candidate === provider,

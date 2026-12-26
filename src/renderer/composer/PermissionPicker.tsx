@@ -1,4 +1,5 @@
 import { ShieldCheck, ShieldOff } from 'lucide-react'
+import { Text } from '@orbit/design-system'
 import { PERMISSION_PROFILES } from '../../shared/types'
 import type { PermissionProfile, Provider } from '../../shared/types'
 import { RunMenu, SettingLabel } from './RunSettings'
@@ -18,6 +19,7 @@ export function PermissionPicker({
   disabled?: boolean
   onChange(profile: PermissionProfile): void
 }) {
+  if (provider === 'copilot') return <Text variant="body-sm" tone="tertiary" as="span">Manual approvals</Text>
   return (
     <RunMenu
       name="Permissions"

@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { dotDisplayName, dotUnavailable, type DotStatus } from '../../shared/dot'
-import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelKey, modelLabel as label, modelShown, otherModelRoute, pickerRows, supportsFast } from '../../shared/models'
+import { agentLabel, choiceForModel, DOT_MODEL, fastUnavailable, findModel, modelKey, modelShown, otherModelRoute, pickerRows, supportsFast } from '../../shared/models'
 import { OPENROUTER_NAME } from '../../shared/openrouter'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import type { AgentChoice, Provider } from '../../shared/types'
@@ -14,6 +14,7 @@ import { useModels } from '../state/useModels'
 import { useOpenRouter } from '../state/useOpenRouter'
 import { useClaudeVersion } from './claudeVersion'
 import { PROMPT_BOX_LOOK, type DropdownLook } from './RunSettings'
+import { pickerModelLabel } from './send'
 import styles from './Composer.module.css'
 
 /**
@@ -63,6 +64,7 @@ export function ModelPicker({
   note,
   openRequest,
   offerOneConversation = false,
+  offerCopilot = true,
   offerFast = true,
   look = PROMPT_BOX_LOOK,
 }: {
@@ -79,6 +81,8 @@ export function ModelPicker({
    * found or failed (dotRow).
    */
   offerOneConversation?: boolean
+  /** Copilot sessions require an interactive operator. */
+  offerCopilot?: boolean
   /**
    * Offers the Fast row, and carries the choice's speed to a pick. Off where the pick is stored without its speed (a
    * shift's model), so Fast is never offered only to be dropped.
@@ -93,7 +97,9 @@ export function ModelPicker({
   // The dot's row: while found or failed (dotRow), and whatever its state while it is the pick, so a pick never vanishes
   // from under the trigger; then it says why it cannot start (dotUnavailable).
   const dotShown = dotRow(dot) ?? (offerOneConversation && value === DOT_MODEL ? { label: dotDisplayName(dot), unavailable: true } : null)
-  const named = value === DOT_MODEL ? dotDisplayName(dot) : agentLabel(choice.model, fast, null, choice.provider)
+  const named = value === DOT_MODEL ? dotDisplayName(dot) : choice.provider === 'copilot'
+    ? pickerModelLabel(choice.model, choice.provider)
+    : agentLabel(choice.model, fast, null, choice.provider)
   const shown = note ? `${named} ${note}` : named
   const { open, setOpen, close, rootRef, triggerRef, onMenuKeyDown } = useDropdown()
   const { detected, hidden, raw } = useAgents()
@@ -103,6 +109,7 @@ export function ModelPicker({
   // failed, is offered as before.
   const availability = (provider: Provider): Availability => {
     if (isHiddenProvider(hidden, provider)) return { listed: false }
+    if (provider === 'copilot' && !offerCopilot) return { listed: false }
     if (PROVIDER_TRAITS[provider].oneConversation && !offerOneConversation) return { listed: false }
     if (provider === 'dot') {
       if (!dotShown) return { listed: false }
@@ -174,7 +181,8 @@ export function ModelPicker({
   }, [open])
 
   const pick = (row: string) => {
-    if (rowAvailability(row).unavailable) return
+    const availability = rowAvailability(row)
+    if (!availability.listed || availability.unavailable) return
     if (row === MORE) {
       setMoreOpen((o) => !o)
       return
@@ -269,16 +277,15 @@ export function ModelPicker({
                         </span>
                         {dotShown.label}
                       </span>
-                    ) : picker.openrouter.includes(row) ? (
-                      // Marked like the dot's row, in the row's own text color: OpenRouter's mark is monochrome.
+                    ) : picker.openrouter.includes(row) || findModel(row)?.provider === 'copilot' ? (
                       <span className={styles.dotLabel}>
                         <span className={styles.dotMark}>
-                          <HostMark provider="openrouter" size={10} />
+                          <HostMark provider={picker.openrouter.includes(row) ? 'openrouter' : 'copilot'} size={10} />
                         </span>
-                        {label(row)}
+                        {pickerModelLabel(row)}
                       </span>
                     ) : (
-                      label(row)
+                      pickerModelLabel(row)
                     )
                   }
                   {...unavailableProps(rowAvailability(row).unavailable)}

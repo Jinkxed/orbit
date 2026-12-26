@@ -58,7 +58,7 @@ export interface MobileDeps extends SessionsDeps {
 }
 
 export function targetOf(run: Run, home = false): Target | undefined {
-  if ((!home && run.provider !== 'claude') || !isCliProvider(run.provider) || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
+  if (run.provider === 'copilot' || (!home && run.provider !== 'claude') || !isCliProvider(run.provider) || run.origin !== 'orbit' || isObserved(run) || !run.nativeRef ||
       run.permissionProfile !== 'auto' || run.extraFolders.length || run.extraFoldersError ||
       run.stopping || run.stopUnfinished || !run.folder) return
   return { id: run.id, nativeRef: run.nativeRef, folder: run.folder }

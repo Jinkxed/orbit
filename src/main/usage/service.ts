@@ -23,7 +23,7 @@ export interface UsageServiceDeps {
    * Reads one provider's usage. A rejection becomes that provider's error; the others are unaffected. The signal aborts
    * when the service stops, so a CLI still running is stopped and its scratch folder removed.
    */
-  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<ParsedUsage>>
+  fetchers: Record<Exclude<CliProvider, 'copilot'>, (signal: AbortSignal) => Promise<ParsedUsage>>
   /** Called when the snapshot changes: once per refresh that changed any reading or checked time, once per push. */
   onChange(): void
   /**
@@ -183,7 +183,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   function turnEnded(provider: Provider): void {
-    if (reader.stopped || !isCliProvider(provider)) return
+    if (reader.stopped || !isCliProvider(provider) || provider === 'copilot') return
     turnProviders.add(provider)
     if (deps.active?.() === false) {
       clearTimeout(turnTimer)

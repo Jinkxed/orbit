@@ -35,7 +35,7 @@ import { checkKind } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import type { OrbitBridge } from '../shared/bridge'
 import type { MobileStatus } from '../shared/mobileBridge'
-import { type CliProvider, isCliProvider } from '../shared/types'
+import { type CliProvider, isAutomationProvider, isCliProvider } from '../shared/types'
 import type { ChangeEvent, NewTodo, Provider, RenameReach, RequestAnswer, SendRequest, TodoPatch, Worktree, WorktreeCleanup } from '../shared/types'
 import { homeRelative, isObserved } from '../shared/outside'
 import { searchFolderPath } from '../shared/search'
@@ -107,7 +107,7 @@ import { isFolder, QUITTING, type RunSupervisor } from './supervisor'
 import { defaultAgentChoice, type Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
-import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY, isUpdatable, type UpdatableProvider } from '../shared/agents'
+import { AGENT_PREFERRED_KEY, type AgentActionResult, type DetectedAgents, HIDDEN_KEY, isUpdatable, type UpdatableProvider } from '../shared/agents'
 import { PROVIDER_NAME } from '../shared/providerNames'
 import type { createHours } from './hours'
 import type { SitesHub } from './sites'
@@ -987,7 +987,12 @@ export function registerIpc(
     return answerStartProposal(db, id(runId, 'run'), id(proposal, 'proposal'), accept)
   })
   handle('orbit:calendar:status', () => managed.calendarStatus())
-  handle('orbit:calendar:enable', (_e, accountKey?: string) => managed.enableCalendar(defaultAgentChoice(db, agents.current?.() ?? null), accountKey))
+  handle('orbit:calendar:enable', (_e, accountKey?: string) => {
+    const preferred = getSetting(db, AGENT_PREFERRED_KEY)
+    if (isCliProvider(preferred) && !isAutomationProvider(preferred))
+      throw new Error('Choose a provider that supports managed agents in Settings.')
+    return managed.enableCalendar(defaultAgentChoice(db, agents.current?.() ?? null), accountKey)
+  })
   handle('orbit:calendar:pause', (_e, id: string) => managed.pauseCalendar(id))
   handle('orbit:managed:conversation', (_e, runId: string, requestOnly?: boolean) => managedConversation.conversation(runId, requestOnly))
   handle('orbit:managed:answer', (_e, runId: string, requestId: string, accept: unknown) => {

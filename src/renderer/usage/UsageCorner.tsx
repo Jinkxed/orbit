@@ -39,7 +39,7 @@ export function UsageCorner({ hidden = false, footer = false, onSchedule }: { hi
   const usage = useUsage()
   const hours = useWeekHours()
   const now = useNow(CHECKED_TICK_MS)
-  const shown = usage ? PROVIDERS.flatMap((p) => usage[p] ?? []) : []
+  const shown = usage ? PROVIDERS.flatMap((p) => p === 'copilot' ? [] : usage[p] ?? []) : []
   const visible = !!hours || shown.length > 0
   const row = useRef<HTMLDivElement>(null)
   // Only the part floating beside the composer needs a band. When usage takes its own row the

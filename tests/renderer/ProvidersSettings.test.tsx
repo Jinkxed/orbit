@@ -61,10 +61,10 @@ const block = (name: string) => within(screen.getByRole('group', { name }))
 
 describe('ProvidersSettings', () => {
   it('lists every provider in order with its presence and its usage, or the reason it has none', async () => {
-    setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })
     await waitFor(() => expect(block('ChatGPT').getByText('78% used')).toBeInTheDocument())
     // The agent CLIs in order, then OpenRouter's band (OpenRouter.test.tsx).
-    expect(group().getAllByRole('checkbox', { name: /^Show / }).map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini', 'Show OpenRouter'])
+    expect(group().getAllByRole('checkbox', { name: /^Show / }).map((c) => c.getAttribute('aria-label'))).toEqual(['Show Claude', 'Show ChatGPT', 'Show Gemini', 'Show Copilot', 'Show OpenRouter'])
     expect(block('Claude').getByText('Installed')).toBeInTheDocument()
     expect(block('Gemini').getByText('Not found')).toBeInTheDocument()
     // Every window, with its reset in local time when it has one.
@@ -78,7 +78,7 @@ describe('ProvidersSettings', () => {
   })
 
   it('a shown installed provider has a Models list; a hidden or missing one has none', async () => {
-    setup({ claude: 'installed', codex: 'installed', gemini: 'missing' }, { [HIDDEN_KEY]: '["codex"]' })
+    setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }, { [HIDDEN_KEY]: '["codex"]' })
     await waitFor(() => expect(block('Claude').getByRole('group', { name: 'Claude models' })).toBeInTheDocument())
     expect(block('Claude').getByRole('checkbox', { name: 'Opus 5.5' })).toHaveAttribute('aria-checked', 'true')
     expect(block('ChatGPT').queryByRole('group', { name: 'ChatGPT models' })).not.toBeInTheDocument()
@@ -116,7 +116,7 @@ describe('ProvidersSettings', () => {
   })
 
   it('never hides the last installed provider still shown', async () => {
-    const bridge = setup({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { [HIDDEN_KEY]: '["gemini"]' })
+    const bridge = setup({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, { [HIDDEN_KEY]: '["gemini"]' })
     const claude = await group().findByRole('checkbox', { name: 'Show Claude' })
     await waitFor(() => expect(claude).toHaveAttribute('aria-disabled', 'true'))
     // Shown, so it reads as checked: it is only locked on.
@@ -131,7 +131,7 @@ describe('ProvidersSettings', () => {
 
   it('shows every installed provider when the stored set would hide them all, as pickers and the host filter do', async () => {
     // Stored while Gemini was installed; with it gone, hiding both others would leave nothing, so none is hidden.
-    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' }, { [HIDDEN_KEY]: '["claude","codex"]' })
+    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }, { [HIDDEN_KEY]: '["claude","codex"]' })
     const claude = await group().findByRole('checkbox', { name: 'Show Claude' })
     await waitFor(() => expect(claude).toHaveAttribute('aria-checked', 'true'))
     expect(group().getByRole('checkbox', { name: 'Show ChatGPT' })).toHaveAttribute('aria-checked', 'true')
@@ -146,7 +146,7 @@ describe('ProvidersSettings', () => {
 
   it("toggling a provider while every installed one is shown by the fallback keeps the stored choices", async () => {
     // Claude and ChatGPT are stored hidden; with Gemini missing that would hide every installed one, so both show.
-    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' }, { [HIDDEN_KEY]: '["claude","codex"]' })
+    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }, { [HIDDEN_KEY]: '["claude","codex"]' })
     const gemini = await group().findByRole('checkbox', { name: 'Show Gemini' })
     await waitFor(() => expect(gemini).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(gemini)
@@ -154,7 +154,7 @@ describe('ProvidersSettings', () => {
   })
 
   it('hiding one installed provider from the fallback keeps a stored choice for one not installed', async () => {
-    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' }, { [HIDDEN_KEY]: '["claude","codex","gemini"]' })
+    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }, { [HIDDEN_KEY]: '["claude","codex","gemini"]' })
     const chatgpt = await group().findByRole('checkbox', { name: 'Show ChatGPT' })
     await waitFor(() => expect(chatgpt).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(chatgpt)
@@ -215,8 +215,21 @@ describe('ProvidersSettings', () => {
 })
 
 describe('ProvidersSettings install and sign-in', () => {
+  it('installs Copilot through the agent bridge and points sign-in to Terminal', async () => {
+    const bridge = setup({ ...everyAgent('installed'), copilot: 'missing' })
+    const install = vi.spyOn(bridge.agents, 'install')
+    const copilot = block('Copilot')
+    fireEvent.click(await copilot.findByRole('button', { name: 'Install Copilot' }))
+    expect(install).toHaveBeenCalledWith('copilot')
+    expect(await copilot.findByText('Installed')).toBeInTheDocument()
+    expect(copilot.getByText('copilot login')).toBeInTheDocument()
+    expect(copilot.getByRole('group', { name: 'Copilot models' })).toBeInTheDocument()
+    expect(copilot.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
+    expect(copilot.queryByText('Usage not read yet')).not.toBeInTheDocument()
+  })
+
   it('a missing provider has Install, which installs it from Orbit and shows it installed', async () => {
-    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    const bridge = setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })
     const install = vi.spyOn(bridge.agents, 'install')
     await waitFor(() => expect(block('Gemini').getByText('Not found')).toBeInTheDocument())
     expect(block('Claude').queryByRole('button', { name: 'Install Claude' })).not.toBeInTheDocument()
@@ -228,7 +241,7 @@ describe('ProvidersSettings install and sign-in', () => {
   })
 
   it('a failed install says why under its row, with the output', async () => {
-    const bridge = createFixtureBridge({ agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, usage: USAGE, installs: { codex: { ok: false, output: 'ditto: /Applications/ChatGPT.app: Permission denied' } } })
+    const bridge = createFixtureBridge({ agents: { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }, usage: USAGE, installs: { codex: { ok: false, output: 'ditto: /Applications/ChatGPT.app: Permission denied' } } })
     render(
       <AgentsProvider bridge={bridge}>
         <UsageProvider bridge={bridge}>
@@ -333,7 +346,7 @@ describe('ProvidersSettings Update', () => {
   }
 
   it('Claude and Gemini installed each have Update; ChatGPT (updated by its app) and a missing CLI have none', async () => {
-    setup({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })
     expect(await block('Claude').findByRole('button', { name: 'Update Claude' })).toHaveTextContent(/^Update$/)
     expect(block('ChatGPT').queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument()
     expect(block('Gemini').queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument()
@@ -464,7 +477,7 @@ describe('ProvidersSettings Chrome', () => {
   })
 
   it('a provider that is not installed or hidden has no Chrome line', async () => {
-    setup({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { [HIDDEN_KEY]: JSON.stringify(['claude']) })
+    setup({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, { [HIDDEN_KEY]: JSON.stringify(['claude']) })
     await waitFor(() => expect(block('Gemini').getByText('Installed')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /^Chrome in / })).toBeNull()
   })

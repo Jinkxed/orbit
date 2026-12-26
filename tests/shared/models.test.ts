@@ -161,7 +161,7 @@ describe('live catalog', () => {
     expect(catalog()).toEqual(SEED_CATALOG)
     expect(providerCatalog('gemini').map((m) => m.id)).toEqual(['gemini-4-hydrogen'])
     expect(pickerRows({}).top).toEqual(['claude-opus-5-5', 'gpt-6.2-sol', 'gpt-6.2-astra'])
-    expect(pickerRows({}).more).toEqual(['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen'])
+    expect(pickerRows({}).more).toEqual(['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.1-terra', 'gemini-4-hydrogen', 'copilot-default'])
   })
 
   it('shows a discovered current model under More, and an older one only when checked', () => {

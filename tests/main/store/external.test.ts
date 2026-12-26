@@ -8,7 +8,7 @@ import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { dbPath } from '../../../src/main/paths'
 import { openDb } from '../../../src/main/store/db'
 import {
-  getExternalSession, listExternalSessions, markDismissed, markDriven, markFiled, setAppStates, setMarkedDone, setObservedRecord, setTrackedRecord,
+  canJudgeWaiting, getExternalSession, listExternalSessions, markDismissed, markDriven, markFiled, setAppStates, setMarkedDone, setObservedRecord, setTrackedRecord,
   listedSignature, setTrackedSignature, trackedSessions, setWaitingJudgment, upsertExternalSession, waitingDue,
 } from '../../../src/main/store/external'
 import { createRun, getRun } from '../../../src/main/store/runs'
@@ -133,6 +133,20 @@ describe('external sessions store', () => {
 describe('waits on you', () => {
   const record = (id: string, lastTurn: string, recordActivityAt: number) =>
     setTrackedRecord(db, id, { lastTurn, recordActivityAt, awaitingUser: false, jobsText: null, sig: null })
+
+  it.each(['tracked', 'filed'])('excludes %s Copilot sessions before limiting the waiting queue', (state) => {
+    const claude = upsertExternalSession(db, session()).id
+    const copilot = upsertExternalSession(db, session({ provider: 'copilot' })).id
+    record(claude, 'completed', 5_000)
+    record(copilot, 'completed', 6_000)
+    if (state === 'filed') {
+      const run = createRun(db, { instruction: 'Example', provider: 'copilot', model: 'copilot-default', effort: null, permissionProfile: 'auto', folder: root })
+      markFiled(db, copilot, run.id)
+    }
+    expect(waitingDue(db, 0, 1).map((s) => s.id)).toEqual([claude])
+    expect(canJudgeWaiting(db, copilot)).toBe(false)
+    expect(setWaitingJudgment(db, copilot, 6_000, true)).toBe(false)
+  })
 
   it('excludes a desktop child even before its parent resolves, preserving open requests', () => {
     const id = upsertExternalSession(db, session()).id

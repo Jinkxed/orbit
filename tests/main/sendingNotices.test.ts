@@ -160,6 +160,14 @@ describe('a notice when housekeeping or Tasks starts sending session content to 
     return [title, body, SENDING[id].section]
   }
 
+  it('keeps automatic work paused when a preferred Copilot CLI is hidden or missing', () => {
+    writeStaleSetting(db, 'agent.preferred', 'copilot')
+    setSetting(db, 'providers.hidden', '["copilot"]')
+    expect(said()).toEqual([])
+    setSetting(db, 'housekeeping.backend', 'claude')
+    expect(said()).toEqual([told('housekeeping', 'Anthropic')])
+  })
+
   it('switching housekeeping to another company keeps one notice naming it, what is sent and where to turn it off', () => {
     setSetting(db, 'housekeeping.backend', 'codex')
     expect(said()).toEqual([told('housekeeping', 'OpenAI')])
@@ -226,7 +234,7 @@ describe('a notice when housekeeping or Tasks starts sending session content to 
 
   it('pinning Tasks to the agent it already runs on keeps none, even when that is not the stored default', () => {
     // The stored default is missing, so Tasks runs on the first agent found; its first run stores that one.
-    detected = { claude: 'missing', codex: 'installed', gemini: 'installed' }
+    detected = { claude: 'missing', codex: 'installed', gemini: 'installed', copilot: 'missing' }
     setSetting(db, 'foryou.provider', 'codex')
     expect(said()).toEqual([])
   })
@@ -264,7 +272,7 @@ describe('a notice when housekeeping or Tasks starts sending session content to 
     setSetting(db, 'providers.hidden', '["claude"]')
     expect(said()).toEqual([told('tasks', 'OpenAI'), told('housekeeping', 'OpenAI')])
     // Detection then finds what it was read as: nothing more to tell.
-    detected = { claude: 'installed', codex: 'installed', gemini: 'installed' }
+    detected = { claude: 'installed', codex: 'installed', gemini: 'installed', copilot: 'missing' }
     setSetting(db, 'providers.hidden', '["claude"]')
     expect(said()).toHaveLength(2)
   })

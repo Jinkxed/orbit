@@ -11,6 +11,7 @@ import { DotProvider } from '../../src/renderer/state/useDot'
 import { ModelsProvider } from '../../src/renderer/state/useModels'
 import { AGENT_DEFAULT_KEY, AGENT_PREFERRED_KEY, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
 import { SessionComposer } from '../../src/renderer/composer/SessionComposer'
+import { newDraft } from '../../src/renderer/composer/drafts'
 import { shownChoice } from '../../src/renderer/composer/send'
 import { createFixtureBridge, DOT_PREVIEWS, sampleModels, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { DOT_ENABLED_KEY, DOT_NOT_CONNECTED, dotDisplayName, type DotStatus } from '../../src/shared/dot'
@@ -60,6 +61,46 @@ describe('ModelPicker with discovered models', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Model: / })).toHaveAccessibleName('Model: GPT-6 Sol'))
     openMore()
     expect(screen.getByRole('option', { name: 'GPT-6 Sol' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('starts Copilot with its advertised model and manual approvals even with Full access remembered', async () => {
+    const bridge = createFixtureBridge({
+      agents: everyAgent('installed'),
+      models: { copilot: [
+        { id: 'copilot-default', provider: 'copilot', label: 'Copilot default' },
+        { id: 'copilot:claude-opus-5-5', provider: 'copilot', label: 'Opus 5.5' },
+      ] },
+      settings: { 'composer.permission': 'full' },
+    })
+    const draft = newDraft()
+    draft.extraFolders = ['/Users/me/notes']
+    draft.delegation = 'balanced'
+    const onStart = vi.fn(async () => {})
+    render(
+      <AgentsProvider bridge={bridge}>
+        <ModelsProvider bridge={bridge}>
+          <SessionComposer draft={draft} mode={{ kind: 'start', onStart, folders: async () => ['/Users/me/work'], chooseFolder: async () => null, settings: bridge.settings }} />
+        </ModelsProvider>
+      </AgentsProvider>,
+    )
+    expect(await screen.findByRole('button', { name: 'Permissions: Full access' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Model: Opus 5.5' }))
+    openMore()
+    expect(screen.getByRole('option', { name: 'Copilot default' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('option', { name: 'Opus 5.5 (Copilot)' }))
+    expect(screen.getByRole('button', { name: 'Model: Opus 5.5 (Copilot)' })).toBeInTheDocument()
+    expect(screen.getByText('Manual approvals')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Permissions:/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Extra folders' })).not.toBeInTheDocument()
+    const message = screen.getByRole('combobox', { name: 'Message' })
+    fireEvent.change(message, { target: { value: 'Review this diff' } })
+    fireEvent.keyDown(message, { key: 'Enter' })
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith({
+      provider: 'copilot', model: 'copilot:claude-opus-5-5', effort: null, fast: false,
+      folder: '/Users/me/work', permissionProfile: 'auto', text: 'Review this diff',
+    }))
+    expect(await bridge.settings.get('composer.permission')).toBe('full')
+    expect(draft.extraFolders).toEqual(['/Users/me/notes'])
   })
 
   it('routes a new session to the chosen provider even when its default used the same model through the other provider', async () => {
@@ -155,7 +196,7 @@ describe('ModelPicker with discovered models', () => {
 describe('ModelPicker with detection', () => {
   it("marks a missing provider's models Not installed and does not pick them", async () => {
     const onChange = vi.fn()
-    renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'unknown' }, () => <ModelPicker choice={choiceForModel('claude-opus-5-5')} onChange={onChange} />)
+    renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'unknown', copilot: 'missing' }, () => <ModelPicker choice={choiceForModel('claude-opus-5-5')} onChange={onChange} />)
     fireEvent.click(await screen.findByRole('button', { name: /^Model: / }))
     const sol = screen.getByRole('option', { name: /GPT-6.2 Sol/ })
     expect(sol).toHaveTextContent('Not installed')
@@ -315,7 +356,7 @@ describe('an untouched composer follows the preferred agent; a picked model stay
 
   it('detection slower than mount: a stored Gemini gone missing, Claude auto-picked, the board composer moves to Claude', async () => {
     const seed = sampleSeed()
-    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'gemini' }, agents: { claude: 'installed', codex: 'missing', gemini: 'missing' } })
+    const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'agent.preferred': 'gemini' }, agents: { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' } })
     const release = holdDetection(bridge)
     render(<App bridge={bridge} />)
     await screen.findByRole('region', { name: 'Needs you' })
@@ -675,7 +716,7 @@ describe('the ChatGPT dot in new-session pickers', () => {
     const defaults: ChildDefaults = {
       parent: { type: 'run', id: 'r1' },
       provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: 'high', folder: '/Users/me/work', extraFolders: [],
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false,
+      forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: null }, live: false,
     }
     renderWithDot(DOT_PREVIEWS.ready!, (settings) => <SessionComposer mode={{ ...start, settings, child: { defaults, onCancel: () => {} } }} />)
     await act(async () => {})

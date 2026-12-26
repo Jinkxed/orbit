@@ -53,7 +53,7 @@ afterEach(() => {
 function compose() {
   const claude = new FakeAdapter('claude')
   const codex = new FakeAdapter('codex')
-  const adapters = { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
+  const adapters = { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
   codex.folderCommands = async () => [{ name: 'compact', description: 'Compact' }]
   codex.commands = async () => [{ name: 'compact', description: 'Compact' }]
   const supervisor = new RunSupervisor(db, adapters, () => {})

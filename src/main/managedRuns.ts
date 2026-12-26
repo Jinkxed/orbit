@@ -17,7 +17,7 @@ import { runHeader } from '../shared/runs'
 import { latestCronToday, nextCronFire } from '../shared/standing'
 import { isTime, nextWorkdayStart, previousWorkdayStart } from '../shared/schedule'
 import { runWaitingReason, runWorking } from '../shared/status'
-import { CLI_PROVIDERS, isCliProvider, type AgentChoice, type ChangeEvent, type Run } from '../shared/types'
+import { AUTOMATION_PROVIDERS, isAutomationProvider, type AgentChoice, type ChangeEvent, type Run } from '../shared/types'
 import type { ManagedEditorScope } from './agents/editorUpdates'
 import { HOUSEKEEPING_MODELS } from './housekeeping/types'
 import type { SlackCursor, SlackScreen } from './managedSlack'
@@ -73,7 +73,7 @@ const scheduleFor = (time: string, binding: LocalRun, zone: string) => ({
 
 function configOf(raw: unknown): ManagedConfig {
   if (!isRecord(raw) || typeof raw.folder !== 'string' || !isAbsolute(raw.folder) || raw.folder.includes('\0') ||
-      !isCliProvider(raw.provider) || typeof raw.model !== 'string' || !raw.model)
+      !isAutomationProvider(raw.provider) || typeof raw.model !== 'string' || !raw.model)
     throw new Error('Choose a project folder and an available model.')
   const effort = managedEffort(raw.effort)
   return { folder: raw.folder, provider: raw.provider, model: raw.model, ...(effort !== undefined && { effort }), ...managedSchedule(raw) }
@@ -226,7 +226,7 @@ export class ManagedRuns {
     const available = (provider: ManagedConfig['provider']) => providerShown?.(provider) ?? false
     const geminiDefault = getSetting(db, AGENT_PREFERRED_KEY) === 'gemini' ? parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))?.model : undefined
     const shown = effectiveModelVisibility(parseShown(getSetting(db, MODELS_SHOWN_KEY)), !available('claude'), !available('gemini'), geminiDefault)
-    return CLI_PROVIDERS.filter(available).flatMap((provider) =>
+    return AUTOMATION_PROVIDERS.filter(available).flatMap((provider) =>
       listedModels(provider, shown).filter((model) => !model.route).map(({ id, label }) => ({ provider, id, label, efforts: effortsFor(id, provider) })),
     )
   }
@@ -251,6 +251,7 @@ export class ManagedRuns {
   }
 
   async enableCalendar({ provider, model }: Pick<AgentChoice, 'provider' | 'model'>, accountKey = '') {
+    if (!isAutomationProvider(provider)) throw new Error('Choose a provider that supports managed agents in Settings.')
     if (typeof accountKey !== 'string' || accountKey.length > 2500) throw new Error('Invalid calendar account.')
     if (accountKey) {
       const pair: unknown = JSON.parse(accountKey)
@@ -278,7 +279,6 @@ export class ManagedRuns {
       })
       return this.runNow(draft, this.read(id)!.token)
     }
-    if (!isCliProvider(provider)) throw new Error('Choose a managed provider in Settings.')
     const models = this.models().filter(item => item.provider === provider)
     const housekeepingModel = provider === 'gemini' ? GEMINI_FASTEST.model : HOUSEKEEPING_MODELS[provider]
     const selected = models.find(item => item.id === housekeepingModel) ?? models.find(item => item.id === model) ??
@@ -391,7 +391,7 @@ export class ManagedRuns {
 
   async investigate(ref: Revision, attemptId: string, choice: unknown) {
     if (this.stopped || this.quitting()) throw new Error('Orbit is closing.')
-    if (!isRecord(choice) || !isCliProvider(choice.provider)) throw new Error('Choose a default provider in Settings.')
+    if (!isRecord(choice) || !isAutomationProvider(choice.provider)) throw new Error('Choose a provider that supports managed agents in Settings.')
     const plan = this.draft(ref)
     const binding = this.read(ref.id)
     const history = binding ? this.history(ref.id, binding, 'investigate') : []

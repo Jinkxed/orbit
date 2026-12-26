@@ -14,7 +14,7 @@ import { SOURCE_LABEL } from '../shared/commands'
 import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import { assertEffort, choiceForModel, controllable, defaultEffort, DEFAULT_MODEL, effortAllowed, effortChangeable, findModel, geminiModelId, modelRoute, speedChangeable, supportsFast, switchableModels } from '../shared/models'
 import { isActive, isTerminal, runLooping, stopOwed } from '../shared/status'
-import { isCliProvider } from '../shared/types'
+import { isAcpProvider, isCliProvider } from '../shared/types'
 import type { AnswerResult, PermissionProfile, Provider, RecoveryRecord, Run, RunStatus } from '../shared/types'
 import { continueBlock, isObserved, isOrbitDriven, OUTSIDE_PLACE, UNKNOWN_MODEL } from '../shared/outside'
 import { AGENT_TERMINAL_TITLE, TERMINAL_ALREADY_HOLDS, TERMINAL_CONFIRM_MS, TERMINAL_PROMPT_WAIT_MS, TERMINAL_RECHECK_MAX_MS, TERMINAL_BUSY, TERMINAL_CODEX_APP, TERMINAL_HOLDS, TERMINAL_NOT_LOCAL, TERMINAL_NOT_STARTED } from '../shared/terminal'
@@ -25,7 +25,7 @@ import { isRecorded, markRecorded } from './attachments'
 import { discardKeeper, listKeepers } from './keeper/client'
 import { uuidV7 } from './providers/codex/adapter'
 import { DOT_CONNECTION_CHANGED, sameDotDestination } from './providers/dot/adapter'
-import { assertNotStopped, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, MessageNotDispatchedError, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestChangedError, RequestGoneError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError, type DeliveryGuard } from './providers/types'
+import { assertNotStopped, DeliveryCancelledError, HISTORY_READ_TIMEOUT_MS, MessageNotDispatchedError, OLD_WATCHER_STOP_MS, ProcessAwayError, processAwayMessage, providerStartingMessage, QUIT_MS, RequestChangedError, RequestGoneError, SignInBeforeStartError, STOP_UNDER_WAY, StoppedBeforeSendError, WriterHeldError, type DeliveryGuard } from './providers/types'
 import type { DotDestination, NormalizedEvent, OutgoingMessage, ProviderAdapter, ProviderHistory, RequestAnswer, RunConfig, StopOutcome, TerminalLaunch } from './providers/types'
 import { applyRecord, UNKNOWN_HOLD, type OrbitHold } from './outside/observe'
 import { connectedWithin, readHistoryCapped, reconcileRun, type Reconciled } from './recovery'
@@ -1293,6 +1293,10 @@ export class RunSupervisor {
       if (!isAbsolute(opts.folder)) throw new Error(`The folder must be an absolute path: ${opts.folder}`)
       assertFolder(opts.folder)
     }
+    if (provider === 'copilot') {
+      if (opts.extraFolders?.length) throw new Error('Copilot sessions use one folder')
+      if (opts.forkFrom) throw new Error('Copilot CLI does not support forks in Orbit')
+    }
     if (opts.forkFrom && opts.forkFrom.provider !== provider) throw new Error('A session forks only into its own provider')
     if (opts.extraFolders?.length && !PROVIDER_TRAITS[provider].local) throw new Error(FOLDERS_NOT_LOCAL)
     const extraFolders = opts.extraFolders?.length ? await validateExtraFolders(opts.folder ?? null, opts.extraFolders) : []
@@ -1317,7 +1321,7 @@ export class RunSupervisor {
         model,
         effort: opts.effort === undefined ? defaultEffort(model, provider) : opts.effort,
         fast: opts.fast === true,
-        permissionProfile: opts.permissionProfile ?? 'auto',
+        permissionProfile: provider === 'copilot' ? 'auto' : opts.permissionProfile ?? 'auto',
         folder: opts.folder ?? '',
         extraFolders,
         parentRef: opts.parentRef ?? null,
@@ -1382,7 +1386,7 @@ export class RunSupervisor {
       const wire = providerCopy(run, message)
       const outgoing = cfg.sessionTools ? delegationMessage(this.db, run, wire, seq, this.opts) : wire
       const start = (prompt: UserMessage) => {
-        const setup = run.provider === 'gemini' && delivery?.startSignal
+        const setup = isAcpProvider(run.provider) && delivery?.startSignal
         const request = guard || beforeWrite
           ? { ...prompt, beforeWrite, beforeCreate: guard, ...(setup && { startSignal: setup }) }
           : prompt
@@ -1428,7 +1432,9 @@ export class RunSupervisor {
    */
   private startFailed(runId: string, text: string, seq: number, err: unknown, requiresFreshInputs: boolean): TurnEnd | null {
     if (requiresFreshInputs) this.recordUncertain(runId, text, { resend: 'none', messageSeq: seq })
-    else if (err instanceof MessageNotDispatchedError) {
+    else if (err instanceof SignInBeforeStartError && !this.requireRun(runId).nativeRef) {
+      this.recordUncertain(runId, text, { resend: 'fresh', messageSeq: seq })
+    } else if (err instanceof MessageNotDispatchedError) {
       this.recordUncertain(runId, text, { resend: this.requireRun(runId).nativeRef ? undefined : 'none', messageSeq: seq })
     }
     if (!(err instanceof StoppedBeforeSendError)) return this.fail(this.requireRun(runId), err)
@@ -1462,7 +1468,7 @@ export class RunSupervisor {
     const { command } = message
     // Bind an intended steer before the first asynchronous check. A command or a held message belongs
     // to a future turn and must not inherit this boundary.
-    const steerSince = target.provider === 'gemini' && !command && !beforeDelivery && isActive(target.status)
+    const steerSince = isAcpProvider(target.provider) && !command && !beforeDelivery && isActive(target.status)
       && !isObserved(target) && !this.unread.has(runId) ? lastEventSeq(this.db, runId) : undefined
     // Refused now, visibly, even when it would only queue behind a turn or command (released, it is checked again). On
     // its way from here, so a Stop begun during the check, even one done by its end, refuses it; checked in send order,
@@ -1688,7 +1694,7 @@ export class RunSupervisor {
       if (message.dotDestination && !sameDotDestination(this.dotDestination(), message.dotDestination)) throw new Error(DOT_CONNECTION_CHANGED)
       // Taking the run back can replay a turn end. Read it again before checking for a never-created conversation.
       run = this.requireRun(runId)
-      if (run.provider === 'gemini' && isActive(run.status)) steerSince ??= lastEventSeq(this.db, runId)
+      if (isAcpProvider(run.provider) && isActive(run.status)) steerSince ??= lastEventSeq(this.db, runId)
       unsent = await this.neverStarted(run)
       // A null result resumes the existing session, so it needs the same quit and Stop checks as a fresh start.
       this.assertSendOpen(signal)
@@ -1733,7 +1739,7 @@ export class RunSupervisor {
     const assertSteerCurrent = () => {
       if (steerSince !== undefined && stmt(this.db, `SELECT 1 FROM events
         WHERE run_id = ? AND type = 'run.failed' AND seq > ? LIMIT 1`).get(runId, steerSince)) {
-        throw new MessageNotDispatchedError('Gemini could not send this message because the preceding turn failed during preparation.')
+        throw new MessageNotDispatchedError(`${run.provider === 'copilot' ? 'Copilot' : 'Gemini'} could not send this message because the preceding turn failed during preparation.`)
       }
     }
     if (!steer) this.expectFirstOutput(runId, recordedSeq)
@@ -1774,9 +1780,9 @@ export class RunSupervisor {
           beforeDelivery?.onDispatch?.(runId, recordedSeq)
           dispatched = true
         }
-        // A Gemini steer may join a live turn. Observe the dispatch without installing the idle-only guard.
-        if (steer && run.provider === 'gemini') return adapter.send(runId, { ...outgoing, onSteerDispatch: beforeWrite }, signal)
-        const guarded = beforeDelivery || run.provider === 'gemini' ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
+        // An ACP steer may join a live turn. Observe the dispatch without installing the idle-only guard.
+        if (steer && isAcpProvider(run.provider)) return adapter.send(runId, { ...outgoing, onSteerDispatch: beforeWrite }, signal)
+        const guarded = beforeDelivery || isAcpProvider(run.provider) ? { ...outgoing, beforeWrite, beforeCreate: beforeResume }
           : run.provider === 'claude' ? { ...outgoing, beforeCreate: beforeResume } : outgoing
         return adapter.send(runId, message.dotDestination ? { ...guarded, dotDestination: message.dotDestination } : guarded, signal)
       }
@@ -1800,7 +1806,7 @@ export class RunSupervisor {
       // Every refusal from here comes after the run recorded the message: the log says it was not sent, Send again can
       // send it, and its files stay with that record (isRecorded).
       try {
-        const withheld = run.provider === 'gemini' && !beforeDelivery && !dispatched &&
+        const withheld = isAcpProvider(run.provider) && !beforeDelivery && !dispatched &&
           !(err instanceof StoppedBeforeSendError || err instanceof MessageNotDispatchedError)
         this.sendRefused(withheld ? new MessageNotDispatchedError(errorMessage(err), { cause: err }) : err,
           { run, message, recordedSeq, remote, entry, undoTakeover }, beforeDelivery)

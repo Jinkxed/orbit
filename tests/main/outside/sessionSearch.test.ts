@@ -635,7 +635,7 @@ describe('desktop conversation search', () => {
 
   it('hands a large committed prompt to the adapter with zero synchronous posting writes', async () => {
     const codex = new FakeAdapter('codex')
-    const supervisor = new RunSupervisor(db, { codex, claude, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const supervisor = new RunSupervisor(db, { codex, claude, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
     const { id } = createRun(db, { provider: 'codex', model: 'fixture-model', permissionProfile: 'auto', effort: null,
       instruction: 'Sample', folder: root, status: 'idle', nativeRef: 'fixture-run' })
     const text = 'abc '.repeat(64 * 1024) + ' syntheticneedle'
@@ -1003,7 +1003,8 @@ describe('desktop conversation search', () => {
     }
   })
 
-  it('pages title candidates and ranks the same top 20 as an exhaustive search', async () => {
+  // Isolate the query plans so the SQL and sort spies release each large result set between cases.
+  it.each(['e', 'exam', 'exam xy', HOME + '/projects/app'])('pages title candidates and ranks the same top 20 as an exhaustive search for %s', async query => {
     const broad = (first: number, last: number) => db.prepare(`WITH RECURSIVE n(i) AS (VALUES(?1) UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
       INSERT INTO runs(id, instruction, title, status, provider, folder, started_at, last_event_at)
       SELECT 'fixture-' || i, 'examine xy', CASE WHEN i % 3 = 0 THEN 'examine xy' ELSE 'other xy' END, 'idle',
@@ -1018,28 +1019,26 @@ describe('desktop conversation search', () => {
     try {
       for (const size of [1_000, 20_000]) {
         if (size === 20_000) broad(1001, 20_000)
-        for (const query of ['e', 'exam', 'exam xy', HOME + '/projects/app']) {
-          for (const folder of [undefined, HOME + '/projects/app/']) {
-            const controller = new AbortController()
-            const start = reads.calls.length
-            const beforeRank = sorts.mock.contexts.length
-            const pages = () => reads.calls.slice(start).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql))
-            const pending = searchPaletteSessions(db, HOME, query, folder, controller.signal)
-            expect(pages()).toHaveLength(1)
-            expect(pages()[0]!.visits).toBe(128)
-            expect(reads.plan(pages()[0]!)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+><|SEARCH session_search_index USING INTEGER PRIMARY KEY/)
-            controller.abort()
-            expect(await pending).toEqual([])
-            expect(pages()).toHaveLength(1)
-            expect(rankSizes(beforeRank)).toHaveLength(1)
-            const catalog = reads.calls.length
-            const beforeComplete = sorts.mock.contexts.length
-            const found = await palette(query, folder)
-            expect(Math.max(...rankSizes(beforeComplete))).toBeLessThanOrEqual(128 + SESSION_HITS_MAX)
-            expect(found).toEqual(searchSessions(db, HOME, query, SESSION_HITS_MAX, folder))
-            const visits = reads.calls.slice(catalog).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql)).reduce((n, call) => n + call.visits, 0)
-            expect(visits).toBe(query === HOME + '/projects/app' ? size / 2 : size)
-          }
+        for (const folder of [undefined, HOME + '/projects/app/']) {
+          const controller = new AbortController()
+          const start = reads.calls.length
+          const beforeRank = sorts.mock.contexts.length
+          const pages = () => reads.calls.slice(start).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql))
+          const pending = searchPaletteSessions(db, HOME, query, folder, controller.signal)
+          expect(pages()).toHaveLength(1)
+          expect(pages()[0]!.visits).toBe(128)
+          expect(reads.plan(pages()[0]!)).toMatch(/VIRTUAL TABLE INDEX \d+:M\d+><|SEARCH session_search_index USING INTEGER PRIMARY KEY/)
+          controller.abort()
+          expect(await pending).toEqual([])
+          expect(pages()).toHaveLength(1)
+          expect(rankSizes(beforeRank)).toHaveLength(1)
+          const catalog = reads.calls.length
+          const beforeComplete = sorts.mock.contexts.length
+          const found = await palette(query, folder)
+          expect(Math.max(...rankSizes(beforeComplete))).toBeLessThanOrEqual(128 + SESSION_HITS_MAX)
+          expect(found).toEqual(searchSessions(db, HOME, query, SESSION_HITS_MAX, folder))
+          const visits = reads.calls.slice(catalog).filter(call => /ORDER BY (id|rowid) LIMIT/.test(call.sql)).reduce((n, call) => n + call.visits, 0)
+          expect(visits).toBe(query === HOME + '/projects/app' ? size / 2 : size)
         }
       }
     } finally {

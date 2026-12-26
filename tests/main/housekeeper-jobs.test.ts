@@ -11,10 +11,11 @@ import { ConnectorsUnavailableError } from '../../src/main/housekeeping/types'
 import { dbPath } from '../../src/main/paths'
 import { FakeAdapter } from '../../src/main/providers/fake'
 import { openDb } from '../../src/main/store/db'
-import { RUN_TITLE_LENGTH, appendEvent, getRun, lastEventSeq, listBoardRuns, setWaitsOnYou } from '../../src/main/store/runs'
+import { RUN_TITLE_LENGTH, appendEvent, createRun, getRun, lastEventSeq, listBoardRuns, setWaitsOnYou } from '../../src/main/store/runs'
 import { getSetting, setSetting } from '../../src/main/store/settings'
 import { analyzedOnly, RunSupervisor } from '../../src/main/supervisor'
-import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent } from '../../src/shared/agents'
+import { AGENT_PREFERRED_KEY, type DetectedAgents, everyAgent, HIDDEN_KEY } from '../../src/shared/agents'
+import { deferred } from '../deferred'
 import { OPEN_REVIEW, RESOLVED_REVIEW } from '../fixtures/reviewFollowUp'
 import { msg } from './helpers'
 
@@ -66,7 +67,7 @@ function setup(hk: Housekeeper | null, deps: ConstructorParameters<typeof Housek
   const jobs = new HousekeeperJobs(db, () => hk, () => broadcasts.push('jobs'), { log, ...deps })
   const sup = new RunSupervisor(
     db,
-    { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
+    { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') },
     () => broadcasts.push('supervisor'),
     jobs,
   )
@@ -216,7 +217,7 @@ describe('HousekeeperJobs', () => {
     const { jobs } = setup(hk)
     const dot = new FakeAdapter('dot')
     // As the app wires them: the jobs hear only of runs whose turns Orbit analyzes.
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot }, () => {}, analyzedOnly(jobs))
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot }, () => {}, analyzedOnly(jobs))
     const run = await sup.startRun('dot', msg(LONG), { model: 'dot' })
     dot.emit(run.id, { type: 'message', role: 'assistant', text: 'Booked.', final: true })
     dot.emit(run.id, { type: 'turn.completed' })
@@ -609,6 +610,22 @@ describe('HousekeeperJobs: a turn that ends waiting on Chad in text', () => {
 })
 
 describe('HousekeeperJobs.limited', () => {
+  it('rechecks housekeeping eligibility when a queued title gets a slot', async () => {
+    const hk = new FakeHousekeeper(happy)
+    const get = housekeeperFromSettings(db, () => everyAgent('installed'), () => hk)
+    const jobs = new HousekeeperJobs(db, get, () => {}, { log })
+    const slot = deferred()
+    const held = Array.from({ length: MAX_CONCURRENT_CALLS }, () => jobs.limited(() => slot.promise))
+    const run = createRun(db, { instruction: LONG, provider: 'claude', model: 'unknown', effort: null, permissionProfile: 'auto', folder: root })
+    jobs.onRunStarted(run)
+    await Promise.resolve()
+    setSetting(db, AGENT_PREFERRED_KEY, 'copilot')
+    slot.resolve()
+    await Promise.all([...held, jobs.idle()])
+    expect(hk.calls).toEqual([])
+    expect(getRun(db, run.id)?.generatedTitle).toBeNull()
+  })
+
   it('outside callers share the model-call slots with after-turn jobs', async () => {
     const jobs = new HousekeeperJobs(db, () => null, () => {}, { log: () => {} })
     const releases: (() => void)[] = []
@@ -666,7 +683,26 @@ describe('housekeeperFromSettings', () => {
 
   it('unset with no preferred agent runs on the first installed one', () => {
     const { made, create } = recorder()
-    housekeeperFromSettings(db, () => ({ claude: 'missing', codex: 'installed', gemini: 'installed' }), create)()
+    housekeeperFromSettings(db, () => ({ ...ALL, claude: 'missing', copilot: 'missing' }), create)()
+    expect(made).toEqual(['codex'])
+  })
+
+  it('keeps housekeeping off when the stored preference is Copilot, including when hidden or missing', () => {
+    const { made, create } = recorder()
+    let detected = ALL
+    const get = housekeeperFromSettings(db, () => detected, create)
+    setSetting(db, AGENT_PREFERRED_KEY, 'copilot')
+    expect(get()).toBeNull()
+    setSetting(db, HIDDEN_KEY, '["copilot"]')
+    expect(get()).toBeNull()
+    setSetting(db, HIDDEN_KEY, '[]')
+    detected = { ...ALL, copilot: 'missing', claude: 'missing' }
+    expect(get()).toBeNull()
+    setSetting(db, 'housekeeping.backend', 'claude')
+    expect(get()).toBeNull()
+    expect(made).toEqual([])
+    setSetting(db, 'housekeeping.backend', 'codex')
+    expect(get()).not.toBeNull()
     expect(made).toEqual(['codex'])
   })
 
@@ -678,7 +714,7 @@ describe('housekeeperFromSettings', () => {
 
   it('an explicit backend that is missing runs on the preferred agent, and comes back once it is installed again', () => {
     const { made, create } = recorder()
-    let detected: DetectedAgents = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    let detected: DetectedAgents = { ...ALL, codex: 'missing', copilot: 'missing' }
     setSetting(db, AGENT_PREFERRED_KEY, 'claude')
     setSetting(db, 'housekeeping.backend', 'codex')
     const get = housekeeperFromSettings(db, () => detected, create)
@@ -758,7 +794,7 @@ describe('housekeeperFromSettings', () => {
   })
 
   it('the default housekeeper sends no ticket refresh to Claude while Claude is missing', async () => {
-    const get = housekeeperFromSettings(db, () => ({ claude: 'missing', codex: 'installed', gemini: 'missing' }))
+    const get = housekeeperFromSettings(db, () => ({ ...everyAgent('missing'), codex: 'installed' }))
     const hk = get()!
     await expect(hk.run('tickets', 'SAMPLE-5001')).rejects.toBeInstanceOf(ConnectorsUnavailableError)
     hk.dispose?.()

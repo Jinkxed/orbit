@@ -17,14 +17,19 @@ export interface PendingCardProps {
   onAnswer(answer: RequestAnswer): Promise<AnswerResult>
   /** The folder the asking session runs in, where a relative image path in a question is; null when unknown. */
   folder: string | null
+  /** This provider accepts a fresh decision for each request. */
+  onceOnly?: boolean
 }
 
 /** An approval or question the CLI is waiting on. It answers once; every control locks after that. */
-export function PendingCard({ pending, onAnswer, folder }: PendingCardProps) {
+export function PendingCard({ pending, onAnswer, folder, onceOnly = false }: PendingCardProps) {
   // Answering locks the card; a failed send unlocks it again.
   const answer = useAnswerOnce((result: AnswerResult) => ({ settled: result.ok ? 'Sent' : result.reason === 'expired' ? 'Expired' : 'Already answered' }))
   const locked = answer.locked || pending.state !== 'open'
-  const view = useMemo(() => describePending(pending), [pending])
+  const view = useMemo(() => {
+    const details = describePending(pending)
+    return onceOnly && details.kind === 'approval' ? { ...details, sessionScope: null, always: undefined } : details
+  }, [pending, onceOnly])
 
   const compact = view.kind === 'approval' && view.reason && view.details.length === 1 &&
     !view.cwd && !view.sessionScope && !view.always && !view.acceptBlocked && !answer.status

@@ -73,6 +73,7 @@
   --host-dot: var(--fg-primary);
   --host-openrouter: var(--fg-primary);
   --host-gemini: oklch(from var(--fg-accent-blue) l min(c, 0.197) 258.17);
+  --host-copilot: var(--fg-primary);
 
   /* Type: Codex uses the system faces */
   --font-font-family-body: var(--cx-font-sans);

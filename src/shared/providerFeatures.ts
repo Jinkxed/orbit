@@ -1,7 +1,7 @@
 import { effortLabel, PROVIDER_EFFORTS, SEED_CATALOG, versionAtLeast, type ModelInfo } from './models'
 import { OPENROUTER_MODELS } from './openrouter'
 import { PROVIDER_TRAITS } from './providerTraits'
-import { CLI_PROVIDERS, type CliProvider } from './types'
+import { CLI_PROVIDERS, isAutomationProvider, type CliProvider } from './types'
 
 /** A feature and how it works with each agent CLI: Yes, or a short qualifier where it differs. The dot is in EXPERIMENTAL. */
 export interface ProviderFeature {
@@ -33,6 +33,7 @@ function fastModels(catalog: readonly ModelInfo[], claudeVersion: string | null)
 
 /** The provider's efforts as a range, lowest to highest: "Low to Max". */
 function effortRange(provider: CliProvider): string {
+  if (provider === 'copilot') return 'CLI default'
   const efforts = PROVIDER_EFFORTS[provider]
   return `${effortLabel(efforts[0]!)} to ${effortLabel(efforts.at(-1)!)}`
 }
@@ -43,51 +44,52 @@ export function providerFeatures(
   claudeVersion: string | null = null,
 ): ProviderFeature[] {
   const local = byProvider((p) => yesNo(PROVIDER_TRAITS[p].local))
+  const automated = byProvider(p => yesNo(isAutomationProvider(p)))
   return [
     { name: 'Start and resume sessions', support: all },
-    { name: 'Install the agent from Orbit', support: { claude: 'Yes', codex: 'Yes; installs the ChatGPT app', gemini: 'Yes' } },
-    { name: 'Choose the model', support: { ...both, gemini: 'What the account offers (Hydrogen on the starter quota)' } },
+    { name: 'Install the agent from Orbit', support: { claude: 'Yes', codex: 'Yes; installs the ChatGPT app', copilot: 'Yes, with Homebrew', gemini: 'Yes' } },
+    { name: 'Choose the model', support: { ...both, copilot: 'Default or models reported by a session', gemini: 'What the account offers (Hydrogen on the starter quota)' } },
     {
       name: "OpenRouter's Auto and Auto Code models",
       support: byProvider((p) => OPENROUTER_MODELS.some((m) => m.provider === p) ? 'Yes; with an OpenRouter key, still on a ChatGPT sign-in' : 'No'),
     },
     { name: 'Effort', support: byProvider(effortRange) },
     { name: 'Fast mode (in the model menu)', support: byProvider((p) => fastModels(modelsFor(p), claudeVersion)) },
-    { name: 'Image attachments', support: { claude: pathOnly, codex: 'Yes', gemini: 'Yes' } },
-    { name: 'PDF attachments', support: { claude: pathOnly, codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
-    { name: 'Other file attachments (any type)', support: { claude: 'Yes; read from its saved path', codex: 'Yes; read from its saved path', gemini: 'Yes; read from its saved path' } },
-    { name: 'Answer approvals and questions', support: { ...both, gemini: 'Approvals, Allow or Deny only' } },
-    { name: 'Approvals for sessions started outside Orbit', support: { claude: 'Yes', codex: 'After a one-time trust step', gemini: 'No' } },
+    { name: 'Image attachments', support: { claude: pathOnly, codex: 'Yes', copilot: 'When the model accepts images', gemini: 'Yes' } },
+    { name: 'PDF attachments', support: { claude: pathOnly, codex: 'Yes; read from its saved path', copilot: 'By saved path', gemini: 'Yes; read from its saved path' } },
+    { name: 'Other file attachments (any type)', support: { claude: 'Yes; read from its saved path', codex: 'Yes; read from its saved path', copilot: 'By saved path', gemini: 'Yes; read from its saved path' } },
+    { name: 'Answer approvals and questions', support: { ...both, copilot: 'Approvals and supported forms', gemini: 'Approvals, Allow or Deny only' } },
+    { name: 'Approvals for sessions started outside Orbit', support: { claude: 'Yes', codex: 'After a one-time trust step', copilot: 'No', gemini: 'No' } },
     {
       name: 'Reach sessions from your phone (off until you turn it on)',
-      support: { claude: 'Yes, in the Claude app', codex: "Yes, in the ChatGPT app, when the ChatGPT app's Control this Mac is off", gemini: 'No' },
+      support: { claude: 'Yes, in the Claude app', codex: "Yes, in the ChatGPT app, when the ChatGPT app's Control this Mac is off", copilot: 'No', gemini: 'No' },
     },
-    { name: 'Sessions from other apps on the board', support: { ...both, gemini: 'No' } },
-    { name: 'Reply into a session another app holds', support: { ...both, gemini: 'No' } },
-    { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes, except sessions on OpenRouter', gemini: 'No' } },
-    { name: 'Automatic model delegation', support: local },
-    { name: 'Child sessions (fresh or fork)', support: byProvider((p) => yesNo(!PROVIDER_TRAITS[p].oneConversation)) },
-    { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
+    { name: 'Sessions from other apps on the board', support: { ...both, copilot: 'No', gemini: 'No' } },
+    { name: 'Reply into a session another app holds', support: { ...both, copilot: 'No', gemini: 'No' } },
+    { name: 'Open in Claude, Open in Codex', support: { claude: 'Yes; the Claude app adds one Orbit started', codex: 'Yes, except sessions on OpenRouter', copilot: 'No', gemini: 'No' } },
+    { name: 'Automatic model delegation', support: automated },
+    { name: 'Child sessions (fresh or fork)', support: byProvider((p) => p === 'copilot' ? 'Fresh only' : yesNo(!PROVIDER_TRAITS[p].oneConversation)) },
+    { name: 'Agent handoffs (send to, wait on and read sessions)', support: { ...both, copilot: 'When session tools are enabled', gemini: 'Yes; a long wait answers that it is still working, and the agent waits again' } },
     { name: 'Review preference changes from a session', support: byProvider(() => 'Mac composer with session tools') },
     { name: 'Read-only Orbit capability discovery', support: byProvider(() => 'Yes, when session tools are connected') },
-    { name: 'Computer use', support: { ...both, gemini: 'No' } },
-    { name: 'MCP servers and plugins from your own setup', support: { ...both, gemini: 'No' } },
-    { name: 'Live MCP progress in a Mac session', support: { claude: 'Elapsed tool time when reported', codex: 'Task status when reported', gemini: 'No' } },
+    { name: 'Computer use', support: { ...both, copilot: 'No', gemini: 'No' } },
+    { name: 'MCP servers and plugins from your own setup', support: { ...both, copilot: 'Through Copilot CLI', gemini: 'No' } },
+    { name: 'Live MCP progress in a Mac session', support: { claude: 'Elapsed tool time when reported', codex: 'Task status when reported', copilot: 'Tool progress when reported', gemini: 'No' } },
     { name: '! shell commands', support: byProvider((p) => yesNo(PROVIDER_TRAITS[p].shell)) },
     {
       name: "Terminal in a session: the agent's own CLI, or your shell",
-      support: { claude: 'Yes; Orbit steps aside while it runs', codex: 'Yes; shared live with Orbit', gemini: 'Yes; Orbit steps aside while it runs' },
+      support: { claude: 'Yes; Orbit steps aside while it runs', codex: 'Yes; shared live with Orbit', copilot: 'Orbit steps aside while it runs', gemini: 'Yes; Orbit steps aside while it runs' },
     },
-    { name: 'Slash commands and skills from every provider', support: byProvider((p) => yesNo(PROVIDER_TRAITS[p].commands)) },
+    { name: 'Slash commands and skills from every provider', support: byProvider((p) => p === 'copilot' ? 'Supported commands reported by Copilot' : yesNo(PROVIDER_TRAITS[p].commands)) },
     {
       name: 'Skills anywhere in a message, not just first',
       support: byProvider((p) => {
         if (!PROVIDER_TRAITS[p].commands) return 'No'
-        return p === 'gemini' ? 'Not yet tried' : 'Yes'
+        return p === 'copilot' ? 'First word only' : p === 'gemini' ? 'Not yet tried' : 'Yes'
       }),
     },
     { name: '@ file mentions in the composer', support: local },
-    { name: 'Multiple folders in a session', support: local },
+    { name: 'Multiple folders in a session', support: { ...local, copilot: 'No' } },
     {
       name: 'Rename synced with the provider',
       support: byProvider((p) => {
@@ -103,11 +105,11 @@ export function providerFeatures(
       }),
     },
     { name: 'Search recorded prompts and replies with ⌘K', support: all },
-    { name: 'Tasks', support: all },
-    { name: 'Shifts: work run while you are away, on a schedule or by hand', support: all },
+    { name: 'Tasks', support: automated },
+    { name: 'Shifts: work run while you are away, on a schedule or by hand', support: automated },
     { name: 'Recovery after a restart', support: all },
     { name: 'Worktree cleanup when marked done', support: all },
-    { name: 'Voice', support: { claude: 'Turn by turn', codex: 'Live in Orbit sessions, else turn by turn', gemini: 'Turn by turn, not yet tried' } },
+    { name: 'Voice', support: { claude: 'Turn by turn', codex: 'Live in Orbit sessions, else turn by turn', copilot: 'Turn by turn', gemini: 'Turn by turn, not yet tried' } },
   ]
 }
 
@@ -130,5 +132,5 @@ export const NOT_SUPPORTED: string[] = [
   'Creating worktrees or branches for the sessions you start (only shifts make their own)',
   'Subagent threads as their own cards',
   'Answering questions or plans from Claude sessions started outside Orbit (answer them in that app)',
-  'Gemini sessions started outside Orbit',
+  'Gemini and Copilot sessions started outside Orbit',
 ]

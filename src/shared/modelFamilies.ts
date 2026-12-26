@@ -14,7 +14,7 @@ export const CLAUDE_DATE = /-\d{8}$/
  * Each provider's model id pattern, capturing the family and the version: Claude `claude-<family>-<n>[-<n>...]`,
  * Codex `gpt-<n>[.<n>...]-<family>`, Gemini `gemini-<n>[.<n>...]-<family>`.
  */
-const PATTERNS: Record<CliProvider, { pattern: RegExp; family: number; version: number; separator: string }> = {
+const PATTERNS: Record<Exclude<CliProvider, 'copilot'>, { pattern: RegExp; family: number; version: number; separator: string }> = {
   claude: { pattern: /^claude-([a-z]+)-(\d+(?:-\d+)*)$/, family: 1, version: 2, separator: '-' },
   codex: { pattern: /^gpt-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)$/, family: 2, version: 1, separator: '.' },
   gemini: { pattern: /^gemini-(\d+(?:\.\d+)*)-([a-z][a-z0-9-]*)$/, family: 2, version: 1, separator: '.' },
@@ -26,7 +26,7 @@ const PATTERNS: Record<CliProvider, { pattern: RegExp; family: number; version: 
  * for the dot, which has no versions.
  */
 export function parseModelId(provider: Provider, id: string): ModelFamily | null {
-  if (!isCliProvider(provider)) return null
+  if (!isCliProvider(provider) || provider === 'copilot') return null
   const { pattern, family, version, separator } = PATTERNS[provider]
   const match = pattern.exec(provider === 'claude' ? id.replace(CLAUDE_DATE, '') : id)
   return match ? { family: match[family]!, version: match[version]!.split(separator).map(Number) } : null

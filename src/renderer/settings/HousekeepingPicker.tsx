@@ -1,5 +1,5 @@
 import { DropdownSelect, Text } from '@orbit/design-system'
-import { isHiddenProvider, runnable } from '../../shared/agents'
+import { isHiddenProvider, backgroundAgent, runnable } from '../../shared/agents'
 import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF as OFF, housekeepingChoice, MODEL_NAME } from '../../shared/housekeeping'
 import type { HousekeepingBackend } from '../../shared/housekeeping'
 import type { OrbitBridge, Provider } from '../../shared/types'
@@ -16,7 +16,8 @@ export function HousekeepingPicker({ settings, onSaving }: {
   settings: OrbitBridge['settings']
   onSaving?(saving: boolean): void
 }) {
-  const { detected, preferred } = useAgents()
+  const { detected, preferred: fallback, stored: preference } = useAgents()
+  const preferred = backgroundAgent(preference, fallback)
   const { value: stored, write, error } = useSettingsChoice<string | null>(settings, null, readStored, onSaving)
   const { shown, stale } = housekeepingChoice(stored, preferred, detected)
   const options = [...runnable(HOUSEKEEPING_BACKENDS, shown, detected).map((b) => ({ value: b, label: MODEL_NAME[b] })), { value: OFF, label: 'Off' }]

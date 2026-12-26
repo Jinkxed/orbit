@@ -46,6 +46,7 @@ type StartHow = 'fresh' | 'fork'
 export function StartComposer({ mode, blocked = null, note = null, draft, ...shell }: ShellProps & { mode: StartComposerMode }) {
   const action = useAction()
   const picks = useStartPicks(mode)
+  const copilot = picks.choice.provider === 'copilot'
   useEndSessionVoice()
   const child = mode.child ?? null
   const [how, setHow] = useState<StartHow>('fresh')
@@ -60,7 +61,8 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // Fork follows the provider picked: off (with why) when a new session there cannot fork from the top session. The
   // parent's own provider is blocked for its own route (a native fork); off it, a running turn does not stop the fork.
   const providerBlock = child?.defaults.forkBlocked[picks.choice.provider] ?? null
-  const forkBlocked = offRoute && providerBlock === FORK_MID_TURN ? null : providerBlock
+  const forkBlocked = child && (copilot || child.defaults.provider === 'copilot') ? 'Copilot sessions do not support forks' :
+    offRoute && providerBlock === FORK_MID_TURN ? null : providerBlock
   const forking = how === 'fork' && !forkBlocked
   // A fork carrying the parent's context reads its record as it stands: while the parent works, that is as of its last
   // finished turn.
@@ -73,25 +75,24 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   // A provider that runs nowhere on this Mac (the dot) takes no folder and no permission profile: neither picker shows,
   // nothing waits for a folder, and its starts go to Scratch, which main never makes for it.
   const traits = PROVIDER_TRAITS[picks.choice.provider]
+  const supportsExtraFolders = traits.local && !copilot
   const dot = useDot().status
   // A pick of the dot that cannot start now holds the draft with why, never sending it to an agent CLI instead.
   const dotReason = traits.oneConversation ? dotUnavailable(dot) : null
   const folder = traits.local ? picks.folder : SCRATCH
-  // Extra folders are held in the box's draft until a session starts (so the board's outlive opening a card, as its text
-  // does; a child begins with its top session's), and go only to a provider that runs on this Mac: the dot keeps them
-  // for a switch back, and sends none. Main refuses any it will not take, the main folder among them, at the start. A
-  // list back to the box's own (none, or a child's top session's) is no pick, so the draft holds nothing to keep.
+  // Extra folders live in the draft until a session takes them. A child's draft starts with its top session's folders.
   const kept = useDraftHolder(draft)
   const draftSending = useDraftValue(kept, 'sending')
   const sending = action.busy || draftSending
   // Definition review runs locally even when the selected provider cannot start interviews.
-  const localReview = useDraftSnapshot(kept, () => !!mode.interview && !traits.local &&
+  const interviewLimited = !traits.local || copilot
+  const localReview = useDraftSnapshot(kept, () => !!mode.interview && interviewLimited &&
     !kept.files.length && /^\s*(?:\{|```)/.test(kept.text))
-  const interviewBlock = mode.interview && !traits.local && !localReview ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
+  const interviewBlock = mode.interview && interviewLimited && !localReview ? 'Choose Claude, Codex or Gemini to save an agent in Orbit.' : null
   const delegation = useDraftValue(kept, 'delegation')
   const own = child?.defaults.extraFolders ?? NO_FOLDERS
   const extras = useDraftValue(kept, 'extraFolders') ?? own
-  const extraFolders = traits.local && extras.length > 0 ? { extraFolders: extras } : {}
+  const extraFolders = supportsExtraFolders && extras.length > 0 ? { extraFolders: extras } : {}
   const folders = useExtraFolders(action, {
     extras,
     main: picks.folder,
@@ -102,7 +103,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
   const newSession = (text: string, images: Attachment[], command?: string): NewSession => ({
     ...picks.choice, folder: folder!, permissionProfile: picks.permission, text,
     ...extraFolders,
-    ...(delegation && traits.local && !child ? { delegation } : {}),
+    ...(delegation && traits.local && !copilot && !child ? { delegation } : {}),
     ...withImages(images),
     ...(child ? { parent: { ref: child.defaults.parent, fork: forking } } : {}),
     ...(command === undefined ? {} : { command }),
@@ -112,8 +113,8 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
     const { extraFolders, delegation } = kept
     const started = await (voice ? mode.onStart(input, voice) : mode.onStart(input))
     if (started !== HELD && started !== LOCAL) updateDraft(kept, {
-      ...(kept.extraFolders === extraFolders && { extraFolders: null }),
-      ...(kept.delegation === delegation && { delegation: undefined }),
+      ...(!copilot && kept.extraFolders === extraFolders && { extraFolders: null }),
+      ...(!copilot && kept.delegation === delegation && { delegation: undefined }),
     })
     return started
   }
@@ -179,17 +180,17 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
         target: traits.local && picks.folder && !forkAcross && !mode.interview && !mode.pluginDraft ? { provider: picks.choice.provider, folder: picks.folder } : null,
         // Its files all the same: the fork's first message is Chad's words inside the parent's context.
         files: traits.local && picks.folder ? { provider: picks.choice.provider, folder: picks.folder } : null,
-        fileExtras: traits.local ? extras : NO_FOLDERS,
+        fileExtras: supportsExtraFolders ? extras : NO_FOLDERS,
         orbit: [{ command: ORBIT_COMMANDS.model, run: () => setModelRequest((n) => n + 1) }],
       }}
       onSend={(text, images, command) => folderCheck.start(newSession(text, images, command))}
       onVoiceStart={(text, images, retainWords) => folderCheck.start(newSession(text, images), { said: text }, retainWords)}
       shift={shellShift}
-      folders={traits.local ? folders.menu : undefined}
+      folders={supportsExtraFolders ? folders.menu : undefined}
       pickers={
         <>
           {/* A child session never runs on a provider that keeps one conversation of its own (the dot). */}
-          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} />
+          <ModelPicker choice={picks.choice} onChange={picks.setPicked} disabled={sending} openRequest={modelRequest} offerOneConversation={!child} offerCopilot={!mode.interview} />
           <EffortPicker
             compact
             model={picks.choice.model}
@@ -200,7 +201,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
           />
           {traits.local && (
             <>
-              {!child && <DelegationPicker choice={picks.choice} disabled={sending} strategy={delegation} onPick={(next) => updateDraft(kept, { delegation: next })} />}
+              {!child && !copilot && <DelegationPicker choice={picks.choice} disabled={sending} strategy={delegation} onPick={(next) => updateDraft(kept, { delegation: next })} />}
               <FolderPicker
                 value={picks.folder}
                 recent={picks.recent}
@@ -227,7 +228,7 @@ export function StartComposer({ mode, blocked = null, note = null, draft, ...she
               onValueChange={(v) => setHow(v as StartHow)}
             />
           )}
-          {traits.local && folders.chips}
+          {supportsExtraFolders && folders.chips}
         </>
       }
     />
@@ -364,9 +365,10 @@ function useStartPicks(mode: StartComposerMode) {
         ? folder.value
         : (recent[0] ?? SCRATCH),
     recent,
-    permission: permission.value,
+    // Copilot maps the standard profile to manual approvals in its adapter.
+    permission: choice.provider === 'copilot' ? 'auto' : permission.value,
     ready: recentLoaded && folder.ready,
-    error: folder.error ?? permission.error,
+    error: folder.error ?? (choice.provider === 'copilot' ? null : permission.error),
     setFolder: (next: string) => {
       if (next !== SCRATCH) setRead((list) => (list?.includes(next) ? list : [next, ...(list ?? [])]))
       if (localPick) setLocalFolder(next)

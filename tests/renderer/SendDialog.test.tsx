@@ -87,6 +87,18 @@ async function open(p: SendDialogProps) {
 }
 
 describe('SendDialog', () => {
+  it('keeps group sends unavailable when the default model is Copilot', async () => {
+    const p = props({ choice: startingChoice('copilot') })
+    await open(p)
+    expect(screen.getByText(/To send a task group, choose Claude, Codex or Gemini/)).toBeInTheDocument()
+    expect(screen.queryByText('Extra folders for every session')).not.toBeInTheDocument()
+    const send = screen.getByRole('button', { name: /^Send \d+ sessions?$/ })
+    expect(send).toBeDisabled()
+    fireEvent.click(send)
+    expect(p.onScreen).not.toHaveBeenCalled()
+    expect(p.onSend).not.toHaveBeenCalled()
+  })
+
   it('rows read Screening... until the verdicts land', async () => {
     let land!: (r: Record<string, TaskScreenResult>) => void
     render(<SendDialog {...props({ onScreen: vi.fn(() => new Promise<Record<string, TaskScreenResult>>((r) => (land = r))) })} />)

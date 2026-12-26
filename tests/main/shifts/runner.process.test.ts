@@ -111,6 +111,7 @@ const newRunner = () => {
     schedule: () => schedule,
     startingChoice: (model, effort) => {
       if (model === 'retired-model') throw new Error('retired-model is no longer offered')
+      if (model === 'copilot-default') return { provider: 'copilot', model, effort, fast: false }
       return { provider: 'claude', model: model ?? 'claude-opus-5-5', effort, fast: model === null && defaultFast }
     },
     changed: () => {
@@ -168,7 +169,7 @@ beforeEach(() => {
   defaultFast = false
   runner = newRunner()
   // The hooks reach whichever runner is current, so a test can stand in a new one as a relaunch does.
-  supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, (id) => runner.sessionsChanged(id), {
+  supervisor = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, (id) => runner.sessionsChanged(id), {
     onTurnEnded: (run) => runner.turnEnded(run),
   })
 })
@@ -760,6 +761,24 @@ describe('ShiftRunner', () => {
     } finally {
       rmSync(plain, { recursive: true, force: true })
     }
+  })
+
+  it('rejects interactive-only shift choices before creating their workspace', async () => {
+    const item = add({ model: 'copilot-default' })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(item.id)).toMatchObject({ phase: 'failed', phaseDetail: 'Choose a provider that supports Shifts.' }))
+    expect(itemOf(item.id).runId).toBeNull()
+    expect(git(repo, 'branch', '--list', `orbit/shift-${item.id}`)).toBe('')
+    expect(started()).toEqual([])
+  })
+
+  it('refuses to start a shift with a Copilot session as its source', async () => {
+    const source = createSessionRun(db, { instruction: 'Placeholder question', provider: 'copilot', model: 'copilot-default', effort: null, permissionProfile: 'auto', folder: repo })
+    const item = add({ sourceRunId: source.id })
+    runner.start(NIGHT_GROUP_ID)
+    await waitUntil(() => expect(itemOf(item.id)).toMatchObject({ phase: 'failed', phaseDetail: expect.stringContaining('cannot use a Copilot session as context') }))
+    expect(itemOf(item.id).runId).toBeNull()
+    expect(started()).toEqual([])
   })
 
   it('fails an item whose folder is gone, whose model cannot start, or whose session is refused, and the next still starts', async () => {

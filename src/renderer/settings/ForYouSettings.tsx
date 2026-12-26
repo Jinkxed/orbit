@@ -1,5 +1,5 @@
-import { DropdownSelect } from '@orbit/design-system'
-import { runnable } from '../../shared/agents'
+import { DropdownSelect, Text } from '@orbit/design-system'
+import { backgroundAgent, runnable } from '../../shared/agents'
 import {
   FOR_YOU_DEFAULTS,
   FOR_YOU_MODE_KEY,
@@ -57,12 +57,18 @@ export function ForYouSettings({ settings, onSaving }: {
   settings: OrbitBridge['settings']
   onSaving?(saving: boolean): void
 }) {
-  const { detected, preferred } = useAgents()
+  const { detected, preferred: fallback, stored: preference } = useAgents()
+  const preferred = backgroundAgent(preference, fallback)
   const { shown: modelsShown } = useModels()
   const { value: stored, loaded, write, error } = useSettingsChoice(settings, UNSET, readStored, onSaving)
   const mode = forYouMode(stored.mode)
   const { shown, stale } = forYouChoice(stored, preferred, detected)
-  const providers = runnable(FOR_YOU_PROVIDERS, shown.provider, detected).map((value) => ({ value, label: PROVIDER_NAME[value] }))
+  const available = runnable(FOR_YOU_PROVIDERS, shown.provider, detected)
+  const providers = [
+    ...(shown.provider === null ? [{ value: '', label: available.length ? 'Choose a provider' : 'Unavailable' }] : []),
+    ...available.map((value) => ({ value, label: PROVIDER_NAME[value] })),
+  ]
+  const provider = shown.provider
 
   const pickProvider = (value: string) => {
     if (!isForYouProvider(value) || value === shown.provider) return
@@ -86,22 +92,27 @@ export function ForYouSettings({ settings, onSaving }: {
         />
       </SettingRow>
       <SettingRow label="Provider" hint="Switching providers resets the task model to that provider’s default.">
-        <DropdownSelect disabled={!loaded} name="Provider" options={providers} value={shown.provider} onValueChange={pickProvider} hierarchy="secondary" />
+        <DropdownSelect disabled={!loaded || !available.length} name="Provider" options={providers} value={provider ?? ''} onValueChange={pickProvider} hierarchy="secondary" />
       </SettingRow>
       {stale && <StaleNote stale={stale} using={preferred} />}
-      <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
-        <DropdownSelect
-          disabled={!loaded}
-          name="Model"
-          options={modelsOf(shown.provider, modelsShown, shown.model)}
-          value={shown.model}
-          onValueChange={(v) => {
-            const model = modelKey(v, shown.provider)
-            write({ ...stored, model }, [[FOR_YOU_MODEL_KEY, model]])
-          }}
-          hierarchy="secondary"
-        />
-      </SettingRow>
+      {provider !== null && shown.model !== null && (
+        <SettingRow label="Model" hint="Only the Tasks session uses this choice.">
+          <DropdownSelect
+            disabled={!loaded}
+            name="Model"
+            options={modelsOf(provider, modelsShown, shown.model)}
+            value={shown.model}
+            onValueChange={(v) => {
+              const model = modelKey(v, provider)
+              write({ ...stored, model }, [[FOR_YOU_MODEL_KEY, model]])
+            }}
+            hierarchy="secondary"
+          />
+        </SettingRow>
+      )}
+      {loaded && provider === null && (
+        <Text variant="body-sm" tone="tertiary">Tasks needs Claude, Codex or Gemini to update your list.</Text>
+      )}
       {error && <SettingsError error={error} />}
     </div>
   )

@@ -120,7 +120,7 @@ describe('Phone lines in Settings > Providers', () => {
   })
 
   it('a provider that is not installed or hidden has no phone line', async () => {
-    setup({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed' }, settings: { [HIDDEN_KEY]: JSON.stringify(['claude']) } })
+    setup({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, settings: { [HIDDEN_KEY]: JSON.stringify(['claude']) } })
     await waitFor(() => expect(block('Gemini').getByText('Installed')).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /sessions on your phone/ })).toBeNull()
     expect(screen.queryByText(/keeps these sessions/)).toBeNull()

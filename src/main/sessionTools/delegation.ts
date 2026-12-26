@@ -55,7 +55,7 @@ function policy(db: DatabaseSync, run: Run, { providerShown, routerAvailable }: 
   const geminiDefault = getSetting(db, AGENT_PREFERRED_KEY) === 'gemini' ? parseAgentDefault(getSetting(db, AGENT_DEFAULT_KEY))?.model : undefined
   const shown = effectiveModelVisibility(parseShown(getSetting(db, MODELS_SHOWN_KEY)), hidden.includes('claude'), hidden.includes('gemini'), geminiDefault)
   const router = routerAvailable?.() && onUnlessOff(getSetting(db, OPENROUTER_SHOWN_KEY))
-  const offered = catalog().filter((m) => isCliProvider(m.provider) && modelShown(m, shown) &&
+  const offered = catalog().filter((m) => isCliProvider(m.provider) && m.provider !== 'copilot' && modelShown(m, shown) &&
     (m.route ? settings.crossProvider && router : !hidden.includes(m.provider)))
   if (!offered.some((m) => m.id === run.model && m.provider === run.provider)) return null
   const models = offered.flatMap((m) => {

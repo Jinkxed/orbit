@@ -1,6 +1,5 @@
-import type { ChangeEvent } from '../../shared/types'
 import type { Revision } from '../../shared/portableAgents'
-import { isCliProvider } from '../../shared/types'
+import { isAutomationProvider, type ChangeEvent } from '../../shared/types'
 import type { HousekeeperJobs } from '../housekeeper-jobs'
 import { ManagedRuns } from '../managedRuns'
 import { onComposerRequests } from '../managedRequests'
@@ -26,7 +25,7 @@ export function createManagedRuntime(sessions: SessionsDeps, options: ManagedOpt
   const runs = new ManagedRuns(
     portable,
     { ...sessions, providerShown: (provider) =>
-      isCliProvider(provider) && options.providersDetected() && sessions.providerShown?.(provider) === true },
+      isAutomationProvider(provider) && options.providersDetected() && sessions.providerShown?.(provider) === true },
     broadcast,
     quitting,
     Date.now,

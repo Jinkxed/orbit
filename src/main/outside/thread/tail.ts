@@ -152,7 +152,7 @@ export const isoAt = (value: unknown): string | null => (typeof value === 'strin
  * record names by path, which its parser reads. `path`: the record's, when the thread is read from one.
  */
 export type ThreadParser = ((lines: RecordLine[], path?: string) => ParsedThread) & {
-  incremental?: () => IncrementalThreadParser
+  incremental?: (path?: string) => IncrementalThreadParser
 }
 /** Consume whole lines, retaining provider state. May mutate only the last existing item and append new items. */
 export type IncrementalThreadParser = (lines: RecordLine[], items: ThreadItem[]) => ParsedThread
@@ -354,8 +354,9 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
   }
   const compressed = isCompressedRecord(path)
   if (parse.incremental) {
+    const incremental = parse.incremental.bind(null, path)
     if (compressed) {
-      const record = await readIncrementalCompressed(path, parse.incremental, home)
+      const record = await readIncrementalCompressed(path, incremental, home)
       return record && keep(record, {})
     }
     const handle = await openRecord(path)
@@ -364,7 +365,7 @@ async function readOnce(path: string, parse: ThreadParser, home: string): Promis
       const at = await handle.stat()
       const previous = sameSource && cached.dev === at.dev && cached.ino === at.ino && cached.checkpoint &&
         { checkpoint: cached.checkpoint, record: cached.record }
-      const result = await readIncrementalRecord(handle, at, parse.incremental, home, previous || undefined)
+      const result = await readIncrementalRecord(handle, at, incremental, home, previous || undefined)
       const coherent = sameSource ? cached.fallback ?? (revisions.has(cached.record) ? cached.record : null) : null
       // A raced read may mutate its parser checkpoint. Keep the last verified view separately, even
       // when a partial final line or a rewrite leaves no checkpoint safe to advance.

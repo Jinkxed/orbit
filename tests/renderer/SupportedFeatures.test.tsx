@@ -20,10 +20,10 @@ function rows(): string[][] {
 }
 
 describe('Supported features', () => {
-  it('lists every feature with its Claude, ChatGPT and Gemini support under a Feature, Claude, ChatGPT, Gemini header', () => {
+  it("lists each feature under its provider's column", () => {
     const [header, ...body] = rows()
-    expect(header).toEqual(['Feature', 'Claude', 'ChatGPT', 'Gemini'])
-    expect(body).toEqual(supportedFeatures().map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini]))
+    expect(header).toEqual(['Feature', 'Claude', 'ChatGPT', 'Gemini', 'Copilot'])
+    expect(body).toEqual(supportedFeatures().map((f) => [f.name, f.support.claude, f.support.codex, f.support.gemini, f.support.copilot]))
   })
 
   it('skips rendering the comparison when its parent updates', () => {
@@ -44,9 +44,9 @@ describe('Supported features', () => {
     expect(facts).toHaveBeenCalledTimes(1)
   })
 
-  it('shows read-only Orbit capability discovery on all three CLIs with session tools connected', () => {
+  it('shows read-only Orbit capability discovery on all four CLIs with session tools connected', () => {
     const connected = 'Yes, when session tools are connected'
-    expect(rows()).toContainEqual(['Read-only Orbit capability discovery', connected, connected, connected])
+    expect(rows()).toContainEqual(['Read-only Orbit capability discovery', connected, connected, connected, connected])
   })
 
   // Pinned: what the Gemini provider does and does not do in v1, as verified on this branch.
@@ -63,10 +63,8 @@ describe('Supported features', () => {
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Tasks|housekeeping/)
   })
 
-  // Pinned: a shift item runs as an ordinary session on whichever model it is given, so every provider runs
-  // shifts; and since shifts make worktrees and branches, Not supported no longer says Orbit makes none.
-  it('shifts run on every provider, and only shifts make worktrees', () => {
-    expect(rows()).toContainEqual(['Shifts: work run while you are away, on a schedule or by hand', 'Yes', 'Yes', 'Yes'])
+  it('shifts use providers that support unattended work', () => {
+    expect(rows()).toContainEqual(['Shifts: work run while you are away, on a schedule or by hand', 'Yes', 'Yes', 'Yes', 'No'])
     expect(NOT_SUPPORTED).toContain('Creating worktrees or branches for the sessions you start (only shifts make their own)')
   })
 
@@ -74,26 +72,26 @@ describe('Supported features', () => {
   // ChatGPT app cannot open them, since their provider exists only in what Orbit sends Codex.
   it("OpenRouter's models run on ChatGPT's Codex only, and its sessions do not open in Codex", () => {
     const table = rows()
-    expect(table).toContainEqual(["OpenRouter's Auto and Auto Code models", 'No', 'Yes; with an OpenRouter key, still on a ChatGPT sign-in', 'No'])
-    expect(table).toContainEqual(['Open in Claude, Open in Codex', 'Yes; the Claude app adds one Orbit started', 'Yes, except sessions on OpenRouter', 'No'])
+    expect(table).toContainEqual(["OpenRouter's Auto and Auto Code models", 'No', 'Yes; with an OpenRouter key, still on a ChatGPT sign-in', 'No', 'No'])
+    expect(table).toContainEqual(['Open in Claude, Open in Codex', 'Yes; the Claude app adds one Orbit started', 'Yes, except sessions on OpenRouter', 'No', 'No'])
   })
 
   // Pinned on purpose: Chad confirmed computer use works on both providers, and the table must keep saying so.
   it('computer use works with both Claude and ChatGPT', () => {
-    expect(rows()).toContainEqual(['Computer use', 'Yes', 'Yes', 'No'])
+    expect(rows()).toContainEqual(['Computer use', 'Yes', 'Yes', 'No', 'No'])
   })
 
   // Pinned: PDFs attach on every provider; Claude reads them inline, the others from the saved path. Any other file
   // attaches too, read from its saved path everywhere.
   it('PDFs and files of any other type attach on every provider', () => {
     const table = rows()
-    expect(table).toContainEqual(['PDF attachments', "Yes; only a path into another app's session", 'Yes; read from its saved path', 'Yes; read from its saved path'])
-    expect(table).toContainEqual(['Other file attachments (any type)', 'Yes; read from its saved path', 'Yes; read from its saved path', 'Yes; read from its saved path'])
+    expect(table).toContainEqual(['PDF attachments', "Yes; only a path into another app's session", 'Yes; read from its saved path', 'Yes; read from its saved path', 'By saved path'])
+    expect(table).toContainEqual(['Other file attachments (any type)', 'Yes; read from its saved path', 'Yes; read from its saved path', 'Yes; read from its saved path', 'By saved path'])
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/Attachments other/)
   })
 
   it('fast mode lists the Claude models that offer it, is Yes for ChatGPT, where every model does, and No for Gemini', () => {
-    expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
+    expect(rows()).toContainEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No', 'No'])
   })
 
   it("fast mode reads the provider's current discovered models, whatever Chad's checklist shows", async () => {
@@ -116,11 +114,11 @@ describe('Supported features', () => {
     // Discovered: this Claude Code lists Fable 5.2 without fast mode; with no version known here, the row names the one
     // it needs (the seed's fastSince). Opus 4.8 is older, checked or not, and Opus 5.5 current, unchecked or not.
     const fast = () => screen.getAllByRole('row').map((row) => [...row.querySelectorAll('th, td')].map((c) => c.textContent ?? '')).find((r) => r[0]!.startsWith('Fast mode'))
-    expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No'])
+    expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'No', 'No'])
     // A newly discovered fast model shows with nothing else changing.
     const helium = { id: 'gemini-5-helium', provider: 'gemini' as const, label: 'Gemini 5 Helium', fast: true as const }
     act(() => bridge.setModels({ ...sampleModels(), gemini: [...sampleModels().gemini!, helium] }))
-    await waitFor(() => expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'Gemini 5 Helium']))
+    await waitFor(() => expect(fast()).toEqual(['Fast mode (in the model menu)', 'Opus 5.5, Fable 5.2 (Claude Code 2.1.321+)', 'Yes', 'Gemini 5 Helium', 'No']))
   })
 
   it("a model listed without fast mode shows the Claude Code it needs while this Mac's is older, and drops once it is not", async () => {
@@ -154,13 +152,11 @@ describe('Supported features', () => {
     expect(supportedFeatures().find((f) => f.name.startsWith('Fast mode'))!.support.gemini).toBe('No')
   })
 
-  // Pinned: slash commands and skills work on every provider, anywhere in a message, and @ file mentions in
-  // every composer.
   it('slash commands are supported on every provider', () => {
     const shown = rows()
-    expect(shown).toContainEqual(['Slash commands and skills from every provider', 'Yes', 'Yes', 'Yes'])
-    expect(shown).toContainEqual(['Skills anywhere in a message, not just first', 'Yes', 'Yes', 'Not yet tried'])
-    expect(shown).toContainEqual(['@ file mentions in the composer', 'Yes', 'Yes', 'Yes'])
+    expect(shown).toContainEqual(['Slash commands and skills from every provider', 'Yes', 'Yes', 'Yes', expect.stringMatching(/reported by Copilot$/)])
+    expect(shown).toContainEqual(['Skills anywhere in a message, not just first', 'Yes', 'Yes', 'Not yet tried', 'First word only'])
+    expect(shown).toContainEqual(['@ file mentions in the composer', 'Yes', 'Yes', 'Yes', 'Yes'])
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/@ mention/i)
     expect(NOT_SUPPORTED.join('\n')).not.toMatch(/slash/i)
   })
@@ -170,7 +166,7 @@ describe('Supported features', () => {
   })
 
   it("effort lists each provider's range, lowest to highest", () => {
-    expect(rows()).toContainEqual(['Effort', 'Low to Max', 'Low to Ultra', 'Low to Extra high'])
+    expect(rows()).toContainEqual(['Effort', 'Low to Max', 'Low to Ultra', 'Low to Extra high', 'CLI default'])
   })
 
   // Pinned: the ChatGPT dot is experimental; Claude Cowork and chat, and ChatGPT chat, stay unsupported, each
@@ -189,7 +185,7 @@ describe('Supported features', () => {
   // Pinned: Cowork is not supported (2026-12-09), and each agent installs from Orbit.
   it('lists installing the agents as supported, and Cowork only as not supported', () => {
     const shown = rows()
-    expect(shown).toContainEqual(['Install the agent from Orbit', 'Yes', 'Yes; installs the ChatGPT app', 'Yes'])
+    expect(shown).toContainEqual(['Install the agent from Orbit', 'Yes', 'Yes; installs the ChatGPT app', 'Yes', 'Yes, with Homebrew'])
     expect(shown.flat().join('\n')).not.toMatch(/cowork/i)
   })
 

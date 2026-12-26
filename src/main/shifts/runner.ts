@@ -14,9 +14,11 @@ import { sessionRefKey } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { runLink } from '../../shared/orbitLinks'
 import { homeRelative } from '../../shared/outside'
+import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { nextWorkdayStart, previousWorkdayStart, type WorkSchedule } from '../../shared/schedule'
 import {
   ACTIVE_PHASES,
+  assertShiftProvider,
   NIGHT_GROUP_ID,
   nextNightStart,
   nightSchedule,
@@ -28,7 +30,7 @@ import {
   type ShiftSettings,
 } from '../../shared/shifts'
 import { isActive, type PendingKind, runWorking } from '../../shared/status'
-import type { AgentChoice, Run } from '../../shared/types'
+import { isCliProvider, type AgentChoice, type Run } from '../../shared/types'
 import { heldBackUnder, mayTouchInBackground, mayTouchTree } from '../backgroundAccess'
 import { gitDataMayBeTouched } from '../git/progress'
 import { coalesced, joinInFlight, serialByKey } from '../serial'
@@ -515,6 +517,10 @@ export class ShiftRunner {
       const item = runItem(this.db, itemId)
       if (!item || item.phase !== 'working') return
       const choice = this.deps.startingChoice(item.model, item.effort)
+      assertShiftProvider(choice.provider)
+      const source = item.sourceRunId ? getSession(this.db, item.sourceRunId) : null
+      if (source && isCliProvider(source.provider) && !PROVIDER_TRAITS[source.provider].analyzed)
+        throw new Error('Shifts cannot use a Copilot session as context. Queue the task from Shifts to run it separately.')
       if (!isFolder(item.folder)) throw new Error(`Folder not found: ${item.folder}`)
       const head = await sourceHead(item.folder)
       let where: ShiftWhere = { workspace: item.folder, branch: null, baseCommit: null, commonDir: null }
@@ -525,7 +531,6 @@ export class ShiftRunner {
       }
       const working = () => runItem(this.db, itemId)?.phase === 'working'
       if (!working()) return
-      const source = item.sourceRunId ? getSession(this.db, item.sourceRunId) : null
       const link = source ? runLink(source) : null
       const run = await this.deps.runs.startRun(
         choice.provider,

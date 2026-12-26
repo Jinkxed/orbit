@@ -1,6 +1,6 @@
 import { Text } from '@orbit/design-system'
 import { useEffect, useState } from 'react'
-import { findModel, modelLabel } from '../../shared/models'
+import { findModel } from '../../shared/models'
 import { ORBIT_COMMANDS } from '../../shared/commands'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { folderName } from '../board/folders'
@@ -14,7 +14,7 @@ import { ComposerShell, type ShellProps, type ShellShift } from './ComposerShell
 import { NO_FOLDERS, useExtraFolders } from './FolderSet'
 import { DelegationPicker } from './DelegationPicker'
 import { RunSettings } from './RunSettings'
-import { PROVIDER_LABEL } from './send'
+import { pickerModelLabel, PROVIDER_LABEL } from './send'
 import type { ComposerMode } from './SessionComposer'
 import styles from './SessionComposer.module.css'
 
@@ -61,7 +61,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
           {folders.chips}
         </>
       }
-      cost={mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
+      cost={mode.provider !== 'copilot' && mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
     />
   )
 }
@@ -73,11 +73,11 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
  * chip's remove. Main refuses the main folder, or one inside it, when the list is saved.
  */
 function useReplyFolders(mode: ReplyComposerMode, action: ReturnType<typeof useAction>) {
-  const given = mode.extraFolders ?? NO_FOLDERS
+  const given = mode.provider === 'copilot' ? NO_FOLDERS : mode.extraFolders ?? NO_FOLDERS
   const [extras, setExtras] = useState(given)
   const givenKey = given.join('\n')
   useEffect(() => setExtras(given), [givenKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  const edit = PROVIDER_TRAITS[mode.provider].local ? mode.editFolders : undefined
+  const edit = mode.provider !== 'copilot' && PROVIDER_TRAITS[mode.provider].local ? mode.editFolders : undefined
   const controls = useExtraFolders(action, {
     extras,
     main: edit?.runFolder ?? null,
@@ -97,7 +97,9 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
   const dotName = dotDisplayName(useDot().status)
   // The model's name follows the catalog: one discovered later shows its name, not its id.
   useModels()
-  const model = dot ? dotName : mode.model && findModel(mode.model, mode.provider) ? modelLabel(mode.model, mode.provider) : PROVIDER_LABEL[mode.provider]
+  const model = dot ? dotName : mode.model && (mode.provider === 'copilot' || findModel(mode.model, mode.provider))
+    ? pickerModelLabel(mode.model, mode.provider)
+    : PROVIDER_LABEL[mode.provider]
   return (
     <>
       {mode.agent ? (
@@ -107,7 +109,8 @@ function ReplyFacts({ mode }: { mode: ReplyComposerMode }) {
           {model}
         </Text>
       )}
-      {mode.delegationRunId && mode.model && (
+      {mode.provider === 'copilot' && <Text variant="body-sm" tone="tertiary" as="span" className={styles.fact}>Manual approvals</Text>}
+      {mode.provider !== 'copilot' && mode.delegationRunId && mode.model && (
         <DelegationPicker choice={{ model: mode.model, provider: mode.provider }} runId={mode.delegationRunId} />
       )}
       {mode.folder && (

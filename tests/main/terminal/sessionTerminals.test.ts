@@ -43,7 +43,7 @@ beforeEach(() => {
   codex.terminalShares = true
   gemini = new FakeAdapter('gemini')
   supOpts = { terminalPromptWaitMs: 60_000 }
-  sup = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {}, {}, supOpts)
+  sup = new RunSupervisor(db, { claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {}, supOpts)
   posted = []
   // A host that records what it is asked; probes go unanswered, and nothing here waits on one.
   const host: HostChannel = { post: (m) => void (m.type === 'probe' || posted.push(m)), onMessage: () => {}, onExit: () => {}, kill: () => {} }

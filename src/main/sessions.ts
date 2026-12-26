@@ -342,7 +342,7 @@ export async function startSession(
   connectorRequirements?: readonly string[],
 ): Promise<Run> {
   const s = parseNewSession(input)
-  if (s.agentInterview && (s.parent || s.command || PROVIDER_TRAITS[s.provider].oneConversation))
+  if (s.agentInterview && (s.parent || s.command || s.provider === 'copilot' || PROVIDER_TRAITS[s.provider].oneConversation))
     throw new Error('Start an agent interview in a new session without a command.')
   if (PROVIDER_TRAITS[s.provider].oneConversation) return startDotSession(deps, s)
   const parent = s.parent ? parentFacts(deps, resolveSession(deps.db, s.parent.ref)) : null
@@ -529,6 +529,7 @@ const forksNatively = (p: ParentFacts, provider: Provider, model?: string): bool
  * finished turn; a parent still starting has nothing to fork. Nothing forks into the dot (its one conversation).
  */
 function forkBlockedNow(p: ParentFacts, provider: Provider, model?: string): string | null {
+  if (provider === 'copilot' || p.provider === 'copilot') return 'Copilot CLI does not support forks in Orbit'
   if (PROVIDER_TRAITS[provider].oneConversation) return FORK_INTO_DOT
   if (!p.nativeRef) return PARENT_NOT_STARTED
   return p.live && forksNatively(p, provider, model) ? FORK_MID_TURN : null
@@ -573,16 +574,17 @@ export async function childDefaults(deps: SessionsDeps, ref: SessionRef): Promis
   const known = findModel(p.model ?? undefined, p.provider)?.id ?? null
   let read: Promise<boolean> | null = null
   const readable = () => (read ??= threadOf(deps, p.provider, p.nativeRef!).then(Boolean))
-  const [model, claude, codex, gemini, dot] = await Promise.all([
+  const [model, claude, codex, gemini, copilot, dot] = await Promise.all([
     known ?? (p.nativeRef ? recordedModel(deps, p.provider, p.nativeRef) : DEFAULT_MODEL[p.provider].model),
     forkBlockedReason(p, 'claude', readable),
     forkBlockedReason(p, 'codex', readable),
     forkBlockedReason(p, 'gemini', readable),
+    forkBlockedReason(p, 'copilot', readable),
     forkBlockedReason(p, 'dot', readable),
   ])
   return {
     parent: ref, provider: p.provider, model, fast: p.fast, effort: p.effort, folder: p.folder, extraFolders: p.extraFolders,
-    forkBlocked: { claude, codex, gemini, dot },
+    forkBlocked: { claude, codex, gemini, copilot, dot },
     live: p.live,
   }
 }
@@ -611,6 +613,7 @@ const FOLDERS_TOOLLESS = 'The Tasks session works without folders'
  * from, or the Codex app holds its thread), so a chip there would show a folder the agent never gets.
  */
 function folderChangeRefusal(deps: SessionsDeps, run: Run): string | null {
+  if (run.provider === 'copilot') return 'Copilot sessions use one folder'
   if (!PROVIDER_TRAITS[run.provider].local) return FOLDERS_NOT_LOCAL
   if (run.folder === forYouHome()) return FOLDERS_TOOLLESS
   const busy = deps.supervisor.folderChangeBusy?.(run.id)

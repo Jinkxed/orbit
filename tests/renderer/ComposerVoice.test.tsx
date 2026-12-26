@@ -472,7 +472,7 @@ describe('the composer mic', () => {
   it('start: with no folder to start in, the words wait in the box', async () => {
     // Only a new session under a card can lack a folder: its top session names none and nothing is recent.
     const parent: SessionRef = { type: 'run', id: 'top' }
-    const defaults = { parent, provider: 'claude' as const, model: 'claude-opus-5-5', fast: false, effort: null, folder: null, extraFolders: [], forkBlocked: { claude: null, codex: null, gemini: null, dot: null }, live: false }
+    const defaults = { parent, provider: 'claude' as const, model: 'claude-opus-5-5', fast: false, effort: null, folder: null, extraFolders: [], forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: null }, live: false }
     const mode = { ...startMode(), folders: vi.fn(async () => []), child: { defaults, onCancel: vi.fn() } }
     const { voice, env } = setup(mode)
     voice.finals.set('u1', 'draft the release notes')

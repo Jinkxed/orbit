@@ -23,6 +23,7 @@ const d = (claude: DetectedAgents['claude'], codex: DetectedAgents['codex'], gem
   claude,
   codex,
   gemini,
+  copilot: 'missing',
 })
 
 describe('parseAgentDefault', () => {
@@ -198,7 +199,7 @@ describe('runnable', () => {
   it('lists the agents not found missing, plus the current one even when missing', () => {
     expect(runnable(CLI_PROVIDERS, null, d('installed', 'missing', 'unknown'))).toEqual(['claude', 'gemini'])
     expect(runnable(CLI_PROVIDERS, 'codex', d('installed', 'missing', 'unknown'))).toEqual(['claude', 'codex', 'gemini'])
-    expect(runnable(CLI_PROVIDERS, 'off', null)).toEqual(['claude', 'codex', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, 'off', null)).toEqual(['claude', 'codex', 'gemini', 'copilot'])
   })
 })
 
@@ -237,7 +238,7 @@ describe('parseHidden', () => {
 
 describe('withHidden', () => {
   it('reads every hidden provider as missing and leaves the rest as detected', () => {
-    expect(withHidden(everyAgent('installed'), ['codex'])).toEqual({ claude: 'installed', codex: 'missing', gemini: 'installed' })
+    expect(withHidden(everyAgent('installed'), ['codex'])).toEqual({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'installed' })
     expect(withHidden(d('unknown', 'installed', 'missing'), ['claude', 'gemini'])).toEqual(d('missing', 'installed', 'missing'))
   })
 
@@ -263,7 +264,7 @@ describe('withHidden', () => {
     const shown = withHidden(everyAgent('installed'), ['codex'])
     expect(preferredAgent(shown, 'codex')).toBe('claude')
     expect(setupState(withHidden(d('installed', 'installed', 'missing'), ['codex']), null)).toEqual({ kind: 'auto', agent: 'claude' })
-    expect(runnable(CLI_PROVIDERS, null, shown)).toEqual(['claude', 'gemini'])
+    expect(runnable(CLI_PROVIDERS, null, shown)).toEqual(['claude', 'gemini', 'copilot'])
   })
 })
 
@@ -288,13 +289,13 @@ describe('effectiveHidden', () => {
 describe('the dot is never an agent CLI', () => {
   it('is a provider, but not an agent CLI', () => {
     expect(PROVIDERS).toContain('dot')
-    expect(CLI_PROVIDERS).toEqual(['claude', 'codex', 'gemini'])
+    expect(CLI_PROVIDERS).toEqual(['claude', 'codex', 'gemini', 'copilot'])
     expect(isCliProvider('dot')).toBe(false)
     expect(isCliProvider('codex')).toBe(true)
   })
 
-  it('is never detected: detection covers the three CLIs only', () => {
-    expect(everyAgent('installed')).toEqual({ claude: 'installed', codex: 'installed', gemini: 'installed' })
+  it('is never detected: detection covers the four CLIs only', () => {
+    expect(everyAgent('installed')).toEqual({ claude: 'installed', codex: 'installed', gemini: 'installed', copilot: 'installed' })
     expect(foundMissing(everyAgent('missing'), 'dot')).toBe(false)
     expect(foundMissing(everyAgent('missing'), 'codex')).toBe(true)
     expect(foundMissing(null, 'codex')).toBe(false)
@@ -313,4 +314,9 @@ describe('the dot is never an agent CLI', () => {
     expect(isHiddenProvider(['codex'], 'dot')).toBe(false)
     expect(isHiddenProvider(['codex'], 'codex')).toBe(true)
   })
+})
+
+it('requires an explicit replacement for a missing Copilot preference before enabling background work', () => {
+  expect(setupState(d('installed', 'missing', 'missing'), 'copilot'))
+    .toEqual({ kind: 'choose', stale: 'copilot', installed: ['claude'] })
 })

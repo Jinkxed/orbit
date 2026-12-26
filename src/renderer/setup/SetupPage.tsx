@@ -31,6 +31,7 @@ const AGENT_WHAT: Record<CliProvider, string> = {
   claude: 'Claude Code',
   codex: 'Codex, in the ChatGPT app',
   gemini: 'Antigravity',
+  copilot: 'GitHub Copilot CLI',
 }
 
 const STEP_TITLE = {
@@ -312,7 +313,7 @@ function NoneFound() {
   return (
     <>
       <Text variant="body-sm" tone="secondary" className={styles.lede}>
-        Orbit runs sessions on Claude, ChatGPT or Gemini, and needs at least one of them on this Mac. Install one here,
+        Orbit runs sessions on Claude, ChatGPT, Gemini or Copilot, and needs at least one of them on this Mac. Install one here,
         or install it yourself and check again.
       </Text>
       <div className={styles.list}>

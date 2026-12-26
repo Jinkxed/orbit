@@ -75,7 +75,7 @@ export function LiveStatus({ provider, step: base, runId, bridge }: {
   runId?: string | undefined
   bridge?: OrbitBridge
 }) {
-  const progress = useMcpProgress(bridge, provider === 'claude' || provider === 'codex' ? runId : undefined)
+  const progress = useMcpProgress(bridge, provider === 'claude' || provider === 'codex' || provider === 'copilot' ? runId : undefined)
   const step = progress
     ? { ...base, tool: { name: progress.name, summary: `· ${progress.summary}` }, text: null }
     : base

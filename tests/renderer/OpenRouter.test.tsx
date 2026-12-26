@@ -88,6 +88,7 @@ describe('Settings > Providers: the OpenRouter band', () => {
       'Show Claude',
       'Show ChatGPT',
       'Show Gemini',
+      'Show Copilot',
       'Show OpenRouter',
     ])
     expect(keyField()).toHaveAttribute('type', 'password')
@@ -269,7 +270,7 @@ describe('Settings > Providers: the OpenRouter band', () => {
   })
 
   it("without Codex it says OpenRouter's models need it and offers none; the key can still be saved", async () => {
-    renderProviders({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed' }, openrouter: SPEND })
+    renderProviders({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, openrouter: SPEND })
     expect(await band().findByText(OPENROUTER_NEEDS_CODEX)).toBeInTheDocument()
     expect(band().queryByRole('group', { name: 'OpenRouter models' })).toBeNull()
     fireEvent.click(band().getByRole('button', { name: 'Edit the OpenRouter key' }))
@@ -324,7 +325,7 @@ describe('the model picker and OpenRouter', () => {
   })
 
   it('without Codex its rows are dimmed Not installed and cannot be picked', async () => {
-    const { onChange } = openPicker({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed' }, openrouter: SPEND }, choiceForModel('claude-opus-5-5'))
+    const { onChange } = openPicker({ agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, openrouter: SPEND }, choiceForModel('claude-opus-5-5'))
     const row = await screen.findByRole('option', { name: /OpenRouter Auto Code/ })
     expect(row).toHaveAttribute('aria-disabled', 'true')
     expect(row).toHaveTextContent('Not installed')

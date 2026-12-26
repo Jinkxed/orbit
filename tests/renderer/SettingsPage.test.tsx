@@ -323,6 +323,13 @@ describe('Settings page', () => {
     expect(providers).toHaveFocus()
     fireEvent.keyDown(providers, { key: 'End' })
     fireEvent.keyDown(providers, { key: 'Enter' })
+    const copilot = screen.getByRole('button', { name: 'Feature provider: Copilot' })
+    expect(copilot).toHaveFocus()
+    expect(chrome()).toHaveTextContent('Unsupported provider')
+    fireEvent.keyDown(copilot, { key: 'ArrowDown' })
+    const otherProviders = screen.getByRole('listbox', { name: 'Feature provider' })
+    fireEvent.keyDown(otherProviders, { key: 'ArrowUp' })
+    fireEvent.keyDown(otherProviders, { key: 'Enter' })
     expect(screen.getByRole('button', { name: 'Feature provider: Gemini' })).toHaveFocus()
     expect(chrome()).toHaveTextContent('Unsupported provider')
 

@@ -110,7 +110,7 @@ function claudeWith(fixture: string) {
 function supervise(adapters: Partial<Record<Provider, ProviderAdapter>>) {
   return new RunSupervisor(
     db,
-    { claude: adapters.claude ?? new FakeAdapter('claude'), codex: adapters.codex ?? new FakeAdapter('codex'), gemini: adapters.gemini ?? new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
+    { claude: adapters.claude ?? new FakeAdapter('claude'), codex: adapters.codex ?? new FakeAdapter('codex'), gemini: adapters.gemini ?? new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') },
     () => {},
   )
 }
@@ -217,7 +217,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     const claude = new FakeAdapter('claude')
     configure?.(claude)
     const hooks: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {
       onTurnEnded: (r) => hooks.push(`ended:${r.id}`),
       onTurnCompleted: (r) => hooks.push(`completed:${r.id}`),
     })
@@ -509,7 +509,7 @@ describe('Recovery: reconcile from the provider record after a restart', () => {
     // No run.started from the adapter: the card moves only where startFresh stores the new ref.
     claude.emitRunStarted = false
     const moved: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, { onCardMoved: (r) => moved.push(r.id) })
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, { onCardMoved: (r) => moved.push(r.id) })
     await sup.reconcileAfterRestart()
     expect(eventsOf(run.id).at(-1)).toEqual({ type: 'delivery.uncertain', text: 'Draft the memo', resend: 'fresh', messageSeq: lastUserSeq(run.id) })
 
@@ -606,7 +606,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     }
     configure?.(claude)
     const hooks: string[] = []
-    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {
+    const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {
       onTurnEnded: (r) => hooks.push(`ended:${r.id}`),
       onTurnCompleted: (r) => hooks.push(`completed:${r.id}`),
     })
@@ -889,7 +889,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
     const hooks: string[] = []
     const sup = new RunSupervisor(
       db,
-      { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') },
+      { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') },
       () => {},
       { onTurnEnded: (r) => hooks.push(`ended:${r.id}`), onTurnCompleted: (r) => hooks.push(`completed:${r.id}`) },
       awayRecheckMs === undefined ? {} : { awayRecheckMs },
@@ -998,7 +998,7 @@ describe('Reattach at launch: runs whose process outlived the last Orbit', () =>
         return resume(cfg)
       }
       const told: string[] = []
-      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => told.push(getRun(db, run.id)!.error ?? 'no error'), {}, { awayRecheckMs: 60_000 })
+      const sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => told.push(getRun(db, run.id)!.error ?? 'no error'), {}, { awayRecheckMs: 60_000 })
       const refused = via === 'send' ? sup.continueRun(run.id, msg('One more thing')) : sup.holdForVoice(run.id, `fake-${run.id}`)
       await expect(refused).rejects.toBeInstanceOf(ProcessAwayError)
       const shown = getRun(db, run.id)!.error

@@ -2,9 +2,8 @@ import { Button, Text } from '@orbit/design-system'
 import { useState } from 'react'
 import { errorMessage } from '../../shared/errors'
 import { modelKey } from '../../shared/models'
-import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { NIGHT_GROUP_ID, type NewShiftItem, type ShiftLink } from '../../shared/shifts'
-import type { AgentChoice, OrbitBridge, Provider } from '../../shared/types'
+import { isAutomationProvider, type AgentChoice, type OrbitBridge, type Provider } from '../../shared/types'
 import boardStyles from '../board/Board.module.css'
 import { folderName } from '../board/folders'
 import shared from '../shared.module.css'
@@ -62,8 +61,8 @@ export const NO_SHIFT_FOLDER = 'Choose a folder to run it in'
 export const shiftModelOf = (picked: AgentChoice | null): Pick<ShiftAdd, 'model' | 'effort'> =>
   picked ? { model: modelKey(picked.model, picked.provider), effort: picked.effort } : { model: null, effort: null }
 
-/** Whether a provider's sessions take shift work: it works on this Mac and keeps more than one conversation (never the dot). */
-export const shiftable = (provider: Provider): boolean => PROVIDER_TRAITS[provider].local && !PROVIDER_TRAITS[provider].oneConversation
+/** Shift work starts without an operator present. */
+export const shiftable = (provider: Provider): boolean => isAutomationProvider(provider)
 
 /** What the line under a box says after Add to a shift: the folder the item went to, or why it was refused. */
 export type ShiftAddLine = { added: string } | { error: string }

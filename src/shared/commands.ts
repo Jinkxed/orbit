@@ -55,6 +55,7 @@ export const SOURCE_LABEL: Record<CommandSource, string> = {
   claude: 'Claude',
   codex: 'Codex',
   gemini: 'Antigravity',
+  copilot: 'Copilot',
   dot: 'dot',
   repo: 'Repo',
   builtin: 'Built-in',

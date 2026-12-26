@@ -50,7 +50,7 @@ beforeEach(() => {
   gemini = new FakeAdapter('gemini')
   dot = new FakeAdapter('dot')
   broadcasts = 0
-  sup = new RunSupervisor(db, { claude, codex, gemini, dot }, () => void broadcasts++)
+  sup = new RunSupervisor(db, { claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot }, () => void broadcasts++)
 })
 afterEach(() => {
   db.close()
@@ -75,7 +75,7 @@ const turn = (over: Partial<ProviderHistoryTurn> = {}): ProviderHistoryTurn => (
   ...over,
 })
 
-const adapterFor = (provider: Provider) => ({ claude, codex, gemini, dot })[provider]
+const adapterFor = (provider: Provider) => ({ claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot })[provider]
 
 /** Calls that would start or drive a CLI (anything but reading the record). */
 const driving = (a: FakeAdapter) => a.calls.filter((c) => c.method !== 'readHistory')

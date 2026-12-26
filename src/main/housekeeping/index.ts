@@ -1,3 +1,4 @@
+import { isHousekeepingBackend } from '../../shared/housekeeping'
 import { ClaudeHousekeeper, type ClaudeHousekeeperDeps } from './claude'
 import { CodexHousekeeper, type CodexHousekeeperDeps } from './codex'
 import { usesConnectors } from './connectors'
@@ -24,7 +25,7 @@ export function createHousekeeper(
   backend: HousekeepingBackend | null,
   deps: HousekeeperDeps & { claudeInstalled?: () => boolean } = {},
 ): Housekeeper | null {
-  if (!backend) return null
+  if (!isHousekeepingBackend(backend)) return null
   const claude = new ClaudeHousekeeper(deps.claude)
   const own = backend === 'claude' ? claude : backend === 'codex' ? new CodexHousekeeper(deps.codex) : new GeminiHousekeeper(deps.gemini)
   const claudeInstalled = deps.claudeInstalled ?? (() => true)

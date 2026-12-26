@@ -1,4 +1,4 @@
-import { AGENT_PREFERRED_KEY, type Company, COMPANY_OF, defaultAgent, type DetectedAgents, everyAgent, HIDDEN_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY, parseHidden, wasOnboarded, withHidden } from './agents'
+import { AGENT_PREFERRED_KEY, backgroundAgent, type Company, COMPANY_OF, defaultAgent, type DetectedAgents, everyAgent, HIDDEN_KEY, ONBOARDED_KEY, ONBOARDING_PENDING_KEY, parseHidden, wasOnboarded, withHidden } from './agents'
 import { DOT_ENABLED_KEY, DOT_UPDATES_KEY, dotUpdatesOn } from './dot'
 import { FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY, forYouChoice, forYouMode } from './foryou'
 import { HOUSEKEEPING_KEY, housekeepingChoice } from './housekeeping'
@@ -55,7 +55,10 @@ function shown(ctx: SendingContext): DetectedAgents {
 }
 
 /** The agent a surface with no stored agent of its own follows (defaultAgent, as main's readPreferredAgent reads it). */
-const preferred = (ctx: SendingContext): CliProvider => defaultAgent(ctx.get(HIDDEN_KEY), ctx.get(AGENT_PREFERRED_KEY), shown(ctx))
+function preferred(ctx: SendingContext): CliProvider {
+  const stored = ctx.get(AGENT_PREFERRED_KEY)
+  return backgroundAgent(stored, defaultAgent(ctx.get(HIDDEN_KEY), stored, shown(ctx)))
+}
 
 /** The keys that move the default agent, which housekeeping and Tasks follow while no agent of their own is stored. */
 const DEFAULT_AGENT_KEYS = [AGENT_PREFERRED_KEY, HIDDEN_KEY] as const
@@ -119,7 +122,8 @@ export const SENDING: Record<SendingId, Sending> = {
     keys: [FOR_YOU_MODE_KEY, FOR_YOU_PROVIDER_KEY, ...DEFAULT_AGENT_KEYS],
     to: (ctx) => {
       if (forYouMode(ctx.get(FOR_YOU_MODE_KEY)) === 'off') return null
-      return COMPANY_OF[forYouChoice({ provider: ctx.get(FOR_YOU_PROVIDER_KEY), model: null }, preferred(ctx), shown(ctx)).provider]
+      const { provider } = forYouChoice({ provider: ctx.get(FOR_YOU_PROVIDER_KEY), model: null }, preferred(ctx), shown(ctx))
+      return provider && COMPANY_OF[provider]
     },
     afterSetup: true,
     notice: (to) => ({

@@ -9,7 +9,7 @@ import { catalog, modelKey, modelShown } from '../../shared/models'
 import { ON_OFF_OPTIONS } from '../../shared/onOff'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { capitalize } from '../../shared/text'
-import type { OrbitBridge } from '../../shared/types'
+import { isAutomationProvider, type OrbitBridge } from '../../shared/types'
 import { SettingsError } from './HousekeepingPicker'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
@@ -39,7 +39,7 @@ export function useDelegationModels(crossProvider: boolean) {
   const { shown } = useModels()
   const router = useOpenRouter()
   return catalog().filter((m) =>
-    m.provider !== 'dot' && modelShown(m, shown) && !foundMissing(raw, m.provider)
+    isAutomationProvider(m.provider) && modelShown(m, shown) && !foundMissing(raw, m.provider)
     && (m.route ? crossProvider && router.offered : !hidden.includes(m.provider)),
   )
 }

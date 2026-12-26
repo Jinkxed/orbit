@@ -1,9 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { errorMessage } from '../shared/errors'
-import type { DetectedAgents } from '../shared/agents'
-import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingChoice } from '../shared/housekeeping'
-import type { NormalizedEvent, Run } from '../shared/types'
-import { readPreferredAgent } from './agents'
+import { AGENT_PREFERRED_KEY, backgroundAgent, defaultAgent, HIDDEN_KEY, type DetectedAgents } from '../shared/agents'
+import { HOUSEKEEPING_BACKENDS, HOUSEKEEPING_KEY, HOUSEKEEPING_OFF, SUGGESTED_REPLIES_KEY, housekeepingChoice, isHousekeepingBackend } from '../shared/housekeeping'
+import { type NormalizedEvent, type Run } from '../shared/types'
 import { createHousekeeper } from './housekeeping'
 import type { Housekeeper, HousekeepingBackend } from './housekeeping'
 import { HousekeepingOffError, type TitleOutput } from './housekeeping/types'
@@ -36,9 +35,11 @@ export function housekeeperFromSettings(
   const get = () => {
     const value = getSetting(db, HOUSEKEEPING_KEY)
     const detected = agents()
-    const { runs } = housekeepingChoice(value, readPreferredAgent(db, detected), detected)
+    const stored = getSetting(db, AGENT_PREFERRED_KEY)
+    const preferred = backgroundAgent(stored, defaultAgent(getSetting(db, HIDDEN_KEY), stored, detected))
+    const { runs } = housekeepingChoice(value, preferred, detected)
     if (!runs) {
-      if (value !== HOUSEKEEPING_OFF && warned !== value) {
+      if (value !== null && value !== HOUSEKEEPING_OFF && !isHousekeepingBackend(value) && warned !== value) {
         warned = value
         console.warn(`[orbit] ${HOUSEKEEPING_KEY} is "${value}", not ${HOUSEKEEPING_BACKENDS.join(', ')} or off: housekeeping is off`)
       }
@@ -206,9 +207,10 @@ export class HousekeeperJobs implements RunHooks {
   }
 
   private async title(run: Run, instruction: string): Promise<boolean> {
-    const hk = this.housekeeper()
-    if (!hk) return false
-    const title = (await this.limited(() => hk.run<TitleOutput>('title', instruction))).value.title.trim()
+    const title = await this.limited(async () => {
+      const hk = this.housekeeper()
+      return hk ? (await hk.run<TitleOutput>('title', instruction)).value.title.trim() : null
+    })
     if (!title) return false
     setGeneratedTitle(this.db, run.id, title)
     return true

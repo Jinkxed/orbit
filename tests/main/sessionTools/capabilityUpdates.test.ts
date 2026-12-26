@@ -30,7 +30,7 @@ let adapters: Record<Provider, FakeAdapter>
 let sup: RunSupervisor
 
 function restart() {
-  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
+  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
   sup = new RunSupervisor(db, adapters, () => {}, {}, { sessionTools: () => tools })
 }
 

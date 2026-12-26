@@ -91,7 +91,7 @@ it.each(['usage', 'subagent'])('one %s update reads a fixed number of statements
   const { change } = throttleChanges(runIds => send({ kind: 'sessions', runIds }), 75)
   const claude = new FakeAdapter('claude')
   const supervisor = new RunSupervisor(db, {
-    claude, codex: new FakeAdapter('codex'), dot: new FakeAdapter('dot'), gemini: new FakeAdapter('gemini'),
+    claude, codex: new FakeAdapter('codex'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'), gemini: new FakeAdapter('gemini'),
   }, (id, relink) => change(relink ? undefined : id))
   const watcher = new SessionWatcher(db, {
     sources, housekeeper: () => null, onChange: vi.fn(), onRowDataChange: rowChanges(db, send, change, 5000).scanned,

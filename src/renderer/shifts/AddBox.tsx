@@ -9,7 +9,7 @@ import { EffortPicker, RunMenu } from '../composer/RunSettings'
 import { readHomeFolder } from '../composer/StartComposer'
 import { useAction } from '../state/useAction'
 import { useSettingsChoice } from '../state/useSettingsChoice'
-import { NO_SHIFT_FOLDER, shiftModelOf } from './ShiftLinks'
+import { NO_SHIFT_FOLDER, shiftable, shiftModelOf } from './ShiftLinks'
 import { NO_MODEL, shiftFolderOf, useShiftChoice } from './useShifts'
 
 /** Where the add box's work goes when it is Queued (in no group); every other value is a group's id. */
@@ -58,13 +58,13 @@ export function AddBox({ bridge, groups, settings }: { bridge: Pick<OrbitBridge,
         placeholder="Describe something to have done"
         attach={false}
         canSend={folder !== null}
-        blocked={recent.list !== null && folder === null ? NO_SHIFT_FOLDER : null}
+        blocked={!shiftable(choice.provider) ? 'Choose Claude, Codex or Gemini for shift work.' : recent.list !== null && folder === null ? NO_SHIFT_FOLDER : null}
         // No `/` commands (the words are a task, not a message), but `@` still names a file in the folder.
         commands={{ target: null, files: folder ? { provider: choice.provider, folder } : null, orbit: [] }}
         onSend={add}
         pickers={
           <>
-            <ModelPicker choice={choice} onChange={setPicked} disabled={busy} offerFast={false} />
+            <ModelPicker choice={choice} onChange={setPicked} disabled={busy} offerFast={false} offerCopilot={false} />
             <EffortPicker compact model={choice.model} provider={choice.provider} effort={choice.effort} disabled={busy} onPick={(effort) => setPicked({ ...choice, effort })} />
             <FolderPicker
               value={folder}

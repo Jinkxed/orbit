@@ -79,7 +79,7 @@ describe('Housekeeping control', () => {
   })
 
   it('lists installed backends plus Off', async () => {
-    render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'claude' }, agents: { claude: 'installed', codex: 'missing', gemini: 'installed' } })} />)
+    render(<App bridge={createFixtureBridge({ settings: { 'agent.preferred': 'claude' }, agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' } })} />)
     fireEvent.click(await trigger())
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Haiku', 'Hydrogen', 'Off'])
     expect(screen.queryByText(/is not installed/)).not.toBeInTheDocument()
@@ -88,7 +88,7 @@ describe('Housekeeping control', () => {
   it('an explicit Codex with the ChatGPT app gone stays shown and says Claude runs instead', async () => {
     const bridge = createFixtureBridge({
       settings: { 'agent.preferred': 'claude', 'housekeeping.backend': 'codex' },
-      agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
+      agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' },
     })
     render(<App bridge={bridge} />)
     expect(await trigger('Housekeeping: Terra')).toHaveAccessibleName('Housekeeping: Terra')

@@ -1,5 +1,5 @@
 import { isRecord, trimmedText } from './guards'
-import { type AgentChoice, CLI_PROVIDERS, type CliProvider, isCliProvider, type Provider } from './types'
+import { type AgentChoice, CLI_PROVIDERS, type CliProvider, isAutomationProvider, isCliProvider, type Provider } from './types'
 
 /** The setting that holds the preferred agent: an agent CLI (CliProvider), chosen at setup or in Settings > Providers. */
 export const AGENT_PREFERRED_KEY = 'agent.preferred'
@@ -32,7 +32,7 @@ export type AgentPresence = 'installed' | 'missing' | 'unknown'
 export type DetectedAgents = Record<CliProvider, AgentPresence>
 
 /** Every agent at one presence: all unknown stands for a detection that failed. */
-export const everyAgent = (p: AgentPresence): DetectedAgents => ({ claude: p, codex: p, gemini: p })
+export const everyAgent = (p: AgentPresence): DetectedAgents => ({ claude: p, codex: p, gemini: p, copilot: p })
 
 /**
  * What `orbit:agents:detect` answers: the detection, the stored preferred agent after any auto-pick it made, and whether
@@ -117,7 +117,7 @@ export type SetupState =
   | { kind: 'ready'; agent: CliProvider }
   /** Exactly one installed, none unknown, preferred unset or missing: use it without asking. */
   | { kind: 'auto'; agent: CliProvider }
-  /** Two or more installed and no usable preferred agent; `stale` is a stored one that is now missing. */
+  /** A choice is required before changing providers; `stale` is a stored one that is now missing. */
   | { kind: 'choose'; installed: CliProvider[]; stale: CliProvider | null }
   /** Nothing installed. */
   | { kind: 'none' }
@@ -133,6 +133,8 @@ export function setupState(d: DetectedAgents | null, preferred: string | null): 
   const installed = installedAgents(d)
   if (installed.length >= 2) return { kind: 'choose', installed, stale: stored }
   if (CLI_PROVIDERS.some((p) => d[p] === 'unknown')) return { kind: 'pending' }
+  // A new default can enable unattended jobs. Never silently replace interactive-only Copilot.
+  if (stored === 'copilot' && installed.length) return { kind: 'choose', installed, stale: stored }
   return installed[0] ? { kind: 'auto', agent: installed[0] } : { kind: 'none' }
 }
 
@@ -186,11 +188,15 @@ export function preferredAgent(d: DetectedAgents | null, preferred: string | nul
 export const defaultAgent = (hidden: string | null, preferred: string | null, d: DetectedAgents | null): CliProvider =>
   preferredAgent(withHidden(d, parseHidden(hidden)), preferred)
 
+/** Keep an interactive-only preference even when missing or hidden. Background jobs must then stay off. */
+export const backgroundAgent = (stored: string | null, fallback: CliProvider): CliProvider =>
+  isCliProvider(stored) && !isAutomationProvider(stored) ? stored : fallback
+
 /** The companies whose models the agent CLIs run. */
-export type Company = 'Anthropic' | 'OpenAI' | 'Google'
+export type Company = 'Anthropic' | 'OpenAI' | 'Google' | 'GitHub'
 
 /** The company behind each agent CLI's own models. */
-export const COMPANY_OF: Record<CliProvider, Company> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google' }
+export const COMPANY_OF: Record<CliProvider, Company> = { claude: 'Anthropic', codex: 'OpenAI', gemini: 'Google', copilot: 'GitHub' }
 
 /**
  * The agent a surface with its own setting runs on: the stored one unless it is missing, then the preferred agent with

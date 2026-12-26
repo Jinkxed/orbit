@@ -17,7 +17,7 @@ function show(step: SessionStep, provider: Provider = 'claude'): HTMLElement {
   return screen.getByRole('listitem', { name: 'Working now' })
 }
 
-it('updates the working line in place, defers hidden changes and never reads another run', async () => {
+it.each(['codex', 'copilot'] as const)('updates the %s working line in place, defers hidden changes and never reads another run', async (provider) => {
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   let fire!: (e: ChangeEvent) => void
   const off = vi.fn()
@@ -26,7 +26,7 @@ it('updates the working line in place, defers hidden changes and never reads ano
   const bridge = { sessions: { mcpProgress: read }, onChange: (fn: typeof fire) => { fire = fn; return off } } as unknown as OrbitBridge
   const change = (runId = 'a') => fire({ kind: 'mcpProgress', runId })
   try {
-    const view = render(<LiveStatus step={{ text: 'Starting', tool: null }} provider="codex" bridge={bridge} runId="a" />)
+    const view = render(<LiveStatus step={{ text: 'Starting', tool: null }} provider={provider} bridge={bridge} runId="a" />)
     const row = screen.getByRole('listitem', { name: 'Working now' })
     change()
     change()

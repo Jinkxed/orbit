@@ -3,13 +3,14 @@ import { CircleHelp, Gauge, Zap } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { foundMissing, isHiddenProvider } from '../../shared/agents'
 import { errorMessage } from '../../shared/errors'
-import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedRunModels, modelLabel, supportsFast } from '../../shared/models'
+import { controllable, effortLabel, effortsFor, fastUnavailable, findModel, listedRunModels, supportsFast } from '../../shared/models'
 import type { OrbitBridge, Provider, Run } from '../../shared/types'
 import dialogStyles from '../dialog.module.css'
 import { MenuList, type MenuItem } from '../MenuList'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
 import { useClaudeVersion } from './claudeVersion'
+import { pickerModelLabel } from './send'
 import pickerStyles from './Composer.module.css'
 import composer from './SessionComposer.module.css'
 import styles from './RunSettings.module.css'
@@ -139,19 +140,19 @@ function RunModelPicker({ model, provider, models, disabled, onPick }: { model: 
   if (listed.length < 2) {
     return (
       <Text variant="body-sm" tone="tertiary" as="span" className={composer.fact}>
-        {modelLabel(model, provider)}
+        {pickerModelLabel(model, provider)}
       </Text>
     )
   }
   const missing = provider !== undefined && foundMissing(detected, provider)
   const selected = findModel(model, provider)?.id ?? model
   const items = listed.map((id) => ({
-    label: modelLabel(id, provider),
+    label: pickerModelLabel(id, provider),
     selected: id === selected,
     ...(missing ? { disabled: true, tooltip: 'Not installed' } : {}),
     onSelect: () => onPick(id),
   }))
-  return <RunMenu name="Model" shown={modelLabel(model, provider)} items={items} disabled={disabled} />
+  return <RunMenu name="Model" shown={pickerModelLabel(model, provider)} items={items} disabled={disabled} />
 }
 
 /**

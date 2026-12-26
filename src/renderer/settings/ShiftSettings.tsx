@@ -14,6 +14,7 @@ import { DayToggles } from './DayToggles'
 import { SettingRow } from './SettingRow'
 import styles from './Settings.module.css'
 import { storedOf } from '../shifts/useShifts'
+import { shiftable } from '../shifts/ShiftLinks'
 import { useSettingsRecord } from '../state/useSettingsChoice'
 
 type Settings = OrbitBridge['settings']
@@ -35,11 +36,16 @@ const MODEL_OPTIONS = [
 export function ShiftSettings({ settings }: { settings: Settings }) {
   const { value: saved, loaded, save: store, error } = useSettingsRecord(settings, SHIFT_SETTINGS_KEY, parseShiftSettings)
   const [time, setTime] = useState<string | null>(null)
+  const [choosingOther, setChoosingOther] = useState(false)
   const starting = useStartingChoice()
   // The shift model as a choice; none on the default model, or on a model no longer offered (then "Same as my default").
   const own = useMemo(() => storedOf(saved), [saved])
   const save = (patch: Partial<ShiftSettingsValue>) => store({ ...saved, ...patch })
-  const pickModel = (next: AgentChoice) => save({ model: modelKey(next.model, next.provider), effort: next.effort })
+  const pickModel = (next: AgentChoice) => {
+    if (!shiftable(next.provider)) return
+    setChoosingOther(false)
+    save({ model: modelKey(next.model, next.provider), effort: next.effort })
+  }
 
   return (
     <div role="group" aria-label="Shifts" className={styles.group}>
@@ -72,18 +78,28 @@ export function ShiftSettings({ settings }: { settings: Settings }) {
               <DropdownSelect
                 name="Shift model"
                 options={MODEL_OPTIONS}
-                value={own ? OWN : SAME}
-                onValueChange={(next) => (next === SAME ? save({ model: null, effort: null }) : !own && pickModel(starting))}
+                value={own || choosingOther ? OWN : SAME}
+                onValueChange={(next) => {
+                  if (next === SAME) {
+                    setChoosingOther(false)
+                    save({ model: null, effort: null })
+                  } else if (!own && shiftable(starting.provider)) {
+                    pickModel(starting)
+                  } else if (!own) {
+                    setChoosingOther(true)
+                  }
+                }}
                 hierarchy="secondary"
               />
-              {own && (
+              {(own || choosingOther) && (
                 <>
-                  <ModelPicker choice={own} onChange={pickModel} look={SETTINGS_LOOK} offerFast={false} />
-                  <EffortPicker model={own.model} provider={own.provider} effort={own.effort} look={SETTINGS_LOOK} onPick={(effort) => pickModel({ ...own, effort })} />
+                  <ModelPicker choice={own ?? starting} onChange={pickModel} look={SETTINGS_LOOK} offerFast={false} offerCopilot={false} />
+                  {own && <EffortPicker model={own.model} provider={own.provider} effort={own.effort} look={SETTINGS_LOOK} onPick={(effort) => pickModel({ ...own, effort })} />}
                 </>
               )}
             </HStack>
           </SettingRow>
+          {!shiftable((own ?? starting).provider) && <Text variant="body-sm" tone="tertiary">Choose Claude, Codex or Gemini for shift work.</Text>}
           <div className={styles.row}>
             <Text variant="body-emphasis-sm">
               Keep this Mac awake while a shift runs

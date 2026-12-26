@@ -416,12 +416,13 @@ describe('checkFolder', () => {
 
   it('limits the picker and merges indexed histories without sorting all rows', async () => {
     const folders = Array.from({ length: 16 }, (_, i) => join(root, 'sample-' + i))
-    const insert = db.prepare(`INSERT INTO runs(id, instruction, provider, folder, status, started_at)
-      VALUES(?, 'Synthetic history', 'codex', ?, 'idle', ?)`)
+    const insert = db.prepare(`WITH RECURSIVE sample(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM sample WHERE i<219)
+      INSERT INTO runs(id, instruction, provider, folder, status, started_at)
+      SELECT ? || '-' || i, 'Synthetic history', 'codex', ?, 'idle', ? + i FROM sample`)
     transaction(db, () => {
       for (const [index, folder] of folders.entries()) {
         mkdirSync(folder)
-        for (let i = 0; i < 220; i++) insert.run(folder + '-' + i, folder, 3e12 + index * 1000 + i)
+        insert.run(index, folder, 3e12 + index * 1000)
       }
     })
     const calls = vi.spyOn(StatementSync.prototype, 'all')

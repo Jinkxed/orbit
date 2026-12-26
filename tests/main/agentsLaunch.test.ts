@@ -28,6 +28,7 @@ afterEach(() => {
 const only = (agent: 'claude' | 'codex' | 'gemini'): DetectedAgents => ({
   claude: 'missing',
   codex: 'missing',
+  copilot: 'missing',
   gemini: 'missing',
   [agent]: 'installed',
 })
@@ -45,15 +46,15 @@ describe('applyAutoPick', () => {
   })
 
   it('writes nothing while an agent is unknown (pending)', () => {
-    expect(applyAutoPick(db, { claude: 'installed', codex: 'unknown', gemini: 'missing' })).toBeNull()
+    expect(applyAutoPick(db, { claude: 'installed', codex: 'unknown', gemini: 'missing', copilot: 'missing' })).toBeNull()
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBeNull()
   })
 
   it('writes nothing when there is a choice to make', () => {
-    expect(applyAutoPick(db, { claude: 'installed', codex: 'installed', gemini: 'missing' })).toBeNull()
+    expect(applyAutoPick(db, { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })).toBeNull()
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBeNull()
     setSetting(db, AGENT_PREFERRED_KEY, 'gemini')
-    expect(applyAutoPick(db, { claude: 'installed', codex: 'installed', gemini: 'missing' })).toBeNull()
+    expect(applyAutoPick(db, { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })).toBeNull()
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('gemini')
   })
 
@@ -107,7 +108,7 @@ describe('createAgents', () => {
   })
 
   it('answers the stored preferred agent as it is when there is a choice, and null when none is stored', async () => {
-    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: null, onboarded: false })
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')
     expect(await createAgents(db, detector(two)).detect()).toEqual({ detected: two, preferred: 'codex', onboarded: true })
@@ -160,7 +161,7 @@ describe('hidden providers', () => {
     expect(readPreferredAgent(db, everyAgent('installed'))).toBe('codex')
     hide('codex')
     expect(readPreferredAgent(db, everyAgent('installed'))).toBe('claude')
-    expect(readSetupState(db, everyAgent('installed'))).toEqual({ kind: 'choose', installed: ['claude', 'gemini'], stale: 'codex' })
+    expect(readSetupState(db, everyAgent('installed'))).toEqual({ kind: 'choose', installed: ['claude', 'gemini', 'copilot'], stale: 'codex' })
   })
 
   it('a Settings default on a hidden provider starts the preferred agent’s model instead, as Home shows it', () => {
@@ -195,14 +196,14 @@ describe('hidden providers', () => {
   })
 
   it('auto-picks the one installed agent left when the other is hidden', () => {
-    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     hide('codex')
     expect(applyAutoPick(db, two)).toBe('claude')
     expect(getSetting(db, AGENT_PREFERRED_KEY)).toBe('claude')
   })
 
   it('reads the hidden set on every call, so a change applies at once', () => {
-    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     expect(readSetupState(db, two).kind).toBe('choose')
     hide('claude')
     expect(readSetupState(db, two)).toEqual({ kind: 'auto', agent: 'codex' })
@@ -211,7 +212,7 @@ describe('hidden providers', () => {
   })
 
   it('never hides the last installed agent: hiding every installed one hides none', async () => {
-    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    const two: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     setSetting(db, AGENT_PREFERRED_KEY, 'codex')
     hide('claude', 'codex')
     expect(readPreferredAgent(db, two)).toBe('codex')
@@ -219,7 +220,7 @@ describe('hidden providers', () => {
     const agents = createAgents(db, { current: () => two, detect: async () => two })
     expect(agents.current()).toEqual(two)
 
-    const one: DetectedAgents = { claude: 'missing', codex: 'installed', gemini: 'missing' }
+    const one: DetectedAgents = { claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     db.prepare('DELETE FROM settings WHERE key = ?').run(AGENT_PREFERRED_KEY)
     hide('codex')
     expect(readSetupState(db, one)).toEqual({ kind: 'auto', agent: 'codex' })
@@ -231,7 +232,7 @@ describe('hidden providers', () => {
     const found = everyAgent('installed')
     const agents = createAgents(db, { current: () => found, detect: async () => found })
     expect((await agents.detect()).detected).toEqual(found)
-    expect(agents.current()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'missing' })
+    expect(agents.current()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'installed' })
   })
 })
 

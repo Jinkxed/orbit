@@ -9,8 +9,10 @@ import { GeminiHousekeeper, PendingConversations } from '../../../src/main/house
 import { ConnectorsUnavailableError, createHousekeeper } from '../../../src/main/housekeeping/index'
 import { TASKS, validate } from '../../../src/main/housekeeping/prompts'
 import { assessWaiting, judgeWaiting } from '../../../src/main/housekeeping/waiting'
-import type { Housekeeper } from '../../../src/main/housekeeping/types'
+import type { Housekeeper, HousekeepingBackend } from '../../../src/main/housekeeping/types'
 import { AGENT_MESSAGE_CHARS } from '../../../src/shared/untrusted'
+import { everyAgent } from '../../../src/shared/agents'
+import { housekeepingChoice, HOUSEKEEPING_OFF } from '../../../src/shared/housekeeping'
 import { OPEN_REVIEW, RESOLVED_REVIEW } from '../../fixtures/reviewFollowUp'
 import { useTempOrbitHome } from '../../processes'
 
@@ -48,6 +50,16 @@ describe('createHousekeeper', () => {
 
   it('createHousekeeper(null) returns null', () => {
     expect(createHousekeeper(null)).toBeNull()
+  })
+
+  it('leaves housekeeping off for an interactive-only choice', () => {
+    const all = everyAgent('installed')
+    const off = { shown: HOUSEKEEPING_OFF, runs: null, stale: null }
+    expect(housekeepingChoice(null, 'copilot', all)).toEqual(off)
+    expect(housekeepingChoice('copilot', 'gemini', all)).toEqual(off)
+    expect(housekeepingChoice('codex', 'copilot', { ...all, codex: 'missing' })).toEqual(off)
+    expect(housekeepingChoice('codex', 'copilot', all)).toEqual({ shown: 'codex', runs: 'codex', stale: null })
+    expect(createHousekeeper('copilot' as HousekeepingBackend)).toBeNull()
   })
 
   it('builds the backend the setting names', () => {

@@ -55,7 +55,13 @@ export function reconcileRun(stored: StoredTurn, history: ProviderHistory | null
   const { lastUserText: sent } = stored
   if (sent === null) return { kind: 'interrupted' }
   const at = sentAt(stored.lastUserAt, history)
-  const match = history?.turns.findLast((t) => sameMessage(t.userText, sent) && !endedBefore(t, at))
+  const match = history?.turns.findLast(t => {
+    if (endedBefore(t, at)) return false
+    // A previous steer can finish after a second, identical message was saved but never dispatched.
+    if (t.steeredAt !== undefined && t.steeredText !== undefined)
+      return (at === null || (t.steeredAt !== null && Date.parse(t.steeredAt) >= at)) && sameMessage(t.steeredText, sent)
+    return sameMessage(t.userText, sent)
+  })
   if (match) {
     const identity = {
       ...(match.turnId && { turnId: match.turnId }), ...(match.requestId && { requestId: match.requestId }),

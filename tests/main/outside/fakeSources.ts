@@ -1,6 +1,7 @@
 import type { ProviderHistory } from '../../../src/main/providers/types'
 import { claudeSource } from '../../../src/main/outside/sources/claude'
 import { codexSource } from '../../../src/main/outside/sources/codex'
+import { copilotSource } from '../../../src/main/outside/sources/copilot'
 import { geminiSource } from '../../../src/main/outside/sources/gemini'
 import type { AppState, OutsideSession, SessionSource } from '../../../src/main/outside/sources/types'
 import type { WatcherDeps } from '../../../src/main/outside/watcher'
@@ -16,6 +17,7 @@ const noCaller = { call: () => Promise.reject(new Error('no Codex app-server in 
 export const REAL_SOURCES: Record<CliProvider, SessionSource> = {
   claude: claudeSource({ readHistory: noRecord, live: async () => null, env: { CLAUDE_PROJECTS_DIR: '/nonexistent/orbit-test-claude', CLAUDE_DESKTOP_SESSIONS_DIR: '/nonexistent/orbit-test-desktop' } }),
   codex: codexSource({ codex: noCaller, readHistory: noRecord, env: { CODEX_HOME: '/nonexistent/orbit-test-codex' } }),
+  copilot: copilotSource({ readHistory: noRecord, home: '/nonexistent/orbit-test-copilot' }),
   gemini: geminiSource({ readHistory: noRecord, home: '/nonexistent/orbit-test-agy' }),
 }
 

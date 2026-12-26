@@ -19,6 +19,7 @@ export interface ContactedHost {
 }
 
 export const CONTACTED_HOSTS: ContactedHost[] = [
+  { host: 'agentclientprotocol.com', for: 'Copilot Agent mode identifier, never requested', content: false },
   { host: new URL('https://section4-ed.github.io/orbit/#iphone-privacy').hostname, for: 'Privacy policy opened from the iPhone app', content: false },
   { host: 'api.github.com', for: 'Plugin repository and release checks and archive requests', content: false, site: 'api.github.com' },
   { host: 'release-assets.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'release-assets.githubusercontent.com' },

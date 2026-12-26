@@ -154,7 +154,7 @@ beforeEach(() => {
   codex = new FakeAdapter('codex', true)
   gemini = new FakeAdapter('gemini')
   // Setup is done: every agent installed and Claude picked. The setup tests below undo this.
-  detected = { claude: 'installed', codex: 'installed', gemini: 'installed' }
+  detected = { claude: 'installed', codex: 'installed', gemini: 'installed', copilot: 'missing' }
   setSetting(db, AGENT_PREFERRED_KEY, 'claude')
   runner = null
   changes = 0
@@ -219,6 +219,24 @@ const batchIds = (message: string): string[] => {
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
 describe('ForYouRunner', () => {
+  it.each(['installed', 'missing'] as const)('keeps Tasks queued when the preferred Copilot is %s', async (copilot) => {
+    detected = { ...detected!, copilot }
+    setSetting(db, AGENT_PREFERRED_KEY, 'copilot')
+    const tasks = start()
+    const ids = queue(10)
+    await tick(15_000)
+    expect(await tasks.flushNow()).toBe(false)
+    await expect(tasks.tell('Review my list')).rejects.toThrow(/Choose a Tasks provider/)
+    expect(queued()).toEqual(ids)
+    expect(sessions()).toEqual([])
+    expect([...claude.messages, ...codex.messages, ...gemini.messages]).toEqual([])
+
+    setSetting(db, FOR_YOU_PROVIDER_KEY, 'claude')
+    expect(await tasks.flushNow()).toBe(true)
+    expect(claude.starts).toHaveLength(1)
+    expect(queued()).toEqual([])
+  })
+
   it('sends when 10 are queued', async () => {
     start()
     queue(9)
@@ -1085,8 +1103,8 @@ describe('ForYouRunner before setup has an agent', () => {
 
   for (const [label, d] of [
     ['before detection finishes', null],
-    ['while two agents wait on the choice', { claude: 'installed', codex: 'installed', gemini: 'missing' }],
-    ['with no agent installed', { claude: 'missing', codex: 'missing', gemini: 'missing' }],
+    ['while two agents wait on the choice', { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }],
+    ['with no agent installed', { claude: 'missing', codex: 'missing', gemini: 'missing', copilot: 'missing' }],
   ] as const) {
     it(`${label}, sends nothing, pins no provider, and keeps every turn ending queued`, async () => {
       detected = d
@@ -1103,7 +1121,7 @@ describe('ForYouRunner before setup has an agent', () => {
   }
 
   it('sends once the choice is made, without a restart', async () => {
-    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     queue(10)
     start()
     await tick(15_000)
@@ -1116,8 +1134,8 @@ describe('ForYouRunner before setup has an agent', () => {
 
   // Undecidable for setup, so no page: Tasks runs on what preferredAgent gives, as the other defaults do.
   for (const [label, d, on] of [
-    ['an installed one', { claude: 'installed', codex: 'unknown', gemini: 'missing' }, 'claude'],
-    ['the unknown one, provisionally, when none is installed', { claude: 'missing', codex: 'unknown', gemini: 'missing' }, 'codex'],
+    ['an installed one', { claude: 'installed', codex: 'unknown', gemini: 'missing', copilot: 'missing' }, 'claude'],
+    ['the unknown one, provisionally, when none is installed', { claude: 'missing', codex: 'unknown', gemini: 'missing', copilot: 'missing' }, 'codex'],
   ] as const) {
     it(`while an agent is still unknown (setup not shown), sends on the preferred agent: ${label}`, async () => {
       detected = d
@@ -1130,7 +1148,7 @@ describe('ForYouRunner before setup has an agent', () => {
   }
 
   it('with exactly one agent installed (setup picks it silently), sends on it', async () => {
-    detected = { claude: 'missing', codex: 'missing', gemini: 'installed' }
+    detected = { claude: 'missing', codex: 'missing', gemini: 'installed', copilot: 'missing' }
     queue(10)
     start()
     await tick(15_000)
@@ -1138,7 +1156,7 @@ describe('ForYouRunner before setup has an agent', () => {
   })
 
   it('keeps Tasks queued while first-run defaults are being reviewed, even with a provider selected', async () => {
-    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     setSetting(db, ONBOARDING_PENDING_KEY, '1')
     setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
     const ids = queue(10)
@@ -1161,14 +1179,14 @@ describe('ForYouRunner before setup has an agent', () => {
     await tick(15_000)
     // Before detection a stored provider since uninstalled would still read as current: nothing is sent yet.
     expect(nothingSent()).toBe(true)
-    detected = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
     await tick(15_000)
     expect(codex.starts).toHaveLength(1)
   })
 
   it('at a relaunch before detection, a stored provider since uninstalled does not retire the session it moved to', async () => {
     setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
-    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }
     queue(10)
     start()
     await tick(15_000)
@@ -1181,7 +1199,7 @@ describe('ForYouRunner before setup has an agent', () => {
     await tick(15_000)
     expect(retired()).toEqual([])
     expect(codex.starts).toHaveLength(0)
-    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }
     await tick(15_000)
     // The Tasks session on Claude carries on; nothing was retired for a Codex start.
     expect(retired()).toEqual([])
@@ -1190,7 +1208,7 @@ describe('ForYouRunner before setup has an agent', () => {
   })
 
   it("on a provisional agent (a lookup still unresolved) pins no provider, so the choice setup makes later moves Tasks", async () => {
-    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing', copilot: 'missing' }
     queue(10)
     start()
     await tick(15_000)
@@ -1199,21 +1217,21 @@ describe('ForYouRunner before setup has an agent', () => {
   })
 
   it('a session started on a provisional agent is pinned once setup settles on that same agent', async () => {
-    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'unknown', gemini: 'missing', copilot: 'missing' }
     queue(10)
     start()
     await tick(15_000)
     expect(claude.starts).toHaveLength(1)
     expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBeNull()
     // Codex turns out missing: Claude is the one agent, so setup auto-picks it and the preferred agent is settled.
-    detected = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    detected = { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }
     setSetting(db, AGENT_PREFERRED_KEY, 'claude')
     queue(10)
     await tick(15_000)
     expect(getSetting(db, FOR_YOU_PROVIDER_KEY)).toBe('claude')
     // A later change of the preferred agent no longer moves it.
     setSetting(db, AGENT_PREFERRED_KEY, 'gemini')
-    detected = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    detected = { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }
     queue(10)
     await tick(15_000)
     expect(claude.starts).toHaveLength(1)
@@ -1240,7 +1258,7 @@ describe('ForYouRunner before setup has an agent', () => {
     await tick(1_000)
     expect(settled).toBe(false)
     expect(claude.starts).toHaveLength(0)
-    detected = { claude: 'installed', codex: 'installed', gemini: 'installed' }
+    detected = { claude: 'installed', codex: 'installed', gemini: 'installed', copilot: 'missing' }
     finish()
     await told
     expect(claude.starts).toHaveLength(1)
@@ -1292,7 +1310,7 @@ describe('readForYouSettings', () => {
   })
 
   it('a stored provider found missing runs on the preferred agent and keeps its stored value', async () => {
-    detected = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    detected = { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }
     setSetting(db, AGENT_PREFERRED_KEY, 'claude')
     setSetting(db, FOR_YOU_PROVIDER_KEY, 'codex')
     queue(10)

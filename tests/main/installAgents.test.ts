@@ -22,7 +22,7 @@ import { PassThrough } from 'node:stream'
 import { addToPath, type Ran, readToEnd, type ShellChild } from '../../src/main/shell'
 import { stoppableByKey } from '../../src/main/serial'
 
-const missing: DetectedAgents = { claude: 'missing', codex: 'missing', gemini: 'missing' }
+const missing: DetectedAgents = { claude: 'missing', codex: 'missing', gemini: 'missing', copilot: 'missing' }
 const ok = (output = ''): Ran => ({ code: 0, output })
 
 /** Where the fakes put the staging copy; the Trash, as the fake trash() marks what it was given. */
@@ -81,7 +81,7 @@ describe('installAgent', () => {
     expect(INSTALL_COMMAND.claude).toBe('curl -fsSL https://claude.ai/install.sh | bash')
     expect(deps.env['PATH']).toBe('/usr/bin:/bin:/Users/me/.local/bin')
 
-    const gemini = fakeDeps({}, { ...missing, gemini: 'installed' })
+    const gemini = fakeDeps({}, { ...missing, gemini: 'installed', copilot: 'missing' })
     expect((await installAgent('gemini', gemini.deps)).ok).toBe(true)
     expect(gemini.calls[0]).toBe('shell curl -fsSL https://antigravity.google/cli/install.sh | bash')
   })
@@ -605,10 +605,16 @@ describe('readToEnd', () => {
 
 describe('real installs under test', () => {
   it('refuses the real installer and every claude run that changes something, so no test can touch the machine', async () => {
-    expect(() => appInstallDeps(async () => ({ claude: 'installed', codex: 'missing', gemini: 'missing' }), async () => {})).toThrow(/real installs are off in tests/)
+    expect(() => appInstallDeps(async () => ({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }), async () => {})).toThrow(/real installs are off in tests/)
     await expect(appRunCli('gemini', ['update'])).rejects.toThrow(/gemini update refused: real installs are off in tests/)
     await expect(appRunCli('claude', ['update'])).rejects.toThrow(/claude update refused: real installs are off in tests/)
     await expect(runClaude(['plugin', 'install', 'placeholder@market'])).rejects.toThrow(/real installs are off in tests/)
     await expect(runClaude(['auth', 'login'])).rejects.toThrow(/real installs are off in tests/)
   })
+})
+
+it('installs Copilot through Homebrew and detects it without starting sign-in', async () => {
+  const { deps, calls } = fakeDeps({}, { ...missing, copilot: 'installed' })
+  expect((await installAgent('copilot', deps)).ok).toBe(true)
+  expect(calls).toEqual(['shell brew install --cask copilot-cli', 'reread', 'detect'])
 })

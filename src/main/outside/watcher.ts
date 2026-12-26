@@ -552,8 +552,8 @@ export class SessionWatcher {
       this.listedOnce.add(provider)
       listed.add(provider)
       if (this.disposed) return created
-      // Loaded once per listing: excluding Orbit's sessions is then pure computation.
-      const orbitRefs = orbitNativeRefs(this.db)
+      // A record-only source such as Copilot never lists sessions and needs no run scan.
+      const orbitRefs = sessions.length ? orbitNativeRefs(this.db) : new Set<string>()
       let failed = false
       for (let i = 0; i < sessions.length; i += STORE_BATCH) {
         if (i > 0) {

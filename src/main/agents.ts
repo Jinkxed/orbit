@@ -36,7 +36,7 @@ export interface AgentDetector {
 /**
  * Finds each agent the way its adapter does: Claude by ORBIT_CLAUDE_BIN else the first `claude` on Orbit's PATH (the
  * terminal's, once the launch adopted it), Gemini by ORBIT_GEMINI_BIN else `agy`, Codex by its bundled (or
- * ORBIT_CODEX_BIN) binary. A path that is not executable is missing; a lookup that throws is unknown. The three run in
+ * ORBIT_CODEX_BIN) binary. A path that is not executable is missing; a lookup that throws is unknown. The lookups run in
  * parallel, and a detection already running is shared.
  */
 export function createAgentDetector(
@@ -60,12 +60,13 @@ export function createAgentDetector(
 
   // Never rejects: every check goes through `safely`.
   const run = async (): Promise<DetectedAgents> => {
-    const [claude, codex, gemini] = await Promise.all([
+    const [claude, codex, gemini, copilot] = await Promise.all([
       safely(() => onPath(env['ORBIT_CLAUDE_BIN'], 'claude')),
       safely(async () => at(codexBinPath(env))),
       safely(() => onPath(env['ORBIT_GEMINI_BIN'], 'agy')),
+      safely(() => onPath(env['ORBIT_COPILOT_BIN'], 'copilot')),
     ])
-    return { claude, codex, gemini }
+    return { claude, codex, gemini, copilot }
   }
 
   return {

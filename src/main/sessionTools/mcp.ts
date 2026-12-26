@@ -13,7 +13,7 @@ import {
   NOTIFY_TOOL, PARENT_TOOL, PLAN_TOOL, PREFERENCES_TOOL, PROJECT_APPROVAL_TOOL, READ_TOOL, REMINDER_TOOL, SEND_TOOL, START_TOOL, TRACKER_POLICY_TOOL,
   UPDATE_CHECK_TOOL, UPDATE_RESTART_TOOL, UPDATE_STATUS_TOOL, WAIT_TOOL,
 } from '../../shared/sessionToolNames'
-import { CLI_PROVIDERS } from '../../shared/types'
+import { AUTOMATION_PROVIDERS, CLI_PROVIDERS } from '../../shared/types'
 import { NOTICE_BODY_CHARS, NOTICE_TITLE_CHARS } from '../notices'
 import type { RequestId } from '../providers/jsonrpc'
 import { unlessAborted } from '../timeout'
@@ -230,7 +230,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'The side session\'s first message: its whole task, self-contained.' },
-        provider: { type: 'string', enum: [...CLI_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
+        provider: { type: 'string', enum: [...AUTOMATION_PROVIDERS], description: 'The agent to run it on (gemini is Antigravity). Default: this session\'s.' },
         role: { type: 'string', enum: WORKER_ROLES, description: 'Supply a role and eligible model for automatic delegation. Not needed for a model the user named.' },
         model: { type: 'string', description: 'A model id, a family name for its newest model ("astra", "opus") or a provider name for its newest top model ("codex", "claude"). Default: this session\'s model; for another provider, the model the user named for it, else its default.' },
         workspace: { type: 'string', enum: ['project', 'scratch'], description: 'Default project. Scratch creates a dedicated folder. Omit folder for Scratch.' },
@@ -433,7 +433,7 @@ const TOOLS = [
           properties: { ...managedRef, bindingVersion: { type: 'string' } },
           required: ['id', 'revision', 'bindingVersion'], additionalProperties: false,
         },
-        provider: { type: 'string', enum: CLI_PROVIDERS, description: 'For configure only. Must be available in read_managed_agent.' },
+        provider: { type: 'string', enum: AUTOMATION_PROVIDERS, description: 'For configure only. Must be available in read_managed_agent.' },
         model: { type: 'string', description: 'For configure only. A model ID returned by read_managed_agent.' },
         effort: { type: ['string', 'null'], description: 'For configure only. Choose from the model’s efforts in read_managed_agent. Omit to keep the current effort on the same model, or pass null for the provider default.' },
         time: { type: ['string', 'null'], description: 'For configure only. Local 24-hour HH:MM, or null for manual runs or cron.' },

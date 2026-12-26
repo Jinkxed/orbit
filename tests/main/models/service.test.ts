@@ -589,3 +589,18 @@ describe('loadModels', () => {
     await vi.waitFor(() => expect(fetchers.codex).toHaveBeenCalledTimes(1))
   })
 })
+
+it('uses only live Copilot model reports, retains the default, and publishes each distinct list once', async () => {
+  const { service, onChange, fetchers } = make({ visible: ['copilot'] })
+  await service.refresh()
+  const model: ModelInfo = { id: 'copilot:' + sol.id, label: sol.label, provider: 'copilot' }
+  for (let i = 0; i < 10; i++) service.copilotModels([model])
+  expect(service.snapshot().copilot?.map(m => m.id)).toEqual(['copilot-default', model.id])
+  expect(findModel(model.id)?.provider).toBe('copilot')
+  expect(findModel(sol.id)?.provider).toBe('codex')
+  expect(onChange).toHaveBeenCalledTimes(1)
+  for (const fetch of Object.values(fetchers)) expect(fetch).not.toHaveBeenCalled()
+  service.copilotModels([])
+  expect(findModel(model.id)?.retired).toBe(true)
+  expect(loadModels(file, Date.now()).lists.copilot?.[0]?.id).toBe('copilot-default')
+})

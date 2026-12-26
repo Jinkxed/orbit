@@ -1320,7 +1320,7 @@ describe('Board host filter', () => {
     const showAll = () => render(<BoardOf outside={withGemini} now={NOW} />)
     showAll()
     const hosts = within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button')
-    expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only'])
+    expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only', 'GitHub only'])
     fireEvent.mouseEnter(hosts[2]!.parentElement!)
     expect(screen.getByRole('tooltip')).toHaveTextContent('Show only Google')
     fireEvent.click(hosts[2]!)
@@ -1336,7 +1336,7 @@ describe('Board host filter', () => {
     const withDot = [...sessions, row('s4', 'dot', 'Pip')]
     render(<BoardOf outside={withDot} now={NOW} />)
     const hosts = within(screen.getByRole('group', { name: 'Filter by host' })).getAllByRole('button')
-    expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only'])
+    expect(hosts.map((b) => b.getAttribute('aria-label'))).toEqual(['Anthropic only', 'OpenAI only', 'Google only', 'GitHub only'])
     fireEvent.click(screen.getByRole('button', { name: 'OpenAI only' }))
     expect(['Pip', 'Codex session'].every(shown)).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic only' }))

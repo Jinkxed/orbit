@@ -270,6 +270,10 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   with an empty queue (`tests/main/reminders.test.ts`). Scheduled Slack checks share one reader per slot
   and start no model on quiet checks. `tests/main/git/progress.test.ts`, `tests/main/usage/service.test.ts`,
   `tests/main/managedRuns.test.ts`, `tests/main/managedSlack.test.ts`.
+  Check that Copilot reloads revalidate changed approvals and skip unchanged logs in
+  `tests/main/providers/copilot.adapter.test.ts`. Empty listings skip the native session query in `tests/main/outside/watcher.test.ts`.
+  Copilot reuses its live model and command lists without starting another CLI or injecting skills. Count changes and reads in
+  `tests/main/models/service.test.ts` and `tests/main/skills/catalog.test.ts`.
 - **A test of these rules counts, it never times.** Renders, reads, requests, queries and process starts are the
   same under any load; a wall-clock assertion fails on this machine for reasons that are not the code's.
 

@@ -50,6 +50,7 @@ export const PROVIDER_EFFORTS: Record<Provider, readonly string[]> = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   gemini: ['low', 'medium', 'high', 'xhigh'],
+  copilot: [],
   dot: [],
 }
 
@@ -83,6 +84,7 @@ export const SEED_CATALOG: ModelInfo[] = [
   // OpenRouter's router models, run on Codex: no CLI lists them, so discovery never replaces or retires them.
   ...OPENROUTER_MODELS,
   { id: 'gemini-4-hydrogen', provider: 'gemini', label: 'Gemini 4 Hydrogen' },
+  { id: 'copilot-default', provider: 'copilot', label: 'Copilot default' },
   // The ChatGPT dot's one conversation. Never among pickerRows: the picker shows it from the dot's status.
   { id: DOT_MODEL, provider: 'dot', label: 'dot' },
 ]
@@ -390,7 +392,8 @@ export function switchableModels(run: Pick<Run, 'origin' | 'model' | 'outside'> 
   // Codex cannot move a thread to another model provider, so a run stays on its model's route (OpenRouter's, or none).
   if (model?.route) return routeCatalog(model.route).filter((m) => !m.retired || m === model).map((m) => m.id)
   const { top, more } = inPickerOrder((p) => (p === provider ? providerCatalog(p).filter((m) => !m.retired || m === model) : []))
-  return [...top, ...more].map((m) => m.id)
+  // Copilot default delegates the choice at creation. It is not a native model to switch back to.
+  return [...top, ...more].filter(m => provider !== 'copilot' || m.id !== 'copilot-default' || m.id === run.model).map(m => m.id)
 }
 
 /** Settings for an existing session retain its current model, including a hidden or legacy choice. */
@@ -474,6 +477,7 @@ export const DEFAULT_MODEL: Record<Provider, { model: string; effort?: string }>
   claude: { model: 'claude-opus-5-5', effort: 'high' },
   codex: { model: 'gpt-6.2-sol', effort: 'high' },
   gemini: { model: 'gemini-4-hydrogen', effort: 'high' },
+  copilot: { model: 'copilot-default' },
   dot: { model: DOT_MODEL },
 }
 

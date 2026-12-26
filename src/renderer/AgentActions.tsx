@@ -139,6 +139,11 @@ export function AgentStatus({
           )}
         </>,
       )}
+      {provider === 'copilot' && presence === 'installed' && (
+        <Text variant="body-sm" tone="secondary" className={noteClassName}>
+          To sign in to GitHub Copilot CLI, run <code>copilot login</code> in Terminal.
+        </Text>
+      )}
       {updated && (
         <Text variant="body-sm" tone="tertiary" role="status" className={noteClassName}>
           {updated}

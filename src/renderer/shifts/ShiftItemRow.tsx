@@ -196,7 +196,7 @@ function ItemEditor({
             })
           }
         />
-        <ModelPicker choice={choice} onChange={pickModel} disabled={action.busy} offerFast={false} />
+        <ModelPicker choice={choice} onChange={pickModel} disabled={action.busy} offerFast={false} offerCopilot={false} />
         <EffortPicker model={choice.model} provider={choice.provider} effort={choice.effort} disabled={action.busy} onPick={(effort) => pickModel({ ...choice, effort })} />
         {/* Also for a model of its own no longer offered, which shows as no pick: the way back to the shift model. */}
         {item.model !== null && (

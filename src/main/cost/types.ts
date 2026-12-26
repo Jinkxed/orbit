@@ -30,7 +30,7 @@ export type Variant = 'fast' | 'us' | 'long'
  * `long` buckets at base. Claude: input, cache reads and cache writes over 100,000 (Claude Haiku 5.5's tier). Codex:
  * raw `input_tokens` (cached included) over 272,000 (OpenAI's tier). agy: none.
  */
-export const LONG_PROMPT_ABOVE: Record<CliProvider, number | null> = { claude: 100_000, codex: 272_000, gemini: null }
+export const LONG_PROMPT_ABOVE: Record<CliProvider, number | null> = { claude: 100_000, codex: 272_000, gemini: null, copilot: null }
 
 /** One billed request read from a record. */
 export interface UsageEntry {

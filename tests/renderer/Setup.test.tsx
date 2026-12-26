@@ -14,7 +14,7 @@ import { deferred } from '../deferred'
 import { holdDetection } from './renderWithAgents'
 import { openSettingsSection } from './settingsPage'
 
-const TWO: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing' }
+const TWO: DetectedAgents = { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }
 const NONE: DetectedAgents = everyAgent('missing')
 
 /** First run has no session history. The dialog test opens a sample site during detection. */
@@ -74,7 +74,7 @@ function gatedBridge(agents: DetectedAgents, settings: Record<string, string> = 
 }
 
 describe('First-run setup', () => {
-  it('two installed and no preferred agent: asks, with the installed ones as radios and the missing one dimmed with Install', async () => {
+  it('offers installed agents as defaults and missing agents for installation', async () => {
     const bridge = bridgeWith(TWO)
     render(<App bridge={bridge} />)
     expect(await welcome()).toHaveTextContent('Your agents')
@@ -84,9 +84,9 @@ describe('First-run setup', () => {
     expect(within(group).getByRole('radio', { name: 'Claude' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByRole('radio', { name: 'Gemini' })).not.toBeInTheDocument()
     expect(screen.getByText('Gemini')).toBeInTheDocument()
-    // Each row says what detection found: the radios Found, Gemini Not found.
+    // Each row says what detection found.
     expect(screen.getAllByText('Found')).toHaveLength(2)
-    expect(screen.getByText('Not found')).toBeInTheDocument()
+    expect(screen.getAllByText('Not found')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: 'Install Claude' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Install Gemini' })).toBeInTheDocument()
     expect(bridge.openExternal).not.toHaveBeenCalled()
@@ -105,7 +105,7 @@ describe('First-run setup', () => {
   })
 
   it('chooses a set of agents separately from the default and keeps at least one selected', async () => {
-    const bridge = bridgeWith(everyAgent('installed'))
+    const bridge = bridgeWith({ ...everyAgent('installed'), copilot: 'missing' })
     render(<App bridge={bridge} />)
     await welcome()
     const use = (name: string) => screen.getByRole('checkbox', { name })
@@ -372,7 +372,7 @@ describe('First-run setup', () => {
   })
 
   it('returns to the agent question if a recheck replaces the provider during setup', async () => {
-    const bridge = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const bridge = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' })
     const detection = deferred<Awaited<ReturnType<typeof bridge.agents.detect>>>()
     const detect = bridge.agents.detect
     bridge.agents.detect = (fresh) => fresh ? detection.promise : detect()
@@ -382,7 +382,7 @@ describe('First-run setup', () => {
     next()
     await defaults()
     await act(async () => detection.resolve({
-      detected: { claude: 'missing', codex: 'installed', gemini: 'missing' },
+      detected: { claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' },
       preferred: 'codex',
       onboarded: false,
     }))
@@ -540,7 +540,7 @@ describe('First-run setup', () => {
     await waitFor(() => expect(continueButton()).toBeEnabled())
     next()
     await act(async () => detection.resolve({
-      detected: { claude: 'missing', codex: 'installed', gemini: 'missing' },
+      detected: { claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' },
       preferred: 'codex',
       onboarded: false,
     }))
@@ -758,7 +758,7 @@ describe('First-run setup', () => {
     expect(screen.getByRole('button', { name: 'Settings' }).closest('[inert]')).toBeNull()
   })
 
-  it('none installed: three Install buttons, a line saying Orbit needs one, and Check again re-runs detection', async () => {
+  it('offers every provider when none are installed and rechecks detection', async () => {
     const bridge = bridgeWith(NONE)
     let found: DetectedAgents = NONE
     const detect = vi.fn(async () => ({ detected: found, preferred: null, onboarded: false }))
@@ -770,8 +770,9 @@ describe('First-run setup', () => {
       'Install Claude',
       'Install ChatGPT',
       'Install Gemini',
+      'Install Copilot',
     ])
-    expect(screen.getAllByText('Not found')).toHaveLength(3)
+    expect(screen.getAllByText('Not found')).toHaveLength(4)
     expect(screen.getByText(/needs at least one/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
@@ -779,7 +780,7 @@ describe('First-run setup', () => {
     expect(await screen.findByText('Still none found.')).toBeInTheDocument()
 
     // One found on a first run: setup asks with it as the one choice.
-    found = { claude: 'installed', codex: 'missing', gemini: 'missing' }
+    found = { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(await screen.findByRole('radio', { name: 'Claude' })).toHaveAttribute('aria-checked', 'true')
     await continueFirstRun()
@@ -850,7 +851,7 @@ describe('First-run setup', () => {
     bridge.agents.detect = vi.fn(async () => ({ detected: found, preferred: null, onboarded: false }))
     render(<App bridge={bridge} />)
     await welcome()
-    found = { claude: 'installed', codex: 'missing', gemini: 'installed' }
+    found = { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await screen.findByRole('radio', { name: 'Gemini' })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
@@ -933,11 +934,11 @@ describe('First-run setup', () => {
   })
 
   it('exactly one installed on a first run: setup still asks, offering it, until Continue', async () => {
-    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing' })
+    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' })
     render(<App bridge={bridge} />)
     await welcome()
     expect(within(screen.getByRole('radiogroup', { name: 'Default agent' })).getAllByRole('radio').map((r) => r.getAttribute('aria-label'))).toEqual(['ChatGPT'])
-    expect(screen.getAllByRole('button', { name: /^Install / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Install Claude', 'Install Gemini'])
+    expect(screen.getAllByRole('button', { name: /^Install / }).map((b) => b.getAttribute('aria-label'))).toEqual(['Install Claude', 'Install Gemini', 'Install Copilot'])
     // Detection picked it on its own, as main does; the page stays until Continue all the same.
     expect(await bridge.settings.get('agent.preferred')).toBe('codex')
     expect(await bridge.settings.get('onboarding.done')).toBeNull()
@@ -949,7 +950,7 @@ describe('First-run setup', () => {
   })
 
   it("quitting a first run's setup after its auto-pick shows setup again on the next launch; Continue clears the pending mark", async () => {
-    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' })
     const { unmount } = render(<App bridge={first} />)
     await welcome()
     expect(await first.settings.get('agent.preferred')).toBe('claude')
@@ -957,7 +958,7 @@ describe('First-run setup', () => {
     unmount()
 
     const kept = { 'agent.preferred': 'claude', 'onboarding.pending': '1' }
-    const second = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' }, kept)
+    const second = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }, kept)
     render(<App bridge={second} />)
     await welcome()
     await continueFirstRun()
@@ -967,7 +968,7 @@ describe('First-run setup', () => {
   })
 
   it('Continue stores that setup is finished: a later launch with one agent and nothing else stored opens the board', async () => {
-    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    const first = bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' })
     const { unmount } = render(<App bridge={first} />)
     await welcome()
     await continueFirstRun()
@@ -975,7 +976,7 @@ describe('First-run setup', () => {
     expect(await first.settings.get('onboarding.done')).not.toBeNull()
     unmount()
 
-    render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing' }, { 'onboarding.done': '1' })} />)
+    render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }, { 'onboarding.done': '1' })} />)
     await board()
     expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
   })
@@ -1008,7 +1009,7 @@ describe('First-run setup', () => {
   })
 
   it('exactly one installed with a stored agent gone missing: no setup page, the one found replaces it', async () => {
-    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing' }, { 'agent.preferred': 'gemini' })
+    const bridge = bridgeWith({ claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' }, { 'agent.preferred': 'gemini' })
     render(<App bridge={bridge} />)
     await board()
     expect(screen.queryByRole('heading', { name: agentsTitle })).not.toBeInTheDocument()
@@ -1016,7 +1017,7 @@ describe('First-run setup', () => {
   })
 
   it('an agent whose lookup failed: setup offers the one found, says the other could not be checked, and stores nothing', async () => {
-    const bridge = bridgeWith({ claude: 'installed', codex: 'unknown', gemini: 'missing' })
+    const bridge = bridgeWith({ claude: 'installed', codex: 'unknown', gemini: 'missing', copilot: 'missing' })
     const set = vi.spyOn(bridge.settings, 'set')
     render(<App bridge={bridge} />)
     await welcome()
@@ -1087,7 +1088,7 @@ describe('Settings > Providers: Default model', () => {
   const effortTrigger = async () => within(await providers()).findByRole('button', { name: /^Effort: / })
 
   it('shows the model and effort new sessions start on; an agent that is not installed shows its models dimmed', async () => {
-    render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'installed' }, { 'agent.preferred': 'gemini' })} />)
+    render(<App bridge={bridgeWith({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, { 'agent.preferred': 'gemini' })} />)
     await board()
     expect(await modelTrigger()).toHaveAccessibleName('Model: Gemini 4 Hydrogen')
     expect(await effortTrigger()).toHaveAccessibleName('Effort: High')

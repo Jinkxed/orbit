@@ -211,6 +211,8 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   const markAt = useMemo(() => markBefore(leftOff, items), [leftOff, items])
   // Why the run failed, at the thread's end where Chad is looking: the header's Failed is at the top.
   const failure = run?.status === 'failed' && run.error ? run.error : null
+  const copilot = data?.provider === 'copilot'
+  const copilotSignIn = copilot && !!(failure?.includes('copilot login') || data.held[0]?.error?.includes('copilot login'))
 
   // Wide or not as Settings says, unless this session was toggled in this window: then as it was left.
   const wide = wideSessions.get(key) ?? wideDefault
@@ -322,7 +324,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
   const barError = newSession.error ?? cardAction.error
   // Add to a shift, never from an item's own session: the reply box's only from a run Orbit drives (an item links back
   // to its thread by that run), a new child session's linked to it when there is one.
-  const shiftTarget = shift && shift.link?.role !== 'worker' ? { shifts: bridge.shifts, onOpenShifts: shift.onOpenShifts } : null
+  const shiftTarget = shift && !copilot && shift.link?.role !== 'worker' ? { shifts: bridge.shifts, onOpenShifts: shift.onOpenShifts } : null
 
   const shellRunning = data?.shells.some((r) => r.running) ?? false
   // A run Orbit drives with a loop scheduled: Stop ends it, between its turns too.
@@ -724,7 +726,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
           {open.length > 0 && (
             <section ref={pendingRef} data-approval-list="" aria-label="Approvals" className={styles.pending}>
               {open.map((p) => (
-                <PendingCard key={p.id} pending={p} folder={pathsFolder} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
+                <PendingCard key={p.id} pending={p} folder={pathsFolder} onceOnly={copilot} onAnswer={(answer) => bridge.pending.answer(p.id, answer)} />
               ))}
             </section>
           )}
@@ -758,6 +760,11 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
               </section>
             )}
             {data?.tasks && !child && <TaskList key={`${key}:tasks`} tasks={data.tasks} onOpenJob={onOpenJob} />}
+            {copilotSignIn && terminalReady && !terminalOpen && !child && (
+              <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
+                Open Terminal to sign in
+              </Button>
+            )}
             {data?.codexTerminal === 'waiting' && terminalReady && !child && !terminalOpen && !data.approvals.length && (
               <Button hierarchy="secondary" size="sm" startIcon={<SquareTerminal />} onClick={() => setTerminalOpen(true)}>
                 Answer in Codex
@@ -785,7 +792,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
                 ))}
               </section>
             )}
-            {!child && data?.run?.origin === 'orbit' && managed && (
+            {!child && !copilot && data?.run?.origin === 'orbit' && managed && (
               <ManagedScheduleCard key={data.run.id} runId={data.run.id} api={managed} reviewSlot={reviewSlot}
                 onChange={bridge.onChange} openRun={(id) => onShow({ type: 'run', id })} />
             )}
@@ -805,7 +812,7 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
           bridge={bridge}
           sessionRef={sessionRef}
           terminalKey={terminalKey(data.run?.id ?? null, sessionRef)}
-          agent={(attach || data.run?.nativeRef) && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
+          agent={!copilotSignIn && (attach || data.run?.nativeRef) && isCliProvider(data.provider) ? AGENT_TERMINAL_TITLE[data.provider] : null}
           onHide={() => setTerminalOpen(false)}
         />
       )}

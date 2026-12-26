@@ -57,7 +57,7 @@ beforeEach(() => {
   folder = join(root, 'work')
   mkdirSync(folder)
   db = openDb(dbPath())
-  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
+  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
   chrome = undefined
   const sup = new RunSupervisor(db, adapters, () => {}, {}, { chrome: () => chrome })
   deps = { db, supervisor: sup, sources: [], home: root, now: () => Date.now(), log: () => {}, folderChecks: macOSBlocks(async () => {}) }
@@ -135,6 +135,8 @@ describe('start_side_session', () => {
     const before = runCount()
     await expect(start(parent.id, {})).rejects.toThrow(/prompt is required/)
     await expect(start(parent.id, { prompt: '   ' })).rejects.toThrow(/prompt is required/)
+    await expect(start(parent.id, { prompt: 'x', provider: 'copilot' })).rejects.toThrow('interactively')
+    await expect(start(parent.id, { prompt: 'x', model: 'copilot-default' })).rejects.toThrow('interactively')
     await expect(start(parent.id, { prompt: 'x', provider: 'openai' })).rejects.toThrow(/provider must be one of/)
     await expect(start(parent.id, { prompt: 'x', provider: 'codex', model: 'claude-opus-5-5' })).rejects.toThrow('claude-opus-5-5 is not a codex model Orbit knows')
     await expect(start(parent.id, { prompt: 'x', folder: 'relative/path' })).rejects.toThrow(/absolute path/)
@@ -544,6 +546,8 @@ describe('the folder a side session works in', () => {
       join(folder, '.git'),
       join(folder, '.git', 'hooks'),
       join(folder, '.github', 'workflows'),
+      join(folder, '.github', 'copilot'),
+      join(folder, '.copilot'),
       join(folder, '.claude'),
       join(folder, '.github'),
       join(folder, 'sub', '.config'),
@@ -591,7 +595,7 @@ describe('the folder a side session works in', () => {
 })
 
 describe('the provider a side session runs on', () => {
-  const MODEL: Record<CliProvider, string> = { claude: 'claude-opus-5-5', codex: DEFAULT_MODEL.codex.model, gemini: DEFAULT_MODEL.gemini.model }
+  const MODEL: Record<CliProvider, string> = { claude: 'claude-opus-5-5', codex: DEFAULT_MODEL.codex.model, gemini: DEFAULT_MODEL.gemini.model, copilot: DEFAULT_MODEL.copilot.model }
   const parentOn = (provider: CliProvider, permissionProfile = 'auto') => session({ provider, model: MODEL[provider], effort: null, permissionProfile })
 
   it('any provider\'s auto session starts a side session on any provider, on its own auto profile', async () => {

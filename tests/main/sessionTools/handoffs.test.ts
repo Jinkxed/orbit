@@ -60,7 +60,7 @@ beforeEach(() => {
   records.clear()
   blockedIn.clear()
   probed.length = 0
-  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }
+  adapters = { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }
   waits = TurnWaits.forSupervisor(db, () => sup)
   // As app.ts wires it: every run change checks the waits, and a turn's end ends its own.
   sup = new RunSupervisor(db, adapters, (id) => waits.changed(id), { onTurnEnded: (run) => waits.turnEnded(run) }, { heldChanged: (id) => waits.changed(id) })

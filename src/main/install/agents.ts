@@ -17,6 +17,7 @@ import { addToPath, readToEnd, rereadTerminalEnv, type Ran, spawnLoginShell } fr
 /** The installers Claude Code and Antigravity publish, run in the login shell. Each lands its CLI in ~/.local/bin. */
 export const INSTALL_COMMAND: Record<Exclude<CliProvider, 'codex'>, string> = {
   claude: 'curl -fsSL https://claude.ai/install.sh | bash',
+  copilot: 'brew install --cask copilot-cli',
   gemini: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
 }
 

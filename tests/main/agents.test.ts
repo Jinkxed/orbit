@@ -19,11 +19,11 @@ describe('createAgentDetector', () => {
   it('uses ORBIT_CLAUDE_BIN and ORBIT_GEMINI_BIN without a lookup: executable is installed, else missing', async () => {
     const lookup = vi.fn<Lookup>(async () => null)
     const detector = createAgentDetector({
-      env: { ORBIT_CLAUDE_BIN: '/x/claude', ORBIT_GEMINI_BIN: '/x/agy' },
+      env: { ORBIT_CLAUDE_BIN: '/x/claude', ORBIT_GEMINI_BIN: '/x/agy', ORBIT_COPILOT_BIN: '/x/copilot' },
       lookup,
       executable: (p) => p === '/x/claude',
     })
-    expect(await detector.detect()).toEqual({ claude: 'installed', codex: 'missing', gemini: 'missing' })
+    expect(await detector.detect()).toEqual({ claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' })
     expect(lookup).not.toHaveBeenCalled()
   })
 
@@ -35,8 +35,8 @@ describe('createAgentDetector', () => {
       return answer
     })
     const detector = createAgentDetector({ env: {}, lookup, executable: () => true })
-    expect(await detector.detect()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'unknown' })
-    expect(lookup.mock.calls.map(([c]) => c).sort()).toEqual(['agy', 'claude'])
+    expect(await detector.detect()).toEqual({ claude: 'installed', codex: 'installed', gemini: 'unknown', copilot: 'missing' })
+    expect(lookup.mock.calls.map(([c]) => c).sort()).toEqual(['agy', 'claude', 'copilot'])
 
     answers['claude'] = null
     answers['agy'] = '/bin/agy'
@@ -44,6 +44,7 @@ describe('createAgentDetector', () => {
       claude: 'missing',
       codex: 'installed',
       gemini: 'installed',
+      copilot: 'missing',
     })
   })
 
@@ -52,7 +53,7 @@ describe('createAgentDetector', () => {
     try {
       writeFileSync(join(d, 'agy'), '#!/bin/sh\n', { mode: 0o755 })
       const found = await createAgentDetector({ env: { PATH: d, ORBIT_CODEX_BIN: join(d, 'codex') } }).detect()
-      expect(found).toEqual({ claude: 'missing', codex: 'missing', gemini: 'installed' })
+      expect(found).toEqual({ claude: 'missing', codex: 'missing', gemini: 'installed', copilot: 'missing' })
     } finally {
       rmSync(d, { recursive: true, force: true })
     }
@@ -60,7 +61,7 @@ describe('createAgentDetector', () => {
 
   it('reads a found path that is not executable as missing', async () => {
     const detector = createAgentDetector({ env: {}, lookup: async () => '/bin/stub', executable: (p) => p === codexPath })
-    expect(await detector.detect()).toEqual({ claude: 'missing', codex: 'installed', gemini: 'missing' })
+    expect(await detector.detect()).toEqual({ claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' })
   })
 
   it('reads codex as installed exactly when its binary is executable, honoring ORBIT_CODEX_BIN', async () => {
@@ -86,7 +87,7 @@ describe('createAgentDetector', () => {
       },
       executable: () => true,
     })
-    expect(await detector.detect()).toEqual({ claude: 'unknown', codex: 'installed', gemini: 'unknown' })
+    expect(await detector.detect()).toEqual({ claude: 'unknown', codex: 'installed', gemini: 'unknown', copilot: 'unknown' })
   })
 
   it('runs the lookups in parallel', async () => {
@@ -99,7 +100,7 @@ describe('createAgentDetector', () => {
       })
     const detecting = createAgentDetector({ env: {}, lookup, executable: () => false }).detect()
     await Promise.resolve()
-    expect(started.sort()).toEqual(['agy', 'claude'])
+    expect(started.sort()).toEqual(['agy', 'claude', 'copilot'])
     for (const r of release) r()
     await expect(detecting).resolves.toEqual(everyAgent('missing'))
   })
@@ -111,17 +112,17 @@ describe('createAgentDetector', () => {
     expect(detector.current()).toBeNull()
     const first = await detector.detect()
     expect(detector.current()).toEqual(first)
-    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(lookup).toHaveBeenCalledTimes(3)
 
     await detector.detect()
-    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(lookup).toHaveBeenCalledTimes(3)
 
     // Everything got installed meanwhile: only a fresh detection sees it.
     lookup.mockImplementation(async () => '/bin/found')
     executable = true
     expect(await detector.detect()).toEqual(everyAgent('missing'))
     const fresh = await detector.detect(true)
-    expect(lookup).toHaveBeenCalledTimes(4)
+    expect(lookup).toHaveBeenCalledTimes(6)
     expect(fresh).toEqual(everyAgent('installed'))
     expect(detector.current()).toEqual(fresh)
   })
@@ -138,7 +139,7 @@ describe('createAgentDetector', () => {
     const b = detector.detect()
     release()
     expect(await a).toEqual(await b)
-    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(lookup).toHaveBeenCalledTimes(3)
   })
 
   it('a fresh check (Check again) during a running one starts its own, and the older answer never overwrites it', async () => {
@@ -152,14 +153,12 @@ describe('createAgentDetector', () => {
     const detector = createAgentDetector({ env: {}, lookup, executable: () => installed })
     const before = detector.detect()
     const again = detector.detect(true)
-    expect(lookup).toHaveBeenCalledTimes(4)
+    expect(lookup).toHaveBeenCalledTimes(6)
     installed = true
-    releases[2]!()
-    releases[3]!()
+    for (const release of releases.slice(3)) release()
     expect((await again).claude).toBe('installed')
     installed = false
-    releases[0]!()
-    releases[1]!()
+    for (const release of releases.slice(0, 3)) release()
     // The older check finished last, yet answers its callers with the newer result, and the newer answer stays current.
     expect((await before).claude).toBe('installed')
     expect(detector.current()?.claude).toBe('installed')
@@ -178,15 +177,13 @@ describe('createAgentDetector', () => {
     let beforeAnswer: string | null = null
     const before = detector.detect().then((d) => (beforeAnswer = d.claude))
     const again = detector.detect(true)
-    releases[0]!()
-    releases[1]!()
+    for (const release of releases.slice(0, 3)) release()
     await new Promise((r) => setImmediate(r))
     // The older one is done looking but has not answered: the newer check is still out.
     expect(beforeAnswer).toBeNull()
     expect(detector.current()).toBeNull()
     installed = true
-    releases[2]!()
-    releases[3]!()
+    for (const release of releases.slice(3)) release()
     expect((await again).claude).toBe('installed')
     await before
     expect(beforeAnswer).toBe('installed')

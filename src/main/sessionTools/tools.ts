@@ -77,7 +77,7 @@ interface StartArgs {
 function parseStartArgs(args: Record<string, unknown>): StartArgs {
   const { prompt, provider, model, folder } = args
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt is required: the session\'s whole task')
-  if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex or gemini, not ${JSON.stringify(provider)}`)
+  if (provider !== undefined && !isCliProvider(provider)) throw new Error(`provider must be one of claude, codex, gemini or copilot, not ${JSON.stringify(provider)}`)
   if (model !== undefined && (typeof model !== 'string' || !model)) throw new Error('model must be a model id')
   if (folder !== undefined && (typeof folder !== 'string' || !folder.trim() || folder.includes('\0'))) {
     throw new Error('folder must be an absolute path or a recent project’s name')
@@ -407,6 +407,7 @@ async function startSideSession(
   // The user's request this turn, while they began the live turn: naming a model and a project there approves them.
   const words = shift ? undefined : userWords(deps.db, parent)
   const choice = childChoice(deps.db, parent, args, words)
+  if (choice.provider === 'copilot') throw new Error('Start Copilot interactively in the Mac composer.')
   const userNamed = !!words && userNamedModel(words, choice)
   const requested = args.folder === undefined ? undefined : resolveChildProject(deps.db, args.folder, deps.home)
   const key = JSON.stringify([parent.provider, parent.nativeRef, choice.provider, choice.model, args.scratch ? 'scratch' : resolve(requested ?? parent.folder)])

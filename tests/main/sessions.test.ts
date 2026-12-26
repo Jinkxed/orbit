@@ -150,7 +150,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   mkdirSync(join(root, 'records'))
   const source = (provider: CliProvider) =>
     fakeSource(provider, {
@@ -692,7 +692,7 @@ describe('sessionThread', () => {
     // The model source returns the same configured backend across reads.
     const jobs = new HousekeeperJobs(db, () => hk, () => {})
     const adapter = new FakeAdapter('claude')
-    const supervisor = new RunSupervisor(db, { claude: adapter, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, jobs)
+    const supervisor = new RunSupervisor(db, { claude: adapter, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, jobs)
     const run = await supervisor.startRun('claude', msg('Review the release plan'), { folder })
     const ref = { type: 'run', id: run.id } as const
     adapter.emit(run.id, { type: 'message', role: 'assistant', text, final: true })

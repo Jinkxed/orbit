@@ -29,6 +29,32 @@ async function openOn(row: OutsideRow) {
 }
 
 describe('the thread view terminal panel', () => {
+  it('hands the current Copilot session off through its agent terminal', async () => {
+    const r = run({ id: 'copilot-handoff', provider: 'copilot', model: 'copilot-default', title: 'Copilot handoff' })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'session:run:copilot-handoff' }, runs: [r] })
+    const open = vi.spyOn(bridge.terminals, 'open')
+    render(<App bridge={bridge} />)
+    await screen.findByRole('heading', { name: r.title! })
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+    const panel = await screen.findByRole('region', { name: 'Terminal' })
+    expect(await within(panel).findByRole('radio', { name: 'Copilot' })).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: r.id }, 'agent', 80, 24))
+  })
+
+  it('opens the shell for Copilot sign-in without starting another Copilot process', async () => {
+    const r = run({
+      id: 'copilot-sign-in', provider: 'copilot', model: 'copilot-default', title: 'Copilot needs sign-in',
+      status: 'failed', error: 'Run copilot login in Terminal, then try again.',
+    })
+    const bridge = createFixtureBridge({ settings: { 'ui.selected': 'session:run:copilot-sign-in' }, runs: [r] })
+    const open = vi.spyOn(bridge.terminals, 'open')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Terminal to sign in' }))
+    const panel = await screen.findByRole('region', { name: 'Terminal' })
+    expect(await within(panel).findByText('Shell')).toBeInTheDocument()
+    await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: r.id }, 'shell', 80, 24))
+  })
+
   it('opens the live Claude prompt from the reply area without sending a peer message', async () => {
     const { writeText } = mockClipboard()
     const row = inFolder()

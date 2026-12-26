@@ -58,6 +58,7 @@ function choices(saved: AgentChoice | undefined, visible: readonly Provider[], o
     saved?.provider === 'gemini' ? saved.model : undefined)
   const preferred = saved && visibleChoice(saved, shown, available)
   const options = CLI_PROVIDERS.flatMap(provider => {
+    if (provider === 'copilot') return []
     if (!available(provider)) return []
     const keep = preferred?.provider === provider ? preferred.model : undefined
     return listedModels(provider, shown, keep).filter(m => !m.route && !m.retired).map(m => {
@@ -106,7 +107,7 @@ function projects(deps: MobileDeps, runs: Run[], saved = getSetting(deps.db, 'co
 type Project = ReturnType<typeof projects>[number]
 
 function visibleProviders(deps: MobileDeps) {
-  return CLI_PROVIDERS.filter(provider => deps.providerShown?.(provider) !== false)
+  return CLI_PROVIDERS.filter(provider => provider !== 'copilot' && deps.providerShown?.(provider) !== false)
 }
 
 function canShow(deps: MobileDeps) {

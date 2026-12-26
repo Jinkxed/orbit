@@ -42,7 +42,7 @@ describe('readForYouSettings follows the preferred agent', () => {
   })
 
   it('unset with no preferred agent picks the first installed one', () => {
-    expect(readForYouSettings(db, { claude: 'missing', codex: 'installed', gemini: 'installed' })).toMatchObject({ provider: 'codex' })
+    expect(readForYouSettings(db, { claude: 'missing', codex: 'installed', gemini: 'installed', copilot: 'missing' })).toMatchObject({ provider: 'codex' })
   })
 
   it('a stored provider wins while it is installed or unknown', () => {
@@ -67,6 +67,6 @@ describe('readForYouSettings follows the preferred agent', () => {
 
   it('a stored preferred agent that is missing is not used: the first installed one is', () => {
     setSetting(db, AGENT_PREFERRED_KEY, 'gemini')
-    expect(readForYouSettings(db, { claude: 'missing', codex: 'installed', gemini: 'missing' })).toMatchObject({ provider: 'codex' })
+    expect(readForYouSettings(db, { claude: 'missing', codex: 'installed', gemini: 'missing', copilot: 'missing' })).toMatchObject({ provider: 'codex' })
   })
 })

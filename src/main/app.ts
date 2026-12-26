@@ -15,7 +15,7 @@ import { APPROVAL_HOOK_KEYS, approvalHookOn, HOOK_PROVIDERS } from '../shared/ap
 import { ATTACHMENT_SCHEME } from '../shared/attachments'
 import { CHROME_KEYS, isChromeProvider } from '../shared/chrome'
 import { chromeFor, chromeInstalled } from './chrome'
-import { PROVIDERS, type ChangeEvent, type CliProvider, type Provider, type Run } from '../shared/types'
+import { isCliProvider, PROVIDERS, type ChangeEvent, type CliProvider, type Provider, type Run } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { sessionKey } from '../shared/thread'
 import { isOrbitDriven } from '../shared/outside'
@@ -26,14 +26,14 @@ import { serveAttachment } from './attachments'
 import { LOCAL_IMAGE_SCHEME, localImageUrl } from '../shared/localImages'
 import { readImageFile, serveLocalImage, thumbnailMayTouch } from './localImages'
 import { createAgents, defaultAgentChoice, providerShown } from './agents'
-import { parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
+import { assertShiftProvider, parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
 import { parseCodexRateLimits } from './usage/parse'
 import { createModelService, type ModelService } from './models/service'
 import { fetchAgyModels, fetchClaudeModels, fetchCodexModels } from './models/fetch'
 import { createHours } from './hours'
-import { installedAgents } from '../shared/agents'
+import { AGENT_PREFERRED_KEY, installedAgents } from '../shared/agents'
 import { parseSchedule, SCHEDULE_KEY } from '../shared/schedule'
 import { sessionRefKey } from '../shared/board'
 import { recordWait } from './store/agentTurns'
@@ -139,6 +139,8 @@ import { QUIT_LET_GO_MS, QUIT_MS, type ProviderAdapter } from './providers/types
 import { DotAdapter } from './providers/dot/adapter'
 import { dotSource } from './providers/dot/source'
 import { looksForDot, wireDot } from './dot/wiring'
+import { CopilotAdapter } from './providers/copilot/adapter'
+import { copilotSource } from './outside/sources/copilot'
 import { GeminiAdapter } from './providers/gemini/adapter'
 import { resolveGeminiBin } from './providers/gemini/binary'
 import { openOrbitDb } from './store/db'
@@ -238,6 +240,7 @@ protocol.registerSchemesAsPrivileged([
 let db: DatabaseSync
 let claude: ClaudeAdapter | undefined
 let codex: CodexAdapter | undefined
+let copilot: CopilotAdapter | undefined
 let gemini: GeminiAdapter | undefined
 /** This Mac's one Codex phone connection, on Orbit's own app-server (Settings > Providers > Phone). */
 let codexRemote: CodexRemoteControl | undefined
@@ -708,6 +711,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       injectSkills: skillInjector(db, 'gemini'),
     }),
   ]
+  const copilotAdapter = new CopilotAdapter({ mcpProgress, onModels: (found) => models?.copilotModels(found) })
+  copilot = copilotAdapter
   claude = claudeAdapter
   codex = codexAdapter
   gemini = geminiAdapter
@@ -731,7 +736,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   }
   const applyRemote = (provider: RemoteControlProvider) => void remotes[provider].set(offUnlessOn(getSetting(db, REMOTE_CONTROL_KEYS[provider])))
   for (const provider of REMOTE_CONTROL_PROVIDERS) applyRemote(provider)
-  const adapters: ProviderAdapter[] = [claudeAdapter, codexAdapter, geminiAdapter]
+  const adapters: ProviderAdapter[] = [claudeAdapter, codexAdapter, geminiAdapter, copilotAdapter]
   endingWithOrbit = adapters.filter((a) => !a.reattach).map((a) => a.provider)
   // Which agent CLIs are installed: detected once the terminal's PATH is in (the start, below, and Check again, whose
   // IPC call waits for that environment). Every detection stores the one installed agent as preferred when there is
@@ -747,7 +752,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
   const visibleProviders = (): CliProvider[] => {
     const detected = agents.current()
-    return detected ? installedAgents(detected) : []
+    return detected ? installedAgents(detected).filter(p => p !== 'copilot') : []
   }
   const inView = (): boolean => BrowserWindow.getAllWindows().some((w) => w.isVisible() && !w.isMinimized())
   async function waitForView(signal: AbortSignal) {
@@ -899,7 +904,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   const turnWaits = TurnWaits.forSupervisor(db, () => supervisor)
   sideSessionWaits = turnWaits
   // The composer's `/` menu (the supervisor is made next; the catalog asks it only once a menu opens).
-  const commands = commandCatalog(db, { claude, codex, gemini, dot }, () => supervisor)
+  const commands = commandCatalog(db, { claude, codex, gemini, copilot, dot }, () => supervisor)
   // Shifts: queued work run as ordinary sessions, each in its own worktree, then checked by Orbit (shifts/runner.ts). A
   // change goes to the Shifts page and to the board rows, whose cards carry each session's shift link. Items start and
   // take their repair turn through the supervisor (made next). An item starts on its own model, else the shift model
@@ -928,7 +933,11 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     runs: { startRun: (p, m, o) => supervisor.startRun(p, m, o), continueRun: (r, m) => supervisor.continueRun(r, m), interrupt: (r) => supervisor.interrupt(r) },
     settings: shiftSettings,
     schedule: () => parseSchedule(getSetting(db, SCHEDULE_KEY)),
-    startingChoice: (model, effort) => shiftStartingChoice({ model, effort }, shiftSettings(), () => defaultAgentChoice(db, agents.current())),
+    startingChoice: (model, effort) => shiftStartingChoice({ model, effort }, shiftSettings(), () => {
+      const preferred = getSetting(db, AGENT_PREFERRED_KEY)
+      if (isCliProvider(preferred)) assertShiftProvider(preferred)
+      return defaultAgentChoice(db, agents.current())
+    }),
     changed: shiftsChanged,
     holdAwake: () => {
       const blocker = powerSaveBlocker.start('prevent-app-suspension')
@@ -944,7 +953,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const supervisor: RunSupervisor = new RunSupervisor(
     db,
-    { claude, codex, gemini, dot },
+    { claude, codex, gemini, copilot, dot },
     // Every run change: the board hears it throttled; a side session wait checks its run at once, and a shift item
     // whose session now waits on Chad (or works again) moves.
     (runId, relink, change) => {
@@ -1079,6 +1088,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         readHistory: (ref, stop) => codexAdapter.readLatestTurn(ref, turnId, stop),
       }, nativeRef, signal),
     }),
+    copilotSource({ get home() { return copilotAdapter.profile }, readHistory: (nativeRef, through) => supervisor.readHistory('copilot', nativeRef, undefined, through) }),
     geminiSource({ readHistory: (nativeRef) => supervisor.readHistory('gemini', nativeRef) }),
     dotSource({ dataRoot: orbitHome(), readHistory: (nativeRef) => supervisor.readHistory('dot', nativeRef) }),
   ]
@@ -1767,6 +1777,7 @@ app.on('before-quit', (event) => {
     return
   }
   speech?.cancelAll()
+  copilot?.dispose()
   gemini?.dispose()
   mobile?.stop()
   menuBar?.dispose()

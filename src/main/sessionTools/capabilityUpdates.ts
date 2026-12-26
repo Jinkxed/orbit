@@ -3,7 +3,7 @@ import type { UserMessage } from '../../shared/attachments'
 import { CAPABILITY_VERSION } from '../../shared/capabilities'
 import { CAPABILITY_NOTICE, protectQuotedNotice } from '../../shared/orbitContext'
 import { joinParagraphs } from '../../shared/text'
-import { isCliProvider, type Run } from '../../shared/types'
+import { isAcpProvider, isCliProvider, type Run } from '../../shared/types'
 import type { OutgoingMessage } from '../providers/types'
 import { getSetting, setSetting } from '../store/settings'
 import { providerCommand } from './delegation'
@@ -12,7 +12,7 @@ export const capabilityRunKey = (id: string) => `capabilities.run.${id}` as cons
 
 /** Protect literal quotes before adding any provider context. Native commands keep their exact arguments. */
 export function providerCopy(run: Run, message: UserMessage): UserMessage {
-  return (run.provider === 'codex' || run.provider === 'gemini') && !providerCommand(run, message)
+  return (run.provider === 'codex' || isAcpProvider(run.provider)) && !providerCommand(run, message)
     ? protectQuotedNotice(message) : message
 }
 
@@ -40,12 +40,12 @@ export class CapabilityUpdates {
         console.error('[orbit] could not save the delivered capability version', err)
       }
     }
-    // Gemini resolves send when it queues the prompt. Keep steers from duplicating the notice until
+    // ACP resolves send when it queues the prompt. Keep steers from duplicating the notice until
     // the provider answers, without delaying the send or keeping the user's message in memory.
     let confirmation: Promise<boolean> | undefined
     try {
       const prompt = mode === 'launch' ? message : { ...message, text: joinParagraphs(message.text, CAPABILITY_NOTICE) }
-      const result = await dispatch(run.provider === 'gemini'
+      const result = await dispatch(isAcpProvider(run.provider)
         ? { ...prompt, deliveryResult: (accepted) => { confirmation = accepted } } : prompt)
       if (confirmation) void confirmation.then(finish, () => finish(false))
       else finish(true)

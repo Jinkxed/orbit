@@ -115,6 +115,19 @@ function run(folder: string, at: number, opts: { nativeRef?: string } = {}): str
   return r.id
 }
 
+it('reads no Orbit session ids for a record-only Copilot source', async () => {
+  const watcher = new SessionWatcher(db, { sources: [REAL_SOURCES.copilot],
+    housekeeper: () => null, onChange: () => {} })
+  const prepare = vi.spyOn(db, 'prepare')
+  try {
+    await watcher.scan()
+    expect(prepare.mock.calls.filter(([sql]) => sql.startsWith('SELECT native_ref FROM runs WHERE native_ref IS NOT NULL'))).toHaveLength(0)
+  } finally {
+    prepare.mockRestore()
+    watcher.dispose()
+  }
+})
+
 it('commits once per listing batch and keeps the rows on both sides of a bad insert', async () => {
   const sessions = Array.from({ length: STORE_BATCH + 3 }, (_, i) => claude({ nativeRef: `sample-${i}` }))
   db.exec(`CREATE TRIGGER reject_one AFTER INSERT ON external_sessions WHEN NEW.native_ref = 'sample-2'

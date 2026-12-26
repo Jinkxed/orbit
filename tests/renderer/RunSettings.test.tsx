@@ -53,6 +53,21 @@ describe('RunSettings', () => {
     expect(onEffort).not.toHaveBeenCalled()
   })
 
+  it('switches an existing Copilot session between advertised models', async () => {
+    setDiscovered({ copilot: [
+      { id: 'copilot-default', provider: 'copilot', label: 'Copilot default' },
+      { id: 'copilot:one', provider: 'copilot', label: 'One' },
+      { id: 'copilot:two', provider: 'copilot', label: 'Two' },
+    ] })
+    const changes = fakeChanges()
+    const agent = runAgent(run({ id: 'copilot-run', provider: 'copilot', model: 'copilot:one', effort: null }), changes)!
+    render(<RunSettings agent={agent} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Model: One (Copilot)' }))
+    expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual(['One (Copilot)', 'Two (Copilot)'])
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Two (Copilot)' }))
+    expect(changes.setModel).toHaveBeenCalledExactlyOnceWith('copilot-run', 'copilot:two')
+  })
+
   it('a model switch main refuses is said beside the controls, and the next change clears it', async () => {
     const onModel = vi.fn().mockRejectedValueOnce(new Error('gpt-6.2-astra was refused: busy'))
     const onEffort = vi.fn().mockResolvedValue(undefined)
@@ -84,7 +99,7 @@ describe('RunSettings', () => {
     hidden.unmount()
 
     const onModel = vi.fn()
-    renderWithAgents({ claude: 'missing', codex: 'installed', gemini: 'installed' }, () => <RunSettings agent={{ ...agent('claude-opus-5-5'), onModel }} />)
+    renderWithAgents({ claude: 'missing', codex: 'installed', gemini: 'installed', copilot: 'missing' }, () => <RunSettings agent={{ ...agent('claude-opus-5-5'), onModel }} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Model: Opus 5.5' }))
     await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-disabled', 'true'))
     expect(screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' })).toHaveAttribute('aria-description', 'Not installed')

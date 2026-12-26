@@ -96,6 +96,14 @@ export class CommandCatalog {
     // A provider that takes no slash commands or skills (the dot): a message to it is text.
     if (!PROVIDER_TRAITS[provider].commands) return { listing: { commands: [], heldElsewhere: false }, stale: false }
     const adapter = this.deps.adapters[provider]
+    // Copilot reports commands per session. The adapter filters the list before use and
+    // unsupported slash commands become prompts, so never synthesize or cache this list.
+    if (provider === 'copilot') {
+      const live = await this.liveList(adapter, runId)
+      const commands = (live ?? []).filter(c => !c.terminal).map(({ name, description }): SlashCommand =>
+        ({ name, description, source: provider, firstWord: true }))
+      return { listing: { commands, heldElsewhere: false }, stale: false }
+    }
     const home = this.deps.home ?? homedir()
     const saved = savedBuiltins(this.deps.db, provider)
     // A foreign skill named like a built-in is never offered or injected: the built-in wins (K4).

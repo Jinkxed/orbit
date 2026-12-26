@@ -31,6 +31,9 @@ export class DeliveryCancelledError extends Error {}
 /** Preparation ended before the provider received a prompt. */
 export class MessageNotDispatchedError extends Error {}
 
+/** Sign-in is required before creation. The provider received no prompt, so a deliberate fresh retry is safe. */
+export class SignInBeforeStartError extends Error {}
+
 /** The authorized destination captured in main for a Dot submission. */
 export interface DotDestination {
   readonly roomId: string
@@ -132,6 +135,7 @@ export interface ProviderHistoryTurn {
   userText: string | null
   /** Latest reply delivered into this already running turn, when recorded separately from its opening prompt. */
   steeredText?: string
+  steeredAt?: string | null
   status: 'completed' | 'in_progress' | 'interrupted' | 'failed'
   /** The final assistant answer of a completed turn; null otherwise. */
   assistantFinal: string | null

@@ -17,7 +17,7 @@ export interface ModelServiceDeps {
    * Reads one provider's models. A rejection (or no models at all) keeps that provider's last list; the others are
    * unaffected. The signal aborts when the service stops, so a CLI still running is stopped.
    */
-  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<ModelInfo[]>>
+  fetchers: Record<Exclude<CliProvider, 'copilot'>, (signal: AbortSignal) => Promise<ModelInfo[]>>
   /** Where the lists, and when they were last read in full, are saved across launches (`models.json` in the data root). */
   file: string
   /** Called as each read that changed a provider's list lands, once that list is applied and saved. Never after stop. */
@@ -31,6 +31,8 @@ export interface ModelServiceDeps {
 }
 
 export interface ModelService {
+  /** Copilot lists models on an interactive session. Never launch a session to populate the picker. */
+  copilotModels(found: ModelInfo[]): void
   /**
    * The last list of every provider read so far, this launch or a past one, whether shown or hidden and whether or not
    * this launch reads at all (the window's pickers and Settings leave hidden providers out themselves).
@@ -274,5 +276,10 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
     return read
   }
 
-  return { snapshot: () => lists, refresh, visibilityChanged, start, claudeVersionSeen, resume: () => reader.resume(), stop: () => reader.stop() }
+  function copilotModels(found: ModelInfo[]): void {
+    const choices = found.filter(m => m.provider === 'copilot' && m.id.startsWith('copilot:'))
+    keep('copilot', { status: 'fulfilled', value: [{ id: 'copilot-default', provider: 'copilot', label: 'Copilot default' }, ...choices] })
+  }
+
+  return { copilotModels, snapshot: () => lists, refresh, visibilityChanged, start, claudeVersionSeen, resume: () => reader.resume(), stop: () => reader.stop() }
 }

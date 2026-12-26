@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { VoiceStart } from '../views'
-import { allowedEffort, availableDefault, choiceForModel, findModel, modelRoute, visibleChoice, startingChoice, supportsFast } from '../../shared/models'
+import { allowedEffort, availableDefault, choiceForModel, findModel, modelLabel, modelRoute, visibleChoice, startingChoice, supportsFast } from '../../shared/models'
 import { foundMissing, isHiddenProvider, type AgentDefault } from '../../shared/agents'
 import { isCliProvider, type AgentChoice, type OrbitBridge, type Provider } from '../../shared/types'
 import { useAgents } from '../state/useAgents'
 import { useModels } from '../state/useModels'
 import { useOpenRouter } from '../state/useOpenRouter'
 
-export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', dot: 'dot' }
+export const PROVIDER_LABEL: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot', dot: 'dot' }
+
+/** Model names can overlap with direct Claude or Codex sessions. */
+export function pickerModelLabel(id: string, provider?: Provider): string {
+  const label = modelLabel(id, provider)
+  if (id === 'copilot-default') return label
+  return provider === 'copilot' || id.startsWith('copilot:') ? `${label.replace(/^copilot:/, '')} (Copilot)` : label
+}
 
 /**
  * What a new session starts on now (startingChoice): the preferred agent and the Settings default (useAgents), read again

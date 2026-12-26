@@ -1320,6 +1320,22 @@ describe('ThreadView', () => {
     await waitFor(() => expect(fake.pending.answer).toHaveBeenCalledWith('p1', { kind: 'approval', decision: 'accept' }))
   })
 
+  it('offers only a single-use decision on Copilot approvals', async () => {
+    const request = approval('copilot-approval', 'git status')
+    request.prompt = { tool_name: 'Bash', input: { command: 'git status' }, always: { scope: 'git status', generation: 'fixture' } }
+    const { fake } = show(thread({
+      provider: 'copilot',
+      pending: [request],
+      run: run({ id: RUN_REF.id, provider: 'copilot', model: 'copilot-default' }),
+    }))
+    const card = within(await screen.findByRole('group', { name: 'Needs you' }))
+    expect(card.queryByRole('button', { name: 'Allow for session' })).not.toBeInTheDocument()
+    expect(card.queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument()
+    expect(card.getByRole('button', { name: 'Deny' })).toBeEnabled()
+    fireEvent.click(card.getByRole('button', { name: 'Allow once' }))
+    await waitFor(() => expect(fake.pending.answer).toHaveBeenCalledExactlyOnceWith(request.id, { kind: 'approval', decision: 'accept' }))
+  })
+
   describe('where it opens', () => {
     // jsdom lays nothing out (and tests/setup.ts's scrollIntoView does nothing): the scroller is 500px tall over 3000px of
     // thread, and the approvals start `approvals` px above its end, so scrolling them to the top stops at the end when

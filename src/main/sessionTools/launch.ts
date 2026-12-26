@@ -33,7 +33,7 @@ export const SESSION_TOOLS_SERVER = 'orbit'
  *   from an Antigravity session a wait answers "still working" before then and the agent waits again.
  * A day is no limit a side session's turn meets in practice; it only bounds a call into an Orbit that stopped answering.
  */
-export const CALL_LIMIT_S: Record<CliProvider, number> = { claude: 86_400, codex: 86_400, gemini: 180 }
+export const CALL_LIMIT_S: Record<CliProvider, number> = { claude: 86_400, codex: 86_400, gemini: 180, copilot: 180 }
 
 /**
  * How far ahead of the limit before it each layer answers: the relay ahead of its CLI (so the relay's answer, which says

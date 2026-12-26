@@ -24,7 +24,7 @@ it('prefills and focuses a kept Agents draft, then opens the interview on explic
   const scheduleReads = () => read.mock.calls.filter(([key]) => key === SCHEDULE_KEY).length
   render(<App bridge={bridge} />)
 
-  const home = await screen.findByPlaceholderText('Ask Claude, Codex or Gemini to do anything')
+  const home = await screen.findByPlaceholderText('Ask Claude, Codex, Gemini or Copilot to do anything')
   fireEvent.change(home, { target: { value: 'Home draft' } })
   const agents = await screen.findByRole('tab', { name: /^Agents/ })
   fireEvent.click(agents)
@@ -44,7 +44,7 @@ it('prefills and focuses a kept Agents draft, then opens the interview on explic
   expect(start).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
-  expect(await screen.findByPlaceholderText('Ask Claude, Codex or Gemini to do anything')).toHaveValue('Home draft')
+  expect(await screen.findByPlaceholderText('Ask Claude, Codex, Gemini or Copilot to do anything')).toHaveValue('Home draft')
   fireEvent.click(agents)
   const restored = await screen.findByPlaceholderText(placeholder)
   expect(restored).toHaveValue(draft)

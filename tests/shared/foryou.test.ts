@@ -5,7 +5,7 @@ import { everyAgent } from '../../src/shared/agents'
 
 const ALL = everyAgent('installed')
 
-const runs = (c: { provider: string; model: string }) => ({ provider: c.provider, model: c.model })
+const runs = (c: { provider: string | null; model: string | null }) => ({ provider: c.provider, model: c.model })
 
 describe('forYouChoice', () => {
   it('unset follows the preferred agent, at its default model', () => {
@@ -16,6 +16,14 @@ describe('forYouChoice', () => {
   it('a stored provider wins over the preferred agent', () => {
     expect(runs(forYouChoice({ provider: 'codex', model: null }, 'gemini', null))).toEqual({ provider: 'codex', model: FOR_YOU_DEFAULTS.codex.model })
     expect(runs(forYouChoice({ provider: 'gemini', model: null }, 'claude', ALL))).toEqual({ provider: 'gemini', model: FOR_YOU_DEFAULTS.gemini.model })
+  })
+
+  it('blocks interactive-only choices and keeps a separate Tasks provider usable', () => {
+    const unselected = { provider: null, model: null }
+    expect(runs(forYouChoice(unselected, 'copilot', ALL))).toEqual(unselected)
+    expect(runs(forYouChoice({ provider: 'copilot', model: null }, 'claude', ALL))).toEqual(unselected)
+    expect(runs(forYouChoice({ provider: 'codex', model: null }, 'copilot', { ...ALL, codex: 'missing' }))).toEqual(unselected)
+    expect(runs(forYouChoice({ provider: 'codex', model: null }, 'copilot', ALL))).toEqual({ provider: 'codex', model: FOR_YOU_DEFAULTS.codex.model })
   })
 
   it('a stored value that is not a provider reads as unset', () => {

@@ -801,7 +801,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       recordActivityAt: at,
       processRunning: isActive(r.status),
       // As main's runOpenWays: a Claude run opens in the Claude app (the link hands it over), a Codex one in the Codex app.
-      opensIn: r.provider === 'gemini' ? null : r.provider,
+      opensIn: r.provider === 'gemini' || r.provider === 'copilot' ? null : r.provider,
       resumeCommand: r.nativeRef ? resumeCommand(r, r.nativeRef) : null,
       needsYou: waitingReason !== undefined,
       ...(waitingReason ? { waitingReason } : {}),
@@ -875,7 +875,8 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     // Like main: the parent's own provider forks natively once its turn ends; the other carries its readable record.
     const readable = r !== null || threads.has(o!.id)
     const blocked = (to: Run['provider']): string | null =>
-      to === 'dot' ? FORK_INTO_DOT : to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
+      to === 'copilot' || provider === 'copilot' ? 'Copilot sessions do not support forks' :
+        to === 'dot' ? FORK_INTO_DOT : to === provider ? (working ? FORK_MID_TURN : null) : readable ? null : FORK_UNREADABLE
     return {
       parent: ref,
       provider,
@@ -884,7 +885,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
       effort: r?.effort ?? null,
       folder: r ? absolute(r.folder) : o!.folder === null ? null : absolute(o!.folder),
       extraFolders: r ? [...r.extraFolders] : [],
-      forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), dot: blocked('dot') },
+      forkBlocked: { claude: blocked('claude'), codex: blocked('codex'), gemini: blocked('gemini'), copilot: blocked('copilot'), dot: blocked('dot') },
       live: working,
     }
   }
@@ -2265,13 +2266,13 @@ const linearTicket = (id: string, title: string, statusType: TicketStateType, st
  * were set to it.
  */
 const AGENT_PREVIEWS: Record<string, { agents: DetectedAgents; settings: Record<string, string> }> = {
-  choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing' }, settings: {} },
+  choose: { agents: { claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' }, settings: {} },
   none: { agents: everyAgent('missing'), settings: {} },
-  one: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: { [AGENT_PREFERRED_KEY]: 'claude' } },
+  one: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }, settings: { [AGENT_PREFERRED_KEY]: 'claude' } },
   // A first run with only Claude installed: setup asks anyway, offering Install for the others.
-  first: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing' }, settings: {} },
+  first: { agents: { claude: 'installed', codex: 'missing', gemini: 'missing', copilot: 'missing' }, settings: {} },
   stale: {
-    agents: { claude: 'installed', codex: 'missing', gemini: 'installed' },
+    agents: { claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' },
     settings: { [AGENT_PREFERRED_KEY]: 'claude', [HOUSEKEEPING_KEY]: 'codex', [FOR_YOU_PROVIDER_KEY]: 'codex' },
   },
 }

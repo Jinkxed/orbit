@@ -59,7 +59,7 @@ async function setup(provider: CliProvider = 'codex') {
   })
   const agents = {
     codex: new BoundFake('codex'), claude: new FakeAdapter('claude'),
-    gemini: new BoundFake('gemini'), dot: new FakeAdapter('dot'),
+    gemini: new BoundFake('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot'),
   }
   const agent = agents[provider]
   const wake = (id: string) => wakeFollowUps(db, [id])

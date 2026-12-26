@@ -321,7 +321,8 @@ export async function sendGroup(deps: TaskGroupsDeps, req: SendRequest): Promise
   const base = { ...req.choice, permissionProfile: req.permissionProfile }
   // Checks the choice alone before anything starts: each task's own folder is checked per task below, so a folder
   // parseNewSession accepts (the scratch marker) stands in here.
-  parseNewSession({ ...base, folder: SCRATCH })
+  if (parseNewSession({ ...base, folder: SCRATCH }).provider === 'copilot')
+    throw new Error('Start Copilot interactively in the Mac composer.')
   // The extras are checked once, before anything starts: a gone one refuses the whole send (never trimmed). Each task
   // then drops an extra that is its own folder (dropMain), checked once per distinct folder, since main refuses an extra
   // equal to the session's main folder.

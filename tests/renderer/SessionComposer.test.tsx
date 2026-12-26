@@ -449,6 +449,7 @@ describe("SessionComposer's model picker", () => {
       'Haiku 5.5',
       'GPT-6.1 Terra',
       'Gemini 4 Hydrogen',
+      'Copilot default',
       fast,
     ])
   })
@@ -649,7 +650,7 @@ describe('SessionComposer for a new session under a card', () => {
     effort: null,
     folder: '/Users/me/work/parent-app',
     extraFolders: [],
-    forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null, dot: FORK_INTO_DOT },
+    forkBlocked: { claude: null, codex: "Orbit cannot read this session's record to fork it", gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT },
     live: false,
     ...over,
   })
@@ -659,6 +660,23 @@ describe('SessionComposer for a new session under a card', () => {
   }
   const forkChoice = () => screen.getByRole('radio', { name: 'Fork' })
   const freshChoice = () => screen.getByRole('radio', { name: 'Fresh' })
+
+  it('starts a fresh Copilot child in its parent folder without inheriting extra folders', async () => {
+    const { mode } = childMode(defaults({ provider: 'copilot', model: 'copilot-default', extraFolders: ['/Users/me/notes'] }))
+    render(<SessionComposer mode={mode} />)
+    await screen.findByRole('button', { name: 'Folder: parent-app' })
+    expect(screen.getByRole('button', { name: 'Model: Copilot default' })).toBeInTheDocument()
+    expect(forkChoice()).toBeDisabled()
+    expect(freshChoice()).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('list', { name: 'Extra folders' })).not.toBeInTheDocument()
+    type('Review the changed files')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(mode.onStart).toHaveBeenCalledWith({
+      provider: 'copilot', model: 'copilot-default', effort: null, fast: false,
+      folder: '/Users/me/work/parent-app', permissionProfile: 'auto', text: 'Review the changed files',
+      parent: { ref: { type: 'run', id: 'top' }, fork: false },
+    }))
+  })
 
   it('a child of a fast session starts fast on its model', async () => {
     const mode = startMode({ child: { defaults: defaults({ provider: 'claude', model: 'claude-opus-5-5', fast: true }), onCancel: vi.fn() } })
@@ -756,7 +774,7 @@ describe('SessionComposer for a new session under a card', () => {
 
   it("a fork from OpenRouter to its engine's own model carries context, as across providers, saying so for a working parent", async () => {
     // What childDefaults gives a working Codex parent: its own provider blocked mid-turn (a native fork's block).
-    const forkBlocked = { claude: null, codex: FORK_MID_TURN, gemini: null, dot: FORK_INTO_DOT }
+    const forkBlocked = { claude: null, codex: FORK_MID_TURN, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT }
     const { mode } = childMode(defaults({ live: true, provider: 'codex', model: 'openrouter/auto-code', forkBlocked }))
     render(<SessionComposer mode={mode} />)
     await screen.findByRole('button', { name: 'Folder: parent-app' })
@@ -772,7 +790,7 @@ describe('SessionComposer for a new session under a card', () => {
   })
 
   it('a native fork from a working parent is off, so it never shows the context note', async () => {
-    const { mode } = childMode(defaults({ live: true, forkBlocked: { claude: null, codex: "Fork once this session's turn ends", gemini: null, dot: FORK_INTO_DOT } }))
+    const { mode } = childMode(defaults({ live: true, forkBlocked: { claude: null, codex: "Fork once this session's turn ends", gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT } }))
     render(<SessionComposer mode={mode} />)
     await screen.findByRole('button', { name: 'Folder: parent-app' })
     expect(screen.getByText("Fork once this session's turn ends")).toBeInTheDocument()
@@ -816,6 +834,23 @@ describe("SessionComposer's / menu", () => {
   const SESSION = { type: 'run', id: 'r1' } as const
   const reply = (onReply = vi.fn(async () => {})) =>
     ({ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply, session: SESSION }) as const
+
+  it('completes a Copilot skill against the current session and sends its native command', async () => {
+    const fetch = list([{ name: 'release-check', description: 'Review release notes', source: 'copilot' }])
+    const onReply = vi.fn(async () => {})
+    render(
+      <CommandList.Provider value={fetch}>
+        <SessionComposer mode={{ ...reply(onReply), provider: 'copilot', model: 'copilot-default' }} />
+      </CommandList.Provider>,
+    )
+    type('/release')
+    expect(within(await commandMenu()).getByRole('option')).toHaveTextContent('/release-checkReview release notesCopilot')
+    expect(fetch).toHaveBeenCalledWith({ session: SESSION })
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    expect(box()).toHaveValue('/release-check ')
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith('/release-check', [], 'release-check'))
+  })
 
   it("lists the picked provider's commands in the picked folder, and /model opens the model picker", async () => {
     const fetch = list()
@@ -961,7 +996,7 @@ describe("SessionComposer's / menu", () => {
   })
 
   it('a child forked across providers has no menu: its first message is never read as a command (A4)', async () => {
-    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', extraFolders: [] as string[], forkBlocked: { claude: null, codex: 'no', gemini: null, dot: FORK_INTO_DOT }, live: false } as const
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'codex', model: 'gpt-6.2-astra', fast: false, effort: null, folder: '/Users/me/work/parent-app', extraFolders: [] as string[], forkBlocked: { claude: null, codex: 'no', gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT }, live: false } as const
     const fetch = list()
     const mode = startMode({ child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })
     render(
@@ -1024,7 +1059,7 @@ describe("SessionComposer's / menu", () => {
 
   it('without a folder there is no target, so no menu', async () => {
     // Only a new session under a card can lack one: its top session names none and nothing is recent.
-    const d = { parent: { type: 'run', id: 'top' }, provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null, folder: null, extraFolders: [] as string[], forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT }, live: false } as const
+    const d = { parent: { type: 'run', id: 'top' }, provider: 'claude', model: 'claude-opus-5-5', fast: false, effort: null, folder: null, extraFolders: [] as string[], forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT }, live: false } as const
     render(
       <CommandList.Provider value={list()}>
         <SessionComposer mode={startMode({ folders: vi.fn(async () => []), child: { defaults: { ...d, forkBlocked: { ...d.forkBlocked } }, onCancel: vi.fn() } })} />
@@ -1296,7 +1331,7 @@ describe("SessionComposer's extra folders", () => {
       effort: null,
       folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/notes'],
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
+      forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT },
       live: false,
     }
     render(<SessionComposer mode={startMode({ child: { defaults, onCancel: vi.fn() } })} draft={child} />)
@@ -1380,7 +1415,7 @@ describe("SessionComposer's extra folders", () => {
       effort: null,
       folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/site'],
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
+      forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT },
       live: false,
     }
     render(<SessionComposer mode={startMode({ onStart, child: { defaults, onCancel: vi.fn() } })} />)
@@ -1402,7 +1437,7 @@ describe("SessionComposer's extra folders", () => {
       effort: null,
       folder: '/Users/me/work/harbor',
       extraFolders: ['/Users/me/site'],
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
+      forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT },
       live: false,
     }
     for (const model of [null, 'GPT-6.2 Astra']) {
@@ -1968,7 +2003,7 @@ describe("SessionComposer's Add to a shift", () => {
       effort: null,
       folder: '/Users/me/work/parent-app',
       extraFolders: [],
-      forkBlocked: { claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT },
+      forkBlocked: { claude: null, codex: null, gemini: null, copilot: 'Copilot sessions do not support forks', dot: FORK_INTO_DOT },
       live: false,
     }
     render(<SessionComposer mode={startMode({ child: { defaults, onCancel: vi.fn() }, shift })} />)

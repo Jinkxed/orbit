@@ -7,7 +7,7 @@ import { readSetupState } from '../agents'
 import { markRecorded } from '../attachments'
 import { todayLocal } from '../../shared/dates'
 import { errorMessage } from '../../shared/errors'
-import { FOR_YOU_PROVIDER_KEY, type ForYouProvider, forYouEffort, isForYouProvider } from '../../shared/foryou'
+import { FOR_YOU_PROVIDER_KEY, FOR_YOU_PROVIDERS, type ForYouModel, type ForYouProvider, forYouEffort, isForYouProvider } from '../../shared/foryou'
 import { forYouHome } from '../paths'
 import type { NormalizedEvent, ProviderAdapter, RunConfig } from '../providers/types'
 import { stmt, transaction } from '../store/db'
@@ -143,10 +143,10 @@ export class ForYouRunner {
     this.log = deps.log ?? ((message) => console.error(message))
   }
 
-  /** Listens to every adapter's events and starts checking the queue; the first window counts from now. */
+  /** Listens to Tasks adapters and starts checking the queue; the first window counts from now. */
   start(): void {
     if (this.disposed) return
-    for (const adapter of Object.values(this.deps.adapters)) this.unsubscribe.push(adapter.onEvent((runId, e) => this.onEvent(runId, e)))
+    for (const provider of FOR_YOU_PROVIDERS) this.unsubscribe.push(this.deps.adapters[provider].onEvent((runId, e) => this.onEvent(runId, e)))
     this.lastBatchAt = this.now()
     this.arm()
   }
@@ -161,12 +161,14 @@ export class ForYouRunner {
       // In the first seconds after launch, waits for detection rather than failing; settings are read after it.
       if (!this.deps.agents()) await this.deps.detected?.()
       const settings = this.settings()
+      const { provider, model } = settings
       if (this.disposed) throw new Error('Tasks has stopped')
       if (settings.mode === 'off') throw new Error('Tasks is off')
+      if (provider === null || model === null) throw new Error('Copilot supports interactive sessions only. Choose a Tasks provider in Settings.')
       if (this.awaitingSetup()) throw new Error('Tasks waits for setup to pick an agent')
       let sent = false
       try {
-        const raw = await this.exchange(settings, tellMessage(this.openList(), text), images, () => (sent = true))
+        const raw = await this.exchange({ provider, model }, tellMessage(this.openList(), text), images, () => (sent = true))
         return { reply: this.apply(raw, { mode: settings.mode, fromChad: true }) }
       } catch (err) {
         // Once its message went to the adapter, the session's history may name its saved files.
@@ -271,7 +273,8 @@ export class ForYouRunner {
     if (readForYouMode(this.db) === 'off') return null
     const items = pendingInputs(this.db, BATCH_SIZE)
     if (items.length === 0 || (items.length < BATCH_SIZE && this.now() - this.lastBatchAt < BATCH_WINDOW_MS)) return null
-    return { settings: this.settings(), items }
+    const settings = this.settings()
+    return settings.provider === null ? null : { settings, items }
   }
 
   /** Sends batches while one is due; after a success a backlog drains at once, after a failure it waits for the next window. */
@@ -304,10 +307,12 @@ export class ForYouRunner {
    * leaves the items queued and counts toward the pause.
    */
   private async queuedBatch({ settings, items }: Batch): Promise<boolean> {
+    const { provider, model } = settings
+    if (provider === null || model === null) return false
     if (settings.mode === 'off' || items.length === 0 || this.disposed || this.awaitingSetup()) return false
     this.lastBatchAt = this.now()
     try {
-      const raw = await this.exchange(settings, batchMessage(this.openList(), items, this.batchExtra(items)))
+      const raw = await this.exchange({ provider, model }, batchMessage(this.openList(), items, this.batchExtra(items)))
       this.apply(raw, { mode: settings.mode, fromChad: false, inputs: new Map(items.map((i) => [i.id, i])) })
       this.failures = 0
       return true
@@ -417,7 +422,7 @@ export class ForYouRunner {
    * reports a missing conversation only then), is retired, so the next batch starts a fresh one. A fresh session's
    * first message is seeded with the system prompt and the list's recent changes.
    */
-  private async exchange(settings: ForYouSettings, message: string, images: StoredAttachment[] = [], onSent?: () => void): Promise<string> {
+  private async exchange(settings: ForYouModel, message: string, images: StoredAttachment[] = [], onSent?: () => void): Promise<string> {
     // Not awaited: a provider that never answers must not hold up the exchange.
     this.archiveRetry ??= this.archiveRetired()
     let row = this.current()
@@ -501,6 +506,7 @@ export class ForYouRunner {
 
   /** Rotation: retires a stored session, with the run Orbit holds on it if any. */
   private async retireSession(row: SessionRow): Promise<void> {
+    if (!isForYouProvider(row.provider)) return
     let entry = [...this.runs].find(([, r]) => r.nativeRef === row.native_ref && (r.state === 'starting' || r.state === 'live'))
     if (!entry) {
       entry = [newRunId(), { state: 'retired', provider: row.provider, model: row.model, nativeRef: row.native_ref, resumed: true, spoke: false, back: true }]
@@ -544,6 +550,7 @@ export class ForYouRunner {
    * is out. A provider with no such list is left as is. A failure is logged and left for a later launch to retry.
    */
   private async archive(provider: ForYouProvider, nativeRef: string): Promise<void> {
+    if (!isForYouProvider(provider)) return
     const adapter = this.deps.adapters[provider]
     if (!adapter.archive) return
     try {

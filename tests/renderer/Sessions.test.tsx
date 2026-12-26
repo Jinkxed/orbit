@@ -30,7 +30,7 @@ describe('Board sessions on the fixture bridge', () => {
     const needsYou = await screen.findByRole('region', { name: 'Needs you' })
     expect(await within(needsYou).findByRole('listitem', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
     expect(await screen.findByRole('listitem', { name: 'Docs site dark mode toggle' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Ask Claude, Codex or Gemini to do anything')
+    expect(screen.getByRole('combobox', { name: 'Message' })).toHaveAttribute('placeholder', 'Ask Claude, Codex, Gemini or Copilot to do anything')
   })
 
   it("clicking a run's card opens its thread with tools folded and its approval", async () => {

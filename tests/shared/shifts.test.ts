@@ -172,4 +172,13 @@ describe('shiftStartingChoice', () => {
     expect(() => shiftStartingChoice({ model: 'gone-model', effort: null }, { model: 'claude-haiku-5-5', effort: null }, fallback)).toThrow('gone-model is no longer offered')
     expect(shiftStartingChoice(off, { model: 'gone-model', effort: null }, fallback)).toEqual(fallback())
   })
+
+  it('refuses Copilot as the item, shift, or default provider', () => {
+    const copilot = { model: 'copilot-default', effort: null }
+    const interactiveDefault = (): AgentChoice => ({ ...copilot, provider: 'copilot', fast: false })
+    expect(() => shiftStartingChoice(copilot, off, fallback)).toThrow(/supports Shifts/)
+    expect(() => shiftStartingChoice(off, copilot, fallback)).toThrow(/supports Shifts/)
+    expect(() => shiftStartingChoice(off, off, interactiveDefault)).toThrow(/supports Shifts/)
+    expect(shiftStartingChoice({ model: 'claude-haiku-5-5', effort: null }, off, interactiveDefault).provider).toBe('claude')
+  })
 })

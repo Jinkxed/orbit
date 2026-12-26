@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { ShiftSettings } from '../../src/renderer/settings/ShiftSettings'
+import { AgentsProvider } from '../../src/renderer/state/useAgents'
+import { everyAgent } from '../../src/shared/agents'
 import { setDiscovered } from '../../src/shared/models'
 import { SHIFT_SETTINGS_KEY } from '../../src/shared/shifts'
 
@@ -22,6 +24,20 @@ const pressed = () =>
 const stored = async (bridge: ReturnType<typeof setup>) => JSON.parse((await bridge.settings.get(SHIFT_SETTINGS_KEY)) ?? 'null')
 
 describe('ShiftSettings', () => {
+  it('requires an eligible model for Shifts when Copilot is the default', async () => {
+    const bridge = createFixtureBridge({ agents: everyAgent('installed'), settings: { 'agent.preferred': 'copilot' } })
+    render(<AgentsProvider bridge={bridge}><ShiftSettings settings={bridge.settings} /></AgentsProvider>)
+    expect(await group().findByText('Choose Claude, Codex or Gemini for shift work.')).toBeInTheDocument()
+    fireEvent.click(group().getByRole('button', { name: 'Shift model: Same as my default model' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Another model' }))
+    expect(await stored(bridge)).toBeNull()
+    fireEvent.click(group().getByRole('button', { name: 'Model: Copilot default' }))
+    fireEvent.click(screen.getByRole('option', { name: 'More' }))
+    expect(screen.queryByRole('option', { name: 'Copilot default' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'Opus 5.5' }))
+    await waitFor(async () => expect(await stored(bridge)).toMatchObject({ model: 'claude-opus-5-5' }))
+  })
+
   it('cannot re-enable unattended starts through an older keep-awake edit', async () => {
     const bridge = setup({ shifts: JSON.stringify({ nightDays: [1, 2], keepAwake: true }) })
     const toggle = await group().findByRole('button', { name: 'Keep this Mac awake while a shift runs: On' })

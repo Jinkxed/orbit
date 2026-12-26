@@ -42,7 +42,7 @@ beforeEach(() => {
   process.env['ORBIT_HOME'] = join(root, 'orbit-data')
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
-  sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
 })
 
 afterEach(() => {

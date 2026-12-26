@@ -73,7 +73,7 @@ function openEngine() {
   db = openDb(join(root, 'orbit.db'))
   provider = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {}, {}, { onManagedTurn })
+  supervisor = new RunSupervisor(db, { claude: provider, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {}, {}, { onManagedTurn })
   managed = service()
 }
 
@@ -105,6 +105,23 @@ function approve(enabled = false, plan = PLAN) {
   return draft
 }
 const token = (draft: ReturnType<typeof approve>) => managed.state(draft).binding!.token
+
+it('excludes Copilot from managed settings and automatic dispatch', async () => {
+  const copilot = { provider: 'copilot' as const, model: 'copilot-default' }
+  const draft = approve(true)
+  expect(managed.state(draft).models.map(model => model.provider)).not.toContain('copilot')
+  expect(() => managed.configure(agents.save(PLAN), null, { ...config, ...copilot })).toThrow(/available model/)
+  await expect(managed.enableCalendar(copilot)).rejects.toThrow(/supports managed agents/)
+  await expect(managed.investigate(draft, 'missing-attempt', copilot)).rejects.toThrow(/supports managed agents/)
+
+  const approved = token(draft)
+  db.prepare("UPDATE managed_runs SET binding = json_set(binding, '$.provider', ?, '$.model', ?) WHERE agent_id = ?")
+    .run(copilot.provider, copilot.model, draft.id)
+  clock = local(18, 9, 16)
+  await managed.tick()
+  await expect(managed.runNow(draft, approved)).rejects.toThrow(/available model/)
+  expect(db.prepare('SELECT count(*) AS count FROM managed_attempts').get()).toEqual({ count: 0 })
+})
 
 it('keeps an outstanding check through a model edit but starts a changed schedule from approval', () => {
   const draft = approve(true)

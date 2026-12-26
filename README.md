@@ -5,7 +5,7 @@
 <h1 align="center">Orbit</h1>
 
 <p align="center">
-  One Mac app for your Claude Code, Codex and Gemini sessions.<br>
+  One Mac app for your Claude Code, Codex, Gemini and Copilot sessions.<br>
   It drives the command-line tools you already use and pay for, and keeps every session where those tools keep it.
 </p>
 
@@ -32,7 +32,7 @@
 
 ## What it is
 
-Orbit puts every Claude Code, Codex and Gemini session on one board, sorted by what it needs from you (an approval, a
+Orbit puts Claude Code, Codex, Gemini and Copilot sessions on one board, sorted by what it needs from you (an approval, a
 question, or nothing yet), and lets you answer, continue or start work in any of the three from the same window. It runs
 the official `claude`, `codex` and `agy` tools signed in to your own accounts, so there are no API keys, no new account
 and no Orbit server, and each session stays where its own tool saves it.
@@ -67,11 +67,15 @@ to build your own or explore the Linear example in the sibling `orbit-plugins` r
   | --- | --- | --- |
   | Claude Code | `claude` | the first `claude` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_CLAUDE_BIN` |
   | Codex | the Codex CLI that ships inside the ChatGPT app | `/Applications/ChatGPT.app`, or `ORBIT_CODEX_BIN` |
+  | Copilot | GitHub Copilot CLI | the first `copilot` on your shell's `PATH`, or `ORBIT_COPILOT_BIN` |
   | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_GEMINI_BIN` |
 
   On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
   their own installers, the ChatGPT app from OpenAI. Choose the agents to use and a default for new sessions.
   Setup also lets you review defaults for navigation, sessions, housekeeping and Tasks.
+
+  For [Copilot](docs/copilot.md), use your existing GitHub Copilot CLI sign-in. Orbit can install the CLI with
+  Homebrew. If it asks for sign-in, run `copilot login` in Terminal and retry.
 
   Optionally, an OpenRouter key runs Codex sessions on OpenRouter's Auto and Auto Code models: paste it in
   Settings › Providers (Orbit keeps it in the macOS Keychain) or set `OPENROUTER_API_KEY` in your shell. Codex still

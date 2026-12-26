@@ -7,7 +7,7 @@ import type { ProjectNotice } from '../shared/plugins/projects'
 import { matchesPluginAccess, useHomeReferences } from './plugins/homeReferences'
 import { PluginSurface } from './plugins/PluginSurface'
 import { createSessionExtensions } from './plugins/SessionExtensions'
-import { isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
+import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, type OutsideRow } from '../shared/types'
 import { errorMessage } from '../shared/errors'
 import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
@@ -161,7 +161,7 @@ function StartDock({
   mode,
   draft,
   voice,
-  placeholder = 'Ask Claude, Codex or Gemini to do anything',
+  placeholder = 'Ask Claude, Codex, Gemini or Copilot to do anything',
   dockRef,
   backdrop,
   children,
@@ -354,7 +354,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
         reviewDefinition.current(definition)
         return LOCAL
       }
-      if (!PROVIDER_TRAITS[input.provider].local) throw new Error('Choose Claude, Codex or Gemini to start an interview.')
+      if (input.provider === 'copilot' || !PROVIDER_TRAITS[input.provider].local) throw new Error('Choose Claude, Codex or Gemini to start an interview.')
       if (editorBlocked.current) throw new Error('Save or close the current draft before starting an interview.')
       return startSession({ ...input, agentInterview: true }, voice)
     },
@@ -1146,9 +1146,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         blockedRef={editorBlocked}
                         bridge={bridge}
                         onDraft={draftAgent}
-                        onInvestigate={investigate && (async (ref, id) => {
+                        onInvestigate={investigate && isAutomationProvider(startChoice.provider) ? async (ref, id) => {
                           openRun(await investigate(ref, id, startChoice))
-                        })}
+                        } : undefined}
                         standing={orbit.standing}
                         errors={orbit.standingErrors}
                         byRun={byRun}

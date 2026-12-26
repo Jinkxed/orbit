@@ -43,7 +43,7 @@ beforeEach(() => {
   db = openDb(dbPath())
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
-  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   listed = []
 })
 afterEach(() => {
@@ -430,7 +430,7 @@ describe('sessions Orbit started, read between its turns', () => {
     await w.scan()
     expect(isObserved(getRun(db, id)!)).toBe(false)
     // Relaunch: a new supervisor reads the last quit, and the first scan reads it once.
-    const relaunched = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), dot: new FakeAdapter('dot') }, () => {})
+    const relaunched = new RunSupervisor(db, { claude, codex, gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
     await watcher(relaunched).scan()
     expect(isObserved(getRun(db, id)!)).toBe(true)
     expect(listEventsForRun(db, id).flatMap((e) => (e.type === 'message' ? [e.text] : [])).slice(-1)).toEqual(['Answered while closed'])

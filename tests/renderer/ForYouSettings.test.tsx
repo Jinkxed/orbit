@@ -57,13 +57,13 @@ describe('ForYouSettings', () => {
   })
 
   it('lists installed providers only; a stored one whose agent is missing stays shown and says what runs instead', async () => {
-    const { unmount } = renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'installed' }, section, { 'agent.preferred': 'claude' })
+    const { unmount } = renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, section, { 'agent.preferred': 'claude' })
     await expectChoice('Provider: Claude')
     fireEvent.click(group().getByRole('button', { name: /^Provider:/ }))
     expect(options()).toEqual(['Claude', 'Gemini'])
     expect(screen.queryByText(/is not installed/)).not.toBeInTheDocument()
     unmount()
-    renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'installed' }, section, { 'agent.preferred': 'claude', 'foryou.provider': 'codex' })
+    renderWithAgents({ claude: 'installed', codex: 'missing', gemini: 'installed', copilot: 'missing' }, section, { 'agent.preferred': 'claude', 'foryou.provider': 'codex' })
     await expectChoice('Provider: ChatGPT')
     // Named as the picker above names it.
     expect(group().getByText('ChatGPT is not installed; using Claude')).toBeInTheDocument()
@@ -82,6 +82,17 @@ describe('ForYouSettings', () => {
     pick('Mode', 'Off')
     await waitFor(async () => expect(await bridge.settings.get('foryou.mode')).toBe('off'))
     expect(group().getByRole('button', { name: /^Mode:/ })).toHaveAccessibleName('Mode: Off')
+  })
+
+  it('asks for an eligible Tasks provider when Copilot is the interactive default', async () => {
+    renderWithAgents(ALL, section, { 'agent.preferred': 'copilot' })
+    await expectChoice('Provider: Choose a provider')
+    expect(group().queryByRole('button', { name: /^Model:/ })).not.toBeInTheDocument()
+    fireEvent.click(group().getByRole('button', { name: 'Provider: Choose a provider' }))
+    expect(screen.queryByRole('option', { name: 'Copilot' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'Claude' }))
+    await expectChoice('Provider: Claude')
+    await expectChoice('Model: Haiku 5.5')
   })
 
   it('switching provider resets the model to its default', async () => {

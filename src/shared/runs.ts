@@ -51,6 +51,7 @@ const RESUME: Record<Provider, { program: string; resume: string } | null> = {
   claude: { program: 'claude', resume: '--resume' },
   codex: { program: 'codex', resume: 'resume' },
   gemini: { program: 'agy', resume: '--resume' },
+  copilot: { program: 'copilot', resume: '--resume' },
   dot: null,
 }
 

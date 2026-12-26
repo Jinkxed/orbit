@@ -116,6 +116,7 @@ const PRICES: Record<CliProvider, Record<string, ModelPrice>> = {
     'gpt-6-astra': openai(10, 1, 50, 20, 2, 75),
     'gpt-5.6-sol': openai(5, 0.5, 30, 10, 1, 45),
   },
+  copilot: {},
   gemini: {
     'gemini-4-hydrogen': google(1.5, 0.075, 7.5),
   },

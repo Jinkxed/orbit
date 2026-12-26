@@ -106,6 +106,7 @@ export function SendDialog({
 }: SendDialogProps) {
   // The agent's label follows the catalog: a model discovered later shows its name, not its id.
   useModels()
+  const copilot = choice.provider === 'copilot'
   // What each screen call answered, by task and the text it was asked about.
   const [results, setResults] = useState<Record<string, TaskScreenResult>>({})
   // Texts already asked about (or taken as Chad's rewrite), so each text is screened once.
@@ -163,6 +164,7 @@ export function SendDialog({
   // Screens the Auto tasks whose current text has no screen and was not asked about yet: all of them on open, then any
   // edited while the dialog is open. A call's answers are kept under the texts it was asked about.
   useEffect(() => {
+    if (copilot) return
     const wanted = todos.filter((t) => t.origin === 'session' && !t.screen && !asked.current.has(textKey(t)))
     if (wanted.length === 0) return
     const texts = new Map(todos.map((t) => [t.id, t.text]))
@@ -186,7 +188,7 @@ export function SendDialog({
         setResults((was) => ({ ...Object.fromEntries(keys.map((k) => [k, { error }])), ...was }))
       },
     )
-  }, [todos]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [copilot, todos]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** An Auto task's screen of its current text: Chad's rewrite, its stored verdict, the call's answer, or screening. */
   const screenOf = (t: Todo): RowScreen | null => {
@@ -195,7 +197,7 @@ export function SendDialog({
     if (rewritten.has(key)) return { kind: 'rewritten' }
     if (t.screen) return { kind: 'verdict', result: t.screen }
     const r = results[key]
-    if (!r) return { kind: 'screening' }
+    if (!r) return copilot ? null : { kind: 'screening' }
     return 'error' in r ? { kind: 'error', error: r.error } : { kind: 'verdict', result: r }
   }
   const rows = todos.map((t) => {
@@ -221,6 +223,7 @@ export function SendDialog({
   // Send waits for the preview and the permission, for every ticked Auto task's screen, for a folder for every ticked
   // task that needs the group's, and on no ticked task the preview says cannot run.
   const blocked =
+    copilot ||
     preview === null ||
     permission === null ||
     chosen.some((r) => r.screen?.kind === 'screening') ||
@@ -246,7 +249,7 @@ export function SendDialog({
 
   const send = () =>
     void action.run(async () => {
-      if (!permission) return
+      if (!permission || copilot) return
       const texts = new Map(todos.map((t) => [t.id, t.text]))
       // The screen each Auto task was sent or held on: the verdict it showed.
       const screens = Object.fromEntries(rows.flatMap((r) => (r.screen?.kind === 'verdict' ? [[r.todo.id, r.screen.result.id]] : [])))
@@ -341,12 +344,18 @@ export function SendDialog({
                 )}
               </div>
             )}
-            <div className={styles.folder}>
-              <Text variant="body-sm" tone="secondary" as="span">
-                Extra folders for every session
+            {copilot ? (
+              <Text variant="body-sm" tone="secondary">
+                To send a task group, choose Claude, Codex or Gemini as your default model in Settings.
               </Text>
-              <FolderSet chips={extraControls.chips} menu={extraControls.menu} />
-            </div>
+            ) : (
+              <div className={styles.folder}>
+                <Text variant="body-sm" tone="secondary" as="span">
+                  Extra folders for every session
+                </Text>
+                <FolderSet chips={extraControls.chips} menu={extraControls.menu} />
+              </div>
+            )}
             {(failed.length > 0 || extrasError || previewError || permissionError || action.error) && (
               <div role="alert" className={styles.failures}>
                 {failed.map((f) => (

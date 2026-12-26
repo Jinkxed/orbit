@@ -30,23 +30,28 @@ export interface BoardApproval {
 }
 
 /**
- * Every provider Orbit drives: the three agent CLIs, and `dot`, a ChatGPT dot reached over ChatGPT's own messaging (not
+ * Every provider Orbit drives: the local agent CLIs, and `dot`, a ChatGPT dot reached over ChatGPT's own messaging (not
  * a CLI). Housekeeping and Tasks choose among a narrower set (their own types).
  */
-export const PROVIDERS = ['claude', 'codex', 'gemini', 'dot'] as const
+export const PROVIDERS = ['claude', 'codex', 'gemini', 'copilot', 'dot'] as const
 export type Provider = (typeof PROVIDERS)[number]
 
 /** Whether a stored value names a provider. */
 export const isProvider = (value: unknown): value is Provider => PROVIDERS.includes(value as Provider)
 
-/**
- * The providers that are agent CLIs on this Mac: what detection looks for, setup offers, and the default agent, the
- * host filter and Settings > Providers choose among. The dot is never one of them.
- */
-export const CLI_PROVIDERS = ['claude', 'codex', 'gemini'] as const satisfies readonly Provider[]
+/** Providers eligible for background work such as housekeeping and Tasks. */
+export const AUTOMATION_PROVIDERS = ['claude', 'codex', 'gemini'] as const
+export type AutomationProvider = (typeof AUTOMATION_PROVIDERS)[number]
+export const isAutomationProvider = (p: unknown): p is AutomationProvider =>
+  AUTOMATION_PROVIDERS.includes(p as AutomationProvider)
+
+/** Local CLIs available for interactive sessions, setup and Settings. */
+export const CLI_PROVIDERS = [...AUTOMATION_PROVIDERS, 'copilot'] as const satisfies readonly Provider[]
 export type CliProvider = (typeof CLI_PROVIDERS)[number]
 
-/** Whether a stored value names an agent CLI. */
+/** Providers that dispatch requests over the Agent Client Protocol. */
+export const isAcpProvider = (provider: Provider): boolean => provider === 'gemini' || provider === 'copilot'
+
 export const isCliProvider = (value: unknown): value is CliProvider => CLI_PROVIDERS.includes(value as CliProvider)
 
 /** Where a rename went: on to the session's app, or kept in Orbit only, with why (its app takes none, or has no copy). */

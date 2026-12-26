@@ -448,6 +448,20 @@ describe('Orbit runs', () => {
     expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
   })
 
+  it('skips Copilot turns in both the run hooks and the history queue', () => {
+    const readHistory = vi.fn(async () => record([turn(61)]))
+    const hooks = forYouRunHooks(db, { readHistory, log: vi.fn() })
+    const run = { ...newRun(nextRef()), provider: 'copilot' as const }
+    hooks.onRunStarted!(run)
+    hooks.onTurnCompleted!(run, 1)
+    expect(readHistory).not.toHaveBeenCalled()
+    const target = { ...trackedTarget(), provider: run.provider }
+    expect(queueTurnEndings(db, target, record([turn(61)]))).toBe(0)
+    expect(inputs()).toEqual([])
+    expect(sessionMark(target.id)).toBeNull()
+    expect(db.prepare('SELECT followups_through AS m FROM runs WHERE id = ?').get(run.id)).toEqual({ m: null })
+  })
+
   it('a history read that fails is logged and queues nothing', async () => {
     const log = vi.fn()
     const hooks = forYouRunHooks(db, { readHistory: async () => { throw new Error('Placeholder failure') }, log })

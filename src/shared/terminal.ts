@@ -82,7 +82,7 @@ export type TerminalMenuAction =
 export const TERMINAL_INPUT_MAX = 1024 * 1024
 
 /** What each agent CLI's TUI is called in the panel. */
-export const AGENT_TERMINAL_TITLE: Record<CliProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' }
+export const AGENT_TERMINAL_TITLE: Record<CliProvider, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot' }
 
 /** Why an agent terminal cannot open now. */
 export const TERMINAL_NOT_STARTED = 'This session has not started yet, so there is nothing to open in a terminal'

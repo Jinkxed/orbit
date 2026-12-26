@@ -43,7 +43,7 @@ async function harness(sessionTools = false) {
   })
   const listeners = new Set<(event: ChangeEvent) => void>()
   const supervisor = new RunSupervisor(db, {
-    claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), dot: new FakeAdapter('dot'), gemini: adapter,
+    claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), dot: new FakeAdapter('dot'), gemini: adapter, copilot: new FakeAdapter('copilot'),
   }, (id) => listeners.forEach((listen) => listen({ kind: 'thread', key: sessionKey({ type: 'run', id }) })), {}, { sessionTools: () => sessionTools })
   onTestFinished(async () => {
     await adapter.dispose()

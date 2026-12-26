@@ -109,7 +109,7 @@ beforeEach(async () => {
   }
   dot = new DotAdapter({ dataRoot: root, log: () => {} })
   dot.connect({ api, identity: OWNER, room: ROOM, sync, mirror })
-  sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot }, () => onBroadcast())
+  sup = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot }, () => onBroadcast())
   ready = { roomId: ROOM.id, name: 'Pip' }
   deps = {
     db,
@@ -511,7 +511,7 @@ describe('a session with the dot', () => {
     expect(listOpenPendingForRun(db, run.id)).toEqual([before])
     // The next launch: a new adapter on the same room, the run attached as the wiring does.
     const next = new DotAdapter({ dataRoot: root, log: () => {} })
-    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: next }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: next }, () => {})
     let inspected = 0
     next.connect({ api: { ...api, inspectConfirmation: async (room, id) => (inspected++, api.inspectConfirmation(room, id)) }, identity: OWNER, room: ROOM, sync: new FakeSync(), mirror })
     next.attach(run.id)
@@ -525,7 +525,7 @@ describe('a session with the dot', () => {
     await dotAsks('m-ask', confirmationState())
     await waitUntil(() => expect(listOpenPendingForRun(db, run.id)).toHaveLength(1))
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(run.id)
-    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new DotAdapter({ dataRoot: root }) }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new DotAdapter({ dataRoot: root }) }, () => {})
     await sup2.reconcileAfterRestart()
     expect(getRun(db, run.id)).toMatchObject({ status: 'idle', error: null })
     expect(listOpenPendingForRun(db, run.id)).toHaveLength(1)
@@ -534,7 +534,7 @@ describe('a session with the dot', () => {
   it('after a restart, a dot run that never reached its room is interrupted, as any start cut short, never left idle', async () => {
     const run = await startSession(deps, newDot('Plan my week'))
     db.prepare("UPDATE runs SET status = 'starting', native_ref = NULL WHERE id = ?").run(run.id)
-    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: new DotAdapter({ dataRoot: root }) }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: new DotAdapter({ dataRoot: root }) }, () => {})
     await sup2.reconcileAfterRestart()
     expect(getRun(db, run.id)?.status).toBe('interrupted')
   })
@@ -543,7 +543,7 @@ describe('a session with the dot', () => {
     const run = await startSession(deps, newDot('Plan my week'))
     dot.letGo()
     const late = new DotAdapter({ dataRoot: root, log: () => {} })
-    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), dot: late }, () => {})
+    const sup2 = new RunSupervisor(db, { claude: new FakeAdapter('claude'), codex: new FakeAdapter('codex'), gemini: new FakeAdapter('gemini'), copilot: new FakeAdapter('copilot'), dot: late }, () => {})
     const reply = sup2.continueRun(run.id, { text: 'early', images: [] })
     await waitUntil(() => expect(getRun(db, run.id)?.status).toBe('running'))
     late.connect({ api, identity: OWNER, room: ROOM, sync: new FakeSync(), mirror })

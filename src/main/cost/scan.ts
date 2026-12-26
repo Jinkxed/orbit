@@ -45,7 +45,7 @@ const usagePass = (db: DatabaseSync, sources: SessionSource[], opts: ScanOptions
   scanRecords(db, sources, opts, {
     table: 'usage_scans',
     what: 'usage',
-    providers: CLI_PROVIDERS,
+    providers: CLI_PROVIDERS.filter(p => p !== 'copilot'),
     limit: USAGE_SCANS_PER_PASS,
     readBytes: USAGE_READ_BYTES,
     passBytes: USAGE_PASS_BYTES,

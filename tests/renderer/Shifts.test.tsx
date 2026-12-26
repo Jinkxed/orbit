@@ -128,7 +128,7 @@ describe('the Shifts page', () => {
     const { bridge } = showPage(seedWith(shifts), undefined, undefined, { key: `shift:${group.id}` })
     const start = vi.spyOn(bridge.shifts, 'start')
     await screen.findByRole('list', { name: 'Shift groups' })
-    expect(groupCard(group.name)).toHaveAttribute('data-flash')
+    await waitFor(() => expect(groupCard(group.name)).toHaveAttribute('data-flash'))
     expect(within(groupCard(group.name)).getByRole('button', { name: 'Linked work' })).toBeInTheDocument()
     expect(start).not.toHaveBeenCalled()
   })

@@ -51,7 +51,7 @@ beforeEach(() => {
   claude = new FakeAdapter('claude')
   codex = new FakeAdapter('codex')
   gemini = new FakeAdapter('gemini')
-  sup = new RunSupervisor(db, { claude, codex, gemini, dot: new FakeAdapter('dot') }, () => {})
+  sup = new RunSupervisor(db, { claude, codex, gemini, copilot: new FakeAdapter('copilot'), dot: new FakeAdapter('dot') }, () => {})
   mkdirSync(join(root, 'records'))
   const source = (provider: CliProvider) =>
     fakeSource(provider, {
@@ -160,7 +160,7 @@ describe('a fresh child session', () => {
     })
     await expect(startSession(deps, input({ parent: { ref: { type: 'run', id: starting.id }, fork: false } }))).rejects.toThrow(PARENT_NOT_STARTED)
     expect(runCount()).toBe(n + 1)
-    expect((await childDefaults(deps, { type: 'run', id: starting.id })).forkBlocked).toEqual({ claude: PARENT_NOT_STARTED, codex: PARENT_NOT_STARTED, gemini: PARENT_NOT_STARTED, dot: FORK_INTO_DOT })
+    expect((await childDefaults(deps, { type: 'run', id: starting.id })).forkBlocked).toEqual({ claude: PARENT_NOT_STARTED, codex: PARENT_NOT_STARTED, gemini: PARENT_NOT_STARTED, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT })
   })
 
   it('an outside side session folds under its recorded parent once that parent is a run', async () => {
@@ -414,11 +414,11 @@ describe('childDefaults', () => {
       effort: null,
       folder,
       extraFolders: [],
-      forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT },
+      forkBlocked: { claude: null, codex: FORK_UNREADABLE, gemini: FORK_UNREADABLE, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT },
       live: false,
     })
     setThread(parent.nativeRef!, PARENT_THREAD)
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT })
   })
 
   it('a fast run hands its speed to a child; an outside session never does', async () => {
@@ -449,7 +449,7 @@ describe('childDefaults', () => {
     const parent = outsideSession('codex', ref)
     const d = await childDefaults(deps, { type: 'outside', id: parent })
     expect(d).toMatchObject({ provider: 'codex', model: DEFAULT_MODEL.codex.model, folder })
-    expect(d.forkBlocked).toEqual({ codex: null, claude: FORK_UNREADABLE, gemini: FORK_UNREADABLE, dot: FORK_INTO_DOT })
+    expect(d.forkBlocked).toEqual({ codex: null, claude: FORK_UNREADABLE, gemini: FORK_UNREADABLE, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT })
   })
 
   it('an outside Claude session mid-turn cannot fork yet', async () => {
@@ -459,7 +459,7 @@ describe('childDefaults', () => {
 
   it('a Gemini run forks natively into Gemini at once (its record need not read), not mid-turn, and into Claude and Codex once its record reads', async () => {
     const parent = await parentRun('gemini')
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: null, dot: FORK_INTO_DOT })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: FORK_UNREADABLE, codex: FORK_UNREADABLE, gemini: null, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT })
     const geminiFork = input({ provider: 'gemini', model: DEFAULT_MODEL.gemini.model, parent: { ref: { type: 'run', id: parent.id }, fork: true } })
     const before = gemini.calls.length
     const child = await startSession(deps, geminiFork)
@@ -477,7 +477,7 @@ describe('childDefaults', () => {
     db.prepare("UPDATE runs SET status = 'idle' WHERE id = ?").run(parent.id)
 
     setThread(parent.nativeRef!, PARENT_THREAD)
-    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, dot: FORK_INTO_DOT })
+    expect((await childDefaults(deps, { type: 'run', id: parent.id })).forkBlocked).toEqual({ claude: null, codex: null, gemini: null, copilot: 'Copilot CLI does not support forks in Orbit', dot: FORK_INTO_DOT })
     await startSession(deps, input({ parent: { ref: { type: 'run', id: parent.id }, fork: true } }))
     expect(claude.callsOf('start').at(-1)!.firstMessage).toContain('Last answer: Placeholder last answer')
   })
