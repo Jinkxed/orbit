@@ -120,18 +120,16 @@ function SnapshotPreview({ snapshot, account, blocked, onCancel, onConfirm }: {
   )
 }
 
-export function DaySourceControls({ snapshot, account, accounts, onAccount, agent, mismatch, onOffline, onRevoke, onExclude }: {
+export function DaySourceControls({ account, accounts, savedOnly, partial, onAccount, agent, onAllowImports, onExclude }: {
   account: DayAccount | undefined
   accounts: DayAccount[]
-  snapshot?: DaySnapshot
+  savedOnly: boolean
+  partial: boolean
   onAccount: (key: string | null) => void
-  mismatch: boolean
   agent?: CalendarControl
-  onOffline: () => void
-  onRevoke: () => void
+  onAllowImports: () => void
   onExclude: (id: string) => void
 }) {
-  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
   const status = agent?.status
   const needsAccount = accounts.length > 0 && !account
   const calendars = useMemo(() => {
@@ -143,27 +141,26 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, agen
   }, [account])
   return (
     <>
-      <div className={styles.calendar}>
+      {(!agent || (status && !status.id && !status.enabled)) && <div className={styles.calendar}>
         <div className={styles.coverage}>
           <FileText size={15} aria-hidden />
           <div>
-            {snapshot ? <>Snapshot from {new Date(snapshot.capturedAt).toLocaleString()}</> : status?.enabled ? 'No calendar snapshot for this day' : 'Sync today’s calendar now and every hour using existing read access.'}
-            {status?.enabled && <p>{status.syncing ? 'Syncing calendar…' : status.hourly ? 'Calendar Agent · Every hour' : 'Calendar Agent · Custom schedule'}</p>}
+            Sync today’s calendar now and every hour using existing read access.
             {needsAccount && <p>Select a calendar account to enable sync.</p>}
-            {mismatch && !needsAccount && <p role="alert">Calendar Agent returned a different account. Check the session in Agents before switching sources.</p>}
             {(agent?.error || status?.error) && <p role="alert">{agent?.error || status?.error}</p>}
-            {account?.offline && <p>Offline mode</p>}
-            {snapshot?.coverage === 'partial' && <p>Partial coverage. Focus gaps are unavailable.</p>}
-            {snapshot && snapshot.unresolved > 0 && <p>Unresolved meeting matches · {snapshot.unresolved}</p>}
           </div>
         </div>
-        <button type="button" className={styles.primary} onClick={() => void agent?.change(account?.key)}
-          disabled={!status || agent?.pending || (!status.enabled && (needsAccount || account?.offline || !!status.error))}>
-          <RefreshCw size={14} aria-hidden="true" /> {status?.enabled ? 'Pause Calendar Agent' : 'Enable Calendar Agent'}
+        <button type="button" className={styles.primary} onClick={() => void agent?.enable(account?.key)}
+          disabled={!status || agent?.pending || needsAccount || account?.offline || !!status.error}>
+          <RefreshCw size={14} aria-hidden="true" /> Enable Calendar Agent
         </button>
-      </div>
+      </div>}
       {accounts.length > 0 && <details className={styles.sources}>
-        <summary><CalendarDays size={15} aria-hidden="true" /> Calendar sources</summary>
+        <summary>
+          <CalendarDays size={15} aria-hidden="true" /> Calendar sources
+          {savedOnly && <span> · Saved only</span>}
+          {partial && <span> · Partial</span>}
+        </summary>
         <div className={styles.sourceOptions}>
           <label className={styles.field}>Calendar account
             <select value={account?.key ?? ''} onChange={event => onAccount(event.target.value || null)}>
@@ -171,7 +168,9 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, agen
               {accounts.map(item => <option value={item.key} key={item.key}>{item.label} · {item.snapshots[0]?.account.provider}</option>)}
             </select>
           </label>
-          {account && <button type="button" disabled={agent && (!status || agent.pending)} onClick={onOffline}>{account.offline ? 'Allow snapshot imports' : 'Use offline snapshot'}</button>}
+          {savedOnly && <p>Automatic updates are for a different account.</p>}
+          {partial && <p>Some calendar time could not be checked. Focus gaps are unavailable.</p>}
+          {account?.offline && <button type="button" onClick={onAllowImports}>Allow snapshot imports</button>}
           {account && calendars.length > 0 && <fieldset className={styles.calendars}>
             <legend>Show calendar details</legend>
             {calendars.map(calendar => <label key={calendar.id}>
@@ -181,15 +180,6 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, agen
             </label>)}
             <p>Excluded events reserve busy time. Restoring details requires a fresh snapshot.</p>
           </fieldset>}
-          {account && (account.key === confirmRevoke
-            ? <div className={styles.warning}>
-                <p>Remove imported events and meeting evidence for {account.label}? A fresh snapshot is required to reopen their private notes.</p>
-                <div className={styles.actions}>
-                  <button type="button" disabled={agent && (!status || agent.pending)} onClick={() => { onRevoke(); setConfirmRevoke(null) }}>Confirm revoke</button>
-                  <button type="button" onClick={() => setConfirmRevoke(null)}>Cancel revoke</button>
-                </div>
-              </div>
-            : <button type="button" onClick={() => setConfirmRevoke(account.key)}>Revoke saved source</button>)}
         </div>
       </details>}
     </>

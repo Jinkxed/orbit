@@ -247,18 +247,24 @@
   outline-offset: 2px;
 }
 
+.hours,
 .sources {
   font-size: 12px;
   padding: 0 8px;
 }
 
+.hours {
+  padding-left: 22px;
+  overflow-wrap: anywhere;
+}
+
+.hours,
 .sources > summary {
-  align-items: center;
-  gap: 6px;
   padding-block: 9px;
   color: var(--fg-secondary);
 }
 
+.hours svg,
 .sources > summary svg {
   vertical-align: text-bottom;
   margin-inline: 3px;
@@ -312,11 +318,6 @@
   align-items: baseline;
   gap: 6px;
   overflow-wrap: anywhere;
-}
-
-.warning {
-  display: grid;
-  gap: 7px;
 }
 
 .main {
@@ -534,6 +535,10 @@
 
 .workspace summary { cursor: pointer; }
 
+@container plan (760px <= width < 1200px) {
+  .hours { padding-inline: 8px 0; }
+}
+
 @container plan (width < 760px) {
   .rail,
   .main {
@@ -584,7 +589,7 @@
     padding-block: 4px;
   }
 
-  .sources:not([open]) { display: inline-block; }
+  .hours, .sources:not([open]) { display: inline-block; }
   .clock, .calendar { vertical-align: middle; }
   .pane { padding-top: 10px; }
 }

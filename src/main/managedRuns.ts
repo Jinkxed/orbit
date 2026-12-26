@@ -266,7 +266,7 @@ export class ManagedRuns {
       if (existing.enabledAt !== null) {
         const pinned = getSetting(db, CALENDAR_ACCOUNT)
         if (accountKey && (!pinned || !sameCalendarAccount(accountKey, pinned)))
-          throw new Error('Pause Calendar Agent in Plan before linking a calendar account or switching to another account.')
+          throw new Error('Pause Calendar Agent in Agents before linking a calendar account or switching to another account.')
         return
       }
       if (this.calendarStatus().error)

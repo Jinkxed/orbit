@@ -40,7 +40,8 @@ the provider to enforce authorization, current version and duplicate protection.
 
 Plan uses explicit Google Calendar working hours for the day when the connected provider can read
 them, including breaks and days off. Otherwise it uses Orbit’s work schedule, then local Plan hours.
-All times use the Orbit schedule time zone or the Mac's local zone.
+The day rail shows the hours and time zone directly. Select the hours to edit them when using
+local Plan hours. All times use the Orbit schedule time zone or the Mac's local zone.
 Focus appears in open intervals on a fully covered day. Back-to-back calls stay adjacent. Plan follows the clock each
 time you open it. Select another item to browse, then choose **Back to now** to resume. Use **Ad hoc meeting**
 without a calendar. Add a private note under **My next steps**. **Linked work** connects a session,
@@ -60,10 +61,9 @@ templates in **Agents → Templates**. Personalize the instructions and scope be
 draft. Saving a draft starts no schedule and grants no permissions. The session and its connector control access.
 
 Calendar snapshots, private notes, inbox excerpts and draft preferences are local to this Orbit
-profile. **Use offline snapshot** pauses the agent and imports. **Revoke saved source** pauses the agent, removes the local calendar
-snapshots and blocks older responses. Identity mappings remain for stable links. Separate notes,
-links, inbox drafts and the original session history have their own lifetimes. Manage provider access
-at the provider.
+profile. Open **Calendar sources** to switch accounts or choose which calendars show details.
+Choosing **No active calendar** hides imported meetings without deleting them or pausing the agent.
+Manage sync in **Agents** and provider access at the provider.
 
 ## Fixture evaluation
 

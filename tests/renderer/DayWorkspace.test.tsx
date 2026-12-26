@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseDaySnapshot } from '../../src/shared/planDay'
+import { dayAccountKey, parseDaySnapshot } from '../../src/shared/planDay'
 import type { CalendarStatus } from '../../src/shared/calendarAgent'
 import type { ChangeEvent } from '../../src/shared/types'
 import { Covered } from '../../src/renderer/state/covered'
@@ -166,32 +166,61 @@ describe('Plan day workspace', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Focus' })).toBeInTheDocument()
   })
 
-  it('scopes imports by account, supports cached offline work, and prevents replay after revoke', () => {
+  it('switches between saved accounts without offering offline or removal controls', () => {
     const props = defaultProps()
     const view = render(<DayWorkspace {...props} sourceText={snapshot()} />)
     click('Confirm and save snapshot')
-    view.rerender(<DayWorkspace {...props} />)
-    fireEvent.click(screen.getByText('Calendar sources'))
-    click('Use offline snapshot')
-    expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeInTheDocument()
-    view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-a', 'Sample Work', '08:45')} />)
-    expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
-    click('Allow snapshot imports')
-
     view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-b', 'Sample Studio', '08:45', '10:00', 'Alternate briefing')} />)
     click('Confirm and save snapshot')
     view.rerender(<DayWorkspace {...props} />)
+    fireEvent.click(screen.getByText('Calendar sources'))
+    expect(screen.queryByText(/offline|revoke|allow snapshot imports/i)).toBeNull()
     expect(screen.queryByRole('button', { name: /Studio briefing/ })).toBeNull()
     expect(screen.getByRole('button', { name: /Alternate briefing/ })).toBeInTheDocument()
     expect(props.onMeetings).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ title: 'Alternate briefing' })]))
-    click('Revoke saved source')
-    click('Confirm revoke')
+    const account = screen.getByLabelText('Calendar account')
+    const work = screen.getByRole<HTMLOptionElement>('option', { name: /Sample Work/ })
+    fireEvent.change(account, { target: { value: work.value } })
+    expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeVisible()
     expect(screen.queryByRole('button', { name: /Alternate briefing/ })).toBeNull()
-    expect(localStorage.getItem(dayStorageKey)).not.toContain('Alternate briefing')
-    view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-b', 'Sample Studio', '08:45', '10:00', 'Alternate briefing')} />)
-    expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
+    fireEvent.change(account, { target: { value: '' } })
+    expect(screen.queryByRole('button', { name: /Studio briefing/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
+    expect(screen.getByText('Select a calendar account to enable sync.')).toBeVisible()
     expect(props.onFollowUp).not.toHaveBeenCalled()
+  })
+
+  it('marks a partial day after the review closes and clears the note on a complete import', () => {
+    const props = defaultProps()
+    const source = JSON.parse(snapshot())
+    const view = render(<DayWorkspace {...props} sourceText={snapshot()} />)
+    click('Confirm and save snapshot')
+    const partial = { ...source, capturedAt: iso('08:45'), coverage: 'partial', evidence: [], occurrences: [] }
+    view.rerender(<DayWorkspace {...props} sourceText={JSON.stringify(partial)} />)
+    click('Confirm and save snapshot')
+    view.rerender(<DayWorkspace {...props} />)
+    expect(screen.getByText(/· Partial/)).toBeVisible()
+    expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeVisible()
+    view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-a', 'Sample Work', '08:55')} />)
+    click('Confirm and save snapshot')
+    expect(screen.queryByText(/· Partial/)).toBeNull()
+  })
+
+  it('keeps a previously offline account blocked until imports are explicitly restored', () => {
+    const props = defaultProps()
+    const view = render(<DayWorkspace {...props} sourceText={snapshot()} />)
+    click('Confirm and save snapshot')
+    view.unmount()
+    const saved = JSON.parse(localStorage.getItem(dayStorageKey)!)
+    saved.accounts[0].offline = true
+    localStorage.setItem(dayStorageKey, JSON.stringify(saved))
+    render(<DayWorkspace {...props} sourceText={snapshot('synthetic-a', 'Sample Work', '08:45')} />)
+    fireEvent.click(screen.getByText('Calendar sources'))
+    expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
+    click('Allow snapshot imports')
+    expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeEnabled()
+    expect(screen.queryByText(/offline|allow snapshot imports/i)).toBeNull()
   })
 
   it('keeps a parent-driven clock with no refresh timers even while hidden', () => {
@@ -327,7 +356,7 @@ describe('Plan day workspace', () => {
   it('edits and restores Plan-only hours when an Orbit schedule is unavailable', () => {
     const props = { ...defaultProps(), now: at('15:30') }
     const view = render(<DayWorkspace {...props} />)
-    fireEvent.click(screen.getByText('Working hours'))
+    fireEvent.click(screen.getByLabelText(/^Working hours:/))
     expect(screen.getByLabelText('Work start')).toHaveValue('09:00')
     expect(screen.getByLabelText('Work end')).toHaveValue('17:00')
     fireEvent.change(screen.getByLabelText('Work start'), { target: { value: '16:00' } })
@@ -340,7 +369,7 @@ describe('Plan day workspace', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Wrap-up' })).toBeInTheDocument()
     view.unmount()
     render(<DayWorkspace {...props} />)
-    fireEvent.click(screen.getByText('Working hours'))
+    fireEvent.click(screen.getByLabelText(/^Working hours:/))
     expect(screen.getByLabelText('Work start')).toHaveValue('07:30')
     expect(screen.getByLabelText('Work end')).toHaveValue('15:00')
   })
@@ -360,8 +389,7 @@ describe('Plan day workspace', () => {
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(get).toHaveBeenCalledExactlyOnceWith(SCHEDULE_KEY)
     expect(screen.getByRole('heading', { level: 1, name: 'Wrap-up' })).toBeInTheDocument()
-    fireEvent.click(screen.getByText('Working hours'))
-    expect(screen.getByText(/07:30–15:00 · Asia\/Tokyo · Orbit work schedule/)).toBeInTheDocument()
+    expect(screen.getByText('07:30–15:00 - Asia/Tokyo')).toBeVisible()
     expect(screen.queryByLabelText('Work start')).toBeNull()
     const change = subscribe.mock.calls[0][0]
     hidden.mockReturnValue(true)
@@ -374,10 +402,11 @@ describe('Plan day workspace', () => {
     hidden.mockReturnValue(false)
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(get).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByText(`06:00–22:00 - ${zone}`))
     expect(screen.getByLabelText('Work end')).toHaveValue('22:00')
     get.mockResolvedValueOnce(JSON.stringify({ days: [], start: '06:30', end: '13:00', timeZone: workZone }))
     await act(async () => { change({ kind: 'settings', key: SCHEDULE_KEY }) })
-    expect(screen.getByText(/06:30–13:00 · Asia\/Tokyo · Orbit work schedule/)).toBeInTheDocument()
+    expect(screen.getByText('06:30–13:00 - Asia/Tokyo')).toBeVisible()
   })
 
   it('suspends the schedule reader behind Settings and catches up once', async () => {
@@ -417,6 +446,18 @@ describe('Plan day workspace', () => {
   })
 })
 
+it.each([
+  { workingHours: [], label: 'Day off' },
+  { workingHours: [{ start: '08:00', end: '12:00' }, { start: '13:30', end: '17:00' }], label: '08:00–12:00, 13:30–17:00' },
+])('shows $label and the zone directly in the rail', ({ workingHours, label }) => {
+  const source = { ...JSON.parse(snapshot()), workingHours }
+  source.account.provider = 'Google Calendar'
+  render(<DayWorkspace {...defaultProps()} sourceText={JSON.stringify(source)} />)
+  click('Confirm and save snapshot')
+  expect(screen.getByText(`${label} - ${zone}`)).toBeVisible()
+  expect(screen.queryByLabelText('Work start')).toBeNull()
+})
+
 it('syncs only the linked agent, follows the clock and falls back without overwriting Orbit hours', async () => {
   const listeners = new Set<(event: ChangeEvent) => void>()
   const emit = (event: ChangeEvent) => listeners.forEach(fn => fn(event))
@@ -435,9 +476,8 @@ it('syncs only the linked agent, follows the clock and falls back without overwr
   await act(async () => click('Enable Calendar Agent'))
   expect(enable).toHaveBeenCalledExactlyOnceWith()
   expect(props.onFollowUp).not.toHaveBeenCalled()
-  expect(screen.getByText('Calendar Agent · Every hour')).toBeInTheDocument()
-  fireEvent.click(screen.getByText('Working hours'))
-  expect(screen.getByText(/08:15–17:30 .*Google Calendar/)).toBeInTheDocument()
+  expect(screen.queryByText(/Calendar Agent|Snapshot from|Sync today/)).toBeNull()
+  expect(screen.getByText(`08:15–17:30 - ${zone}`)).toBeVisible()
   click(/Morning work/)
   app.rerender(<DayWorkspace {...props} now={at('10:30')} />)
   expect(screen.getByRole('heading', { level: 1, name: 'Studio briefing' })).toBeInTheDocument()
@@ -466,60 +506,58 @@ it('syncs only the linked agent, follows the clock and falls back without overwr
   click('Back to today')
   expect(status).toHaveBeenCalledTimes(reads + 1)
   expect(get).toHaveBeenCalledTimes(1)
-  expect(screen.getByText(/07:45–16:00 .*Orbit work schedule/)).toBeInTheDocument()
+  expect(screen.getByText(`07:45–16:00 - ${zone}`)).toBeVisible()
   expect(localStorage.getItem(dayStorageKey)).not.toContain('Sensitive sample event')
   state = { ...state, snapshot: parseDaySnapshot(snapshot('second', 'Another', '10:20', '10:00', 'Wrong account')) }
   await act(async () => emit(settled))
   expect(localStorage.getItem(dayStorageKey)).not.toContain('Wrong account')
-  await act(async () => click('Use offline snapshot'))
-  expect(pause).toHaveBeenCalledExactlyOnceWith(id)
-  expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
-  click('Allow snapshot imports')
+  expect(screen.getByText(/· Saved only/)).toBeVisible()
+  expect(screen.queryByText(/Calendar Agent|Snapshot from/)).toBeNull()
   fireEvent.change(screen.getByLabelText('Calendar account'), { target: { value: '' } })
-  expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
-  expect(screen.getByText('Select a calendar account to enable sync.')).toBeVisible()
+  expect(screen.queryByText(/· Saved only/)).toBeNull()
+  expect(pause).not.toHaveBeenCalled()
+  expect(screen.queryByText(/Calendar Agent|enable sync/)).toBeNull()
+  state = { id, enabled: false }
+  await act(async () => emit({ kind: 'portable', configuredId: id, calendar: true }))
+  expect(screen.queryByText(/Calendar Agent|enable sync/)).toBeNull()
 })
 
-it('learns a late calendar binding and keeps a revoked account blocked even when pause fails', async () => {
+it('learns a late binding and hides sync errors even before the first snapshot arrives', async () => {
   const listeners = new Set<(event: ChangeEvent) => void>()
   const onChange = (fn: (event: ChangeEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn) }
   const emit = (event: ChangeEvent) => listeners.forEach(fn => fn(event))
   let state: CalendarStatus = { enabled: false }
   const status = vi.fn(async () => state)
-  const pause = vi.fn(async () => { throw new Error('Pause failed') })
-  const calendarAgent = { status, enable: vi.fn(), pause }
+  const calendarAgent = { status, enable: vi.fn(), pause: vi.fn() }
   const bridge = { onChange, settings: { get: async () => null }, calendarAgent }
   await act(async () => { render(<DayWorkspace {...defaultProps()} bridge={bridge} />) })
-  const first = parseDaySnapshot(JSON.stringify({ ...JSON.parse(snapshot()), evidence: [] }), 'calendar')
-  first.account.provider = 'google'
-  state = { id: 'calendar', enabled: true, enabledAt: at('08:00'), snapshot: first }
+  expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeEnabled()
+  state = { id: 'calendar', enabled: true, error: 'Sync failed' }
   await act(async () => emit({ kind: 'portable', configuredId: 'calendar', calendar: true }))
-  expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeVisible()
-  fireEvent.click(screen.getByText('Calendar sources'))
-  click('Revoke saved source')
-  await act(async () => click('Confirm revoke'))
-  expect(screen.getByText('Pause failed')).toBeInTheDocument()
-  state = { ...state, snapshot: { ...first, account: { ...first.account, provider: 'google calendar' }, capturedAt: Date.now() + 3600000 } }
+  expect(screen.queryByText(/Calendar Agent|Sync failed|Snapshot from|No calendar snapshot|Sync today/i)).toBeNull()
+  const first = parseDaySnapshot(JSON.stringify({ ...JSON.parse(snapshot()), evidence: [] }), 'calendar')
+  state = { ...state, snapshot: first }
   await act(async () => emit({ kind: 'sessions', runIds: ['run'], settledAgentIds: ['calendar'] }))
-  expect(status).toHaveBeenCalledTimes(4)
-  expect(localStorage.getItem(dayStorageKey)).not.toContain('Studio briefing')
-  expect(screen.queryByRole('button', { name: /Studio briefing/ })).toBeNull()
+  expect(status).toHaveBeenCalledTimes(3)
+  expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeVisible()
+  expect(screen.queryByText(/Calendar Agent|Sync failed|Snapshot from|No calendar snapshot|Sync today/i)).toBeNull()
 })
 
-it('revokes both previously saved Google provider spellings for one account', () => {
-  const source = JSON.parse(snapshot())
-  source.account.provider = 'Google'
-  const view = render(<DayWorkspace {...defaultProps()} sourceText={JSON.stringify(source)} />)
-  click('Confirm and save snapshot')
-  view.unmount()
-  const saved = JSON.parse(localStorage.getItem(dayStorageKey)!)
-  saved.accounts.push({ ...saved.accounts[0], key: JSON.stringify(['google calendar', source.account.id]) })
-  localStorage.setItem(dayStorageKey, JSON.stringify(saved))
-  render(<DayWorkspace {...defaultProps()} />)
-  fireEvent.click(screen.getByText('Calendar sources'))
-  click('Revoke saved source')
-  click('Confirm revoke')
-  expect(JSON.parse(localStorage.getItem(dayStorageKey)!).accounts).toEqual([])
+it.each(['google', 'google calendar'])('honors a saved revocation for %s across manual and scheduled imports', async provider => {
+  const source = { ...JSON.parse(snapshot()), evidence: [] }
+  source.account.provider = 'google'
+  const key = dayAccountKey(source.account)
+  localStorage.setItem(dayStorageKey, JSON.stringify({
+    accounts: [], active: null, adHoc: [], revoked: [{ key, at: at('09:00'), identities: [] }],
+  }))
+  source.account.provider = provider
+  const incoming = parseDaySnapshot(JSON.stringify(source), 'calendar')
+  const status = async () => ({ id: 'calendar', enabled: true, enabledAt: at('08:00'), snapshot: { ...incoming, capturedAt: at('10:00') } })
+  const bridge = { onChange: () => () => {}, settings: { get: async () => null }, calendarAgent: { status, enable: vi.fn(), pause: vi.fn() } }
+  await act(async () => { render(<DayWorkspace {...defaultProps()} bridge={bridge} sourceText={JSON.stringify(source)} />) })
+  expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
+  expect(localStorage.getItem(dayStorageKey)).not.toContain('Studio briefing')
+  expect(screen.queryByRole('button', { name: /Studio briefing/ })).toBeNull()
 })
 
 it('stays on the browsed day when hourly sync moves a meeting, but follows a link to its new day', async () => {

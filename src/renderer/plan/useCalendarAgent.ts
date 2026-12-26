@@ -34,13 +34,12 @@ export function useCalendarAgent(api: CalendarBridge | undefined, onChange: Orbi
   const status = useBridgeRead(onChange, read, changed, { paused: covered || !api, retryFallback: unavailable, refreshRef })
   id.current = status?.id
   discovering.current = pending || !status || status === unavailable
-  async function change(accountKey?: string) {
-    if (!api || pending) return
+  async function enable(accountKey?: string) {
+    if (!api || pending || !status || status.enabled || status.id) return
     setError('')
     setPending(true)
     try {
-      if (status?.enabled && status.id) await api.pause(status.id)
-      else if (accountKey) await api.enable(accountKey)
+      if (accountKey) await api.enable(accountKey)
       else await api.enable()
     } catch (err) {
       setError((err as Error).message)
@@ -49,7 +48,7 @@ export function useCalendarAgent(api: CalendarBridge | undefined, onChange: Orbi
       setPending(false)
     }
   }
-  return { status, pending, error, change }
+  return { status, pending, error, enable }
 }
 
 export type CalendarControl = ReturnType<typeof useCalendarAgent>

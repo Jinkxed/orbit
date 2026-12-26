@@ -198,7 +198,7 @@ function DayWorkspaceBody({
   }
 
   const blocked = (source: DaySnapshot, previous: DayAccount | undefined) => {
-    if (previous?.offline) return 'This account is using its offline snapshot. Allow imports in Calendar sources to refresh it.'
+    if (previous?.offline) return 'Allow snapshot imports in Calendar sources to refresh this account.'
     const revoked = data.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(source.account)))
     if (revoked && source.capturedAt <= revoked.at) return 'This response predates revocation. Use a fresh response to review it again.'
     const latest = previous?.snapshots.find(item => item.day === source.day && item.zone === source.zone)
@@ -300,21 +300,10 @@ function DayWorkspaceBody({
           <Button ref={addButton} size="sm" hierarchy="ghost" startIcon={<Plus />} aria-expanded={!!adHocDay}
             onClick={() => setAdHocDay(adHocDay ? undefined : day)}>Ad hoc meeting</Button>
         </div>
-        <DaySourceControls snapshot={snapshot} account={account} accounts={data.accounts}
+        <DaySourceControls account={account} accounts={data.accounts} agent={agent}
+          savedOnly={!!account && !!mismatch} partial={snapshot?.coverage === 'partial'}
           onAccount={key => { save({ ...data, active: key }) }}
-          agent={agent} mismatch={!!mismatch}
-          onOffline={() => {
-            if (!account) return
-            if (!account.offline && agent?.status?.enabled) void agent.change()
-            saveAccount({ ...account, offline: !account.offline })
-          }}
-          onRevoke={() => {
-            if (!account) return
-            if (agent?.status?.enabled) void agent.change()
-            const next = { ...data, active: null, accounts: data.accounts.filter(item => !sameCalendarAccount(item.key, account.key)),
-              revoked: [...data.revoked.filter(item => !sameCalendarAccount(item.key, account.key)), { key: account.key, at: Math.max(now, Date.now()), identities: account.identities }] }
-            save(next)
-          }}
+          onAllowImports={() => { if (account) saveAccount({ ...account, offline: false }) }}
           onExclude={id => {
             if (!account) return
             const excluded = new Set(account.excluded)
@@ -377,19 +366,19 @@ function DayHours({ hours, googleHours, zone, schedule, onSave }: {
     setError('')
     onSave({ start: next.start, end: next.end })
   }
+  const ranges = (googleHours ?? [hours]).map(item => item.start + '–' + item.end).join(', ') || 'Day off'
+  const description = `${ranges} - ${zone}`
+  const label = <><Clock3 size={15} aria-hidden="true" /> {description}</>
+  if (googleHours || schedule) return <div className={styles.hours} role="group" aria-label="Working hours">{label}</div>
   return (
     <details className={styles.sources}>
-      <summary><Clock3 size={15} aria-hidden="true" /> Working hours</summary>
-      {googleHours
-        ? <div className={styles.sourceOptions}><p>{googleHours.map(item => item.start + '–' + item.end).join(', ') || 'Day off'} · {zone} · Google Calendar</p></div>
-        : schedule
-        ? <div className={styles.sourceOptions}><p>{hours.start}–{hours.end} · {schedule.timeZone} · Orbit work schedule</p></div>
-        : <form className={styles.sourceOptions} aria-label="Plan working hours" onSubmit={submit}>
-            <label className={styles.field}>Work start<input name="start" type="time" defaultValue={hours.start} required /></label>
-            <label className={styles.field}>Work end<input name="end" type="time" defaultValue={hours.end} required /></label>
-            {error && <p role="alert">{error}</p>}
-            <button type="submit">Save Plan hours</button>
-          </form>}
+      <summary aria-label={`Working hours: ${description}`}>{label}</summary>
+      <form className={styles.sourceOptions} aria-label="Plan working hours" onSubmit={submit}>
+        <label className={styles.field}>Work start<input name="start" type="time" defaultValue={hours.start} required /></label>
+        <label className={styles.field}>Work end<input name="end" type="time" defaultValue={hours.end} required /></label>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit">Save Plan hours</button>
+      </form>
     </details>
   )
 }
