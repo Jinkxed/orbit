@@ -572,6 +572,7 @@ describe('the Shifts tab in Orbit', () => {
   it('a Home card of a shift’s session, and of the thread its work came from, links to the run', async () => {
     const bridge = createFixtureBridge(shiftSeed({ 'ui.selected': 'board' }))
     render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Viewed [0-9]+$/ }))
     expect(await screen.findByRole('button', { name: 'Added to Night shift: Needs you' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Night shift: Needs you' }))
     const brief = await screen.findByRole('article', { name: /^Night shift · .* · 2 of 4 done · 2 need you$/ })

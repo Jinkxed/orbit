@@ -15,6 +15,7 @@ interface ThreadSnapshotOptions {
   sessionRef: SessionRef
   opened: boolean
   covered: boolean
+  onScreen: boolean
   seen: RefObject<LeftOff>
   setLeftOff(place: LeftOff | null): void
   onMove(next: SessionRef, sent?: string): void
@@ -22,7 +23,7 @@ interface ThreadSnapshotOptions {
 }
 
 /** Watch one session and publish its serialized records, with live shell changes applied in arrival order. */
-export function useThreadSnapshot({ bridge, sessionRef, opened, covered, seen, setLeftOff, onMove, onSent }: ThreadSnapshotOptions) {
+export function useThreadSnapshot({ bridge, sessionRef, opened, covered, onScreen, seen, setLeftOff, onMove, onSent }: ThreadSnapshotOptions) {
   const key = sessionKey(sessionRef)
   const [snapshot, setSnapshot] = useState<{ data: SessionThread; revision: number } | null>(null)
   const data = snapshot?.data ?? null
@@ -93,7 +94,7 @@ export function useThreadSnapshot({ bridge, sessionRef, opened, covered, seen, s
           // so comparing the rest never walks the transcript. Unseen output still needs its revision.
           const unchanged = last && last.thread?.items === next.thread?.items && sameData(last, next)
           last = latest || revision < hintsInvalidatedAt ? undefined : next
-          if (!latest && unchanged && !(next.run?.hasOutput && next.run.outputSeenAt === null) &&
+          if (!latest && unchanged && next.unseenOutside === undefined && !(next.run?.hasOutput && next.run.outputSeenAt === null) &&
               !next.run?.outside?.jobs.some((job) => job.kind === 'loop' && job.until)) {
             during.clear()
             continue
@@ -175,16 +176,27 @@ export function useThreadSnapshot({ bridge, sessionRef, opened, covered, seen, s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bridge, key])
 
-  // Recheck unseen output when Settings uncovers the thread.
   const run = data?.run
   const unseenRunId = run?.hasOutput && run.outputSeenAt === null ? run.id : null
+  const outsideId = data?.ref.type === 'outside' ? data.ref.id : null
+  const outsideAt = data?.unseenOutside?.at
+  const turnId = data?.unseenOutside?.turnId
+  // A list-only receipt leaves the displayed snapshot in place across hide/show.
+  const acknowledged = useRef<{ id: string; at: number; turnId?: string }>()
   const snapshotRevision = snapshot?.revision
   useEffect(() => {
-    // Main acknowledges the run's current output by ID. Check again here in case a broadcast arrived after rendering.
-    if (unseenRunId && !covered && snapshotRevision === refreshRevision.current) {
-      void bridge.runs.markSeen(unseenRunId).catch(() => {})
+    // A broadcast may have invalidated this snapshot after rendering.
+    if (!onScreen || snapshotRevision !== refreshRevision.current) return
+    if (unseenRunId) void bridge.runs.markSeen(unseenRunId).catch(() => {})
+    else if (outsideId && outsideAt !== undefined) {
+      if (acknowledged.current?.id === outsideId && acknowledged.current.at === outsideAt && acknowledged.current.turnId === turnId) return
+      const result = { id: outsideId, at: outsideAt, turnId }
+      acknowledged.current = result
+      void bridge.outside.markSeen(outsideId, outsideAt, turnId).catch(() => {
+        if (acknowledged.current === result) acknowledged.current = undefined
+      })
     }
-  }, [bridge, unseenRunId, covered, snapshotRevision])
+  }, [bridge, unseenRunId, outsideId, outsideAt, turnId, onScreen, snapshotRevision])
 
   return { data, loadError, searchRead, waitForRead }
 }

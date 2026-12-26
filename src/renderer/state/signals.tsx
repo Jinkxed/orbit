@@ -14,7 +14,7 @@ const read = async (settings: OrbitBridge['settings']): Promise<string[]> => {
   const keys: unknown = JSON.parse(await settings.get(UNREAD) ?? '[]')
   return Array.isArray(keys) ? keys.filter((key) => typeof key === 'string') : []
 }
-const changed = (e: ChangeEvent) => e.kind === 'shells' || e.kind === 'terminals' || e.kind === 'outside'
+const changed = (e: ChangeEvent) => e.kind === 'shells' || e.kind === 'terminals' || (e.kind === 'outside' && !e.seenOnly)
 const same = (a: Activities, b: Activities) => JSON.stringify(a) === JSON.stringify(b)
 
 function bySession(records: Activities | null) {

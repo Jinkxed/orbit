@@ -1,5 +1,5 @@
 import { orbitUrl } from './orbitLinks'
-import { familyOpens, liftWorking, rowTitle, sessionFamilies, waitingMember } from './outside'
+import { activityAt, familyOpens, liftWorking, rowTitle, sessionFamilies, waitingMember } from './outside'
 import type { BoardColumn, Placement, SessionFamily } from './outside'
 import { PROVIDER_TRAITS } from './providerTraits'
 import { isProvider } from './types'
@@ -224,6 +224,34 @@ function keepPlaces<T>(shown: T[], items: T[], spot: (item: T) => string): T[] {
   return [...items].sort((a, b) => place.get(a)! - place.get(b)!)
 }
 
+// A read parent can have unread children. Children are newest first and the projection
+// keeps unchanged families by identity, so only a changed family needs a new lookup.
+const unreadTimes = new WeakMap<SessionFamily, number>()
+function unreadAt(family: SessionFamily) {
+  if (!family.children.length) return family.placement.column === 'recent' && family.placement.unseen ? family.at : 0
+  const cached = unreadTimes.get(family)
+  if (cached !== undefined) return cached
+  const own = family.ownPlacement
+  const child = family.children.find(c => c.placement.column === 'recent' && c.placement.unseen)
+  const at = Math.max(own.column === 'recent' && own.unseen ? Date.parse(activityAt(family.row)) : 0,
+    child ? Date.parse(activityAt(child.row)) : 0)
+  unreadTimes.set(family, at)
+  return at
+}
+
+/** Only the Home column ranks unread output ahead of pins. Keep the shared layout
+ * intact for tabs and other views. A newer, read member must not brighten a group. */
+function recentCard(card: BoardCard): BoardCard {
+  if (card.column !== 'recent' || card.lead) return card
+  const at = card.kind === 'session' ? unreadAt(card.family)
+    : card.members.reduce((latest, family) => Math.max(latest, unreadAt(family)), 0)
+  return at && (!card.unseen || card.at !== at) ? { ...card, unseen: true, at } : card
+}
+
+// Reuse the board's existing stable sort. Only unread results move as new output arrives.
+const homeBand = (card: BoardCard) =>
+  card.lead ? 3 : card.column === 'recent' && card.unseen ? 2 : Number(card.pinned)
+
 /**
  * Keep cards and group members in place while they work. New arrivals lead their band, and Previous work
  * always uses activity order. Inside each family, keep sessionFamilies' newest-first order even on live updates.
@@ -232,14 +260,16 @@ export function steadyOrder(shown: BoardCard[], cards: BoardCard[]): BoardCard[]
   const was = new Map(shown.map((c) => [c.key, c]))
   const previous = cards.filter((c) => c.column === 'previous')
   const held = cards.filter((c) => c.column !== 'previous').map((c): BoardCard => {
-    if (c.kind === 'session') return c
+    if (c.kind === 'session') return recentCard(c)
     const prev = was.get(c.key)
     const prevMembers = prev?.kind === 'group' ? prev.members : []
     const members = keepPlaces(prevMembers, c.members, (m) => `${m.placement.column}|${m.row.cardKey}`)
-    return { ...c, members }
+    return recentCard({ ...c, members })
   })
-  // Stable: within each band the cards keep keepPlaces' order (Previous work's, arrangeBoard's).
-  return [...keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`), ...previous].sort((a, b) => band(b) - band(a))
+  return [...keepPlaces(shown, held, (c) => `${c.column}|${c.pinned}|${c.key}`), ...previous].sort((a, b) => {
+    const rank = homeBand(a)
+    return homeBand(b) - rank || (rank === 2 ? b.at - a.at : 0)
+  })
 }
 
 /** What a card is called: a group's label, else its session's title. */

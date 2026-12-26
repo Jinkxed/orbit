@@ -220,8 +220,64 @@
   align-items: center;
 }
 
-/* A card active in the last hour shows its title on a band of its status color (stepped, not faded: a faded hue
-   would read as another status); older cards are plain. The dot's card always has its band (.assistant, below). */
+/* Derive ink from the column's original theme before overriding it on a tinted card. */
+.cards[data-board-column='recent'] {
+  --unread-title: light-dark(var(--fg-primary), color-mix(in srgb, var(--fg-primary) 73%, white));
+  --unread-meta: light-dark(var(--fg-secondary), color-mix(in srgb, var(--fg-secondary) 73%, white));
+}
+
+.card.unread {
+  --fg-primary: var(--unread-title);
+  --fg-secondary: var(--unread-meta);
+  --fg-tertiary: var(--unread-meta);
+  --unread-tint: light-dark(color-mix(in srgb, var(--status-recent) 75%, var(--bg-base)), var(--status-recent));
+  background: color-mix(in srgb, var(--unread-tint) var(--unread-fill), var(--bg-base));
+}
+
+.section {
+  margin-block: var(--padding-xs);
+  color: var(--fg-secondary);
+}
+
+.section h3,
+.section button {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-lg);
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.section h3::after,
+.section button::after {
+  content: '';
+  flex: 1;
+  border-top: var(--border-width-thin) solid var(--border-primary);
+}
+
+.section button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg-tertiary);
+  cursor: pointer;
+  width: 100%;
+}
+
+.section svg {
+  order: 1;
+}
+
+.section button:hover {
+  color: var(--fg-primary);
+}
+
+.compact {
+  padding-block: var(--padding-sm);
+}
+
+/* Working and Needs you keep their first-hour title band. The assistant always has its own band. */
 .fresh .band,
 .assistant .band {
   /* Past the card's padding on both sides, so the band fills the card's width. */

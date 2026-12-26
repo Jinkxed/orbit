@@ -112,7 +112,7 @@ function fakeBridge(first: SessionThread) {
       answerProposal: vi.fn(async (_runId: string, _id: string, _accept: boolean) => false),
     },
     attachments: { url: (path: string) => `orbit-attachment://${path}` },
-    outside: { open: vi.fn(async () => {}) },
+    outside: { open: vi.fn(async () => {}), markSeen: vi.fn(async () => {}) },
     openExternal: vi.fn(async () => {}),
     openLink: vi.fn(async (_href: string, _folder: string | null) => {}),
     openPrivacySettings: vi.fn(async () => {}),
@@ -339,6 +339,12 @@ function stubScroller(scroller: HTMLElement, size: { scrollHeight: number; clien
     })
   }
   return size
+}
+
+function focusWindow() {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  onTestFinished(() => focus.mockRestore())
+  return focus
 }
 
 describe('ThreadView', () => {
@@ -2715,6 +2721,7 @@ describe('ThreadView', () => {
   })
 
   it("does not mark a run's output seen while Settings covers the thread, and does once it is uncovered", async () => {
+    focusWindow()
     const t = thread({ run: run({ id: 'r1', provider: 'claude', hasOutput: true, outputSeenAt: null }) })
     const f = fakeBridge(t)
     const view = (covered: boolean) => (
@@ -2732,7 +2739,54 @@ describe('ThreadView', () => {
     await waitFor(() => expect(f.fake.runs.markSeen).toHaveBeenCalledWith('r1'))
   })
 
+  it('acknowledges a snapshot that arrived while hidden only when the window returns', async () => {
+    const focus = focusWindow()
+    const t = thread({ ref: OUTSIDE_REF, run: null, unseenOutside: { at: 123, turnId: 'new' } })
+    const f = fakeBridge(t)
+    const result = deferred<SessionThread>()
+    f.fake.sessions.thread.mockReturnValueOnce(result.promise)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    onTestFinished(() => visibility.mockRestore())
+    render(<ThreadView bridge={f.bridge} sessionRef={t.ref} onShow={vi.fn()} />)
+    await waitFor(() => expect(f.fake.sessions.thread).toHaveBeenCalledOnce())
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => result.resolve(t))
+    expect(f.fake.outside.markSeen).not.toHaveBeenCalled()
+    focus.mockReturnValue(false)
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(f.fake.outside.markSeen).not.toHaveBeenCalled()
+    focus.mockReturnValue(true)
+    fireEvent(window, new Event('focus'))
+    expect(f.fake.outside.markSeen).toHaveBeenCalledExactlyOnceWith(OUTSIDE_REF.id, 123, 'new')
+    expect(f.fake.sessions.thread).toHaveBeenCalledOnce()
+  })
+
+  it('acknowledges only the displayed outside result when uncovered without reloading its thread', async () => {
+    focusWindow()
+    const t = thread({ ref: { type: 'outside', id: 'external' }, run: null, unseenOutside: { at: 123 } })
+    const f = fakeBridge(t)
+    const view = (covered: boolean) => (
+      <Covered.Provider value={covered}>
+        <ThreadView bridge={f.bridge} sessionRef={t.ref} onShow={vi.fn()} />
+      </Covered.Provider>
+    )
+    const { rerender } = render(view(true))
+    await screen.findByRole('heading', { name: t.title })
+    expect(f.fake.outside.markSeen).not.toHaveBeenCalled()
+    rerender(view(false))
+    await waitFor(() => expect(f.fake.outside.markSeen).toHaveBeenCalledExactlyOnceWith('external', 123, undefined))
+    await act(async () => f.emit({ kind: 'outside', outsideIds: ['external'], listOnly: true, seenOnly: true }))
+    rerender(view(true))
+    rerender(view(false))
+    expect(f.fake.outside.markSeen).toHaveBeenCalledOnce()
+    expect(f.fake.sessions.thread).toHaveBeenCalledTimes(1)
+    expect(f.fake.runs.markSeen).not.toHaveBeenCalled()
+  })
+
   it("marks a run's new output seen while shown", async () => {
+    focusWindow()
     const { fake } = show(thread({ run: run({ id: 'r1', provider: 'claude', hasOutput: true, outputSeenAt: null }) }))
     await waitFor(() => expect(fake.runs.markSeen).toHaveBeenCalledWith('r1'))
   })
@@ -2987,6 +3041,7 @@ describe('ThreadView: live refresh', () => {
   })
 
   it('shows an older answer during a refresh and marks output seen only after showing the latest answer', async () => {
+    focusWindow()
     const f = fakeBridge(thread())
     const first = deferred<SessionThread>()
     const trailing = deferred<SessionThread>()

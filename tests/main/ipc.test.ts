@@ -1386,7 +1386,7 @@ describe('outside session channels', () => {
   })
 
   it('orbit:outside:open opens desktop Claude and Codex sessions in their apps and refuses a terminal Claude session', async () => {
-    const { getExternalSession, setAppStates, upsertExternalSession } = await import('../../src/main/store/external')
+    const { getExternalSession, setAppStates, setTrackedRecord, upsertExternalSession } = await import('../../src/main/store/external')
     const { REAL_SOURCES } = await import('./outside/fakeSources')
     const { shell } = await import('electron')
     const openExternal = vi.mocked(shell.openExternal)
@@ -1405,6 +1405,29 @@ describe('outside session channels', () => {
     await expect(call('orbit:outside:open', terminal)).rejects.toThrow('This session has no app to open it in.')
     expect(openExternal).not.toHaveBeenCalled()
     expect(getExternalSession(db, terminal)!.seenAt).toBeNull()
+
+    const changed = vi.fn()
+    const off = onBroadcast(changed)
+    try {
+      await call('orbit:outside:markSeen', terminal, 0)
+      await call('orbit:outside:markSeen', terminal, 2)
+      expect(getExternalSession(db, terminal)!.seenAt).toBeNull()
+      await call('orbit:outside:markSeen', terminal, 1)
+      await call('orbit:outside:markSeen', terminal, 1)
+      expect(getExternalSession(db, terminal)!.seenAt).toBe(1)
+      expect(changed).toHaveBeenCalledExactlyOnceWith({ kind: 'outside', outsideIds: [terminal], listOnly: true, seenOnly: true })
+
+      setTrackedRecord(db, thread, {
+        lastTurn: 'completed', recordActivityAt: 1000, awaitingUser: false, jobsText: null, sig: null, waitingTurnId: 'second',
+      })
+      await call('orbit:outside:markSeen', thread, 1000, 'first')
+      expect(getExternalSession(db, thread)!.seenAt).toBeNull()
+      expect(changed).toHaveBeenCalledOnce()
+      await call('orbit:outside:markSeen', thread, 1000, 'second')
+      expect(getExternalSession(db, thread)!.seenAt).toBe(1000)
+    } finally {
+      off()
+    }
 
     await call('orbit:outside:open', desktop)
     await call('orbit:outside:open', thread)

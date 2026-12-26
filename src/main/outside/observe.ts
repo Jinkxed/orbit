@@ -42,7 +42,7 @@ export const watchedLastTurn = (history: Pick<ProviderHistory, 'turns' | 'openEl
 
 /** Codex's app-server rounds activity down to whole seconds. Its turn id survives later unrelated record writes. */
 const waitingTurnId = (provider: Provider, history: ProviderHistory | null): string | undefined =>
-  provider === 'codex' && watchedLastTurn(history) === 'completed' ? history?.turns.at(-1)?.turnId ?? undefined : undefined
+  provider === 'codex' && watchedLastTurn(history) !== 'in_progress' ? history?.turns.at(-1)?.turnId ?? undefined : undefined
 
 /**
  * The step a record's read stores: while its last turn runs (watchedLastTurn), that turn's latest step with when the

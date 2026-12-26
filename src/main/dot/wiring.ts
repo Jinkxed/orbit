@@ -345,7 +345,7 @@ export function wireDot(deps: DotWiringDeps): DotWiring {
     board,
     taskIds: () => taskIds,
     onChange(e) {
-      if (disposed) return
+      if (disposed || (e.kind === 'outside' && e.seenOnly)) return
       // A todos change matters only for the agent-work lines, so it reads nothing while updates are off.
       if (e.kind === 'outside' || e.kind === 'sessions' || e.kind === 'dot' || (e.kind === 'todos' && updatesOn())) checkSoon()
       if (e.kind === 'dot' || (e.kind === 'sessions' && runChanged())) standingChanged()

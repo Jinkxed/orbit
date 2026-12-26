@@ -94,7 +94,7 @@ import { cleanUpWithTerminals } from './terminal/cleanup'
 import type { TerminalManager } from './terminal/manager'
 import { EMPTY_COMMAND, type ShellRun } from '../shared/shell'
 import type { SessionsDeps, SessionWatches } from './sessions'
-import { externalSessionOfRun, getExternalSession, markSeen } from './store/external'
+import { externalSessionOfRun, getExternalSession, markOutsideResultSeen, markSeen } from './store/external'
 import { dropWorkFoldersIn, setWorkFolder, workFolderOf } from './store/workFolders'
 import { acceptSuggestion, dismissSuggestion } from './foryou/ops'
 import { closeChecksOfDoneSessions, closeTodo, createTodo, deleteTodo, listTodos, reopenTodo, todoSource, undoEvent, updateTodo } from './store/todos'
@@ -863,6 +863,12 @@ export function registerIpc(
     clearNotices(session)
     markSeen(db, session.id)
     broadcast({ kind: 'outside', outsideIds: [session.id] })
+  })
+  handle('orbit:outside:markSeen', (_e, sessionId: unknown, at: unknown, turnId: unknown) => {
+    const sid = id(sessionId, 'session')
+    if (typeof at !== 'number' || !Number.isSafeInteger(at)) throw new Error('Invalid activity time')
+    if (turnId !== undefined && typeof turnId !== 'string') throw new Error('Invalid turn ID')
+    if (markOutsideResultSeen(db, sid, at, turnId)) broadcast({ kind: 'outside', outsideIds: [sid], listOnly: true, seenOnly: true })
   })
   handle('orbit:outside:setDone', (_e, sessionId: unknown, done: unknown) =>
     completion.saveOutside(id(sessionId, 'session'), done === true))

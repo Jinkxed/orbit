@@ -15,7 +15,7 @@ import { guardedPath } from '../shared/folderAccess'
 import { runLink } from '../shared/orbitLinks'
 import { PLUGIN_CONTEXT, sessionContextOf, withoutDelegation } from '../shared/orbitContext'
 import { assertEffort, DEFAULT_MODEL, findModel, modelRoute } from '../shared/models'
-import { continueBlock, isObserved, OUTSIDE_QUIET_MS, OUTSIDE_PLACE, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
+import { continueBlock, isObserved, OUTSIDE_QUIET_MS, OUTSIDE_PLACE, RECENT_MS, outsideLine, startedIn as defaultStartedIn } from '../shared/outside'
 import { runDisplayTitle, runHeader, runTurnLive, STOPPING, WAITING_FOR_YOU, WORKING } from '../shared/runs'
 import { recordedMessageText } from '../shared/search'
 import { rememberThreadPrefix } from '../shared/threadChanges'
@@ -1325,8 +1325,14 @@ export async function sessionThread(deps: SessionsDeps, ref: SessionRef, { opene
   const answerComplete = completedOutsideAnswer(record, s.lastTurn, iso(s.recordActivityAt))
   const contextualReply = answerComplete ? outsideContextualReply(deps, s, record, thread) : undefined
   const quietAt = s.recordActivityAt === null ? 0 : s.recordActivityAt + OUTSIDE_QUIET_MS
+  const activity = s.recordActivityAt ?? s.lastActivityAt
+  // Like sessionPlacement, a quiet pin returns to Recent even if its last turn was waiting.
+  const idle = now - activity >= RECENT_MS || (status !== WORKING && status !== WAITING_FOR_YOU)
+  const unread = idle && thread?.items.length &&
+    (s.seenAt === null || s.seenAt < activity)
   const view: SessionThread = {
     ref,
+    ...(unread ? { unseenOutside: { at: activity, turnId: s.waitingTurnId } } : {}),
     ...(quietAt > now && quietAt - now <= OUTSIDE_QUIET_MS ? { quietAt } : {}),
     provider: s.provider,
     title: outsideTitle(s),

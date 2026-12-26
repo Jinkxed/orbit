@@ -21,6 +21,8 @@ export interface ExternalSession extends Omit<OutsideSession, 'startedIn'> {
   /** The record's last turn status and newest write (epoch ms), as the watcher last read it; null until read. */
   lastTurn: string | null
   recordActivityAt: number | null
+  /** Codex can finish different turns in the same recorded second. */
+  waitingTurnId?: string
   /** Claude desktop's own id for the session (local_…); null when it is not a desktop session. */
   desktopSessionId: string | null
   startedIn: string | null
@@ -75,6 +77,7 @@ interface Row {
   desktop_awaiting: number | null
   waits_on_you: number | null
   waiting_judged_at: number | null
+  waiting_turn_id: string | null
   background_job_list: string | null
   session_step: string | null
   desktop_running: number | null
@@ -133,6 +136,7 @@ const fromRow = (r: Row): ExternalSession => ({
   createdAt: r.created_at,
   lastTurn: r.last_turn,
   recordActivityAt: r.record_activity_at,
+  ...(r.waiting_turn_id ? { waitingTurnId: r.waiting_turn_id } : {}),
   desktopSessionId: r.desktop_session_id,
   startedIn: r.started_in,
   awaitingUser: r.awaiting_user === 1,
@@ -290,6 +294,7 @@ export function setTrackedRecord(
   stmt(
     db,
     `UPDATE external_sessions SET last_turn = ?1, record_activity_at = ?2, awaiting_user = ?3, background_job_list = ?4,
+      seen_at = CASE WHEN seen_at = ?2 AND ?8 IS NOT NULL AND waiting_turn_id != ?8 THEN NULL ELSE seen_at END,
       session_step = ?5, record_sig = ?6, ${waitingTurnFields('?8', '?2', '?1')} WHERE id = ?7 AND state = 'new'`,
   ).run(
     r.lastTurn,
@@ -604,6 +609,14 @@ export function setClaudeRunning(db: DatabaseSync, nativeRefs: readonly string[]
 /** Chad is done with a tracked session (it moves to Previous work unless pinned), or not after all; false when it is not tracked. */
 export function setMarkedDone(db: DatabaseSync, id: string, done: boolean, at = Date.now()): boolean {
   return Number(stmt(db, "UPDATE external_sessions SET marked_done_at = ? WHERE id = ? AND state = 'new'").run(done ? at : null, id).changes) === 1
+}
+
+// A newer record can arrive between the thread read and its render. Never
+// acknowledge that record, or wake the board twice for the same snapshot.
+export function markOutsideResultSeen(db: DatabaseSync, id: string, at: number, turnId?: string): boolean {
+  return stmt(db, `UPDATE external_sessions SET seen_at = ?
+    WHERE id = ? AND state = 'new' AND coalesce(record_activity_at, last_activity_at) = ?
+    AND waiting_turn_id IS ? AND (seen_at IS NULL OR seen_at < ?)`).run(at, id, at, turnId ?? null, at).changes === 1
 }
 
 /** Chad opened the session from Orbit: he has seen it as it is now. */

@@ -171,14 +171,14 @@ export function ThreadView({ bridge, visit, sessionRef, onVisit, onTerminalFocus
 
   const opensStarted = useOpensStarted(bridge)
   const covered = useCovered()
+  const onScreen = useAttended() && !covered
   const { data, loadError, searchRead, waitForRead } = useThreadSnapshot({
-    bridge, sessionRef, opened, covered, seen, setLeftOff, onMove: moveTo, onSent: voiceFollow,
+    bridge, sessionRef, opened, covered, onScreen, seen, setLeftOff, onMove: moveTo, onSent: voiceFollow,
   })
   const run = data?.run ?? null
 
   // Where Chad left off: read as the view opens (it remounts per session), and moved when the thread is back on screen
   // (the window shown and focused again, or Settings closed) with something new since, before that counts as seen.
-  const onScreen = useAttended() && !covered
   const displayedId = run?.id ?? data?.ref.id
   const link = data?.sessionLink ?? null
   useLayoutEffect(() => {

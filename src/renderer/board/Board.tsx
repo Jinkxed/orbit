@@ -16,11 +16,11 @@ import styles from './Board.module.css'
 import type { SideVisits } from './sideVisits'
 import { GroupCard } from './GroupCard'
 import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
-import { SessionCard, type SessionCardProps } from './SessionCard'
+import { FoldToggle, SessionCard, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
 import { useCardDrag } from './useCardDrag'
 import type { OnMarked } from './useFamilyDone'
-import { cardSelector, partitionCards } from './boardCards'
+import { cardSelector, partitionCards, recentSection } from './boardCards'
 import { useVictoryLap, type VictoryLap } from './useVictoryLap'
 
 export interface BoardProps {
@@ -121,11 +121,10 @@ export const useBoardOrder = (): BoardOrder => useState<BoardOrder>(() => new Ma
 
 /**
  * Previous work, Recent · Idle, Working and Needs you: every session Orbit tracks, placed by time and by what it waits
- * on (arrangeBoard), the dot's card first, then pinned cards, then newest first in each column, each card keeping its
- * place while it stays in its column (steadyOrder; Previous work is always newest first). A side session sits on the
+ * on (arrangeBoard). After the assistant, Recent shows unread results above pins and folded viewed work.
+ * Working and Needs you keep their places (steadyOrder). A side session sits on the
  * card of the session that started it, not on a card of its own; sessions Chad grouped sit on their group's card, in
- * its most pressing member's column. Nothing moves because Chad clicked it; a session card dragged onto another groups
- * the two.
+ * its most pressing member's column. Dragging one session card onto another groups them.
  */
 export function Board({
   families = NO_FAMILIES,
@@ -203,6 +202,20 @@ export function Board({
     return { cards: steadyOrder(shown.get(orderKey) ?? [], arrangeBoard(visible, layout)), arriving }
   }, [families, layout, host, managed, filtered, orderKey, shown, victoryLap])
   const index = useMemo(() => partitionCards(cards), [cards])
+  const [viewedOpen, setViewedOpen] = useState(false)
+  const { Unread, Pinned, Viewed } = index.recent
+  // Keep cards direct children of their column for drag targets and Done animations.
+  const recentRows = useMemo(() => {
+    const rows: (BoardCard | keyof typeof index.recent)[] = [...index.columns.recent]
+    if (Unread.length && (rows.length || Pinned.length || Viewed.length)) rows.push('Unread')
+    rows.push(...Unread)
+    if (Pinned.length) rows.push('Pinned', ...Pinned)
+    if (Viewed.length) {
+      rows.push('Viewed')
+      if (viewedOpen) rows.push(...Viewed)
+    }
+    return rows
+  }, [index, viewedOpen])
   const prepareLap = useVictoryLap(pageRef, families, index, layout, victoryLap, arriving)
   // Session rows survive incremental refreshes. Their callbacks can change even then
   // (marking done, for example, consults the current families). Share one set of dispatchers.
@@ -229,7 +242,12 @@ export function Board({
   // card the filter hides brings back every host, and then sits where the whole board puts it. The flash waits until its
   // card is on the page; a card no longer on the board at all is let go quietly.
   const focused = focus && index.byKey.get(focus.cardKey)
-  const focusShown = !!focused && !(focused.column === 'previous' && (previousFolded || tasks?.selected))
+  const reveal = focused ?? (naming ? index.byKey.get(groupCardKey(naming)) : undefined)
+  const inViewed = reveal && recentSection(reveal) === 'Viewed'
+  useLayoutEffect(() => {
+    if (inViewed) setViewedOpen(true)
+  }, [inViewed, focus, naming])
+  const focusShown = !!focused && (!inViewed || viewedOpen) && !(focused.column === 'previous' && (previousFolded || tasks?.selected))
   useEffect(() => {
     if (!focus || focusShown) return
     const card = focused ?? (!filtered ? undefined : arrangeBoard(families, layout).find((c) => c.key === focus.cardKey))
@@ -295,13 +313,23 @@ export function Board({
                 <ColumnHead
                   icon={<ColumnIcon column={col.column} spin={inColumn.some((c) => placementLook(c).spin)} />}
                   label={col.label}
-                  count={inColumn.length}
+                  count={col.column === 'recent' ? index.recentCount : inColumn.length}
                   action={action}
                 />
               )}
               {drawer?.selected ? drawer.content : (
                 <ul {...space.props} data-board-column={col.column} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
-                  {inColumn.map((c) => {
+                  {(col.column === 'recent' ? recentRows : inColumn).map((c) => {
+                    if (typeof c === 'string') {
+                      const title = `${c} ${index.recent[c].length}`
+                      return (
+                        <li key={c} role="presentation" className={styles.section}>
+                          {c === 'Viewed' ? (
+                            <FoldToggle open={viewedOpen} onToggle={() => setViewedOpen(!viewedOpen)}>{title}</FoldToggle>
+                          ) : <h3>{title}</h3>}
+                        </li>
+                      )
+                    }
                     if (c.kind === 'group') {
                       const target = drag.group(c.group)
                       return (

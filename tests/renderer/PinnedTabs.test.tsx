@@ -241,6 +241,7 @@ describe('The pinned row in the app', () => {
   it('with nothing pinned the row is drawn empty (search is in the top strip), in any thread', async () => {
     const bridge = createFixtureBridge(seed([]))
     render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Viewed [0-9]+$/ }))
     await screen.findByRole('listitem', { name: 'Vendor review' })
     const emptyRow = () => {
       const row = screen.getByRole('main').previousElementSibling as HTMLElement
@@ -434,6 +435,7 @@ describe('The pinned row in the app', () => {
       expect(selectedIn(navStrip()).map((t) => t.textContent)).toEqual(['Home'])
       expect(selectedIn(pinRow())).toEqual([])
       // Another session card stays unlit.
+      fireEvent.click(screen.getByRole('button', { name: /^Viewed [0-9]+$/ }))
       expect(screen.getByRole('listitem', { name: 'Vendor review' })).not.toHaveAttribute('data-flash')
 
       // The flash fades after its moment; clicking the tab again brings it back.

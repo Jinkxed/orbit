@@ -20,7 +20,7 @@ import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import sideStyles from './sideSessions.module.css'
 import { useSideList, type SideVisits } from './sideVisits'
-import { FoldedRows, FoldToggle, FRESH_MS, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
+import { FoldedRows, FoldToggle, FRESH_MS, unreadFill, liveTurn, SessionRow, sideCount, SideRows, TurnTimer, WaitingLine } from './SessionCard'
 import { CardIcon, DoneCheck, PinButton, ReasonTag, type ApproveAction } from './status'
 
 export interface GroupCardProps {
@@ -80,8 +80,12 @@ export function GroupCard({
   const { label } = group
   const { run, busy, error } = useAction()
   const edit = useInlineEdit(label, (text) => void run(() => board.rename(group.id, text)), onNamed)
-  const fresh = !card.done && now - card.at < FRESH_MS
-  const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : ''].filter(Boolean).join(' ')
+  const recent = card.column === 'recent'
+  const compact = recent && pinned && !card.unseen
+  const fill = recent && card.unseen ? unreadFill(now - card.at) : undefined
+  const fresh = !card.done && !recent && now - card.at < FRESH_MS
+  const className = [styles.card, compact && styles.compact, fill && styles.unread, fresh && styles.fresh, dropActive && styles.dropTarget]
+    .filter(Boolean).join(' ')
   // While a member's turn runs live, the group times it in place of its age, as a session card does.
   const live = liveTurn(card, members.flatMap((m) => [{ row: m.row, placement: m.ownPlacement }, ...m.children]))
   const when = live ? null : formatAgo(new Date(card.at).toISOString(), now)
@@ -97,10 +101,10 @@ export function GroupCard({
       className={className}
       aria-label={label}
       data-card-key={card.key}
-      style={{ '--card-status': COLUMN_LOOK[card.column].color } as CSSProperties}
+      style={{ '--card-status': COLUMN_LOOK[card.column].color, '--unread-fill': fill } as CSSProperties}
     >
       <div className={styles.band}>
-        <CardIcon column={card.column} unseen={card.unseen} background={card.background} jobs={card.jobs} />
+        <CardIcon onBoard column={card.column} unseen={card.unseen} background={card.background} jobs={card.jobs} />
         <GroupLabel name={label} edit={edit} busy={busy} />
       </div>
       {/* The session that needs Chad opens from here (sessionToOpen); the label above stays the rename control. */}
@@ -128,8 +132,8 @@ export function GroupCard({
         </div>
       </div>
       <CardSignals rows={members.flatMap((m) => [m.row, ...m.children.map((c) => c.row)])} onView={onView} />
-      <FoldedRows count={`${members.length} session${members.length === 1 ? '' : 's'}`} label={`Sessions in ${label}`} rows={members}>
-        {members.map((member) => (
+      <FoldedRows compact={compact} count={`${members.length} session${members.length === 1 ? '' : 's'}`} label={`Sessions in ${label}`} rows={members}>
+        {() => members.map((member) => (
           <MemberRow
             key={member.row.id}
             member={member}

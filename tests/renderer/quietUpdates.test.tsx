@@ -58,6 +58,11 @@ it.each(['session:run:p1', 'for-you'])('keeps unrelated updates out of %s', asyn
 it('only reads an outside transcript for its session', async () => {
   const { bridge, fire } = await mount('session:outside:o1')
   const read = vi.spyOn(bridge.sessions, 'thread')
+  const activity = vi.spyOn(bridge.sessions, 'activity')
+  const outside = vi.spyOn(bridge.outside, 'list')
+  await fire({ kind: 'outside', outsideIds: ['o1'], listOnly: true, seenOnly: true })
+  expect(activity).not.toHaveBeenCalled()
+  expect(outside).toHaveBeenCalledExactlyOnceWith(['o1'])
   await fire({ kind: 'sessions', runIds: ['l2'] })
   expect(read).not.toHaveBeenCalled()
   for (const id of ['o2', 'o1']) {

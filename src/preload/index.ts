@@ -135,6 +135,7 @@ const orbit: OrbitBridge = {
   },
   outside: {
     list: (ids) => ipcRenderer.invoke('orbit:outside:list', ids),
+    markSeen: (id, at, turnId) => ipcRenderer.invoke('orbit:outside:markSeen', id, at, turnId),
     dismiss: (id) => ipcRenderer.invoke('orbit:outside:dismiss', id),
     setDone: (id, done) => ipcRenderer.invoke('orbit:outside:setDone', id, done),
     open: (id) => ipcRenderer.invoke('orbit:outside:open', id),

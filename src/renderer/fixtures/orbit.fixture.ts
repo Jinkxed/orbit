@@ -14,7 +14,7 @@ import { markCurrent } from '../../shared/modelFamilies'
 import { sessionContextOf } from '../../shared/orbitContext'
 import { linkKind } from '../../shared/urls'
 import { runLink, sessionLink } from '../../shared/orbitLinks'
-import { homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
+import { activityAt, homeRelative as relativeTo, isObserved, LAST_TURN, OUTSIDE_PLACE, rowTitle, SESSION_HITS_MAX, sessionHit } from '../../shared/outside'
 import { PROVIDER_TRAITS } from '../../shared/providerTraits'
 import { openDeliveryIndex, resumeCommand, runDisplayTitle, runHeader, WAITING_FOR_YOU, WORKING } from '../../shared/runs'
 import { ThreadUpdates } from '../../shared/threadUpdates'
@@ -963,8 +963,10 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     const desktop = o.provider === 'claude' && o.opensIn === 'claude'
     const working = o.lastTurn === 'in_progress'
     const steps = taskLists.get(o.id)
+    const activity = Date.parse(activityAt(o))
     return {
       ref,
+      ...(!working && !o.needsYou && threads.get(o.id)?.items.length && (!o.seenAt || Date.parse(o.seenAt) < activity) ? { unseenOutside: { at: activity } } : {}),
       provider: o.provider,
       title: o.title ?? o.firstMessage,
       sync: o.sync,
@@ -1135,6 +1137,12 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
     },
     outside: {
       list: async (ids) => clone(outside.filter((row) => !ids || ids.includes(row.id)).map((row) => withHeldApproval(withChecks(row), row.id))).sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt)),
+      markSeen: async (id, at) => {
+        const o = outside.find(row => row.id === id)
+        if (!o || Date.parse(activityAt(o)) !== at || (o.seenAt && Date.parse(o.seenAt) >= at)) return
+        o.seenAt = new Date(at).toISOString()
+        emit({ kind: 'outside', outsideIds: [id], listOnly: true, seenOnly: true })
+      },
       setDone: async (id, done) => {
         const o = outside.find((x) => x.id === id)
         if (!o) throw new Error(`Unknown outside session ${id}`)

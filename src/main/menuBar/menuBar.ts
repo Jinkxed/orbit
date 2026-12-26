@@ -263,6 +263,7 @@ export class MenuBar {
 
   /** Orbit broadcast a change: one that can change what waits is read once the burst settles; none before start(). */
   changed(event: ChangeEvent): void {
+    if (event.kind === 'outside' && event.seenOnly) return
     if (this.tick && !this.disposed && CHANGES.has(event.kind)) {
       this.pending = true
       this.settled()

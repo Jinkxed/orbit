@@ -538,6 +538,9 @@ describe("wireDot: Orbit's updates to the dot", () => {
     w.onChange({ kind: 'dot' })
     await advance(DOT_UPDATES_CHECK_MS)
     expect(reads).toBe(1)
+    w.onChange({ kind: 'outside', outsideIds: ['a'], listOnly: true, seenOnly: true })
+    await advance(DOT_UPDATES_CHECK_MS)
+    expect(reads).toBe(1)
     // A burst of changes is read once, DOT_UPDATES_CHECK_MS after its first.
     rows = [boardRow('a', true)]
     w.onChange({ kind: 'sessions' })

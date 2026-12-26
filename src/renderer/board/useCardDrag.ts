@@ -1,6 +1,6 @@
 import { groupIdOf } from '../../shared/board'
 import type { BoardGroup, BoardLayout, OutsideRow } from '../../shared/types'
-import { defaultGroupLabel, onCard, useGroupDrag } from '../grouping/useGroupDrag'
+import { defaultGroupLabel, useGroupDrag } from '../grouping/useGroupDrag'
 
 export interface CardDragActions {
   layout: BoardLayout
@@ -19,7 +19,9 @@ export const CARD_DRAG_TYPE = 'application/x-orbit-card'
 export function useCardDrag({ layout, group, join, leave, run, onGrouped }: CardDragActions) {
   return useGroupDrag<Pick<OutsideRow, 'cardKey' | 'folder'>>({
     type: CARD_DRAG_TYPE, run, key: row => row.cardKey,
-    groupOf: row => groupIdOf(layout, row.cardKey), refusesSection: onCard,
+    groupOf: row => groupIdOf(layout, row.cardKey),
+    // Section headings are list items too, but only cards own their drops.
+    refusesSection: event => !!(event.target as Element).closest('[data-card-key]'),
     pair: async (a, b) => {
       const made = await group([a.cardKey, b.cardKey], defaultGroupLabel(a.folder, b.folder))
       if (made) onGrouped(made)

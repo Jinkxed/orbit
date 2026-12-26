@@ -333,6 +333,7 @@ describe('MenuBar', () => {
     set({ needsYou: [card('a', 'run:a')], notifications: [] })
     bar.changed({ kind: 'usage' })
     bar.changed({ kind: 'themes' })
+    bar.changed({ kind: 'outside', outsideIds: ['a'], listOnly: true, seenOnly: true })
     vi.advanceTimersByTime(SETTLE_MS)
     expect(read).toHaveBeenCalledTimes(1)
     bar.changed({ kind: 'sessions' })

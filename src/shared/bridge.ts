@@ -262,6 +262,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   outside: {
     /** Sessions started outside Orbit awaiting Chad (not filed, not dismissed), newest activity first. */
     list(outsideIds?: string[]): Promise<OutsideRow[]>
+    /** Acknowledge exactly the outside result shown by the thread. */
+    markSeen(id: string, at: number, turnId?: string): Promise<void>
     /** Hides the session for good: a rescan never shows it again. */
     dismiss(id: string): Promise<void>
     /** Marks a tracked session done (to Previous work), or not done. */

@@ -69,7 +69,7 @@ export type ChangeEvent =
   | { kind: 'trackerPermissions'; folder: string }
   /** Named outside rows stay on that list. Structural changes refresh both unless paired with a sessions event.
    * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
-  | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true }
+  | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true; seenOnly?: true }
   | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }

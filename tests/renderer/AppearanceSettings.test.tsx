@@ -194,7 +194,7 @@ describe('the Appearance preview', () => {
     expect(within(preview).queryByRole('button', { name: 'Send' })).toBeNull()
   })
 
-  it("shows a card under each board column's head, banded in its column's color as the board draws a fresh card", async () => {
+  it("shows the recent fill and active title bands under their board headings", async () => {
     render(<App bridge={createFixtureBridge({ settings: {} })} />)
     const preview = within(await openSettingsSection('Appearance')).getByRole('region', { name: 'Preview' })
     const heads = within(preview).getAllByRole('heading', { level: 2, hidden: true }).map((h) => h.textContent)
@@ -210,8 +210,10 @@ describe('the Appearance preview', () => {
     expect(cards.recent.style.getPropertyValue('--card-status')).toBe('var(--status-recent)')
     expect(cards.working.style.getPropertyValue('--card-status')).toBe('var(--status-working)')
     expect(cards.needs_you.style.getPropertyValue('--card-status')).toBe('var(--status-needs-you)')
-    // Recent, Working and Needs you show their band; Previous work's card is done, and a done card never does.
-    for (const c of [cards.recent, cards.working, cards.needs_you]) expect(c.className).toMatch(/fresh/)
+    expect(cards.recent.className).toMatch(/unread/)
+    expect(cards.recent.className).not.toMatch(/fresh/)
+    expect(cards.recent.style.getPropertyValue('--unread-fill')).toBe('15%')
+    for (const c of [cards.working, cards.needs_you]) expect(c.className).toMatch(/fresh/)
     expect(cards.previous.className).not.toMatch(/fresh/)
     expect(within(cards.needs_you).getByText('Approval')).toBeTruthy()
     // Working times its turn, its step read after the time (and shown on hover), as the board's card does.

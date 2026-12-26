@@ -299,6 +299,8 @@ export interface UndeliveredMessage {
 
 /** What the thread view shows for one board session. */
 export interface SessionThread {
+  /** Exact unread outside activity shown in this snapshot. Only a visible thread acknowledges it. */
+  unseenOutside?: { at: number; turnId?: string }
   /** When an outside session may become replyable without a record write. */
   quietAt?: number
   ref: SessionRef

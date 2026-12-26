@@ -16,7 +16,7 @@ import { SUBAGENT_QUIET_MS } from '../../../src/main/providers/codex/subagents'
 import { FakeAdapter } from '../../../src/main/providers/fake'
 import type { ProviderHistory, ProviderHistoryTurn } from '../../../src/main/providers/types'
 import { openDb } from '../../../src/main/store/db'
-import { getExternalSession, markDismissed, markDriven, markFiled, observedRecord, setClaudeRunning, setObservedRecord, unmarkDriven, upsertExternalSession } from '../../../src/main/store/external'
+import { getExternalSession, markDismissed, markDriven, markFiled, markOutsideResultSeen, observedRecord, setClaudeRunning, setObservedRecord, unmarkDriven, upsertExternalSession } from '../../../src/main/store/external'
 import {
   appendEvent, createRun, getRun, listEventsForRun, listBoardRuns, listOpenPendingForRun, openPending, setRunStatus, setWaitsOnYou,
 } from '../../../src/main/store/runs'
@@ -1086,6 +1086,21 @@ describe('tracked sessions (not filed)', () => {
     const refresh = vi.fn(async (_p: string, _r: string, jobs: readonly BackgroundJob[]) => [...jobs])
     await refreshJobs(db, { refreshJobs: refresh, log: vi.fn() }, { runs: new Set<string>(), tracked: new Set<string>() })
     expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it.each(['completed', 'failed', 'interrupted'] as const)('keeps a second Codex result unread in the same second (%s)', async status => {
+    const id = track({ provider: 'codex' })
+    const at = Math.floor(Date.now() / 1000) * 1000
+    const finish = (turnId: string, end: ProviderHistoryTurn['status']) =>
+      observeTrackedSessions(db, deps(async () => ({ ...history(end, at), turns: [turn({ turnId, status: end })] })))
+    await finish('first', 'completed')
+    expect(markOutsideResultSeen(db, id, at, 'first')).toBe(true)
+    expect(await finish('second', status)).toBe(true)
+    expect(markOutsideResultSeen(db, id, at, 'first')).toBe(false)
+    expect(getExternalSession(db, id)!.seenAt).toBeNull()
+    expect(markOutsideResultSeen(db, id, at, 'second')).toBe(true)
+    expect(await finish('second', status)).toBe(false)
+    expect(getExternalSession(db, id)!.seenAt).toBe(at)
   })
 
   it('a turn the record reads as interrupted but open in another process is tracked as running', async () => {

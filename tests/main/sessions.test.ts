@@ -79,7 +79,7 @@ import { answerPending, appendEvent, createRun, runInstruction, getRun, listEven
 import { runState, STOPPING } from '../../src/shared/runs'
 import { RunSupervisor } from '../../src/main/supervisor'
 import { extraFolderGone } from '../../src/shared/extraFolders'
-import { homeRelative } from '../../src/shared/outside'
+import { homeRelative, RECENT_MS } from '../../src/shared/outside'
 import { OUTSIDE_STALE_AFTER_MS } from '../../src/shared/status'
 import type { TaskStep } from '../../src/shared/taskList'
 import { EMPTY_MESSAGE, FILES_TOO_LARGE, UNREADABLE_FILE, type UserMessage } from '../../src/shared/attachments'
@@ -1205,10 +1205,15 @@ describe('sessionThread', () => {
 
   it('says Waiting for you when its finished turn was judged to ask Chad something, until its record moves on', async () => {
     const id = outsideSession('claude', '00000000-0000-4000-8000-0000000000a9', { startedIn: 'terminal' })
+    setThread('00000000-0000-4000-8000-0000000000a9')
     const before = (await sessionThread(deps, { type: 'outside', id })).status.text
     expect(before).not.toBe('Waiting for you')
     setWaitingJudgment(db, id, NOW - 3_600_000, true)
-    expect((await sessionThread(deps, { type: 'outside', id })).status.text).toBe('Waiting for you')
+    const waiting = await sessionThread(deps, { type: 'outside', id })
+    expect(waiting.status.text).toBe('Waiting for you')
+    expect(waiting.unseenOutside).toBeUndefined()
+    const aged = await sessionThread({ ...deps, now: () => NOW + RECENT_MS }, { type: 'outside', id })
+    expect(aged.unseenOutside?.at).toBe(NOW - 3_600_000)
     setTrackedRecord(db, id, { lastTurn: 'completed', recordActivityAt: NOW - 60_000, awaitingUser: false, jobsText: null, sig: 's2' })
     expect((await sessionThread(deps, { type: 'outside', id })).status.text).toBe(before)
   })
@@ -1332,6 +1337,7 @@ describe('sessionThread', () => {
     const ended = await sessionThread(deps, { type: 'outside', id })
     expect(ended).not.toHaveProperty('step')
     expect(ended.answerComplete).toBe(true)
+    expect(ended.unseenOutside?.at).toBe(NOW)
     setThread(ref, { items: [...THREAD.items, ...answer(NOW + 1_000).items] })
     expect((await sessionThread(deps, { type: 'outside', id })).answerComplete).toBe(false)
   })

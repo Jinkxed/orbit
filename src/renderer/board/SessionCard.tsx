@@ -51,8 +51,15 @@ function dotted(parts: ReactNode[]): ReactNode {
   ))
 }
 
-/** A card active this recently shows its title on a band of its column's color. */
+/** The first hour of activity gets the strongest emphasis. */
 export const FRESH_MS = 60 * 60_000
+
+// Use the board's existing minute clock. A change within the same displayed
+// minute must not invalidate a memoized card. Keep a faint fill until read.
+export function unreadFill(ageMs: number) {
+  const minutes = Math.max(0, Math.floor(ageMs / 60_000))
+  return `${4 + Math.round(20 * 2 ** (-minutes / 15))}%`
+}
 
 /** A live turn on a card: whose it is (for its step's words) and its step, with when the turn began when known. */
 export interface LiveTurn {
@@ -109,7 +116,7 @@ export interface SessionCardProps {
   sideVisits?: SideVisits
   /** The side session that put this card in Needs you, named under the title, and the one its body opens; null when none did. */
   waitingOn?: OutsideRow | null
-  /** When the card's work was last active (ISO): its own activity or a side session's, whichever is newer. */
+  /** Newest activity (ISO), restricted to unread results in the Unread section. */
   activeAt?: string
   column: BoardColumn
   /** In Needs you: why it waits (its own reason, or the waiting side session's), shown beside the session that waits. */
@@ -139,7 +146,7 @@ export interface SessionCardProps {
   onSetDone(row: OutsideRow, done: boolean): Promise<unknown>
   /** Renames the session; without it the card has no Rename. */
   onRename?(row: OutsideRow, title: string): Promise<unknown>
-  /** Chad pinned it: it sits first in its column. */
+  /** Pinned cards stay on the board and collapse when read in Recent. */
   pinned?: boolean
   /** Pins or unpins it by its card key. */
   onPin?(cardKey: string, pinned: boolean): Promise<unknown>
@@ -173,15 +180,24 @@ export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSession
     onDrop: (e) => latest.current?.onDrop?.(e),
   }), [props.dragProps?.draggable])
   const at = activeAt ?? activityAt(props.row)
-  const fresh = props.column !== 'previous' && !(cardDone ?? props.done) && now - Date.parse(at) < FRESH_MS
+  const elapsed = now - Date.parse(at)
+  const compact = props.column === 'recent' && !!props.pinned && !props.unseen
+  const [expanded, setExpanded] = useState(false)
+  const collapsed = compact && !expanded
+  const fresh = props.column !== 'recent' && props.column !== 'previous' && !(cardDone ?? props.done) && elapsed < FRESH_MS
+  const fill = props.column === 'recent' && props.unseen && !PROVIDER_TRAITS[props.row.provider].oneConversation
+    ? unreadFill(elapsed) : undefined
   const live = liveTurn(props, [{ row: props.row, placement: ownPlacement ?? props }, ...(sideSessions ?? [])])
   // The clock advances on every board update. Only a family needs the raw time for its side rows.
   return (
     <CardView
       {...props}
       dragProps={props.dragProps && drag}
+      expandPin={compact ? setExpanded : undefined}
+      collapsed={collapsed}
       fresh={fresh}
-      age={live ? null : formatAgo(at, now)}
+      fill={fill}
+      age={collapsed || live ? null : formatAgo(at, now)}
       liveProvider={live?.provider}
       liveStep={live?.step}
       family={sideSessions?.length ? { rows: sideSessions, now } : undefined}
@@ -190,7 +206,10 @@ export function SessionCard({ now, activeAt, cardDone, ownPlacement, sideSession
 }
 
 type CardViewProps = Omit<SessionCardProps, 'now' | 'activeAt' | 'cardDone' | 'ownPlacement' | 'sideSessions'> & {
+  expandPin?: (value: boolean) => void
+  collapsed: boolean
   fresh: boolean
+  fill?: string
   age: string | null
   family?: { rows: SessionFamily['children']; now: number }
   liveProvider?: LiveTurn['provider']
@@ -221,7 +240,7 @@ function sameCard(a: CardViewProps, b: CardViewProps): boolean {
   const before = a.family, after = b.family
   if (!before || !after) return before === after
   return before.rows.length === after.rows.length &&
-    before.rows.every((side, i) => sameSide(side, after.rows[i]!, before.now, after.now))
+    before.rows.every((side, i) => sameSide(side, after.rows[i]!, before.now, b.collapsed ? before.now : after.now))
 }
 
 const CardView = memo(function CardView({
@@ -229,7 +248,10 @@ const CardView = memo(function CardView({
   family,
   sideVisits,
   waitingOn = null,
+  expandPin,
+  collapsed,
   fresh,
+  fill,
   age,
   column,
   reason,
@@ -262,7 +284,10 @@ const CardView = memo(function CardView({
   const edit = useInlineEdit(line, (title) => void run(() => onRename!(row, title)))
   const opens = familyOpens({ row, waitingOn })
   const status = [placementLook({ column, unseen, background, jobs }).note, polling && DOT_POLLING, age].filter(Boolean).join(' · ')
-  const className = [styles.card, fresh ? styles.fresh : '', dropActive ? styles.dropTarget : '', assistant ? styles.assistant : '']
+  const className = [
+    styles.card, expandPin && styles.compact, fill && styles.unread, fresh && styles.fresh,
+    dropActive && styles.dropTarget, assistant && styles.assistant,
+  ]
     .filter(Boolean)
     .join(' ')
   const titleButton = useRef<HTMLButtonElement>(null)
@@ -280,12 +305,12 @@ const CardView = memo(function CardView({
     onBlur: () => { sideFocus.current = null },
   }
   const { filter, setFilter, lastId } = useSideList(sideVisits, row, sideSessions)
-  const sides = family && sideGroups(family.rows, !!waitingOn)
+  const sides = family && !collapsed ? sideGroups(family.rows, !!waitingOn) : undefined
   // A live update can remove the last match. Close the list with its toggle, even if new matches arrive later.
   const visible = filter && sides?.[filter]
-  if (filter && !visible?.length) setFilter(null)
+  if (!collapsed && filter && !visible?.length) setFilter(null)
   // The card's cost is its own and its side sessions' together.
-  const costs = costLines(row.cost, sideSessions.map((s) => s.row.cost))
+  const costs = collapsed ? [] : costLines(row.cost, sideSessions.map((s) => s.row.cost))
   const host = row.route ?? row.provider
   const managed = row.startedByManagedAgent && `Started by Orbit Managed using ${PROVIDER_LABEL[row.provider]}`
 
@@ -297,11 +322,12 @@ const CardView = memo(function CardView({
       className={className}
       aria-label={line}
       data-card-key={row.cardKey}
-      style={{ '--card-status': COLUMN_LOOK[column].color } as CSSProperties}
+      style={{ '--card-status': COLUMN_LOOK[column].color, '--unread-fill': fill } as CSSProperties}
     >
       <div className={styles.band}>
         {/* The status icon and ticket chip sit outside the title's button: the chip is a button of its own. */}
-        <CardIcon column={column} unseen={unseen} background={background} jobs={jobs} />
+        <CardIcon onBoard column={column} unseen={unseen} background={background} jobs={jobs} />
+        {expandPin && <FoldToggle aria-label={`Details for ${line}`} open={!collapsed} onToggle={() => expandPin(collapsed)} />}
         <TicketChip tickets={row.tickets} />
         {!edit.editing ? (
           <button
@@ -350,47 +376,49 @@ const CardView = memo(function CardView({
       {sessionExtensions?.labels(row)}
       <CardSignals rows={[row, ...sideSessions.map((c) => c.row)]} onView={onView} />
       {row.shift && onViewShift && <ShiftLine link={row.shift} onView={onViewShift} />}
-      <div className={styles.foot}>
-        {!waitingOn && <ReasonTag reason={reason} row={row} onApprove={onApprove} />}
-        <div className={styles.details}>
-          <span className={styles.host}>
-            {row.worktree && <WorktreeBadge worktree={row.worktree} />}
-            <HoverTooltip
-              content={[...(managed ? [managed] : []), `Hosted by ${HOST[host]}`, ...costs].map((text) => (
-                <div key={text}>{text}</div>
-              ))}
-              focusable={false}
-              data-host={host}
-            >
-              {managed ? (
-                <>
-                  <OrbitManagedMark />
-                  <VisuallyHidden>{`${managed}, ${HOST[host]}`}</VisuallyHidden>
-                </>
-              ) : <HostBadge provider={host} />}
-              {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
-            </HoverTooltip>
-          </span>
-          {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
-          <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
-            <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
-            {dotted([
-              folders && <span title={folders.title}>{folders.label}</span>,
-              row.git && <GitChip git={row.git} density="card" />,
-              row.checks?.length ? <CardChecks checks={row.checks} /> : null,
-              status,
-              liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
-            ])}
-          </Text>
-        </div>
-        {sides && (
-          <div {...trackFocus} className={sideStyles.counts}>
-            <SideCounts sides={sides} filter={filter} onChange={setFilter} allButton={allButton} />
+      {!collapsed && (
+        <div className={styles.foot}>
+          {!waitingOn && <ReasonTag reason={reason} row={row} onApprove={onApprove} />}
+          <div className={styles.details}>
+            <span className={styles.host}>
+              {row.worktree && <WorktreeBadge worktree={row.worktree} />}
+              <HoverTooltip
+                content={[...(managed ? [managed] : []), `Hosted by ${HOST[host]}`, ...costs].map((text) => (
+                  <div key={text}>{text}</div>
+                ))}
+                focusable={false}
+                data-host={host}
+              >
+                {managed ? (
+                  <>
+                    <OrbitManagedMark />
+                    <VisuallyHidden>{`${managed}, ${HOST[host]}`}</VisuallyHidden>
+                  </>
+                ) : <HostBadge provider={host} />}
+                {costs.length > 0 && <VisuallyHidden>{`, ${costs.join(', ')}`}</VisuallyHidden>}
+              </HoverTooltip>
+            </span>
+            {/* One run of text that wraps at spaces: the folder (its full path on hover), the git chip inline, the status. */}
+            <Text variant="body-xs" tone="tertiary" as="span" className={styles.meta}>
+              <VisuallyHidden>{PROVIDER_LABEL[row.provider]}</VisuallyHidden>
+              {dotted([
+                folders && <span title={folders.title}>{folders.label}</span>,
+                row.git && <GitChip git={row.git} density="card" />,
+                row.checks?.length ? <CardChecks checks={row.checks} /> : null,
+                status,
+                liveProvider && liveStep && <TurnTimer provider={liveProvider} step={liveStep} />,
+              ])}
+            </Text>
           </div>
-        )}
-      </div>
+          {sides && (
+            <div {...trackFocus} className={sideStyles.counts}>
+              <SideCounts sides={sides} filter={filter} onChange={setFilter} allButton={allButton} />
+            </div>
+          )}
+        </div>
+      )}
       {waitingOn && <ReviewRow row={waitingOn} reason={reason} onOpen={onView} onApprove={onApprove} />}
-      {family && visible && (
+      {!collapsed && family && visible && (
         <ul {...trackFocus} data-parent-menu={sessionMenuId(row.cardKey)} aria-label="Side sessions" className={`${sideStyles.side} ${sideStyles.list}`}>
           <SideRows
             rows={visible}
@@ -429,27 +457,31 @@ export function WaitingLine({ row, onOpen }: { row: OutsideRow; onOpen(row: Outs
 }
 
 /**
- * A group's members start open. Their status icons stay on the count line while folded.
+ * A group's members start open except on a compact pin.
  */
 export function FoldedRows({
+  compact,
   count,
   label,
   rows,
   children,
 }: {
+  compact?: boolean
   /** The line's text, such as "2 sessions". */
   count: string
   /** The open list's name. */
   label: string
   rows: { row: OutsideRow; placement: Placement }[]
   /** The rows (SessionRow). */
-  children: ReactNode
+  children: () => ReactNode
 }) {
-  const [open, setOpen] = useState(true)
+  const [fold, setFold] = useState({ compact, open: !compact })
+  const open = fold.compact === compact ? fold.open : !compact
+  if (fold.compact !== compact) setFold({ compact, open })
   return (
     <div className={sideStyles.side}>
-      <FoldToggle open={open} onToggle={() => setOpen(!open)} text={count}>
-        {!open && (
+      <FoldToggle open={open} onToggle={() => setFold({ compact, open: !open })} text={count}>
+        {!open && !compact && (
           <span aria-hidden className={sideStyles.icons}>
             {rows.map(({ row, placement }) => (
               <CardIcon key={row.id} column={placement.column} unseen={placement.unseen} background={placement.background} jobs={placement.jobs} />
@@ -459,7 +491,7 @@ export function FoldedRows({
       </FoldToggle>
       {open && (
         <ul aria-label={label} className={sideStyles.list}>
-          {children}
+          {children()}
         </ul>
       )}
     </div>
@@ -479,15 +511,13 @@ export function FoldToggle({
 }: {
   open: boolean
   onToggle(): void
-  text: string
+  text?: string
   children?: ReactNode
 } & Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'onClick' | 'className'>) {
   return (
     <button {...button} type="button" className={sideStyles.toggle} aria-expanded={open} onClick={onToggle}>
       <ChevronRight size={12} aria-hidden className={open ? sideStyles.chevronOpen : sideStyles.chevron} />
-      <Text variant="body-xs" tone="tertiary" as="span">
-        {text}
-      </Text>
+      {text && <Text variant="body-xs" tone="tertiary" as="span">{text}</Text>}
       {children}
     </button>
   )

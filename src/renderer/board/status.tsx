@@ -53,7 +53,8 @@ export function ColumnIcon({ column, spin = false }: { column: BoardColumn; spin
  * when unseen. An icon with a hint is hidden from screen readers, so its title (a background job's whole loop prompt)
  * is never read out as a description; the card's line and the tab's spoken state say it instead.
  */
-export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'>) {
+export function CardIcon(placement: Pick<Placement, 'column' | 'unseen' | 'background' | 'jobs'> & { onBoard?: boolean }) {
+  if (placement.onBoard && placement.column === 'recent') return placement.unseen ? <VisuallyHidden>New output</VisuallyHidden> : null
   const { Icon, color, spin, hint, newOutput } = placementLook(placement)
   return (
     <span title={hint ?? undefined} aria-hidden={hint ? true : undefined} className={styles.iconWrap}>
@@ -194,7 +195,7 @@ export function FoldButton({
 }
 
 /**
- * A card's pin: pinned cards sit first in their column and never age off the board. The pin is filled and stays lit
+ * A card's pin: pinned cards stay above viewed work and never age off the board. The pin is filled and stays lit
  * while the card is pinned; clicking again unpins it. The tooltip says what a click will do. `accent` is a page's own pin
  * (the thread's bar), in the theme's accent until pinned like its neighbors.
  */
@@ -212,7 +213,7 @@ export function PinButton({
   accent?: boolean
 }) {
   return (
-    <HoverTooltip content={pinned ? 'Unpin' : 'Pin to top'} focusable={false}>
+    <HoverTooltip content={pinned ? 'Unpin' : 'Pin'} focusable={false}>
       <Button
         hierarchy="ghost"
         size="xs"

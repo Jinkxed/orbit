@@ -412,13 +412,15 @@ describe('Board tracks outside sessions', () => {
     expect(within(col('Working').getByRole('listitem', { name: 'Harbor development' })).queryByRole('button', { name: /Linear ticket/ })).toBeNull()
   })
 
-  it('new output is a marker on the card: seen or not, a session stays in its column', () => {
+  it('keeps the accessible new output label and folds viewed sessions out of the way', () => {
     const { col } = setup()
     expect(within(col('Recent · Idle').getByRole('listitem', { name: 'Finished ask' })).getByText('New output')).toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'Seen ask' })).toBeNull()
+    fireEvent.click(col('Recent · Idle').getByRole('button', { name: 'Viewed 1' }))
     expect(within(col('Recent · Idle').getByRole('listitem', { name: 'Seen ask' })).queryByText('New output')).not.toBeInTheDocument()
   })
 
-  it('shows status as an icon and color, and freshness as a band on recent titles', () => {
+  it('keeps the one-hour title band for working cards', () => {
     const { col } = setup()
     const fresh = col('Working').getByRole('listitem', { name: 'Harbor development' })
     const old = col('Previous work').getByRole('listitem', { name: 'Old ask' })
@@ -431,7 +433,7 @@ describe('Board tracks outside sessions', () => {
     render(
       <BoardOf
         now={NOW}
-        outside={[session({ id: 'in', firstMessage: 'Inside the hour', recordActivityAt: at(59) }), session({ id: 'out', firstMessage: 'Past the hour', recordActivityAt: at(61) })]}
+        outside={[session({ id: 'in', firstMessage: 'Inside the hour', lastTurn: 'in_progress', processRunning: true, recordActivityAt: at(59) }), session({ id: 'out', firstMessage: 'Past the hour', lastTurn: 'in_progress', processRunning: true, recordActivityAt: at(61) })]}
       />,
     )
     expect(screen.getByRole('listitem', { name: 'Inside the hour' }).className).toMatch(/fresh/)
@@ -1154,11 +1156,11 @@ describe('Board on the fixture bridge', () => {
 })
 
 describe('Board card tools on the fixture bridge', () => {
-  it('the sample shows a pinned session first in its column and the Orbit UI group lifted by its waiting member', async () => {
+  it('the sample shows the newest unread session ahead of an older unread pin and the Orbit UI group lifted by its waiting member', async () => {
     render(<App bridge={createFixtureBridge(sampleSeed())} />)
     const recent = await screen.findByRole('region', { name: 'Recent · Idle' })
     await within(recent).findByRole('button', { name: 'Unpin Pull the public pricing pages into a table' })
-    expect(within(recent).getAllByRole('listitem')[0]).toHaveAccessibleName('Pull the public pricing pages into a table')
+    expect(within(recent).getAllByRole('listitem')[0]).toHaveAccessibleName('Check the MSA limitation of liability against our template')
     const group = within(screen.getByRole('region', { name: 'Needs you' })).getByRole('listitem', { name: 'Orbit UI' })
     expect(group).toHaveTextContent('Waiting on you in Orbit: approval signal')
     const members = within(group).getByRole('list', { name: 'Sessions in Orbit UI' })
@@ -1615,7 +1617,7 @@ describe('Board card tools: pin and group', () => {
   const NOW = Date.parse('2026-12-01T12:00:00Z')
   const at = (minsAgo: number) => new Date(NOW - minsAgo * 60_000).toISOString()
   const session = (id: string, title: string, over: Partial<OutsideRow> = {}): OutsideRow =>
-    outsideRow({ id, title, folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), seenAt: at(0), cardKey: `claude:${id}`, ...over })
+    outsideRow({ id, title, folder: '~/work/harbor', lastActivityAt: at(2), recordActivityAt: at(2), cardKey: `claude:${id}`, ...over })
   const ops: BoardLayout = { groups: [{ id: 'g', label: 'Ops' }], groupOf: { 'claude:a': 'g', 'claude:b': 'g' }, pinned: [] }
   const col = (name: string) => screen.getByRole('region', { name })
   /** Drags `from` and drops it on `to`, as the pointer would. */
@@ -1638,9 +1640,111 @@ describe('Board card tools: pin and group', () => {
     onViewSession: vi.fn(),
   })
 
-  it('a pinned card sits first in its column, its pin lit, newest first among the rest', () => {
-    const rows = [session('new', 'Newest ask', { recordActivityAt: at(1) }), session('mid', 'Middle ask', { recordActivityAt: at(5) }), session('old', 'Pinned ask', { recordActivityAt: at(60) })]
+  it('ranks unread output by age across pins and dims only its fill, then returns a read pin to its compact row', () => {
+    const pin = session('a', 'Saved', { recordActivityAt: at(15) })
+    const newRow = session('b', 'New result', { recordActivityAt: at(1) })
+    const earlier = session('c', 'Earlier result', { recordActivityAt: at(80) })
+    const layout = { ...EMPTY_LAYOUT, pinned: [pin.cardKey] }
+    const view = (row: OutsideRow, now = NOW) => <BoardOf now={now} outside={[row, newRow, earlier]} layout={layout} />
+    const { rerender } = render(view(pin))
+    const list = () => within(col('Recent · Idle')).getAllByRole('listitem')
+    const titles = () => list().map(card => card.getAttribute('aria-label'))
+    const fills = () => list().map(card => card.style.getPropertyValue('--unread-fill'))
+    expect(titles()).toEqual(['New result', 'Saved', 'Earlier result'])
+    expect(fills()).toEqual(['23%', '14%', '4%'])
+    for (const card of list()) expect(card.className).not.toMatch(/fresh/)
+    expect(col('Recent · Idle').querySelector('.lucide-circle-dot, .lucide-circle')).toBeNull()
+    rerender(view(pin, NOW + 15 * 60_000))
+    expect(fills()).toEqual(['14%', '9%', '4%'])
+    rerender(view({ ...pin, recordActivityAt: at(0) }))
+    expect(titles()).toEqual(['Saved', 'New result', 'Earlier result'])
+    rerender(view({ ...pin, seenAt: at(0) }))
+    expect(titles()).toEqual(['New result', 'Earlier result', 'Saved'])
+    expect(fills()[2]).toBe('')
+    const details = screen.getByRole('button', { name: 'Details for Saved' })
+    expect(details).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(details)
+    expect(within(list()[2]!).getByText(/15m ago/)).toBeVisible()
+  })
+
+  it('keeps unread side work visible and ages a group by its newest unread result, then reveals it on focus', () => {
+    const rows = [session('a', 'Parent', { seenAt: at(0) }), session('b', 'Other', { seenAt: at(0) })]
+    const side = session('child', 'Child', { parentId: 'a', recordActivityAt: at(30) })
+    const board = (row: OutsideRow, focus?: BoardProps['focus']) =>
+      <BoardOf now={NOW} outside={[...rows, row]} layout={ops} focus={focus} />
+    const { rerender } = render(board(side))
+    const group = () => screen.queryByRole('listitem', { name: 'Ops' })
+    expect(group()!.style.getPropertyValue('--unread-fill')).toBe('9%')
+    const read = { ...side, seenAt: at(0) }
+    rerender(board(read))
+    expect(group()).toBeNull()
+    rerender(board(read, { cardKey: 'group:g' }))
+    expect(group()).toHaveAttribute('data-flash')
+    expect(group()!.style.getPropertyValue('--unread-fill')).toBe('')
+  })
+
+  it('does not render folded viewed cards when their rows change', () => {
+    const shown = session('b', 'Unread')
+    const read = session('c', 'Read', { seenAt: at(0) })
+    const board = (row: OutsideRow) => <BoardOf now={NOW} outside={[shown, row]} />
+    const { rerender } = render(board(read))
+    const draws = vi.spyOn(cost, 'costLines')
+    try {
+      rerender(board({ ...read, title: 'Edited' }))
+      expect(draws).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Viewed 1' }))
+      expect(draws).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: 'Open Edited' })).toBeVisible()
+    } finally {
+      draws.mockRestore()
+    }
+  })
+
+  it('keeps the pinned group disclosure focused as new output arrives and accepts a drop on Viewed', async () => {
+    const a = actions()
+    const layout = { ...ops, pinned: ['group:g'] }
+    const board = (seenAt: string | null) => <BoardOf now={NOW} layout={layout} {...a} outside={[
+      session('a', 'Alpha', { seenAt }), session('b', 'Beta', { seenAt: at(0) }), session('c', 'Read', { seenAt: at(0) }),
+    ]} />
+    const { rerender } = render(board(at(0)))
+    const toggle = screen.getByRole('button', { name: '2 sessions' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    toggle.focus()
+    rerender(board(null))
+    expect(toggle).toHaveFocus()
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    dragOnto(memberRow(screen.getByRole('listitem', { name: 'Alpha' })), screen.getByRole('button', { name: 'Viewed 1' }))
+    await waitFor(() => expect(a.board.leave).toHaveBeenCalledWith('claude:a'))
+  })
+
+  it('keeps a closed pin quiet and folds its side list with the details', () => {
+    const parent = session('a', 'Saved', { seenAt: at(0) })
+    const side = session('s', 'Side', { parentId: 'a', seenAt: at(0) })
+    const layout = { ...EMPTY_LAYOUT, pinned: [parent.cardKey] }
+    const board = (now: number) => <BoardOf now={now} outside={[parent, side]} layout={layout} />
+    const { rerender } = render(board(NOW))
+    const details = screen.getByRole('button', { name: 'Details for Saved' })
+    const draws = vi.spyOn(signals, 'CardSignals')
+    try {
+      rerender(board(NOW + 60_000))
+      expect(draws).not.toHaveBeenCalled()
+      fireEvent.click(details)
+      expect(draws).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: '1 side session' }))
+      expect(screen.getByRole('button', { name: 'Open Side' })).toBeVisible()
+      fireEvent.click(details)
+      expect(screen.queryByRole('button', { name: 'Open Side' })).toBeNull()
+      fireEvent.click(details)
+      expect(screen.getByRole('button', { name: 'Open Side' })).toBeVisible()
+    } finally {
+      draws.mockRestore()
+    }
+  })
+
+  it('a viewed pin stays above the expanded Viewed list, its pin lit, newest first among the rest', () => {
+    const rows = [session('new', 'Newest ask', { recordActivityAt: at(1) }), session('mid', 'Middle ask', { recordActivityAt: at(5) }), session('old', 'Pinned ask', { recordActivityAt: at(60) })].map(row => ({ ...row, seenAt: at(0) }))
     render(<BoardOf now={NOW} outside={rows} layout={{ ...EMPTY_LAYOUT, pinned: ['claude:old'] }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Viewed 2' }))
     const cards = within(col('Recent · Idle')).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))
     expect(cards).toEqual(['Pinned ask', 'Newest ask', 'Middle ask'])
     expect(screen.getByRole('button', { name: 'Unpin Pinned ask' })).toHaveAttribute('aria-pressed', 'true')
@@ -1649,7 +1753,7 @@ describe('Board card tools: pin and group', () => {
 
   it('a pinned card stays in Recent, idle for days or marked done, until it is unpinned', () => {
     const rows = [
-      session('stale', 'Stale ask', { lastActivityAt: at(3 * 24 * 60), recordActivityAt: at(3 * 24 * 60) }),
+      session('stale', 'Stale ask', { seenAt: at(0), lastActivityAt: at(3 * 24 * 60), recordActivityAt: at(3 * 24 * 60) }),
       session('done', 'Done ask', { recordActivityAt: at(5), markedDoneAt: at(1) }),
     ]
     const titles = (name: string) =>
@@ -1685,7 +1789,7 @@ describe('Board card tools: pin and group', () => {
     )
     const pin = screen.getByRole('button', { name: 'Pin Gamma' })
     fireEvent.mouseEnter(pin.parentElement!)
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Pin to top')
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Pin$/)
     fireEvent.click(pin)
     await waitFor(() => expect(a.board.pin).toHaveBeenCalledWith('claude:c', true))
     fireEvent.click(screen.getByRole('button', { name: 'Pin Run card' }))
