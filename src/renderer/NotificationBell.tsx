@@ -103,7 +103,7 @@ export const NotificationBell = memo(function NotificationBell({
       {unread > 0 && <span className={styles.dot} data-unread-dot aria-hidden />}
       {menu.open && (
         <DropdownMenu id={panelId} className={styles.panel} role="group" aria-label="Notifications">
-          <DropdownMenuList>
+          <DropdownMenuList className={styles.list}>
             {hasAgents && <>
               <Text variant="body-emphasis-sm" className={styles.agentHeading}>Agents that need you</Text>
               <ul className={styles.items} aria-label="Agents needing you">

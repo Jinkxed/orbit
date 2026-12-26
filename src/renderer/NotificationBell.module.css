@@ -64,6 +64,27 @@
   box-shadow: inset var(--border-width-thick) 0 0 var(--tone);
 }
 
+/* Position the tint against the panel so it can reach under the scrollbar, but clip it above the footer. */
+[data-scrollbars='classic'] .list {
+  position: static;
+  clip-path: inset(0);
+}
+
+[data-scrollbars='classic'] .item[data-tone] {
+  anchor-name: --notice;
+  anchor-scope: --notice;
+}
+
+[data-scrollbars='classic'] .item[data-tone]::after {
+  content: '';
+  position: absolute;
+  position-anchor: --notice;
+  inset: anchor(top) 0 anchor(bottom) anchor(right);
+  background: inherit;
+  pointer-events: none;
+  z-index: -1;
+}
+
 /* A session's notification, the whole row a flat button that opens the session: a menu row's hover, the focus ring inside it. */
 .open {
   box-sizing: border-box;
