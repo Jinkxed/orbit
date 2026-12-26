@@ -1,7 +1,7 @@
 import { Button, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { ChevronDown, CornerDownRight, Pin } from 'lucide-react'
 import { type CSSProperties, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { rowUrl } from '../links/directory'
+import { rowUrl } from '../../shared/board'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import type { BoardLayout, OutsideRow } from '../../shared/types'

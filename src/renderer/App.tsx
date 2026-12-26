@@ -90,7 +90,7 @@ import { LinkHost } from './links/LinkedWork'
 import { cancelPendingLink, requestOpenLink } from './links/LinkActions'
 import type { Choice, Meeting } from './links/directory'
 import { Plan } from './plan/Plan'
-import type { ReplyTarget } from './plan/WorkflowState'
+import type { ReplyTarget, PlanDraftHandler } from './plan/WorkflowState'
 import { usePlanLinks } from './plan/usePlanLinks'
 import { usePendingReminders } from './links/usePendingReminders'
 import { type View, PLAN, BOARD, hasComposer, sessionView, shiftRunView, SHIFTS, viewFromKey, viewKey } from './views'
@@ -231,8 +231,14 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   // desktop's) the page that turns it off.
   const [settingsSection, setSettingsSection] = useState<SettingsSection | 'schedule' | null>(null)
   const [capabilityLanding, setCapabilityLanding] = useState<View | SettingsSection | null>(null)
+  const agentsHome = useRef<(after?: () => void) => void>(null)
+  const leaveAgents = useCallback((go: () => void) => {
+    if (agentsHome.current) agentsHome.current(go)
+    else go()
+  }, [])
   const orbit = useOrbit(bridge, {
     onObject: requestOpenLink,
+    onSessionLink: leaveAgents,
     onVisit: () => {
       cancelPendingLink()
       setSettingsSection(null)
@@ -282,11 +288,6 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const [agentDraft] = useState(newDraft)
   const editorBlocked = useRef(false)
   const reviewDefinition = useRef<(definition: PortableDefinition) => void>(null)
-  const agentsHome = useRef<(after?: () => void) => void>(null)
-  const leaveAgents = (go: () => void) => {
-    if (agentsHome.current) agentsHome.current(go)
-    else go()
-  }
   const agentDock = useRef<HTMLDivElement>(null)
   // Distinct jobs can have identical safe descriptions. Keep their keys out of the prompt.
   const lastMigration = useRef<string | null>(null)
@@ -384,7 +385,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [projection])
-  const plan = usePlanLinks(bridge.links, projection.sourceRun, boardRevision)
+  const plan = usePlanLinks(bridge.links, projection.sourceRun, boardRevision, { draft: planDraft, meetings })
   const planMode = useMemo(() => ({
     ...startMode,
     onStart: (input, voice) => {
@@ -396,7 +397,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       })
     },
   } satisfies ComposerMode), [startSession, startMode, plan.started])
-  const planText = useCallback((text: string, url?: string, destination?: ReplyTarget, onDiscard?: () => void, onSubmit?: () => void) => {
+  const planText = useCallback<PlanDraftHandler>((text, url, request, onDiscard, onSubmit) => {
     setPlanError(undefined)
     if (url) {
       const link = parseOrbitUrl(url)
@@ -422,10 +423,12 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
       focusDock(planDock)
       return false
     }
-    planRequest.current = destination ? { text, destination } : undefined
+    const followUp = request && 'followUp' in request
+    planRequest.current = request && !followUp ? { text, destination: request } : undefined
+    plan.stageFollowUp(followUp ? request.followUp : undefined)
     updateDraft(planDraft, { text })
     focusDock(planDock)
-  }, [planDraft, projection, threadDrafts, viewSession])
+  }, [planDraft, plan.stageFollowUp, projection, threadDrafts, viewSession])
   const familyDone = useFamilyDone(families, orbit.setRowDone)
   const refreshShifts = useRef<() => Promise<void>>(null)
   const shifts = useShiftsState(bridge, refreshShifts)
@@ -640,23 +643,26 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const clearLanding = useCallback(() => setLanding(null), [])
   const mainRef = useRef<HTMLElement>(null)
   const openCapability = useCallback((destination: CapabilityDestination) => {
-    setLanding(null)
     const target = featureTarget(destination)
     if (target.kind === 'settings') {
+      setLanding(null)
       setCapabilityLanding(target.setup)
       setSettingsSection(target.setup)
       return
     }
-    setSettingsSection(null)
-    // Focus the control without launching a shell. Home lets the user pick a session with a folder.
-    if (target.kind === 'terminal' && view.kind === 'session') {
-      setCapabilityLanding(view)
-      return
-    }
-    const next = target.kind === 'view' ? target.view : BOARD
-    setCapabilityLanding(next)
-    void select(next)
-  }, [select, view])
+    leaveAgents(() => {
+      setLanding(null)
+      setSettingsSection(null)
+      // Focus the control without launching a shell. Home lets the user pick a session with a folder.
+      if (target.kind === 'terminal' && view.kind === 'session') {
+        setCapabilityLanding(view)
+        return
+      }
+      const next = target.kind === 'view' ? target.view : BOARD
+      setCapabilityLanding(next)
+      void select(next)
+    })
+  }, [leaveAgents, select, view])
   const terminalTarget = typeof capabilityLanding === 'object' && capabilityLanding?.kind === 'session'
   const finishTerminalFocus = useCallback((result: 'focused' | 'no-folder' | 'error') => {
     setCapabilityLanding(result === 'no-folder' ? BOARD : null)
@@ -687,11 +693,11 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   }, [select])
   const openAgent = useCallback((key: string) => showTarget({ view: 'agents', key }), [showTarget])
   const openTask = useCallback((key: string) => showTarget({ view: 'for-you', key }), [showTarget])
-  const landOn = (target: SearchTarget) => {
+  const landOn = (target: SearchTarget) => leaveAgents(() => {
     // A site the host filter hides shows again with every host, as a focused board card does; one it shows keeps it.
     if (target.provider && host !== null && target.provider !== host) setHost(null)
     showTarget(target)
-  }
+  })
   useEffect(() => {
     if (!landing) return
     if (view.kind === landing.view) landingReached.current = true
@@ -956,11 +962,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
           todos: orbit.todos,
           standing: orbit.standing,
           sites: orbit.sites,
-          onOpenSession: (session) => {
-            setSettingsSection(null)
+          onOpenSession: (session) => leaveAgents(() => {
             rememberCard(session)
             void viewSession({ type: session.kind, id: session.id }, session.message)
-          },
+          }),
           onLand: landOn,
           onOpenCapability: openCapability,
         }}>
@@ -1071,7 +1076,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                         onViewSession={viewRow} onSetRowDone={familyDone.setDone}
                         meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting}
                         onMeeting={item => { setLinkedMeeting(undefined); plan.onMeeting(item) }}
-                        attach={plan.attach} setAttach={plan.setAttach} onDraft={planText} />
+                        attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} />
                     </StartDock>
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>

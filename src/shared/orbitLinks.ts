@@ -12,9 +12,13 @@ export interface OrbitLink {
   ref: string
 }
 
-const OBJECT_KINDS = ['task', 'site', 'agent', 'group', 'meeting', 'project', 'shift', 'reminder'] as const
-type ObjectKind = (typeof OBJECT_KINDS)[number]
-const isObjectKind = (kind: string): kind is ObjectKind => OBJECT_KINDS.some((value) => value === kind)
+// A null label reserves an address kind without offering a desktop destination.
+export const objectLabels = {
+  task: 'Tasks', site: 'Sites', agent: 'Agents', group: 'Groups', meeting: 'Meetings',
+  project: null, shift: 'Shifts', reminder: 'Reminders',
+} as const
+type ObjectKind = keyof typeof objectLabels
+const isObjectKind = (kind: string): kind is ObjectKind => Object.hasOwn(objectLabels, kind)
 
 export type OrbitTarget = ({ kind: 'session' } & OrbitLink) | { kind: ObjectKind; id: string }
 
@@ -42,14 +46,29 @@ export function parseOrbitTarget(url: string): OrbitTarget | null {
   return parts.length === 2 && isObjectKind(kind) && validId(id) ? { kind, id } : null
 }
 
+export function desktopTarget(url: string): OrbitTarget | null {
+  const target = parseOrbitTarget(url)
+  return target && (target.kind === 'session' || objectLabels[target.kind]) ? target : null
+}
+
 /** Keep the session-only boundary even as new address kinds become available. */
 export function parseOrbitUrl(url: string): OrbitLink | null {
   const target = parseOrbitTarget(url)
   return target?.kind === 'session' ? { provider: target.provider, ref: target.ref } : null
 }
 
-/** A pasted session link can scope a read. Never grant it for a prefix of a longer path or query. */
+// Both suggestions and scoped session reads require whole addresses, never prefixes of paths or queries.
+export function* targetsIn(text: string) {
+  for (const [match] of text.matchAll(/(?<![\w:/])orbit:\/\/[\w/-]+(?=$|[\s)\]}<>"*~”’»'`]|[.,;:!?](?=\s|$))/gi)) {
+    const target = desktopTarget(match)
+    if (target) yield target
+  }
+}
+
 export function sessionLinksIn(text: string): OrbitLink[] {
-  const links = /(?<![\w:/])orbit:\/\/session\/\w+\/[\w-]+(?=$|[\s)\]}<>"*~”’»'`]|[.,;:!?](?=\s|$))/gi
-  return [...text.matchAll(links)].flatMap(([match]) => parseOrbitUrl(match) ?? [])
+  const sessions: OrbitLink[] = []
+  for (const target of targetsIn(text)) {
+    if (target.kind === 'session') sessions.push({ provider: target.provider, ref: target.ref })
+  }
+  return sessions
 }

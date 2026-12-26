@@ -13,7 +13,7 @@ import { getRun, refsOfSession } from '../store/runs'
 import { outsideTitle, runTitle } from '../sessions'
 import type { CollectionSite } from '../../shared/siteCollections'
 import type { SiteCollectionsReader } from './mcp/reader'
-import type { RefreshResult, SessionOf, SiteReader } from './types'
+import type { RefreshResult, SessionOf, SiteEdits, SiteReader } from './types'
 
 /** The longest key the renderer may name. */
 const KEY_MAX = 512
@@ -25,6 +25,9 @@ function compareSites(a: Site, b: Site): number {
 }
 
 export interface SitesHub {
+  /** ChatGPT's current local latest-edit metadata. These lookups never fetch. */
+  chatgptEdits?: SiteEdits
+  codexAccountChanged?(): void
   /** Every reader's sites now, newest first, with each failing reader's problem. Never fetches. */
   list(): Promise<SiteList>
   collectionHint?: SiteCollectionsReader['collectionHint']
@@ -62,7 +65,7 @@ const COLLECTIONS = 'site-collections' as const
  */
 export function sitesHub(
   readers: SiteReader[],
-  { onChange, now = Date.now, collections }: { onChange: () => void; now?: () => number; collections?: SiteCollectionsReader },
+  { onChange, now = Date.now, collections }: { onChange: (accountChanged?: true) => void; now?: () => number; collections?: SiteCollectionsReader },
 ): SitesHub {
   // Every fetching source: the network readers, then the collections.
   const fetchers: { id: SiteSourceId | typeof COLLECTIONS; refresh(force?: boolean): Promise<RefreshResult>; savedAt?: number | null }[] = [
@@ -71,20 +74,25 @@ export function sitesHub(
   ]
   // A saved copy (a past launch's fetch) is as fresh as a fetch this launch made.
   const fetchedAt = new Map<SiteSourceId | typeof COLLECTIONS, number>(fetchers.flatMap((f) => (f.savedAt != null ? [[f.id, f.savedAt]] : [])))
+  const chatgpt = readers.find(r => r.id === 'chatgpt-sites')
+  let account = 0
   // Each listed site's address by key, from the last list: what Open takes, with no read of every source per click.
   let addresses = new Map<string, string>()
   let last: Promise<SiteList> | null = null
   // Keep the shortcut index even for a partial listing. Search can retry independently.
   let shortcuts: Promise<ReturnType<typeof sitePinIndex>> | null = null
-  const changed = () => {
+  const changed = (accountChanged?: true) => {
     shortcuts = null
     last = null
-    onChange()
+    if (accountChanged) onChange(true)
+    else onChange()
   }
   async function list(mode?: 'pins'): Promise<SiteList> {
+    const started = account
     const sites: Site[] = []
     const problems: SiteProblem[] = []
     const reads = await Promise.allSettled(readers.map((r) => r.read(mode)))
+    if (account !== started) return list(mode)
     reads.forEach((read, i) => {
       if (read.status === 'fulfilled') sites.push(...read.value)
       else problems.push({ source: readers[i]!.id, message: errorMessage(read.reason) })
@@ -115,6 +123,14 @@ export function sitesHub(
   }
   return {
     list: read,
+    chatgptEdits: chatgpt?.edits,
+    codexAccountChanged() {
+      account++
+      chatgpt?.accountChanged?.()
+      fetchedAt.delete('chatgpt-sites')
+      addresses.clear()
+      changed(true)
+    },
     collectionHint: collections?.collectionHint,
     lastList: () => last ?? read(),
     async pins(keys) {
@@ -131,6 +147,7 @@ export function sitesHub(
           // A fetch time ahead of now (the clock set back since) is no fresh fetch.
           const age = now() - (fetchedAt.get(r.id) ?? -Infinity)
           if (!force && age >= 0 && age < SITES_REFRESH_AFTER_MS) return false
+          const started = account
           let result
           try {
             result = await r.refresh(force)
@@ -139,6 +156,7 @@ export function sitesHub(
             console.warn(`[sites] ${r.id} refresh failed: ${errorMessage(err)}`)
             result = { changed: false, ok: false }
           }
+          if (r.id === 'chatgpt-sites' && started !== account) return false
           const { changed: found, ok } = result
           // A fetch that failed is not fresh: the next arrival fetches again. One that was stopped leaves it to the
           // fetch that replaced it.

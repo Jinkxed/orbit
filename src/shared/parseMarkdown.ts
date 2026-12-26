@@ -615,7 +615,7 @@ function readLink(s: string, i: number): { label: string; href: string; end: num
   return { label: s.slice(i + 1, j), href, end: k + 1 }
 }
 
-const TRAILING_PUNCTUATION = '.,;:!?\'"*_'
+const TRAILING_PUNCTUATION = '.,;:!?\'"*'
 
 /** A bare URL without the punctuation that ends the sentence around it, or a closing paren it did not open. */
 function trimUrl(url: string): string {

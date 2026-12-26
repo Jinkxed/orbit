@@ -834,7 +834,7 @@ describe('Board tracks outside sessions', () => {
     expect(trigger).toHaveFocus()
     fireEvent.click(cardMenu(card).getByRole('menuitem', { name: 'Linked work' }))
     expect(within(card).queryByText('Link copied')).toBeNull()
-    expect(inspect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { url: 'orbit://session/codex/native-id' } }))
+    expect(inspect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { address: { url: 'orbit://session/codex/native-id' } } }))
   })
 
   it('offers link actions on a side session without plugins and reports a failed copy', async () => {

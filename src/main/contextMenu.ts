@@ -82,14 +82,14 @@ export function isAppOriginUrl(url: string, appUrl: string): boolean {
 }
 
 /**
- * The URL a link's context-menu Copy Link item copies: a web (`http:`, `https:`) or `orbit://session/...` URL, or null
+ * The URL a link's context-menu Copy Link item copies: a web or supported Orbit URL, or null
  * otherwise. Local and relative `file:` hrefs are intentionally excluded because Chromium resolves relative `<a href>`
  * paths (including `../...`) against `index.html`, making them indistinguishable from explicit `file://` URLs.
  */
 export function copyableLink(linkURL: string, appUrl: string): string | null {
   if (!linkURL || isAppOriginUrl(linkURL, appUrl)) return null
   const kind = linkKind(linkURL)
-  return kind === 'web' || kind === 'session' ? linkURL : null
+  return kind === 'web' || kind === 'session' || kind === 'orbit-object' ? linkURL : null
 }
 
 /**

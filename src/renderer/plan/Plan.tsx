@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import { MeetingLinks } from '../links/MeetingLinks'
-import { type Directory, type Meeting, rowUrl } from '../links/directory'
+import { rowUrl } from '../../shared/board'
+import type { Directory, Meeting } from '../links/directory'
 import { Attention, type AttentionProps } from './Attention'
 import { DayWorkspace } from './DayWorkspace'
-import type { WorkflowDraftHandler } from './WorkflowState'
+import type { PlanDraftHandler } from './WorkflowState'
 import { Workflows } from './Workflows'
 import styles from './Plan.module.css'
 
@@ -18,15 +19,22 @@ type Props = Omit<AttentionProps, 'onUseReply'> & {
   onMeetings(items: Meeting[]): void
   meeting: Meeting | null
   attach: boolean
+  /** Undefined for other drafts, null when the follow-up meeting is unavailable. */
+  followUp?: Meeting | null
   setAttach(value: boolean): void
-  onDraft: WorkflowDraftHandler
+  onDraft: PlanDraftHandler
 }
 
-export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, setAttach, onDraft, ...attention }: Props) {
+export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, followUp, setAttach, onDraft, ...attention }: Props) {
   const [day, setDay] = useState<Reply>()
   const [inbox, setInbox] = useState<Reply>()
   const [error, setError] = useState('')
   const notice = useRef<HTMLParagraphElement>(null)
+  const linkChoice = useRef<HTMLLabelElement>(null)
+  const followUpId = followUp?.id
+  useLayoutEffect(() => {
+    if (followUpId) linkChoice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [followUpId])
   useLayoutEffect(() => {
     if (error) notice.current?.scrollIntoView?.({ block: 'nearest' })
   }, [error])
@@ -51,14 +59,17 @@ export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, on
   }, [bridge])
   const active = meeting && directory.meetings.find(item => item.id === meeting.id)
   const linkedItems = active && <MeetingLinks key={active.id} data={directory} meeting={active} />
+  const linkTarget = followUp === undefined ? meeting : followUp
   return <DayWorkspace bridge={bridge} linkedItems={linkedItems} now={now} meetingId={meetingId} onMeeting={onMeeting} onMeetings={onMeetings}
-    onFollowUp={text => onDraft(text)} sourceText={day?.text} onSourceConsumed={() => setDay(undefined)}>
-    {meeting && <label className={styles.attach}>
+    onFollowUp={(text, origin) => origin ? onDraft(text, undefined, { followUp: origin }) : onDraft(text)}
+    sourceText={day?.text} onSourceConsumed={() => setDay(undefined)}>
+    {linkTarget && <label ref={linkChoice} className={styles.attach}>
       <input type="checkbox" checked={attach} onChange={event => setAttach(event.target.checked)} />
-      Link the next new session to {meeting.title}
+      {followUp ? 'Link this follow-up session to' : 'Link the next new session to'} {linkTarget.title}
     </label>}
+    {followUp === null && <p className={styles.notice} role="status">The follow-up meeting is unavailable.</p>}
     {error && <p ref={notice} className={styles.notice} role="alert">{error}</p>}
-    <Workflows sessions={directory.orbit.projection} meetings={directory.meetings} meeting={meeting} onDraft={onDraft}
+    <Workflows links={bridge.links} sessions={directory.orbit.projection} meetings={directory.meetings} meeting={meeting} onDraft={onDraft}
       sourceText={inbox?.text} sourceUrl={inbox?.url} onSourceConsumed={() => setInbox(undefined)} />
     <Attention {...attention} onUseReply={selectReply} />
   </DayWorkspace>

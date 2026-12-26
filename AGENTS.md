@@ -165,7 +165,9 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   Plan reuses the board projection. Count changed child renders, visible schedule reads, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
   and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.
-  Count indexed relationship lookups in `tests/main/store/linkedWork.test.ts`.
+  Count indexed relationship lookups, session ID replacements and on-demand reads in
+  `tests/main/store/linkedWork.test.ts`, `tests/main/store/workRelations.test.ts`,
+  `tests/main/sites/siteRelations.test.ts`, `tests/renderer/LinkedWork.test.tsx` and `tests/renderer/Workflows.test.tsx`.
   Plan reads only the linked Calendar Agent’s settled attempts and coalesces hidden changes on return.
   Count reads and hourly starts in `tests/renderer/DayWorkspace.test.tsx` and `tests/main/managedRuns.test.ts`.
   Searching for an inbox reply session reads the projection only on input. Count reads in

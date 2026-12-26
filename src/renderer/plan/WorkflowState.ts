@@ -4,8 +4,9 @@ import { replyKey, sameOriginal, workflowSession, type InboxReply, type ReplyOri
 
 export type WorkflowMeeting = { id: string; title: string; aliases?: string[] }
 export type ReplyTarget = { key: string; version: string }
-export type WorkflowDraftHandler = (
-  text: string, sessionUrl?: string, destination?: ReplyTarget, onDiscard?: () => void, onSubmit?: () => void,
+export type PlanDraftHandler = WorkflowDraftHandler<ReplyTarget | { followUp: WorkflowMeeting }>
+export type WorkflowDraftHandler<T = ReplyTarget> = (
+  text: string, sessionUrl?: string, destination?: T, onDiscard?: () => void, onSubmit?: () => void,
 ) => boolean | void
 
 export interface ReplyDraft {
@@ -166,17 +167,25 @@ function restoreReplies(): ReplyDraft[] {
 }
 
 const bound = 'orbit-plan-reply-bound'
+type ReplyBinding = { target: ReplyTarget; session: string }
+
+function withBinding(row: ReplyDraft, { target, session }: ReplyBinding): ReplyDraft {
+  if (replyKey(row.original) !== target.key || row.stale ||
+      row.original.originalVersion !== target.version || workflowSession(row.session)) return row
+  return { ...row, session, check: undefined, revisionId: undefined }
+}
 
 /** The provider may assign a session ID after the editor has closed or the original has changed. */
 export function bindReplySession(target: ReplyTarget, session: string): boolean {
   const key = replyStorageKey(target.key)
   const row = restoreMeetingId(readStored(key))
-  if (!isReplyDraft(row) || replyKey(row.original) !== target.key || row.stale ||
-      row.original.originalVersion !== target.version || workflowSession(row.session)) return false
+  if (!isReplyDraft(row)) return false
+  const binding = { target, session }
+  const next = withBinding(row, binding)
+  if (next === row) return false
   try {
-    const next = { ...row, session, check: undefined, revisionId: undefined }
     saveStored(key, next)
-    window.dispatchEvent(new CustomEvent(bound, { detail: next }))
+    window.dispatchEvent(new CustomEvent<ReplyBinding>(bound, { detail: binding }))
     return true
   } catch { return false }
 }
@@ -186,8 +195,8 @@ export function useReplyDrafts() {
   const [storageError, setStorageError] = useState(false)
   useEffect(() => {
     function refresh(event: Event) {
-      const row = (event as CustomEvent<ReplyDraft>).detail
-      setDrafts(previous => previous.map(item => replyKey(item.original) === replyKey(row.original) ? row : item))
+      const binding = (event as CustomEvent<ReplyBinding>).detail
+      setDrafts(previous => previous.map(item => withBinding(item, binding)))
     }
     window.addEventListener(bound, refresh)
     return () => window.removeEventListener(bound, refresh)

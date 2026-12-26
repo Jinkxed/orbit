@@ -2416,6 +2416,16 @@ describe('the Sites tab', () => {
   const Y = 'chatgpt-sites:faq'
   const Z = 'collection:acme:site-1'
 
+  it('resolves a linked artifact by key without reading a site list on cold start', async () => {
+    const read = vi.fn(async () => [])
+    const call = setup([{ id: 'claude-artifacts', read }, { id: 'chatgpt-sites', read }])
+    db.prepare('INSERT INTO claude_artifacts (url, title, published_at) VALUES (?, ?, 1)').run(site.url, site.title)
+    const key = 'claude-artifacts:' + site.url
+    await expect(call('orbit:links:site', key)).resolves.toEqual({ key, title: site.title })
+    await expect(call('orbit:links:site', Y)).resolves.toBeNull()
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('reads pins lazily from the held site list, without refreshing', async () => {
     const other = { ...site, key: 'claude-artifacts:B', title: 'Notes', url: 'https://claude.ai/artifact/B' }
     const read = vi.fn(async () => [site, other])
@@ -2574,6 +2584,21 @@ describe('session channels', () => {
     const call = (channel: string, ...args: unknown[]) => Promise.resolve(handlers.get(channel)!(renderer.event, ...args))
     return { call, claude, codex, watches }
   }
+
+  it('rejects a pending link to either end of a retired session ID at write time', async () => {
+    const { call } = setup()
+    const { createRun, setNativeRef } = await import('../../src/main/store/runs')
+    const run = createRun(db, { instruction: 'Fixture', provider: 'codex', nativeRef: 'before', model: 'fixture',
+      effort: null, permissionProfile: 'auto', folder: '' })
+    const previous = 'orbit://session/codex/before'
+    const target = 'orbit://meeting/example'
+    const change = (from: string, to: string) => Promise.resolve().then(() => call('orbit:links:change', from, to, 'link'))
+    setNativeRef(db, run.id, 'after')
+    await expect(change(previous, target)).rejects.toThrow('Session no longer available')
+    await expect(change(target, previous)).rejects.toThrow('Session no longer available')
+    expect(await call('orbit:links:list', target)).toEqual([])
+    await expect(change('orbit://session/codex/after', target)).resolves.toBe(true)
+  })
 
   it('sends reviewed plugin context once and records its destination with the new run', async () => {
     const { call, claude } = setup()

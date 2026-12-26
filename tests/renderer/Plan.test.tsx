@@ -5,6 +5,9 @@ import { deferred } from '../deferred'
 import { LinkHost } from '../../src/renderer/links/LinkedWork'
 import { cancelPendingLink, requestOpenLink, showLinks } from '../../src/renderer/links/LinkActions'
 import { lookup, type Directory } from '../../src/renderer/links/directory'
+import { acceptDaySnapshot, type DaySnapshot } from '../../src/shared/planDay'
+import { SCHEDULE_KEY } from '../../src/shared/schedule'
+import { dayStorageKey, type DayStorage } from '../../src/renderer/plan/DayStorage'
 import { App } from '../../src/renderer/App'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { LINKS_CHANGED } from '../../src/renderer/links/LinkedWork'
@@ -170,4 +173,62 @@ it('removes a backlink created before a mirrored meeting gained a shared ID', as
   await waitFor(() => expect(screen.queryByRole('button', { name: /^Unlink / })).toBeNull())
   expect(await api.list(old)).toEqual([])
   expect(await api.list(task)).toEqual([])
+})
+
+it.each([false, true])('uses the Focus commitment’s meeting for a new session unless unchecked (%s)', async (remove) => {
+  const day = '2026-12-10'
+  const time = (clock: string) => Date.parse(day + 'T' + clock + 'Z')
+  vi.spyOn(Date, 'now').mockReturnValue(time('11:00'))
+  const calendarId = 'studio'
+  const snapshot: DaySnapshot = {
+    account: { provider: 'sample calendar', id: 'synthetic', label: 'Studio' },
+    day, zone: 'UTC', capturedAt: time('08:30'), coverage: 'complete', unresolved: 0,
+    calendars: [{ id: calendarId, title: 'Studio', visibility: 'included' }],
+    occurrences: ([
+      ['guide', 'Guide review', '09:00', '10:00'],
+      ['sketch', 'Sketch review', '12:00', '13:00'],
+    ] as const).map(([eventId, title, start, end]) => ({
+      calendarId, eventId, title, start: time(start), end: time(end),
+      busy: true, allDay: false, cancelled: false, private: false,
+    })),
+    evidence: [{
+      calendarId, eventId: 'guide', source: 'Sample notes', reference: 'guide-notes', claims: [
+        { kind: 'commitment', side: 'mine', action: 'Share the updated guide', owner: 'Avery', quote: 'I will share the updated guide.' },
+      ],
+    }],
+  }
+  const IDs = ['guide-meeting', 'sketch-meeting']
+  const account = acceptDaySnapshot(undefined, snapshot, new Set(), () => IDs.shift()!)
+  const saved: DayStorage = { accounts: [account], active: account.key, revoked: [], adHoc: [] }
+  localStorage.setItem(dayStorageKey, JSON.stringify(saved))
+  const bridge = createFixtureBridge({ ...sampleSeed(), settings: {
+    'agent.preferred': 'claude', 'composer.folder': '/synthetic/studio', 'composer.openStarted': 'stay',
+    [SCHEDULE_KEY]: JSON.stringify({ days: [1, 2, 3, 4, 5], start: '08:00', end: '17:00', timeZone: 'UTC' }),
+  } })
+  bridge.sessions.folders = async () => ['/synthetic/studio']
+  vi.spyOn(bridge.sessions, 'checkFolder').mockResolvedValue(null)
+  const start = vi.spyOn(bridge.sessions, 'start')
+  const change = vi.spyOn(bridge.links!, 'change')
+  render(<App bridge={bridge} />)
+  await screen.findByRole('tab', { name: 'Plan' })
+  tab('Plan')
+  expect(await brief().findByRole('heading', { name: 'Focus', level: 1 })).toBeVisible()
+  click('Draft follow-up')
+  const choiceLabel = 'Link this follow-up session to Guide review'
+  const choice = screen.getByRole('checkbox', { name: choiceLabel })
+  expect(choice).toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: /Sketch review/ }))
+  expect(brief().getByRole('heading', { name: 'Sketch review', level: 1 })).toBeVisible()
+  expect(choice).toBeChecked()
+  expect(change).not.toHaveBeenCalled()
+  if (remove) fireEvent.click(choice)
+  click('Send')
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    text: expect.stringContaining('Share the updated guide'),
+  })))
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: choiceLabel })).toBeNull())
+  if (remove) expect(change).not.toHaveBeenCalled()
+  else await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith(
+    'orbit://meeting/guide-meeting', expect.stringMatching(/^orbit:\/\/session\/claude\//), 'link',
+  ))
 })

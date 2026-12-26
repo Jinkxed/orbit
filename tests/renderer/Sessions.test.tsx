@@ -210,6 +210,28 @@ describe('Board sessions on the fixture bridge', () => {
     expect(screen.queryByRole('button', { name: /^Open in / })).not.toBeInTheDocument()
   })
 
+  it.each([false, true])('keeps keyboard focus after the linked card changes identity (board updated first: %s)', async boardFirst => {
+    const row = outsideRow({ provider: 'codex', id: 'moving', title: 'Review notes' })
+    const bridge = createFixtureBridge({})
+    const fire = broadcasts(bridge)
+    bridge.outside.list = async () => [{ ...row }]
+    render(<App bridge={bridge} />)
+    const trigger = () => screen.getByRole('button', { name: 'More actions for Review notes' })
+    fireEvent.click(await screen.findByRole('button', { name: 'More actions for Review notes' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Linked work' }))
+    await screen.findByRole('dialog', { name: 'Linked work' })
+    const patch = async () => {
+      row.cardKey = 'codex:replacement'
+      await fire({ kind: 'outside', outsideIds: [row.id] })
+    }
+    if (boardFirst) await patch()
+    await fire({ kind: 'sessionLinksMoved', previous: 'orbit://session/codex/moving',
+      replacement: 'orbit://session/codex/replacement', neighbors: [] })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    if (!boardFirst) await patch()
+    await waitFor(() => expect(boardFirst ? trigger() : screen.getByRole('main')).toHaveFocus())
+  })
+
   it.each(['card', 'side', 'grouped side'])('restores focus when a %s session moves columns during Linked work', async kind => {
     const side = kind !== 'card'
     const grouped = kind === 'grouped side'

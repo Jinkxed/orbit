@@ -54,6 +54,8 @@ import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSiteP
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
 import { getSetting, setSetting } from './store/settings'
 import { stmt, transaction } from './store/sqlite'
+import { linkedSiteTitle, siteRelations } from './sites/siteRelations'
+import { workRelations } from './store/workRelations'
 import { objectUrl, objectKey, linkedWork, linkWork, unlinkWork } from './store/linkedWork'
 import type { NonSessionKind } from '../shared/linkedWork'
 import { isSettingKey, isWindowSettingKey, settingValueFits } from '../shared/settingKeys'
@@ -66,8 +68,8 @@ import { openLink, revealLink } from './fileLinks'
 import { openExternalUrl, openPrivacySettings } from './navigation'
 import type { Updater } from './updater'
 import type { Notifications } from './notifications'
-import type { runLink } from '../shared/orbitLinks'
-import { isDismissedSessionLink } from './deepLink'
+import { parseOrbitUrl, type runLink } from '../shared/orbitLinks'
+import { isDismissedSessionLink, resolveLink } from './deepLink'
 import type { ReleaseNotes } from '../shared/notifications'
 import { type BoardRowOptions, boardRows, dismissOutsideSession, type DotBoard, openWays, runOpenWays } from './outside/file'
 import { indexingMessages } from './store/messageIndex'
@@ -501,9 +503,23 @@ export function registerIpc(
   handle('orbit:launched', () => {})
   handle('orbit:links:address', (_e, kind: NonSessionKind, key: string) => objectUrl(db, kind, key))
   handle('orbit:links:key', (_e, url: string) => objectKey(db, url))
-  handle('orbit:links:list', (_e, url: string) => linkedWork(db, url))
+  handle('orbit:links:site', (_e, key: unknown) => {
+    const checked = siteKey(key)
+    const title = linkedSiteTitle(db, checked, sites())
+    return title === null ? null : { key: checked, title }
+  })
+  handle('orbit:links:list', (_e, url: string) => [
+    ...linkedWork(db, url), ...workRelations(db, url), ...siteRelations(db, url, sites()),
+  ])
   handle('orbit:links:change', (_e, from: string, to: string, action: unknown) => {
-    if (action === 'link') return linkWork(db, from, to, 'manual')
+    if (action === 'link') {
+      // A native ID may have moved since the renderer resolved it. Keep unlink available for stale pairs.
+      for (const url of [from, to]) {
+        const session = typeof url === 'string' && parseOrbitUrl(url)
+        if (session && !resolveLink(db, session)) throw new Error('Session no longer available')
+      }
+      return linkWork(db, from, to, 'manual')
+    }
     if (action === 'unlink') return unlinkWork(db, from, to)
     throw new Error('Unknown link action')
   })

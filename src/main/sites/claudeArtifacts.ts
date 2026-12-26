@@ -3,10 +3,10 @@ import type { Site, SiteSourceId } from '../../shared/sites'
 import { storedArtifacts } from '../store/claudeArtifacts'
 import type { SessionOf, SiteReader } from './types'
 
-const SOURCE: SiteSourceId = 'claude-artifacts'
+export const CLAUDE_ARTIFACT_SOURCE: SiteSourceId = 'claude-artifacts'
 
 /** An artifact with no title any result gave: its address's last segment names it. */
-const untitled = (url: string): string => `Artifact ${url.slice(url.lastIndexOf('/') + 1)}`
+export const artifactTitle = (url: string, title: string | null): string => title ?? `Artifact ${url.slice(url.lastIndexOf('/') + 1)}`
 
 /**
  * Claude artifacts the sessions published, as the session scan stored them from their own artifact calls
@@ -14,14 +14,14 @@ const untitled = (url: string): string => `Artifact ${url.slice(url.lastIndexOf(
  */
 export function claudeArtifactsReader(db: DatabaseSync, sessionOf: SessionOf): SiteReader {
   return {
-    id: SOURCE,
+    id: CLAUDE_ARTIFACT_SOURCE,
     read: async (mode) =>
       storedArtifacts(db).map(
         (a): Site => ({
-          key: `${SOURCE}:${a.url}`,
-          source: SOURCE,
+          key: `${CLAUDE_ARTIFACT_SOURCE}:${a.url}`,
+          source: CLAUDE_ARTIFACT_SOURCE,
           provider: 'claude',
-          title: a.title ?? untitled(a.url),
+          title: artifactTitle(a.url, a.title),
           url: a.url,
           updatedAt: new Date(a.publishedAt).toISOString(),
           session: !mode && a.sessionId ? sessionOf('claude', a.sessionId) : null,

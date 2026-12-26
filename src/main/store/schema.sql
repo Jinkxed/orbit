@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS managed_runs (
   agent_id TEXT PRIMARY KEY,
   binding TEXT NOT NULL CHECK (json_valid(binding))
 );
+CREATE INDEX IF NOT EXISTS idx_managed_runs_session ON managed_runs(json_extract(binding, '$.runId'));
 
 -- Recent local attempts only. message_seq is set at dispatch and cleared when the associated turn settles.
 CREATE TABLE IF NOT EXISTS managed_attempts (
@@ -132,6 +133,7 @@ CREATE TABLE IF NOT EXISTS managed_attempts (
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_agent ON managed_attempts(agent_id);
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_cost ON managed_attempts(run_id) WHERE after_seq = 1 AND outcome = 'completed';
 CREATE INDEX IF NOT EXISTS idx_managed_attempts_pending ON managed_attempts(run_id) WHERE message_seq IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_managed_attempts_session ON managed_attempts(run_id) WHERE after_seq IS NOT NULL;
 
 -- Investigation follow-ups always require composer review. Only a failed binding in Scratch
 -- gets a repair target. Its version expires on reconfiguration, independently of history retention.
@@ -438,6 +440,9 @@ CREATE TABLE IF NOT EXISTS claude_artifacts (
   deleted_at INTEGER
 );
 
+CREATE INDEX IF NOT EXISTS idx_claude_artifacts_live_session ON claude_artifacts(session_id, url)
+  WHERE published_at IS NOT NULL AND (deleted_at IS NULL OR deleted_at < published_at);
+
 -- The folder a session works in now, when it is not the one it started in: a session started in a main checkout
 -- that moved into a worktree (Claude's EnterWorktree, or a cd that lasts), as its record's newest line names it. The
 -- git chip, the worktree badge and the worktree cleanup on done follow it; the folder the session started in stays
@@ -706,6 +711,7 @@ CREATE TABLE IF NOT EXISTS reminders (
   time_zone TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at);
+CREATE INDEX IF NOT EXISTS idx_reminders_task ON reminders(task_id, due_at) WHERE task_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_reminders_request ON reminders(link, due_at, message, coalesce(task_id, ''));
 
 -- Notifications sessions sent (the orbit server's notify tool), as the bell lists them beside release notes: kept from the
@@ -1125,5 +1131,7 @@ CREATE TABLE IF NOT EXISTS linked_work (
   PRIMARY KEY (first_url, second_url),
   CHECK (first_url < second_url)
 ) WITHOUT ROWID;
+-- Reference replacement must also find dismissed relationships.
+CREATE INDEX IF NOT EXISTS idx_linked_work_replacement ON linked_work(second_url);
 CREATE INDEX IF NOT EXISTS idx_linked_work_first ON linked_work (first_url, second_url, source) WHERE dismissed = 0;
 CREATE INDEX IF NOT EXISTS idx_linked_work_second ON linked_work (second_url, first_url, source) WHERE dismissed = 0;

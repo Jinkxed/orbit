@@ -1,11 +1,14 @@
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { deferred } from '../deferred'
+import { newDraft, updateDraft } from '../../src/renderer/composer/drafts'
+import { LINKS_CHANGED } from '../../src/renderer/links/changeLink'
 import { Covered } from '../../src/renderer/state/covered'
 import { Workflows } from '../../src/renderer/plan/Workflows'
 import { outsideRow } from './helpers'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
 import { usePlanLinks } from '../../src/renderer/plan/usePlanLinks'
-import { reserveReviewedReply, reviewedReplyLocked, type WorkflowDraftHandler } from '../../src/renderer/plan/WorkflowState'
+import { bindReplySession, reserveReviewedReply, reviewedReplyLocked, type WorkflowDraftHandler } from '../../src/renderer/plan/WorkflowState'
 import type { InboxReply, ReplyOriginal } from '../../src/shared/planWorkflows'
 
 const meeting = { id: 'morning', title: 'Guide review' }
@@ -50,11 +53,11 @@ function choose(title = 'Reply test') {
   click(new RegExp('^' + title + ' ·'))
 }
 
-function setup() {
+function setup(links?: ReturnType<typeof createFixtureBridge>['links']) {
   const onDraft = vi.fn<WorkflowDraftHandler>()
   const onSourceConsumed = vi.fn()
   const view = (sourceText?: string, selected = meeting, sourceUrl = session, meetings = [meeting, selected]) => (
-    <Workflows sessions={sessions} onDraft={onDraft} meeting={selected} meetings={meetings} sourceText={sourceText} sourceUrl={sourceUrl} onSourceConsumed={onSourceConsumed} />
+    <Workflows links={links} sessions={sessions} onDraft={onDraft} meeting={selected} meetings={meetings} sourceText={sourceText} sourceUrl={sourceUrl} onSourceConsumed={onSourceConsumed} />
   )
   const app = render(view())
   return { ...app, view, onDraft, onSourceConsumed }
@@ -447,4 +450,126 @@ it('a fresh renderer recovers only reservations that never reached submission', 
   expect(reopened.reviewedReplyLocked(inbox[1]!)).toBe(true)
   expect(reopened.reserveReviewedReply(inbox[0]!)).toBeTruthy()
   expect(reopened.reserveReviewedReply(inbox[1]!)).toBeNull()
+})
+
+it('preserves an unsaved Inbox edit when a late session ID arrives', () => {
+  const app = setup()
+  app.rerender(app.view(inboxResult()))
+  click('Import selected result')
+  click('Draft a new session')
+  const target = app.onDraft.mock.lastCall![2]!
+  const save = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('Full') })
+  try {
+    fill('Reply draft', 'My newer draft')
+    expect(screen.getByRole('alert')).toHaveTextContent('Local storage')
+  } finally { save.mockRestore() }
+  act(() => { expect(bindReplySession(target, session)).toBe(true) })
+  expect(screen.getByRole('button', { name: 'Reply test' })).toBeVisible()
+  expect(screen.getByLabelText('Reply draft')).toHaveValue('My newer draft')
+})
+
+it('shares only the chosen reply session and its linked meeting after explicit confirmation', async () => {
+  const links = createFixtureBridge({}).links!
+  const meetingUrl = await links.address('meeting', meeting.id)
+  const other = { id: 'later', title: 'Sketch review' }
+  const otherUrl = await links.address('meeting', other.id)
+  const change = vi.spyOn(links, 'change')
+  const list = vi.spyOn(links, 'list')
+  const changed = vi.fn()
+  window.addEventListener(LINKS_CHANGED, changed, { once: true })
+  const app = setup(links)
+  app.rerender(app.view(inboxResult()))
+  click('Import selected result')
+  click('Link to Guide review')
+  choose()
+  app.rerender(app.view(undefined, other))
+  expect(change).not.toHaveBeenCalled()
+  expect(list).not.toHaveBeenCalled()
+
+  click('Link reply session to Guide review')
+  expect(await screen.findByText('Reply session linked.')).toBeVisible()
+  expect(change).toHaveBeenCalledExactlyOnceWith(meetingUrl, session, 'link')
+  expect(changed.mock.calls[0][0].detail).toEqual([meetingUrl, session])
+  expect(await links.list(meetingUrl)).toEqual([{ url: session, source: 'manual' }])
+  expect(await links.list(session)).toEqual([{ url: meetingUrl, source: 'manual' }])
+  expect(await links.list(otherUrl)).toEqual([])
+  expect(app.onDraft).not.toHaveBeenCalled()
+})
+
+it('drops an unresolved reply link when the chosen session changes', async () => {
+  const links = createFixtureBridge({}).links!
+  const address = deferred<string>()
+  vi.spyOn(links, 'address').mockReturnValue(address.promise)
+  const change = vi.spyOn(links, 'change')
+  const app = setup(links)
+  app.rerender(app.view(inboxResult()))
+  click('Import selected result')
+  click('Link to Guide review')
+  choose()
+  click('Link reply session to Guide review')
+  choose('Manual choice')
+  await act(async () => { address.resolve('orbit://meeting/morning') })
+  expect(change).not.toHaveBeenCalled()
+  expect(screen.queryByText('Reply session linked.')).toBeNull()
+})
+
+it('keeps a follow-up on its originating meeting through an edit, navigation and late native ID', async () => {
+  const api = createFixtureBridge({}).links!
+  const change = vi.spyOn(api, 'change')
+  const draft = newDraft()
+  const other = { id: 'later', title: 'Sketch review' }
+  const meetings = [meeting, other]
+  const read = vi.fn((_id: string) => undefined as ReturnType<typeof outsideRow> | undefined)
+  const hook = renderHook(revision => usePlanLinks(api, read, revision, { draft, meetings }), { initialProps: 0 })
+  act(() => {
+    hook.result.current.onMeeting(other)
+    updateDraft(draft, { text: 'Original follow-up' })
+    hook.result.current.stageFollowUp(meeting)
+  })
+  act(() => {
+    updateDraft(draft, { text: 'Edited follow-up' })
+    hook.result.current.onMeeting(null)
+  })
+  expect(hook.result.current.followUp).toEqual(meeting)
+  expect(hook.result.current.attach).toBe(true)
+  const acknowledge = hook.result.current.started
+  act(() => hook.result.current.setAttach(false))
+  act(() => hook.result.current.setAttach(true))
+  act(() => acknowledge('new-run'))
+  expect(hook.result.current.followUp).toBeUndefined()
+  expect(read).toHaveBeenCalledExactlyOnceWith('new-run')
+  read.mockReturnValue(outsideRow({ provider: 'codex', id: 'reply-test' }))
+  hook.rerender(1)
+  await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith('orbit://meeting/morning', session, 'link'))
+  hook.rerender(2)
+  expect(read.mock.calls).toEqual([['new-run'], ['new-run']])
+})
+
+it.each(['remove', 'clear', 'revoke'] as const)('does not carry a follow-up association after %s', (action) => {
+  const api = createFixtureBridge({}).links!
+  const change = vi.spyOn(api, 'change')
+  const draft = newDraft()
+  const other = { id: 'later', title: 'Sketch review' }
+  const read = vi.fn(() => outsideRow({ provider: 'codex', id: 'reply-test' }))
+  const hook = renderHook(meetings => usePlanLinks(api, read, 0, { draft, meetings }), { initialProps: [meeting, other] })
+  act(() => hook.result.current.onMeeting(other))
+  act(() => hook.result.current.setAttach(true))
+  act(() => {
+    updateDraft(draft, { text: 'Follow-up' })
+    hook.result.current.stageFollowUp(meeting)
+  })
+  const acknowledge = hook.result.current.started
+  if (action === 'remove') act(() => hook.result.current.setAttach(false))
+  if (action === 'clear') act(() => {
+    updateDraft(draft, { text: '' })
+    updateDraft(draft, { text: 'Unrelated draft' })
+  })
+  if (action === 'revoke') {
+    hook.rerender([other])
+    hook.rerender([meeting, other])
+  }
+  expect(hook.result.current.attach).toBe(false)
+  act(() => acknowledge('new-run'))
+  expect(read).not.toHaveBeenCalled()
+  expect(change).not.toHaveBeenCalled()
 })

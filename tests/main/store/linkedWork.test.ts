@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openDb } from '../../../src/main/store/db'
-import { linkedWork, linkReviewedWork, linkWork, objectKey, objectUrl, reviewedLinkedWork, unlinkWork } from '../../../src/main/store/linkedWork'
+import { upsertExternalSession } from '../../../src/main/store/external'
+import { linkedWork, linkReviewedWork, linkWork, objectKey, objectUrl, onSessionLinksMoved, reviewedLinkedWork, unlinkWork } from '../../../src/main/store/linkedWork'
+import { createRun, getRun, setNativeRef } from '../../../src/main/store/runs'
 import { transaction } from '../../../src/main/store/sqlite'
 import type { LinkedWorkSource, NonSessionKind } from '../../../src/shared/linkedWork'
 
@@ -14,6 +16,7 @@ let root: string
 let file: string
 const task = 'orbit://task/example'
 const session = 'orbit://session/codex/example'
+const replacement = 'orbit://session/codex/replacement'
 const group = 'orbit://group/example'
 
 beforeEach(() => {
@@ -58,6 +61,129 @@ it('preserves dismissal on refresh and restart until a person restores the link'
   expect(objectKey(db, task)).toBe('example')
   expect(linkWork(db, task, site, 'manual')).toBe(true)
   expect(linkedWork(db, site)).toEqual([{ url: task, source: 'manual' }])
+})
+
+function sessionRun() {
+  const run = createRun(db, { instruction: 'Example', provider: 'codex', model: 'fixture', effort: null, permissionProfile: 'auto', folder: root })
+  setNativeRef(db, run.id, 'example')
+  return run
+}
+
+it('reports only affected neighbors after a replacement commits', () => {
+  const run = createRun(db, { provider: 'codex', nativeRef: 'example', instruction: 'Fixture', model: 'fixture',
+    effort: null, permissionProfile: 'auto', folder: '/fixture' })
+  const notify = vi.fn()
+  onSessionLinksMoved(db, notify)
+  linkWork(db, session, task, 'manual')
+  linkWork(db, group, task, 'manual')
+  expect(() => transaction(db, () => {
+    setNativeRef(db, run.id, 'replacement')
+    throw new Error('rollback')
+  })).toThrow('rollback')
+  expect(notify).not.toHaveBeenCalled()
+  setNativeRef(db, run.id, 'replacement')
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ previous: session, replacement, neighbors: [task] })
+})
+
+it('moves links to a replacement ref, coalesces duplicates and keeps dismissals from either side', () => {
+  const run = sessionRun()
+  const midpoint = 'orbit://session/codex/midpoint'
+  const otherTask = 'orbit://task/other'
+  linkWork(db, session, midpoint, 'manual')
+  linkWork(db, session, group, 'manual')
+  linkWork(db, replacement, group, 'agent')
+  linkWork(db, session, task, 'agent')
+  linkWork(db, replacement, task, 'manual')
+  unlinkWork(db, session, task)
+  linkWork(db, session, otherTask, 'manual')
+  linkWork(db, replacement, otherTask, 'agent')
+  unlinkWork(db, replacement, otherTask)
+  linkWork(db, session, replacement, 'manual')
+
+  setNativeRef(db, run.id, 'replacement')
+  restart()
+
+  expect(getRun(db, run.id)?.nativeRef).toBe('replacement')
+  expect(linkedWork(db, session)).toEqual([])
+  expect(linkedWork(db, replacement)).toEqual([{ url: group, source: 'agent' }, { url: midpoint, source: 'manual' }])
+  expect(linkedWork(db, midpoint)).toEqual([{ url: replacement, source: 'manual' }])
+  expect(linkWork(db, replacement, task, 'agent')).toBe(false)
+  expect(linkWork(db, replacement, otherTask, 'agent')).toBe(false)
+  expect(db.prepare('SELECT count(*) AS count FROM linked_work').get()?.count).toBe(4)
+})
+
+it.each(['run', 'outside session'] as const)('keeps links when the old ref still opens through another %s', (owner) => {
+  const run = sessionRun()
+  if (owner === 'run') sessionRun()
+  else upsertExternalSession(db, { provider: 'codex', nativeRef: 'example', folder: root, title: null, firstMessage: 'Example', lastActivityAt: 1 })
+  linkWork(db, session, task, 'manual')
+
+  setNativeRef(db, run.id, 'replacement')
+
+  expect(getRun(db, run.id)?.nativeRef).toBe('replacement')
+  expect(linkedWork(db, task)).toEqual([{ url: session, source: 'manual' }])
+  expect(linkedWork(db, replacement)).toEqual([])
+})
+
+it('keeps links when a replacement ref cannot be addressed', () => {
+  const run = sessionRun()
+  linkWork(db, session, task, 'manual')
+
+  setNativeRef(db, run.id, 'replacement ')
+
+  expect(linkedWork(db, task)).toEqual([{ url: session, source: 'manual' }])
+  expect(linkedWork(db, replacement)).toEqual([])
+})
+
+it('rolls back the native ref and the original link if the replacement write fails', () => {
+  const run = sessionRun()
+  linkWork(db, session, task, 'manual')
+  db.exec(`CREATE TEMP TRIGGER reject_replacement BEFORE INSERT ON linked_work
+    WHEN new.first_url = 'orbit://session/codex/replacement'
+    BEGIN SELECT RAISE(ABORT, 'fixture write failed'); END`)
+
+  expect(() => setNativeRef(db, run.id, 'replacement')).toThrow('fixture write failed')
+  expect(getRun(db, run.id)?.nativeRef).toBe('example')
+  expect(linkedWork(db, task)).toEqual([{ url: session, source: 'manual' }])
+})
+
+it('seeks both endpoints and moves only active and dismissed links for the old ref', () => {
+  const run = sessionRun()
+  const intermediate = 'orbit://session/codex/intermediate'
+  linkWork(db, session, task, 'manual')
+  linkWork(db, session, group, 'agent')
+  unlinkWork(db, session, group)
+  transaction(db, () => {
+    for (let i = 0; i < 1000; i++) {
+      const unrelated = `orbit://task/unrelated-${i}`
+      linkWork(db, replacement, unrelated, 'agent')
+      if (i % 2 === 0) unlinkWork(db, replacement, unrelated)
+    }
+  })
+  restart()
+
+  const prepare = vi.spyOn(db, 'prepare')
+  setNativeRef(db, run.id, 'intermediate')
+  const index = prepare.mock.calls.findIndex(([sql]) => sql.includes('DELETE FROM linked_work'))
+  expect(index).toBeGreaterThanOrEqual(0)
+  const query = prepare.mock.calls[index][0]
+  const remove = vi.spyOn(prepare.mock.results[index].value, 'all')
+  prepare.mockRestore()
+
+  setNativeRef(db, run.id, 'intermediate')
+  expect(remove).not.toHaveBeenCalled()
+  setNativeRef(db, run.id, 'replacement')
+  expect(remove).toHaveBeenCalledExactlyOnceWith(intermediate, intermediate)
+  expect(remove.mock.results[0].value).toHaveLength(2)
+  expect(linkedWork(db, task)).toEqual([{ url: replacement, source: 'manual' }])
+  expect(linkWork(db, replacement, group, 'agent')).toBe(false)
+
+  const plan = db.prepare('EXPLAIN QUERY PLAN ' + query).all(intermediate, intermediate).map(row => String(row.detail))
+  expect(plan.filter(step => step.includes('SEARCH linked_work'))).toEqual([
+    expect.stringContaining('PRIMARY KEY (first_url=?)'),
+    expect.stringMatching(/INDEX .* \(second_url=\?\)/),
+  ])
+  expect(plan.some(step => step.includes('SCAN'))).toBe(false)
 })
 
 it('adds the schema to an existing database and leaves existing objects intact', () => {

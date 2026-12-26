@@ -1,11 +1,12 @@
 import { loadAgentGroups } from '../agents/groupStorage'
 import { accountMeetings } from '../../shared/planDay'
 import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
-import { parseCardKey } from '../../shared/board'
-import { orbitUrl, parseOrbitTarget, parseOrbitUrl } from '../../shared/orbitLinks'
+import { rowUrl } from '../../shared/board'
+import { sessionLinkLabel } from '../sessionNames'
+import { desktopTarget, orbitUrl, parseOrbitUrl } from '../../shared/orbitLinks'
 import { rowTitle } from '../../shared/outside'
 import { collectionPinKey } from '../../shared/siteGroups'
-import type { OrbitBridge, OutsideRow } from '../../shared/types'
+import type { OrbitBridge } from '../../shared/types'
 import type { ShiftsState } from '../../shared/shifts'
 import type { useOrbit } from '../state/useOrbit'
 import type { Address } from './LinkActions'
@@ -18,18 +19,14 @@ export type Directory = {
   meetings: Meeting[]
 }
 export type LinkAPI = NonNullable<OrbitBridge['links']>
-export type Choice = { aliases?: string[]; name: string; address: Address; landing?: string; detail?: string; session?: string }
-export function rowUrl(row: OutsideRow) {
-  const key = parseCardKey(row.cardKey)
-  return key?.kind === 'session' ? orbitUrl({ kind: 'session', provider: key.provider, ref: key.nativeRef }) : null
-}
+export type Choice = { aliases?: string[]; name: string; address: Address; landing?: string; detail?: string }
 export const keyOf = (address: Address) => 'url' in address ? address.url : JSON.stringify([address.kind, address.objectKey])
 export const urlOf = async (links: LinkAPI, address: Address) => 'url' in address
   ? address.url : links.address(address.kind, address.objectKey)
 
 export async function addressOf(api: LinkAPI, url: string): Promise<Address | null> {
-  const target = parseOrbitTarget(url)
-  if (!target || target.kind === 'project') return null
+  const target = desktopTarget(url)
+  if (!target) return null
   if (target.kind === 'session') return { url: orbitUrl(target)! }
   const key = await api.key(url)
   return key ? { kind: target.kind, objectKey: key } : null
@@ -82,7 +79,7 @@ export async function directory(data: Directory, kind?: string): Promise<Map<str
     for (const draft of managed?.drafts ?? []) add({ kind: 'agent', objectKey: draft.id }, draft.definition.name)
   }
   if (want('reminder')) for (const r of await bridge.links?.reminders() ?? []) {
-    add({ kind: 'reminder', objectKey: r.id }, r.message, { detail: new Date(r.dueAt).toLocaleString(), session: r.link })
+    add({ kind: 'reminder', objectKey: r.id }, r.message, { detail: new Date(r.dueAt).toLocaleString() })
   }
   return choices
 }
@@ -95,16 +92,28 @@ export function lookup(data: Directory) {
     if ('url' in address) {
       const session = parseOrbitUrl(address.url)
       const name = session && orbit.projection.sessionName(session)
-      return name ? { address, name } : undefined
+      if (name) return { address, name }
+      if (session && await bridge.isDismissedSessionLink(address.url)) return { address, name: sessionLinkLabel(session, null) }
+      return undefined
     }
     const { kind, objectKey } = address
+    if (kind === 'agent') {
+      const managed = await bridge.portable?.list([objectKey], 'status').catch(() => null)
+      const draft = managed?.drafts.find(d => d.id === objectKey)
+      return draft && { address, name: draft.definition.name }
+    }
+    // Collection pages can lack a public URL and need their current landing key.
+    if (kind === 'site' && bridge.links?.site && !objectKey.startsWith('[')) {
+      const site = await bridge.links.site(objectKey)
+      return site?.key === objectKey ? { address, name: site.title } : undefined
+    }
     if (kind === 'shift') {
       const run = await bridge.shifts.run(objectKey)
       return run?.id === objectKey ? { address, name: run.name } : undefined
     }
     if (kind === 'reminder') {
       const row = (await bridge.links?.reminders([objectKey]))?.find(r => r.id === objectKey)
-      return row && { address, name: row.message, detail: new Date(row.dueAt).toLocaleString(), session: row.link }
+      return row && { address, name: row.message, detail: new Date(row.dueAt).toLocaleString() }
     }
     const list = byKind.get(kind) ?? directory(data, kind)
     byKind.set(kind, list)

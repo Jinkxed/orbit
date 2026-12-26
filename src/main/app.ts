@@ -129,6 +129,7 @@ import { forkTerminalHost } from './terminal/utilityHost'
 import { instanceLock, isLockRetry, launchInOrder, LOCK_RETRY_DATA, LOCK_RETRY_MS, rendererDevUrl } from './launch'
 import { ClaudeAdapter } from './providers/claude/adapter'
 import { pendingClaudeJobs } from './providers/claude/history'
+import { onSessionLinksMoved } from './store/linkedWork'
 import { onCoveredRow, ownRecord } from './store/external'
 import { claudeChildEnv, installedClaudeBin } from './providers/claude/binary'
 import { CodexAdapter } from './providers/codex/adapter'
@@ -839,6 +840,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     board.changed({ kind: 'sessions', runIds: runId === undefined ? undefined : [runId] })
     queueSessions(runId)
   }
+  onSessionLinksMoved(db, move => broadcast({ kind: 'sessionLinksMoved', ...move }))
   onCoveredRow(db, id => broadcast({ kind: 'outside', outsideIds: [id] }))
   const rowData = rowChanges(db, broadcast, throttledSessions, COST_BROADCAST_MS)
   // Todo and shift notifications do not identify every affected check or shift link across the two lists.
@@ -1131,7 +1133,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
     cardEvents.changed(e)
     dotParts.onChange(e)
   })
-  const stopAccountChanges = codexAdapter.onAccountChange(() => dotParts.accountChanged())
+  const stopAccountChanges = codexAdapter.onAccountChange(() => {
+    sites?.codexAccountChanged?.()
+    dotParts.accountChanged()
+  })
   stopDotListening = () => {
     stopBroadcasts()
     stopAccountChanges()
@@ -1158,7 +1163,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       chatgptSitesReader({ codexBinary, sessionOf, store: siteStore(join(orbitHome(), 'sites', 'chatgpt.json'), parseSavedChatgptSites) }),
     ],
     {
-      onChange: () => broadcast({ kind: 'sites' }),
+      onChange: accountChanged => broadcast(accountChanged ? { kind: 'sites', accountChanged } : { kind: 'sites' }),
       collections: siteCollectionsReader({
         open: async (cli, signal) => {
           if (cli === 'codex') {

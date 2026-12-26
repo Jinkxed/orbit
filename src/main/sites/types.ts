@@ -1,12 +1,21 @@
 import type { Site, SiteSession, SiteSourceId } from '../../shared/sites'
 import type { Provider } from '../../shared/types'
 
+export interface SiteEdits {
+  titleOf(siteKey: string): string | null
+  siteKeys(threadId: string): readonly string[]
+  threadOf(siteKey: string): string | null
+}
+
 /**
  * One provider's published sites (the Sites tab). Each reader is the only code that knows its store; read only on
  * every store it touches.
  */
 export interface SiteReader {
   id: SiteSourceId
+  /** Indexed latest-edit metadata from the current local result. */
+  edits?: SiteEdits
+  accountChanged?(): void
   /**
    * Its sites now. Empty when the store holds none or the provider is not installed: that is not a
    * problem. Throws when the store cannot be read; the message says why, in a sentence the tab can show.

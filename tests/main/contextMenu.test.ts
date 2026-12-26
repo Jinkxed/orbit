@@ -190,6 +190,18 @@ describe('contextMenuTemplate on read-only session content', () => {
     expect(copyableLink('orbit-file:///Users/example/a.png', PACKAGED_APP)).toBeNull()
   })
 
+  it('copies supported Orbit object links and offers no copy action for unsupported Orbit URLs', () => {
+    const wc = fakeContents()
+    const deps = defaultDeps()
+    const linkURL = 'orbit://meeting/local-meeting_'
+    clickMenuItem(contextMenuTemplate(params({ linkURL }), wc, deps), 'Copy Link')
+    expect(deps.copied).toEqual([linkURL])
+
+    for (const unsupported of ['orbit://project/local-project', 'orbit://unknown/local-object', 'orbit://task/id?extra=1']) {
+      expect(menuShape(contextMenuTemplate(params({ linkURL: unsupported }), wc, deps))).not.toContain('Copy Link')
+    }
+  })
+
   it('offers Copy Image at the clicked coordinates only when the image has loaded contents', () => {
     const wc = fakeContents()
     const loaded = contextMenuTemplate(

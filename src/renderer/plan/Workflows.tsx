@@ -5,9 +5,11 @@ import { useCovered } from '../state/covered'
 import { SavedFocusDrafts } from './WorkflowFocus'
 import { WorkflowInbox, type ReplySessions } from './WorkflowInbox'
 import { hasReplyDrafts, type WorkflowDraftHandler, type WorkflowMeeting } from './WorkflowState'
+import type { LinkAPI } from '../links/directory'
 import styles from './Workflows.module.css'
 
 interface WorkflowsProps {
+  links?: LinkAPI
   onDraft: WorkflowDraftHandler
   meeting: WorkflowMeeting | null
   meetings: WorkflowMeeting[]

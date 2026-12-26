@@ -8,7 +8,13 @@ export const cancelPendingLink = () => window.dispatchEvent(new Event(CANCEL_LIN
 export const OPEN_LINK = 'orbit-open-object'
 export const SHOW_LINKS = 'orbit-linked-work'
 export const requestOpenLink = (url: string) => window.dispatchEvent(new CustomEvent(OPEN_LINK, { detail: url }))
-export const showLinks = (address: Address) => window.dispatchEvent(new CustomEvent(SHOW_LINKS, { detail: address }))
+export interface LinkRequest {
+  address: Address
+  title?: string
+  candidates?: string[]
+}
+export const showLinks = (address: Address, title?: string, candidates?: string[]) =>
+  window.dispatchEvent(new CustomEvent<LinkRequest>(SHOW_LINKS, { detail: { address, title, candidates } }))
 
 /** Rows carry only their existing key. Resolve it on demand, never on render. */
 export function LinkActions(props: Address) {

@@ -76,6 +76,29 @@ describe('Plan day workspace', () => {
     expect(draft).toContain('Send revised draft')
     expect(draft).toContain('synthetic-document')
     expect(draft).not.toContain('Sensitive sample event')
+    expect(onFollowUp.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ id: expect.any(String), title: 'Studio briefing' }),
+    )
+  })
+
+  it('uses the specific commitment’s meeting in wrap-up', () => {
+    const props = { ...defaultProps(), now: at('18:30') }
+    const source = JSON.parse(snapshot())
+    source.occurrences[1].title = 'Sketch review'
+    source.evidence.push({
+      ...source.evidence[0], calendarId: 'other', eventId: 'other-key',
+      reference: 'sketch-notes', claims: [
+        { action: 'Share the sketches', owner: 'Avery', side: 'mine', kind: 'commitment', quote: 'I will share the sketches.' },
+      ],
+    })
+    render(<DayWorkspace {...props} sourceText={JSON.stringify(source)} />)
+    click('Confirm and save snapshot')
+    expect(screen.getByRole('heading', { level: 1, name: 'Wrap-up' })).toBeVisible()
+    const item = screen.getByText('Send revised draft', { selector: 'strong' }).closest('li')!
+    fireEvent.click(within(item).getByRole('button', { name: 'Draft follow-up' }))
+    const origin = props.onMeetings.mock.lastCall![0].find((target: { title: string }) => target.title === 'Studio briefing')
+    expect(props.onFollowUp).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Send revised draft'), origin)
+    expect(props.onFollowUp.mock.calls[0][0]).not.toContain('sketch-notes')
   })
 
   it('rechecks calendar exclusions made while a preview is open', () => {
@@ -124,7 +147,7 @@ describe('Plan day workspace', () => {
     const link = vi.fn()
     window.addEventListener(SHOW_LINKS, link, { once: true })
     click('Linked work')
-    expect(link.mock.calls[0][0].detail).toEqual({ kind: 'meeting', objectKey: id })
+    expect(link.mock.calls[0][0].detail.address).toEqual({ kind: 'meeting', objectKey: id })
 
     view.rerender(<DayWorkspace {...props} now={at('14:10')} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Studio briefing' })).toBeInTheDocument()

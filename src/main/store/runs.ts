@@ -16,6 +16,7 @@ import { parseJsonObject } from '../jsonl'
 import { MCP_APPROVAL_QUESTION_PREFIX, QUESTION_METHOD } from '../providers/codex/requests'
 import type { NormalizedEvent, StoredTurn } from '../providers/types'
 import { rekeyCard } from './board'
+import { rekeySessionLinks } from './linkedWork'
 import { indexMessage } from './messageIndex'
 import { iso, onRollback, sqlList, stmt, transaction } from './sqlite'
 import { liveJobs, processRunningOf, recordRead, RUN_SESSION_JOIN, trackOrbitSession, waitsOnYouSql } from './external'
@@ -599,13 +600,15 @@ export function setNativeRef(db: DatabaseSync, runId: string, nativeRef: string)
     if (run.native_ref === nativeRef) return false
     const from = sessionCardKey(run.provider, run.native_ref, runId)
     const to = sessionCardKey(run.provider, nativeRef)
-    // Follow a replacement only if the old conversation no longer opens. Coalesce identical
-    // pending requests if the destination already has one for the same time.
-    if (run.native_ref) {
-      stmt(db, `UPDATE OR REPLACE reminders SET link = ? WHERE link = ?
-        AND NOT EXISTS (SELECT 1 FROM runs WHERE provider = ? AND native_ref = ?)
-        AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE provider = ? AND native_ref = ?)`)
-        .run(sessionLink(run.provider, nativeRef), sessionLink(run.provider, run.native_ref), run.provider, run.native_ref, run.provider, run.native_ref)
+    // Follow a replacement only if the old conversation no longer opens.
+    if (run.native_ref && stmt(db, `SELECT 1
+      WHERE NOT EXISTS (SELECT 1 FROM runs WHERE provider = ?1 AND native_ref = ?2)
+        AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE provider = ?1 AND native_ref = ?2)`)
+      .get(run.provider, run.native_ref)) {
+      // Coalesce identical pending requests if the destination already has one for the same time.
+      stmt(db, 'UPDATE OR REPLACE reminders SET link = ? WHERE link = ?')
+        .run(sessionLink(run.provider, nativeRef), sessionLink(run.provider, run.native_ref))
+      rekeySessionLinks(db, run.provider, run.native_ref, nativeRef)
     }
     rekeyRecords(db, from, to)
     return rekeyCard(db, from, to)

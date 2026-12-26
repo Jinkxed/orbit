@@ -1,14 +1,13 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { settingsPlace } from '../../src/shared/navigate'
 
 afterEach(() => vi.restoreAllMocks())
 
 /** The sample workspace with main's orbit:// link slot driven by the test; `held` is a link waiting in main before load. */
-function setup(selected: string, held: string | null = null) {
-  const seed = sampleSeed()
+function setup(selected: string, held: string | null = null, seed = sampleSeed()) {
   const bridge = createFixtureBridge({ ...seed, settings: { ...seed.settings, 'ui.selected': selected } })
   let pending = held
   let arrived: (() => void) | null = null
@@ -44,6 +43,28 @@ describe('orbit:// links in the renderer', () => {
     await fire('run:l1')
     expect(await screen.findByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
     expect(await bridge.settings.get('ui.selected')).toBe('session:run:l1')
+  })
+
+  it('guards a session link while an Agents edit is unsaved', async () => {
+    const { bridge, fire, subscribe } = setup('agents', null, withAgentPreview(sampleSeed(), 'tickets'))
+    const clearNotices = vi.spyOn(bridge.sessions, 'clearNotices')
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage Product maintenance' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved name' } })
+    const confirm = () => within(screen.getByRole('dialog', { name: 'Discard changes?' }))
+
+    await fire('run:l1')
+    expect(await bridge.settings.get('ui.selected')).toBe('agents')
+    expect(clearNotices).not.toHaveBeenCalled()
+    fireEvent.click(confirm().getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved name')
+
+    await fire('run:l1')
+    fireEvent.click(confirm().getByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByRole('heading', { name: 'Rename the billing webhook handlers' })).toBeInTheDocument()
+    expect(await bridge.settings.get('ui.selected')).toBe('session:run:l1')
+    expect(clearNotices).toHaveBeenCalledExactlyOnceWith({ type: 'run', id: 'l1' })
+    expect(subscribe).toHaveBeenCalledTimes(1)
   })
 
   it('a link held from before the page loaded wins over the stored selection', async () => {

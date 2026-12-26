@@ -1,8 +1,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
-import { arrangeBoard, boardFamilies, cardTitle, parseCardKey, sessionToOpen, type BoardCard } from '../../shared/board'
+import { arrangeBoard, boardFamilies, cardTitle, rowUrl, sessionToOpen, type BoardCard } from '../../shared/board'
 import { errorMessage } from '../../shared/errors'
 import { type NoticeTone, noticeTone, type OrbitNotification, type ShownThrough, shownThrough } from '../../shared/notifications'
-import { sessionLink } from '../../shared/orbitLinks'
 import { activityAt, familyMembers, waitingMember } from '../../shared/outside'
 import { UNTITLED_SESSION } from '../../shared/runs'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
@@ -78,11 +77,10 @@ function menuItems(cards: BoardCard[]): NeedsYouItem[] {
     if (card.column !== 'needs_you' || !opens) return []
     const title = cardTitle(card).trim() || UNTITLED_SESSION
     const itemFor = (row: OutsideRow, since: number, reason?: NeedsYouReason): NeedsYouItem => {
-      const key = parseCardKey(row.cardKey)
       return {
         card: card.key, title, since, ...(reason ? { reason } : {}),
         opens: sessionKey({ type: row.kind, id: row.id }),
-        link: key?.kind === 'session' ? sessionLink(key.provider, key.nativeRef) : null,
+        link: rowUrl(row),
       }
     }
     const item = itemFor(opens, card.at, card.reason)

@@ -44,3 +44,60 @@ each neighbor through current read policy before returning its address or proven
 checks the destination again, using its own resolver. Raw lookups and local keys stay inside the host.
 This store adds no agent tool, connector or provider permission. Any future exposure follows Orbit's
 [plugin host checklist](plugin-architecture.md) for activation, account binding, projection and replay.
+
+## Native links and relationships
+
+Open **Linked work** from a session header or an item. The panel groups results by type. Follow a
+result to open it in its own view. Use **Copy Orbit Link** for the local address. A Site's separate
+**Copy link** action still copies its web address.
+
+### 1. Reliable addresses
+
+Home, Plan and the Mac menu use one card-to-address conversion. A pending run receives a session
+address only when it gets a native ID. Opening a link or a search result honors the agent editor's
+unsaved changes. A dismissed session can still open by its explicit link. Projects remain reserved
+until an owner can verify and open them.
+
+When a provider replaces a session ID and the old conversation is gone, move stored pairs in the
+same transaction. Retain the destination's source on collision, suppress a pair dismissed on either
+side and drop self-links. If the old conversation still opens, leave its links alone. This does
+not rewrite pasted text or private drafts.
+
+### 2. Discover existing work
+
+| From | Follow the relationship to | Source of truth |
+| --- | --- | --- |
+| Task | Creating session and latest sent session | Task source and dispatch |
+| Reminder | Source session and optional task | Pending reminder |
+| Agent | Bound session and retained dispatched attempts | Managed run history |
+| Shift | Lead and delegated worker sessions | Shift items |
+| Site | Publishing session or last editing session where known | Local site metadata |
+
+Lookups work in both directions. Read these facts on demand from current records. Keep one result
+per destination with each applicable label. The unlink control removes only explicit links. It
+cannot cancel a reminder, erase history, change group membership or revoke a task assignment.
+The next time the panel opens it reflects the owner's current data. A removed object can still
+appear as unavailable for an explicit pair, which can be unlinked. Add a manual link to retain
+a relationship after a task is reassigned. A Codex account change invalidates the cached ChatGPT
+site list and its edit relationships until the next refresh. Saved titles remain available offline
+on restart. ChatGPT edit relationships require a successful Sites refresh in the current launch.
+
+### 3. Connect workflows
+
+* In a session header, review exact Orbit addresses found in the latest finished assistant reply.
+  Choose a result to add it manually. These suggestions use only the loaded message, never perform
+  an agent operation and never automatically create or restore an association.
+* In Plan, draft a follow-up from a commitment. The composer retains the originating meeting even
+  when the action starts from Focus or the end of the day. Clear the link checkbox to opt out.
+  Wait for the new session's native address before attaching it.
+* Find a session by title in Inbox. Associating a private reply draft with a meeting
+  does not publish its content. Use **Link reply session** to create a separate, bidirectional
+  relationship. Delivery still requires its own checks.
+
+### Acceptance checks
+
+Use synthetic data. Verify both directions from each owner, merged labels and independent unlink,
+dismissal across ID replacement, blocked or missing destinations, cancellation of an editor exit,
+and draft opt-out before a late session ID. Count indexed queries and reads on open and verify
+that idle cards and hidden meetings do no additional work. Test exact URL preservation in Markdown,
+Search and the native copy menu. Review the desktop layout with a temporary profile.

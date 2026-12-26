@@ -1,4 +1,4 @@
-import { memo, useContext, useReducer, useState } from 'react'
+import { memo, useContext, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { Button } from '@orbit/design-system'
 import {
   buildOriginalCheckPrompt, buildReviewedSendPrompt, buildRevisionPrompt,
@@ -11,12 +11,16 @@ import {
 } from './WorkflowState'
 import { rowTitle } from '../../shared/outside'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
-import { rowUrl, type Directory } from '../links/directory'
+import { rowUrl } from '../../shared/board'
+import type { Directory, LinkAPI } from '../links/directory'
+import { showLinks } from '../links/LinkActions'
+import { changeLink } from '../links/changeLink'
 import styles from './Workflows.module.css'
 
 export type ReplySessions = Pick<Directory['orbit']['projection'], 'rows' | 'sessionName'>
 
-export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, accessible, sourceText, sourceUrl, onSourceConsumed, sessions, close }: {
+export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, accessible, sourceText, sourceUrl, onSourceConsumed, sessions, close, links }: {
+  links?: LinkAPI
   onDraft: WorkflowDraftHandler
   meeting: WorkflowMeeting | null
   accessible: ReadonlyMap<string, WorkflowMeeting>
@@ -109,7 +113,7 @@ export const WorkflowInbox = memo(function WorkflowInbox({ onDraft, meeting, acc
               })}
             </select>
           </label>
-          <ReplyEditor sessions={sessions} key={replyKey(draft.original)} row={draft} meeting={meeting} update={update} onDraft={onDraft}
+          <ReplyEditor links={links} sessions={sessions} key={replyKey(draft.original)} row={draft} meeting={meeting} update={update} onDraft={onDraft}
             linkedMeeting={draft.meetingId ? accessible.get(draft.meetingId) : undefined} sessionInUse={(session) => drafts.some(other => other !== draft && workflowSession(other.session) === session)} />
         </>
       )}
@@ -156,7 +160,8 @@ function ReplySessionPicker({ sessions, choose }: { sessions: ReplySessions; cho
   </div>
 }
 
-function ReplyEditor({ sessions, row, meeting, linkedMeeting, update, onDraft, sessionInUse }: {
+function ReplyEditor({ links, sessions, row, meeting, linkedMeeting, update, onDraft, sessionInUse }: {
+  links?: LinkAPI
   sessions: ReplySessions
   row: ReplyDraft
   meeting: WorkflowMeeting | null
@@ -230,9 +235,12 @@ function ReplyEditor({ sessions, row, meeting, linkedMeeting, update, onDraft, s
       {(row.meetingId || meeting) && <div className={styles.actions}>
         {row.meetingId ? <>
           <span className={styles.muted}>{linkedMeeting ? 'Linked in Plan to ' + linkedMeeting.title : 'Linked meeting unavailable'}</span>
-          <Button size="xs" hierarchy="ghost" onClick={() => update({ ...row, meetingId: null })}>Remove meeting link</Button>
+          <Button size="xs" hierarchy="ghost" onClick={() => update({ ...row, meetingId: null })}>Remove meeting from draft</Button>
         </> : meeting && <Button size="xs" onClick={() => update({ ...row, meetingId: meeting.id })}>Link to {meeting.title}</Button>}
       </div>}
+      {links && linkedMeeting && session && link && !conflictingSession && !row.stale &&
+        <ReplyMeetingLink key={JSON.stringify([linkedMeeting.id, session, row.original.originalVersion])}
+          api={links} meeting={linkedMeeting} session={session} sessions={sessions} />}
       <details className={styles.disclosure}>
         <summary>Request a revision</summary>
         <div className={styles.stack}>
@@ -315,4 +323,50 @@ function ReplyEditor({ sessions, row, meeting, linkedMeeting, update, onDraft, s
       </details>
     </div>
   )
+}
+
+/** Share the relationship only. The Inbox row remains in Plan's private editor. */
+function ReplyMeetingLink({ api, meeting, session, sessions }: {
+  api: LinkAPI
+  meeting: WorkflowMeeting
+  session: string
+  sessions: ReplySessions
+}) {
+  const live = useRef(false)
+  const [status, setStatus] = useState<'saving' | 'saved' | 'failed' | 'unavailable'>()
+  useLayoutEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
+
+  const available = () => sessions.sessionName(parseOrbitUrl(session)!) !== null
+  const link = async () => {
+    if (!available()) {
+      setStatus('unavailable')
+      return
+    }
+    setStatus('saving')
+    try {
+      const from = await api.address('meeting', meeting.id)
+      if (!live.current) return
+      if (!available()) {
+        setStatus('unavailable')
+        return
+      }
+      await changeLink(api, from, session, 'link')
+      if (live.current) setStatus('saved')
+    } catch {
+      if (live.current) setStatus('failed')
+    }
+  }
+
+  return <div className={styles.actions}>
+    <Button size="xs" disabled={status === 'saving'} onClick={() => void link()}>Link reply session to {meeting.title}</Button>
+    {status === 'saved' && <>
+      <span role="status" className={styles.muted}>Reply session linked.</span>
+      <Button size="xs" onClick={() => showLinks({ url: session })}>View linked work</Button>
+    </>}
+    {status === 'failed' && <p role="alert" className={styles.warning}>Couldn’t link the reply session. Try again.</p>}
+    {status === 'unavailable' && <p role="alert" className={styles.warning}>The reply session is unavailable.</p>}
+  </div>
 }

@@ -1,4 +1,4 @@
-import { orbitUrl, parseOrbitTarget } from './orbitLinks'
+import { desktopTarget, orbitUrl } from './orbitLinks'
 
 /** Main to renderer: an orbit:// link arrived, so the page takes it with NAVIGATE_PENDING_CHANNEL. Carries nothing. */
 export const NAVIGATE_CHANNEL = 'orbit:navigate'
@@ -18,6 +18,6 @@ export const settingsSectionOf = (place: string): string | null => (place.starts
 
 /** The canonical pending place for an Orbit object with a desktop destination. Project navigation is deferred. */
 export function orbitObjectPlace(url: string): string | null {
-  const target = parseOrbitTarget(url)
-  return target && target.kind !== 'session' && target.kind !== 'project' ? orbitUrl(target) : null
+  const target = desktopTarget(url)
+  return target && target.kind !== 'session' ? orbitUrl(target) : null
 }

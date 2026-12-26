@@ -65,7 +65,8 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   links?: {
     address(kind: import('./linkedWork').NonSessionKind, key: string): Promise<string>
     key(url: string): Promise<string | null>
-    list(url: string): Promise<import('./linkedWork').LinkedWork[]>
+    site?(key: string): Promise<{ key: string; title: string } | null>
+    list(url: string): Promise<import('./linkedWork').WorkNeighbor[]>
     change(from: string, to: string, action: 'link' | 'unlink'): Promise<boolean>
     reminders(ids?: string[]): Promise<{ id: string; message: string; dueAt: number; taskId: string | null; link: string }[]>
   }

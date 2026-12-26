@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as brands from '../../src/renderer/board/brands'
 import { createFixtureBridge } from '../../src/renderer/fixtures/orbit.fixture'
-import { SHOW_LINKS, type Address } from '../../src/renderer/links/LinkActions'
+import { SHOW_LINKS, type LinkRequest } from '../../src/renderer/links/LinkActions'
 import { Attention, type AttentionProps } from '../../src/renderer/plan/Attention'
 import { useOrbit } from '../../src/renderer/state/useOrbit'
 import { childPinKey, EMPTY_LAYOUT, groupCardKey, pinnedOnBoard } from '../../src/shared/board'
@@ -102,7 +102,7 @@ it('passes durable session links and imports only after choosing a destination',
   const current = actions()
   const { rerender } = render(view([final, starting], before))
   select('Recent')
-  const show = vi.fn((event: Event) => (event as CustomEvent<Address>).detail)
+  const show = vi.fn((event: Event) => (event as CustomEvent<LinkRequest>).detail.address)
   window.addEventListener(SHOW_LINKS, show)
   onTestFinished(() => window.removeEventListener(SHOW_LINKS, show))
   fireEvent.click(row('Finished reply').getByRole('button', { name: 'Linked work' }))

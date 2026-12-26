@@ -6,7 +6,7 @@ import sample from '../../examples/session-shortcut/manifest.json'
 import type { InstalledPlugin } from '../../src/shared/plugins/install'
 import type { ChangeEvent } from '../../src/shared/types'
 import { App } from '../../src/renderer/App'
-import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
+import { createFixtureBridge, sampleSeed, withAgentPreview } from '../../src/renderer/fixtures/orbit.fixture'
 import { OPEN_STARTED_KEY, STAY } from '../../src/renderer/composer/send'
 import { everyAgent } from '../../src/shared/agents'
 import { deferred } from '../deferred'
@@ -51,10 +51,10 @@ describe('App', () => {
     expect(await screen.findByRole('region', { name: 'Needs you' })).toBeInTheDocument()
   })
 
-  it('opens message hits from Search, jumps again in the same session, and consumes the jump', async () => {
+  it('guards Search message hits from an unsaved Agents edit and still jumps to each message', async () => {
     vi.stubGlobal('CSS', { escape: (key: string) => key })
     onTestFinished(() => { vi.unstubAllGlobals() })
-    const bridge = homeBridge()
+    const bridge = createFixtureBridge(withAgentPreview(sampleSeed(), 'tickets'))
     const title = 'Rename the billing webhook handlers'
     const search = vi.spyOn(bridge, 'search')
     const thread = vi.spyOn(bridge.sessions, 'thread')
@@ -64,14 +64,25 @@ describe('App', () => {
           message: snippet ? { role, snippet } : undefined }],
         tasks: [], agents: [], sites: [],
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      fireEvent.keyDown(window, { key: 'k', metaKey: true })
       fireEvent.change(await screen.findByRole('combobox', { name: 'Search' }), { target: { value: snippet ?? title } })
       fireEvent.click(await screen.findByRole('option', { name: new RegExp(title) }))
     }
     const transcript = () => screen.getByRole('region', { name: 'Session transcript' })
     const first = 'to match the event names, then push the branch.'
-    await renderHome(bridge)
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage Product maintenance' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved name' } })
+    const confirm = () => within(screen.getByRole('dialog', { name: 'Discard changes?' }))
+
     await pick(first)
+    fireEvent.click(confirm().getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Name')).toHaveValue('Unsaved name')
+    expect(await bridge.settings.get('ui.selected')).toBe('agents')
+    expect(thread).not.toHaveBeenCalled()
+
+    await pick(first)
+    fireEvent.click(confirm().getByRole('button', { name: 'Discard changes' }))
     const userMessage = await screen.findByText(new RegExp(first))
     expect(userMessage.closest('li')).toHaveAttribute('data-search-match')
     const originalTranscript = transcript()
@@ -89,6 +100,24 @@ describe('App', () => {
     await pick(null)
     await screen.findByText(new RegExp(first))
     expect(transcript().querySelector('[data-search-match]')).toBeNull()
+  })
+
+  it.each([
+    ['Separate PR for the retry logic', /Separate PR for the retry logic/, 'Tasks'],
+    ['published sites', /Find published sites/, 'Sites'],
+  ])('guards the Search destination for %s while an Agents edit is unsaved', async (query, result, destination) => {
+    const bridge = createFixtureBridge(withAgentPreview(sampleSeed(), 'tickets'))
+    render(<App bridge={bridge} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage Product maintenance' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Unsaved name' } })
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Search' }), { target: { value: query } })
+    fireEvent.click(await screen.findByRole('option', { name: result }))
+
+    const confirm = screen.getByRole('dialog', { name: 'Discard changes?' })
+    expect(await bridge.settings.get('ui.selected')).toBe('agents')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByRole('heading', { name: destination })).toBeVisible()
   })
 
   it('keeps one decorative sky on Home and pauses it behind Settings or a hidden window', async () => {

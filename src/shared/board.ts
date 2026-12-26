@@ -1,3 +1,4 @@
+import { orbitUrl } from './orbitLinks'
 import { familyOpens, liftWorking, rowTitle, sessionFamilies, waitingMember } from './outside'
 import type { BoardColumn, Placement, SessionFamily } from './outside'
 import { PROVIDER_TRAITS } from './providerTraits'
@@ -43,6 +44,11 @@ export function parseCardKey(key: string): CardKey | null {
   if (prefix === 'group') return { kind: 'group', groupId: rest }
   if (prefix === 'run') return { kind: 'run', runId: rest }
   return isProvider(prefix) ? { kind: 'session', provider: prefix, nativeRef: rest } : null
+}
+
+export function rowUrl(row: Pick<OutsideRow, 'cardKey'>): string | null {
+  const key = parseCardKey(row.cardKey)
+  return key?.kind === 'session' ? orbitUrl({ kind: 'session', provider: key.provider, ref: key.nativeRef }) : null
 }
 
 /** A key that can name a session card (groupable): `<provider>:…` or `run:…`. */

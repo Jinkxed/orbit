@@ -126,8 +126,10 @@ const grew = (shown: KeptWorktree, now: KeptWorktree): boolean =>
 export interface OrbitHooks {
   /** An explicit visit dismisses Settings. Restoring a view or filing a held reply preserves it. */
   onVisit?(): void
-  /** A Settings page was asked for (Release notes, from the menu bar; the page a sending notice names), by its section. */
   onObject?(url: string): void
+  /** Lets the shell guard a session link before the visit is committed. */
+  onSessionLink?(visit: () => void): void
+  /** A Settings page was asked for (Release notes, from the menu bar; the page a sending notice names), by its section. */
   onSettings?(section: string): void
 }
 
@@ -602,9 +604,6 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
 
   // An orbit:// link shows its session's thread. Main holds the newest link until it is taken: taken once the first load
   // is in, so the stored selection that load applies cannot replace the link's, and again each time a link arrives.
-  // selectLatest keeps that to one take per load rather than one per selection change.
-  const selectLatest = useRef(select)
-  selectLatest.current = select
   useEffect(() => {
     if (!ready) return
     const take = (): void =>
@@ -623,13 +622,15 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
         }
         const ref = sessionFromKey(key)
         if (ref) {
-          await selectLatest.current(sessionView(ref))
+          const visit = () => select(sessionView(ref))
+          if (hooksLatest.current.onSessionLink) hooksLatest.current.onSessionLink(visit)
+          else await visit()
         } else console.warn(`[orbit] ignored a link to ${key}: not a session key`)
       })
     const off = bridge.onNavigate(take)
     take()
     return off
-  }, [ready, bridge, act])
+  }, [ready, bridge, act, select])
 
   const consumeIntent = useCallback(() => setIntent(null), [])
 

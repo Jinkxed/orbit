@@ -50,6 +50,7 @@ describe('parseSitesPage', () => {
         item({ id: 'b', current_live_url: 'https://evil.example/' }),
         item({ id: 'c', current_live_url: null, current_preview_url: 'https://c.team.chatgpt.site' }),
         item({ id: 'd', current_live_url: 'https://d.team.chatgpt.site', title: '' }),
+        item({ id: 'invalid\u0000id' }),
       ]),
     )
     expect(sites.map((s) => [s.id, s.title, s.url])).toEqual([['d', 'quarterly-review', 'https://d.team.chatgpt.site/']])
@@ -200,6 +201,18 @@ describe('chatgptSitesReader', () => {
     expect(await recovering.refresh!()).toEqual({ changed: true, ok: true })
     expect((await recovering.read()).map((s) => s.title)).toEqual(['Quarterly review'])
     await expect(failing.read()).rejects.toThrow(/^codex app-server exited \(code 1\)$/)
+  })
+
+  it('clears the edit index if Codex stops being available', async () => {
+    const codexBinary = vi.fn().mockResolvedValueOnce('/fixture/codex').mockRejectedValueOnce(new Error('Codex unavailable'))
+    const fetch = vi.fn(async () => [site()])
+    const reader = chatgptSitesReader({ codexBinary, fetch, sessionOf })
+    await reader.refresh!()
+    expect(reader.edits?.siteKeys('thread-1')).toEqual(['chatgpt-sites:appgprj_1'])
+    expect(await reader.refresh!()).toEqual({ changed: true, ok: false })
+    expect(reader.edits?.siteKeys('thread-1')).toEqual([])
+    expect(reader.edits?.threadOf('chatgpt-sites:appgprj_1')).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 
   it('joins a fetch under way, and a forced refresh stops it and starts another', async () => {

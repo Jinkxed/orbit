@@ -65,6 +65,7 @@ export type ChangeEvent =
   /** Named outside rows stay on that list. Structural changes refresh both unless paired with a sessions event.
    * listOnly updates the lists without invalidating a transcript (e.g. a separate thread event covers it). */
   | { kind: 'outside'; outsideIds?: string[]; sourcesChanged?: boolean; pairedWithSessions?: true; listOnly?: true }
+  | { kind: 'sessionLinksMoved'; previous: string; replacement: string; neighbors: string[] }
   | { kind: 'reminders'; ids: string[] }
   | { kind: 'todos' }
   | { kind: 'foryou' }
@@ -102,7 +103,7 @@ export type ChangeEvent =
   /** The run's composer requests changed: its managed agent request or the side session starts it proposed. */
   | { kind: 'managed-request'; runId: string }
   /** A published site changed (a session published or updated one, a ChatGPT Sites fetch); sites.list() reads them. */
-  | { kind: 'sites' }
+  | { kind: 'sites'; accountChanged?: true }
   /** The local Sites layout changed. Group edits leave the Pins menu alone. */
   | { kind: 'siteGroups'; pinKey?: string }
   /** A provider's phone connection changed (remote control turned on or off, connected, lost); remoteControl.status() reads it. */

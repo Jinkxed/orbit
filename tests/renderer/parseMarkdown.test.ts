@@ -137,10 +137,26 @@ describe('parseInline', () => {
     expect(parseInline('[https://ex.com/a](https://ex.com/a)')).toEqual([
       { t: 'link', href: 'https://ex.com/a', c: [{ t: 'text', v: 'https://ex.com/a' }] },
     ])
+    expect(parseInline('_https://ex.com/guide_')).toEqual([
+      { t: 'em', c: [{ t: 'link', href: 'https://ex.com/guide', c: [{ t: 'text', v: 'https://ex.com/guide' }] }] },
+    ])
     expect(parseInline('(docs at https://ex.com/guide.)')).toEqual([
       { t: 'text', v: '(docs at ' },
       { t: 'link', href: 'https://ex.com/guide', c: [{ t: 'text', v: 'https://ex.com/guide' }] },
       { t: 'text', v: '.)' },
+    ])
+  })
+
+  it.each([
+    'https://ex.com/guide_',
+    'file:///Users/example/notes_',
+    'orbit://session/claude/session_',
+    'orbit://meeting/local-meeting__',
+  ])('keeps trailing underscores in the bare link %s', (href) => {
+    const link = { t: 'link', href, c: [{ t: 'text', v: href }] }
+    expect(parseInline(href)).toEqual([link])
+    expect(parseInline('(See ' + href + '.)')).toEqual([
+      { t: 'text', v: '(See ' }, link, { t: 'text', v: '.)' },
     ])
   })
 

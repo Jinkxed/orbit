@@ -19,9 +19,10 @@ import { allPages } from '../providers/codex/pages'
 import { openAppServer, type Rpc, type SpawnAppServer, startEphemeralThread } from '../providers/codex/appServer'
 import { resultText } from './mcp/types'
 import { savedList, type SiteStore } from './saved'
-import { type RefreshResult, type SessionOf, type SiteReader, STOPPED } from './types'
+import { type RefreshResult, type SessionOf, type SiteEdits, type SiteReader, STOPPED } from './types'
 
 const SOURCE: SiteSourceId = 'chatgpt-sites'
+const siteKey = (id: string): string => `${SOURCE}:${id}`
 
 /** Where Codex serves its apps (connectors) as MCP tools, and the Sites connector's list tool on it. */
 export const CODEX_APPS_SERVER = 'codex_apps'
@@ -61,7 +62,7 @@ function toSite(v: unknown): ChatgptSite | null {
   if (!isRecord(v)) return null
   const id = trimmedText(v.id)
   const url = siteUrl(v.current_live_url)
-  if (!id || !url) return null
+  if (!id || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(id) || !url) return null
   const updated = typeof v.updated_at === 'string' ? Date.parse(v.updated_at) : NaN
   const context = isRecord(v.latest_edit_context) ? v.latest_edit_context : null
   return {
@@ -154,6 +155,23 @@ export const parseSavedChatgptSites = (raw: unknown): ChatgptSite[] | null => sa
 /** What the last fetch found: the Sites (none when Codex has no Sites connector), or why there are none. */
 type Fetched = { sites: ChatgptSite[] } | { error: string }
 
+/** Build both directions once per current snapshot. Use the last item when a site ID repeats. */
+function editIndex(sites: ChatgptSite[]): SiteEdits {
+  const bySite = new Map(sites.map((s) => [siteKey(s.id), s]))
+  const byThread = new Map<string, string[]>()
+  for (const [key, { threadId: thread }] of bySite) {
+    if (!thread) continue
+    const keys = byThread.get(thread)
+    if (keys) keys.push(key)
+    else byThread.set(thread, [key])
+  }
+  return {
+    siteKeys: (threadId) => byThread.get(threadId) ?? [],
+    titleOf: (key) => bySite.get(key)?.title ?? null,
+    threadOf: (key) => bySite.get(key)?.threadId ?? null,
+  }
+}
+
 export interface ChatgptSitesDeps {
   /** The Codex binary Orbit uses (the ChatGPT app's), or null when it is not installed. */
   codexBinary: () => Promise<string | null>
@@ -177,15 +195,21 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
   const now = deps.now ?? Date.now
   const saved = deps.store?.load() ?? null
   let last: Fetched | null = saved && { sites: saved.value }
+  // Saved titles are available offline. A timestamp cannot verify who is signed in on a new launch.
+  let edits = saved ? editIndex(saved.value) : null
+  let verified = false
+  let account = 0
+  let reset = false
   /** The last Sites a fetch found (or the saved copy's): a failed fetch keeps them saved, with no fetch time. */
   let good = saved?.value ?? null
 
   async function fetchOnce(signal: AbortSignal): Promise<RefreshResult> {
+    const started = account
     const before = JSON.stringify(last)
-    const bin = await deps.codexBinary()
-    if (signal.aborted) return STOPPED
     let found: Fetched
     try {
+      const bin = await deps.codexBinary()
+      if (signal.aborted) return STOPPED
       found = { sites: bin ? ((await fetchSites(bin, signal)) ?? []) : [] }
     } catch (err) {
       // The tab says which source could not be read; the message says why.
@@ -193,23 +217,47 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
     }
     // Stopped by the quit or a forced refresh, even one that finished as it was stopped: the newer fetch, if any,
     // answers, and this one neither writes what it found nor counts as fresh.
-    if (signal.aborted) return STOPPED
+    if (signal.aborted || account !== started) return STOPPED
     last = found
-    // A failed fetch is no fresh one on the next launch either: the last Sites found stay saved, without a time.
-    if ('sites' in found) good = found.sites
-    if (good) deps.store?.save({ value: good, fetchedAt: 'sites' in found ? now() : null })
-    return { changed: JSON.stringify(last) !== before, ok: !('error' in last) }
+    const changed = JSON.stringify(last) !== before
+    if ('sites' in found) {
+      const gainedEdits = !verified && found.sites.length > 0
+      verified = true
+      if (changed || !edits) edits = editIndex(found.sites)
+      good = found.sites
+      deps.store?.save({ value: good, fetchedAt: now() })
+      return { changed: changed || gainedEdits, ok: true }
+    }
+    // Keep the last successful listing on disk, marked stale, and stop answering relationship reads from it.
+    verified = false
+    edits = null
+    if (good) deps.store?.save({ value: good, fetchedAt: null })
+    return { changed, ok: false }
   }
 
   const fetches = latestFetch(fetchOnce, STOPPED)
   return {
     id: SOURCE,
+    edits: {
+      titleOf: (key) => edits?.titleOf(key) ?? null,
+      siteKeys: (threadId) => verified ? edits?.siteKeys(threadId) ?? [] : [],
+      threadOf: (key) => verified ? edits?.threadOf(key) ?? null : null,
+    },
+    accountChanged() {
+      account++
+      reset = true
+      verified = false
+      edits = null
+      good = null
+      last = null
+      deps.store?.save({ value: [], fetchedAt: null })
+    },
     async read(mode) {
       if (!last) return []
       if ('error' in last) throw new Error(last.error)
       return last.sites.map(
         (s): Site => ({
-          key: `${SOURCE}:${s.id}`,
+          key: siteKey(s.id),
           source: SOURCE,
           provider: 'codex',
           title: s.title,
@@ -220,7 +268,11 @@ export function chatgptSitesReader(deps: ChatgptSitesDeps): SiteReader {
       )
     },
     savedAt: saved?.fetchedAt ?? null,
-    refresh: (force) => fetches.refresh(force),
+    refresh(force) {
+      const replace = reset || force
+      reset = false
+      return fetches.refresh(replace)
+    },
     dispose: () => fetches.dispose(),
   }
 }

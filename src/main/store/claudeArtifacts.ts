@@ -54,7 +54,7 @@ export function recordArtifacts(db: DatabaseSync, finds: ArtifactFinds): boolean
 }
 
 /** Which artifacts are listed, and as what. */
-const LISTED = 'published_at IS NOT NULL AND (deleted_at IS NULL OR deleted_at < published_at)'
+export const LISTED = 'published_at IS NOT NULL AND (deleted_at IS NULL OR deleted_at < published_at)'
 
 /** How `urls` list now (those listed, with what a row shows), to tell whether a record's finds changed the tab. */
 const listed = (db: DatabaseSync, urls: string[]): unknown[] =>
