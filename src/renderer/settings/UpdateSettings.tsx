@@ -12,7 +12,7 @@ import styles from './Settings.module.css'
  */
 const statusLine = (state: UpdateState, checked: boolean): string | null => {
   const parts = [
-    state.ready !== null && `Orbit ${state.ready} is ready. Restart to install it.`,
+    state.ready !== null && `Orbit ${state.ready} is ready. Restart checks for a newer version before installing.`,
     state.downloading !== null && `Downloading Orbit ${state.downloading}.`,
   ].filter(Boolean)
   if (parts.length > 0) return parts.join(' ')

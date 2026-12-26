@@ -61,7 +61,7 @@ export function providerFeatures(
     { name: 'Answer approvals and questions', support: { ...both, copilot: 'Approvals and supported forms', gemini: 'Approvals, Allow or Deny only' } },
     { name: 'Approvals for sessions started outside Orbit', support: { claude: 'Yes', codex: 'After a one-time trust step', copilot: 'No', gemini: 'No' } },
     {
-      name: 'Reach sessions from your phone (off until you turn it on)',
+      name: 'Remote control in the provider’s phone app (off by default)',
       support: { claude: 'Yes, in the Claude app', codex: "Yes, in the ChatGPT app, when the ChatGPT app's Control this Mac is off", copilot: 'No', gemini: 'No' },
     },
     { name: 'Sessions from other apps on the board', support: { ...both, copilot: 'No', gemini: 'No' } },

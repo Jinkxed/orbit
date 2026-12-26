@@ -27,7 +27,7 @@ describe('UpdateSettings', () => {
     fireEvent.click(checkButton())
     expect(await screen.findByRole('status')).toHaveTextContent('Downloading Orbit 0.1.19.')
     act(() => bridge.setUpdate('0.1.19'))
-    expect(screen.getByRole('status')).toHaveTextContent('Orbit 0.1.19 is ready. Restart to install it.')
+    expect(screen.getByRole('status')).toHaveTextContent('Orbit 0.1.19 is ready. Restart checks for a newer version before installing.')
     fireEvent.click(screen.getByRole('button', { name: 'Restart to update' }))
     expect(install).toHaveBeenCalledTimes(1)
   })
@@ -63,7 +63,7 @@ describe('UpdateSettings', () => {
     render(<UpdateSettings bridge={bridge} onInstall={noInstall} />)
     await screen.findByRole('button', { name: 'Restart to update' })
     await act(async () => void (await bridge.updates.check()))
-    expect(screen.getByRole('status')).toHaveTextContent('Orbit 0.1.19 is ready. Restart to install it. Downloading Orbit 0.1.20.')
+    expect(screen.getByRole('status')).toHaveTextContent('Orbit 0.1.19 is ready. Restart checks for a newer version before installing. Downloading Orbit 0.1.20.')
   })
 
   it('a check that fails after one that answered no longer says Orbit is up to date', async () => {

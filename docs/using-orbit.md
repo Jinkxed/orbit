@@ -1,21 +1,24 @@
 # Using Orbit
 
-See the [README](../README.md#install) for installation and the [feature table](https://section4-ed.github.io/orbit/features.html#supported) for provider support.
+See the [README](../README.md#install) for installation and the [feature table](provider-support.md) for provider support.
 
 ## Start and find work
 
-- First-run setup can install Claude Code, Codex via the ChatGPT app, and Google's Antigravity CLI for Gemini. Choose which installed agents to use and the default for new sessions. Choose a model and effort, review how Orbit works, confirm your schedule, then set up navigation and appearance. You can change these later in Settings.
-- Open [Plan](plan.md) to work through a meeting day with the same session attention states as Home. Use **Linked work** on an item to copy its Orbit link or connect it to another item.
-- Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To change the starting model and effort, open **Settings › Providers › Default model**.
-- To give a session access to more than one project folder, use **+ › Add folder** or type `@` followed by the folder path. Use `@` to find files across the session's folders. Added folders appear as chips in the prompt box and can be removed from there.
+- First-run setup needs at least one installed Mac provider. Choose a default among Claude Code, Codex via the ChatGPT app, Gemini via Google's Antigravity CLI and [GitHub Copilot CLI](copilot.md). See [Requirements](../README.md#requirements) for installation and sign-in. Choose a model and effort, review how Orbit works, confirm your schedule, then set up navigation and appearance. You can change these later in Settings.
+- Open [Plan](plan.md) to work through a meeting day with the same session attention states as Home. Use [**Linked work**](linked-work.md) to copy an Orbit link or connect related sessions, tasks and sites. On Home, choose **Tasks** in the **Previous work** drawer to see due and open follow-ups. Expand **Agent backlog** or **Checks** to open or close those items from Home too.
+- Start from Home with the model and project folder you want. Choose **Scratch** for work without a project folder. To resume a saved session, open its card or find it in Search, then reply in its thread. To change the starting model and effort, open **Settings › Providers › Default model**.
+- With Claude, Codex or Gemini, use **+ › Add folder** or type `@` followed by a folder path to add another project folder. Use `@` to find files across the session's folders. Remove added folders using their prompt-box chips. Copilot uses one folder.
+- Type `/` in the composer to see commands and skills available for the selected provider and folder. Follow the menu’s placement rules. [Copilot](copilot.md#interactive-sessions) uses its live CLI command list.
 - To attach a copied image, click **Paste image** when the clipboard contains one. Use **+ › Paste last screenshot** to attach the latest macOS screenshot saved to your Desktop.
-- Press **⌘K** or click the magnifying glass in the top bar to find sessions, tasks, sites and agents. Click a result heading to search just that category, or start with the search icon on Tasks or Agents. Use the arrow keys and Return to open a result. Press Escape to close search.
+- Press **⌘K** or click the magnifying glass in the top bar to find sessions, tasks, sites and agents. Click a result heading to search just that category, or start with the search icon on Tasks or Agents. Use the arrow keys and Return to open a result. Search can also show matching excerpts from recorded prompts and replies. Open an excerpt to jump to its message. Press Escape to close search.
 - Search from the session panel to find the parent, its side sessions and the subagents listed there. Click the folder name under a session title to find sessions with the same primary folder. Remove the scope with **×** or choose **Search all of Orbit** to keep your query and look everywhere.
-- On a session card, use **⋮** to rename the session or open it in its provider’s app when available. Once the session has a provider ID, the menu also offers **Copy session link** and **Linked work**. The provider mark before the folder shows the estimated cost on hover when usage is available.
+- On a session card, use **⋮** to rename the session or open it in its provider’s app when available. Once the session has a provider ID, the menu also offers **Copy session link** and **Linked work**. Hover over the provider mark to see a cost estimate when pricing is available. For Copilot, check the composer for reported usage.
 - Use the provider filter above the board to narrow the cards. Pins stay out of Previous work, and a pinned side session opens its own thread from Home.
 - In **Settings › General**, choose text or icons independently for the top and left navigation. Drag the right edge of the left sidebar to resize it, or collapse it to icons.
 
-Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag pins to reorder them or right-click one to move or unpin it.
+Choose **Appearance** to change colors, text and conversation style. Switch between **Chat**, **Shell** and **Trace**, or turn off message timestamps.
+
+Click **Pins** at the far left or press **⌘P** to open your pins. The badge counts pins that need your attention. Use the arrow keys and Return to open a pin. Drag session pins to reorder them or right-click for session pin actions. To add a site shortcut here, use the pin beside a site in **Sites**. It also appears under **Sites → Pinned**. Right-click the site in Pins to unpin it.
 
 The breadcrumb shows your path from Home or a shift brief to the session you’re reading. Click any earlier name to return there. The panel on the right lets you search and switch between side sessions and inspect Claude and Codex subagents. Subagent conversations are read-only. Click the parent session in the breadcrumb to return to your draft. When you collapse the panel, the parent session’s status icon stays first, followed by its side sessions. Hover over an icon or focus it with Tab to see the task and its status. Click it or press Return to switch without expanding the panel.
 
@@ -31,7 +34,7 @@ In **Agents**, switch between **Overview**, **Templates** and **ROI**. Open an a
 
 To import an agent, paste its exported JSON by itself into the Agents composer and press Enter. Review the definition locally and choose **Save draft** to keep it. This does not start an interview or enable a schedule.
 
-For a recurring report, open **Agents › Templates**. Choose a starting point, edit the instructions and specify which sources the agent may use. **Install as draft** creates a separate copy each time. Review its project, model and permissions before approving a revision. If you set a schedule, approval enables it by default.
+For a recurring report, see [Agent templates](agents-portfolio.md#agent-templates) for choosing a starting point, setting its scope and reviewing the schedule before approval.
 
 To compare reports, keep the same managed conversation. The first check, or a check after detaching or changing the model or project folder, may have no previous report. Start with a dated baseline when the earlier evidence is missing.
 
@@ -43,11 +46,11 @@ Install [Orbit for iPhone from the App Store](https://apps.apple.com/us/app/orbi
 2. On your iPhone, open Orbit and tap **Scan QR code**. Scan the code displayed on your Mac.
 3. Enter the six digits shown on your iPhone on the Mac and choose **Allow access**. Unlock Orbit on your iPhone to open Home.
 
-Home shows eligible single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. Open a card to read, listen to or reply to a conversation, or start an Auto session in an eligible project or Scratch. For pinning, Work and supported session controls, choose **Enable controls** in **Settings → Mobile** on the Mac. Work shows shift results and lets you capture tasks or run eligible agents you’ve already approved on the Mac. You can also share a single eligible Claude session from **Orbit for iPhone** in the Mac menu bar.
+Home shows eligible single-folder Auto sessions started in Orbit with Claude, Codex and Gemini. Open a card to read, listen to or reply to a conversation, or start an Auto session in an eligible project or Scratch. On supported versions, choose **Enable controls** in **Settings → Mobile** on the Mac for pinning, Work and additional session controls. Work shows tasks and shift results. Where the separate **Agents** tab is available, it shows saved agents and lets you run eligible ones already approved on the Mac. If you use App Store version 1.0.1, follow the controls your build shows. The [iPhone guide](../tests/main/mobile/README.md#additional-home-features) also covers newer builds. You can also share a single eligible Claude session from **Orbit for iPhone** in the Mac menu bar.
 
-With the latest versions and controls enabled (including **Enable Work** if offered), tap the checkmark on a session card or open **Session details** to mark it done or reopen it. You can finish a parent alone or include its available side sessions. Linked checks follow the change. Running sessions keep working.
+If both versions support finishing sessions and controls are enabled (including **Enable Work** if offered), tap the checkmark on a session card or open **Session details** to mark it done or reopen it. You can finish a parent alone or include its available side sessions. Linked checks follow the change. Running sessions keep working.
 
-If a saved pairing is temporarily offline, check that your Mac is awake and online, then try **Reconnect**. If the iPhone loses its saved pairing, for example after switching from an older development build, choose **Settings → Mobile → Revoke access** on the Mac before pairing again. If Orbit still shows a saved Mac on your iPhone, clear it with **Settings → Forget Mac**. Revoking blocks the old pairing and clears its delivery records for mobile sends and session starts. Session history and project files stay on the Mac. Check the Mac for the result of an unconfirmed send or start before submitting it again.
+On builds with automatic reconnect, Orbit tries the saved pairing when you open or return to the app and may ask you to unlock. If it stays offline, check that your Mac is awake and online, then tap **Reconnect**. **Forget Mac** clears the phone’s pairing, local drafts and pending delivery state. See [Reconnect or replace a pairing](../tests/main/mobile/README.md#reconnect-or-replace-a-pairing) before pairing again or retrying an unconfirmed action.
 
 ## Share a Codex session with a terminal
 
@@ -69,7 +72,7 @@ Programs that report activity using OSC 7501 in an Orbit terminal or command can
 
 ## Approve requests and see alerts
 
-Use **Approve?** on a card in **Needs you** to approve a pending request. Open the thread to review the full request, deny it or answer a question. See the [provider table](https://section4-ed.github.io/orbit/features.html#supported) for approvals in sessions started outside Orbit.
+Use **Approve?** on a card in **Needs you** to approve a pending request. Open the thread to review the full request, deny it or answer a question. Outside Orbit, supported tool approvals can appear through the Claude Code and Codex hooks. Codex requires one-time trust in **Codex Settings → Hooks**. Answer Claude questions and plans in the originating app. Gemini and Copilot outside-session approvals stay in their CLI. See the [provider table](provider-support.md).
 
 In Codex sessions and shifts, **Auto** uses Codex's workspace sandbox and automatic review. If Codex still needs your decision, Orbit shows an approval card. Open the thread to see the action details Codex supplies and allow or deny the connector action once. When Codex performs its own automatic review, the thread shows a notice with the outcome and any reason Codex provides. Tool-free housekeeping uses read-only permissions.
 
@@ -79,7 +82,7 @@ Ask in a conversation, “Remind me Monday to review this.” A date alone means
 
 The reminder appears once in the bell and, if allowed, on your desktop. Click either to open the conversation. If the Mac sleeps or Orbit quits, it catches up on wake or next launch. Delivery runs locally without calling a model.
 
-In the Mac app, ask a session to check for Orbit updates. Orbit downloads an available release in the background. Once it’s ready, ask to restart when idle and confirm the version in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
+Use **Settings → General → Check for updates** to recheck the Mac app manually. Orbit downloads an available release in the background. The manual **Restart to update** button checks for a newer release before installing. You can also ask a session to check for updates, then ask to restart into the staged version when idle and confirm the request in Orbit. Orbit waits for active work to finish and for open terminals in Orbit to exit. Switching back to Orbit while it waits cancels the pending restart. After Orbit reopens, ask which version is running to verify the update.
 
 ## Choose how Orbit works
 
@@ -137,15 +140,15 @@ See [the plugin guide](plugins.md) for packaging and approval details.
 
 ## Manage an agent in another project
 
-You can ask the current session to create, update or move a managed agent for another project. Orbit can use the folder implied by the task. If several projects match, give the folder path. Check the full project path in **Review request** before confirming. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The session making the request keeps its own folder permissions and only sees run history from its own project.
+From a started Mac session with managed-agent tools, ask to create, update or move an agent for another project. This works with housekeeping off. Name the project or give its folder path if the name is ambiguous. For a proposal, check the full path and settings in **Review request** before confirming. An explicit request can authorize the change directly. Moving an agent keeps its schedule and model settings unless you change them. Its next run starts a fresh conversation. The requesting session keeps its original folder permissions and can see run history only in its own project. See [managed agent actions](managed-session-actions.md) for review rules.
 
 ## Edit a managed agent
 
-In **Agents**, choose **Manage** on an agent card. The instructions fill the available height. Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
+In **Agents**, choose **Manage agent** on an agent card. The instructions fill the available height. Save a draft to create a revision and pause scheduled runs. Choose **Edit** beside **Run settings** for the project, model or reasoning effort. Select the schedule time to change when the agent runs.
 
 For a new draft, choose the workspace and model, then a schedule. Leave the time blank for manual runs. **Review changes** shows the settings before you approve them. Approving a new revision or changing the timing turns the schedule on by default. Clear **Enable schedule on approval** to leave it paused. Choose **Run now** for a single run.
 
-Select a recent run to see its details, or **View all** for the available history. A completed turn means the agent finished responding. Open its session to check the result.
+Select a recent run to see its details, or **View all** for the available history. Use [run history](agents-portfolio.md#check-a-run) to distinguish dispatch, completion and a verified result.
 
 ## Archive a managed agent
 
@@ -159,7 +162,7 @@ Changing the model or effort starts a new session on the next run. Changing only
 
 ## Delegate and finish a session
 
-Use **Settings › Delegation** to choose a default and allow individual models to lead, execute or review. The prompt box's **Delegation** menu lets you override the mode for an eligible session.
+With Claude, Codex or Gemini, use **Settings › Delegation** to choose a default and allow individual models to lead, execute or review. Copilot supports fresh manual children. Forking is unavailable when either the parent or child uses Copilot. The prompt box's **Delegation** menu lets you override the mode for an eligible session.
 
 | Mode | What the lead is asked to do |
 | --- | --- |
@@ -168,7 +171,7 @@ Use **Settings › Delegation** to choose a default and allow individual models 
 | Balanced | Do the main work and run independent tasks in parallel when that improves quality, saves time or lowers total cost. Ask for a separate review when useful or required. |
 | Economy | Give most of the work, including fixes, to a lower-cost worker and verify the result. |
 
-The lead decides when to delegate. Sharing context and checking results uses tokens, so even Economy can cost more for a small task. Workers inherit the lead's permissions. If cross-provider delegation is enabled, workers on other providers can receive task prompts and project data.
+The lead decides when to delegate. Sharing context and checking results uses tokens, so even Economy can cost more for a small task. Workers inherit the lead's permissions. If cross-provider delegation is enabled, workers on other providers can receive task prompts and project data. The default limits are 10 workers per request, 5 at once and 3 follow-ups per worker. Adjust them in **Settings › Delegation**.
 
 You can ask an Orbit session on your Mac to open a child on another provider in a different folder, including a subfolder of the current project. For example, “Have an Astra child review the export tests in Field Notes.” Start a new turn with the request. Use a folder name from your session history or give its path if the name is ambiguous. In Auto, Orbit uses your selected housekeeping provider to identify the agent and project named in the composer request, then checks them against the proposed launch. Once verified, the child opens without an extra click, inherits the parent’s permission profile and can receive follow-ups from that parent in the approved folder. If housekeeping is off or Orbit cannot verify the request, use **+** in the parent thread to start the child in the chosen project.
 
@@ -184,7 +187,7 @@ Side sessions stay under their parent card and have their own done checks. Use t
 
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
 
-Use **Add to a shift** from a prompt box to queue project work for Night shift. Pick a folder for the work. In **Shifts**, queue individual tasks, organize them into groups and start a group by hand. Set Night shift's days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
+Use **Add to a shift** from a prompt box to queue work for Night shift with Claude, Codex or Gemini. Pick a project folder. In **Shifts**, queue tasks, organize them into groups and start a group by hand. Scheduled Night shift starts are opt-in. Enable them in setup or choose days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
 
 Night shift uses your default model unless you choose one for the shift or the individual task. Each task gets its own conversation. Shifts use **Settings › Delegation** when work starts. An explicit delegation choice in the prompt box or source session travels with the queued task. The selected model needs the **Lead** role to delegate.
 
@@ -193,11 +196,15 @@ If a check fails, Orbit gives the lead one repair turn. The lead asks the origin
 - **ChatGPT** tasks, including those using Astra, automatically share one local connection to Codex.
 - **Claude Code** keeps a separate process running for each active task. After 10 minutes of inactivity, Orbit can stop the process and resume the conversation on your next message.
 
-If your folder is in a Git repository and the current checkout has a commit, each task runs in a separate worktree on its own local branch. Otherwise, tasks work directly in the folder you chose.
+If the checkout has a current Git commit, each task runs in a separate worktree on its own local branch. In a non-Git folder or a repository with no commit yet, the task edits the chosen folder directly. Other Git errors stop the task start.
 
 Open the shift's morning brief to see requests that need you, failed checks and completed work. Starting a week after the shift finishes, Orbit can remove idle worktrees and check logs. Before removing a worktree, Orbit commits changes to tracked files and adds new files that Git doesn't ignore. It keeps the branch while it holds the only copy of the work.
 
-## Read the agent hours ratio
+## Read usage, charges and active hours
+
+The usage meter shows provider-reported account quota and resets when available. An account-wide allowance can include activity outside Orbit. Session usage describes the conversation. API-priced session costs are estimates, and [Copilot](copilot.md#usage) shows only the tokens and native charges the CLI reports. For Codex on OpenRouter, **Settings › Providers** shows actual spend for your OpenRouter key. The agent-hours ratio measures active time against your work schedule.
+
+### Read the agent hours ratio
 
 **Agent-to-human ratio = total active agent hours ÷ scheduled human hours for the same period.** An agent hour is one distinct session working for one hour. Human hours represent scheduled capacity. The ratio measures parallel activity and does not measure time saved or productivity.
 
@@ -215,6 +222,4 @@ Confirm your schedule during setup or in **Settings › Shifts & schedule › Wo
 
 Hover over the ratio or open **Settings › Shifts & schedule** to compare this week so far with the full previous week. Both use your current schedule. The percentage compares the two ratios when both are available, records are complete and last week’s ratio is above zero.
 
-For [Copilot](copilot.md#usage), hover over the usage corner for account limits or the session’s usage in the composer for tokens and native charges. Orbit shows only figures the CLI reports.
-
-Session costs at API prices are estimates. To run Codex on OpenRouter's Auto or Auto Code, add a key in **Settings › Providers** and choose the model in the prompt box. Codex still needs your ChatGPT sign-in. The OpenRouter section shows actual spend for that key.
+See [OpenRouter setup](../README.md#requirements) for the Auto and Auto Code models.

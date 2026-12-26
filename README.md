@@ -10,13 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="https://section4-ed.github.io/orbit/"><strong>Website</strong></a> ·
   <a href="https://github.com/section4-ed/orbit/releases/latest/download/Orbit.dmg"><strong>Download for Mac</strong></a> ·
   <a href="https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180"><strong>Get Orbit for iPhone</strong></a> ·
-  <a href="https://section4-ed.github.io/orbit/features.html">Features</a> ·
+  <a href="docs/provider-support.md">Provider comparison</a> ·
   <a href="docs/using-orbit.md">User guide</a> ·
-  <a href="https://section4-ed.github.io/orbit/themes.html">Themes</a> ·
-  <a href="https://section4-ed.github.io/orbit/#privacy">Privacy and security</a>
+  <a href="docs/plan.md">Plan</a> ·
+  <a href="docs/privacy.md">Privacy and security</a>
 </p>
 
 <p align="center">
@@ -27,30 +26,26 @@
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/site/media/board-light.png">
-  <img alt="Orbit's board: sessions from Claude, Codex and Gemini in four columns, Previous work, Recent and Idle, Working, and Needs you, with three sessions from different projects grouped as Pricing launch" src="docs/site/media/board-dark.png">
+  <img alt="Orbit’s Home board with Previous work folded, the Pricing launch group in Recent, and sessions in Working and Needs you" src="docs/site/media/board-dark.png">
 </picture>
 
 ## What it is
 
-Orbit puts Claude Code, Codex, Gemini and Copilot sessions on one board, sorted by what it needs from you (an approval, a
-question, or nothing yet), and lets you answer, continue or start work in any of the three from the same window. It runs
-the official `claude`, `codex` and `agy` tools signed in to your own accounts, so there are no API keys, no new account
-and no Orbit server, and each session stays where its own tool saves it.
+Orbit puts Claude Code, Codex, Gemini and GitHub Copilot sessions on one board, sorted by what needs your attention.
+Start or resume work with any of the four Mac providers. Orbit runs their local tools under your existing sign-ins
+and keeps session history where each tool saves it. [Copilot](docs/copilot.md) runs interactive sessions in one
+folder with Manual permissions and uses the tools and connectors configured in its CLI.
 
-Shifts run work while you're away. Queue tasks from any prompt box or the Shifts tab into tonight's Night shift (its time is
-set in Settings) or a group you start by hand; each runs as an ordinary session on the model you pick, in a git worktree
-of its project on a local branch of its own, with an optional check such as your tests. A morning brief lists what needs
-you, what failed its check and what got done. Shifts start while Orbit is running, also with its window closed. A week
-after a shift ends, Orbit removes each task's worktree and check logs; work nobody took is committed onto its branch
-first, and that branch stays until its work is merged.
+Use [Plan](docs/plan.md) to organize a meeting day and [Agents](docs/agents-portfolio.md) to review scheduled work.
+[Shifts](docs/using-orbit.md#organize-tasks-and-run-a-shift) run queued work while Orbit is running, even with its
+window closed. Night shift scheduling is opt-in. You can also start a group by hand. Tasks use separate worktrees
+when Git has a current commit. In a non-Git folder or a repository without a commit, tasks edit the chosen folder directly.
 
 As an experiment, your ChatGPT dot can join the board as one ongoing session. It works through ChatGPT's unpublished
 interface on your Codex sign-in, so it may stop working.
 
-The [website](https://section4-ed.github.io/orbit/) shows Orbit in action and lists [what each agent supports](https://section4-ed.github.io/orbit/features.html#supported).
-The [user guide](docs/using-orbit.md) walks through board approvals, side sessions, delegation, Shifts and usage.
-Browse [themes](https://section4-ed.github.io/orbit/themes.html) to customize the app, or see the
-[release notes](https://github.com/section4-ed/orbit/releases) for individual changes.
+[Compare providers](docs/provider-support.md) or read the [user guide](docs/using-orbit.md) for board approvals, side sessions, delegation, Shifts and usage.
+See the [release notes](https://github.com/section4-ed/orbit/releases) for individual changes.
 
 ## Plugins
 
@@ -70,12 +65,10 @@ to build your own or explore the Linear example in the sibling `orbit-plugins` r
   | Copilot | GitHub Copilot CLI | the first `copilot` on your shell's `PATH`, or `ORBIT_COPILOT_BIN` |
   | Gemini | Google's Antigravity CLI, `agy` | the first `agy` on your shell's `PATH` or in `~/.local/bin` (where Orbit's Install puts it), or `ORBIT_GEMINI_BIN` |
 
-  On first launch Orbit shows which ones it found and can install any that are missing: Claude Code and `agy` from
-  their own installers, the ChatGPT app from OpenAI. Choose the agents to use and a default for new sessions.
+  On first launch, Orbit shows which providers it found. You can install Claude Code and `agy` from their own
+  installers, the ChatGPT app from OpenAI, and the [Copilot CLI](docs/copilot.md) with Homebrew. For Copilot sign-in,
+  run `copilot login` in Terminal. Choose at least one installed provider and a default model for new sessions.
   Setup also lets you review defaults for navigation, sessions, housekeeping and Tasks.
-
-  For [Copilot](docs/copilot.md), use your existing GitHub Copilot CLI sign-in. Orbit can install the CLI with
-  Homebrew. If it asks for sign-in, run `copilot login` in Terminal and retry.
 
   Optionally, an OpenRouter key runs Codex sessions on OpenRouter's Auto and Auto Code models: paste it in
   Settings › Providers (Orbit keeps it in the macOS Keychain) or set `OPENROUTER_API_KEY` in your shell. Codex still
@@ -87,8 +80,9 @@ to build your own or explore the Linear example in the sibling `orbit-plugins` r
 and drag Orbit to Applications. When the copy finishes, open Orbit from Applications.
 
 Orbit updates itself from this repository's releases. It downloads an update in the background and shows a green
-up arrow beside the Settings gear to restart into it. Orbit asks for no permissions up front. macOS asks the first
-time a session needs a protected folder or you dictate.
+up arrow beside the Settings gear. Choose **Settings → General → Check for updates** to check manually.
+**Restart to update** checks for a newer release before installing. macOS asks permission the first time a session
+needs a protected folder or you dictate.
 
 ### Verify your download
 
@@ -113,16 +107,16 @@ Orbit's updater checks before installing.
 
 ## Privacy and security
 
-Orbit has no telemetry, analytics or crash reporting, and no server, account or connectors of its own. Model traffic
-goes through each agent's own tool, under your plan. The website lists
-[every connection Orbit makes and every file it changes](https://section4-ed.github.io/orbit/#privacy). To report a
+Orbit has no telemetry, analytics or crash reporting, and no Orbit account or server. Model traffic goes through
+each agent's own tool, under your plan. Provider connectors and reviewed Orbit plugins have their own access
+controls. Read [what leaves your Mac and how to remove local records](docs/privacy.md). To report a
 vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Orbit for iPhone
 
-[Get Orbit for iPhone on the App Store](https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180). Check eligible Claude, Codex and Gemini sessions, reply by typing or dictation, listen to responses and start Auto sessions in an eligible project or Scratch. With controls enabled on your Mac, you can also pin sessions, review shift results, capture tasks and run eligible agents you’ve already approved.
+[Get Orbit for iPhone on the App Store](https://apps.apple.com/us/app/orbit-ai-workspace/id6849366180). Check eligible Claude, Codex and Gemini sessions, reply by typing or dictation, listen to responses and start Auto sessions in an eligible project or Scratch. Supported versions on both devices add optional controls for pins, shift results, task capture and running eligible agents you’ve already approved.
 
-The companion requires iOS 17 or later and Orbit on an Apple silicon Mac running macOS 26 or later. Keep the Mac awake, connected and running Orbit. On the Mac, open **Settings → Mobile → Pair iPhone** to start QR pairing. For setup or to replace a lost pairing, see [Connect an iPhone](docs/using-orbit.md#connect-an-iphone).
+The companion requires iOS 17 or later and Orbit on an Apple silicon Mac running macOS 26 or later. Keep the Mac awake, connected and running Orbit. On the Mac, open **Settings → Mobile → Pair iPhone** to start QR pairing. See [Connect an iPhone](docs/using-orbit.md#connect-an-iphone) for setup, version requirements and pairing recovery.
 
 ## Build from source
 
@@ -171,5 +165,5 @@ command-line tool, and the website's source (`docs/site`). Bug reports and ideas
 
 ## License
 
-[MIT](LICENSE), copyright 2026 Chad Upton. Orbit isn't affiliated with Anthropic, OpenAI, Google or OpenRouter;
-Claude, Codex, ChatGPT, Gemini and OpenRouter are their trademarks.
+[MIT](LICENSE), copyright 2026 Chad Upton. Orbit isn't affiliated with Anthropic, OpenAI, Google, GitHub or OpenRouter.
+Claude, Codex, ChatGPT, Gemini, GitHub Copilot and OpenRouter are trademarks of their respective owners.

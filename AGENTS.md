@@ -1,7 +1,8 @@
 # Orbit agent guide
 
-Orbit is Chad's macOS Electron app that drives the Claude Code, Codex and Gemini (Antigravity) CLIs, open source
-under the MIT license. This file is the guidance shared by every coding agent that works here.
+Orbit is Chad's MIT-licensed macOS Electron app for Claude Code, Codex, Gemini (Antigravity) and GitHub Copilot CLI
+sessions. See the [user guide](docs/using-orbit.md) and [provider support table](docs/provider-support.md) for
+their scope. This file is the guidance shared by every coding agent that works here.
 
 `main` is the integration branch, and the first entry in `git worktree list` is the main checkout. Its `origin`
 is the public `section4-ed/orbit` on GitHub. There are no PRs and no CI on

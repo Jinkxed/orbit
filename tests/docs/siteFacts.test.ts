@@ -169,6 +169,11 @@ describe('website', () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
     const connections = ['GitHub releases', 'Plugin releases', 'Plugin connector reads', 'Codex Cloud', 'Orbit for iPhone', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'OpenRouter spend', 'Agent installers']
     const egress = block(privacy, '<ul class="egress">', '</ul>')
+    const copy = readFileSync(join(__dirname, '../../docs/privacy.md'), 'utf8')
+    const text = (s: string) => s.replace(/<[^>]+>/g, '').replaceAll('&amp;', '&').replaceAll('&#39;', "'").trim()
+    const entries = [...egress.matchAll(/<strong>(.*?)<\/strong><span>(.*?)<\/span>.*?class="when">.*?<\/span>(.*?)<\/p>/gs)]
+    expect(entries).toHaveLength(connections.length)
+    for (const entry of entries) expect(copy).toContain(`| ${entry.slice(1).map(text).join(' | ')} |`)
     expect(egress).not.toContain('api.linear.app')
     expect([...egress.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(connections)
     for (const fact of ['<code>ORBIT_USAGE=0</code> turns it off', '--disable-telemetry', 'No telemetry.', "Orbit doesn't sandbox agents.", '# orbit-approval-box', '~/.codex/hooks.json', 'Full Disk Access', "run on Claude whichever agent Housekeeping uses, and stop when it's Off", 'allow-list', 'context isolation', 'content security policy', 'locked-down threads', 'Haiku on Claude', 'spctl --assess', 'Settings › Providers › Phone is on for that agent (it starts off)', 'persistent.oaistatic.com', 'openrouter.ai/api/v1/key', 'never at launch or on a timer', '<code>Orbit OpenRouter</code>']) {
@@ -282,8 +287,8 @@ describe('website', () => {
     expect(page('features.html')).toContain(`<p>You need ${required},`)
   })
 
-  it("the README's links into the site name pages and anchors that exist", () => {
-    const readme = readFileSync(join(__dirname, '../../README.md'), 'utf8')
+  it('published URLs in the deployment guide and README name pages and anchors that exist', () => {
+    const readme = ['docs/site-tools/README.md', 'README.md'].map(file => readFileSync(join(__dirname, '../..', file), 'utf8')).join('\n')
     const links = [...readme.matchAll(/https:\/\/section4-ed\.github\.io\/orbit\/([^)"\s]*)/g)].map((m) => m[1]!)
     expect(links.length).toBeGreaterThan(3)
     for (const link of links) {
@@ -291,6 +296,37 @@ describe('website', () => {
       const html = page(file || 'index.html')
       if (anchor) expect(html, link).toContain(`id="${anchor}"`)
     }
+  })
+
+  it('keeps the repository comparison in sync with every bundled provider and feature', () => {
+    const guide = readFileSync(join(__dirname, '../../docs/provider-support.md'), 'utf8')
+    const cells = (line: string) => line.slice(1, -1).split('|').map(cell => cell.trim())
+    const rows = guide.split('\n').filter(line => line.startsWith('|')).map(cells)
+    expect(guide.split('\n').filter(line => line.startsWith('- '))).toEqual(
+      [...EXPERIMENTAL, ...NOT_SUPPORTED].map(item => `- ${item}`),
+    )
+    expect(rows[0]).toEqual(['Feature', ...CLI_PROVIDERS.map(p => PROVIDER_NAME[p])])
+    expect(rows.slice(2)).toEqual(bundledProviderFeatures().map(f => [f.name, ...CLI_PROVIDERS.map(p => f.support[p])]))
+  })
+
+  it('keeps setup, storage, usage and privacy guidance available outside the website', () => {
+    const read = (file: string) => readFileSync(join(__dirname, '../..', file), 'utf8')
+    for (const file of ['README.md', 'docs/using-orbit.md', 'docs/site/index.html', 'docs/site/features.html']) {
+      const copy = read(file)
+      expect(copy).toContain('GitHub Copilot CLI')
+      expect(copy).not.toMatch(/Three providers, one starting point|any of the three|each session would cost at API list prices/i)
+    }
+    const features = page('features.html')
+    for (const text of [features, read('docs/copilot.md')]) {
+      for (const fact of ['copilot --resume=', '~/.copilot/session-state/', 'COPILOT_HOME']) expect(text).toContain(fact)
+    }
+    expect(features).toContain('AI credits or premium requests')
+    expect(features).toContain('Linked work')
+    expect(features).toContain('directly in the folder')
+    expect(read('README.md')).toContain('docs/privacy.md')
+    expect(read('docs/using-orbit.md')).toContain('provider-support.md')
+    expect(read('native/ios/App/MobileViews.swift')).toContain('github.com/section4-ed/orbit/blob/main/docs/privacy.md#privacy-on-iphone')
+    expect(read('docs/privacy.md')).toContain('## Privacy on iPhone')
   })
 
   it("themes.html names every text variable, tool kind, icon and hue, and nothing else", () => {

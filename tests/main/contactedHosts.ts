@@ -20,11 +20,10 @@ export interface ContactedHost {
 
 export const CONTACTED_HOSTS: ContactedHost[] = [
   { host: 'agentclientprotocol.com', for: 'Copilot Agent mode identifier, never requested', content: false },
-  { host: new URL('https://section4-ed.github.io/orbit/#iphone-privacy').hostname, for: 'Privacy policy opened from the iPhone app', content: false },
   { host: 'api.github.com', for: 'Plugin repository and release checks and archive requests', content: false, site: 'api.github.com' },
   { host: 'release-assets.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'release-assets.githubusercontent.com' },
   { host: 'objects.githubusercontent.com', for: 'GitHub plugin release downloads', content: false, site: 'objects.githubusercontent.com' },
-  { host: 'github.com', for: 'Update checks and downloads (the update feed, electron-builder.yml)', content: false, site: 'github.com/section4-ed/orbit' },
+  { host: 'github.com', for: 'Update checks and downloads (electron-builder.yml) and the privacy policy opened on iPhone', content: false, site: 'github.com/section4-ed/orbit' },
   {
     host: 'chatgpt.com',
     for: "The ChatGPT dot's API: finds the dot, reads and sends its messages and Orbit's updates; ChatGPT pages opened in the browser",

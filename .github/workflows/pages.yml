@@ -26,12 +26,21 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      checksums: ${{ steps.checksums.outputs.files }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false # nothing here pushes
+      - id: checksums
+        working-directory: docs/site
+        run: |
+          echo 'files<<EOF' >> "$GITHUB_OUTPUT"
+          sha256sum index.html features.html themes.html site.css theme.js zoom.js media/icon.png \
+            media/plan-*.avif media/full/plan-*.avif media/hero-* >> "$GITHUB_OUTPUT"
+          echo EOF >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs/site
@@ -48,3 +57,24 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Verify the public pages and representative assets match this deployment
+        env:
+          SITE: ${{ steps.deployment.outputs.page_url }}
+          FILES: ${{ needs.build.outputs.checksums }}
+        run: |
+          mkdir -p media/full
+          test -n "$FILES"
+          while read -r checksum file; do
+            route="$file"
+            if [[ "$file" == index.html ]]; then route=""; fi
+            for attempt in 1 2 3; do
+              if curl --fail --silent --show-error --location --max-time 30 \
+                "${SITE%/}/$route?revision=$GITHUB_SHA&attempt=$attempt" -o "$file" &&
+                echo "$checksum  $file" | sha256sum -c -; then
+                break
+              fi
+              if [[ "$attempt" == 3 ]]; then exit 1; fi
+              sleep 5
+            done
+          done <<< "$FILES"

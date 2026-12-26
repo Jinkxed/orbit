@@ -17,12 +17,14 @@ const origin = `http://127.0.0.1:${Number(process.env.ORBIT_SITE_PORT ?? 5199)}`
 mkdirSync(out, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome' })
 
-async function open({ scale = 2, query = '' } = {}) {
+async function open({ scale = 2, query = '', dayExample = false } = {}) {
   const context = await browser.newContext({ viewport: size, deviceScaleFactor: scale })
   await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   )
   const page = await context.newPage()
+  page.setDefaultTimeout(10_000)
+  if (dayExample) await page.clock.setFixedTime(new Date('2026-12-10T10:45:00Z'))
   page.on('pageerror', (e) => console.log('pageerror', e.message))
   const params = new URLSearchParams(query.replace(/^\?/, ''))
   if (!params.has('dot')) params.set('dot', 'ready')
@@ -129,12 +131,15 @@ async function drag(page, from, to, steps = 40) {
 }
 async function group(page, { slow }) {
   await drag(page, card(page, 'Rebuild the tier comparison table'), card(page, 'Pull the public pricing pages'), slow ? 40 : 12)
-  await page.keyboard.press('Meta+A')
-  await page.keyboard.type('Pricing launch', { delay: slow ? 90 : 0 })
-  await page.waitForTimeout(slow ? 400 : 100)
-  await page.keyboard.press('Enter')
-  await page.waitForTimeout(slow ? 1000 : 300)
-  await drag(page, card(page, 'Docs site dark mode toggle'), page.locator('li[aria-label="Pricing launch"]'), slow ? 40 : 12)
+  const name = page.getByRole('textbox', { name: 'Group name' })
+  await name.selectText()
+  await name.pressSequentially('Pricing launch', { delay: slow ? 90 : 0 })
+  if (slow) await page.waitForTimeout(400)
+  await name.press('Enter')
+  const pricing = page.getByRole('listitem', { name: 'Pricing launch' })
+  await pricing.waitFor()
+  await drag(page, card(page, 'Docs site dark mode toggle'), pricing, slow ? 40 : 12)
+  await pricing.getByText('Docs site dark mode toggle', { exact: true }).waitFor()
 }
 async function click(page, loc, pause = 350) { const p = await center(loc); await page.mouse.move(p.x, p.y, { steps: 22 }); await page.waitForTimeout(180); await page.mouse.down(); await page.mouse.up(); await page.waitForTimeout(pause) }
 async function send(page, prompt, pick) {
@@ -152,8 +157,76 @@ async function send(page, prompt, pick) {
 const still = async (page, name, clip) => page.screenshot({ path: resolve(out, `${name}-${suffix}.png`), ...(clip ? { clip } : {}) })
 const tab = (page, name) => page.getByRole('tab', { name, exact: true }).or(page.getByRole('link', { name, exact: true })).or(page.getByText(name, { exact: true })).first().click()
 
+// Give the browser fixture a small, consistent day using the same snapshot cache that Plan reads.
+async function seedPlan(page) {
+  const shared = '/@fs' + resolve(wt, 'src/shared')
+  const storage = '/@fs' + resolve(wt, 'src/renderer/plan/DayStorage.ts')
+  await page.evaluate(async ({ shared, storage }) => {
+    const { acceptDaySnapshot } = await import(shared + '/planDay.ts')
+    const { SCHEDULE_KEY } = await import(shared + '/schedule.ts')
+    const { dayStorageKey } = await import(storage)
+    const day = '2026-12-10'
+    const at = (time) => Date.parse(day + 'T' + time + ':00Z')
+    const meeting = (eventId, title, start, end, brief) => ({
+      calendarId: 'studio', eventId, title, start: at(start), end: at(end), brief,
+      busy: true, allDay: false, cancelled: false, private: false,
+    })
+    const snapshot = {
+      account: { provider: 'Google Calendar', id: 'synthetic-studio', label: 'Studio calendar' },
+      day, zone: 'UTC', capturedAt: at('10:40'), coverage: 'complete', unresolved: 0,
+      workingHours: [{ start: '09:00', end: '17:00' }],
+      calendars: [{ id: 'studio', title: 'Studio calendar', visibility: 'included' }],
+      occurrences: [
+        meeting('pricing', 'Pricing launch review', '09:30', '10:15', {
+          purpose: 'Review the tier comparison and agree on final changes before the launch.',
+          prior: 'The pricing table and draft FAQ were ready for review.',
+          changes: 'The team agreed to show annual billing beside each monthly price.',
+        }),
+        meeting('support', 'Support handoff', '12:00', '12:30'),
+        meeting('docs', 'Docs walkthrough', '14:00', '14:30'),
+      ],
+      evidence: [{
+        calendarId: 'studio', eventId: 'pricing', source: 'Meeting notes', reference: 'Pricing launch review',
+        claims: [{
+          kind: 'commitment', side: 'mine', action: 'Send the updated tier comparison to Support',
+          owner: 'Avery', quote: 'I’ll send Support the revised tier comparison before the handoff.',
+        }],
+      }],
+    }
+    let nextId = 0
+    const account = acceptDaySnapshot(undefined, snapshot, new Set(), () => 'site-plan-' + (++nextId))
+    localStorage.setItem(dayStorageKey, JSON.stringify({ accounts: [account], active: account.key, revoked: [], adHoc: [] }))
+    await window.orbit.settings.set(SCHEDULE_KEY, JSON.stringify({
+      days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00', timeZone: 'UTC',
+    }))
+  }, { shared, storage })
+}
+
 const scenes = {
   async board() { const { context, page } = await open(); await group(page, { slow: false }); await page.mouse.move(5, 890); await page.waitForTimeout(700); await still(page, 'board'); await context.close() },
+  async plan() {
+    const { context, page } = await open({ dayExample: true })
+    await seedPlan(page)
+    await tab(page, 'Plan')
+    await page.getByRole('navigation', { name: 'Plan day schedule' }).getByRole('button', { name: /Pricing launch review/ }).click()
+    const brief = page.getByRole('region', { name: 'Day brief' })
+    await brief.getByRole('heading', { name: 'Pricing launch review' }).waitFor()
+    await brief.getByRole('button', { name: 'Add task' }).click()
+    const task = brief.getByRole('textbox', { name: 'New todo' })
+    await task.fill('Add annual billing to the pricing table')
+    await task.press('Enter')
+    await brief.getByRole('button', { name: 'Add annual billing to the pricing table' }).waitFor()
+    await task.press('Escape')
+    await task.waitFor({ state: 'hidden' })
+    await brief.getByText('Evidence (1)', { exact: true }).click()
+    const note = brief.getByRole('textbox', { name: 'My next steps' })
+    await note.fill('Bring the revised comparison and the draft FAQ to the Support handoff.')
+    await note.blur()
+    await brief.getByRole('button', { name: 'Draft follow-up' }).waitFor()
+    await page.mouse.move(5, 890)
+    await still(page, 'plan')
+    await context.close()
+  },
   async thread() { const { context, page } = await open(); await page.locator('li', { hasText: 'Rename the billing webhook handlers' }).last().getByText('Rename the billing webhook handlers').first().click(); await page.waitForTimeout(1500); await still(page, 'thread'); await context.close() },
   async tasks() { const { context, page } = await open({ query: '?tasks=groups' }); await tab(page, 'Tasks'); await page.waitForTimeout(1300); await still(page, 'tasks'); await context.close() },
   async agents() { const { context, page } = await open(); await tab(page, 'Agents'); await page.waitForTimeout(1300); await still(page, 'agents'); await context.close() },

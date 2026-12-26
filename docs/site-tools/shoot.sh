@@ -6,9 +6,11 @@
 #
 #   sh docs/site-tools/shoot.sh              shoot everything, then encode it into docs/site/media
 #   sh docs/site-tools/shoot.sh --from DIR   encode an earlier shoot's raw frames (capture.mjs output) again
+#   sh docs/site-tools/shoot.sh --only board,plan,hero   refresh only these assets in both themes
+#   --from and --only can be combined.
 #
 # Stills and gallery tiles are AVIF, 1800 wide
-# (2x for the site's widest frame) and 1000 for tiles; the board also stays a palette PNG, which the README shows. Each
+# (1440 for Plan) and 1000 for tiles; the board also stays a palette PNG, which the README shows. Each
 # still and tile also has a full-size copy in media/full (the 2x shot as taken), which a click on the site opens.
 # Videos are H.264, 1440 wide, with an AVIF poster as wide: the frame the loop settles on (its last), except the home
 # page's hero, whose poster is its first frame. A shot that only differs in a spinner frame or a clock is not
@@ -19,16 +21,55 @@ tools="$repo/docs/site-tools"
 media="$repo/docs/site/media"
 port=${ORBIT_SITE_PORT:-5199}
 themes='slate github-dark dracula nord tokyo-night catppuccin-mocha catppuccin-latte solarized-light ayu-light atom-one-light'
-stills='board thread tasks agents sites sessions handoff appearance dot'
+stills='board plan thread tasks agents sites sessions handoff appearance dot'
+crops='cost shift-brief'
 videos='drag-to-group composer shifts hero'
+raw=''
+only=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --from) raw="${2:?--from needs the folder of an earlier shoot}" ;;
+    --only) only="${2:?--only needs comma-separated asset names}" ;;
+    *) echo "shoot.sh: unknown argument $1" >&2; exit 1 ;;
+  esac
+  shift 2
+done
+
+all="$stills $crops $videos"
+if [ -n "$only" ]; then
+  case "$only" in
+    *[!a-z,-]*|,*|*,|*,,*) echo 'shoot.sh: --only needs comma-separated asset names' >&2; exit 1 ;;
+  esac
+  for n in $(printf '%s' "$only" | tr ',' ' '); do
+    case " $all " in
+      *" $n "*) ;;
+      *) echo "shoot.sh: unknown asset $n (choose from $all)" >&2; exit 1 ;;
+    esac
+  done
+fi
+selected() {
+  case ",${only:-$1}," in *",$1,"*) return 0 ;; *) return 1 ;; esac
+}
+scenes=''
+for n in $all; do
+  if selected "$n"; then
+    case "$n" in
+      drag-to-group) scene=drag-video ;;
+      composer|shifts|hero) scene="$n-video" ;;
+      *) scene="$n" ;;
+    esac
+    scenes="${scenes:+$scenes,}$scene"
+  fi
+done
+[ -n "$scenes" ] || { echo 'shoot.sh: no assets selected' >&2; exit 1; }
+
 
 if ! python3 -c 'from PIL import features; import sys; sys.exit(not features.check("avif"))' 2>/dev/null; then
   echo "shoot.sh: Python 3 with AVIF-enabled Pillow is required" >&2
   exit 1
 fi
 
-if [ "$1" = "--from" ]; then
-  raw="$2"
+if [ -n "$raw" ]; then
   [ -d "$raw" ] || { echo "shoot.sh: --from needs the folder of an earlier shoot" >&2; exit 1; }
 else
   # Another server on the port would be shot instead of this checkout's UI.
@@ -44,11 +85,13 @@ else
     kill -0 "$server" 2>/dev/null || { echo "shoot.sh: the preview server exited before it was ready" >&2; exit 1; }
     sleep 1
   done
-  node "$tools/capture.mjs" "$repo" "$raw" default dark
-  node "$tools/capture.mjs" "$repo" "$raw" light light
-  for t in $themes; do
-    node "$tools/capture.mjs" "$repo" "$raw/themes" "$t" "$t" board
-  done
+  node "$tools/capture.mjs" "$repo" "$raw" default dark "$scenes"
+  node "$tools/capture.mjs" "$repo" "$raw" light light "$scenes"
+  if [ -z "$only" ]; then
+    for t in $themes; do
+      node "$tools/capture.mjs" "$repo" "$raw/themes" "$t" "$t" board
+    done
+  fi
 fi
 
 publish() { # <out> <command...>: runs the command with a temporary file beside <out> as its last argument, then renames it
@@ -92,40 +135,55 @@ check_raw() {
   [ -s "$raw/$1" ] || missing="$missing $1"
 }
 for m in dark light; do
-  for n in $stills cost shift-brief; do check_raw "$n-$m.png"; done
+  for n in $stills $crops; do
+    if selected "$n"; then check_raw "$n-$m.png"; fi
+  done
   for v in $videos; do
+    selected "$v" || continue
     check_raw "$v-$m.mp4"
     check_raw "$v-$m-poster.png"
   done
 done
-for t in $themes; do check_raw "themes/board-$t.png"; done
+if [ -z "$only" ]; then
+  for t in $themes; do check_raw "themes/board-$t.png"; done
+fi
 [ -z "$missing" ] || { echo "shoot.sh: $raw lacks$missing; shoot again without --from" >&2; exit 1; }
 mkdir -p "$media/themes" "$media/full/themes"
 # The cost crop is shown at its full resolution already, so it has no full-size copy.
 for n in $stills; do
+  selected "$n" || continue
+  width=1800
+  if [ "$n" = plan ]; then width=1440; fi
   for m in dark light; do
-    avif "$raw/$n-$m.png" "$media/$n-$m.avif" 1800
+    avif "$raw/$n-$m.png" "$media/$n-$m.avif" "$width"
     avif "$raw/$n-$m.png" "$media/full/$n-$m.avif" iw 67
   done
 done
 for m in dark light; do
-  png "$raw/board-$m.png" "$media/board-$m.png" 1800
-  avif "$raw/cost-$m.png" "$media/cost-$m.avif" 1060
+  if selected board; then
+    png "$raw/board-$m.png" "$media/board-$m.png" 1800
+    theme="$m"
+    if [ "$m" = dark ]; then theme=default; fi
+    avif "$raw/board-$m.png" "$media/themes/$theme.avif" 1000
+    cp "$media/full/board-$m.avif" "$media/full/themes/$theme.avif"
+  fi
+  if selected cost; then avif "$raw/cost-$m.png" "$media/cost-$m.avif" 1060; fi
   # The morning brief is a crop of the page's left column, shown at the width it was taken.
-  avif "$raw/shift-brief-$m.png" "$media/shift-brief-$m.avif" iw
-  cp "$media/shift-brief-$m.avif" "$media/full/shift-brief-$m.avif"
+  if selected shift-brief; then
+    avif "$raw/shift-brief-$m.png" "$media/shift-brief-$m.avif" iw
+    cp "$media/shift-brief-$m.avif" "$media/full/shift-brief-$m.avif"
+  fi
   for v in $videos; do
+    selected "$v" || continue
     publish "$media/$v-$m.mp4" cp "$raw/$v-$m.mp4"
     avif "$raw/$v-$m-poster.png" "$media/$v-$m-poster.avif" 1440 65
   done
 done
-avif "$raw/board-dark.png" "$media/themes/default.avif" 1000
-avif "$raw/board-light.png" "$media/themes/light.avif" 1000
-cp "$media/full/board-dark.avif" "$media/full/themes/default.avif"
-cp "$media/full/board-light.avif" "$media/full/themes/light.avif"
-for t in $themes; do
-  f="$raw/themes/board-$t.png"
-  avif "$f" "$media/themes/$t.avif" 1000
-  avif "$f" "$media/full/themes/$t.avif" iw 67
-done
+if [ -z "$only" ]; then
+  for t in $themes; do
+    f="$raw/themes/board-$t.png"
+    avif "$f" "$media/themes/$t.avif" 1000
+    avif "$f" "$media/full/themes/$t.avif" iw 67
+  done
+fi
 echo "encoded into $media (raw shots kept in $raw for --from)"

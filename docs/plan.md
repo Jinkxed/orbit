@@ -8,10 +8,11 @@ you marked done. A calendar selection never hides an unrelated decision.
 ## Before the first call
 
 In the day rail, choose **Enable Calendar Agent**. Orbit creates an Orbit Managed
-agent from the **Calendar Agent** template with your preferred provider and starts a read now and
-on the hour while Orbit is available. Automatic reads request only calendar events and settings
-using existing access. Inspect the conversation, edit
-the schedule or pause the agent in **Agents**. The unedited template in **Agents → Templates**
+agent from the **Calendar Agent** template with your default provider and starts a read now and
+on the hour while Orbit is available. The default must be an available provider that supports
+managed agents. In **Settings → Providers → Default model**, choose Claude, Codex or Gemini.
+Automatic reads request only calendar events and settings using existing access. Inspect the
+conversation, edit the schedule or pause the agent in **Agents**. The unedited template in **Agents → Templates**
 offers the same Enable action. Orbit reuses a single untouched, unconfigured copy when available.
 New schedules prefer your provider’s housekeeping model at medium effort when supported. If that
 model is unavailable, Orbit uses the usual model selection for that provider. Re-enabling the
@@ -19,7 +20,11 @@ original hourly agent keeps the model and effort you saved.
 
 Plan imports today's completed response when you view Plan. It keeps your calendar exclusions,
 private notes and existing meeting links. If access fails or the account changes, check the managed
-session. To review a response manually, choose **Use reply → Use in day plan** on a session,
+session. **Calendar sources · Saved only** means automatic updates are linked to another account.
+You can still view saved snapshots for the selected account. To switch sync accounts, pause the
+Calendar Agent in **Agents**, select the new account in Plan, then choose **Enable Calendar Agent**
+from the unedited template in **Agents → Templates**.
+To review a response manually, choose **Use reply → Use in day plan** on a session,
 check the account, date, coverage and included calendars, then **Confirm and save snapshot**.
 
 The session supplies source identity, coverage and evidence. Check these against the source before
