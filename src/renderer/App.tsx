@@ -11,6 +11,7 @@ import { isAutomationProvider, isProvider, type ChangeEvent, type OrbitBridge, t
 import { errorMessage } from '../shared/errors'
 import { SideVisits } from './board/sideVisits'
 import { Board, useBoardOrder, usePreviousFold } from './board/Board'
+import { PreviousPosition } from './board/PreviousWork'
 import { useHomeSky } from './board/HomeSky'
 import { useHostFilter } from './board/HostFilter'
 import { OpenExternal, OpenLink } from './openExternal'
@@ -279,6 +280,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
   const homeSky = useHomeSky(solarSystemBackground.ready && solarSystemBackground.enabled)
   // Held here too, so a return to the board from a session finds its cards where they were.
   const boardOrder = useBoardOrder()
+  const [previousPosition] = useState(() => new PreviousPosition())
   // Home's unsent message (its text and attached files), kept here so opening a card or another page and coming back
   // finds it in the box.
   const [homeDraft] = useState(newDraft)
@@ -1237,6 +1239,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                           ),
                         }}
                         order={boardOrder}
+                        previousPosition={previousPosition}
                         sideVisits={sideVisits}
                         layout={orbit.boardLayout}
                         board={orbit.board}

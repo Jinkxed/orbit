@@ -132,7 +132,7 @@ export function GroupCard({
         </div>
       </div>
       <CardSignals rows={members.flatMap((m) => [m.row, ...m.children.map((c) => c.row)])} onView={onView} />
-      <FoldedRows compact={compact} count={`${members.length} session${members.length === 1 ? '' : 's'}`} label={`Sessions in ${label}`} rows={members}>
+      <FoldedRows groupKey={card.key} compact={compact} count={`${members.length} session${members.length === 1 ? '' : 's'}`} label={`Sessions in ${label}`} rows={members}>
         {() => members.map((member) => (
           <MemberRow
             key={member.row.id}

@@ -18,6 +18,7 @@ import { GroupCard } from './GroupCard'
 import { AgentFilters, type HostFilterState, matchesHost, useHostFilter } from './HostFilter'
 import { FoldToggle, SessionCard, type SessionCardProps } from './SessionCard'
 import { ColumnHead, ColumnIcon, FoldButton, FoldedColumn, type ApproveAction } from './status'
+import { PreviousWork, PreviousPosition } from './PreviousWork'
 import { useCardDrag } from './useCardDrag'
 import type { OnMarked } from './useFamilyDone'
 import { cardSelector, partitionCards, recentSection } from './boardCards'
@@ -51,6 +52,7 @@ export interface BoardProps {
   /** The order each host filter last showed its cards in (useBoardOrder, kept by the shell so it outlives the board).
    * Without it the board keeps its own, lost when it unmounts. */
   order?: BoardOrder
+  previousPosition?: PreviousPosition
   sideVisits?: SideVisits
   /** Chad's groups and pins (board.layout). */
   layout?: BoardLayout
@@ -139,6 +141,7 @@ export function Board({
   fold,
   tasks,
   order,
+  previousPosition,
   sideVisits,
   layout = EMPTY_LAYOUT,
   board = NO_BOARD,
@@ -149,6 +152,14 @@ export function Board({
 }: BoardProps) {
   const pageRef = useRef<HTMLDivElement>(null)
   const previousFolded = fold?.collapsed === true
+  const [position] = useState(() => previousPosition ?? new PreviousPosition())
+  const otherDrawer = previousFolded || !!tasks?.selected
+  useLayoutEffect(() => {
+    const root = pageRef.current?.parentElement
+    if (!root || !otherDrawer) return
+    root.scrollTop = position.otherScroll
+    return () => { position.otherScroll = root.scrollTop }
+  }, [position, otherDrawer])
   // A click chooses whether to transfer focus. On rollback, follow focus only if its drawer disappears.
   const foldButton = useRef<HTMLButtonElement | null>(null)
   const refocus = useRef<boolean | null>(null)
@@ -243,6 +254,10 @@ export function Board({
   // card is on the page; a card no longer on the board at all is let go quietly.
   const focused = focus && index.byKey.get(focus.cardKey)
   const reveal = focused ?? (naming ? index.byKey.get(groupCardKey(naming)) : undefined)
+  // The intent outlives filter changes. Release the extra page after Home scrolls.
+  const [arrived, setArrived] = useState<VictoryLap>()
+  const completion = victoryLap && victoryLap !== arrived ? index.byId.get(victoryLap.id) : undefined
+  const releaseCompletion = useCallback(() => setArrived(victoryLap), [victoryLap])
   const inViewed = reveal && recentSection(reveal) === 'Viewed'
   useLayoutEffect(() => {
     if (inViewed) setViewedOpen(true)
@@ -266,6 +281,74 @@ export function Board({
     if (focus && !focusShown && fold?.error) onFocused()
   }, [fold?.error]) // eslint-disable-line react-hooks/exhaustive-deps
   useFocusFlash(pageRef, cardSelector, focusShown ? focus : null, onFocused)
+  function renderCard(c: BoardCard | keyof typeof index.recent) {
+    if (typeof c === 'string') {
+      const title = `${c} ${index.recent[c].length}`
+      return (
+        <li key={c} role="presentation" className={styles.section}>
+          {c === 'Viewed' ? (
+            <FoldToggle open={viewedOpen} onToggle={() => setViewedOpen(!viewedOpen)}>{title}</FoldToggle>
+          ) : <h3>{title}</h3>}
+        </li>
+      )
+    }
+    if (c.kind === 'group') {
+      const target = drag.group(c.group)
+      return (
+        <GroupCard
+          key={c.key}
+          card={c}
+          sideVisits={sideVisits}
+          now={now}
+          naming={naming === c.group.id}
+          onNamed={() => setNaming(null)}
+          board={board}
+          onView={onViewSession}
+          onApprove={onApprove}
+          sessionExtensions={sessionExtensions}
+          onOpen={onOpenOutside}
+          onSetDone={handlers.onSetDone}
+          dropProps={target.props}
+          dropActive={target.active}
+          memberDrag={drag.source}
+        />
+      )
+    }
+    const { row, children, waitingOn, ownPlacement } = c.family
+    // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
+    // groups onto it.
+    const target = c.lead ? null : drag.item(row)
+    return (
+      <SessionCard
+        key={c.key}
+        row={row}
+        sideSessions={children}
+        sideVisits={sideVisits}
+        waitingOn={waitingOn}
+        column={c.column}
+        reason={c.reason}
+        unseen={c.unseen}
+        done={ownPlacement.done}
+        cardDone={c.done}
+        activeAt={new Date(c.at).toISOString()}
+        ownPlacement={ownPlacement}
+        background={c.background}
+        jobs={c.jobs}
+        now={now}
+        {...handlers}
+        onApprove={onApprove && handlers.onApprove}
+        onViewShift={onViewShift && handlers.onViewShift}
+        onRename={onRenameRow && handlers.onRename}
+        sessionExtensions={sessionExtensions}
+        pinned={c.pinned}
+        // A session card on the board is in no group: grouped sessions sit on their group's card.
+        dragProps={target ? { ...drag.source(row), ...target.props } : undefined}
+        dropActive={target?.active}
+        polling={dotPolling && c.lead}
+      />
+    )
+  }
+
   return (
     <div ref={pageRef} className={styles.page} data-home-board="">
       {fold?.error && <SettingsError error={fold.error} />}
@@ -291,6 +374,7 @@ export function Board({
             )
           }
           const space = drag.section(col.column)
+          const listProps = { ...space.props, className: [styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ') }
           const action =
             i === BOARD_COLUMNS.length - 1 ? (
               <AgentFilters {...filters} />
@@ -317,75 +401,16 @@ export function Board({
                   action={action}
                 />
               )}
-              {drawer?.selected ? drawer.content : (
-                <ul {...space.props} data-board-column={col.column} className={[styles.cards, space.active ? styles.dropSpace : ''].filter(Boolean).join(' ')}>
-                  {(col.column === 'recent' ? recentRows : inColumn).map((c) => {
-                    if (typeof c === 'string') {
-                      const title = `${c} ${index.recent[c].length}`
-                      return (
-                        <li key={c} role="presentation" className={styles.section}>
-                          {c === 'Viewed' ? (
-                            <FoldToggle open={viewedOpen} onToggle={() => setViewedOpen(!viewedOpen)}>{title}</FoldToggle>
-                          ) : <h3>{title}</h3>}
-                        </li>
-                      )
-                    }
-                    if (c.kind === 'group') {
-                      const target = drag.group(c.group)
-                      return (
-                        <GroupCard
-                          key={c.key}
-                          card={c}
-                          sideVisits={sideVisits}
-                          now={now}
-                          naming={naming === c.group.id}
-                          onNamed={() => setNaming(null)}
-                          board={board}
-                          onView={onViewSession}
-                          onApprove={onApprove}
-                          sessionExtensions={sessionExtensions}
-                          onOpen={onOpenOutside}
-                          onSetDone={handlers.onSetDone}
-                          dropProps={target.props}
-                          dropActive={target.active}
-                          memberDrag={drag.source}
-                        />
-                      )
-                    }
-                    const { row, children, waitingOn, ownPlacement } = c.family
-                    // The dot's card (it leads its column) is on its own: it never drags into a group, and nothing
-                    // groups onto it.
-                    const target = c.lead ? null : drag.item(row)
-                    return (
-                      <SessionCard
-                        key={c.key}
-                        row={row}
-                        sideSessions={children}
-                        sideVisits={sideVisits}
-                        waitingOn={waitingOn}
-                        column={c.column}
-                        reason={c.reason}
-                        unseen={c.unseen}
-                        done={ownPlacement.done}
-                        cardDone={c.done}
-                        activeAt={new Date(c.at).toISOString()}
-                        ownPlacement={ownPlacement}
-                        background={c.background}
-                        jobs={c.jobs}
-                        now={now}
-                        {...handlers}
-                        onApprove={onApprove && handlers.onApprove}
-                        onViewShift={onViewShift && handlers.onViewShift}
-                        onRename={onRenameRow && handlers.onRename}
-                        sessionExtensions={sessionExtensions}
-                        pinned={c.pinned}
-                        // A session card on the board is in no group: grouped sessions sit on their group's card.
-                        dragProps={target ? { ...drag.source(row), ...target.props } : undefined}
-                        dropActive={target?.active}
-                        polling={dotPolling && c.lead}
-                      />
-                    )
-                  })}
+              {drawer?.selected ? drawer.content : previous ? (
+                <PreviousWork key={orderKey} listProps={listProps} filter={orderKey} visit={position} cards={inColumn}
+                  releaseCompletion={releaseCompletion}
+                  completion={completion?.column === 'previous' && completion.done ? completion : undefined}
+                  target={reveal?.column === 'previous' ? reveal : undefined}>
+                  {renderCard}
+                </PreviousWork>
+              ) : (
+                <ul {...listProps} data-board-column={col.column}>
+                  {(col.column === 'recent' ? recentRows : inColumn).map(renderCard)}
                 </ul>
               )}
             </section>

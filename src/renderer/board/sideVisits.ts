@@ -1,8 +1,18 @@
-import { useLayoutEffect, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useState } from 'react'
 import type { SessionFamily } from '../../shared/outside'
 import type { OutsideRow } from '../../shared/types'
 
 export type SideFilter = 'all' | 'needs_you' | 'working' | 'recent'
+
+/** Previous work can unmount a card without leaving the board. Only manual
+ * choices need to outlive that card. A subsequent visit still takes priority. */
+export class PreviousDisclosures {
+  closedGroups = new Set<string>()
+  sides = new Map<string, SideFilter>()
+}
+
+export const Disclosures = createContext<PreviousDisclosures | null>(null)
+
 type Visit = { order: number; filter?: SideFilter | null }
 
 /** A window's recent thread visits. The thread can appear before its board row, or acquire a new
@@ -49,15 +59,20 @@ export class SideVisits {
 
 /** A manual choice wins over the default, even across column moves and trips away from Home. */
 export function useSideList(visits: SideVisits | undefined, parent: OutsideRow, rows: SessionFamily['children']) {
+  const remembered = useContext(Disclosures)?.sides
   const last = visits?.forFamily(parent, rows)
   const visit = last?.visit
   // A newer visit can become identifiable after the list mounts. An older child's fold belongs to it alone.
   const [selection, select] = useState<{ visit?: Visit; filter: SideFilter | null }>()
-  const choice = selection && (!selection.visit || selection.visit === visit) ? selection.filter : visit?.filter
+  const choice = selection && (!selection.visit || selection.visit === visit) ? selection.filter : visit ? visit.filter : remembered?.get(parent.cardKey)
   const setFilter = (filter: SideFilter | null) => select({ visit, filter })
   useLayoutEffect(() => {
     if (visit && choice !== undefined) visit.filter = choice
-  }, [visit, choice])
+    if (remembered && choice !== undefined) {
+      if (visit || !choice) remembered.delete(parent.cardKey)
+      else remembered.set(parent.cardKey, choice)
+    }
+  }, [visit, choice, remembered, parent.cardKey])
   const filter: SideFilter | null = choice === undefined ? (last?.id ? 'all' : null) : choice
   return { filter, setFilter, lastId: last?.id }
 }

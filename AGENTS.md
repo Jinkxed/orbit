@@ -160,6 +160,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
   (`src/renderer/state/shareRows.ts`) and the actions the app shell hands down are stable, so one changed session
   renders one card and nothing renders for a session that is not on screen. `tests/renderer/Board.test.tsx`,
   `tests/renderer/quietUpdates.test.tsx`, `tests/renderer/useOrbit.test.tsx`.
+  Previous work mounts only nearby batches and retains the current position on Back. Count mounted cards,
+  offscreen edits and covered reads in `tests/renderer/PreviousWork.test.tsx`.
 - **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
   thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
   idle terminal is polled slowly, and the preview port check stops behind another page.

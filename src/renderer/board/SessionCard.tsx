@@ -1,7 +1,7 @@
 import type { SessionExtensions } from '../plugins/SessionExtensions'
 import { Button, DropdownMenu, HoverTooltip, Input, Tag, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { ArrowRight, ArrowUpRight, ChevronRight, CornerDownRight, Layers } from 'lucide-react'
-import { Fragment, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, ReactNode, Ref, RefObject } from 'react'
 import { rowUrl } from '../../shared/board'
 import { costLines } from '../../shared/cost'
@@ -21,7 +21,7 @@ import { useInlineEdit } from '../state/useInlineEdit'
 import styles from './Board.module.css'
 import groupStyles from './groupCard.module.css'
 import { CardSignals } from '../state/signals'
-import { useSideList, type SideFilter, type SideVisits } from './sideVisits'
+import { Disclosures, useSideList, type SideFilter, type SideVisits } from './sideVisits'
 import sideStyles from './sideSessions.module.css'
 import { sessionMenuId } from './boardCards'
 import { HOST, HostBadge, OrbitManagedMark, WorktreeBadge } from './brands'
@@ -460,12 +460,14 @@ export function WaitingLine({ row, onOpen }: { row: OutsideRow; onOpen(row: Outs
  * A group's members start open except on a compact pin.
  */
 export function FoldedRows({
+  groupKey,
   compact,
   count,
   label,
   rows,
   children,
 }: {
+  groupKey: string
   compact?: boolean
   /** The line's text, such as "2 sessions". */
   count: string
@@ -475,12 +477,18 @@ export function FoldedRows({
   /** The rows (SessionRow). */
   children: () => ReactNode
 }) {
-  const [fold, setFold] = useState({ compact, open: !compact })
+  const closed = useContext(Disclosures)?.closedGroups
+  const [fold, setFold] = useState(() => ({ compact, open: !compact && !closed?.has(groupKey) }))
   const open = fold.compact === compact ? fold.open : !compact
   if (fold.compact !== compact) setFold({ compact, open })
+  function toggle() {
+    if (open) closed?.add(groupKey)
+    else closed?.delete(groupKey)
+    setFold({ compact, open: !open })
+  }
   return (
     <div className={sideStyles.side}>
-      <FoldToggle open={open} onToggle={() => setFold({ compact, open: !open })} text={count}>
+      <FoldToggle open={open} onToggle={toggle} text={count}>
         {!open && !compact && (
           <span aria-hidden className={sideStyles.icons}>
             {rows.map(({ row, placement }) => (
