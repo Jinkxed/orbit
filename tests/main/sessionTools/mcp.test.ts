@@ -84,6 +84,7 @@ describe('the orbit MCP server', () => {
     }
     expect(res.result.tools.map((t) => t.name)).toEqual([...baseTools, ...optionalTools, PARENT_TOOL, ...trackerAndDiscovery])
     expect(exposedToolNames(tools)).toEqual(res.result.tools.map((t) => t.name))
+    expect(res.result.tools.find(t => t.name === TRACKER_POLICY_TOOL)?.description).toContain('before proposing a Linear project')
     const [start, send, wait, read, list, cost, notify] = res.result.tools
     for (const tool of res.result.tools.filter(t => t.name.includes('managed_agent')))
       expect(tool.inputSchema['properties']).toMatchObject({ projectFolder: { type: 'string' } })

@@ -216,6 +216,7 @@ describe('capability registry', () => {
       expect(lookup('tracker_permissions')).toMatchObject({
         access: 'available', approval: 'none', purpose: expect.stringContaining('optional Linear issue estimates'),
       })
+      expect(lookup('tracker_permissions').purpose).toContain('matching existing projects')
       recordTrackerRefusal(db, 'codex', 'private-ref')
       expect(lookup('request_project_tracker_approval').access).toBe('denied')
       reads.mockClear()

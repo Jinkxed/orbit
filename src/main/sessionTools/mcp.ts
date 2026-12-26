@@ -514,7 +514,7 @@ const TOOLS = [
   sessionTool('trackerPolicy', {
     name: TRACKER_POLICY_TOOL,
     title: 'Read tracker permissions',
-    description: 'Read this session’s workflow, permissions and destination before any tracker write and before reporting tracked work complete. Follow stricter user and provider restrictions.',
+    description: 'Read this session’s workflow, permissions and destination before proposing a Linear project, writing to a tracker or reporting tracked work complete. Follow stricter user and provider restrictions.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, (policy, { runId }) => policy(runId)),

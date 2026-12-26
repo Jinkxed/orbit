@@ -265,7 +265,8 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
       if (restriction === 'deny' || (restriction === 'ask' && standingRules[action] === 'allow')) standingRules[action] = restriction
     }
   })
-  if (incomplete || ambiguous) for (const action of trackerActions) standingRules[action] = 'deny'
+  const scopeBlocked = incomplete || ambiguous
+  if (scopeBlocked) for (const action of trackerActions) standingRules[action] = 'deny'
 
   if (mode || completion) revisions.push(JSON.stringify([mode, completion]))
   const rules = { ...standingRules }
@@ -275,11 +276,11 @@ export function effectiveTrackerPolicy(db: DatabaseSync, path: string | null, se
   if (mode === 'off') for (const action of trackerActions) rules[action] = 'deny'
   // A first destination would activate these grants even if a session or preference temporarily masks them.
   const requiresSettings = !destination && (automatic
-    ? incomplete || ambiguous || sessionRestrictions.size === trackerActions.length
+    ? scopeBlocked || sessionRestrictions.size === trackerActions.length
     : trackerActions.some(action =>
       (project?.policy.rules[action] ?? global.policy.rules[action]) === 'allow' &&
       (!ROUTINE_ACTIONS.some(routine => routine === action) || rules[action] !== 'allow')))
-  return { destination, rules, standingRules, mode, completion, needsConfirmation, unverified, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperation, revision: JSON.stringify(revisions) }
+  return { destination, rules, standingRules, mode, completion, needsConfirmation, unverified, scopeBlocked, perWriteApproval, sessionRestrictions, requiresSettings, refused, refusedOperation, revision: JSON.stringify(revisions) }
 }
 
 const trackerNames = new Set(TRACKER_KINDS.filter(kind => kind !== 'Other').map(kind => kind.toLowerCase()))
@@ -350,12 +351,19 @@ export function trackerBlock(db: DatabaseSync, session: TrackerScope, runId: str
   return refused ? REFUSAL : incomplete ? UNKNOWN_TRACKER_SCOPE : undefined
 }
 
-export const DEFAULT_TRACKER_GUIDANCE = common + 'No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
+const linearProjectGuidance =
+  'Before proposing or creating a Linear project, even to group tickets, verify the authorized workspace and team. If unclear, pause. Search only there, including completed projects. ' +
+  'For every plausible match, even one, compare scope, exclusions, milestones and open and completed issues with the requested outcome. ' +
+  'Explain the fit. Reuse a clear match. Pause if evidence is missing or ambiguous. ' +
+  'Create only if none fits and project creation is authorized. Moving tickets requires update permission.'
+
+export const DEFAULT_TRACKER_GUIDANCE = common + linearProjectGuidance +
+  ' No verified project tracker is configured here. Ask the user to name and authorize a destination and the action before writing. Do not infer sensitive sharing or deletion permission.'
 
 // Another app owns the queue and can consume it after a revocation. Never enqueue a grant.
 export const QUEUED_TRACKER_GUIDANCE = common +
-  'Queued turn. Before any tracker write or disclosure, read tracker_permissions at execution if listed. ' +
-  'Without current Orbit policy, do not write or disclose. Report the missing check. ' +
+  'Queued turn. Before proposing a Linear project or making any tracker write or disclosure, read tracker_permissions at execution if listed. ' +
+  'Without current Orbit policy, do not write or disclose. Do not propose a project. Report the missing check. ' +
   'Follow the current policy even if the queued message includes approval. If permitted, close only tickets associated with this work.'
 
 const modeGuidance = {
@@ -397,6 +405,9 @@ export function trackerGuidance(policy: ReturnType<typeof effectiveTrackerPolicy
     return actions.length ? [`${decision.toUpperCase()}: ${actions.join(', ')}.`] : []
   })
   const behavior = [mode && modeGuidance[mode], completion && completionGuidance[completion]].filter(Boolean)
+  if (!policy.scopeBlocked && mode !== 'off' && (!destination || destination.kind === 'Linear')) {
+    behavior.push(linearProjectGuidance)
+  }
   if (destination?.kind === 'Linear' && mode !== 'off' && rules.create !== 'deny') {
     behavior.push('If a successful Linear creation lacks a URL, use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL. Never invent a link.')
   }

@@ -66,6 +66,7 @@ it('only submits native input to a verified loaded terminal, on the current turn
     expect(await terminal.send('abc', message)).toBe(true)
     const policy = ticketPolicyContext(codexTrackerGuidance(db, 'abc'), true)
     expect(policy).toMatchObject({ text: expect.stringContaining('close only tickets associated with this work') })
+    expect(policy).toMatchObject({ text: expect.stringContaining('Before proposing a Linear project') })
     expect(policy).toMatchObject({ text: expect.stringContaining('read tracker_permissions at execution') })
     expect(policy).toMatchObject({ text: expect.stringContaining('if listed. Without current Orbit policy, do not write or disclose') })
     expect(policy).toMatchObject({ text: expect.stringContaining('omit the optional `estimate` field entirely on the first attempt') })

@@ -225,12 +225,68 @@ describe('Tracker policy', () => {
     expect(effectiveTrackerPolicy(db, FOLDER, side).refused).toBe(true)
   })
 
+  it('checks even a single plausible project before proposing a new one in automatic mode', () => {
+    const parent = { provider: 'codex', nativeRef: 'project-selection' } as const
+    const active = fixtureRun(parent)
+    saveTrackerPolicy(db, scope, project, projectIdentity(FOLDER)!)
+    setSetting(db, 'tickets.mode', 'automatic')
+    const guidance = codexTrackerGuidance(db, parent.nativeRef, active.id)
+    expect(guidance).toContain('Manage tickets automatically')
+    expect(guidance).toContain('Before proposing or creating a Linear project, even to group tickets')
+    expect(guidance).toContain('Search only there, including completed projects')
+    expect(guidance).toContain('every plausible match, even one')
+    expect(guidance).toContain('scope, exclusions, milestones and open and completed issues')
+    expect(guidance).toContain('Reuse a clear match')
+    expect(guidance).toContain('Pause if evidence is missing or ambiguous')
+    expect(guidance).toContain('only if none fits and project creation is authorized')
+
+    recordTrackerRefusal(db, parent.provider, parent.nativeRef, 'project creation')
+    const child = fixtureRun({ provider: 'gemini', nativeRef: 'project-child' }, FOLDER, sessionRefKey(parent.provider, parent.nativeRef))
+    const stopped = runTrackerGuidance(db, child.id)
+    expect(stopped).toContain('Recorded operation: project creation')
+    expect(stopped).not.toContain('Linear project')
+  })
+
+  it('covers one-off Linear work and grouping existing tickets without granting creation', () => {
+    const once = runTrackerGuidance(db, run.id)
+    expect(once).toContain('verify the authorized workspace and team. If unclear, pause.')
+    expect(once).toContain('every plausible match, even one')
+    expect(once).not.toContain('ALLOW:')
+    saveTrackerPolicy(db, scope, { destination: project.destination, rules: { create: 'deny', update: 'allow' } })
+    const grouping = runTrackerGuidance(db, run.id)
+    expect(grouping).toContain('DENY: Create tickets')
+    expect(grouping).toContain('Moving tickets requires update permission')
+    expect(grouping).not.toContain('use an authorized lookup')
+  })
+
+  it('checks project proposals independently of permission to create or move tickets', () => {
+    setSetting(db, 'tickets.mode', 'requested')
+    saveTrackerPolicy(db, scope, {
+      destination: project.destination,
+      rules: { create: 'deny', update: 'deny', comment: 'deny', close: 'deny', conversation: 'deny', delete: 'deny' },
+    })
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain('DENY: Create tickets, Update tickets, Comment on tickets, Complete tickets, Share conversation content, Delete tickets')
+    expect(guidance).toContain('every plausible match, even one')
+    expect(guidance).toContain('only if none fits and project creation is authorized')
+    expect(guidance).not.toContain('use an authorized lookup')
+  })
+
+  it('withholds project matching when a cycle prevents verifying tracker permissions', () => {
+    saveTrackerPolicy(db, scope, project)
+    db.prepare('UPDATE runs SET parent_ref = ? WHERE id = ?').run(sessionRefKey(OWN.provider, OWN.nativeRef), run.id)
+    const guidance = runTrackerGuidance(db, run.id)
+    expect(guidance).toContain('DENY: Create tickets, Update tickets')
+    expect(guidance).not.toContain('Linear project')
+  })
+
   it.each(['Jira', 'Notion', 'GitHub', 'GitLab', 'Other'] as const)('describes the chosen %s destination without widening rights', (kind) => {
     saveTrackerPolicy(db, scope, { rules: { update: 'allow' }, destination: { kind, name: 'Example destination' } })
     const guidance = trackerGuidance(effectiveTrackerPolicy(db, FOLDER, null))
     expect(guidance).toContain(kind + ' at "Example destination"')
     expect(guidance).toContain('ALLOW: Update tickets.')
     expect(guidance).toContain('Follow stricter session instructions')
+    expect(guidance).not.toContain('Linear project')
   })
 })
 
@@ -712,11 +768,13 @@ describe('Ticket workflow preferences', () => {
       'team estimates are disabled or unknown',
       'even if a template or workspace convention calls for it',
       'Never guess estimates or send the field',
+      'Linear project',
       'use an authorized lookup of the returned issue ID for its UUID, identifier, title and URL',
       'Never copy session_cost output or post cost estimates to a tracker',
       'explicitly requests the ticket action',
     ]) expect(reply).toMatchObject({ result: { content: [{ text: expect.stringContaining(text) }] } })
     setSetting(db, 'tickets.mode', 'off')
+    expect(runTrackerGuidance(db, active.id)).not.toContain('Linear project')
     expect(runTrackerGuidance(db, active.id)).not.toContain('use an authorized lookup')
     expect(await answerMcp(active.id, request, handlers, '0')).toMatchObject({ result: { content: [{ text: expect.stringContaining('DENY: Create tickets, Update tickets, Comment on tickets, Complete tickets') }] } })
     recordTrackerRefusal(db, provider, active.nativeRef!)
