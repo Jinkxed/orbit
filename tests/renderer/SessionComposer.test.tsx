@@ -853,6 +853,12 @@ describe("SessionComposer's / menu", () => {
   const reply = (onReply = vi.fn(async () => {})) =>
     ({ kind: 'reply', model: 'claude-opus-5-5', provider: 'claude', folder: '~/work', onReply, session: SESSION }) as const
 
+  it('displays reported Copilot credits in a reply without pricing them in dollars', () => {
+    const own = { usd: 0, unpriced: [], partial: false, copilot: { credits: 3 } }
+    render(<SessionComposer mode={{ ...reply(), provider: 'copilot', model: 'copilot-default', cost: { own } }} />)
+    expect(screen.getByText('3 credits')).toBeInTheDocument()
+  })
+
   it('completes a Copilot skill against the current session and sends its native command', async () => {
     const fetch = list([{ name: 'release-check', description: 'Review release notes', source: 'copilot' }])
     const onReply = vi.fn(async () => {})

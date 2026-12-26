@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises'
-import { eventFile, SessionSymlinkError } from '../../providers/copilot/record'
+import { copilotHome, eventFile, SessionSymlinkError } from '../../providers/copilot/record'
 import { isUuid } from '../../../shared/guards'
 import { resumeCommand } from '../../../shared/runs'
 import { isMissing } from '../../fsErrors'
@@ -26,6 +26,10 @@ export function copilotSource(deps: { readHistory: SessionSource['readHistory'];
     folders: () => [],
     readHistory: async (ref, through) => isUuid(ref) ? deps.readHistory(ref, through) : null,
     recordPath: (ref) => existingCopilotRecord(ref, deps.home),
+    recordLookup: () => ({
+      root: () => deps.home ?? copilotHome(),
+      find: ref => existingCopilotRecord(ref, deps.home),
+    }),
     parseThread: parseCopilotThread,
     open: ({ nativeRef }) => ({
       url: null,

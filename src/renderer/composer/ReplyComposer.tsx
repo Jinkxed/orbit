@@ -61,7 +61,7 @@ export function ReplyComposer({ mode, ...shell }: ShellProps & { mode: ReplyComp
           {folders.chips}
         </>
       }
-      cost={mode.provider !== 'copilot' && mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
+      cost={mode.cost && <CostChip {...mode.cost} className={styles.cost} />}
     />
   )
 }

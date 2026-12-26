@@ -31,10 +31,11 @@ export function formatMoment(at: number, now: number): string {
  * PM"), null when no reset is known or the one given does not parse.
  */
 export function windowParts(w: UsageWindow, now: number): { label: string; used: string; reset: string | null } {
+  const percent = Math.round(w.percentUsed)
   const reset = w.resetsAt ? Date.parse(w.resetsAt) : NaN
   return {
     label: w.label,
-    used: `${Math.round(w.percentUsed)}% used`,
+    used: `${percent}% used${w.showRemaining ? ' · ' + (100 - percent) + '% left' : ''}`,
     reset: Number.isNaN(reset) ? null : `resets ${formatMoment(reset, now)}`,
   }
 }

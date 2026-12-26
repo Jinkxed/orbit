@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,8 @@ import { runRows, outsideRows } from '../../../src/main/outside/file'
 import { subagentRecords } from '../../../src/main/outside/sources/claude'
 import type { OutsideSession } from '../../../src/main/outside/sources/types'
 import { markTurnsRead, upsertOutsideTurns } from '../../../src/main/store/agentTurns'
-import { costsBySession } from '../../../src/main/store/costs'
+import { copilotSource } from '../../../src/main/outside/sources/copilot'
+import { costOfSession, costsBySession, rowCost } from '../../../src/main/store/costs'
 import { openDb } from '../../../src/main/store/db'
 import { upsertExternalSession } from '../../../src/main/store/external'
 import { createRun } from '../../../src/main/store/runs'
@@ -79,6 +80,110 @@ const used = (ref: string) =>
 const bytes = (...parts: string[]) => Buffer.byteLength(parts.join(''))
 
 describe('scanSessionUsage', () => {
+  it('bounds prefix verification across passes and resumes the unchanged journal without recounting', async () => {
+    const ref = 'aaaaaaaa-0000-4000-8000-000000000201'
+    const dir = join(root, 'session-state', ref)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'events.jsonl')
+    const source = copilotSource({ home: root, readHistory: async () => null })
+    const session = { provider: 'copilot' as const, nativeRef: ref }
+    const header = JSON.stringify({ type: 'session.start', data: { version: 1, sessionId: ref } }) + '\n'
+    const receipt = (sequence: number) => JSON.stringify({ type: 'session.usage_record', data: { usage: {
+      accounting: { sequence, sourceSessionId: ref }, inputTokens: 4,
+    } } }) + '\n'
+    const record = header + receipt(1) + userLine('x'.repeat(900))
+    writeFileSync(path, record)
+    await scanSessionUsage(db, [source], { sessions: [session] })
+    appendFileSync(path, receipt(2))
+    const step = 512
+    const scan = () => scanSessionUsage(db, [source], { sessions: [session], readBytes: step, passBytes: step })
+    const cost = () => rowCost(costsBySession(db), 'copilot', ref)
+    for (let offset = 0; offset < bytes(record); offset += step) {
+      await scan()
+      expect(cost()).toMatchObject({ partial: true, copilot: { inputTokens: 4 } })
+      expect(scansOf(db, 'usage_scans', 'copilot', ref)[0]?.scannedTo).toBe(bytes(record))
+    }
+    await scan()
+    expect(cost()).toMatchObject({ partial: false, copilot: { inputTokens: 8 } })
+
+    // The newest large journal cannot spend the automatic pass's entire budget.
+    const run = createRun(db, { instruction: 'Test', provider: session.provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    db.prepare('UPDATE runs SET native_ref = ?, last_event_at = ? WHERE id = ?').run(ref, Date.now() + 1000, run.id)
+    appendFileSync(path, receipt(3))
+    const paths = new Map<string, string>()
+    const older = recordSessions(NOW)({ lastActivityAt: NOW })
+    add(older, message(1, 32, 4), paths)
+    await scanSessionUsage(db, [source, ...recordSources(paths).filter(s => s.provider !== 'copilot')],
+      { readBytes: step, passBytes: step * 2 })
+    expect(cost()?.partial).toBe(true)
+    expect(used(older.nativeRef)).toEqual({ input: 32, output: 4 })
+  })
+
+  it('stores a Copilot session once, resumes at the saved offset, and replaces rewritten records', async () => {
+    const ref = 'aaaaaaaa-0000-4000-8000-000000000201'
+    const dir = join(root, 'session-state', ref)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, 'events.jsonl')
+    const source = copilotSource({ home: root, readHistory: async () => null })
+    const header = JSON.stringify({ type: 'session.start', data: { version: 1, sessionId: ref } }) + '\n'
+    const line = (sequence: number, inputTokens: number) => JSON.stringify({ type: 'session.usage_record', data: { usage: {
+      accounting: { sourceSessionId: ref, sequence }, model: 'example', inputTokens, outputTokens: 7,
+    } } }) + '\n'
+    const first = header + line(1, 400)
+    writeFileSync(path, first)
+    const target = { provider: 'copilot' as const, nativeRef: ref }
+    const run = createRun(db, { instruction: 'Test', provider: target.provider, model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(ref, run.id)
+    const updated: SessionRef[] = []
+    const scan = () => scanSessionUsage(db, [source], { sessions: [target], updated })
+    expect(await scanSessionUsage(db, [source], { updated })).toBe(true)
+    expect(updated).toEqual([target])
+    const card = () => rowCost(costsBySession(db), 'copilot', ref)
+    expect(card()).toEqual({ usd: 0, unpriced: [], partial: false, copilot: { inputTokens: 400, outputTokens: 7 } })
+    expect(await scan()).toBe(false)
+    expect(scansOf(db, 'usage_scans', 'copilot', ref)[0]?.scannedTo).toBe(bytes(first))
+    const before = costsBySession(db)
+    appendFileSync(path, userLine('Nothing to count'))
+    expect(await scan()).toBe(false)
+    expect(costsBySession(db)).toBe(before)
+    appendFileSync(path, line(1, 400) + line(2, 10))
+    expect(await scan()).toBe(true)
+    expect(rowCost(costOfSession(db, 'copilot', ref), 'copilot', ref)?.copilot).toEqual({ inputTokens: 410, outputTokens: 14 })
+    expect(card()?.copilot?.inputTokens).toBe(410)
+    writeFileSync(path, header + line(1, 130))
+    expect(await scan()).toBe(true)
+    expect(card()?.copilot?.inputTokens).toBe(130)
+    writeFileSync(path + '.replacement', header + line(1, 140))
+    renameSync(path + '.replacement', path)
+    expect(await scan()).toBe(true)
+    expect(card()?.copilot?.inputTokens).toBe(140)
+    writeFileSync(path + '.replacement', header + line(1, 140))
+    renameSync(path + '.replacement', path)
+    expect(await scan()).toBe(false)
+    expect(updated).toHaveLength(4)
+    writeFileSync(path, header + line(1, 100) + userLine('Longer after rewrite'))
+    expect(await scan()).toBe(true)
+    expect(card()?.copilot?.inputTokens).toBe(100)
+    writeFileSync(path, header)
+    expect(await scan()).toBe(true)
+    expect(updated).toHaveLength(6)
+    expect(card()?.copilot).toBeUndefined()
+    // The journal changes into a symlink after discovery, before the reader opens it.
+    const outside = join(root, 'other.jsonl')
+    writeFileSync(outside, first)
+    const lookup = source.recordLookup!()
+    source.recordLookup = () => ({ ...lookup, find: async id => {
+      const found = await lookup.find(id)
+      renameSync(path, path + '.original')
+      symlinkSync(outside, path)
+      return found
+    } })
+    const failed: string[] = []
+    await scanSessionUsage(db, [source], { sessions: [target], failed: why => failed.push(why), log: () => {} })
+    expect(failed).toHaveLength(1)
+    expect(card()?.copilot).toBeUndefined()
+  })
+
   it('reads only what the record gained since the last pass, counting each request once', async () => {
     const paths = new Map<string, string>()
     const s = session()

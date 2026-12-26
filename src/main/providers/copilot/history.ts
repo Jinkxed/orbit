@@ -1,6 +1,5 @@
-import { constants } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
-import { eventFile, finalAnswer } from './record'
+import { COPILOT_READ_FLAGS, eventFile, finalAnswer } from './record'
 import { isRecord, isUuid, trimmedText } from '../../../shared/guards'
 import { parseFileLines } from '../../../shared/attachments'
 import { withoutDelegation } from '../../../shared/orbitContext'
@@ -11,9 +10,6 @@ import type { ProviderHistory, ProviderHistoryTurn } from '../types'
 const HEADER_BYTES = 64 * 1024
 const CHUNK_BYTES = 256 * 1024
 const TAIL_BYTES = 2 * 1024 * 1024
-// Darwin's O_NOFOLLOW_ANY protects ancestors too and replaces O_NOFOLLOW.
-const NOFOLLOW = process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW
-const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | NOFOLLOW
 
 interface SessionEvent {
   type: string
@@ -192,7 +188,7 @@ export async function readCopilotHistory(nativeRef: string, signal?: AbortSignal
   try {
     const path = await eventFile(nativeRef, home)
     signal?.throwIfAborted()
-    file = await open(path, READ_FLAGS)
+    file = await open(path, COPILOT_READ_FLAGS)
   } catch (error) {
     signal?.throwIfAborted()
     if (isMissing(error)) return null

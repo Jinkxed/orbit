@@ -97,6 +97,7 @@ interface Opening {
 
 export interface CopilotAdapterOptions {
   onModels?: (models: ModelInfo[]) => void
+  onSessionClosed?: (nativeRef: string, profile: string) => void
   mcpProgress?: McpProgress
   spawn?: (file: string, args: string[], env: NodeJS.ProcessEnv) => ChildLike
 }
@@ -375,7 +376,9 @@ export class CopilotAdapter implements ProviderAdapter {
       mcpServers: { [SESSION_TOOLS_SERVER]: { ...tools, type: 'local', tools: ['*'] } },
     }))
     this.terminal.set(cfg.nativeRef, env)
-    return { file, args, env: { ...env }, end: () => this.terminal.delete(cfg.nativeRef) }
+    return { file, args, env: { ...env }, end: () => {
+      if (this.terminal.delete(cfg.nativeRef)) this.opts.onSessionClosed?.(cfg.nativeRef, copilotHome(env))
+    } }
   }
 
   dispose(): void {
@@ -645,6 +648,7 @@ export class CopilotAdapter implements ProviderAdapter {
     if (this.sessions.get(session.runId) === session) {
       this.sessions.delete(session.runId)
       this.released.set(session.runId, Date.now())
+      this.opts.onSessionClosed?.(session.id, copilotHome(session.conn.env))
     }
     session.conn.sessions.delete(session.id)
     session.conn.commands.delete(session.id)

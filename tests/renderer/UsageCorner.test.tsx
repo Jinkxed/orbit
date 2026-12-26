@@ -52,6 +52,19 @@ const items = () => within(corner()).getAllByRole('group')
 const tint = (item: HTMLElement) => (item.querySelector('[aria-hidden]:not(svg)') as HTMLElement).style.getPropertyValue('--text-color')
 
 describe('UsageCorner', () => {
+  it('warns for Copilot and omits unavailable balances without implying unlimited use', async () => {
+    const reading = ok('copilot', 'monthly', 91.5, 'Plan')
+    reading.windows[0]!.showRemaining = true
+    const bridge = renderCorner({ ...THREE, copilot: reading })
+    await pollUntil(() => expect(items()).toHaveLength(4))
+    const item = within(corner()).getByRole('group', { name: 'Copilot: 92% of Plan used' })
+    expect(tint(item)).toBe('var(--fg-system-destructive)')
+    expect(tooltipOf(item)).toContain('Plan · 92% used · 8% left')
+    act(() => bridge.setUsage({ ...THREE, copilot: { ...reading, state: 'unavailable', headline: null, windows: [] } }))
+    await pollUntil(() => expect(items()).toHaveLength(3))
+    expect(corner()).not.toHaveTextContent('∞')
+  })
+
   it('applies a terminal already open and later resizes only to the floating figures', async () => {
     setTerminalHeight(222)
     try {

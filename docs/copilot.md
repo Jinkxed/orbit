@@ -23,6 +23,18 @@ Use the session terminal for the CLI's interactive controls. Close the terminal 
 Orbit uses Copilot's local session ID and saved history to continue the thread. It doesn't import other
 Copilot conversations or share a live terminal writer. Start a fresh child instead of forking a Copilot session.
 
+## Usage
+
+The usage corner shows the percentage used on the Copilot CLI account limit closest to running out.
+Hover for remaining percentages and reported resets, or open **Settings → Providers**. Orbit asks the
+installed CLI for its default account’s quota. This check starts no conversation. A missing reading leaves
+the meter blank. An account-wide allowance can include work from other apps.
+
+The reply composer shows usage for the current session. Hover to see the reported input, output, cache
+counts and AI credits or premium requests. Cache counts are part of input. Some totals appear only
+when the CLI closes a session. Orbit leaves unknown charges blank and never converts Copilot usage to an
+estimated API price. Use `/usage` in Copilot for the provider’s own breakdown.
+
 ## Scope and privacy
 
 Orbit talks to the [preview Agent Client Protocol server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)
@@ -35,6 +47,5 @@ disable model traffic, erase previously synced conversations or change server-si
 stays on your Mac. [GitHub describes session storage and sync](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/session-data).
 
 The initial scope is interactive Mac sessions. Copilot is unavailable for automated delegation, Tasks,
-housekeeping, Shifts and managed agents. A context-window count does not tell Orbit your remaining plan
-balance. Check usage in Copilot. Access to work data depends entirely on tools enabled in Copilot. Orbit doesn't install Work IQ,
+housekeeping, Shifts and managed agents. Access to work data depends entirely on tools enabled in Copilot. Orbit doesn't install Work IQ,
 register a Microsoft app or connect to Microsoft 365 services for these sessions.

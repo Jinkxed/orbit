@@ -14,8 +14,9 @@ import type { IncrementalThreadParser, ThreadRecord } from './tail'
 const READ_BYTES = 1024 * 1024
 const LINE_BATCH = 512
 
-async function readThrough(handle: FileHandle, from: number, to: number, consume: (bytes: Buffer, at: number) => void): Promise<boolean> {
+export async function readThrough(handle: FileHandle, from: number, to: number, consume: (bytes: Buffer, at: number) => void, stopped?: () => boolean): Promise<boolean> {
   while (from < to) {
+    if (stopped?.()) return false
     const bytes = Buffer.allocUnsafe(Math.min(READ_BYTES, to - from))
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, from)
     if (!bytesRead) return false

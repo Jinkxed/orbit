@@ -352,7 +352,8 @@ describe('Copilot ACP adapter', () => {
   it('waits for a dispatched model change before handing the session to Terminal', async () => {
     await localRecord(ID)
     useAgent(agent => { agent.deferModel = true })
-    makeAdapter()
+    const onSessionClosed = vi.fn()
+    makeAdapter({ onSessionClosed })
     await adapter.resume({ ...cfg, nativeRef: ID })
     const agent = agents[0]!
     const change = adapter.setModel(cfg.runId, 'copilot:alternate-model')
@@ -364,7 +365,9 @@ describe('Copilot ACP adapter', () => {
     await change
     const terminal = await handoff
     expect(agent.calls('session/close')).toHaveLength(1)
+    expect(onSessionClosed).toHaveBeenCalledExactlyOnceWith(ID, home)
     terminal.end?.()
+    expect(onSessionClosed.mock.calls).toEqual([[ID, home], [ID, home]])
   })
 
   it('forces Manual on load, drops replay traffic, and releases the session before terminal launch', async () => {

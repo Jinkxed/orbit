@@ -23,7 +23,7 @@ export interface UsageServiceDeps {
    * Reads one provider's usage. A rejection becomes that provider's error; the others are unaffected. The signal aborts
    * when the service stops, so a CLI still running is stopped and its scratch folder removed.
    */
-  fetchers: Record<Exclude<CliProvider, 'copilot'>, (signal: AbortSignal) => Promise<ParsedUsage>>
+  fetchers: Record<CliProvider, (signal: AbortSignal) => Promise<ParsedUsage>>
   /** Called when the snapshot changes: once per refresh that changed any reading or checked time, once per push. */
   onChange(): void
   /**
@@ -127,7 +127,8 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
     if (reader.stopped || !among(visibleSet(), provider)) return false
     const last = readings.get(provider)
     const reading: ProviderUsage =
-      parsed.state === 'error' && last?.state === 'ok'
+      // Copilot resolves the CLI's default account afresh. Never retain a different account's balance on failure.
+      provider !== 'copilot' && parsed.state === 'error' && last?.state === 'ok'
         ? { ...last, error: parsed.reason ?? 'Usage could not be read.' }
         : { provider, ...parsed, checkedAt: new Date(now()).toISOString() }
     if (isDeepStrictEqual(last, reading)) return false
@@ -183,7 +184,7 @@ export function createUsageService(deps: UsageServiceDeps): UsageService {
   }
 
   function turnEnded(provider: Provider): void {
-    if (reader.stopped || !isCliProvider(provider) || provider === 'copilot') return
+    if (reader.stopped || !isCliProvider(provider)) return
     turnProviders.add(provider)
     if (deps.active?.() === false) {
       clearTimeout(turnTimer)

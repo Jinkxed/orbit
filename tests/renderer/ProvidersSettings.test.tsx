@@ -60,6 +60,15 @@ const group = () => within(screen.getByRole('group', { name: 'Providers' }))
 const block = (name: string) => within(screen.getByRole('group', { name }))
 
 describe('ProvidersSettings', () => {
+  it('shows the Copilot CLI allowance and its reset alongside native sign-in instructions', async () => {
+    const window = { label: 'Plan', kind: 'monthly' as const, percentUsed: 76, showRemaining: true, resetsAt: RESETS }
+    setup(everyAgent('installed'), {}, { copilot: { provider: 'copilot', state: 'ok', windows: [window], headline: window, checkedAt: RESETS } })
+    const row = block('Copilot')
+    expect(await row.findByText('76% used · 24% left')).toBeInTheDocument()
+    expect(row.getByText(resetsLine)).toBeInTheDocument()
+    expect(row.getByText('copilot login')).toBeInTheDocument()
+  })
+
   it('lists every provider in order with its presence and its usage, or the reason it has none', async () => {
     setup({ claude: 'installed', codex: 'installed', gemini: 'missing', copilot: 'missing' })
     await waitFor(() => expect(block('ChatGPT').getByText('78% used')).toBeInTheDocument())

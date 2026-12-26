@@ -920,6 +920,7 @@ export async function sessionCostText(db: DatabaseSync, runId: string, readUsage
   const cost = failed ? { ...ownCost, partial: true } : ownCost
   const partial = [cost, ...sideCosts].some((c) => c.partial)
   const lines = costLines(cost, sideCosts)
+  if (!lines.length && refs.some(ref => ref.provider === 'copilot')) lines.push('Copilot has not reported usage for this session.')
   if (!lines.length) lines.push(`${formatUsd(0)} at API prices${partial ? ' so far' : ''}`)
   if (sideCosts.length) lines.push(`This session and its ${sideCosts.length} side session${sideCosts.length === 1 ? '' : 's'}.`)
   if (failed) lines.push('Some of its records could not be read, so this is a figure so far.')

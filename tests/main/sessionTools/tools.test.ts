@@ -1018,6 +1018,17 @@ describe('session_cost', () => {
   const noRead = async (sessions: readonly SessionRef[]) => void asked.push([...sessions])
   beforeEach(() => void (asked.length = 0))
 
+  it('reports native Copilot units and leaves missing usage unpriced', async () => {
+    const run = await session({ provider: 'copilot', model: 'copilot-default', effort: null })
+    expect(await sessionCostText(db, run.id, noRead)).toContain('Copilot has not reported usage')
+    setScan(db, 'usage_scans', 'copilot', run.nativeRef!, join(root, 'events.jsonl'), 1, Date.now(),
+      { copilot: { usage: { inputTokens: 50, credits: 2 } } })
+    const reading = await sessionCostText(db, run.id, noRead)
+    expect(reading).toContain('50 input')
+    expect(reading).toContain('2 credits')
+    expect(reading).not.toContain('$')
+  })
+
   it('says this session\'s cost as its composer does on hover, alone when it has no side sessions', async () => {
     const parent = await session()
     // claude-opus-5-5: $4 per million input tokens, $20 per million output.

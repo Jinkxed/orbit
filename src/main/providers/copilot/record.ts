@@ -1,7 +1,12 @@
+import { constants } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { isUuid } from '../../../shared/guards'
+
+// Darwin's O_NOFOLLOW_ANY protects ancestors too and replaces O_NOFOLLOW.
+const NOFOLLOW = process.platform === 'darwin' ? 0x20000000 : constants.O_NOFOLLOW
+export const COPILOT_READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | NOFOLLOW
 
 export const copilotHome = (env = process.env): string => resolve(env.COPILOT_HOME || join(env.HOME || homedir(), '.copilot'))
 

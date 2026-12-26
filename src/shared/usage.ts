@@ -9,6 +9,8 @@ export interface UsageWindow {
   label: string
   kind: UsageKind
   percentUsed: number
+  /** Include the remaining share beside the used percentage. */
+  showRemaining?: boolean
   resetsAt: string | null
 }
 

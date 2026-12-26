@@ -2928,6 +2928,40 @@ describe('SessionWatches', () => {
     return { w, events, watches }
   }
 
+  it('reads late accounting once on open, coalesces hidden writes and stops on close', async () => {
+    let visible = true
+    const refresh = vi.fn()
+    let changed = () => {}
+    const w = new SessionWatches({
+      resolve: async () => ({ path: '/rec/r1', refresh }),
+      inView: () => visible,
+      watchFile: (_, change) => { changed = change; return { close: () => {} } },
+      broadcast: () => {},
+    })
+    const ref = { type: 'run', id: 'r1' } as const
+    await w.watch(ref)
+    await w.watch(ref)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visible = false
+    changed()
+    await vi.runAllTimersAsync()
+    changed()
+    await vi.runAllTimersAsync()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    visible = true
+    w.resume()
+    w.resume()
+    expect(refresh).toHaveBeenCalledTimes(2)
+    changed()
+    changed()
+    await vi.runAllTimersAsync()
+    expect(refresh).toHaveBeenCalledTimes(3)
+    w.unwatch(ref)
+    changed()
+    await vi.runAllTimersAsync()
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
   it('debounces writes into one thread broadcast per 150 ms', async () => {
     const { w, events, watches } = harness(new Map([['r1', '/rec/r1']]))
     await w.watch({ type: 'run', id: 'r1' })
@@ -2995,6 +3029,24 @@ describe('SessionWatches', () => {
 })
 
 describe('recordPathOf', () => {
+  it('refreshes only the idle Copilot session that owns the watched journal', async () => {
+    const run = createRun(db, { instruction: 'Test', provider: 'copilot', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+    const nativeRef = 'aaaaaaaa-0000-4000-8000-000000000201'
+    db.prepare('UPDATE runs SET native_ref = ? WHERE id = ?').run(nativeRef, run.id)
+    deps.sources = [fakeSource('copilot', { recordPath: async ref => recordOf(ref) })]
+    const read = vi.fn()
+    const record = await recordPathOf(deps, { type: 'run', id: run.id }, read)
+    if (!record || typeof record === 'string') throw new Error('Expected a Copilot usage refresh')
+    record.refresh()
+    expect(read).not.toHaveBeenCalled()
+    setRunStatus(db, run.id, 'idle')
+    record.refresh()
+    expect(read).toHaveBeenCalledExactlyOnceWith(nativeRef)
+    db.prepare('UPDATE runs SET native_ref = NULL WHERE id = ?').run(run.id)
+    record.refresh()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
   it("resolves a run's record by its native ref and an outside session's by its own", async () => {
     const run = await startSession(deps, valid())
     expect(await recordPathOf(deps, { type: 'run', id: run.id })).toBeNull()

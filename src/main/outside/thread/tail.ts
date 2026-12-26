@@ -168,7 +168,7 @@ export interface ThreadRecord {
   blockedFolders?: string[]
 }
 
-const revisionOf = ({ dev, ino, size, mtimeMs, ctimeMs }: {
+export const revisionOf = ({ dev, ino, size, mtimeMs, ctimeMs }: {
   dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number
 }) => `${dev}:${ino}:${size}:${mtimeMs}:${ctimeMs}`
 

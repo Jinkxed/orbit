@@ -115,6 +115,48 @@ function run(folder: string, at: number, opts: { nativeRef?: string } = {}): str
   return r.id
 }
 
+it('skips automatic usage record reads while hidden and catches up on return', async () => {
+  let visible = false
+  const nativeRef = 'aaaaaaaa-0000-4000-8000-000000000201'
+  const run = createRun(db, { instruction: 'Test', provider: 'copilot', model: 'm', effort: null, permissionProfile: 'auto', folder: root })
+  setNativeRef(db, run.id, nativeRef)
+  let profile = root
+  const find = vi.fn(async () => null)
+  const watcher = new SessionWatcher(db, {
+    sources: [{ ...REAL_SOURCES.copilot, recordLookup: () => ({ find, root: () => profile }) }],
+    housekeeper: () => null, onChange: () => {}, usageVisible: () => visible,
+  })
+  try {
+    await watcher.scan()
+    expect(find).not.toHaveBeenCalled()
+    visible = true
+    await watcher.scan()
+    expect(find).toHaveBeenCalledExactlyOnceWith(nativeRef)
+    // A background read queued while visible must recheck visibility after the queue drains.
+    const queued = watcher.refreshCopilot(nativeRef)
+    visible = false
+    await queued
+    expect(find).toHaveBeenCalledTimes(1)
+    await watcher.refreshCopilot(nativeRef, join(root, 'different'))
+    expect(scansOf(db, 'usage_scans', 'copilot', nativeRef)[0]?.scannedAt).not.toBe(0)
+    // A finishing older read must not overwrite the release marker.
+    const older = watcher.readUsage([{ provider: 'copilot', nativeRef }])
+    await Promise.all([older, watcher.refreshCopilot(nativeRef, root)])
+    expect(scansOf(db, 'usage_scans', 'copilot', nativeRef)[0]?.scannedAt).toBe(0)
+    visible = true
+    await watcher.scan()
+    expect(find).toHaveBeenCalledTimes(3)
+    visible = false
+    await watcher.refreshCopilot(nativeRef, root)
+    profile = join(root, 'other')
+    visible = true
+    await watcher.scan()
+    expect(find).toHaveBeenCalledTimes(3)
+  } finally {
+    watcher.dispose()
+  }
+})
+
 it('reads no Orbit session ids for a record-only Copilot source', async () => {
   const watcher = new SessionWatcher(db, { sources: [REAL_SOURCES.copilot],
     housekeeper: () => null, onChange: () => {} })

@@ -88,7 +88,7 @@ function run(nativeRef: string, lastEventAt: number | null, provider: Provider =
 
 /** Marks a session's record read for tickets, at one path, at `at`: longer ago than the window unless a test says otherwise. */
 const scan = (nativeRef: string, path = `/records/${nativeRef}.jsonl`, provider: Provider = 'claude', at = EDGE - DAY): void =>
-  setScan(db, 'ticket_scans', provider, nativeRef, path, 1234, at)
+  void setScan(db, 'ticket_scans', provider, nativeRef, path, 1234, at)
 const scannedRefs = () => (db.prepare('SELECT DISTINCT native_ref FROM ticket_scans ORDER BY native_ref').all() as { native_ref: string }[]).map((r) => r.native_ref)
 
 let files = 0

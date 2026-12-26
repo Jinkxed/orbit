@@ -39,7 +39,7 @@ export function UsageCorner({ hidden = false, footer = false, onSchedule }: { hi
   const usage = useUsage()
   const hours = useWeekHours()
   const now = useNow(CHECKED_TICK_MS)
-  const shown = usage ? PROVIDERS.flatMap((p) => p === 'copilot' ? [] : usage[p] ?? []) : []
+  const shown = usage ? PROVIDERS.flatMap((p) => p === 'copilot' && !usage[p]?.headline ? [] : usage[p] ?? []) : []
   const visible = !!hours || shown.length > 0
   const row = useRef<HTMLDivElement>(null)
   // Only the part floating beside the composer needs a band. When usage takes its own row the
@@ -91,7 +91,7 @@ function UsageItem({ usage, now }: { usage: ProviderUsage; now: number }) {
   const percent = headline ? Math.round(headline.percentUsed) : null
   const failed = usage.state === 'error'
   const label = headline
-    ? `${name}: ${percent}% of ${OF[headline.kind]} used`
+    ? `${name}: ${percent}% of ${usage.provider === 'copilot' ? headline.label : OF[headline.kind]} used`
     : `${name}: ${failed ? 'usage could not be read' : 'no usage limits'}`
   const detail = usage.windows.map((w) => windowLine(w, now))
   const reason = usage.reason ?? (detail.length === 0 ? 'No usage limits reported.' : null)

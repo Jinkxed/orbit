@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
 import { liveBackgroundJobs } from '../../shared/status'
@@ -45,7 +46,7 @@ export function scansOf(db: DatabaseSync, table: ScanTable, provider: Provider, 
  * Where one of a session's records was read to, and when (0: read it again next pass); keep reader state at that offset. A
  * usage scan drops the priced costs (usageChanged) only when the row is new, its offset or reader's state moved, or it
  * starts or stops being read again (scanned_at to or from 0): a pass re-stamps every record it looks at, most with
- * nothing new, and a cost depends on none of that stamp (costsBySession).
+ * nothing new, and a cost depends on none of that stamp (costsBySession). Returns whether native Copilot usage changed.
  */
 export function setScan(
   db: DatabaseSync,
@@ -56,7 +57,7 @@ export function setScan(
   scannedTo: number,
   at: number,
   state?: ScanState,
-): void {
+): boolean {
   const usage = table === 'usage_scans'
   const stateJson = state ? JSON.stringify(state) : null
   const prior = usage
@@ -70,9 +71,14 @@ export function setScan(
      ON CONFLICT (provider, native_ref, path) DO UPDATE SET scanned_to = excluded.scanned_to,
        scanned_at = excluded.scanned_at, reader_state = excluded.reader_state`,
   ).run(provider, nativeRef, path, scannedTo, at, stateJson)
-  const moved =
-    !prior || prior.scanned_to !== scannedTo || prior.reader_state !== stateJson || (prior.scanned_at === 0) !== (at === 0)
+  // An ordinary Copilot append advances the cursor and file stamp even when the visible totals stay put.
+  const nativeChanged = usage && provider === 'copilot' &&
+    !isDeepStrictEqual(parseJsonObject<ScanState>(prior?.reader_state ?? null)?.copilot?.usage, state?.copilot?.usage)
+  const moved = !prior || (prior.scanned_at === 0) !== (at === 0) || (provider === 'copilot'
+    ? nativeChanged
+    : prior.scanned_to !== scannedTo || prior.reader_state !== stateJson)
   if (moved) scansChanged(db, table, 1, { provider, nativeRef })
+  return nativeChanged
 }
 
 /**

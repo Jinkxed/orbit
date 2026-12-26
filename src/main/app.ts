@@ -29,6 +29,7 @@ import { createAgents, defaultAgentChoice, providerShown } from './agents'
 import { assertShiftProvider, parseShiftSettings, SHIFT_SETTINGS_KEY, shiftStartingChoice } from '../shared/shifts'
 import { createUsageService, readsUsage, type UsageService } from './usage/service'
 import { fetchAgyUsage, fetchClaudeUsage, fetchCodexUsage } from './usage/fetch'
+import { fetchCopilotUsage } from './usage/copilot'
 import { parseCodexRateLimits } from './usage/parse'
 import { createModelService, type ModelService } from './models/service'
 import { fetchAgyModels, fetchClaudeModels, fetchCodexModels } from './models/fetch'
@@ -711,7 +712,10 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       injectSkills: skillInjector(db, 'gemini'),
     }),
   ]
-  const copilotAdapter = new CopilotAdapter({ mcpProgress, onModels: (found) => models?.copilotModels(found) })
+  const copilotAdapter = new CopilotAdapter({
+    mcpProgress, onModels: (found) => models?.copilotModels(found),
+    onSessionClosed: (nativeRef, profile) => void watcher?.refreshCopilot(nativeRef, profile),
+  })
   copilot = copilotAdapter
   claude = claudeAdapter
   codex = codexAdapter
@@ -752,7 +756,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // The five-minute read skips while no window is in view; coming back to Orbit catches up (resume, on focus).
   const visibleProviders = (): CliProvider[] => {
     const detected = agents.current()
-    return detected ? installedAgents(detected).filter(p => p !== 'copilot') : []
+    return detected ? installedAgents(detected) : []
   }
   const inView = (): boolean => BrowserWindow.getAllWindows().some((w) => w.isVisible() && !w.isMinimized())
   async function waitForView(signal: AbortSignal) {
@@ -776,6 +780,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       claude: (signal) => fetchClaudeUsage(signal),
       codex: (signal) => fetchCodexUsage(codexAdapter, signal),
       gemini: (signal) => fetchAgyUsage(signal),
+      copilot: (signal) => fetchCopilotUsage(signal, copilotAdapter.profile),
     },
     onChange: () => broadcast({ kind: 'usage' }),
     active: inView,
@@ -949,6 +954,9 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // still send us live outcomes until their adapters actually disconnect.
   const handlesTurnNotice = (run: Run) => runsSettled && !SMOKE && isOrbitDriven(run) &&
     (!quitGuard.quitting || !endingWithOrbit.includes(run.provider))
+  function readCopilotUsage(nativeRef: string) {
+    void watcher?.refreshCopilot(nativeRef)
+  }
   // A run whose native ref arrives takes its board card (group and pin) to its new key, so the board refetches.
   // A run's Orbit-side thread lines (its notices, its speed) reload its open thread view.
   const supervisor: RunSupervisor = new RunSupervisor(
@@ -972,6 +980,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
       onTurnEnded: (run) => {
         quitGuard.turnEnded()
         usageService.turnEnded(run.provider)
+        if (run.provider === 'copilot' && run.nativeRef) readCopilotUsage(run.nativeRef)
         turnWaits.turnEnded(run)
         shifts.turnEnded(run)
       },
@@ -1199,7 +1208,8 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   stopStandingWatch = watchFiles(codexAppDbFiles(), throttle(() => void hub.invalidate('codex-app'), STANDING_WATCH_MS))
   // The thread view's live updates: one read-only file watch per session it shows, on that session's record.
   watches = new SessionWatches({
-    resolve: (ref) => recordPathOf({ db, sources }, ref),
+    resolve: (ref) => recordPathOf({ db, sources }, ref, readCopilotUsage),
+    inView,
     watchFile: (path, onChange, onGone) => {
       const w = watchFs(path, { persistent: false }, (event) => (event === 'rename' ? onGone() : onChange()))
       w.on('error', onGone)
@@ -1485,6 +1495,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   // Usage and model reads skipped while Orbit was out of view are caught up when Chad comes back to it.
   app.on('browser-window-focus', () => {
     resumeReads()
+    watches?.resume()
     models?.resume()
   })
   createWindow()
@@ -1646,6 +1657,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
         prune: (listed, removed) => pruneGitProgress(db, listed, removed),
       })
       watcher = new SessionWatcher(db, {
+        usageVisible: inView,
         // Filed sessions Orbit only observes are refreshed from their records through these (read only).
         sources,
         housekeeper,

@@ -162,7 +162,7 @@ function Provider({
       <AgentStatus provider={provider} presence={presence} fallback={presence ? PRESENCE[presence] : 'Checking'} noteClassName={styles.providerNote} updatable>
         {(status) => <BandHeader host={provider} name={name} note={status} shown={shown} last={last} onShow={onShow} />}
       </AgentStatus>
-      {provider !== 'copilot' && shown && presence === 'installed' && <Usage usage={usage} now={now} />}
+      {shown && presence === 'installed' && (provider !== 'copilot' || usage) && <Usage usage={usage} now={now} />}
       {shown && presence === 'installed' && <div className={styles.lines}>{children}</div>}
     </div>
   )

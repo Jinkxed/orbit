@@ -10,6 +10,7 @@ import {
   fetchAgyUsage,
   fetchClaudeUsage,
   fetchCodexUsage,
+  framedBody,
   runCli,
   type Runner,
 } from '../../../src/main/usage/fetch'
@@ -20,7 +21,7 @@ import { createUsageService } from '../../../src/main/usage/service'
 import type { GetAccountRateLimitsResponse } from '../../../src/main/providers/codex/protocol/v2/GetAccountRateLimitsResponse'
 import { retryingLookup } from '../../../src/main/providers/common'
 import { deferred } from '../../deferred'
-import { alive, killAll, waitForPid } from '../../processes'
+import { alive, killAll, waitForPid, waitUntil } from '../../processes'
 
 /** Every child runCli started, so a test can look at the pipes it held. */
 const spawned = vi.hoisted((): ChildProcess[] => [])
@@ -394,6 +395,29 @@ describe('fetchCodexUsage', () => {
   })
 })
 
+const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+const QUOTA_REQUEST = frame('{"jsonrpc":"2.0","id":1,"method":"account.getQuota"}')
+
+describe('framedBody', () => {
+  it('returns the exact JSON for numeric id 1 in requests and responses', () => {
+    const response = '{ "jsonrpc": "2.0", "id": 1, "result": { "label": "週 🐈" } }'
+    const notice = frame('{"jsonrpc":"2.0","method":"quota.changed","params":{"id":1,"label":"前"}}')
+    const other = frame('{"jsonrpc":"2.0","id":"1","result":{}}')
+    const reply = frame(response)
+    expect(framedBody(QUOTA_REQUEST)).toBe('{"jsonrpc":"2.0","id":1,"method":"account.getQuota"}')
+    expect(framedBody(notice + other + reply + notice)).toBe(response)
+    expect(framedBody(notice + other + reply.slice(0, -1))).toBeNull()
+    expect(framedBody(reply + notice.slice(0, 8))).toBe(response)
+  })
+
+  it('bounds the UTF-8 bytes examined and rejects malformed framing', () => {
+    const large = frame(JSON.stringify({ method: 'quota.changed', params: 'é'.repeat(128 * 1024) }))
+    expect(framedBody(large + QUOTA_REQUEST)).toBeNull()
+    expect(framedBody(QUOTA_REQUEST + large)).toContain('account.getQuota')
+    expect(framedBody('invalid\r\n\r\n' + QUOTA_REQUEST)).toBeNull()
+  })
+})
+
 describe('runCli', () => {
   const opts = (timeoutMs = 5_000) => ({ cwd: tmpdir(), timeoutMs, env: process.env })
 
@@ -401,6 +425,47 @@ describe('runCli', () => {
     // cat with an open stdin would wait forever; a closed one ends it straight away.
     expect(await runCli('/bin/cat', [], opts())).toBe('')
     expect(await runCli('/bin/sh', ['-c', 'echo hello'], opts())).toBe('hello\n')
+  })
+
+  it('keeps the server pipe open until a complete UTF-8 frame has arrived', async () => {
+    const request = frame('{"jsonrpc":"2.0","id":1,"method":"account.getQuota","params":{"label":"é"}}')
+    // cat echoes the request but only exits once the reader recognizes the frame and closes stdin.
+    expect(await runCli('/bin/cat', [], { ...opts(), request })).toBe(framedBody(request))
+  })
+
+  it('keeps stdin open for notifications and a split response, and closes it once id 1 is complete', async () => {
+    const before = frame('{"jsonrpc":"2.0","method":"quota.changed","params":{"label":"前"}}')
+    const response = '{"jsonrpc":"2.0","id":1,"result":{"label":"é"}}'
+    const reply = Buffer.from(frame(response))
+    const split = reply.indexOf('é') + 1 // Split between the bytes of the same code point.
+    const after = frame('{"jsonrpc":"2.0","method":"quota.changed","params":{"label":"後"}}')
+    const controller = new AbortController()
+    const running = runCli('/bin/cat', [], { cwd: tmpdir(), env: process.env, request: before, signal: controller.signal })
+    const { stdin, stdout } = spawned.at(-1)!
+    let bytes = 0
+    stdout!.on('data', (chunk: Buffer) => { bytes += chunk.length })
+    try {
+      await waitUntil(() => expect(bytes).toBe(Buffer.byteLength(before)), running)
+      expect(stdin!.writableEnded).toBe(false)
+      let sent = 0
+      for (const end of [8, split]) {
+        stdin!.write(reply.subarray(sent, end))
+        await waitUntil(() => expect(bytes).toBe(Buffer.byteLength(before) + end), running)
+        expect(stdin!.writableEnded).toBe(false)
+        sent = end
+      }
+      stdin!.write(Buffer.concat([reply.subarray(split), Buffer.from(after)]))
+      expect(await running).toBe(response)
+    } finally {
+      controller.abort()
+      await running.catch(() => {})
+    }
+  })
+
+  it('keeps framed subprocess diagnostics out of errors', async () => {
+    await expect(runCli('/bin/sh', ['-c', 'echo private-output; echo private-error >&2; exit 3'], {
+      ...opts(), request: QUOTA_REQUEST,
+    })).rejects.toMatchObject({ code: 'EXIT', message: '/bin/sh exited with 3', stdout: '', stderr: '' })
   })
 
   it('passes an empty argument through as its own argv entry', async () => {
@@ -556,6 +621,7 @@ describe('stopping the usage service', () => {
           claude: (signal) => fetchClaudeUsage(signal, runCli, found(script)).finally(finished.resolve),
           codex: async () => failed('none'),
           gemini: async () => failed('none'),
+          copilot: async () => failed('none'),
         },
         onChange: () => {},
       })

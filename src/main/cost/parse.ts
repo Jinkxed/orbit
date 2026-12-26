@@ -34,6 +34,7 @@ import { hasTokens, LONG_PROMPT_ABOVE, NO_TOKENS, type Tokens, type UsageBucket,
  * the file begins with none.
  */
 export interface ReaderState {
+  copilot?: import('./copilot').CopilotReaderState
   /**
    * Claude and agy: the last request key read (a message id, a step index), so a repeat of it just past the pass boundary
    * is not counted again.

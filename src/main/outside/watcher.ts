@@ -180,6 +180,8 @@ export interface WatcherDeps {
    * Default: always.
    */
   shown?: () => boolean
+  /** Copilot usage is only for the visible app. Other providers also feed background managed runs. */
+  usageVisible?: () => boolean
   now?: () => number
   log?: (message: string) => void
   setInterval?: (fn: () => void, ms: number) => NodeJS.Timeout
@@ -458,16 +460,25 @@ export class SessionWatcher {
    * a record lookup, a subagent listing, a record's read or a commit failed (each logged as a pass logs it), or Orbit
    * quit before it finished.
    */
-  async readUsage(sessions: readonly SessionRef[]): Promise<void> {
+  async readUsage(sessions: readonly SessionRef[], automatic?: { releasedCopilot?: { nativeRef: string; profile: string } }): Promise<void> {
     const failures: string[] = []
     if (!this.disposed) {
       const updated: SessionRef[] = []
-      const opts = { log: this.log, stopped: () => this.disposed, updated, sessions, failed: (why: string) => void failures.push(why) }
+      const stopped = () => this.disposed || (!!automatic && this.deps.usageVisible?.() === false)
+      const opts = { ...automatic, log: this.log, stopped, updated, sessions, failed: (why: string) => void failures.push(why) }
       const changed = await scanSessionUsage(this.db, this.deps.sources, opts)
       if (changed && !this.disposed) this.deps.onRowDataChange?.({ tickets: false, costs: true }, updated)
     }
     if (this.disposed) failures.push('Orbit quit before it finished reading')
     if (failures.length) throw new Error(failures.join('; '))
+  }
+
+  /** A CLI or terminal release can write a shutdown receipt without another run event.
+   * Leave it due across hiding or quitting, even if the immediate scan never starts. */
+  async refreshCopilot(nativeRef: string, releasedProfile?: string): Promise<void> {
+    if (releasedProfile === undefined && this.deps.usageVisible?.() === false) return
+    const releasedCopilot = releasedProfile === undefined ? undefined : { nativeRef, profile: releasedProfile }
+    await this.readUsage([{ provider: 'copilot', nativeRef }], { releasedCopilot }).catch(() => {})
   }
 
   /** Resolves once the waiting checks the last scan started have been tried. */
@@ -626,7 +637,9 @@ export class SessionWatcher {
     const rowData: SessionRef[] = []
     const opts = { log: this.log, stopped: () => this.disposed, updated: rowData, recordLookups }
     const records = await this.readRowData('tickets', () => scanSessionTickets(this.db, sources, opts), { tickets: false, routines: false, artifacts: false })
-    const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, opts), false)
+    const costs = await this.readRowData('usage', () => scanSessionUsage(this.db, sources, {
+      ...opts, copilotVisible: this.deps.usageVisible,
+    }), false)
     const { tickets, routines, artifacts } = records
     if (!this.disposed && (tickets || costs || rowData.length)) this.deps.onRowDataChange?.({ tickets, costs }, rowData)
     if (!this.disposed && routines) this.deps.onRoutinesChange?.()

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { sessionRefKey } from '../../shared/board'
-import type { SessionCost } from '../../shared/cost'
+import type { CopilotUsage, SessionCost } from '../../shared/cost'
 import type { CliProvider, Provider, Run } from '../../shared/types'
 import { sessionCost } from '../cost/prices'
 import { hasTokens, type Tokens, type UsageBucket } from '../cost/types'
@@ -65,13 +65,18 @@ const SESSION_USAGE = `${SESSION_USAGE_OF} GROUP BY provider, native_ref, model,
 /** A record_usage row: only the usage scan writes them, and it reads only the agent CLIs' records (CLI_PROVIDERS). */
 type UsageRow = Tokens & { provider: CliProvider; native_ref: string; model: string; variant: string }
 
-function priceUsage(rows: UsageRow[], partial: number): SessionCost {
+interface UsageScan { partial: number; nativeUsage: string | null }
+
+function priceUsage(rows: UsageRow[], { partial, nativeUsage }: UsageScan): SessionCost {
+  if (nativeUsage) return { usd: 0, unpriced: [], partial: partial === 1, copilot: JSON.parse(nativeUsage) as CopilotUsage }
   const buckets = rows.map(({ provider, native_ref: _ref, model, variant, ...tokens }) => ({ provider, bucket: { model, variant, tokens } }))
   return { ...sessionCost(buckets), partial: partial === 1 }
 }
 
 /** Every session a usage scan read, and whether any of its records is to be read again (scanned_at 0). */
-const SESSION_SCANS_OF = `SELECT provider, native_ref, max(scanned_at = 0) AS partial FROM usage_scans`
+const SESSION_SCANS_OF = `SELECT provider, native_ref, max(scanned_at = 0) AS partial,
+  max(CASE WHEN provider = 'copilot' AND json_valid(reader_state)
+    THEN json_extract(reader_state, '$.copilot.usage') END) AS nativeUsage FROM usage_scans`
 const SESSION_SCANS = `${SESSION_SCANS_OF} GROUP BY provider, native_ref`
 
 /**
@@ -95,11 +100,11 @@ export function costsBySession(db: DatabaseSync): ReadonlyMap<string, SessionCos
   }
   const rows = stmt(db, SESSION_USAGE).all() as unknown as UsageRow[]
   const bySession = groupBy(rows, (r) => sessionRefKey(r.provider, r.native_ref))
-  const scanned = stmt(db, SESSION_SCANS).all() as { provider: Provider; native_ref: string; partial: number }[]
+  const scanned = stmt(db, SESSION_SCANS).all() as unknown as (UsageScan & { provider: Provider; native_ref: string })[]
   const costs = new Map(
-    scanned.map(({ provider, native_ref, partial }) => {
-      const key = sessionRefKey(provider, native_ref)
-      return [key, priceUsage(bySession.get(key) ?? [], partial)]
+    scanned.map(scan => {
+      const key = sessionRefKey(scan.provider, scan.native_ref)
+      return [key, priceUsage(bySession.get(key) ?? [], scan)]
     }),
   )
   priced.set(db, { costs, changed: new Map() })
@@ -120,10 +125,11 @@ export function costOfSession(db: DatabaseSync, provider: Provider, nativeRef: s
 
 function readCost(db: DatabaseSync, provider: Provider, nativeRef: string): SessionCost | undefined {
   // An aggregate over no rows still answers one row, its partial NULL: a session not read yet.
-  const scanned = stmt(db, `${SESSION_SCANS_OF} WHERE provider = ? AND native_ref = ?`).get(provider, nativeRef) as { partial: number | null } | undefined
+  const scanned = stmt(db, `${SESSION_SCANS_OF} WHERE provider = ? AND native_ref = ?`).get(provider, nativeRef) as UsageScan | undefined
   if (!scanned || scanned.partial === null) return undefined
+  if (provider === 'copilot') return priceUsage([], scanned)
   const rows = stmt(db, `${SESSION_USAGE_OF} WHERE provider = ? AND native_ref = ? GROUP BY model, variant`).all(provider, nativeRef) as unknown as UsageRow[]
-  return priceUsage(rows, scanned.partial)
+  return priceUsage(rows, scanned)
 }
 
 /**

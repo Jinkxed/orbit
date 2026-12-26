@@ -37,6 +37,7 @@ function make(
     claude?: () => Promise<ParsedUsage>
     codex?: () => Promise<ParsedUsage>
     gemini?: () => Promise<ParsedUsage>
+    copilot?: () => Promise<ParsedUsage>
     active?: () => boolean
     now?: () => number
     /** Whether the service is started, as the app starts it (the default); it begins stopped. */
@@ -47,6 +48,7 @@ function make(
     claude: overrides.claude ?? fetcher(10),
     codex: overrides.codex ?? fetcher(20),
     gemini: overrides.gemini ?? fetcher(30),
+    copilot: overrides.copilot ?? fetcher(40),
   }
   // Nothing is visible while it starts, so start's own first read reads nothing and each test's reads are its own.
   let visible: CliProvider[] = []
@@ -70,6 +72,29 @@ afterEach(() => {
 })
 
 describe('createUsageService', () => {
+  it('joins Copilot quota checks and defers a burst of turns while hidden, clearing stale balances on sign-out', async () => {
+    let active = true
+    const copilot = fetcher(92, new Error('Account changed'))
+    const { service, setVisible } = make({ visible: ['copilot'], copilot, active: () => active })
+    await Promise.all([service.refresh(), service.refresh(['copilot'])])
+    expect(copilot).toHaveBeenCalledTimes(1)
+    expect(service.snapshot().copilot?.headline?.percentUsed).toBe(92)
+    active = false
+    service.turnEnded('copilot')
+    service.turnEnded('copilot')
+    await vi.advanceTimersByTimeAsync(TURN_REFRESH_DELAY_MS)
+    expect(copilot).toHaveBeenCalledTimes(1)
+    active = true
+    service.resume()
+    await flush()
+    expect(copilot).toHaveBeenCalledTimes(2)
+    expect(service.snapshot().copilot).toMatchObject({ state: 'error', headline: null })
+    setVisible([])
+    await service.visibilityChanged()
+    expect(service.snapshot()).toEqual({})
+    expect(copilot).toHaveBeenCalledTimes(2)
+  })
+
   it('fetches every visible provider and stamps who and when', async () => {
     const { service } = make()
     const snap = await service.refresh()
@@ -284,7 +309,7 @@ describe('createUsageService', () => {
 
   it('a full catch-up also serves a turn that ended just before show', async () => {
     let active = false
-    const { service, fetchers, onChange } = make({ active: () => active, now: Date.now })
+    const { service, fetchers, onChange } = make({ active: () => active, now: Date.now, visible: ['claude', 'codex', 'gemini', 'copilot'] })
     await vi.advanceTimersByTimeAsync(USAGE_REFRESH_MS)
     service.turnEnded('claude')
     active = true

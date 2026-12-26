@@ -1894,9 +1894,12 @@ export interface FileWatch {
   close(): void
 }
 
+type WatchRecord = string | { path: string; refresh: () => void }
+
 export interface WatchDeps {
   /** The record file of a session, or null when none exists yet. */
-  resolve(ref: SessionRef): Promise<string | null>
+  resolve(ref: SessionRef): Promise<WatchRecord | null>
+  inView?: () => boolean
   /** Watches one file; `onChange` on every write, `onGone` when the watch ends by itself (an error, the file replaced). */
   watchFile(path: string, onChange: () => void, onGone: () => void): FileWatch
   broadcast(event: ChangeEvent): void
@@ -1908,6 +1911,8 @@ export interface WatchDeps {
 
 interface Watched {
   ref: SessionRef
+  refresh?: () => void
+  deferred?: boolean
   watch: FileWatch | null
   debounce: ReturnType<typeof setTimeout> | null
   retry: ReturnType<typeof setTimeout> | null
@@ -1947,6 +1952,17 @@ export class SessionWatches {
     for (const [key, entry] of this.watched) if (!entry.watch) void this.attach(key, entry)
   }
 
+  /** A late accounting write may be the only change while the thread is hidden. */
+  resume(): void {
+    for (const entry of this.watched.values()) if (entry.deferred) this.refreshRecord(entry)
+  }
+
+  private refreshRecord(entry: Watched): void {
+    if (!entry.refresh) return
+    entry.deferred = this.deps.inView?.() === false
+    if (!entry.deferred) entry.refresh()
+  }
+
   /** Stops every watch (the window closed, or Orbit is quitting). */
   closeAll(): void {
     for (const entry of this.watched.values()) this.stop(entry)
@@ -1974,21 +1990,26 @@ export class SessionWatches {
   private async attach(key: string, entry: Watched): Promise<void> {
     if (entry.resolving || entry.watch) return
     entry.resolving = true
-    let path: string | null = null
+    let record: WatchRecord | null
     try {
-      path = await this.deps.resolve(entry.ref)
+      record = await this.deps.resolve(entry.ref)
     } catch {
-      path = null
+      record = null
     } finally {
       entry.resolving = false
     }
     // Unwatched (or closed) while the path was being looked up.
     if (this.watched.get(key) !== entry || entry.watch) return
-    if (path) {
+    if (record) {
+      const path = typeof record === 'string' ? record : record.path
       try {
         entry.watch = this.deps.watchFile(path, () => this.changed(key, entry), () => this.gone(key, entry))
         if (entry.retry) clearTimeout(entry.retry)
         entry.retry = null
+        if (typeof record !== 'string') {
+          entry.refresh = record.refresh
+          if (!entry.debounce) this.refreshRecord(entry)
+        }
         return
       } catch {
         entry.watch = null
@@ -2010,7 +2031,9 @@ export class SessionWatches {
     if (this.watched.get(key) !== entry || entry.debounce) return
     entry.debounce = setTimeout(() => {
       entry.debounce = null
-      if (this.watched.get(key) === entry) this.deps.broadcast({ kind: 'thread', key })
+      if (this.watched.get(key) !== entry) return
+      this.refreshRecord(entry)
+      this.deps.broadcast({ kind: 'thread', key })
     }, this.deps.debounceMs ?? 150)
   }
 
@@ -2019,6 +2042,8 @@ export class SessionWatches {
     if (this.watched.get(key) !== entry) return
     entry.watch?.close()
     entry.watch = null
+    delete entry.refresh
+    delete entry.deferred
     entry.tries = 0
     this.changed(key, entry)
     void this.attach(key, entry)
@@ -2026,11 +2051,21 @@ export class SessionWatches {
 }
 
 /** The path a session's thread is read from, for watching: an outside session's record, or a run's own. Rejects an unknown session. */
-export async function recordPathOf(deps: Pick<SessionsDeps, 'db' | 'sources'>, ref: SessionRef): Promise<string | null> {
+export async function recordPathOf(
+  deps: Pick<SessionsDeps, 'db' | 'sources'>, ref: SessionRef, onCopilotIdle?: (nativeRef: string) => void,
+): Promise<WatchRecord | null> {
   const resolved = resolveSession(deps.db, ref)
   const { provider, nativeRef } = 'run' in resolved ? resolved.run : resolved.outside
   if (!nativeRef) return null
   // A compressed record too: never written again, so its watch never fires, but watched, it is not looked for again
   // as a missing one is; its watch ends once it is removed, and the record is looked for then.
-  return (await sourceOf(deps.sources, provider)?.recordPath(nativeRef)) ?? null
+  const path = (await sourceOf(deps.sources, provider)?.recordPath(nativeRef)) ?? null
+  if (!path || provider !== 'copilot' || !onCopilotIdle || !('run' in resolved)) return path
+  // Copilot can append final accounting after a turn or while the thread is closed.
+  // Active turns already get a single named read at turn end.
+  const id = resolved.run.id
+  return { path, refresh: () => {
+    const run = getRun(deps.db, id)
+    if (run?.nativeRef === nativeRef && !isActive(run.status)) onCopilotIdle(nativeRef)
+  } }
 }

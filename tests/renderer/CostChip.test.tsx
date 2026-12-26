@@ -36,12 +36,39 @@ describe('CostChip', () => {
     expect(tooltipOf(chip())).toBe('Cost not known for gpt-5.5-codex-mini')
   })
 
+  it('shows credits in the chip, with separate token, cache and request counts in the tooltip', () => {
+    render(<CostChip own={cost(0, { copilot: {
+      inputTokens: 1_207, outputTokens: 12, cacheReadTokens: 40, cacheWriteTokens: 0, credits: 0.0025, premiumRequests: 2,
+    }, partial: true })} />)
+    expect(chip()).toHaveTextContent(/^0\.0025 credits$/)
+    expect(chip()).toHaveAccessibleName('Session cost: Copilot tokens so far: 1,207 input, 12 output, 40 cache read, 0 cache write. Copilot usage so far: 0.0025 credits, 2 premium requests')
+    expect(tooltipOf(chip())).toBe('Copilot tokens so far: 1,207 input, 12 output, 40 cache read, 0 cache writeCopilot usage so far: 0.0025 credits, 2 premium requests')
+  })
+
+  it('shows available token counts or premium requests when credits were unreported', () => {
+    const { rerender } = render(<CostChip own={cost(0, { copilot: { inputTokens: 200, outputTokens: 8, cacheReadTokens: 45 } })} />)
+    expect(chip()).toHaveTextContent(/^200 in · 8 out$/)
+    expect(tooltipOf(chip())).toBe('Copilot tokens: 200 input, 8 output, 45 cache read')
+    rerender(<CostChip own={cost(0, { copilot: { cacheWriteTokens: 0 } })} />)
+    expect(chip()).toHaveTextContent(/^0 cache write$/)
+    rerender(<CostChip own={cost(0, { copilot: { premiumRequests: 1 } })} />)
+    expect(chip()).toHaveTextContent(/^1 premium request$/)
+  })
+
+  it('shows both dollars and reported Copilot usage for a mixed family', () => {
+    render(<CostChip own={cost(1.5)} sides={[cost(0, { copilot: { credits: 0 } })]} />)
+    expect(chip()).toHaveTextContent(/^\$1\.50 · 0 credits$/)
+    expect(chip()).toHaveAccessibleName('Session cost: $1.50 at API prices. Copilot usage, side sessions included: 0 credits')
+  })
+
   it('shows nothing with no cost read, nothing spent so far, or nothing spent', () => {
     const { rerender } = render(<CostChip own={undefined} sides={[]} />)
     noChip()
     rerender(<CostChip own={cost(0, { partial: true })} sides={[cost(0, { partial: true })]} />)
     noChip()
     rerender(<CostChip own={cost(0)} sides={[undefined]} />)
+    noChip()
+    rerender(<CostChip own={cost(0, { copilot: {}, partial: true })} />)
     noChip()
   })
 

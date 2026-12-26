@@ -18,7 +18,7 @@ import {
 } from '../../store/scans'
 import { getSetting, setSetting } from '../../store/settings'
 import { exists, isMissing } from '../../fsErrors'
-import { isInside } from '../../paths'
+import { isInside, realOrResolved } from '../../paths'
 import { COMPRESSED_SUFFIX, isCompressedRecord, readLinesFrom, streamCompressedLines } from '../thread/tail'
 import type { SessionRecordLookup, SessionSource } from './types'
 import type { SettingKey } from '../../../shared/settingKeys'
@@ -88,7 +88,10 @@ async function sessionRecords(
     failed(`reading ${what} from ${provider} session ${nativeRef} failed: ${errorMessage(err)}`)
     paths = []
   }
-  const scoped = root === undefined ? paths : paths.filter((path) => isInside(root, path))
+  // Copilot validates the real session directory. The configured home can still use a macOS alias such as /var.
+  const scope = root !== undefined && provider === 'copilot' && paths.some(path => !isInside(root, path))
+    ? await realOrResolved(root) : root
+  const scoped = scope === undefined ? paths : paths.filter(path => isInside(scope, path))
   if (scoped.length < paths.length) {
     failed(`a record for ${provider} session ${nativeRef} was outside its provider home`)
     kept = [...scanned].filter((p) => p !== '')
@@ -139,9 +142,9 @@ function sameRecord(before: RecordStamp, now: RecordStamp, compressed: boolean):
       (!compressed && now.size > before.size))
 }
 
-async function recordStillCurrent(path: string, before: RecordStamp): Promise<boolean> {
+async function recordStillCurrent(path: string, before: RecordStamp, allowGrowth: boolean): Promise<boolean> {
   const now = await stat(path).catch(() => null)
-  return !!now && sameRecord(before, recordStamp(now), isCompressedRecord(path))
+  return !!now && (allowGrowth || before.size === now.size) && sameRecord(before, recordStamp(now), isCompressedRecord(path))
 }
 
 /** A scan left to be read again next pass (scanned_at 0): cut short, held, or deferred. */
@@ -240,6 +243,8 @@ export interface ScanOptions {
 
 /** One forward scan of session records (scanRecords): where it keeps its offsets, its defaults, and its two steps. */
 export interface RecordScanner<T> {
+  /** Recheck a background scan's visibility and provider budget just before lookup. */
+  eligible?(session: SessionRef): boolean
   table: ScanTable
   /** What it reads records for, as its log names it. */
   what: string
@@ -338,6 +343,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     // Stopped, or the pass's budget is spent: sessions not reached stay candidates, untouched. A named session is looked
     // at past the budget, each of its records with more to read left to be read again (below).
     if (stopped() || (!named && !roomForStep())) break
+    if (scanner.eligible?.(session) === false) continue
     const { provider, nativeRef } = session
     // Stamped before the reads, so a write landing meanwhile is newer than this scan; and floored to the second, less
     // a millisecond, so activity a record stamps in whole seconds (a Codex rollout) within this second is newer too.
@@ -346,10 +352,19 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     const source = byProvider.get(provider)!
     const lookup = lookupOf(source)
     const root = lookup.root?.()
+    if (provider === 'copilot' && table === 'usage_scans') {
+      const profile = scanned.values().next().value?.state?.copilot?.profile
+      if (profile && profile !== root) {
+        // A copied journal in another profile can have the same session ID.
+        keepScans(db, table, provider, nativeRef, at)
+        continue
+      }
+    }
     const { records, kept } = await sessionRecords(source, lookup, root, nativeRef, scanned.keys(), fail, what)
     const homeChanged = () => root !== lookup.root?.()
     // Stopped while a session is read: nothing of it is written, so it stays a candidate as it was.
     if (stopped()) break
+    if (scanner.eligible?.(session) === false) continue
     if (homeChanged()) {
       fail(`the provider home changed while looking up records for ${provider} session ${nativeRef}`)
       continue
@@ -414,6 +429,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
           if (read) {
             spent += read.bytes
             const state: StampedReaderState | undefined = stamp ? { ...read.state, rollout: stamp } : read.state
+            if (provider === 'copilot' && state?.copilot && root) state.copilot.profile = root
             scans.push({ path, scannedTo: read.next, scannedAt: read.again ? 0 : at, state })
             finds.push({ path, found: read.found })
             continue
@@ -432,7 +448,7 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
         stay(path, at)
       }
     }
-    if (own && ownStamp && !ownReadFailed && !await recordStillCurrent(own.path, ownStamp)) {
+    if (own && ownStamp && !ownReadFailed && !await recordStillCurrent(own.path, ownStamp, provider !== 'copilot')) {
       ownReadFailed = true
       retry = true
       fail(`a record changed while reading ${what} from ${provider} session ${nativeRef}`)
@@ -456,10 +472,13 @@ export async function scanRecords<T>(db: DatabaseSync, sources: SessionSource[],
     for (const path of keep) stay(path, leftToReadAgain(scanned.get(path)!) ? 0 : at)
     try {
       const committed = transaction(db, () => {
-        for (const s of scans) setScan(db, table, provider, nativeRef, s.path, s.scannedTo, s.scannedAt, s.state)
+        let nativeChanged = false
+        for (const s of scans) {
+          if (setScan(db, table, provider, nativeRef, s.path, s.scannedTo, s.scannedAt, s.state)) nativeChanged = true
+        }
         // The empty-path mark, when there was one, always goes once a record is listed.
         const dropped = forgetScans(db, table, provider, nativeRef, [...listed, ...keep]) - (scanned.has('') ? 1 : 0)
-        return scanner.commit(session, finds, { at, dropped })
+        return scanner.commit(session, finds, { at, dropped }) || nativeChanged
       })
       if (committed || costShown(table, scanned, scans) ||
           (table === 'usage_scans' && managedCostChanged(db, session, scanned, scans))) {
