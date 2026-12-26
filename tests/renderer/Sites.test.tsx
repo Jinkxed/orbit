@@ -201,7 +201,7 @@ describe('Sites', () => {
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual(['sites store unreadable'])
     const button = screen.getByRole('button', { name: 'Refresh sites' })
     expect(button).toHaveAttribute('aria-busy', 'false')
-    expect(button).toHaveTextContent(/^Refresh$/)
+    expect(button).toHaveAttribute('data-icon-only')
     fireEvent.click(button)
     expect(onRefresh).toHaveBeenCalledTimes(1)
     first.view.unmount()
@@ -209,7 +209,7 @@ describe('Sites', () => {
     // While the arrival fetch runs, an empty list is not yet "nothing": no empty line until it settles.
     const fetching = renderSites({ sites: { sites: [], problems: [], collections: [], collectionProblems: [] }, fetching: true })
     expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveAttribute('aria-busy', 'true')
-    expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveTextContent(/^Refresh$/)
+    expect(screen.getByRole('button', { name: 'Refresh sites' })).toHaveAttribute('data-icon-only')
     expect(screen.queryByText('No published sites yet.')).toBeNull()
     fetching.view.rerender(
       <OpenExternal.Provider value={vi.fn()}>
@@ -421,7 +421,23 @@ describe('Sites: an agent CLI that could not be checked for site collections', (
 describe('the Sites tab in the app', () => {
   afterEach(() => localStorage.clear())
 
-  it('shares site pins with the menu and keeps shortcuts above the filtered, sortable lists', async () => {
+  it.each(['top', 'left'])('shows Sites in the breadcrumb with just refresh and host filters above the list (%s)', async layout => {
+    const bridge = createFixtureBridge({ settings: { 'ui.layout': layout, 'ui.selected': 'sites' } })
+    render(<App bridge={bridge} />)
+    const path = await screen.findByRole('navigation', { name: 'Breadcrumb' })
+    expect(within(path).getByText('Sites')).toHaveAttribute('aria-current', 'page')
+    const page = within(screen.getByRole('main'))
+    expect(page.getByRole('heading', { name: 'Sites', level: 1 })).toBeInTheDocument()
+    expect(page.queryByRole('button', { name: /Search/ })).toBeNull()
+    expect(page.queryByText('Sort by')).toBeNull()
+    expect(page.queryByRole('radio', { name: /Recent|Title/ })).toBeNull()
+    expect(page.getByRole('group', { name: 'Filter by host' })).toBeVisible()
+    expect(page.getByRole('button', { name: 'Refresh sites' })).toHaveAttribute('data-icon-only')
+    fireEvent.click(screen.getByRole('tab', { name: 'Home' }))
+    await waitFor(() => expect(path).not.toBeInTheDocument())
+  })
+
+  it('shares site pins with the menu and keeps shortcuts above the filtered lists', async () => {
     const bridge = createFixtureBridge(sampleSeed())
     const open = vi.spyOn(bridge.sites, 'open')
     render(<App bridge={bridge} />)
@@ -433,10 +449,9 @@ describe('the Sites tab in the app', () => {
     const shortcuts = () => within(region('Pinned sites'))
     fireEvent.click(await shortcuts().findByRole('button', { name: 'Open pinned site Pricing tier comparison' }))
     expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers')
-    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
     expect(sectionNames()[0]).toBe('Pinned sites')
     expect(shortcuts().getAllByRole('listitem')[0]).toHaveTextContent('Q4 launch microsite')
-    const filter = within(screen.getByRole('heading', { name: 'Sites' }).parentElement!)
+    const filter = within(screen.getByRole('group', { name: 'Filter by host' }))
     fireEvent.click(filter.getByRole('button', { name: 'OpenAI only' }))
     expect(shortcuts().queryByText('Q4 launch microsite')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Pins' }))
@@ -470,22 +485,20 @@ describe('the Sites tab in the app', () => {
 
     const reads = vi.spyOn(bridge.sites, 'list')
     const refresh = vi.spyOn(bridge.sites, 'refresh')
-    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
-    expect(rowNames('ChatGPT Sites')).toEqual(['Clause comparison table', 'Docs site dark mode preview', 'Launch FAQ', 'Pricing tier comparison'])
-    fireEvent.click(screen.getByRole('radio', { name: 'Recent' }))
-    expect(reads).not.toHaveBeenCalled()
-    expect(refresh).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Pricing tier comparison' }))
     await waitFor(() => expect(open).toHaveBeenCalledWith('chatgpt-sites:pricing-tiers'))
 
     // The host filter shows at the Sites head's right too, and narrows it to one provider's sources.
-    const filter = screen.getByRole('heading', { name: 'Sites' }).parentElement!.querySelector<HTMLElement>('[aria-label="Filter by host"]')!
+    const filter = screen.getByRole('group', { name: 'Filter by host' })
     expect(filter).toBeVisible()
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
     expect(sectionNames()).toEqual(['ChatGPT Sites'])
     fireEvent.click(within(filter).getByRole('button', { name: 'OpenAI only' }))
     expect(sectionNames()).toEqual(['Fieldnotes Sites', 'Claude artifacts', 'ChatGPT Sites'])
+
+    expect(reads).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
 
     // A site collection (a site MCP) lists the caller's sites first, and changes a title through the bridge.
     expect(rowNames('Fieldnotes Sites')).toEqual(['Renewal pricing one-pager', 'Q4 launch microsite', 'Customer onboarding guide'])

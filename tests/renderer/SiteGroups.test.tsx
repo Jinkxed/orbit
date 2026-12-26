@@ -155,22 +155,20 @@ describe('Site groups', () => {
     expect((await bridge.sites.layout()).groupOf).toEqual(GROUPED.groupOf)
   })
 
-  it('sorts each section locally, preserving group membership and the original recent order', async () => {
+  it('keeps each section newest first and does not re-sort groups during a drag', async () => {
     const sites = {
       ...SITE_LIST,
       sites: [...SITE_LIST.sites, artifact('a3', 'Agenda', 120)],
       collections: [{ ...ACME, sites: [teamSite('plan', 'Project plan', 3), teamSite('notes', 'Team notes', 90), teamSite('access', 'Access', 120)] }],
     }
+    const compare = vi.spyOn(siteOrder, 'newestMemberFirst')
     await renderHarness(GROUPED, { sites })
     const order = () => ['Launch', 'Acme Sites', 'Claude artifacts'].map(rowNames)
     const recent = [['Project plan', 'Liability table'], ['Team notes', 'Access'], ['Offsite agenda', 'Agenda']]
     expect(order()).toEqual(recent)
-    const compare = vi.spyOn(siteOrder, 'byTitle')
-    fireEvent.click(screen.getByRole('radio', { name: 'Title' }))
-    expect(order()).toEqual([['Liability table', 'Project plan'], ['Access', 'Team notes'], ['Agenda', 'Offsite agenda']])
-    // Each section has two rows. Check the pairs without relying on the engine's comparison order.
-    const pairs = compare.mock.calls.map(([a, b]) => [a.title, b.title].sort().join('|'))
-    expect(new Set(pairs)).toEqual(new Set(recent.map((names) => names.toSorted().join('|'))))
+    // Only mixed groups need sorting. Sources and collections arrive in recent order.
+    const pairs = compare.mock.calls.map(([a, b]) => [a.site.title, b.site.title].sort())
+    expect(new Set(pairs.map(pair => pair.join('|')))).toEqual(new Set(['Liability table|Project plan']))
     compare.mockClear()
     const dataTransfer = dt()
     fireEvent.dragStart(row('Access'), { dataTransfer })
@@ -179,7 +177,6 @@ describe('Site groups', () => {
     fireEvent.dragEnd(row('Access'), { dataTransfer })
     expect(compare).not.toHaveBeenCalled()
     compare.mockRestore()
-    fireEvent.click(screen.getByRole('radio', { name: 'Recent' }))
     expect(order()).toEqual(recent)
   })
 

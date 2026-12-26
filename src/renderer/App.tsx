@@ -79,7 +79,7 @@ import { draftFor, moveDraft, newDraft, updateDraft, useDrafts } from './compose
 import { useStartingChoice } from './composer/send'
 import type { Draft } from './composer/drafts'
 import { SessionSubagents } from './thread/SubagentsPanel'
-import type { Crumb } from './tabs/Breadcrumb'
+import { Breadcrumb, type Crumb } from './tabs/Breadcrumb'
 import { ThreadView } from './thread/ThreadView'
 import { useAppliedThemes } from './theme/core/appearance'
 import { UsageCorner } from './usage/UsageCorner'
@@ -924,7 +924,10 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                 }
                 pins={pins}
                 blocked={asking}
-                trail={(view.kind === 'session' || view.kind === 'agents') && !covered && <div ref={setSessionCrumbs} className={styles.strip} />}
+                trail={!covered && (
+                  view.kind === 'sites' ? <Breadcrumb levels={[{ label: 'Sites' }]} /> :
+                  (view.kind === 'session' || view.kind === 'agents') && <div ref={setSessionCrumbs} className={styles.strip} />
+                )}
                 selected={settingsOpen ? null : pinnedSelected}
                 onOpen={key => leaveAgents(() => openPinned(key))}
                 onMove={(key, beforeKey) => void orbit.movePin(key, beforeKey)}

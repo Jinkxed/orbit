@@ -117,7 +117,25 @@ describe('Search: sections', () => {
     expect(input).toHaveFocus()
   })
 
-  it.each(['Sites', 'Tasks', 'Agents'])('opens a scoped palette from %s, with Command K widening the search', async (title) => {
+  it('uses the global header search on Sites and can narrow it to just sites', async () => {
+    setup()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Sites' }))
+    await screen.findByRole('navigation', { name: 'Breadcrumb' })
+    expect(screen.queryByRole('button', { name: 'Search Sites' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const input = screen.getByRole('combobox', { name: 'Search' })
+    fireEvent.change(input, { target: { value: 'atlas' } })
+    await waitFor(() => expect(sectionNames()).toEqual(['Tasks', 'Sites', 'Agents']))
+    fireEvent.click(screen.getByRole('button', { name: 'Search Sites' }))
+    expect(sectionNames()).toEqual(['Sites'])
+    fireEvent.keyDown(input, { key: 'k', metaKey: true })
+    expect(input).toHaveValue('atlas')
+    expect(sectionNames()).toEqual(['Tasks', 'Sites', 'Agents'])
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each(['Tasks', 'Agents'])('opens a scoped palette from %s, with Command K widening the search', async (title) => {
     setup()
     fireEvent.click(await screen.findByRole('tab', { name: new RegExp(title) }))
     fireEvent.click(await screen.findByRole('button', { name: `Search ${title}` }))

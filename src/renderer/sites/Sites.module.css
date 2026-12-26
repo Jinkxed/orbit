@@ -4,25 +4,16 @@
   container-type: inline-size;
   max-width: 1120px;
   margin-inline: auto;
+  padding-top: var(--padding-md);
+  gap: var(--padding-lg);
 }
 
-.head,
-.filters,
-.control,
-.actions {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-lg);
-  flex-wrap: wrap;
-}
-
-.head h1 {
-  margin-right: var(--padding-md);
+.head {
+  composes: head from '../agents/Agents.module.css';
 }
 
 .filters {
-  margin-left: auto;
-  column-gap: var(--padding-xl);
+  composes: filters from '../agents/Agents.module.css';
 }
 
 .spinning {
@@ -148,6 +139,9 @@
 }
 
 .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--gap-xs);
 }
@@ -157,10 +151,6 @@
 }
 
 @container (width < 760px) {
-  .filters {
-    margin-left: 0;
-  }
-
   .rows {
     grid-template-columns: 32px minmax(0, 1fr) max-content;
   }

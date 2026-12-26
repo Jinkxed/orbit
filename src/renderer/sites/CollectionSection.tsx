@@ -11,13 +11,11 @@ import type { DropSpot } from '../state/useDragDrop'
 import { useInlineEdit } from '../state/useInlineEdit'
 import { ChangeAddress } from './ChangeAddress'
 import own from './Collections.module.css'
-import { byTitle } from './siteOrder'
 import { litClass, PublishedRow, type RowActions } from './SiteRow'
 import styles from './Sites.module.css'
 
 export interface CollectionSectionProps {
   collection: SiteCollection
-  alphabetical?: boolean
   now: number
   /** Opens a site's address in the browser; rejects with why. */
   onOpen(key: string): Promise<unknown>
@@ -53,11 +51,11 @@ function headNote(c: SiteCollection, now: number): string {
 
 /**
  * One site collection (an MCP server's sites, through the CLI that has it): its head with the count, how fresh it is
- * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, in the chosen order, less those
+ * and, when sites say whose they are, a Mine / Everyone switch (Mine first); then its sites, newest first, less those
  * in one of Chad's groups. A collection that could not be read says why in its rows' place, above the list it kept.
  * Nothing here knows a vendor.
  */
-export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, alphabetical = false, grouped, rowActions, drop }: CollectionSectionProps) {
+export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, onChangeAddress, reveal = null, grouped, rowActions, drop }: CollectionSectionProps) {
   const [chosen, setChosen] = useState<'mine' | 'everyone'>('mine')
   const listed = useMemo(() => grouped ? c.sites.filter((s) => !grouped.has(siteGroupKey(c, s))) : c.sites, [c, grouped])
   // Drawn as Everyone at once (so the landing finds the row in this render), and kept so after it.
@@ -66,10 +64,7 @@ export function CollectionSection({ collection: c, now, onOpen, onChangeTitle, o
     if (revealsOther) setChosen('everyone')
   }, [revealsOther])
   const whose = revealsOther ? 'everyone' : chosen
-  const rows = useMemo(() => {
-    const visible = c.hasMine && whose === 'mine' ? listed.filter((s) => s.mine === true) : listed
-    return alphabetical ? visible.toSorted(byTitle) : visible
-  }, [listed, c.hasMine, whose, alphabetical])
+  const rows = useMemo(() => c.hasMine && whose === 'mine' ? listed.filter(s => s.mine === true) : listed, [listed, c.hasMine, whose])
   const sectionRef = useRef<HTMLElement>(null)
   const address = useChangeAddress(onChangeAddress, sectionRef, () => c)
   return (

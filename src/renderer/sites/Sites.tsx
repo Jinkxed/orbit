@@ -1,5 +1,4 @@
-import { SearchButton } from '../search/SearchButton'
-import { Button, HoverTooltip, Text, ToggleGroup } from '@orbit/design-system'
+import { Button, HoverTooltip, Text, VisuallyHidden } from '@orbit/design-system'
 import { ArrowUpRight, Pin, RefreshCw } from 'lucide-react'
 import { useContext, useMemo, useRef, useState } from 'react'
 import { type CollectionSite, type SiteCollection, shownAddress, siteGroupKey } from '../../shared/siteCollections'
@@ -17,7 +16,7 @@ import type { LandOn } from '../state/useFocusFlash'
 import { PROVIDER_NAME } from '../../shared/providerNames'
 import { CollectionRow, CollectionSection, type CollectionSectionProps, useChangeAddress } from './CollectionSection'
 import { GroupSection } from '../grouping/GroupSection'
-import { byTitle } from './siteOrder'
+import { newestMemberFirst } from './siteOrder'
 import { litClass, SiteRow } from './SiteRow'
 import styles from './Sites.module.css'
 import { useSiteDrag } from './useSiteDrag'
@@ -61,17 +60,8 @@ export interface SitesProps {
 
 const SOURCE_IDS = Object.keys(SITE_SOURCES) as SiteSourceId[]
 
-const ORDER = [
-  { value: 'recent', label: 'Recent' },
-  { value: 'title', label: 'Title' },
-] as const
-
 /** A site in one of Chad's groups, by the key its group holds it by: a source's, or a collection's with its collection. */
 type Member = { key: string } & ({ kind: 'source'; site: Site } | { kind: 'collection'; site: CollectionSite; collection: SiteCollection })
-
-/** A group's order: newest update first (a site that does not say when, last), then by title. */
-const newestMemberFirst = (a: Member, b: Member): number =>
-  (b.site.updatedAt ?? '').localeCompare(a.site.updatedAt ?? '') || a.site.title.localeCompare(b.site.title)
 
 /**
  * Which group each listed site shows in: its group, while at least two of that group's sites are listed (one deleted at
@@ -94,7 +84,7 @@ function shownGroups(sites: SiteList | null, membership: SiteLayout['groupOf']):
  * Each of Chad's groups with the sites in it that show under the host filter, in the order he made them; a group with
  * none showing is left out.
  */
-function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key: string) => string | null, host: Provider | null, alphabetical: boolean): { group: SiteGroup; members: Member[] }[] {
+function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key: string) => string | null, host: Provider | null): { group: SiteGroup; members: Member[] }[] {
   const byGroup = new Map<string, Member[]>(groups.map((g) => [g.id, []]))
   const add = (m: Member) => byGroup.get(groupOf(m.key) ?? '')?.push(m)
   for (const site of sites?.sites ?? []) if (host === null || site.provider === host) add({ key: site.key, kind: 'source', site })
@@ -103,16 +93,15 @@ function groupMembers(sites: SiteList | null, groups: SiteGroup[], groupOf: (key
       for (const site of collection.sites) add({ key: siteGroupKey(collection, site), kind: 'collection', site, collection })
     }
   }
-  const compare = alphabetical ? (a: Member, b: Member) => byTitle(a.site, b.site) : newestMemberFirst
-  return groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(compare) })).filter((g) => g.members.length > 0)
+  return groups.map((group) => ({ group, members: byGroup.get(group.id)!.sort(newestMemberFirst) })).filter((g) => g.members.length > 0)
 }
 
 /**
- * The Sites tab: the pages Chad's agents published. First Chad's own groups of sites, in the order he made them (a site
+ * The Sites tab: the pages Chad's agents published. Pinned shortcuts above Chad's own groups of sites, in the order he made them (a site
  * dragged onto another makes one, onto a group joins it, onto any other section leaves it: useSiteDrag); then one
  * section per site collection (an MCP server the user installed that meets Orbit's site contract: the sites the user's
  * own team publishes, the only ones Orbit manages), then one section per source in SITE_SOURCES' order, rows in main's
- * order by default (newest first). A grouped site lists only in its group, with the row and actions it has in its own section. Each source section hides
+ * order (newest first). A grouped site lists only in its group, with the row and actions it has in its own section. Each source section hides
  * when it has nothing to show (one whose sites are all in groups keeps its head, and its Manage link); a source that could not be read says so in its section's place; with nothing at all, one
  * quiet line. Source sections manage nothing (each links to the provider's
  * own gallery); a collection changes a site's title or address when its server offers it.
@@ -135,7 +124,6 @@ export function Sites({
   focus = null,
   onFocused,
 }: SitesProps) {
-  const [alphabetical, setAlphabetical] = useState(false)
   // Nothing lists before the groups are read, so a grouped site never shows in its own section first and then moves
   // (and a landing never finds it there).
   const sites = layoutRead === null && !groupsUnreadable ? null : read
@@ -170,7 +158,7 @@ export function Sites({
   const sectionDrop = (id: string) => (canGroup ? drag.section(id) : undefined)
   // Change address for a group's collection sites (each collection's own section has its own).
   const address = useChangeAddress(onChangeAddress, pageRef, (key) => sites?.collections.find((c) => c.key === key))
-  const shownGroupList = useMemo(() => groupMembers(sites, layout.groups, groupOf, host, alphabetical), [sites, layout.groups, groupOf, host, alphabetical])
+  const shownGroupList = useMemo(() => groupMembers(sites, layout.groups, groupOf, host), [sites, layout.groups, groupOf, host])
   // The filter goes by each site's own provider, so a source whose sites come from several providers narrows too; a
   // source's problem shows under its own provider's filter.
   const shown = useMemo(() => {
@@ -178,7 +166,6 @@ export function Sites({
       const source = SITE_SOURCES[id]
       const own = (sites?.sites ?? []).filter((s) => s.source === id && (host === null || s.provider === host))
       const rows = own.filter((s) => !grouped.has(s.key))
-      if (alphabetical) rows.sort(byTitle)
       return {
         id,
         source,
@@ -189,7 +176,7 @@ export function Sites({
       }
     })
     return sections.filter((s) => s.rows.length > 0 || s.allGrouped || s.problems.length > 0)
-  }, [sites, host, grouped, alphabetical])
+  }, [sites, host, grouped])
   // The site MCPs' collections, before the sources: each its own section, narrowed by the CLI whose sign-in it uses.
   const collections = (sites?.collections ?? []).filter((c) => host === null || c.via === host)
   const collectionProblems = (sites?.collectionProblems ?? []).filter((p) => host === null || p.via === host)
@@ -198,25 +185,13 @@ export function Sites({
 
   return (
     <div ref={pageRef} className={styles.page}>
+      <VisuallyHidden role="heading" aria-level={1}>Sites</VisuallyHidden>
       <div className={styles.head}>
-        <Text variant="heading-h3" as="h1">
-          Sites
-        </Text>
-        <SearchButton scope="sites" showLabel />
-        <Button hierarchy="ghost" size="sm" startIcon={<RefreshCw className={fetching ? styles.spinning : undefined} />}
-          aria-label="Refresh sites" aria-busy={fetching} onClick={() => void onRefresh()}>
-          Refresh
-        </Button>
-        <div className={styles.filters}>
-          <div className={styles.control}>
-            <Text as="span" variant="body-sm">Sort by</Text>
-            <ToggleGroup aria-label="Sort sites within each section" items={ORDER} value={alphabetical ? 'title' : 'recent'} onValueChange={(order) => setAlphabetical(order === 'title')} />
-          </div>
-          <div className={styles.control}>
-            <Text as="span" variant="body-sm">Host</Text>
-            <HostFilter host={host} onChange={onHost} />
-          </div>
-        </div>
+        <HoverTooltip content="Refresh" focusable={false}>
+          <Button hierarchy="ghost" size="sm" iconOnly startIcon={<RefreshCw className={fetching ? styles.spinning : undefined} />}
+            aria-label="Refresh sites" aria-busy={fetching} onClick={() => void onRefresh()} />
+        </HoverTooltip>
+        <HostFilter host={host} onChange={onHost} className={styles.filters} />
       </div>
       {errors.map((error) => (
         <Text key={error} variant="body-sm" tone="system-destructive" role="alert">
@@ -279,7 +254,6 @@ export function Sites({
         <CollectionSection
           key={c.key}
           collection={c}
-          alphabetical={alphabetical}
           now={now}
           onOpen={onOpen}
           onChangeTitle={onChangeTitle}

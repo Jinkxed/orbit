@@ -1,6 +1,8 @@
-const titles = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+import type { Site } from '../../shared/sites'
+import type { CollectionSite } from '../../shared/siteCollections'
 
-/** Sort visible rows only. Provider lists keep their original (recent) order. */
-export function byTitle(a: { title: string }, b: { title: string }) {
-  return titles.compare(a.title, b.title)
-}
+type Member = { site: Site | CollectionSite }
+
+/** A group's order: newest update first (a site that does not say when, last), then by title. */
+export const newestMemberFirst = (a: Member, b: Member): number =>
+  (b.site.updatedAt ?? '').localeCompare(a.site.updatedAt ?? '') || a.site.title.localeCompare(b.site.title)
