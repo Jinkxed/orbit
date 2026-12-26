@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import type { Draft } from '../composer/drafts'
-import { changeLink } from '../links/changeLink'
+import { rowTitle } from '../../shared/outside'
+import { linkCreatedWork } from '../links/changeLink'
 import { rowUrl } from '../../shared/board'
 import type { Meeting } from '../links/directory'
 import { bindReplySession, type ReplyTarget } from './WorkflowState'
@@ -16,21 +17,18 @@ function findMeeting(meetings: readonly Meeting[] | undefined, id: string) {
 
 /** A run can receive its native ID after the user leaves Plan. Only inspect pending run IDs. */
 export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) => OutsideRow | undefined, revision: number, context?: PlanDraftContext) {
-  const [meeting, setMeeting] = useState<Meeting | null>(null)
-  const [attachedId, setAttachedId] = useState<string>()
+  const [meeting, setMeeting] = useState<Meeting | null>()
   const [choice, setChoice] = useState<FollowUp>()
   const { draft, meetings } = context ?? {}
   const latest = useRef({ choice, meetings })
   latest.current = { choice, meetings }
   const followUp = useMemo(() => choice && (findMeeting(meetings, choice.id) ?? null), [choice, meetings])
-  const attach = choice ? !!followUp && choice.enabled : !!meeting && attachedId === meeting.id
+  const attach = !!followUp && !!choice?.enabled
   const setAttach = useCallback((enabled: boolean) => {
-    if (choice) setChoice(current => current === choice ? { ...choice, enabled } : current)
-    else setAttachedId(enabled ? meeting?.id : undefined)
-  }, [choice, meeting])
+    setChoice(current => current && current === choice ? { ...current, enabled } : current)
+  }, [choice])
   const stageFollowUp = useCallback((origin?: Meeting) => {
     setChoice(origin && { id: origin.id, enabled: true, draftId: Symbol() })
-    if (origin) setAttachedId(undefined)
   }, [])
 
   useEffect(() => {
@@ -53,23 +51,18 @@ export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) 
 
   const [pending, setPending] = useState<Pending[]>([])
   const [error, setError] = useState<string>()
-  const onMeeting = useCallback((next: Meeting | null) => {
-    setMeeting(next)
-    setAttachedId(id => id === next?.id ? id : undefined)
-  }, [])
-  const started = useCallback((id: string, reply?: ReplyTarget) => {
-    // A start may be acknowledged after the composer choice has been removed.
+  const started = useCallback((id: string, reply?: ReplyTarget, continued = false) => {
+    // Capture the displayed moment at Send. Only an explicit follow-up can override it.
     const current = latest.current.choice
     const target = choice
       ? (current?.draftId === choice.draftId && current.enabled ? findMeeting(latest.current.meetings, current.id) : undefined)
-      : (attach ? meeting : undefined)
+      : continued ? undefined : meeting
     if (reply || target) {
       setError(undefined)
       setPending(previous => [...previous, { id, meeting: target?.id, followUp: !!choice, reply }])
     }
     if (choice) setChoice(current => current?.draftId === choice.draftId ? undefined : current)
-    else if (target) setAttachedId(current => current === target.id ? undefined : current)
-  }, [attach, choice, meeting])
+  }, [choice, meeting])
   useEffect(() => {
     if (!pending.length) return
     const done = new Set<string>()
@@ -91,10 +84,10 @@ export function usePlanLinks(api: OrbitBridge['links'], sourceRun: (id: string) 
       const meetingId = entry.meeting
       if (!available(meetingId)) continue
       void api.address('meeting', meetingId).then(async from => {
-        if (available(meetingId)) await changeLink(api, from, url, 'link')
-      }).catch(() => setError('The session started, but the meeting link could not be saved.'))
+        if (available(meetingId)) await linkCreatedWork(api, from, url, rowTitle(row))
+      }).catch(() => setError('The session started, but the Plan link could not be saved.'))
     }
     if (done.size) setPending(previous => previous.filter(item => !done.has(item.id)))
   }, [pending, api, sourceRun, revision])
-  return { meeting, attach, followUp, setAttach, stageFollowUp, onMeeting, started, error }
+  return { meeting, attach, followUp, setAttach, stageFollowUp, onMeeting: setMeeting, started, error }
 }

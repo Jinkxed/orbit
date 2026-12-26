@@ -1,5 +1,7 @@
 import { loadAgentGroups } from '../agents/groupStorage'
-import { accountMeetings } from '../../shared/planDay'
+import { dayLabel } from '../../shared/dates'
+import { accountMeetings, planBlock, planSchedule, planTimeZone } from '../../shared/planDay'
+import { SCHEDULE_KEY } from '../../shared/schedule'
 import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
 import { rowUrl } from '../../shared/board'
 import { sessionLinkLabel } from '../sessionNames'
@@ -87,6 +89,7 @@ export async function directory(data: Directory, kind?: string): Promise<Map<str
 /** Resolve only requested endpoints. Share expensive lists within one panel read. */
 export function lookup(data: Directory) {
   const byKind = new Map<string, Promise<Map<string, Choice>>>()
+  let planZone: Promise<string> | undefined
   const { bridge, orbit } = data
   return async (address: Address): Promise<Choice | undefined> => {
     if ('url' in address) {
@@ -97,6 +100,21 @@ export function lookup(data: Directory) {
       return undefined
     }
     const { kind, objectKey } = address
+    if (kind === 'task') {
+      const name = await bridge.links?.task(objectKey)
+      return name ? { address, name } : undefined
+    }
+    if (kind === 'meeting' && objectKey.startsWith('plan-')) {
+      if (objectKey.startsWith('plan-focus-')) {
+        planZone ??= bridge.settings.get(SCHEDULE_KEY).then(raw => planTimeZone(planSchedule(raw)?.timeZone))
+      }
+      const zone = await planZone ?? 'UTC'
+      const block = planBlock(objectKey, zone)
+      if (block) {
+        const time = block.start === undefined ? '' : ' · ' + new Date(block.start).toLocaleTimeString(undefined, { timeZone: zone, hour: 'numeric', minute: '2-digit' })
+        return { address, name: block.title + ' · ' + dayLabel(block.day, '', true) + time }
+      }
+    }
     if (kind === 'agent') {
       const managed = await bridge.portable?.list([objectKey], 'status').catch(() => null)
       const draft = managed?.drafts.find(d => d.id === objectKey)
@@ -121,10 +139,6 @@ export function lookup(data: Directory) {
     if (item) return item
 
     // A cold link can arrive before the shell's initial lists. Check the owner before giving up.
-    if (kind === 'task') {
-      const row = (await bridge.todos.list()).todos.find(t => t.id === objectKey && t.state !== 'dismissed')
-      return row && { address, name: row.text }
-    }
     if (kind === 'group') {
       const id = objectKey.slice(objectKey.indexOf(':') + 1)
       const name = objectKey.startsWith('task:') ? (await bridge.tasks.groups()).groups.find(g => g.id === id)?.name

@@ -21,13 +21,14 @@ export function replyLinks(text: string): string[] {
   return [...urls]
 }
 
-export async function readEdges(api: LinkAPI, urls: string[], origin: Address | undefined, resolve: ReturnType<typeof lookup>) {
+export async function readEdges(api: LinkAPI, urls: string[], origin: Address | undefined, resolve: ReturnType<typeof lookup>, active = () => true) {
   const lists = await Promise.all(urls.map(async from => ({ from, links: await api.list(from) })))
+  if (!active()) return []
   const items = new Map<string, Choice | undefined>()
   const targets = new Set(lists.flatMap(list => list.links.map(link => link.url)))
   await Promise.all([...targets].map(async url => {
     const address = await addressOf(api, url)
-    if (address) items.set(url, await resolve(address))
+    if (address && active()) items.set(url, await resolve(address))
   }))
 
   // Multiple calendar copies can gain a common UID. Retain the actual editable pairs for removal.

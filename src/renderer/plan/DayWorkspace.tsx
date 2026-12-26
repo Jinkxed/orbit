@@ -3,14 +3,15 @@ import { ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshai
 import { Button } from '@orbit/design-system'
 import { addDays, dayLabel } from '../../shared/dates'
 import { SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
-import type { ChangeEvent, OrbitBridge } from '../../shared/types'
+import type { ChangeEvent, NewTodo, OrbitBridge } from '../../shared/types'
 import { useCovered } from '../state/covered'
 import { useBridgeRead } from '../state/useBridgeRead'
 import {
   acceptDaySnapshot, accountMeetings, currentDayItem, dayAccountKey, dayActions, dayRail,
-  defaultDayWorkingHours, excludeDayCalendars, planDayAt, planSchedule, planTimeZone, sameCalendarAccount, validDayWorkingHours,
+  defaultDayWorkingHours, excludeDayCalendars, planBlock, planDayAt, planSchedule, planTimeZone, sameCalendarAccount, validDayWorkingHours,
   type DayAccount, type DayMeeting, type DayRailItem, type DaySnapshot, type DayWorkingHours,
 } from '../../shared/planDay'
+import { QuickAdd } from '../foryou/QuickAdd'
 import { LinkActions } from '../links/LinkActions'
 import { DaySourceControls, DaySourceReview } from './DaySources'
 import {
@@ -27,11 +28,12 @@ export interface DayWorkspaceProps {
   meetingId?: string
   onFollowUp?: (text: string, meeting?: MeetingTarget) => void
   children: ReactNode
-  onMeeting: (item: MeetingTarget | null) => void
+  onMeeting: (item: MeetingTarget | null | undefined) => void
   sourceText?: string
   onSourceConsumed: () => void
   onMeetings: (items: MeetingTarget[]) => void
-  linkedItems?: ReactNode
+  linkedItems?: (item: MeetingTarget) => ReactNode
+  onCreateTask?: (id: string, input: NewTodo) => Promise<void>
   bridge?: Pick<OrbitBridge, 'calendarAgent'> & { settings: Pick<OrbitBridge['settings'], 'get'>; onChange: OrbitBridge['onChange'] }
 }
 
@@ -55,12 +57,14 @@ function ScheduledDayWorkspace({ bridge, ...props }: DayWorkspaceProps & { bridg
 }
 
 function DayWorkspaceBody({
-  now, meetingId, agent, onFollowUp, children, onMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, schedule, scheduleReady,
+  now, meetingId, agent, onFollowUp, children, onMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, onCreateTask, schedule, scheduleReady,
 }: DayWorkspaceProps & { agent?: CalendarControl; schedule?: WorkSchedule; scheduleReady: boolean }) {
   const zone = useMemo(() => planTimeZone(schedule?.timeZone), [schedule?.timeZone])
   const today = useMemo(() => planDayAt(now, zone), [now, zone])
   const [data, setData] = useState(() => readDayLocal<DayStorage>(dayStorageKey, { accounts: [], active: null, revoked: [], adHoc: [] }))
-  const [selection, setSelection] = useState<DaySelection | null>(null)
+  const [picked, setPicked] = useState<DaySelection | null>(null)
+  const [editing, setEditing] = useState<DaySelection | null>(null)
+  const selection = picked ?? editing
   const [notes, setNotes] = useState(() => readDayLocal<Record<string, string>>(dayNotesKey, {}))
   const [storageError, setStorageError] = useState(false)
   const [importError, setImportError] = useState('')
@@ -113,8 +117,10 @@ function DayWorkspaceBody({
   callbacks.current = { onMeeting, onMeetings }
   const reported = useRef<MeetingTarget | null>()
   const incoming = meetingId !== undefined && meetingId !== handledLink ? meetingId : undefined
+  const requestedId = incoming ?? selection?.id
+  const block = useMemo(() => requestedId ? planBlock(requestedId, zone) : undefined, [requestedId, zone])
   const wanted = incoming !== undefined
-    ? { day: selection?.day ?? today, id: incoming, meetingOnly: true }
+    ? { day: block?.day ?? selection?.day ?? today, id: incoming, meetingOnly: !block }
     : selection
   const wantedId = wanted?.id
   const wantedMeeting = wantedId ? accessible.find(item => item.id === wantedId || item.aliases?.includes(wantedId)) : undefined
@@ -133,8 +139,10 @@ function DayWorkspaceBody({
     [day, zone, meetings, snapshot?.coverage, googleHours, start, end])
   const current = day === today ? currentDayItem(rail, now) : undefined
   const selected = wanted
-    ? rail.find(item => item.id === (wantedMeeting?.id ?? wanted.id ?? `morning:${day}`) && (!wanted.meetingOnly || item.meeting?.kind === 'meeting' || item.meeting?.kind === 'adhoc'))
+    ? rail.find(item => item.id === (wantedMeeting?.id ?? wanted.id ?? `plan-morning-${day}`) && (!wanted.meetingOnly || item.meeting?.kind === 'meeting' || item.meeting?.kind === 'adhoc'))
     : current
+  // Calendar changes can remove a work block. Its backlink still opens the saved work, read-only.
+  const pastBlock = !selected && wantedId && block?.day === day ? { id: wantedId, ...block } : undefined
   const missingSelection = !!wantedId && !selected
   const onBreak = !selected && rail.find(item => item.kind === 'morning')?.breaks?.some(item => item.start <= now && now < item.end)
   useLayoutEffect(() => {
@@ -152,7 +160,9 @@ function DayWorkspaceBody({
   const noteKey = selectedId && !notes[selectedId]
     ? selectedMeeting?.aliases?.find(id => notes[id]) ?? selectedId
     : selectedId
-  const selectedTitle = selectedMeeting?.title
+  const moment = selected?.kind === 'protected' ? undefined : selected
+  const momentId = moment?.id
+  const momentTitle = moment?.title
 
   const save = (next: DayStorage) => {
     if (!writeDayLocal(dayStorageKey, next)) {
@@ -163,7 +173,8 @@ function DayWorkspaceBody({
     return true
   }
   const choose = useCallback((next: DaySelection | null) => {
-    setSelection(next)
+    setEditing(null)
+    setPicked(next)
     if (middleRef.current) middleRef.current.scrollTop = 0
   }, [])
   const stepDay = (delta: number) => {
@@ -176,22 +187,26 @@ function DayWorkspaceBody({
       if (handledLink !== undefined) setHandledLink(undefined)
       return
     }
-    if (incoming === undefined) return
+    if (incoming === undefined || !scheduleReady) return
     // Acknowledge every request. Clearing the prop lets the caller deliver the same link again.
     setHandledLink(incoming)
-    choose({ day, id: incoming, meetingOnly: true })
-  }, [choose, day, handledLink, incoming, meetingId])
+    choose({ day, id: incoming, meetingOnly: !block })
+  }, [block, choose, day, handledLink, incoming, meetingId, scheduleReady])
 
   useEffect(() => {
     callbacks.current.onMeetings(targets)
   }, [targets])
-  useEffect(() => {
-    const next = selectedId && selectedTitle ? { id: selectedId, title: selectedTitle } : null
+  useLayoutEffect(() => {
+    if (!scheduleReady) {
+      callbacks.current.onMeeting(undefined)
+      return
+    }
+    const next = momentId && momentTitle ? { id: momentId, title: momentTitle } : null
     const previous = reported.current
     if (incoming === undefined && previous !== undefined && previous?.id === next?.id && previous?.title === next?.title) return
     reported.current = next
     callbacks.current.onMeeting(next)
-  }, [incoming, selectedId, selectedTitle])
+  }, [incoming, momentId, momentTitle, scheduleReady])
 
   const saveAccount = (next: DayAccount) => {
     save({ ...data, accounts: data.accounts.map(item => item.key === next.key ? next : item) })
@@ -287,7 +302,9 @@ function DayWorkspaceBody({
             <button key={item.id} type="button" className={styles.entry} data-kind={item.kind}
               ref={selected?.id === item.id ? activeEntry : undefined}
               aria-pressed={selected?.id === item.id} aria-current={live === item.id ? 'time' : undefined}
-              onClick={() => choose(item.id === current?.id ? null : { day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })}>
+              onClick={() => {
+                if (item.id !== editing?.id) choose(item.id === current?.id ? null : { day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })
+              }}>
               <span className={styles.entryTime}>{item.meeting?.allDay ? 'All day' : time.format(item.start)}</span>
               <span className={styles.entryText}>
                 <strong>{item.title}</strong>
@@ -330,7 +347,16 @@ function DayWorkspaceBody({
           }} />}
           {selected
             ? <DayBrief day={day} item={selected} onFollowUp={onFollowUp} time={time} now={now} rail={rail} note={noteKey ? notes[noteKey] ?? '' : ''}
-                onNote={value => noteKey && writeNote(noteKey, value)} linkedItems={linkedItems} />
+                onNote={value => noteKey && writeNote(noteKey, value)}
+                linkedItems={scheduleReady && moment && <MomentWork key={moment.id} id={moment.id} onCreateTask={onCreateTask}
+                  adding={editing?.id === moment.id} onEdit={open => setEditing(open ? { day, id: moment.id } : null)}>
+                  {linkedItems?.(moment.meeting ?? moment)}
+                </MomentWork>} />
+            : pastBlock && scheduleReady ? <section className={styles.briefSection} aria-label="Day brief">
+                <h1>{pastBlock.title}{pastBlock.start !== undefined && ' · ' + time.format(pastBlock.start)}</h1>
+                <p className={styles.intro} role="status">This time is no longer on the schedule.</p>
+                {linkedItems?.(pastBlock)}
+              </section>
             : <section className={styles.briefSection} aria-label="Day brief">
                 <h1>{!missingSelection ? (onBreak ? 'Break' : googleHours?.length === 0 ? 'Day off' : 'Workday') : wanted?.meetingOnly ? 'Meeting unavailable' : 'Selected item unavailable'}</h1>
                 <p className={styles.intro} role="status">{!missingSelection ? (rail.length ? 'No meeting in progress.' : 'No meetings scheduled.') : 'This selection is unavailable in Plan. Choose an item in the day rail or return to now.'}</p>
@@ -484,17 +510,16 @@ function DayBrief({ day, item, time, now, rail, note, onNote, linkedItems, onFol
         ].filter(Boolean).join('\n'))}>
         {question} <ArrowUpRight size={14} aria-hidden />
       </button>}
-      {isMeeting ? <>
+      {isMeeting && <>
         {context?.purpose && <p className={styles.intro}>{context.purpose}</p>}
         {meeting.calendars?.length ? <div className={styles.tags}>{meeting.calendars.map(calendar => <span key={calendar}>{calendar}</span>)}</div> : null}
         {(context?.prior || context?.changes) && <div className={styles.brief}>
           {context.prior && <div><h2>Where we left off</h2><p>{context.prior}</p></div>}
           {context.changes && <div><h2>Since your last look</h2><p>{context.changes}</p></div>}
         </div>}
-        <div className={styles.linked}>
-          <div className={styles.linkedHeader}><h2>Linked work</h2><LinkActions kind="meeting" objectKey={meeting.id} /></div>
-          {linkedItems}
-        </div>
+      </>}
+      {linkedItems}
+      {isMeeting ? <>
         {context?.question && <div className={styles.card}><h3>Open question</h3><p>{context.question}</p></div>}
         {ended && meeting.evidence.length > 0 && <MeetingOutcome meeting={meeting} onFollowUp={onFollowUp} />}
         <div className={styles.note}>
@@ -509,6 +534,28 @@ function DayBrief({ day, item, time, now, rail, note, onNote, linkedItems, onFol
           .map(candidate => <MeetingOutcome key={candidate.id} onFollowUp={onFollowUp} meeting={candidate.meeting!} title={candidate.title} />)}
     </section>
   )
+}
+
+function MomentWork({ id, children, onCreateTask, adding, onEdit }: Pick<DayWorkspaceProps, 'onCreateTask' | 'children'> & { id: string; adding: boolean; onEdit(open: boolean): void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => { if (adding) input.current?.focus() }, [adding])
+  return <div className={styles.linked} onKeyDown={event => {
+    if (adding && event.key === 'Escape') {
+      event.stopPropagation()
+      onEdit(false)
+      toggle.current?.focus()
+    }
+  }}>
+    <div className={styles.linkedHeader}>
+      <h2>Linked work</h2>
+      <LinkActions kind="meeting" objectKey={id} />
+      {onCreateTask && <Button ref={toggle} size="xs" hierarchy="ghost" startIcon={<Plus />}
+        aria-expanded={adding} onClick={() => onEdit(!adding)}>Add task</Button>}
+    </div>
+    {children}
+    {adding && onCreateTask && <QuickAdd inputRef={input} onCreate={input => onCreateTask(id, input)} />}
+  </div>
 }
 
 /** A still horizon for the day, tinted by the selected block and the active theme. */

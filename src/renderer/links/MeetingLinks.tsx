@@ -3,7 +3,7 @@ import { ArrowUpRight } from 'lucide-react'
 import { parseOrbitUrl } from '../../shared/orbitLinks'
 import { sessionLinkLabel } from '../sessionNames'
 import { useCovered } from '../state/covered'
-import { LINKS_CHANGED } from './changeLink'
+import { LINKS_CHANGED, type LinkUpdate } from './changeLink'
 import { readEdges } from './related'
 import { lookup, type Directory, type Meeting } from './directory'
 import { requestOpenLink } from './LinkActions'
@@ -25,30 +25,53 @@ export function MeetingLinks({ data, meeting: { id, aliases } }: { data: Directo
     // A replacement can arrive before its board row. Retain its label until resolution or removal.
     const moved = new Map<string, string>()
     let labels = new Map<string, string>()
-    let reading = false
+    let reading: Map<string, string> | undefined
+    let loaded = false
     async function read() {
       if (!api || document.hidden || !dirty) return
       dirty = false
-      reading = true
+      const additions = new Map<string, string>()
+      reading = additions
       const current = ++seq
       try {
         origins ??= await Promise.all([id, ...(aliases ?? [])].map(key => api.address('meeting', key)))
         if (current !== seq) return
-        const entries = await readEdges(api, origins, { kind: 'meeting', objectKey: id }, lookup(latest.current))
+        const entries = await readEdges(api, origins, { kind: 'meeting', objectKey: id }, lookup(latest.current), () => current === seq)
         if (current !== seq) return
-        const next = entries.map(e => ({ url: e.url, label: e.item?.name ?? moved.get(e.url) }))
+        const next = entries.map(e => {
+          const label = e.item?.name ?? additions.get(e.url) ?? moved.get(e.url)
+          additions.delete(e.url)
+          return { url: e.url, label }
+        })
+        for (const [url, label] of additions) next.push({ url, label })
         labels = new Map(next.flatMap(item => item.label ? [[item.url, item.label] as const] : []))
         if (moved.size) {
           const unresolved = new Set(entries.filter(entry => !entry.item).map(entry => entry.url))
           for (const url of moved.keys()) if (!unresolved.has(url)) moved.delete(url)
         }
+        loaded = true
         setItems(next)
         setFailed(false)
-      } catch { if (current === seq) setFailed(true) }
-      finally { if (current === seq) reading = false }
+      } catch { if (current === seq) { loaded = false; setFailed(true) } }
+      finally { if (current === seq) reading = undefined }
     }
     const changed = (event: Event) => {
-      if (origins && !origins.some(url => (event as CustomEvent<string[]>).detail.includes(url))) return
+      const update = (event as CustomEvent<LinkUpdate>).detail
+      if (Array.isArray(update)) {
+        if (origins && !origins.some(url => update.includes(url))) return
+      } else {
+        if (origins && !origins.includes(update.from)) return
+        if (reading && !dirty) {
+          // Before origins resolve, the upcoming list will already include the new link.
+          if (origins) reading.set(update.added.url, update.added.label)
+          return
+        }
+        if (loaded && !dirty && !document.hidden && !labels.has(update.added.url)) {
+          labels.set(update.added.url, update.added.label)
+          setItems(previous => [...previous, update.added])
+          return
+        }
+      }
       dirty = true
       void read()
     }

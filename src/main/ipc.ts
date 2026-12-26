@@ -31,7 +31,7 @@ import { isRecord, isStrings, isUuid } from '../shared/guards'
 import { isRemoteControlProvider, type RemoteControlDevices, type RemoteControlPairing, type RemoteControlProvider, type RemoteControlStatus } from '../shared/remoteControl'
 import { checkGroupLabel, GROUP_KEYS_MAX, isPinnableKey, isSessionCardKey } from '../shared/board'
 import { isOutsideApprovalAnswer } from '../shared/outsideApproval'
-import { checkKind } from '../shared/todos'
+import { checkKind, CLOSED_LIST_MS } from '../shared/todos'
 import { NO_UPDATE } from '../shared/updates'
 import type { OrbitBridge } from '../shared/bridge'
 import type { MobileStatus } from '../shared/mobileBridge'
@@ -503,6 +503,10 @@ export function registerIpc(
   handle('orbit:launched', () => {})
   handle('orbit:links:address', (_e, kind: NonSessionKind, key: string) => objectUrl(db, kind, key))
   handle('orbit:links:key', (_e, url: string) => objectKey(db, url))
+  // A task link can arrive before the updated Tasks list. Match its visibility with one primary-key lookup.
+  handle('orbit:links:task', (_e, key: unknown) => stmt(db, `SELECT text FROM todos
+    WHERE id = ? AND deleted_at IS NULL AND state != 'dismissed' AND (state = 'open' OR closed_at >= ?)`)
+    .get(id(key, 'todo'), Date.now() - CLOSED_LIST_MS)?.text ?? null)
   handle('orbit:links:site', (_e, key: unknown) => {
     const checked = siteKey(key)
     const title = linkedSiteTitle(db, checked, sites())

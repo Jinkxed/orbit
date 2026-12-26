@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
+import { linkCreatedWork } from '../links/changeLink'
 import { MeetingLinks } from '../links/MeetingLinks'
 import { rowUrl } from '../../shared/board'
 import type { Directory, Meeting } from '../links/directory'
@@ -15,17 +16,18 @@ type Props = Omit<AttentionProps, 'onUseReply'> & {
   bridge: OrbitBridge
   now: number
   meetingId?: string
-  onMeeting(item: Meeting | null): void
+  onMeeting(item: Meeting | null | undefined): void
   onMeetings(items: Meeting[]): void
   meeting: Meeting | null
   attach: boolean
   /** Undefined for other drafts, null when the follow-up meeting is unavailable. */
   followUp?: Meeting | null
   setAttach(value: boolean): void
+  onTaskError(message?: string): void
   onDraft: PlanDraftHandler
 }
 
-export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, followUp, setAttach, onDraft, ...attention }: Props) {
+export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, onMeetings, attach, followUp, setAttach, onTaskError, onDraft, ...attention }: Props) {
   const [day, setDay] = useState<Reply>()
   const [inbox, setInbox] = useState<Reply>()
   const [error, setError] = useState('')
@@ -57,15 +59,26 @@ export function Plan({ directory, bridge, now, meetingId, meeting, onMeeting, on
       if (seq === request.current) setError('No completed reply is available. Open the session to check its progress.')
     }
   }, [bridge])
-  const active = meeting && directory.meetings.find(item => item.id === meeting.id)
-  const linkedItems = active && <MeetingLinks key={active.id} data={directory} meeting={active} />
-  const linkTarget = followUp === undefined ? meeting : followUp
-  return <DayWorkspace bridge={bridge} linkedItems={linkedItems} now={now} meetingId={meetingId} onMeeting={onMeeting} onMeetings={onMeetings}
+  const api = bridge.links
+  return <DayWorkspace bridge={bridge}
+    linkedItems={item => <MeetingLinks key={item.id} data={directory} meeting={item} />}
+    onCreateTask={api && (async (id, input) => {
+      onTaskError()
+      const task = await bridge.todos.create(input)
+      try {
+        const [from, to] = await Promise.all([api.address('meeting', id), api.address('task', task.id)])
+        await linkCreatedWork(api, from, to, task.text)
+      } catch {
+        // QuickAdd must clear a saved task even if its link failed.
+        onTaskError('Task saved in Tasks, but its Plan link could not be saved.')
+      }
+    })}
+    now={now} meetingId={meetingId} onMeeting={onMeeting} onMeetings={onMeetings}
     onFollowUp={(text, origin) => origin ? onDraft(text, undefined, { followUp: origin }) : onDraft(text)}
     sourceText={day?.text} onSourceConsumed={() => setDay(undefined)}>
-    {linkTarget && <label ref={linkChoice} className={styles.attach}>
+    {followUp && <label ref={linkChoice} className={styles.attach}>
       <input type="checkbox" checked={attach} onChange={event => setAttach(event.target.checked)} />
-      {followUp ? 'Link this follow-up session to' : 'Link the next new session to'} {linkTarget.title}
+      Link this follow-up session to {followUp.title}
     </label>}
     {followUp === null && <p className={styles.notice} role="status">The follow-up meeting is unavailable.</p>}
     {error && <p ref={notice} className={styles.notice} role="alert">{error}</p>}

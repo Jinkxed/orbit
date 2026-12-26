@@ -163,6 +163,7 @@ function StartDock({
   voice,
   placeholder = 'Ask Claude, Codex, Gemini or Copilot to do anything',
   dockRef,
+  blocked,
   backdrop,
   children,
 }: {
@@ -170,14 +171,15 @@ function StartDock({
   draft: Draft
   voice: OrbitBridge
   placeholder?: string
+  blocked?: string
   dockRef?: Ref<HTMLDivElement>
   backdrop?: ReactNode
   children: ReactNode
 }) {
   // Reuse the composer element when only the page changes. The composer still follows its draft and contexts.
   const composer = useMemo(
-    () => <SessionComposer mode={mode} placeholder={placeholder} draft={draft} voice={voice} />,
-    [mode, placeholder, draft, voice],
+    () => <SessionComposer mode={mode} blocked={blocked} placeholder={placeholder} draft={draft} voice={voice} />,
+    [mode, blocked, placeholder, draft, voice],
   )
   return (
     <div className={styles.boardView}>
@@ -390,9 +392,9 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
     ...startMode,
     onStart: (input, voice) => {
       const request = planRequest.current
-      return startSession(input, voice, id => {
+      return startSession(input, voice, (id, continued) => {
         const destination = request?.text.trim() === input.text.trim() ? request.destination : undefined
-        plan.started(id, destination)
+        plan.started(id, destination, continued)
         if (request === planRequest.current) planRequest.current = undefined
       })
     },
@@ -1071,12 +1073,13 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                       />
                     )
                   ) : view.kind === 'plan' ? (
-                    <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}>
+                    <StartDock key="plan" mode={planMode} draft={planDraft} voice={bridge} dockRef={planDock}
+                      blocked={plan.meeting === undefined ? 'Loading your day…' : undefined}>
                       <Plan directory={{ bridge, orbit, shifts, meetings }} bridge={bridge} now={now} families={families} layout={orbit.boardLayout}
                         onViewSession={viewRow} onSetRowDone={familyDone.setDone}
-                        meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting}
-                        onMeeting={item => { setLinkedMeeting(undefined); plan.onMeeting(item) }}
-                        attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} />
+                        meetingId={linkedMeeting} onMeetings={setMeetings} meeting={plan.meeting ?? null}
+                        onMeeting={item => { if (item !== undefined) setLinkedMeeting(undefined); plan.onMeeting(item) }}
+                        attach={plan.attach} followUp={plan.followUp} setAttach={plan.setAttach} onDraft={planText} onTaskError={setPlanError} />
                     </StartDock>
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>

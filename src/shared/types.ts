@@ -536,6 +536,9 @@ export const PERMISSION_PROFILES = ['auto', 'full'] as const
 export type PermissionProfile = (typeof PERMISSION_PROFILES)[number]
 export const isPermissionProfile = (v: unknown): v is PermissionProfile => PERMISSION_PROFILES.includes(v as PermissionProfile)
 
+/** A single-conversation provider can acknowledge a start by continuing an existing run. */
+export type SessionStartResult = Run & { continued?: true }
+
 export interface Run {
   id: string
   provider: Provider

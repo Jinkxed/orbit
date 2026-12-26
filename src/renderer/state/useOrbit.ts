@@ -594,10 +594,10 @@ export function useOrbit(bridge: OrbitBridge, hooks: OrbitHooks = {}) {
   const opensStarted = useOpensStarted(bridge)
   // Starts a session from the board's composer, opening its thread unless the current setting says to stay.
   // A spoken start always opens the thread and carries voice with it. A failure goes back to the composer.
-  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart, started?: (id: string) => void) => {
+  const startSession = useCallback(async (input: NewSession, voice?: VoiceStart, started?: (id: string, continued?: boolean) => void) => {
     const open = input.agentInterview || (await opensStarted(voice))
     const run = await bridge.sessions.start(input)
-    started?.(run.id)
+    started?.(run.id, run.continued)
     if (input.agentInterview && selected.current !== 'agents') return
     if (open) return new StartedNavigation(select(sessionView({ type: 'run', id: run.id }), voice ? { voice } : null))
   }, [bridge, opensStarted, select])

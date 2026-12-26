@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createFixtureBridge, sampleSeed } from '../../src/renderer/fixtures/orbit.fixture'
 import { deferred } from '../deferred'
 import { broadcasts } from './helpers'
+import { linkCreatedWork } from '../../src/renderer/links/changeLink'
 import { MeetingLinks } from '../../src/renderer/links/MeetingLinks'
 import { LinkHost, LINKS_CHANGED } from '../../src/renderer/links/LinkedWork'
 import { showLinks } from '../../src/renderer/links/LinkActions'
@@ -214,4 +215,34 @@ it('looks up dismissed sessions only on board misses', async () => {
   data.orbit.projection.sessionName = () => null
   expect((await resolve({ url }))?.name).toContain('example')
   expect(check).toHaveBeenCalledExactlyOnceWith(url)
+})
+
+it('stops resolving a previous moment after its pending list arrives', async () => {
+  const { api, data, task } = await setup()
+  const pending = deferred<Awaited<ReturnType<typeof api.list>>>()
+  const list = vi.spyOn(api, 'list').mockReturnValueOnce(pending.promise)
+  const key = vi.spyOn(api, 'key')
+  const view = render(<MeetingLinks data={data} meeting={{ id: 'earlier', title: 'Earlier' }} />)
+  await waitFor(() => expect(list).toHaveBeenCalledOnce())
+  view.rerender(<MeetingLinks data={data} meeting={{ id: 'later', title: 'Later' }} />)
+  await act(async () => pending.resolve([{ url: task, source: 'manual' }]))
+  expect(key).not.toHaveBeenCalled()
+})
+
+it('merges a task added while an earlier label is loading without restarting the list', async () => {
+  const { api, data, task } = await setup()
+  const meeting = { id: 'review', title: 'Review' }
+  const origin = await api.address('meeting', meeting.id)
+  await api.change(origin, task, 'link')
+  const title = deferred<string | null>()
+  const resolve = vi.spyOn(api, 'task').mockReturnValueOnce(title.promise)
+  const list = vi.spyOn(api, 'list')
+  render(<MeetingLinks data={data} meeting={meeting} />)
+  await waitFor(() => expect(resolve).toHaveBeenCalledOnce())
+  await act(async () => { await linkCreatedWork(api, origin, 'orbit://task/new', 'New item') })
+  await act(async () => title.resolve('Prior item'))
+  expect(screen.getByText('Prior item')).toBeVisible()
+  expect(screen.getByText('New item')).toBeVisible()
+  expect(list).toHaveBeenCalledOnce()
+  expect(resolve).toHaveBeenCalledOnce()
 })

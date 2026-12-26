@@ -137,6 +137,9 @@ describe('Plan day workspace', () => {
     view.rerender(<DayWorkspace {...props} />)
     expect(screen.getByRole('button', { name: /Protected time/ })).toBeInTheDocument()
     expect(localStorage.getItem(dayStorageKey)).not.toContain('Sensitive sample event')
+    click(/Protected time/)
+    expect(props.onMeeting).toHaveBeenLastCalledWith(null)
+    expect(screen.queryByRole('button', { name: 'Linked work' })).toBeNull()
     click(/Studio briefing/)
     expect(screen.getByRole('heading', { level: 1, name: 'Studio briefing' })).toBeInTheDocument()
     const id = vi.mocked(props.onMeeting).mock.lastCall?.[0]?.id
@@ -240,11 +243,12 @@ describe('Plan day workspace', () => {
 
   it('keeps a missing deep link selected, acknowledges repeat requests, and shows only the selected meeting’s linked work', () => {
     const props = defaultProps()
-    const linkedItems = <p>Linked sample session</p>
+    const linkedItems = (item: { title: string }) => <p>{item.title === 'Studio briefing' ? 'Linked sample session' : 'Other work'}</p>
     const view = render(<DayWorkspace {...props} sourceText={snapshot()} linkedItems={linkedItems} />)
     click('Confirm and save snapshot')
     view.rerender(<DayWorkspace {...props} linkedItems={linkedItems} />)
     expect(screen.queryByText('Linked sample session')).toBeNull()
+    expect(screen.getByText('Other work')).toBeInTheDocument()
     click(/Studio briefing/)
     const id = vi.mocked(props.onMeeting).mock.lastCall?.[0]?.id
     const heading = screen.getByRole('heading', { name: 'Linked work' })
@@ -584,4 +588,35 @@ it('stays on the browsed day when hourly sync moves a meeting, but follows a lin
   view.rerender(<DayWorkspace {...props} meetingId={id} />)
   expect(date()).toHaveAttribute('datetime', day)
   expect(screen.getByRole('heading', { name: 'Studio briefing' })).toBeInTheDocument()
+})
+
+it('holds creation while resolving a Focus link and can revisit the original time after the gap moves', async () => {
+  const start = Date.parse('2026-12-10T23:30Z')
+  const id = 'plan-focus-' + start
+  const get = vi.fn(async () => JSON.stringify({ days: [1, 2, 3, 4, 5], start: '08:00', end: '17:00', timeZone: 'Asia/Tokyo' }))
+  const bridge = { settings: { get }, onChange: vi.fn().mockReturnValue(() => {}) }
+  const props = { ...defaultProps(), meetingId: id, bridge, onCreateTask: vi.fn(),
+    linkedItems: (item: { id: string }) => <p>{item.id}</p> }
+  render(<DayWorkspace {...props} />)
+  expect(props.onMeeting).toHaveBeenLastCalledWith(undefined)
+  expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull()
+  await screen.findByText(id)
+  expect(props.onMeeting).toHaveBeenLastCalledWith(null)
+  expect(screen.queryByRole('button', { name: 'Add task' })).toBeNull()
+  expect(screen.getByRole('heading', { name: /^Focus ·/ })).toBeVisible()
+  expect(screen.getByText('Friday, Dec 11')).toBeVisible()
+})
+
+it('keeps a task on the moment being edited when the clock advances', async () => {
+  const props = { ...defaultProps(), onCreateTask: vi.fn().mockResolvedValue(undefined) }
+  const view = render(<DayWorkspace {...props} />)
+  click('Add task')
+  fireEvent.change(screen.getByLabelText('New todo'), { target: { value: 'Review slides' } })
+  click(/Morning work/)
+  view.rerender(<DayWorkspace {...props} now={at('19:00')} />)
+  expect(screen.getByRole('heading', { name: 'Morning work' })).toBeVisible()
+  await act(async () => { fireEvent.keyDown(screen.getByLabelText('New todo'), { key: 'Enter' }) })
+  expect(props.onCreateTask).toHaveBeenCalledExactlyOnceWith('plan-morning-' + day, { text: 'Review slides', dueOn: null })
+  fireEvent.keyDown(screen.getByLabelText('New todo'), { key: 'Escape' })
+  expect(screen.getByRole('heading', { name: 'Wrap-up' })).toBeVisible()
 })

@@ -27,8 +27,8 @@ export function QuickAdd({ onCreate, inputRef }: QuickAddProps) {
     if (!value) return
     void run(async () => {
       await onCreate({ text: value, dueOn: dueOn || null })
-      setText('')
-      setDueOn('')
+      setText(current => current === text ? '' : current)
+      setDueOn(current => current === dueOn ? '' : current)
     })
   }
 

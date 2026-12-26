@@ -1067,6 +1067,7 @@ export function createFixtureBridge(seed: FixtureSeed = {}, opts: { simulate?: b
         return url
       },
       key: async url => addresses.get(url) ?? null,
+      task: async id => listedTodos().find(t => t.id === id && t.state !== 'dismissed')?.text ?? null,
       reminders: async () => [],
       list: async url => [...edges.get(url) ?? []].map(url => ({ url, source: 'manual' as const })),
       change: async (a, b, action) => {

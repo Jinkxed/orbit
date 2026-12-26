@@ -18,3 +18,12 @@ export async function changeLinks(api: LinkAPI, pairs: { from: string; to: strin
 export function changeLink(api: LinkAPI, from: string, to: string, action: 'link' | 'unlink') {
   return changeLinks(api, [{ from, to }], action)
 }
+
+/** The work was just created, so the open brief can append it without resolving the other links again. */
+export type LinkUpdate = string[] | { from: string; added: { url: string; label: string } }
+
+export async function linkCreatedWork(api: LinkAPI, from: string, url: string, label: string) {
+  if (await api.change(from, url, 'link')) {
+    window.dispatchEvent(new CustomEvent<LinkUpdate>(LINKS_CHANGED, { detail: { from, added: { url, label } } }))
+  }
+}

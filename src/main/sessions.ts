@@ -28,7 +28,7 @@ import { PROVIDER_TRAITS } from '../shared/providerTraits'
 import { FORK_INTO_DOT, FORK_MID_TURN, FORK_UNREADABLE, holdReply, PARENT_NOT_STARTED, withFiles, withNotices } from '../shared/thread'
 import type { ChildDefaults, HeldReply, NewSession, Reply, ReplyMode, SessionRef, SessionTasks, SessionThread, Thread, ThreadItem, UndeliveredMessage, WaitingMessage } from '../shared/thread'
 import { isPermissionProfile, isProvider } from '../shared/types'
-import type { BackgroundJob, ChangeEvent, Provider, Run, StartedIn } from '../shared/types'
+import type { BackgroundJob, ChangeEvent, Provider, Run, SessionStartResult, StartedIn } from '../shared/types'
 import type { OutsideApproval } from '../shared/outsideApproval'
 import { acceptMessage, discardAttachments, isRecorded, markRecorded, savedBytes, savedIds, sendOrDiscard } from './attachments'
 import { type Access, mayTouch } from './backgroundAccess'
@@ -340,7 +340,7 @@ export async function startSession(
   pluginContext?: string,
   /** Validated requirements supplied by the side-session tool, outside the composer input. */
   connectorRequirements?: readonly string[],
-): Promise<Run> {
+): Promise<SessionStartResult> {
   const s = parseNewSession(input)
   if (s.agentInterview && (s.parent || s.command || s.provider === 'copilot' || PROVIDER_TRAITS[s.provider].oneConversation))
     throw new Error('Start an agent interview in a new session without a command.')
@@ -419,7 +419,7 @@ const oneDotStartAtATime = serialByKey<DatabaseSync>()
  * this Mac), named after the dot and pinned. Either way it answers the dot's run. Refused while the dot is not ready,
  * and under a parent.
  */
-async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNewSession>): Promise<Run> {
+async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNewSession>): Promise<SessionStartResult> {
   if (s.parent) throw new Error(DOT_NO_PARENT)
   const dot = deps.dot?.() ?? null
   if (!dot) throw new Error(DOT_NOT_CONNECTED)
@@ -427,12 +427,12 @@ async function startDotSession(deps: SessionsDeps, s: ReturnType<typeof parseNew
   if (!destination || destination.roomId !== dot.roomId) throw new Error(DOT_CONNECTION_CHANGED)
   const name = dot.name
   const message = await acceptMessage(s.text, s.images)
-  const go = async (): Promise<Run> => {
+  const go = async (): Promise<SessionStartResult> => {
     if (!sameDotDestination(deps.supervisor.dotDestination?.() ?? null, destination)) throw new Error(DOT_CONNECTION_CHANGED)
     const existing = dotRunOf(deps.db, destination.roomId)
     if (existing) {
       await deps.supervisor.continueRun(existing.id, { ...message, dotDestination: destination })
-      return getRun(deps.db, existing.id) ?? existing
+      return { ...(getRun(deps.db, existing.id) ?? existing), continued: true }
     }
     const run = await deps.supervisor.startRun(s.provider, message, { model: s.model, permissionProfile: s.permissionProfile, dotDestination: destination })
     // Only a run that reached the room is the dot's: one whose start failed shows its failure, and the next message

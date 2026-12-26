@@ -386,3 +386,13 @@ it('seeks only active neighbors in both directions after restart', () => {
   ])
   expect(plan.some(step => step.includes('SCAN') || step.includes('TEMP B-TREE'))).toBe(false)
 })
+
+it('browses work blocks without allocating any object IDs', () => {
+  const before = db.prepare('SELECT count(*) AS n FROM orbit_object_ids').get()
+  for (const key of ['plan-morning-2026-12-10', 'plan-focus-1796958000000', 'plan-wrap-2026-12-10']) {
+    const url = objectUrl(db, 'meeting', key)
+    expect(objectKey(db, url)).toBe(key)
+    expect(linkedWork(db, url)).toEqual([])
+  }
+  expect(db.prepare('SELECT count(*) AS n FROM orbit_object_ids').get()).toEqual(before)
+})

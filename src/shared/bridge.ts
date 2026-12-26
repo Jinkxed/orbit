@@ -42,7 +42,7 @@ import type {
   RenameReach,
   RequestAnswer,
   RowRef,
-  Run,
+  SessionStartResult,
   SearchResults,
   SendPreview,
   SendRequest,
@@ -65,6 +65,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   links?: {
     address(kind: import('./linkedWork').NonSessionKind, key: string): Promise<string>
     key(url: string): Promise<string | null>
+    task(id: string): Promise<string | null>
     site?(key: string): Promise<{ key: string; title: string } | null>
     list(url: string): Promise<import('./linkedWork').WorkNeighbor[]>
     change(from: string, to: string, action: 'link' | 'unlink'): Promise<boolean>
@@ -310,7 +311,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
     /** All runs, or just the requested ids, as board rows (kind 'run'), newest activity first. */
     list(runIds?: string[]): Promise<OutsideRow[]>
     /** Starts a run in the given folder; rejects when the folder does not exist. */
-    start(input: NewSession): Promise<Run>
+    start(input: NewSession): Promise<SessionStartResult>
     /**
      * What the thread view shows for one session; rejects when the session is unknown. `opened` when Chad opened the view
      * himself just now (a click, a link): only that load may check a guarded folder Orbit holds no grant for, a check

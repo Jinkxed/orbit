@@ -810,6 +810,14 @@ describe('registerIpc before the launch check finishes', () => {
     expect(claude.calls).toEqual([])
   })
 
+  it('resolves a new linked task by ID before the next list and hides dismissed tasks', async () => {
+    registerIpc(db, supervisor(new FakeAdapter('claude')), NO_JOBS, { agents: AGENTS })
+    const task = await call('orbit:todos:create', { text: 'Review slides' }) as { id: string }
+    expect(await call('orbit:links:task', task.id)).toBe('Review slides')
+    await call('orbit:todos:close', task.id, 'dismissed')
+    expect(await call('orbit:links:task', task.id)).toBeNull()
+  })
+
   it('registers every channel at once and holds a call that acts until ready resolves', async () => {
     const claude = new FakeAdapter('claude')
     const ready = deferred()

@@ -45,8 +45,11 @@ local Plan hours. All times use the Orbit schedule time zone or the Mac's local 
 Focus appears in open intervals on a fully covered day. Back-to-back calls stay adjacent. Plan follows the clock each
 time you open it. Select another item to browse, then choose **Back to now** to resume. Use **Ad hoc meeting**
 without a calendar. Add a private note under **My next steps**. **Linked work** connects a session,
-Site, group, task or another [Orbit object](linked-work.md). The checkbox below the brief links the
-next new session to the selected meeting. Leave it clear to work independently.
+Site, group, task or another [Orbit object](linked-work.md). Choose **Add task** there and press Enter to save.
+Each task you add and each session you start in Plan links to the selected meeting, Morning work,
+Focus interval or Wrap-up. Select that moment again to find the work or use **Linked work** to unlink it.
+Private busy blocks and unavailable selections stay unlinked. A commitment follow-up keeps its
+original meeting unless you clear its link.
 
 After a call, review the evidence, owners and stated deadlines. Ambiguous claims, suggestions and
 others’ promises stay separate. **Draft follow-up** puts one of your commitments and its citations

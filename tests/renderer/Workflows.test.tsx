@@ -573,3 +573,17 @@ it.each(['remove', 'clear', 'revoke'] as const)('does not carry a follow-up asso
   expect(read).not.toHaveBeenCalled()
   expect(change).not.toHaveBeenCalled()
 })
+
+it('skips automatic links on continuations but honors explicit follow-up links', async () => {
+  const api = createFixtureBridge({}).links!
+  const change = vi.spyOn(api, 'change')
+  const read = vi.fn(() => outsideRow({ provider: 'codex', id: 'reply-test' }))
+  const draft = newDraft()
+  const hook = renderHook(() => usePlanLinks(api, read, 0, { draft, meetings: [meeting] }))
+  act(() => hook.result.current.onMeeting({ id: 'later', title: 'Sketch review' }))
+  act(() => hook.result.current.started('existing', undefined, true))
+  expect(read).not.toHaveBeenCalled()
+  act(() => hook.result.current.stageFollowUp(meeting))
+  act(() => hook.result.current.started('existing', undefined, true))
+  await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith('orbit://meeting/morning', session, 'link'))
+})

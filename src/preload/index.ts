@@ -9,6 +9,7 @@ const orbit: OrbitBridge = {
   links: {
     address: (kind, key) => ipcRenderer.invoke('orbit:links:address', kind, key),
     key: url => ipcRenderer.invoke('orbit:links:key', url),
+    task: id => ipcRenderer.invoke('orbit:links:task', id),
     site: key => ipcRenderer.invoke('orbit:links:site', key),
     list: url => ipcRenderer.invoke('orbit:links:list', url),
     change: (from, to, action) => ipcRenderer.invoke('orbit:links:change', from, to, action),

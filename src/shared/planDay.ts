@@ -468,6 +468,20 @@ export const planTimeZone = (timeZone?: string) => Intl.DateTimeFormat(undefined
 
 export const planDayAt = (time: number, zone: string) => localMinute(time, zone).slice(0, 10)
 
+/** Work blocks have no calendar record. URL-safe rail IDs let Linked work read them without allocating a registry row. */
+export function planBlock(id: string, zone: string) {
+  const focus = /^plan-focus-(-?\d{1,13})$/.exec(id)
+  if (focus) {
+    const start = Number(focus[1])
+    return { day: planDayAt(start, zone), title: 'Focus', start }
+  }
+  const block = /^plan-(morning|wrap)-(\d{4}-\d{2}-\d{2})$/.exec(id)
+  if (!block) return
+  try {
+    return { day: dayValue(block[2]), title: block[1] === 'morning' ? 'Morning work' : 'Wrap-up' }
+  } catch { return }
+}
+
 function dayBoundary(day: string, zone: string, time: string): number {
   try {
     return uniqueInstant(day, time, zone)
@@ -540,7 +554,7 @@ export function dayRail(
   let nextBusy = 0
   let cursor = windows[0].start
   const addFocus = (until: number) => {
-    if (covered && cursor < until) items.push({ id: `focus:${cursor}`, kind: 'focus', title: 'Focus', start: cursor, end: until })
+    if (covered && cursor < until) items.push({ id: `plan-focus-${cursor}`, kind: 'focus', title: 'Focus', start: cursor, end: until })
   }
   for (const [index, { start, end }] of windows.entries()) {
     cursor = Math.max(cursor, start)
@@ -549,7 +563,7 @@ export function dayRail(
       const first = busy[nextBusy]
       cursor = first && first.start < end ? Math.max(start, first.start) : end
       const breaks = windows.slice(1).map((next, i) => ({ start: windows[i].end, end: next.start }))
-      items.unshift({ id: `morning:${day}`, kind: 'morning', title: 'Morning work', start, end: cursor, ...(breaks.length && { breaks }) })
+      items.unshift({ id: `plan-morning-${day}`, kind: 'morning', title: 'Morning work', start, end: cursor, ...(breaks.length && { breaks }) })
     }
     while (nextBusy < busy.length && busy[nextBusy].start < end) {
       const item = busy[nextBusy++]
@@ -559,7 +573,7 @@ export function dayRail(
     addFocus(end)
   }
   const wrap = Math.min(Math.max(cursor, windows[windows.length - 1].end), dayEnd)
-  items.push({ id: `wrap:${day}`, kind: 'wrap', title: 'Wrap-up', start: wrap, end: dayEnd })
+  items.push({ id: `plan-wrap-${day}`, kind: 'wrap', title: 'Wrap-up', start: wrap, end: dayEnd })
   return items.sort((a, b) => a.start - b.start)
 }
 

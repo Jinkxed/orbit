@@ -227,6 +227,8 @@ describe('a session with the dot', () => {
     expect(boardLayout(db).pinned).toEqual([`dot:${ROOM.id}`])
     const second = await startSession(deps, newDot('And book lunch'))
     expect(second.id).toBe(first.id)
+    expect(first.continued).toBeUndefined()
+    expect(second.continued).toBe(true)
     expect(runCount()).toBe(1)
     expect(sends.map((s) => s.text)).toEqual(['Plan my week', 'And book lunch'])
     // Still one pin, and no Scratch folder: the dot runs nowhere on this Mac.
