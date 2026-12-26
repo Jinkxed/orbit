@@ -1,7 +1,7 @@
 .attention {
   box-sizing: border-box;
   width: 100%;
-  max-width: 800px;
+  margin-top: var(--padding-xl);
   min-width: 0;
   margin-inline: auto;
   container-type: inline-size;
@@ -9,8 +9,11 @@
 
 .tabs {
   composes: tabs from '../tabs/NavTabs.module.css';
-  gap: clamp(12px, 4cqw, 28px);
-  margin-top: var(--padding-xs);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-base);
+  gap: clamp(12px, 3cqw, 28px);
   border-bottom: var(--border-width-thin) solid var(--border-primary);
 }
 
@@ -27,87 +30,66 @@
 
 .count {
   color: var(--fg-secondary);
-  background: var(--bg-interactive-tertiary-enabled);
-  border-radius: 99px;
-  padding-inline: var(--padding-xs);
-  min-width: 1.4em;
-  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .list {
-  margin: 0;
+  margin: var(--padding-md) 0 0;
   padding: 0;
   list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
+  gap: var(--padding-md);
+  align-items: stretch;
 }
 
 .row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--gap-xs) var(--gap-md);
-  align-items: center;
-  padding-block: var(--padding-sm);
-  border-bottom: var(--border-width-thin) solid var(--border-primary);
+  composes: card fresh from '../board/Board.module.css';
+  --card-status: color-mix(in srgb, var(--state) 66%, transparent);
+  min-width: 0;
+  padding-bottom: var(--padding-sm);
 }
 
-.session {
-  display: grid;
-  gap: var(--gap-xs);
-  min-width: 0;
-}
+.band { composes: band from '../board/Board.module.css'; }
+.actions { composes: iconActions from '../board/Board.module.css'; }
+.details { composes: foot from '../board/Board.module.css'; }
+.state { color: var(--state); }
 
 .open {
-  display: flex;
+  composes: open from '../board/Board.module.css';
+  flex: 1;
+  flex-direction: row;
   align-items: center;
   gap: var(--gap-sm);
-  min-width: 0;
-  width: fit-content;
-  max-width: 100%;
-  border: none;
-  padding: 0;
-  border-radius: var(--border-radius-sm);
-  background: none;
-  color: var(--fg-primary);
-  text-align: left;
-  cursor: pointer;
 }
 
+.row button { scroll-margin-top: 48px; }
 .open:hover .title { text-decoration: underline; text-underline-offset: 2px; }
-.open:focus-visible { outline: var(--border-width-thick) solid var(--border-input-controls-primary-focus); }
-.host { display: inline-flex; color: var(--fg-secondary); }
-.title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title { composes: titleLine from '../board/Board.module.css'; }
 
-.details {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--gap-xs) var(--gap-md);
-  min-width: 0;
-}
-
+.host,
 .context {
   display: inline-flex;
   align-items: center;
   gap: var(--gap-xs);
   min-width: 0;
-  max-width: 100%;
 }
 
-.context > svg { flex: none; }
+.host { flex: 1 1 36px; gap: var(--gap-sm); }
+.host > svg, .context > svg { flex: none; }
 
-.actions {
-  display: flex;
-  align-items: center;
-  gap: var(--gap-xs);
+.reply {
+  composes: menuRoot from '../dialog.module.css';
+  margin-left: auto;
+  color: var(--fg-secondary);
 }
 
-.reply { composes: menuRoot from '../dialog.module.css'; }
 .replyMenu { composes: menu from '../MenuList.module.css'; }
-
-.error { grid-column: 1 / -1; }
 .empty { padding-block: var(--padding-xl); }
+.error { overflow-wrap: anywhere; }
 
-@container (width < 400px) {
-  .row { grid-template-columns: minmax(0, 1fr); }
-  .actions { justify-content: flex-end; }
+@container (width < 480px) {
+  .tabs { gap: 12px; flex-wrap: wrap; }
+  .tab { gap: 4px; }
+  .tab svg { display: none; }
 }

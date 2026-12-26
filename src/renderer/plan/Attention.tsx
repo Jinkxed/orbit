@@ -1,12 +1,14 @@
 import { Button, Text, useDropdown, VisuallyHidden } from '@orbit/design-system'
 import { ChevronDown, CornerDownRight, Pin } from 'lucide-react'
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { rowUrl } from '../links/directory'
 import { rowTitle, type SessionFamily } from '../../shared/outside'
 import { NEEDS_YOU_LABEL } from '../../shared/status'
 import type { BoardLayout, OutsideRow } from '../../shared/types'
-import { HostMark } from '../board/brands'
-import { DoneCheck, StatusLabel } from '../board/status'
+import { HOST, HostMark } from '../board/brands'
+import { folderSummary } from '../board/folders'
+import { STATUS_LABEL, STATUS_LOOK } from '../board/look'
+import { CardIcon, ColumnIcon, DoneCheck } from '../board/status'
 import { LinkActions } from '../links/LinkActions'
 import { MenuList } from '../MenuList'
 import { useAction } from '../state/useAction'
@@ -35,6 +37,8 @@ const TABS = [
 export function Attention({ families, layout, ...actions }: AttentionProps) {
   const [selected, setSelected] = useState<AttentionTab>('needs_you')
   const id = useId()
+  const section = useRef<HTMLElement>(null)
+  const tabs = useRef<HTMLDivElement>(null)
   const latest = useRef(actions)
   useLayoutEffect(() => { latest.current = actions }, [actions])
   const handlers = useMemo<Actions>(() => ({
@@ -55,9 +59,9 @@ export function Attention({ families, layout, ...actions }: AttentionProps) {
   const tab = TABS.find(tab => tab.id === selected)!
 
   return (
-    <section className={styles.attention} aria-labelledby={`${id}-heading`}>
-      <Text as="h2" id={`${id}-heading`} variant="body-title-lg">Session attention</Text>
-      <div className={styles.tabs} role="tablist" aria-label="Session attention" onKeyDown={rovingFocus}>
+    <section ref={section} className={styles.attention} aria-labelledby={`${id}-heading`}>
+      <VisuallyHidden role="heading" aria-level={2} id={`${id}-heading`}>Session attention</VisuallyHidden>
+      <div ref={tabs} className={styles.tabs} role="tablist" aria-label="Session attention" onKeyDown={rovingFocus}>
         {TABS.map(({ id: key, label }) => (
           <button
             key={key}
@@ -70,8 +74,15 @@ export function Attention({ families, layout, ...actions }: AttentionProps) {
             aria-controls={`${id}-list`}
             aria-selected={selected === key}
             tabIndex={selected === key ? 0 : -1}
-            onClick={() => setSelected(key)}
+            onClick={() => {
+              // A pinned tab strip can be many rows below the first result of the new filter.
+              if (section.current && tabs.current && tabs.current.getBoundingClientRect().top > section.current.getBoundingClientRect().top) {
+                section.current.scrollIntoView({ block: 'start' })
+              }
+              setSelected(key)
+            }}
           >
+            {key === 'pinned' ? <Pin size={14} aria-hidden /> : <ColumnIcon column={key} />}
             <Text as="span" variant="body-emphasis-sm" tone="inherit">{label}</Text>
             <Text as="span" variant="body-xs" tone="inherit" id={`${id}-${key}-count`} className={styles.count}>
               {counts[key]}
@@ -102,44 +113,47 @@ const AttentionRow = memo(function AttentionRow({ item, actions }: RowProps) {
   const url = rowUrl(row)
   const { status, label } = attentionStatus(row, placement)
   const { busy, error, run } = useAction()
-  const reason = placement.column === 'needs_you' && placement.reason
+  const folder = row.folder && folderSummary(row.folder, row.extraFolders)
   const provider = row.route ?? row.provider
 
   return (
-    <li className={styles.row} aria-label={title}>
-      <div className={styles.session}>
+    <li className={styles.row} aria-label={title} style={{ '--state': STATUS_LOOK[status].color } as CSSProperties}>
+      <div className={styles.band}>
         <button type="button" className={styles.open} aria-label={`Open ${title}`} onClick={() => actions.onViewSession(row)}>
-          <span className={styles.host}><HostMark provider={provider} /></span>
+          <CardIcon {...placement} />
           <Text as="span" variant="body-emphasis-sm" className={styles.title} title={title}>{title}</Text>
         </button>
-        <div className={styles.details}>
-          <StatusLabel status={status} label={label} background={placement.background} jobs={placement.jobs} />
-          {reason && <Text as="span" variant="body-xs" tone="secondary">{NEEDS_YOU_LABEL[reason]}</Text>}
-          {placement.done && status !== 'done' && <StatusLabel status="done" />}
-          {pinned && (
-            <Text as="span" variant="body-xs" tone="secondary" className={styles.context}>
-              <Pin aria-hidden size={11} />Pinned
-            </Text>
-          )}
-          {parentTitle !== null && (
-            <Text as="span" variant="body-xs" tone="secondary" className={styles.context} title={`Side session of ${parentTitle}`}>
-              <CornerDownRight aria-hidden size={11} />
-              <VisuallyHidden>Side session of </VisuallyHidden><span className={styles.title}>{parentTitle}</span>
-            </Text>
-          )}
+        <div className={styles.actions}>
+          {url && <LinkActions url={url} />}
+          <DoneCheck
+            title={title}
+            done={placement.done}
+            tooltip={placement.done ? 'Mark not done' : 'Mark done'}
+            disabled={busy}
+            onToggle={() => void run(() => actions.onSetRowDone(row, !placement.done))}
+          />
         </div>
       </div>
-      <div className={styles.actions}>
+      <div className={styles.details}>
+        <Text as="span" variant="body-xs" tone="inherit" className={styles.state}>
+          {placement.column === 'needs_you' && placement.reason ? NEEDS_YOU_LABEL[placement.reason] : label ?? STATUS_LABEL[status]}
+        </Text>
+        {placement.done && status !== 'done' && <Text as="span" variant="body-xs">Done</Text>}
+        <Text as="span" variant="body-xs" tone="secondary" className={styles.host} title={folder ? folder.title : HOST[provider]}>
+          <HostMark provider={provider} /><VisuallyHidden>{HOST[provider]}</VisuallyHidden>
+          {folder && <span className={styles.title}>{folder.label}</span>}
+        </Text>
+        {pinned && <Text as="span" variant="body-xs" tone="secondary" className={styles.context}>
+          <Pin aria-hidden size={11} />Pinned
+        </Text>}
         <ReplyMenu title={title} onSelect={destination => actions.onUseReply(row, destination)} />
-        {url && <LinkActions url={url} />}
-        <DoneCheck
-          title={title}
-          done={placement.done}
-          tooltip={placement.done ? 'Mark not done' : 'Mark done'}
-          disabled={busy}
-          onToggle={() => void run(() => actions.onSetRowDone(row, !placement.done))}
-        />
       </div>
+      {parentTitle !== null && (
+        <Text as="span" variant="body-xs" tone="secondary" className={styles.context} title={`Side session of ${parentTitle}`}>
+          <CornerDownRight aria-hidden size={11} />
+          <VisuallyHidden>Side session of </VisuallyHidden><span className={styles.title}>{parentTitle}</span>
+        </Text>
+      )}
       {error && <Text role="alert" variant="body-xs" tone="system-destructive" className={styles.error}>{error}</Text>}
     </li>
   )

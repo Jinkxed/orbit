@@ -8,3 +8,8 @@
   cursor: pointer;
   overflow-wrap: anywhere;
 }
+
+.notice {
+  color: var(--fg-system-destructive);
+  font-size: var(--type-body-sm-size);
+}

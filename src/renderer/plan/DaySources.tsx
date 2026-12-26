@@ -118,9 +118,10 @@ function SnapshotPreview({ snapshot, account, blocked, onCancel, onConfirm }: {
   )
 }
 
-export function DaySourceControls({ account, accounts, onAccount, onDraft, onOffline, onRevoke, onExclude }: {
+export function DaySourceControls({ snapshot, account, accounts, onAccount, onDraft, onOffline, onRevoke, onExclude }: {
   account: DayAccount | undefined
   accounts: DayAccount[]
+  snapshot?: DaySnapshot
   onAccount: (key: string | null) => void
   onDraft: () => void
   onOffline: () => void
@@ -128,7 +129,6 @@ export function DaySourceControls({ account, accounts, onAccount, onDraft, onOff
   onExclude: (id: string) => void
 }) {
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
-  const latest = account?.snapshots[0]
   const calendars = useMemo(() => {
     const entries = new Map<string, DaySnapshot['calendars'][number]>()
     for (const snapshot of account?.snapshots ?? []) {
@@ -137,42 +137,51 @@ export function DaySourceControls({ account, accounts, onAccount, onDraft, onOff
     return [...entries.values()]
   }, [account])
   return (
-    <details className={styles.sources}>
-      <summary><CalendarDays size={15} aria-hidden="true" /> Calendar sources</summary>
-      <div className={styles.sourceOptions}>
-        {accounts.length > 0 && <label className={styles.field}>Calendar account
-          <select value={account?.key ?? ''} onChange={event => onAccount(event.target.value || null)}>
-            <option value="">No active calendar</option>
-            {accounts.map(item => <option value={item.key} key={item.key}>{item.label} · {item.snapshots[0]?.account.provider}</option>)}
-          </select>
-        </label>}
-        {latest && <p><FileText size={14} aria-hidden="true" /> Local snapshot from {new Date(latest.capturedAt).toLocaleString()}</p>}
-        <div className={styles.actions}>
-          <button type="button" className={styles.primary} onClick={onDraft} disabled={account?.offline}>
-            <RefreshCw size={14} aria-hidden="true" /> Draft calendar read
-          </button>
-          {account && <button type="button" onClick={onOffline}>{account.offline ? 'Allow snapshot imports' : 'Use offline snapshot'}</button>}
+    <>
+      <div className={styles.calendar}>
+        <div className={styles.coverage}>
+          <FileText size={15} aria-hidden />
+          <div>
+            {snapshot ? <>Snapshot from {new Date(snapshot.capturedAt).toLocaleString()}</> : 'No calendar snapshot for this day'}
+            {account?.offline && <p>Offline mode</p>}
+            {snapshot?.coverage === 'partial' && <p>Partial coverage. Focus gaps are unavailable.</p>}
+            {snapshot && snapshot.unresolved > 0 && <p>Unresolved meeting matches · {snapshot.unresolved}</p>}
+          </div>
         </div>
-        {account?.offline && <p>Offline mode. The last reviewed snapshot is available.</p>}
-        {account && calendars.length > 0 && <fieldset className={styles.calendars}>
-          <legend>Show calendar details</legend>
-          {calendars.map(calendar => <label key={calendar.id}>
-            <input type="checkbox" checked={calendar.visibility === 'included' && !account.excluded.includes(calendar.id)}
-              disabled={calendar.visibility === 'private'} onChange={() => onExclude(calendar.id)} />
-            {calendar.title}
-          </label>)}
-          <p>Excluded events reserve busy time. Restoring details requires a fresh snapshot.</p>
-        </fieldset>}
-        {account && (account.key === confirmRevoke
-          ? <div className={styles.warning}>
-              <p>Remove imported events and meeting evidence for {account.label}? A fresh snapshot is required to reopen their private notes.</p>
-              <div className={styles.actions}>
-                <button type="button" onClick={() => { onRevoke(); setConfirmRevoke(null) }}>Confirm revoke</button>
-                <button type="button" onClick={() => setConfirmRevoke(null)}>Cancel revoke</button>
-              </div>
-            </div>
-          : <button type="button" onClick={() => setConfirmRevoke(account.key)}>Revoke saved source</button>)}
+        <button type="button" className={styles.primary} onClick={onDraft} disabled={account?.offline}>
+          <RefreshCw size={14} aria-hidden /> Draft calendar read
+        </button>
       </div>
-    </details>
+      {accounts.length > 0 && <details className={styles.sources}>
+        <summary><CalendarDays size={15} aria-hidden="true" /> Calendar sources</summary>
+        <div className={styles.sourceOptions}>
+          <label className={styles.field}>Calendar account
+            <select value={account?.key ?? ''} onChange={event => onAccount(event.target.value || null)}>
+              <option value="">No active calendar</option>
+              {accounts.map(item => <option value={item.key} key={item.key}>{item.label} · {item.snapshots[0]?.account.provider}</option>)}
+            </select>
+          </label>
+          {account && <button type="button" onClick={onOffline}>{account.offline ? 'Allow snapshot imports' : 'Use offline snapshot'}</button>}
+          {account && calendars.length > 0 && <fieldset className={styles.calendars}>
+            <legend>Show calendar details</legend>
+            {calendars.map(calendar => <label key={calendar.id}>
+              <input type="checkbox" checked={calendar.visibility === 'included' && !account.excluded.includes(calendar.id)}
+                disabled={calendar.visibility === 'private'} onChange={() => onExclude(calendar.id)} />
+              {calendar.title}
+            </label>)}
+            <p>Excluded events reserve busy time. Restoring details requires a fresh snapshot.</p>
+          </fieldset>}
+          {account && (account.key === confirmRevoke
+            ? <div className={styles.warning}>
+                <p>Remove imported events and meeting evidence for {account.label}? A fresh snapshot is required to reopen their private notes.</p>
+                <div className={styles.actions}>
+                  <button type="button" onClick={() => { onRevoke(); setConfirmRevoke(null) }}>Confirm revoke</button>
+                  <button type="button" onClick={() => setConfirmRevoke(null)}>Cancel revoke</button>
+                </div>
+              </div>
+            : <button type="button" onClick={() => setConfirmRevoke(account.key)}>Revoke saved source</button>)}
+        </div>
+      </details>}
+    </>
   )
 }

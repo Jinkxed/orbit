@@ -1,4 +1,5 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { VisuallyHidden } from '@orbit/design-system'
 import { ChevronDown, Inbox, Timer, SlidersHorizontal } from 'lucide-react'
 import { WorkflowFocus } from './WorkflowFocus'
 import { WorkflowInbox } from './WorkflowInbox'
@@ -31,6 +32,10 @@ type Panel = (typeof panels)[number]['id']
  */
 export function Workflows({ onDraft, meeting, meetings, sourceText, sourceUrl, onSourceConsumed }: WorkflowsProps) {
   const id = useId()
+  const inbox = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (sourceText) inbox.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [sourceText])
   const [panel, setPanel] = useState<Panel | null>(null)
   const [opened, setOpened] = useState<Panel[]>([])
   const { value: profiles, save, storageError } = useWorkflowStorage('templates', [], isProfileList)
@@ -54,23 +59,21 @@ export function Workflows({ onDraft, meeting, meetings, sourceText, sourceUrl, o
 
   return (
     <section aria-labelledby={id + '-title'} className={styles.workflows}>
-      <div className={styles.header}>
-        <h3 className={styles.heading} id={id + '-title'}>Workflows</h3>
-        <div className={styles.controls}>
-          {panels.map(({ id: name, label, Icon }) => (
-            <button type="button" key={name} id={id + '-' + name + '-button'} className={styles.toggle}
-              aria-expanded={panel === name} aria-controls={id + '-' + name}
-              onClick={() => {
-                setPanel(panel === name ? null : name)
-                if (!opened.includes(name)) setOpened([...opened, name])
-              }}>
-              <Icon size={14} aria-hidden="true" />
-              {label}
-              {name === 'inbox' && sourceText?.trim() && <span className={styles.pending}>Result ready</span>}
-              <ChevronDown className={styles.chevron} size={12} aria-hidden="true" />
-            </button>
-          ))}
-        </div>
+      <VisuallyHidden role="heading" aria-level={2} id={id + '-title'}>Workflows</VisuallyHidden>
+      <div className={styles.controls}>
+        {panels.map(({ id: name, label, Icon }) => (
+          <button type="button" key={name} ref={name === 'inbox' ? inbox : undefined} id={id + '-' + name + '-button'} className={styles.toggle}
+            aria-expanded={panel === name} aria-controls={id + '-' + name}
+            onClick={() => {
+              setPanel(panel === name ? null : name)
+              if (!opened.includes(name)) setOpened([...opened, name])
+            }}>
+            <Icon size={14} aria-hidden="true" />
+            {label}
+            {name === 'inbox' && sourceText?.trim() && <span className={styles.pending}>Result ready</span>}
+            <ChevronDown className={styles.chevron} size={12} aria-hidden="true" />
+          </button>
+        ))}
       </div>
       {panels.map(({ id: name }) => (
         <div key={name} id={id + '-' + name} role="region" aria-labelledby={id + '-' + name + '-button'}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { CalendarDays, Clock3, LockKeyhole, Plus } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
+import { Button } from '@orbit/design-system'
+import { addDays, dayLabel } from '../../shared/dates'
 import { canSaveSchedule, configuredSchedule, parseSchedule, SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 import { useCovered } from '../state/covered'
@@ -65,7 +67,8 @@ function DayWorkspaceBody({
   const [notes, setNotes] = useState(() => readDayLocal<Record<string, string>>(dayNotesKey, {}))
   const [storageError, setStorageError] = useState(false)
   const [importError, setImportError] = useState('')
-  const [adHoc, setAdHoc] = useState(false)
+  const [adHocDay, setAdHocDay] = useState<string>()
+  const addButton = useRef<HTMLButtonElement>(null)
   const [handledLink, setHandledLink] = useState<string>()
   const [localHours, setLocalHours] = useState(() => {
     const saved = readDayLocal<unknown>(dayWorkingHoursKey, null)
@@ -76,6 +79,9 @@ function DayWorkspaceBody({
   const railRef = useRef<HTMLElement>(null)
   const scheduleRef = useRef<HTMLElement>(null)
   const middleRef = useRef<HTMLDivElement>(null)
+  const activeEntry = useRef<HTMLButtonElement>(null)
+  const restored = useRef(false)
+  const preview = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
     if (!scheduleReady) return
@@ -86,6 +92,7 @@ function DayWorkspaceBody({
     if (!workspace || !railElement || !scheduleElement || !middle) return
     const saved = readDayScroll()
     if (saved) {
+      restored.current = true
       railElement.scrollTop = saved.rail
       middle.scrollTop = saved.middle
       workspace.scrollTop = saved.workspace
@@ -95,6 +102,10 @@ function DayWorkspaceBody({
       rail: railElement.scrollTop, middle: middle.scrollTop, workspace: workspace.scrollTop, schedule: scheduleElement.scrollLeft,
     })
   }, [scheduleReady])
+
+  useLayoutEffect(() => {
+    if (sourceText) preview.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [sourceText])
 
   const account = data.accounts.find(item => item.key === data.active)
   const meetings = useMemo(() => [...accountMeetings(account), ...data.adHoc], [account, data.adHoc])
@@ -109,8 +120,13 @@ function DayWorkspaceBody({
     ? { day: selection?.day ?? today, id: incoming, meetingOnly: true }
     : selection
   const wantedMeeting = wanted && accessible.find(item => item.id === wanted.id || item.aliases?.includes(wanted.id))
-  const day = useMemo(() => wantedMeeting ? planDayAt(wantedMeeting.start, zone) : wanted?.day ?? today,
-    [wantedMeeting, zone, wanted?.day, today])
+  const day = useMemo(() => {
+    if (!wantedMeeting) return wanted?.day ?? today
+    const start = planDayAt(wantedMeeting.start, zone)
+    // A meeting can continue past midnight. Stay on the day the user picked while it still overlaps.
+    if (wanted?.day && wanted.day > start && wanted.day <= planDayAt(wantedMeeting.end - 1, zone)) return wanted.day
+    return start
+  }, [wantedMeeting, zone, wanted?.day, today])
   const snapshot = account?.snapshots.find(item => item.day === day && item.zone === zone)
   const { start, end } = hours
   const rail = useMemo(() => dayRail(day, zone, meetings, snapshot?.coverage === 'complete', { start, end }),
@@ -119,6 +135,16 @@ function DayWorkspaceBody({
   const selected = wanted
     ? rail.find(item => item.id === (wantedMeeting?.id ?? wanted.id) && (!wanted.meetingOnly || item.meeting?.kind === 'meeting' || item.meeting?.kind === 'adhoc'))
     : current ?? rail[0]
+  useLayoutEffect(() => {
+    if (!scheduleReady) return
+    if (!restored.current || incoming !== undefined) {
+      activeEntry.current?.scrollIntoView?.({
+        block: selection && incoming === undefined ? 'nearest' : 'center', inline: 'nearest', container: 'nearest',
+      } as ScrollIntoViewOptions)
+    }
+    restored.current = false
+  }, [scheduleReady, selected?.id, incoming, selection])
+
   const selectedMeeting = selected?.meeting?.kind === 'protected' ? undefined : selected?.meeting
   const selectedId = selectedMeeting?.id
   const noteKey = selectedId && !notes[selectedId]
@@ -134,9 +160,14 @@ function DayWorkspaceBody({
     setData(next)
     return true
   }
-  const choose = (next: DaySelection | null) => {
+  const choose = useCallback((next: DaySelection | null) => {
     setSelection(next)
+    if (middleRef.current) middleRef.current.scrollTop = 0
     if (!writeDayLocal(daySelectionKey, next)) setStorageError(true)
+  }, [])
+  const stepDay = (delta: number) => {
+    const next = addDays(day, delta)
+    choose(next === today ? null : { day: next, id: `morning:${next}` })
   }
 
   useEffect(() => {
@@ -147,10 +178,8 @@ function DayWorkspaceBody({
     if (incoming === undefined) return
     // Acknowledge every request. Clearing the prop lets the caller deliver the same link again.
     setHandledLink(incoming)
-    const next = { day, id: incoming, meetingOnly: true }
-    setSelection(next)
-    if (!writeDayLocal(daySelectionKey, next)) setStorageError(true)
-  }, [day, handledLink, incoming, meetingId])
+    choose({ day, id: incoming, meetingOnly: true })
+  }, [choose, day, handledLink, incoming, meetingId])
 
   useEffect(() => {
     callbacks.current.onMeetings(targets)
@@ -206,40 +235,57 @@ function DayWorkspaceBody({
       id: crypto.randomUUID(), title, start, end, busy: true, allDay: false, kind: 'adhoc', evidence: [],
     }
     if (!save({ ...data, adHoc: [...data.adHoc, meeting] })) return
-    choose({ day, id: meeting.id, meetingOnly: true })
-    setAdHoc(false)
+    choose({ day: adHocDay ?? day, id: meeting.id, meetingOnly: true })
+    setAdHocDay(undefined)
   }
 
   const time = useMemo(() => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone: zone }), [zone])
-  const date = useMemo(() => new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }), [])
-  const dayLabel = date.format(new Date(day + 'T12:00:00Z'))
+  const clock = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric', minute: '2-digit', timeZone: zone, timeZoneName: 'short',
+  }), [zone])
+  const date = useMemo(() => new Intl.DateTimeFormat(undefined, {
+    weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC', year: day.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
+  }), [day, today])
+  const dateLabel = date.format(new Date(day + 'T12:00:00Z'))
+  const zoneLabel = day !== today && clock.formatToParts(rail[0]!.start).find(part => part.type === 'timeZoneName')?.value
+  const live = current && current.start <= now && now < current.end ? current.id : undefined
   return (
     <div ref={workspaceRef} className={styles.workspace}>
       <aside ref={railRef} className={styles.rail} aria-label="Day rail">
         <div className={styles.railHeader}>
-          <h2>{dayLabel}</h2>
-          {day === today && <time dateTime={new Date(now).toISOString()}>{time.format(now)}</time>}
+          <div className={styles.dateRow}>
+            <h2><time dateTime={day}>{dateLabel}</time></h2>
+            <Button size="xs" hierarchy="ghost" iconOnly startIcon={<ChevronLeft />} aria-label="Previous day" onClick={() => stepDay(-1)} />
+            <Button size="xs" hierarchy="ghost" iconOnly startIcon={<ChevronRight />} aria-label="Next day" onClick={() => stepDay(1)} />
+          </div>
+          <div className={styles.clock}>
+            {day === today
+              ? <time dateTime={new Date(now).toISOString()} title={zone}>{clock.format(now)}</time>
+              : <span title={zone}>{zoneLabel}</span>}
+            {selection && <button type="button" onClick={() => choose(null)}>
+              <Crosshair size={13} aria-hidden />{day === today ? 'Follow clock' : 'Back to today'}
+            </button>}
+          </div>
         </div>
         <nav ref={scheduleRef} aria-label="Plan day schedule" className={styles.entries}>
           {rail.map(item => (
-            <div key={item.id} className={styles.railEntry}>
-              {current?.id === item.id && <span className={styles.now}>Now</span>}
-              <button type="button" className={styles.entry} data-kind={item.kind}
-                aria-pressed={selected?.id === item.id} aria-current={current?.id === item.id ? 'time' : undefined}
-                onClick={() => choose({ day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })}>
-                <span className={styles.entryTime}>{item.meeting?.allDay ? 'All day' : time.format(item.start)}</span>
-                <span className={styles.entryText}><strong>{item.title}</strong><small>{railCaption(item)}</small></span>
-              </button>
-            </div>
+            <button key={item.id} type="button" className={styles.entry} data-kind={item.kind}
+              ref={selected?.id === item.id ? activeEntry : undefined}
+              aria-pressed={selected?.id === item.id} aria-current={live === item.id ? 'time' : undefined}
+              onClick={() => choose({ day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })}>
+              <span className={styles.entryTime}>{item.meeting?.allDay ? 'All day' : time.format(item.start)}</span>
+              <span className={styles.entryText}>
+                <strong>{item.title}</strong>
+                <small>{live === item.id && <b>Now · </b>}{railCaption(item)}</small>
+              </span>
+            </button>
           ))}
         </nav>
         <div className={styles.railControls}>
-          {selection && <button type="button" onClick={() => choose(null)}>{day === today ? 'Follow clock' : 'Back to today'}</button>}
-          <button type="button" aria-expanded={adHoc} onClick={() => setAdHoc(value => !value)}>
-            <Plus size={15} aria-hidden="true" /> Ad hoc meeting
-          </button>
+          <Button ref={addButton} size="sm" hierarchy="ghost" startIcon={<Plus />} aria-expanded={!!adHocDay}
+            onClick={() => setAdHocDay(adHocDay ? undefined : day)}>Ad hoc meeting</Button>
         </div>
-        <DaySourceControls account={account} accounts={data.accounts}
+        <DaySourceControls snapshot={snapshot} account={account} accounts={data.accounts}
           onAccount={key => { save({ ...data, active: key }) }}
           onDraft={() => onDraft(draftDaySnapshot(day, zone))}
           onOffline={() => account && saveAccount({ ...account, offline: !account.offline })}
@@ -263,11 +309,16 @@ function DayWorkspaceBody({
       </aside>
       <div ref={middleRef} className={styles.main} role="region" aria-label="Day workspace">
         <div className={styles.pane}>
-          {sourceText && <DaySourceReview sourceText={sourceText} accounts={data.accounts} blocked={blocked}
-            onCancel={() => { setImportError(''); onSourceConsumed() }} onConfirm={confirm} />}
+          {sourceText && <div ref={preview}>
+            <DaySourceReview sourceText={sourceText} accounts={data.accounts} blocked={blocked}
+              onCancel={() => { setImportError(''); onSourceConsumed() }} onConfirm={confirm} />
+          </div>}
           {importError && <p role="alert">{importError}</p>}
           {storageError && <p role="alert">Local storage is unavailable. Recent changes may be lost when Plan closes.</p>}
-          {adHoc && <AdHocForm day={day} zone={zone} now={now} onAdd={addAdHoc} onCancel={() => setAdHoc(false)} />}
+          {adHocDay && <AdHocForm day={adHocDay} today={today} zone={zone} now={now} onAdd={addAdHoc} onCancel={() => {
+            setAdHocDay(undefined)
+            addButton.current?.focus()
+          }} />}
           {selected
             ? <DayBrief item={selected} onFollowUp={onFollowUp} time={time} now={now} rail={rail} note={noteKey ? notes[noteKey] ?? '' : ''}
                 onNote={value => noteKey && writeNote(noteKey, value)} linkedItems={linkedItems} />
@@ -281,9 +332,6 @@ function DayWorkspaceBody({
                 <textarea value={notes[id]} onChange={event => writeNote(id, event.target.value)} maxLength={12_000} />
               </label>)}
           <div className={styles.workflow}>{children}</div>
-          {!snapshot && !account?.offline && <p className={styles.hint}>No reviewed calendar snapshot for this day. Use Calendar sources to draft a read.</p>}
-          {snapshot?.coverage === 'partial' && <p className={styles.hint}>Partial calendar coverage. Focus gaps are unavailable for this day.</p>}
-          {snapshot && snapshot.unresolved > 0 && <p className={styles.hint}>{snapshot.unresolved} meeting evidence matches remain unresolved.</p>}
         </div>
       </div>
     </div>
@@ -330,8 +378,9 @@ function railCaption(item: DayRailItem): string {
   return item.kind === 'morning' ? 'Start of day' : 'End of day'
 }
 
-function AdHocForm({ day, zone, now, onAdd, onCancel }: {
+function AdHocForm({ day, today, zone, now, onAdd, onCancel }: {
   day: string
+  today: string
   zone: string
   now: number
   onAdd: (title: string, start: number, end: number) => void
@@ -348,14 +397,15 @@ function AdHocForm({ day, zone, now, onAdd, onCancel }: {
     if (start !== null) onAdd(title, start, start + Number(fields.get('duration')) * 60_000)
   }
   return (
-    <form className={styles.card} onSubmit={submit} aria-label="Add ad hoc meeting">
-      <h3>Ad hoc meeting</h3>
+    <form className={styles.card} onSubmit={submit} aria-label="Add ad hoc meeting"
+      onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onCancel() } }}>
+      <h3>Ad hoc meeting · {dayLabel(day, today)}</h3>
       <label className={styles.field}>Meeting title
         <input name="title" required maxLength={160} autoFocus />
       </label>
       <div className={styles.actions}>
-        <label className={styles.field}>{day === planDayAt(now, zone) ? 'Start time (blank for now)' : 'Start time'}
-          <input name="time" type="time" required={day !== planDayAt(now, zone)} />
+        <label className={styles.field}>{day === today ? 'Start time (blank for now)' : 'Start time'}
+          <input name="time" type="time" required={day !== today} />
         </label>
         <label className={styles.field}>Duration
           <select name="duration" defaultValue="30">
@@ -388,48 +438,79 @@ function DayBrief({ item, time, now, rail, note, onNote, linkedItems, onFollowUp
 }) {
   const noteId = useId()
   const meeting = item.meeting
-  const timed = meeting?.allDay ? 'All day' : time.formatRange(item.start, item.end)
+  const timed = meeting?.allDay ? 'All day'
+    : meeting || item.kind === 'focus' ? time.formatRange(item.start, item.end) : time.format(item.start)
   const isMeeting = meeting && meeting.kind !== 'protected'
   const context = meeting?.brief
   const ended = Boolean(meeting && meeting.end <= now)
+  const Icon = item.kind === 'morning' ? Sunrise : item.kind === 'wrap' ? Sunset
+    : item.kind === 'focus' ? Crosshair : item.kind === 'protected' ? LockKeyhole : CalendarDays
+  const caption = isMeeting ? meeting.recurring ? 'Recurring meeting' : meeting.kind === 'adhoc' ? 'Ad hoc meeting' : 'Meeting'
+    : item.kind === 'focus' ? 'Open time' : railCaption(item)
   return (
     <section className={styles.briefSection} aria-label="Day brief">
-      <div className={styles.eyebrow}>
-        {meeting?.kind === 'protected' ? <LockKeyhole size={16} aria-hidden="true" /> : <CalendarDays size={16} aria-hidden="true" />}
-        {isMeeting ? `${meeting.recurring ? 'Recurring meeting' : meeting.kind === 'adhoc' ? 'Ad hoc meeting' : 'Meeting'} · ${timed}`
-          : item.kind === 'focus' ? `Open time · ${timed}` : railCaption(item)}
-      </div>
-      <h1>{item.title}</h1>
+      <header className={styles.headline} data-kind={item.kind}>
+        <div className={styles.eyebrow}>
+          <Icon size={16} aria-hidden />
+          {caption} · {timed}
+        </div>
+        <h1>{item.title}</h1>
+        {!meeting && <DaySky />}
+      </header>
       {isMeeting ? <>
         {context?.purpose && <p className={styles.intro}>{context.purpose}</p>}
         {meeting.calendars?.length ? <div className={styles.tags}>{meeting.calendars.map(calendar => <span key={calendar}>{calendar}</span>)}</div> : null}
-        <div className={styles.brief}>
-          <div><h2>Where we left off</h2><p>{context?.prior ?? 'No reviewed prior context yet.'}</p></div>
-          <div><h2>Since your last look</h2><p>{context?.changes ?? 'No reviewed updates yet.'}</p></div>
-        </div>
+        {(context?.prior || context?.changes) && <div className={styles.brief}>
+          {context.prior && <div><h2>Where we left off</h2><p>{context.prior}</p></div>}
+          {context.changes && <div><h2>Since your last look</h2><p>{context.changes}</p></div>}
+        </div>}
         <div className={styles.linked}>
           <div className={styles.linkedHeader}><h2>Linked work</h2><LinkActions kind="meeting" objectKey={meeting.id} /></div>
           {linkedItems}
         </div>
         {context?.question && <div className={styles.card}><h3>Open question</h3><p>{context.question}</p></div>}
-        {ended && <MeetingOutcome meeting={meeting} onFollowUp={onFollowUp} />}
+        {ended && meeting.evidence.length > 0 && <MeetingOutcome meeting={meeting} onFollowUp={onFollowUp} />}
         <div className={styles.note}>
           <div><label htmlFor={noteId}>My next steps</label><small>Private note</small></div>
           <textarea id={noteId} value={note} onChange={event => onNote(event.target.value)}
             maxLength={12_000} placeholder="Capture a thought or your next step…" />
         </div>
-      </> : <>
-        <p className={styles.intro}>{item.kind === 'protected' ? `Busy · ${timed}`
-          : item.kind === 'focus' ? 'Use this open window to follow up on commitments or review your work.'
-          : item.kind === 'wrap' ? 'Review open promises and work before you finish.'
-          : 'Review replies and open work before your first commitment.'}</p>
-        {(item.kind === 'focus' || item.kind === 'wrap') && rail
+      </> : (item.kind === 'focus' || item.kind === 'wrap') && rail
           .filter(candidate => candidate.kind === 'meeting' && candidate.meeting?.evidence.length &&
             candidate.meeting.end <= Math.min(now, item.start))
           .reverse()
           .map(candidate => <MeetingOutcome key={candidate.id} onFollowUp={onFollowUp} meeting={candidate.meeting!} title={candidate.title} />)}
-      </>}
     </section>
+  )
+}
+
+/** A still horizon for the day, tinted by the selected block and the active theme. */
+function DaySky() {
+  const id = useId()
+  return (
+    <svg className={styles.sky} viewBox="0 0 480 100" fill="none" aria-hidden>
+      <defs>
+        <linearGradient id={id} x2="0" y2="1">
+          <stop stopColor="currentColor" />
+          <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <g stroke="currentColor" strokeWidth=".7">
+        <path opacity=".23" d="M0 83Q236 90 467 8M100 100Q325 22 480 39" />
+        <path opacity=".45" d="M8 93Q253 92 462 32" strokeDasharray="1 5" />
+        <circle cx="305" cy="70" r="58" opacity=".14" />
+        <circle cx="305" cy="70" r="44" opacity=".28" />
+      </g>
+      <circle cx="305" cy="70" r="31" fill={`url(#${id})`} />
+      <g fill="currentColor">
+        <circle cx="212" cy="62" r="2.6" />
+        <circle cx="401" cy="29" r="2" />
+        <path d="M162 25l1 5 5 1-5 1-1 5-1-5-5-1 5-1zm215 16 1 4 4 1-4 1-1 4-1-4-4-1 4-1z" />
+      </g>
+      <path fill="var(--bg-base)" d="M0 97Q268 28 480 88V100H0Z" />
+      <path stroke="currentColor" opacity=".55" d="M0 97Q268 28 480 88" />
+      <path stroke="currentColor" opacity=".2" d="M0 100Q268 34 480 94" />
+    </svg>
   )
 }
 
@@ -448,7 +529,6 @@ function MeetingOutcome({ meeting, title = 'After the meeting', onFollowUp }: {
   return (
     <div className={styles.card}>
       <h3>{title}</h3>
-      {meeting.evidence.length === 0 && <p>No reviewed meeting evidence yet.</p>}
       {meeting.evidence.map((item, index) => <details key={index} className={styles.evidence} open={Boolean(item.summary)}>
         <summary>{item.source} · {item.reference}</summary>
         {item.summary && <p>{item.summary}</p>}

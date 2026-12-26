@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { OrbitBridge, OutsideRow } from '../../shared/types'
 import { useCovered } from '../state/covered'
 import { MeetingLinks } from '../links/MeetingLinks'
@@ -29,6 +29,10 @@ export function Plan({ directory, result, clearResult, bridge, now, meetingId, m
   const [day, setDay] = useState<Reply>()
   const [inbox, setInbox] = useState<Reply>()
   const [error, setError] = useState('')
+  const notice = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    if (error) notice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [error])
   const request = useRef(0)
   useEffect(() => () => { request.current++ }, [])
   const selectReply = useCallback(async (row: OutsideRow, destination: 'day' | 'workflows') => {
@@ -74,7 +78,7 @@ export function Plan({ directory, result, clearResult, bridge, now, meetingId, m
       <input type="checkbox" checked={attach} onChange={event => setAttach(event.target.checked)} />
       Link the next new session to {meeting.title}
     </label>}
-    {error && <p role="alert">{error}</p>}
+    {error && <p ref={notice} className={styles.notice} role="alert">{error}</p>}
     <Workflows meetings={directory.meetings} meeting={meeting} onDraft={onDraft} sourceText={inbox?.text} sourceUrl={inbox?.url} onSourceConsumed={() => {
       setInbox(undefined)
       if (result?.destination === 'workflows') clearResult()
