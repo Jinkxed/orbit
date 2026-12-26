@@ -10,6 +10,13 @@ import { groupBy, iso, stmt, transaction } from './sqlite'
 import { getExternalSession, RUN_SESSION_JOIN, setMarkedDone } from './external'
 import { getRun, setRunDone } from './runs'
 
+export function briefingTasks(db: DatabaseSync, ids?: string[]): Pick<Todo, 'id' | 'text' | 'dueOn'>[] {
+  const only = ids ? `AND id IN (${ids.map(() => '?').join(', ')})` : ''
+  return stmt(db, `SELECT id, text, due_on AS dueOn FROM todos
+    WHERE origin = 'manual' AND created_by = 'chad' AND kind = 'yours' AND state = 'open' AND deleted_at IS NULL
+    ${only} ORDER BY due_on IS NULL, due_on, created_at DESC, id`).all(...(ids ?? [])) as unknown as Pick<Todo, 'id' | 'text' | 'dueOn'>[]
+}
+
 /** A todos row as stored. */
 interface TodoRow {
   id: string

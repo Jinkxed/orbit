@@ -456,6 +456,8 @@ export interface OutsideRow {
   markedDoneAt: string | null
   /** The row id of the tracked session that started this one as a side session; null when none is tracked. */
   parentId: string | null
+  /** A side session whose parent no longer has a board row. */
+  unlistedParent?: true
   /**
    * The ChatGPT dot's own work (never its own row): a session its listing names as the dot's (DOT_PARENT_REF), one
    * whose id is one of the dot's tasks this launch, or one folded under the dot's row. Its updates post no line for it.

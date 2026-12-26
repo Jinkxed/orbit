@@ -7,6 +7,7 @@ import type { FileListing } from './files'
 import type { Attachment } from './attachments'
 import type { ApprovalHookInfo, HookProvider } from './approvalHook'
 import type { StorageKind, StorageLocation } from './storage'
+import type { DotBriefingApi } from './dotBriefing'
 import type { DotStatus } from './dot'
 import type { OpenRouterStatus } from './openrouter'
 import type { NewShiftItem, ShiftGroup, ShiftItem, ShiftItemPatch, ShiftRun, ShiftsState } from './shifts'
@@ -196,6 +197,7 @@ export interface OrbitBridge extends MobileSurface, PortableAgentSurface {
   }
   /** The ChatGPT dot (experimental): whether it is on, found and live. */
   dot: {
+    briefing?: DotBriefingApi
     /** Where the dot stands now. */
     status(): Promise<DotStatus>
     /** Looks the dot up again (after a sign-in or a failure) and answers where it stands then. */

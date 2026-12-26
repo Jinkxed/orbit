@@ -172,6 +172,50 @@ describe('registerIpc before the launch check finishes', () => {
     return seen
   }
 
+  it('briefs the existing dot with the exact reviewed manual commitment once', async () => {
+    const { createTodo, closeTodo, deleteTodo } = await import('../../src/main/store/todos')
+    const { createRun } = await import('../../src/main/store/runs')
+    const manual = { by: 'chad', origin: 'manual' } as const
+    const task = createTodo(db, { ...manual, text: 'Order lunch' })
+    createTodo(db, { ...manual, text: 'Agent work', kind: 'agent' })
+    createTodo(db, { by: 'for_you', origin: 'session', text: 'Generated', source: { provider: 'codex', nativeRef: 'source' } })
+    closeTodo(db, createTodo(db, { ...manual, text: 'Finished' }).id, 'chad', 'closed')
+    deleteTodo(db, createTodo(db, { ...manual, text: 'Deleted' }).id)
+    const run = createRun(db, { instruction: 'Hello', provider: 'dot', nativeRef: 'room', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    const sup = supervisor()
+    const destination = { roomId: 'room', account: { accountId: 'acct' } }
+    vi.spyOn(sup, 'dotDestination').mockReturnValue(destination)
+    const send = vi.spyOn(sup, 'continueRun').mockResolvedValue()
+    const status = () => ({ state: 'ready', roomId: 'room', name: 'Pip' } as const)
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, dot: { status, refresh: async () => status() } })
+    const key = `orbit://task/${task.id}`
+    expect(await call('orbit:dot:briefChoices')).toEqual([expect.objectContaining({ title: 'Order lunch', key })])
+    const { text, token } = await call('orbit:dot:briefPreview', [key], 'room') as { text: string; token: string }
+    expect(text).toContain('Order lunch')
+    expect(send).not.toHaveBeenCalled()
+    expect(await call('orbit:dot:briefSend', token)).toEqual({ runId: run.id, unconfirmed: false })
+    await expect(call('orbit:dot:briefSend', token)).rejects.toThrow(/expired/)
+    expect(send).toHaveBeenCalledExactlyOnceWith(run.id, expect.objectContaining({ text, dotDestination: destination }))
+    const { NotSentError } = await import('../../src/main/supervisor')
+    send.mockRejectedValueOnce(new NotSentError('Lost response'))
+    const retry = await call('orbit:dot:briefPreview', [key], 'room') as { token: string }
+    expect(await call('orbit:dot:briefSend', retry.token)).toEqual({ runId: run.id, unconfirmed: true })
+  })
+
+  it('reports the first dot post as unconfirmed when no room was bound', async () => {
+    const { createTodo } = await import('../../src/main/store/todos')
+    const { createRun } = await import('../../src/main/store/runs')
+    const task = createTodo(db, { by: 'chad', origin: 'manual', text: 'Reserve the hall' })
+    const sup = supervisor()
+    vi.spyOn(sup, 'dotDestination').mockReturnValue({ roomId: 'room', account: { accountId: 'acct' } })
+    const failed = createRun(db, { instruction: 'Brief me', provider: 'dot', model: 'dot', effort: null, permissionProfile: 'auto', folder: '' })
+    vi.spyOn(sup, 'startRun').mockResolvedValue({ ...failed, status: 'failed' })
+    const status = () => ({ state: 'ready', roomId: 'room', name: 'Pip' } as const)
+    registerIpc(db, sup, NO_JOBS, { agents: AGENTS, dot: { status, refresh: async () => status() } })
+    const { token } = await call('orbit:dot:briefPreview', [`orbit://task/${task.id}`], 'room') as { token: string }
+    expect(await call('orbit:dot:briefSend', token)).toEqual({ runId: failed.id, unconfirmed: true })
+  })
+
   it('returns only the current MCP line for the requested run, without arguments or provider IDs', async () => {
     const { McpProgress } = await import('../../src/main/providers/mcpProgress')
     const mcpProgress = new McpProgress(vi.fn())

@@ -167,7 +167,7 @@ describe('website', () => {
   // The privacy section's disclosures survive any redesign: every connection Orbit itself makes, and what it changes.
   it("Home's privacy section keeps every disclosure", () => {
     const privacy = block(page('index.html'), '<section id="privacy">', '</section>')
-    const connections = ['GitHub releases', 'Plugin releases', 'Plugin connector reads', 'Codex Cloud', 'Orbit for iPhone', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'OpenRouter spend', 'Agent installers']
+    const connections = ['GitHub releases', 'Plugin releases', 'Plugin connector reads', 'Codex Cloud', 'Orbit for iPhone', 'Claude Remote Control and Codex remote control', 'ChatGPT Sites', 'ChatGPT dot messaging', 'ChatGPT dot briefing', 'ChatGPT dot live updates', 'ChatGPT dot tasks', 'Your site-hosting MCP servers', 'Your git remote', 'Apple', 'OpenAI realtime voice', "Your plans' usage", 'OpenRouter spend', 'Agent installers']
     const egress = block(privacy, '<ul class="egress">', '</ul>')
     const copy = readFileSync(join(__dirname, '../../docs/privacy.md'), 'utf8')
     const text = (s: string) => s.replace(/<[^>]+>/g, '').replaceAll('&amp;', '&').replaceAll('&#39;', "'").trim()

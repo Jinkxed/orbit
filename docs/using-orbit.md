@@ -187,6 +187,12 @@ Side sessions stay under their parent card and have their own done checks. Use t
 
 Your own to-dos appear in the main Tasks list. Work an agent can take waits in **Agent backlog**, and follow-up checks appear in **Checks**, grouped by session. Use a task's play button to draft its prompt without leaving Tasks. Drag one task onto another to group related work, then screen and send the ready tasks to start sessions for them.
 
+With a connected ChatGPT dot, open **Tasks** and choose **Brief me with …**. The button shows your dot’s name. Select up to six items from the 50 most recent eligible top-level sessions and open personal tasks you added yourself. Side sessions and sessions started by managed agents are excluded. **Preview** shows the exact message with source links. It includes session titles and status, the latest user and assistant excerpts when available, and task titles and dates for the items you selected. Choose **Send** to deliver it to your dot’s existing conversation.
+
+A preview expires after five minutes. If the message or destination changes, preview again. If Orbit can’t confirm delivery, open the thread to check the original attempt before retrying.
+
+This briefing works independently of the update batches in **Settings › Experimental**. Generated backlog items and the dot’s own work are excluded. Orbit takes no automatic actions.
+
 Use **Add to a shift** from a prompt box to queue work for Night shift with Claude, Codex or Gemini. Pick a project folder. In **Shifts**, queue tasks, organize them into groups and start a group by hand. Scheduled Night shift starts are opt-in. Enable them in setup or choose days and time in **Settings › Shifts & schedule**. The Mac must be awake and Orbit must be running. Its window can be closed.
 
 Night shift uses your default model unless you choose one for the shift or the individual task. Each task gets its own conversation. Shifts use **Settings › Delegation** when work starts. An explicit delegation choice in the prompt box or source session travels with the queued task. The selected model needs the **Lead** role to delegate.

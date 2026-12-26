@@ -1101,6 +1101,7 @@ function Shell({ bridge }: { bridge: OrbitBridge }) {
                   ) : view.kind === 'for-you' ? (
                     <StartDock key="tasks" mode={startMode} draft={tasksDraft} voice={bridge} dockRef={tasksDock}>
                       <Tasks
+                        briefing={bridge.dot?.briefing}
                         reminders={reminders}
                         counts={taskCounts}
                         todos={orbit.todos}

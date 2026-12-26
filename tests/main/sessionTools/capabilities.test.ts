@@ -52,6 +52,20 @@ describe('capability registry', () => {
     expect(findCapabilities(topic)[0]?.id).toBe(id)
   })
 
+  it('finds the on-demand dot briefing in Tasks without claiming a connected dot or a callable tool', () => {
+    const scope = { provider: 'codex' as const, exposed }
+    const id = 'dot-briefing'
+    expect(findCapabilities('Brief me with Bluebird')[0]).toMatchObject({ id, destination: 'tasks' })
+    expect(discoveryAnswer({ topic: 'ChatGPT dot briefing' }, scope).matches[0]).toMatchObject({
+      id, owner: 'Orbit', supported: true, exposure: 'built-in', access: 'unverified', approval: 'review',
+      purpose: expect.stringContaining('Preview shows the exact message with source links'),
+      guidance: expect.stringMatching(/connected ChatGPT dot.*Tasks → Brief me.*Send.*existing conversation/),
+      limitation: expect.stringContaining('independent of the update batches'),
+      related: ['experimental'],
+    })
+    expect(discoveryAnswer({ id, available: true }, scope).matches).toEqual([])
+  })
+
   it('limits live MCP progress to supported adapters without claiming a particular tool is reporting', () => {
     for (const provider of ['claude', 'codex', 'gemini'] as const) {
       const answer = discoveryAnswer({ id: 'live-mcp-progress' }, { provider, exposed })

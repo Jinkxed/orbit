@@ -16,6 +16,8 @@ export type ExternalState = 'new' | 'filed' | 'dismissed'
 export interface ExternalSession extends Omit<OutsideSession, 'startedIn'> {
   id: string
   state: ExternalState
+  /** Desktop may retain the spawn marker without the parent's record. */
+  reportsToAgent?: true
   runId: string | null
   createdAt: number
   /** The record's last turn status and newest write (epoch ms), as the watcher last read it; null until read. */
@@ -141,6 +143,7 @@ const fromRow = (r: Row): ExternalSession => ({
   startedIn: r.started_in,
   awaitingUser: r.awaiting_user === 1,
   desktopAwaiting: r.desktop_awaiting === 1,
+  ...(r.agent_started === 1 ? { reportsToAgent: true as const } : {}),
   waitsOnYou: r.agent_started === 0 && r.waits_on_you === 1 && r.waiting_judged_at === r.record_activity_at && r.last_turn === 'completed',
   jobs: liveJobs(r.background_job_list, r.desktop_running),
   step: parseJsonObject<SessionStep>(r.session_step),

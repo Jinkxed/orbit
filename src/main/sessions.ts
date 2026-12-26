@@ -716,7 +716,7 @@ async function readSubagents<T>(
 }
 
 /** The session's thread from its record; null when it has none or the read failed (logged, and the view says so). */
-const threadOf = async (deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<Thread | null> =>
+export const threadOf = async (deps: SessionsDeps, provider: Provider, nativeRef: string): Promise<Thread | null> =>
   (await recordOf(deps, provider, nativeRef))?.thread ?? null
 
 /** The session's thread and task list from its record; null when it has none or the read failed (logged). */

@@ -384,6 +384,18 @@ describe('outsideRows', () => {
     expect(byId().get(otherProvider)).toBeNull()
     dismissOutsideSession(db, parentId)
     expect(byId().get(child)).toBeNull()
+    expect(outsideRows(db, '', [], { placementOnly: true }).find(r => r.id === child)?.unlistedParent).toBe(true)
+  })
+
+  it('retains an unresolved desktop spawn marker for briefing eligibility, even after filing', async () => {
+    const child = session()
+    const { id } = upsertExternalSession(db, child)
+    setAppStates(db, 'claude', new Map([[child.nativeRef, {
+      desktopSessionId: 'local_child', lastFocusedAt: null, awaitingPerson: false, parentRef: null, spawned: true,
+    }]]))
+    expect(outsideRows(db, '', [], { placementOnly: true }).find(r => r.id === id)?.unlistedParent).toBe(true)
+    const run = await fileOutsideSession(db, id, { readHistory: async () => null })
+    expect(runRows(db, '', [], { placementOnly: true }).find(r => r.id === run.id)?.unlistedParent).toBe(true)
   })
 
   it('a side session continued in Orbit as a run stays under its parent', async () => {
@@ -393,6 +405,8 @@ describe('outsideRows', () => {
     const run = await fileOutsideSession(db, child, { readHistory: async () => null })
     const runRow = runRows(db, '/Users/placeholder', SOURCES).find((r) => r.id === run.id)!
     expect(runRow.parentId).toBe(parentId)
+    dismissOutsideSession(db, parentId)
+    expect(runRows(db, '', [], { placementOnly: true }).find(r => r.id === run.id)?.unlistedParent).toBe(true)
     expect(db.prepare('SELECT parent_ref FROM runs WHERE id = ?').get(run.id)).toEqual({ parent_ref: `claude:${parent.nativeRef}` })
   })
 

@@ -1435,6 +1435,7 @@ function openOrbit(ready: Promise<void>): () => Promise<void> {
   })
 
   registerIpc(db, supervisor, jobs, {
+    briefingRows: board.read,
     mcpProgress,
     agents, agentRuns, env: envAdopted, ready, sessions, managed, completion,
     quitting: () => quitGuard.quitting,

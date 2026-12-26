@@ -232,6 +232,7 @@ export function outsideRows(
       seenAt: iso(s.seenAt),
       markedDoneAt: iso(s.markedDoneAt),
       parentId,
+      ...((parentKey || s.reportsToAgent) && !parentId ? { unlistedParent: true as const } : {}),
       ...(dotOwnWork(s.provider, s.nativeRef, parentKey, parentId, dot, dotTaskIds) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(s.provider, s.nativeRef),
       ...(!placementOnly && ticketsField(tickets ? tickets.get(sessionRefKey(s.provider, s.nativeRef)) : ticketsForSession(db, s.provider, s.nativeRef))),
@@ -271,7 +272,7 @@ export function runRows(
   const rowByRef = sharedRefs ?? (!needsParent ? new Map<string, string>()
     : runIds ? parentRows(db, runs.map(r => r.parentRef), dot) : boardRowsByRef(db))
   const shifts = placementOnly ? null : shiftLinks(db, Date.now(), runIds)
-  return runs.map(({ run, instruction, startedByManagedAgent, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
+  return runs.map(({ run, instruction, startedByManagedAgent, reportsToAgent, doneAt, waitingReason, approvalId, parentRef, ...turn }) => {
     const at = placementOnly ? null : work ? workFolderIn(work, run.provider, run.nativeRef, run.folder) : workFolderOf(db, run.provider, run.nativeRef, run.folder)
     const linked = !placementOnly && run.nativeRef ? (tickets ? tickets.get(sessionRefKey(run.provider, run.nativeRef)) : ticketsForSession(db, run.provider, run.nativeRef)) : undefined
     const parentId = parentRowId(dot, rowByRef, run.provider, run.nativeRef, parentRef)
@@ -312,6 +313,7 @@ export function runRows(
       seenAt: !run.hasOutput || run.outputSeenAt ? lastActivityAt : null,
       markedDoneAt: doneAt,
       parentId,
+      ...((parentRef || reportsToAgent) && !parentId ? { unlistedParent: true as const } : {}),
       ...(dotOwnWork(run.provider, run.nativeRef, parentRef, parentId, dot, dotTaskIds) ? { dotTask: true as const } : {}),
       cardKey: sessionCardKey(run.provider, run.nativeRef, run.id),
       ...(jobs?.length ? { jobs } : {}),

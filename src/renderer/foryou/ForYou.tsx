@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import type { Attachment } from '../../shared/attachments'
 import { dueLabel } from '../../shared/dates'
+import type { DotBriefingApi } from '../../shared/dotBriefing'
 import { errorMessage } from '../../shared/errors'
 import { defaultsReadFailed } from '../../shared/extraFolders'
 import { plural } from '../../shared/text'
@@ -36,6 +37,7 @@ import { useLandOn } from '../state/useFocusFlash'
 import type { LandOn } from '../state/useFocusFlash'
 import { isTextField } from '../textField'
 import styles from './ForYou.module.css'
+import { DotBriefing } from './DotBriefing'
 import { ReminderRow, type PendingReminder } from './ReminderRow'
 import { TaskGroupCard } from './GroupCard'
 import { QuickAdd } from './QuickAdd'
@@ -113,6 +115,8 @@ export interface ForYouProps {
   runTitle(runId: string): string | null
   /** Opens a run's thread. */
   onOpenRun(runId: string): void
+  /** Offers a reviewed briefing to the connected ChatGPT dot. */
+  briefing?: DotBriefingApi
   /** Puts a task's text in the tab's prompt box, to start a session on it. */
   onStartTask(text: string): void
   /** Switches to Home with this Home group's card in view. */
@@ -178,6 +182,7 @@ export function ForYou({
   shift,
   runTitle,
   onOpenRun,
+  briefing,
   onStartTask,
   onOpenOnHome,
   focus = null,
@@ -355,6 +360,7 @@ export function ForYou({
           Tasks
         </Text>
         <SearchButton scope="tasks" />
+        {briefing && <DotBriefing api={briefing} onOpenRun={onOpenRun} />}
         {passRate.screened > 0 && (
           <Text variant="body-sm" tone="tertiary" as="span" className={styles.passRate}>
             Screened this week: {passRate.ready} of {passRate.screened} ready

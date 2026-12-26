@@ -176,6 +176,8 @@ back; never weaken or delete one to land a branch. Fix the branch, or take the r
 - **Nothing runs for a window no one is looking at.** While the window is hidden the board's lists and the open
   thread read nothing, then catch up once when it shows. Ticket and usage refreshes pause the same way, a hidden
   idle terminal is polled slowly, and the preview port check stops behind another page.
+  Dot briefings read choices on open and only selected threads at preview and send. Count those reads in
+  `tests/main/dot/briefing.test.ts` and `tests/renderer/DotBriefing.test.tsx`.
   Plan reuses the board projection. Count changed child renders, visible schedule reads, selected meeting
   links and named reminder refreshes in `tests/renderer/Attention.test.tsx`, `tests/renderer/DayWorkspace.test.tsx`
   and `tests/renderer/Plan.test.tsx`. Check reminder IDs at scheduling and delivery in `tests/main/reminders.test.ts`.

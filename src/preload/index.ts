@@ -104,6 +104,11 @@ const orbit: OrbitBridge = {
     installed: () => ipcRenderer.invoke('orbit:chrome:installed'),
   },
   dot: {
+    briefing: {
+      choices: () => ipcRenderer.invoke('orbit:dot:briefChoices'),
+      preview: (keys, roomId) => ipcRenderer.invoke('orbit:dot:briefPreview', keys, roomId),
+      send: token => ipcRenderer.invoke('orbit:dot:briefSend', token),
+    },
     status: () => ipcRenderer.invoke('orbit:dot:status'),
     refresh: () => ipcRenderer.invoke('orbit:dot:refresh'),
   },

@@ -1029,6 +1029,7 @@ export interface TurnStep {
 export interface BoardRun extends TurnStep {
   run: Run
   startedByManagedAgent?: true
+  reportsToAgent?: true
   instruction: string
   /** When Chad marked it done (ISO); null when he has not. */
   doneAt: string | null
@@ -1131,6 +1132,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
   const rows = stmt(
     db,
     `SELECT ${RUN_COLUMNS},
+       ${REPORTS_TO_AGENT} AS reports_to_agent,
        approval.id AS approval_id,
        CASE WHEN r.provider IN ('dot', 'codex') THEN approval.prompt END AS approval_prompt,
        EXISTS (SELECT 1 FROM pending_requests p WHERE p.run_id = r.id AND p.state = 'open' AND p.kind = 'question') AS open_question,
@@ -1147,6 +1149,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     done_at: number | null
     done_revision: number
     started_by_managed_agent: number
+    reports_to_agent: number
     approval_id: string | null
     approval_prompt: string | null
     open_question: number
@@ -1167,6 +1170,7 @@ export function listBoardRuns(db: DatabaseSync, runIds?: string[]): BoardRun[] {
     return {
       run,
       instruction: r.instruction,
+      ...(r.reports_to_agent === 1 ? { reportsToAgent: true as const } : {}),
       ...(r.started_by_managed_agent === 1 ? { startedByManagedAgent: true as const } : {}),
       doneAt: effectiveDoneAt(run, r.done_at),
       doneRevision: r.done_revision,

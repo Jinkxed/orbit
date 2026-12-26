@@ -1,3 +1,7 @@
+import { dotBriefing } from './dot/briefing'
+import { briefingTasks } from './store/todos'
+import { DOT_MODEL } from '../shared/models'
+import type { OutsideRow } from '../shared/types'
 import type { McpProgress } from './providers/mcpProgress'
 import { editableTrackerPolicy, parseTrackerScope, saveEditedPolicy } from './tickets/policy'
 import { redeemDraft } from './plugins/drafts'
@@ -48,7 +52,7 @@ import { type ApprovalHookPaths, approvalHookInfo, setApprovalHook } from './hoo
 import { chromeInstalled } from './chrome'
 import type { ApprovalServer } from './approvals/server'
 import { isValidAnswer } from '../shared/answer'
-import { getRun, markOutputSeen, refsOfSession } from './store/runs'
+import { dotRunOf, getRun, markOutputSeen, refsOfSession } from './store/runs'
 import { boardLayout, joinGroup, leaveGroup, makeGroup, movePin, renameGroup, setPinned, ungroup } from './store/board'
 import { joinSiteGroup, leaveSiteGroup, makeSiteGroup, renameSiteGroup, setSitePinned, siteLayout, sitePinKeys, ungroupSites } from './store/siteGroups'
 import { renameInOrbit, tellTitleChanges } from './store/sessionTitles'
@@ -82,7 +86,7 @@ import { cleanUpWorktree } from './outside/worktreeCleanup'
 import { composerFolders } from './recentFolders'
 import { checkFolder } from './folderMatch'
 import { listSessionFiles } from './files'
-import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, type TypedMessage } from './sessions'
+import { checkResend, childDefaults, claudeHandoffRefusal, ownOutsideSession, parseSessionRef, pickedCommand, RecordedReplyError, refuseReplyEarly, replyToSession, resolveCommandTarget, resolveSession, savedReply, sessionFolder, sessionSubagentPage, sessionSubagents, sessionThread, setSessionExtraFolders, shellKey, startSession, threadOf, type TypedMessage } from './sessions'
 import { parseCommandTarget, type CommandCatalog } from './skills/catalog'
 import { oneDiscoveryPerAction } from './skills/discover'
 import { answerTyped } from './typedAnswers'
@@ -103,7 +107,7 @@ import { housekeepingSetting } from '../shared/housekeeping'
 import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
-import { isFolder, QUITTING, type RunSupervisor } from './supervisor'
+import { isFolder, NotSentError, QUITTING, type RunSupervisor } from './supervisor'
 import { defaultAgentChoice, type Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
@@ -367,6 +371,8 @@ export interface IpcOptions {
    * codes. Without it every provider reads as off and Codex has no phones.
    */
   remoteControl?: RemoteControlService
+  /** The shared board projection, read on demand for dot briefings. */
+  briefingRows?: () => OutsideRow[]
   /**
    * The ChatGPT dot (experimental): where it stands, a fresh look for it, its delegated tasks as the board shows them,
    * and every task id it named this launch (DotWiring.taskIds: a row of one is the dot's own work, connected or not).
@@ -464,6 +470,7 @@ export function registerIpc(
     onClaudeVersion,
     mobile,
     remoteControl,
+    briefingRows,
     dot,
     openrouter,
     shifts,
@@ -763,6 +770,29 @@ export function registerIpc(
   // Settings > Experimental, the picker and the dot's thread: where the dot stands.
   handle('orbit:dot:status', (): DotStatus => (dot ? dot.status() : { state: 'off' }))
   handle('orbit:dot:refresh', (): DotStatus | Promise<DotStatus> => (dot ? dot.refresh() : { state: 'off' }))
+  const briefing = dotBriefing({
+    rows: briefingRows ?? (() => []),
+    tasks: ids => briefingTasks(db, ids),
+    thread: async (provider, ref) => (await threadOf(sessions, provider, ref))?.items ?? null,
+    destination: () => supervisor.dotDestination(),
+    async send(text, roomId) {
+      try {
+        const run = await startSession(sessions, {
+          provider: 'dot', model: DOT_MODEL, fast: false, effort: null, permissionProfile: 'auto', folder: SCRATCH, text,
+        })
+        // A first post can resolve with a failed local run that never reached the room.
+        return { runId: run.id, unconfirmed: run.nativeRef !== roomId }
+      } catch (error) {
+        // A lost response leaves an uncertain delivery. Only the thread can retry with the original request ID.
+        const run = error instanceof NotSentError && dotRunOf(db, roomId)
+        if (!run) throw error
+        return { runId: run.id, unconfirmed: true }
+      }
+    },
+  })
+  handle('orbit:dot:briefChoices', () => briefing.choices())
+  handle('orbit:dot:briefPreview', (e, keys: unknown, roomId: unknown) => briefing.preview(e.sender.id, keys, roomId))
+  handle('orbit:dot:briefSend', (e, token: unknown) => briefing.send(e.sender.id, token))
   // Settings > Providers' OpenRouter band. The key comes in here and never goes back out; it is never in an error.
   handle('orbit:openrouter:status', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.status() : NO_OPENROUTER))
   handle('orbit:openrouter:refresh', (): OpenRouterStatus | Promise<OpenRouterStatus> => (openrouter ? openrouter.refresh() : NO_OPENROUTER))
