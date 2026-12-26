@@ -133,10 +133,11 @@
 }
 
 .card {
+  --card-padding-block: var(--padding-md);
   display: flex;
   flex-direction: column;
   gap: var(--padding-xs);
-  padding: var(--padding-md);
+  padding: var(--card-padding-block) var(--padding-md);
   border: var(--border-width-thin) solid var(--border-cards);
   border-radius: var(--border-radius-sm);
 }
@@ -274,17 +275,18 @@
 }
 
 .compact {
-  padding-block: var(--padding-sm);
+  --card-padding-block: var(--padding-sm);
 }
 
 /* Working and Needs you keep their first-hour title band. The assistant always has its own band. */
 .fresh .band,
 .assistant .band {
+  --band-radius: calc(var(--border-radius-sm) - var(--border-width-thin));
   /* Past the card's padding on both sides, so the band fills the card's width. */
   max-width: none;
-  margin: calc(-1 * var(--padding-md)) calc(-1 * var(--padding-md)) 0;
+  margin: calc(-1 * var(--card-padding-block)) calc(-1 * var(--padding-md)) 0;
   padding: var(--padding-sm) var(--padding-md);
-  border-radius: var(--border-radius-sm) var(--border-radius-sm) 0 0;
+  border-radius: var(--band-radius) var(--band-radius) 0 0;
   background: color-mix(in srgb, var(--card-status) 18%, transparent);
 }
 
@@ -373,6 +375,12 @@
    it reads as first party in every theme. Its title stays the theme's text color; its status shows in its icon. */
 .assistant .band {
   background: color-mix(in srgb, var(--fg-accent-lilac) 18%, transparent);
+}
+
+/* Only extend the band to the bottom when there are no details or signals below it. */
+.assistant .band:only-child {
+  margin-bottom: calc(-1 * var(--card-padding-block));
+  border-radius: var(--band-radius);
 }
 
 /* Its "New", beside the title: the theme's text on a stronger step of the band's lilac, so it stands out on it.
