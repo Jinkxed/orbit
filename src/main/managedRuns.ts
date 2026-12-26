@@ -9,7 +9,7 @@ import { todayLocal } from '../shared/dates'
 import { errorMessage } from '../shared/errors'
 import { isRecord } from '../shared/guards'
 import { hasManagedSchedule, managedDays, managedEffort, managedModelError, managedSchedule, managedTiming, sameManagedTiming, type ManagedBinding, type ManagedConfig, type ManagedDraft, type ManagedProject, type ManagedState } from '../shared/managedRuns'
-import { effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown } from '../shared/models'
+import { availableDefault, effectiveModelVisibility, effortsFor, listedModels, MODELS_SHOWN_KEY, parseShown } from '../shared/models'
 import { isObserved } from '../shared/outside'
 import type { AgentDraft, AgentPlan, DraftList, Revision } from '../shared/portableAgents'
 import { MANAGED_TOOLS } from '../shared/sessionToolNames'
@@ -17,7 +17,7 @@ import { runHeader } from '../shared/runs'
 import { latestCronToday, nextCronFire } from '../shared/standing'
 import { isTime, nextWorkdayStart, previousWorkdayStart } from '../shared/schedule'
 import { runWaitingReason, runWorking } from '../shared/status'
-import { CLI_PROVIDERS, isCliProvider, type ChangeEvent, type Run } from '../shared/types'
+import { CLI_PROVIDERS, isCliProvider, type AgentChoice, type ChangeEvent, type Run } from '../shared/types'
 import type { ManagedEditorScope } from './agents/editorUpdates'
 import type { SlackCursor, SlackScreen } from './managedSlack'
 import { directoryIdentity } from './paths'
@@ -29,7 +29,10 @@ import { CONNECTOR_USE_GUIDANCE, heldElsewhere, sendInOrbit, startSession, type 
 import { afterCommit, onRollback, stmt, transaction } from './store/db'
 import { attachManagedAttempt, claimManagedAttempt, dispatchManagedAttempt, managedHistory, managedPortfolioHistory, recordManagedStart, settleManagedHandoff, type PortfolioMode } from './store/managedAttempts'
 import { getRun, lastEventSeq, listOpenPendingForRun, openDeliveryMessage } from './store/runs'
-import { getSetting } from './store/settings'
+import { getSetting, setSetting } from './store/settings'
+import { sameCalendarAccount } from '../shared/planDay'
+import { calendarPlan, type CalendarStatus } from '../shared/calendarAgent'
+import { CALENDAR_ACCOUNT, CALENDAR_KEY, HOURLY, calendarContext, calendarFolder, calendarResult, isCalendarFolder } from './agents/calendar'
 
 const POLL_MS = 15_000
 
@@ -188,6 +191,16 @@ export class ManagedRuns {
       if (rows.length) {
         const archived = this.agents.archivedIds()
         for (const { agent_id } of rows) if (archived.has(agent_id)) this.deleteSchedule(agent_id)
+        // Pick up an exact hourly template scheduled through Orbit Managed before Plan supported it.
+        if (getSetting(this.sessions.db, CALENDAR_KEY) === null) {
+          const matches = stmt(this.sessions.db, `SELECT agent_id AS id, json_extract(binding, '$.folder') AS folder
+            FROM managed_runs WHERE json_valid(binding) AND json_extract(binding, '$.digest') = ?
+              AND json_extract(binding, '$.cron') = ? AND json_extract(binding, '$.slackCheck') IS NULL`)
+            .all(digest(calendarPlan), HOURLY) as { id: string; folder: string }[]
+          const match = matches.find(row => typeof row.folder === 'string' && isCalendarFolder(row.folder))
+          setSetting(this.sessions.db, CALENDAR_KEY, match?.id ?? '')
+          if (match) this.changed({ kind: 'portable', configuredId: match.id, calendar: true })
+        }
       }
     } catch (err) {
       (this.sessions.log ?? console.warn)('[orbit] archived schedules: ' + errorMessage(err))
@@ -212,6 +225,79 @@ export class ManagedRuns {
     return CLI_PROVIDERS.filter(available).flatMap((provider) =>
       listedModels(provider, shown).filter((model) => !model.route).map(({ id, label }) => ({ provider, id, label, efforts: effortsFor(id, provider) })),
     )
+  }
+
+  calendarStatus(): CalendarStatus {
+    const id = getSetting(this.sessions.db, CALENDAR_KEY)
+    if (!id) return { enabled: false }
+    const binding = this.read(id)
+    if (!binding) return { enabled: false }
+    const status = { id, enabledAt: binding.enabledAt ?? undefined, enabled: binding.enabledAt !== null, hourly: binding.cron === HOURLY }
+    try {
+      const draft = this.agents.get(id)
+      if (draft.imported || draft.definition.schemaVersion !== 2 || !approved(binding, draft, draft.definition) ||
+          !isCalendarFolder(binding.folder) || binding.slackCheck) throw new Error()
+      checkProjectFolder(binding)
+    } catch {
+      return { ...status, error: 'Review Calendar Agent settings in Agents.' }
+    }
+    return binding.enabledAt === null ? status : {
+      ...status, ...calendarResult(this.sessions.db, id, binding.runId, binding.enabledAt, this.now(), this.preparing.get(id)),
+    }
+  }
+
+  async enableCalendar({ provider, model }: Pick<AgentChoice, 'provider' | 'model'>, accountKey = '') {
+    if (typeof accountKey !== 'string' || accountKey.length > 2500) throw new Error('Invalid calendar account.')
+    if (accountKey) {
+      const pair: unknown = JSON.parse(accountKey)
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(item => typeof item === 'string' && item.trim() && item.length <= 320))
+        throw new Error('Invalid calendar account.')
+    }
+    const { db } = this.sessions
+    const id = getSetting(this.sessions.db, CALENDAR_KEY)
+    const existing = id && this.read(id)
+    if (existing && id) {
+      if (!isCalendarFolder(existing.folder) || existing.cron !== HOURLY || existing.slackCheck || existing.digest !== digest(calendarPlan))
+        throw new Error('Calendar Agent has custom settings. Review its schedule and instructions in Agents.')
+      if (existing.enabledAt !== null) {
+        const pinned = getSetting(db, CALENDAR_ACCOUNT)
+        if (accountKey && (!pinned || !sameCalendarAccount(accountKey, pinned)))
+          throw new Error('Pause Calendar Agent in Plan before linking a calendar account or switching to another account.')
+        return
+      }
+      if (this.calendarStatus().error)
+        throw new Error('Review the changed schedule or instructions in Agents before resuming.')
+      const draft = this.agents.get(id)
+      transaction(db, () => {
+        if (accountKey) setSetting(db, CALENDAR_ACCOUNT, accountKey)
+        this.schedule(draft, existing.token, true)
+      })
+      return this.runNow(draft, this.read(id)!.token)
+    }
+    if (!isCliProvider(provider)) throw new Error('Choose a managed provider in Settings.')
+    const models = this.models().filter(item => item.provider === provider)
+    const selected = models.find(item => item.id === model) ?? models.find(item => item.id === availableDefault(provider)) ?? models[0]
+    if (!selected) throw new Error('Choose an available managed provider in Settings.')
+    const config: ManagedConfig = { provider, model: selected.id, time: null, cadence: 'cron', cron: HOURLY, folder: calendarFolder(true) }
+    const project = projectFolder(config.folder)
+    const draft = this.agents.save(calendarPlan)
+    try {
+      transaction(db, () => {
+        setSetting(db, CALENDAR_ACCOUNT, accountKey)
+        this.configure(draft, null, config, project, true)
+      })
+    } catch (error) {
+      this.agents.archive(draft)
+      throw error
+    }
+    await this.runNow(draft, this.read(draft.id)!.token)
+  }
+
+  pauseCalendar(id: string) {
+    if (!id || id !== getSetting(this.sessions.db, CALENDAR_KEY)) throw new Error('Calendar Agent changed. Check Agents.')
+    const binding = this.read(id)
+    // Resuming from Agents must preserve the account restriction.
+    if (binding) this.schedule(this.agents.get(id), binding.token, false)
   }
 
   private read(id: string) {
@@ -437,7 +523,10 @@ export class ManagedRuns {
       ...(sameCheck && { slackCursor: prior.slackCursor, slackPending: prior.slackPending }),
       runId: sameSession ? prior.runId : null, last: sameSession ? prior.last : null,
     })
-    afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id }))
+    const calendar = plan.instructions === calendarPlan.instructions && plan.name === calendarPlan.name &&
+        isCalendarFolder(project.folder) && config.cron === HOURLY && !config.slackCheck && !getSetting(this.sessions.db, CALENDAR_KEY)
+    if (calendar) setSetting(this.sessions.db, CALENDAR_KEY, ref.id)
+    afterCommit(this.sessions.db, () => this.changed({ kind: 'portable', configuredId: ref.id, ...(calendar && { calendar: true }) }))
   }
 
   schedule(ref: Revision, token: unknown, enabled: unknown) {
@@ -471,6 +560,10 @@ export class ManagedRuns {
   }
 
   private deleteSchedule(id: string) {
+    if (id === getSetting(this.sessions.db, CALENDAR_KEY)) {
+      setSetting(this.sessions.db, CALENDAR_KEY, '')
+      setSetting(this.sessions.db, CALENDAR_ACCOUNT, '')
+    }
     stmt(this.sessions.db, 'DELETE FROM managed_runs WHERE agent_id = ?').run(id)
   }
 
@@ -666,6 +759,7 @@ export class ManagedRuns {
       dispatchManagedAttempt(this.sessions.db, attemptId, runId, seq, lastEventSeq(this.sessions.db, runId))
     let first: { runId: string; delivery: 'pending' | 'prevented' | 'started' } | undefined
     let paused = false
+    let handedOff = false
     const writeAttempt = (last: Attempt & { state: 'sent' | 'failed' }, folderChanged = false) => {
       // A pause or re-approval can replace the settings while a send is preparing, and deletion must stay final.
       const current = this.read(ref.id)
@@ -689,6 +783,7 @@ export class ManagedRuns {
     this.preparing.set(ref.id, attemptId)
     this.changed({ kind: 'managed', agentId: ref.id })
     try {
+      const calendar = ref.id === getSetting(this.sessions.db, CALENDAR_KEY)
       const verify = (dispatch?: boolean) => {
         callerGuard?.(dispatch)
         if (this.stopped || this.quitting()) throw new Error('Orbit is closing.')
@@ -696,6 +791,7 @@ export class ManagedRuns {
         this.checked(ref, token)
         this.checkModel(binding)
         checkProjectFolder(binding)
+        if (calendar && !isCalendarFolder(binding.folder)) throw new ProjectFolderChanged('Review the private Calendar Agent workspace in Agents.')
       }
       verify()
       let source = ''
@@ -741,7 +837,7 @@ export class ManagedRuns {
         'Only if you still need history guidance, look up {"id":"managed-history"} if orbit_capabilities is listed.',
         'Follow the saved instructions below. Leave agent settings and schedules alone. Stop and ask here if approval is needed.',
         ...(!run ? [CONNECTOR_USE_GUIDANCE] : []),
-        plan.instructions + source,
+        plan.instructions + source + (calendar ? calendarContext(this.sessions.db, at) : ''),
       ].join('\n\n')
       if (run) {
         const guard: DeliveryGuard = (dispatch) => {
@@ -784,12 +880,14 @@ export class ManagedRuns {
         }, undefined, guard)
       }
       writeAttempt({ at, state: 'sent' })
+      handedOff = true
     } catch (err) {
       writeAttempt({ at, state: 'failed', error: errorMessage(err) }, err instanceof ProjectFolderChanged)
       if (!day) throw err
     } finally {
       this.preparing.delete(ref.id)
-      this.changed(paused ? { kind: 'portable', configuredId: ref.id } : { kind: 'managed', agentId: ref.id })
+      this.changed(paused ? { kind: 'portable', configuredId: ref.id }
+        : { kind: 'managed', agentId: ref.id, ...(handedOff && plan.instructions === calendarPlan.instructions && { handedOff: true }) })
     }
   }
 }

@@ -22,6 +22,7 @@ const response = (occurrences: unknown[], options: object = {}) => ({
   version: 1, account: { provider: 'calendar sample', id: 'account-a', label: 'Sample A' },
   day, zone, capturedAt: at('16:00'), coverage: 'complete', calendars, occurrences, evidence: [], ...options,
 })
+const googleAccount = { ...response([]).account, provider: 'Google Calendar' }
 const read = (data: unknown) => parseDaySnapshot(JSON.stringify(data))
 const ids = () => {
   let seq = 0
@@ -29,6 +30,14 @@ const ids = () => {
 }
 
 describe('reviewed Plan calendar snapshots', () => {
+  it('requires empty evidence before private event redaction for scheduled reads', () => {
+    const source = response([meeting('hidden', '10:00', '11:00', { private: true })], {
+      evidence: [{ calendarId: 'team', eventId: 'hidden', match: 'confirmed' }],
+    })
+    expect(read(source).evidence).toEqual([])
+    expect(() => parseDaySnapshot(JSON.stringify(source), 'calendar')).toThrow()
+  })
+
   it('keeps a moved recurring occurrence and its mirrored copy at one opaque identity', () => {
     const newId = ids()
     const shared = { uid: 'series-x', originalStart: at('10:00') }
@@ -194,6 +203,50 @@ describe('reviewed Plan calendar snapshots', () => {
     expect(() => read(response([meeting('call', '10:00', '11:00', { start: day + 'T10:00:00' })]))).toThrow(/offset/)
     expect(draftDaySnapshot(day, zone)).toContain('Do not write')
   })
+
+  it('keeps explicit Google Calendar hours sorted through review and acceptance', () => {
+    const morning = { start: '08:00', end: '12:00' }
+    const afternoon = { start: '13:00', end: '16:30' }
+    const source = read(response([], { account: googleAccount, workingHours: [afternoon, { ...morning, extra: 'discarded' }] }))
+    const preview = reviewDaySnapshot(source, new Set())
+    expect(preview.workingHours).toEqual([morning, afternoon])
+    const accepted = acceptDaySnapshot(undefined, preview, new Set(), ids())
+    expect(accepted.snapshots[0].workingHours).toEqual([morning, afternoon])
+
+    const off = read(response([], { account: googleAccount, workingHours: [], capturedAt: at('17:00') }))
+    expect(acceptDaySnapshot(accepted, off, new Set(), ids()).snapshots[0].workingHours).toEqual([])
+    const unavailable = read(response([], { account: googleAccount, coverage: 'partial', capturedAt: at('17:00') }))
+    expect(acceptDaySnapshot(accepted, unavailable, new Set(), ids()).snapshots[0]).not.toHaveProperty('workingHours')
+    expect(read(response([], { workingHours: [morning] }))).not.toHaveProperty('workingHours')
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['a single object', { start: '08:00', end: '12:00' }],
+    ['an invalid time', [{ start: '8:00', end: '12:00' }]],
+    ['a reversed interval', [{ start: '12:00', end: '08:00' }]],
+    ['overlapping intervals', [{ start: '08:00', end: '12:00' }, { start: '11:00', end: '14:00' }]],
+  ])('drops hours that are %s while keeping calendar data', (_label, workingHours) => {
+    const source = read(response([meeting('call', '10:00', '10:30')], { account: googleAccount, workingHours }))
+    expect(source).not.toHaveProperty('workingHours')
+    expect(source.occurrences).toMatchObject([{ eventId: 'call' }])
+  })
+
+  it('omits hours with boundaries that are skipped or repeated in the snapshot zone', () => {
+    for (const [date, start] of [['2026-03-08', '02:30'], ['2026-11-01', '01:30']]) {
+      const source = read(response([], { day: date, account: googleAccount, workingHours: [{ start, end: '06:00' }] }))
+      expect(source).not.toHaveProperty('workingHours')
+    }
+  })
+
+  it('asks for hours only from explicit Google Calendar settings', () => {
+    const prompt = draftDaySnapshot(day, zone)
+    expect(prompt).toContain('Include optional workingHours only from this account’s explicitly configured Google Calendar working hours settings')
+    expect(prompt).toContain('Use [] only when the settings explicitly show this day is off')
+    expect(prompt).toContain('Never infer working hours')
+    expect(prompt).toContain('Omit workingHours if the settings are unavailable')
+  })
 })
 
 describe('Plan day rail', () => {
@@ -206,11 +259,11 @@ describe('Plan day rail', () => {
     const rail = dayRail(day, zone, meetings, true)
     expect(rail.filter(item => item.kind === 'focus').map(item => [item.start, item.end]))
       .toEqual([[ms('11:00'), ms('11:15')], [ms('12:00'), ms('17:00')]])
-    expect(['09:30', '10:45', '11:00', '17:00'].map(time => currentDayItem(rail, ms(time)).title))
+    expect(['09:30', '10:45', '11:00', '17:00'].map(time => currentDayItem(rail, ms(time))?.title))
       .toEqual(['Morning work', 'consecutive', 'Focus', 'Wrap-up'])
     const partial = dayRail(day, zone, meetings, false)
     expect(partial.some(item => item.kind === 'focus')).toBe(false)
-    expect(currentDayItem(partial, ms('11:05')).title).toBe('Morning work')
+    expect(currentDayItem(partial, ms('11:05'))?.title).toBe('Morning work')
   })
 
   it('places morning, Focus and wrap-up within personalized working hours', () => {
@@ -221,6 +274,40 @@ describe('Plan day rail', () => {
     expect(rail.filter(item => item.kind === 'focus').map(item => [item.start, item.end]))
       .toEqual([[ms('07:30'), ms('10:00')], [ms('11:00'), ms('14:30')]])
     expect(rail.find(item => item.kind === 'wrap')?.start).toBe(ms('14:30'))
+  })
+
+  it('keeps focus inside separate working windows and retains calls during breaks', () => {
+    const workingHours = [{ start: '08:00', end: '11:00' }, { start: '12:00', end: '14:00' }, { start: '15:00', end: '16:00' }]
+    const source = read(response([
+      meeting('morning call', '09:00', '09:30'), meeting('through break', '10:30', '12:30'),
+      meeting('break call', '14:15', '14:30'),
+    ], { account: googleAccount, workingHours }))
+    const meetings = accountMeetings(acceptDaySnapshot(undefined, source, new Set(), ids()))
+    const rail = dayRail(day, zone, meetings, true, source.workingHours)
+    expect(rail.filter(item => item.kind === 'focus').map(item => [item.start, item.end]))
+      .toEqual([[ms('09:30'), ms('10:30')], [ms('12:30'), ms('14:00')], [ms('15:00'), ms('16:00')]])
+    expect(rail.find(item => item.kind === 'morning')).toMatchObject({ start: ms('08:00'), end: ms('09:00') })
+    expect(rail.find(item => item.kind === 'wrap')?.start).toBe(ms('16:00'))
+    expect(currentDayItem(rail, ms('14:45'))).toBeUndefined()
+    expect(currentDayItem(dayRail(day, zone, [], false, source.workingHours), ms('15:30'))).toBeUndefined()
+    expect(currentDayItem(rail, ms('14:20'))?.title).toBe('break call')
+    expect(dayRail(day, zone, meetings, false, source.workingHours).some(item => item.kind === 'focus')).toBe(false)
+  })
+
+  it('uses the local fallback for missing or invalid hours and preserves meetings on an explicit day off', () => {
+    const source = read(response([meeting('call', '10:00', '10:30')], { account: googleAccount, workingHours: [] }))
+    const meetings = accountMeetings(acceptDaySnapshot(undefined, source, new Set(), ids()))
+    const fallback = { start: '07:00', end: '15:00' }
+    const off = dayRail(day, zone, meetings, true, source.workingHours ?? fallback)
+    expect(off).toMatchObject([{ kind: 'meeting', title: 'call' }])
+    expect(currentDayItem(off, ms('10:15'))?.title).toBe('call')
+    expect(currentDayItem(off, ms('09:00'))).toBeUndefined()
+    expect(dayRail(day, zone, [], true, [])).toEqual([])
+
+    const badHours = [{ start: '12:00', end: '08:00' }]
+    const unavailable = read(response([], { account: googleAccount, workingHours: badHours }))
+    expect(dayRail(day, zone, meetings, true, unavailable.workingHours ?? fallback)[0].start).toBe(ms('07:00'))
+    expect(dayRail(day, zone, meetings, true, badHours)).toEqual(dayRail(day, zone, meetings, true))
   })
 
   it('uses real local dates across a daylight-saving transition and reserves busy all-day time', () => {

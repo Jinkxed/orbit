@@ -1,3 +1,4 @@
+import type { CalendarBridge } from './calendarAgent'
 import type { AgentChoice } from './types'
 import type { ManagedConfig, ManagedConversation, ManagedProject, ManagedState } from './managedRuns'
 import type { AgentDefinition, AgentDraft, DraftList, Host, PortableDefinition, Revision, TestResult } from './portableAgents'
@@ -31,5 +32,6 @@ export interface PortableBridge {
 }
 
 export interface PortableAgentSurface {
+  calendarAgent?: CalendarBridge
   portable?: PortableBridge
 }

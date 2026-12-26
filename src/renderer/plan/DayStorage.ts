@@ -1,4 +1,4 @@
-import type { DayAccount, DayMeeting } from '../../shared/planDay'
+import { dayAccountKey, sameCalendarAccount, type DayAccount, type DayMeeting, type DaySnapshot } from '../../shared/planDay'
 
 export interface DayStorage {
   accounts: DayAccount[]
@@ -7,9 +7,19 @@ export interface DayStorage {
   adHoc: DayMeeting[]
 }
 
+// Resolve both manual and scheduled reads to the stored key before checking exclusions or revocation.
+export function alignDayAccount(snapshot: DaySnapshot, data: DayStorage): DaySnapshot {
+  const key = dayAccountKey(snapshot.account)
+  const saved = data.active && sameCalendarAccount(data.active, key) ? data.active
+    : data.accounts.find(item => sameCalendarAccount(item.key, key))?.key
+      ?? data.revoked.find(item => sameCalendarAccount(item.key, key))?.key
+  if (!saved || saved === key) return snapshot
+  return { ...snapshot, account: { ...snapshot.account, provider: JSON.parse(saved)[0] } }
+}
+
 export interface DaySelection {
   day: string
-  id: string
+  id?: string
   meetingOnly?: boolean
 }
 
@@ -17,7 +27,6 @@ export const dayStorageKey = 'orbit.plan.day.v1'
 export const dayNotesKey = 'orbit.plan.notes.v1'
 export const dayWorkingHoursKey = 'orbit.plan.hours.v1'
 export const dayScrollKey = 'orbit.plan.scroll.v1'
-export const daySelectionKey = 'orbit.plan.day.selection.v1'
 
 export function readDayLocal<T>(key: string, fallback: T): T {
   try {

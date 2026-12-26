@@ -102,7 +102,7 @@ import type { HousekeeperJobs } from './housekeeper-jobs'
 import { groupSimilar, screenGroup, sendGroup, sendPreview, type TaskGroupsDeps } from './taskGroups'
 import { createTaskGroup, dissolveTaskGroup, getTaskGroup, listTaskGroups, moveTodo, passRate, renameTaskGroup, setTaskGroupExtraFolders, setTaskGroupFolder, TASKS_EXTRA_FOLDERS_KEY, taskExtraFolderDefaults, undoBatch } from './store/taskGroups'
 import { isFolder, QUITTING, type RunSupervisor } from './supervisor'
-import type { Agents } from './agents'
+import { defaultAgentChoice, type Agents } from './agents'
 import type { ModelService } from './models/service'
 import type { UsageService } from './usage/service'
 import { type AgentActionResult, type DetectedAgents, HIDDEN_KEY, isUpdatable, type UpdatableProvider } from '../shared/agents'
@@ -337,7 +337,7 @@ export interface IpcOptions {
   scanOutside?: () => Promise<unknown>
   sessions: SessionsDeps
   managed: {
-    runs: Pick<ManagedRuntime['runs'], 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'schedule' | 'state'>
+    runs: Pick<ManagedRuntime['runs'], 'calendarStatus' | 'enableCalendar' | 'pauseCalendar' | 'configure' | 'investigate' | 'listDetails' | 'resetSession' | 'runNow' | 'schedule' | 'state'>
     conversation: Pick<ManagedRuntime['conversation'], 'answer' | 'archive' | 'conversation' | 'conversationState'>
     portable: Pick<ManagedRuntime['portable'], 'get' | 'history' | 'list'>
     saveAgent: ManagedRuntime['saveAgent']
@@ -970,6 +970,9 @@ export function registerIpc(
     if (typeof accept !== 'boolean') throw new Error('Choose whether to start this side session.')
     return answerStartProposal(db, id(runId, 'run'), id(proposal, 'proposal'), accept)
   })
+  handle('orbit:calendar:status', () => managed.calendarStatus())
+  handle('orbit:calendar:enable', (_e, accountKey?: string) => managed.enableCalendar(defaultAgentChoice(db, agents.current?.() ?? null), accountKey))
+  handle('orbit:calendar:pause', (_e, id: string) => managed.pauseCalendar(id))
   handle('orbit:managed:conversation', (_e, runId: string, requestOnly?: boolean) => managedConversation.conversation(runId, requestOnly))
   handle('orbit:managed:answer', (_e, runId: string, requestId: string, accept: unknown) => {
     if (typeof accept !== 'boolean') throw new Error('Choose whether to apply this request.')

@@ -379,6 +379,8 @@ it('keeps a Focus draft for its intended meeting and independent copies of libra
   expect(app.onDraft.mock.lastCall![1]).toBe(session)
   expect(app.onDraft.mock.lastCall![0]).not.toContain('Sketch review')
   click('Templates')
+  fill('Starting point', 'Calendar Agent')
+  expect(screen.getByText(/Enable Calendar Agent in Plan/)).toBeVisible()
   fill('Starting point', 'Promise tracker')
   click('Save a copy')
   expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('Extract explicit promises')

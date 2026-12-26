@@ -95,8 +95,8 @@ export type ChangeEvent =
   | { kind: 'models' }
   /** A standing agent changed (a schedule, a run, a cloud fetch); standing.list() reads them. */
   | { kind: 'standing' }
-  | { kind: 'portable'; archivedId?: string; configuredId?: string; savedId?: string }
-  | { kind: 'managed'; agentId?: string }
+  | { kind: 'portable'; calendar?: true; archivedId?: string; configuredId?: string; savedId?: string }
+  | { kind: 'managed'; agentId?: string; handedOff?: true }
   | { kind: 'managed-editor'; watch: string }
   | { kind: 'managed-coverage'; agentIds: string[] }
   /** The run's composer requests changed: its managed agent request or the side session starts it proposed. */

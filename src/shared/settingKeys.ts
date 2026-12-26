@@ -29,6 +29,8 @@ const win = <S extends SettingShape>(shape: S) => ({ window: true, shape }) as c
 const KEYS = {
   'plugins.releases': main('json'),
   // Agents and models.
+  'plan.calendarAgent': main(),
+  'plan.calendarAccount': main(),
   'agent.default': win('text'),
   'agent.preferred': win('text'),
   'providers.hidden': win('json'),

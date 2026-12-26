@@ -900,8 +900,10 @@ export function finalAnswers(db: DatabaseSync, runIds: string[]): Map<string, st
 }
 
 /** The run's last final answer after its event `afterSeq`, whole; null when it gave none since. */
-export function finalAnswerSince(db: DatabaseSync, runId: string, afterSeq: number): string | null {
-  const row = stmt(db, `SELECT payload FROM events WHERE run_id = ? AND seq > ? AND ${FINAL} AND ${CURRENT} ORDER BY seq DESC LIMIT 1`).get(runId, afterSeq) as
+export function finalAnswerSince(db: DatabaseSync, runId: string, afterSeq: number, singleTurn = false): string | null {
+  const bound = singleTurn ? `AND seq < coalesce((SELECT min(seq) FROM ${USER_EVENTS} WHERE run_id = ?1 AND seq > ?2
+    AND ${CURRENT_TO_RUN} AND json_extract(payload, '$.steer') IS NULL), 9223372036854775807)` : ''
+  const row = stmt(db, `SELECT payload FROM events WHERE run_id = ? AND seq > ? AND ${FINAL} AND ${CURRENT} ${bound} ORDER BY seq DESC LIMIT 1`).get(runId, afterSeq) as
     | { payload: string }
     | undefined
   const e = row && (JSON.parse(row.payload) as NormalizedEvent)

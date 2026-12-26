@@ -47,7 +47,7 @@ export interface AgentsProps {
   onInvestigate?: Investigate
   onDraft?: DraftMigration
   timeZone?: string
-  bridge?: Pick<OrbitBridge, 'portable' | 'onChange'>
+  bridge?: Pick<OrbitBridge, 'portable' | 'onChange' | 'calendarAgent'>
   /** Standing agents and unreadable sources, in main's order; null until the first read. */
   standing: StandingList | null
   /** Why the last read failed and why the latest refresh failed, each a line; empty when neither did. */

@@ -5,10 +5,11 @@ import orbitIcon from '../../build/AppIcon.icon/Assets/Vortex.svg'
 import { Agents } from '../../src/renderer/agents/Agents'
 import { REVIEWER, type PortableBridge, type AgentDraft, type DraftList } from '../../src/shared/portableAgents'
 import type { ManagedBridge, ManagedState } from '../../src/shared/managedRuns'
+import type { CalendarBridge } from '../../src/shared/calendarAgent'
 import type { ChangeEvent } from '../../src/shared/types'
 import { deferred } from '../deferred'
 
-function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>) {
+function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>, calendarAgent?: CalendarBridge) {
   const listeners = new Set<(event: ChangeEvent) => void>()
   const change = (event: ChangeEvent) => listeners.forEach((listener) => listener(event))
   const drafts: AgentDraft[] = []
@@ -39,7 +40,7 @@ function mount(managed?: ManagedBridge, onRefresh?: () => Promise<void>) {
     return () => void listeners.delete(cb)
   }
   const reviewRef = createRef<(definition: AgentDraft['definition']) => void>()
-  render(<Agents reviewRef={reviewRef} bridge={{ portable: api, onChange }} standing={null} errors={[]} running={[]} now={0}
+  render(<Agents reviewRef={reviewRef} bridge={{ portable: api, onChange, calendarAgent }} standing={null} errors={[]} running={[]} now={0}
     onRefresh={onRefresh ?? vi.fn()} onOpen={vi.fn()} onGoTo={({ ref }) => openRun(ref.id)} />)
   return {
     api,
@@ -580,6 +581,9 @@ it('inspects templates offline and hands a personalized copy to the ordinary edi
   await click('Templates')
   const library = screen.getByRole('region', { name: 'Agent templates' })
   expect(within(library).getByText('Sales meeting prep')).toBeVisible()
+  await click('Calendar Agent')
+  expect((screen.getByLabelText('Instructions') as HTMLTextAreaElement).value).toContain('workingHours')
+  await click('Back to templates')
   for (const name of ['Product', 'Sales', 'Executive']) {
     const group = within(library).getByRole('region', { name })
     expect(within(group).getAllByRole('button')).toHaveLength(3)
@@ -762,4 +766,15 @@ it('keeps the Agents editor idle until a change names its session or draft', asy
   expect(managed.state).toHaveBeenCalledTimes(2)
   expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
   expect(screen.getByText('Working in side sessions')).toBeVisible()
+})
+
+it('enables the unedited Calendar Agent from Templates through the same Plan action', async () => {
+  const enable = vi.fn(async () => {})
+  const { api } = mount(undefined, undefined, { enable, status: vi.fn(), pause: vi.fn() })
+  await click('Templates')
+  await click('Calendar Agent')
+  await click('Enable Calendar Agent')
+  expect(enable).toHaveBeenCalledTimes(1)
+  expect(api.save).not.toHaveBeenCalled()
+  await screen.findByRole('region', { name: 'Agent templates' })
 })

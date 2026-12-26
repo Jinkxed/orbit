@@ -136,6 +136,12 @@ function attempt({ id, at, trigger, runId, provider, nativeRef, outcome }: Histo
   }
 }
 
+/** The most recent managed attempts, with the prompt boundary for reading their answers. */
+export function managedResults(db: DatabaseSync, agentId: string, preparing: string | undefined, since: number) {
+  return historyRows(db, agentId, undefined, 'details').filter(row => row.at >= since)
+    .map(row => ({ ...attempt(row, preparing), afterSeq: row.afterSeq }))
+}
+
 export function managedHistory(db: DatabaseSync, agentId: string, preparing: string | undefined, project?: ManagedProject | null, limit = HISTORY_LIMIT): ManagedAttempt[] {
   return historyRows(db, agentId, project, undefined, limit).map(row => attempt(row, preparing))
 }

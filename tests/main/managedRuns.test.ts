@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -10,6 +10,8 @@ import * as runsStore from '../../src/main/store/runs'
 import type { ChangeEvent } from '../../src/shared/types'
 import { hasManagedReview } from '../../src/main/managedRequests'
 import { slackScreen } from '../../src/main/managedSlack'
+import { calendarPlan } from '../../src/shared/calendarAgent'
+import { calendarFolder } from '../../src/main/agents/calendar'
 import { ManagedRuns, projectFolder } from '../../src/main/managedRuns'
 import { boardRows } from '../../src/main/outside/file'
 import { PortableAgents } from '../../src/main/portableAgents'
@@ -2174,4 +2176,87 @@ it('invalidates an editor for a newly attached grandchild and skips unrelated st
     expect(read).toHaveBeenCalledTimes(4)
     expect(listeners.size).toBe(0)
   } finally { stop(); descendantRead.mockRestore(); draftRead.mockRestore() }
+})
+
+it('enables one Calendar Agent, reads only its completed turn and reuses its hourly schedule', async () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const text = JSON.stringify({ version: 1, day: '2026-12-18', zone, capturedAt: new Date(clock).toISOString(),
+    account: { provider: 'Google Calendar', id: 'sample', label: 'Work' }, coverage: 'complete',
+    calendars: [], occurrences: [], evidence: [], workingHours: [{ start: '08:00', end: '16:00' }] })
+  expect(managed.calendarStatus()).toEqual({ enabled: false })
+  const choice = { provider: 'codex' as const, model: 'openrouter/auto-code' }
+  const account = JSON.stringify(['google', 'sample'])
+  await Promise.all([managed.enableCalendar(choice, account), managed.enableCalendar(choice, account)])
+  expect(codex.callsOf('start')).toHaveLength(1)
+  const [draft] = agents.list().drafts
+  expect(draft.definition.name).toBe('Calendar Agent')
+  const { runId, binding, nextAt } = managed.state(draft)
+  expect(binding).toMatchObject({ enabled: true, cron: '0 * * * *', cadence: 'cron' })
+  expect(nextAt).toBe(local(18, 9))
+  const first = codex.callsOf('start')[0]
+  expect(first.cfg.model).toBe(CODEX_MODEL)
+  expect(first.firstMessage).toContain('<account>' + account + '</account>')
+  expect(first.firstMessage).toContain('Plan date: 2026-12-18')
+  expect(first.firstMessage).toContain('Use only existing read permissions')
+  expect(first.firstMessage).toContain('workingHours')
+  expect(first.firstMessage).toContain('Do not read notes or transcripts.')
+  expect(first.cfg.folder).not.toBe(config.folder)
+  codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text })
+  expect(managed.calendarStatus().snapshot).toBeUndefined()
+  codex.emit(runId!, { type: 'turn.completed' })
+  expect(managed.calendarStatus().snapshot?.account.provider).toBe('google')
+  await managed.enableCalendar(choice, JSON.stringify(['google calendar', 'sample']))
+  await expect(managed.enableCalendar(choice, JSON.stringify(['google', 'another']))).rejects.toThrow(/another account/)
+  expect(managed.calendarStatus().snapshot?.workingHours).toEqual([{ start: '08:00', end: '16:00' }])
+  runsStore.appendEvent(db, runId!, { type: 'message', role: 'user', final: true, text: 'Another request' })
+  runsStore.appendEvent(db, runId!, { type: 'message', role: 'assistant', final: true, text: 'unrelated' })
+  expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
+  clock = local(18, 9)
+  await managed.tick()
+  expect(codex.callsOf('send')).toHaveLength(1)
+  codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: 'Unavailable' })
+  codex.emit(runId!, { type: 'turn.completed' })
+  expect(managed.calendarStatus().error).toMatch(/sync/)
+  expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
+  clock = local(18, 10)
+  await managed.tick()
+  codex.emit(runId!, { type: 'message', role: 'assistant', final: true, text: text.replace('sample', 'another') })
+  codex.emit(runId!, { type: 'turn.completed' })
+  expect(managed.calendarStatus().snapshot?.account.id).toBe('sample')
+  expect(() => managed.pauseCalendar('other')).toThrow()
+  managed.pauseCalendar(draft.id)
+  expect(managed.calendarStatus().enabled).toBe(false)
+  clock = local(18, 11)
+  await managed.tick()
+  expect(codex.callsOf('send')).toHaveLength(2)
+  await managed.enableCalendar(choice)
+  expect(agents.list().drafts).toHaveLength(1)
+  expect(codex.callsOf('send')).toHaveLength(3)
+  expect(codex.callsOf('send')[2].text).toContain('<account>' + account + '</account>')
+  managed.archive(draft)
+  expect(managed.calendarStatus()).toEqual({ enabled: false })
+})
+
+it('adopts the scheduled template in the private folder on upgrade and signals a mounted Plan', async () => {
+  const draft = agents.save(calendarPlan)
+  managed.configure(draft, null, { ...config, folder: calendarFolder(true), time: null, cadence: 'cron', cron: '0 * * * *' }, undefined, true)
+  db.prepare("DELETE FROM settings WHERE key = 'plan.calendarAgent'").run()
+  expect(managed.calendarStatus().id).toBeUndefined()
+  managed.start()
+  expect(onChange).toHaveBeenCalledWith({ kind: 'portable', configuredId: draft.id, calendar: true })
+  expect(managed.calendarStatus()).toMatchObject({ id: draft.id, enabled: true, hourly: true })
+  await managed.enableCalendar(config)
+  expect(agents.list().drafts).toHaveLength(1)
+  expect(provider.calls).toHaveLength(0)
+})
+
+it('pauses hourly sync if the private calendar folder becomes shared', async () => {
+  const draft = agents.save(calendarPlan)
+  const folder = calendarFolder(true)
+  managed.configure(draft, null, { ...config, folder, time: null, cadence: 'cron', cron: '0 * * * *' }, undefined, true)
+  chmodSync(folder, 0o755)
+  clock = local(18, 9)
+  await managed.tick()
+  expect(managed.calendarStatus().enabled).toBe(false)
+  expect(provider.calls).toHaveLength(0)
 })

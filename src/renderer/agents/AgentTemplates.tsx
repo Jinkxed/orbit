@@ -1,7 +1,10 @@
 import { Text } from '@orbit/design-system'
 import { ChevronRight } from 'lucide-react'
-import templates from './templates.json'
+import { calendarTemplate } from '../../shared/calendarAgent'
+import library from './templates.json'
 import styles from './AgentTemplates.module.css'
+
+const templates = [calendarTemplate, ...library]
 
 export type AgentTemplate = (typeof templates)[number]
 

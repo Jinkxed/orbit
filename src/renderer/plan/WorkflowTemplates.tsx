@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@orbit/design-system'
+import { calendarTemplate } from '../../shared/calendarAgent'
 import { buildInboxPrompt } from '../../shared/planWorkflows'
 import { parsePortableDefinition } from '../../shared/portableAgents'
 import library from '../agents/templates.json'
@@ -24,6 +25,7 @@ const planTemplates = [
 
 const templates = [
   ...library.filter(template => ['Sales meeting prep', 'Promise tracker', 'Decisions waiting on me', 'Decision history'].includes(template.name)),
+  calendarTemplate,
   ...planTemplates,
 ]
 
@@ -109,6 +111,7 @@ export function WorkflowTemplates({ profiles, save, onDraft }: {
           setInstalled('')
         }}>Save a copy</Button>
       </div>
+      {choice === calendarTemplate.name && <p className={styles.muted}>{calendarTemplate.scope}</p>}
       {profiles.length > 0 && (
         <label className={styles.field}>My workflow drafts
           <select value={profile?.id ?? ''} onChange={event => {

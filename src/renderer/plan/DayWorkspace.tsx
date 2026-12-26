@@ -2,21 +2,22 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Crosshair, LockKeyhole, Plus, Sunrise, Sunset } from 'lucide-react'
 import { Button } from '@orbit/design-system'
 import { addDays, dayLabel } from '../../shared/dates'
-import { canSaveSchedule, configuredSchedule, parseSchedule, SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
+import { SCHEDULE_KEY, uniqueInstant, type WorkSchedule } from '../../shared/schedule'
 import type { ChangeEvent, OrbitBridge } from '../../shared/types'
 import { useCovered } from '../state/covered'
 import { useBridgeRead } from '../state/useBridgeRead'
 import {
   acceptDaySnapshot, accountMeetings, currentDayItem, dayAccountKey, dayActions, dayRail,
-  defaultDayWorkingHours, draftDaySnapshot, excludeDayCalendars, planDayAt, validDayWorkingHours,
+  defaultDayWorkingHours, excludeDayCalendars, planDayAt, planSchedule, planTimeZone, sameCalendarAccount, validDayWorkingHours,
   type DayAccount, type DayMeeting, type DayRailItem, type DaySnapshot, type DayWorkingHours,
 } from '../../shared/planDay'
 import { LinkActions } from '../links/LinkActions'
 import { DaySourceControls, DaySourceReview } from './DaySources'
 import {
-  dayNotesKey, daySelectionKey, dayStorageKey, dayWorkingHoursKey, readDayLocal, readDayScroll, writeDayLocal, writeDayScroll,
+  alignDayAccount, dayNotesKey, dayStorageKey, dayWorkingHoursKey, readDayLocal, readDayScroll, writeDayLocal, writeDayScroll,
   type DaySelection, type DayStorage,
 } from './DayStorage'
+import { useCalendarAgent, type CalendarControl } from './useCalendarAgent'
 import styles from './DayWorkspace.module.css'
 
 type MeetingTarget = Pick<DayMeeting, 'id' | 'title' | 'aliases'>
@@ -24,7 +25,6 @@ type MeetingTarget = Pick<DayMeeting, 'id' | 'title' | 'aliases'>
 export interface DayWorkspaceProps {
   now: number
   meetingId?: string
-  onDraft: (text: string) => void
   onFollowUp?: (text: string) => void
   children: ReactNode
   onMeeting: (item: MeetingTarget | null) => void
@@ -32,7 +32,7 @@ export interface DayWorkspaceProps {
   onSourceConsumed: () => void
   onMeetings: (items: MeetingTarget[]) => void
   linkedItems?: ReactNode
-  bridge?: { settings: Pick<OrbitBridge['settings'], 'get'>; onChange: OrbitBridge['onChange'] }
+  bridge?: Pick<OrbitBridge, 'calendarAgent'> & { settings: Pick<OrbitBridge['settings'], 'get'>; onChange: OrbitBridge['onChange'] }
 }
 
 const scheduleChanged = (event: ChangeEvent) => event.kind === 'settings' && event.key === SCHEDULE_KEY
@@ -47,23 +47,20 @@ function ScheduledDayWorkspace({ bridge, ...props }: DayWorkspaceProps & { bridg
   const covered = useCovered()
   const read = useCallback(async (): Promise<WorkSchedule | 'unset'> => {
     if (document.hidden) throw new Error('Work schedule read paused while hidden.')
-    const stored = await bridge.settings.get(SCHEDULE_KEY)
-    if (stored === null) return 'unset'
-    // Plan uses the daily bounds even if Orbit has no scheduled weekdays.
-    return configuredSchedule(stored) ?? (canSaveSchedule(stored) ? parseSchedule(stored) : 'unset')
+    return planSchedule(await bridge.settings.get(SCHEDULE_KEY)) ?? 'unset'
   }, [bridge.settings])
   const schedule = useBridgeRead(bridge.onChange, read, scheduleChanged, { retryFallback: 'unset', paused: covered })
-  return <DayWorkspaceBody {...props} schedule={schedule && schedule !== 'unset' ? schedule : undefined} scheduleReady={schedule !== null} />
+  const agent = useCalendarAgent(bridge.calendarAgent, bridge.onChange)
+  return <DayWorkspaceBody {...props} agent={bridge.calendarAgent && agent} schedule={schedule && schedule !== 'unset' ? schedule : undefined} scheduleReady={schedule !== null} />
 }
 
 function DayWorkspaceBody({
-  now, meetingId, onDraft, onFollowUp, children, onMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, schedule, scheduleReady,
-}: DayWorkspaceProps & { schedule?: WorkSchedule; scheduleReady: boolean }) {
-  const zone = useMemo(() => Intl.DateTimeFormat(undefined, { timeZone: schedule?.timeZone }).resolvedOptions().timeZone,
-    [schedule?.timeZone])
+  now, meetingId, agent, onFollowUp, children, onMeeting, sourceText, onSourceConsumed, onMeetings, linkedItems, schedule, scheduleReady,
+}: DayWorkspaceProps & { agent?: CalendarControl; schedule?: WorkSchedule; scheduleReady: boolean }) {
+  const zone = useMemo(() => planTimeZone(schedule?.timeZone), [schedule?.timeZone])
   const today = useMemo(() => planDayAt(now, zone), [now, zone])
   const [data, setData] = useState(() => readDayLocal<DayStorage>(dayStorageKey, { accounts: [], active: null, revoked: [], adHoc: [] }))
-  const [selection, setSelection] = useState(() => readDayLocal<DaySelection | null>(daySelectionKey, null))
+  const [selection, setSelection] = useState<DaySelection | null>(null)
   const [notes, setNotes] = useState(() => readDayLocal<Record<string, string>>(dayNotesKey, {}))
   const [storageError, setStorageError] = useState(false)
   const [importError, setImportError] = useState('')
@@ -119,22 +116,27 @@ function DayWorkspaceBody({
   const wanted = incoming !== undefined
     ? { day: selection?.day ?? today, id: incoming, meetingOnly: true }
     : selection
-  const wantedMeeting = wanted && accessible.find(item => item.id === wanted.id || item.aliases?.includes(wanted.id))
+  const wantedId = wanted?.id
+  const wantedMeeting = wantedId ? accessible.find(item => item.id === wantedId || item.aliases?.includes(wantedId)) : undefined
   const day = useMemo(() => {
-    if (!wantedMeeting) return wanted?.day ?? today
+    // Only an explicit link navigates to a meeting. Refreshes can move it off the viewed day.
+    if (!wantedMeeting || incoming === undefined) return wanted?.day ?? today
     const start = planDayAt(wantedMeeting.start, zone)
     // A meeting can continue past midnight. Stay on the day the user picked while it still overlaps.
     if (wanted?.day && wanted.day > start && wanted.day <= planDayAt(wantedMeeting.end - 1, zone)) return wanted.day
     return start
-  }, [wantedMeeting, zone, wanted?.day, today])
+  }, [incoming, wantedMeeting, zone, wanted?.day, today])
   const snapshot = account?.snapshots.find(item => item.day === day && item.zone === zone)
+  const googleHours = snapshot?.workingHours
   const { start, end } = hours
-  const rail = useMemo(() => dayRail(day, zone, meetings, snapshot?.coverage === 'complete', { start, end }),
-    [day, zone, meetings, snapshot?.coverage, start, end])
+  const rail = useMemo(() => dayRail(day, zone, meetings, snapshot?.coverage === 'complete', googleHours ?? { start, end }),
+    [day, zone, meetings, snapshot?.coverage, googleHours, start, end])
   const current = day === today ? currentDayItem(rail, now) : undefined
   const selected = wanted
-    ? rail.find(item => item.id === (wantedMeeting?.id ?? wanted.id) && (!wanted.meetingOnly || item.meeting?.kind === 'meeting' || item.meeting?.kind === 'adhoc'))
-    : current ?? rail[0]
+    ? rail.find(item => item.id === (wantedMeeting?.id ?? wanted.id ?? `morning:${day}`) && (!wanted.meetingOnly || item.meeting?.kind === 'meeting' || item.meeting?.kind === 'adhoc'))
+    : current
+  const missingSelection = !!wantedId && !selected
+  const onBreak = !selected && rail.find(item => item.kind === 'morning')?.breaks?.some(item => item.start <= now && now < item.end)
   useLayoutEffect(() => {
     if (!scheduleReady) return
     if (!restored.current || incoming !== undefined) {
@@ -163,11 +165,10 @@ function DayWorkspaceBody({
   const choose = useCallback((next: DaySelection | null) => {
     setSelection(next)
     if (middleRef.current) middleRef.current.scrollTop = 0
-    if (!writeDayLocal(daySelectionKey, next)) setStorageError(true)
   }, [])
   const stepDay = (delta: number) => {
     const next = addDays(day, delta)
-    choose(next === today ? null : { day: next, id: `morning:${next}` })
+    choose(next === today ? null : { day: next })
   }
 
   useEffect(() => {
@@ -198,30 +199,44 @@ function DayWorkspaceBody({
 
   const blocked = (source: DaySnapshot, previous: DayAccount | undefined) => {
     if (previous?.offline) return 'This account is using its offline snapshot. Allow imports in Calendar sources to refresh it.'
-    const revoked = data.revoked.find(item => item.key === dayAccountKey(source.account))
-    if (revoked && source.capturedAt <= revoked.at) return 'This response predates revocation. Draft a fresh calendar read to review it again.'
+    const revoked = data.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(source.account)))
+    if (revoked && source.capturedAt <= revoked.at) return 'This response predates revocation. Use a fresh response to review it again.'
     const latest = previous?.snapshots.find(item => item.day === source.day && item.zone === source.zone)
     if (latest && latest.capturedAt > source.capturedAt) return 'A newer snapshot is already saved for this day.'
     return undefined
   }
 
-  const confirm = (source: DaySnapshot, excluded: ReadonlySet<string>) => {
+  const accept = (source: DaySnapshot, excluded: ReadonlySet<string>, automatic = false) => {
     const key = dayAccountKey(source.account)
     const previous = data.accounts.find(item => item.key === key)
     const reason = blocked(source, previous)
-    if (reason) { setImportError(reason); return }
+    if (reason) { if (!automatic) setImportError(reason); return }
     const revoked = data.revoked.find(item => item.key === key)
     const origin = previous ?? (revoked && { key, label: source.account.label, identities: revoked.identities, snapshots: [], excluded: [], offline: false })
     try {
       const accepted = acceptDaySnapshot(origin, source, excluded, () => crypto.randomUUID())
       if (!save({ ...data, active: key, accounts: [...data.accounts.filter(item => item.key !== key), accepted] })) return
-      if (!wanted && source.day !== day) choose({ day: source.day, id: `morning:${source.day}` })
+      if (automatic) return
+      if (!wanted && source.day !== day) choose({ day: source.day })
       setImportError('')
       onSourceConsumed()
     } catch (error) {
       setImportError((error as Error).message)
     }
   }
+
+  // Auto-import only the active account, or the first account in an empty Plan.
+  // A manual account switch, exclusion, offline choice or revocation always wins.
+  const incomingSnapshot = agent?.status?.snapshot
+  const sync = useMemo(() => incomingSnapshot && alignDayAccount(incomingSnapshot, data), [incomingSnapshot, data])
+  const mismatch = sync && (data.active ? dayAccountKey(sync.account) !== data.active : data.accounts.length > 0)
+  useEffect(() => {
+    if (!sync || mismatch || !scheduleReady || sync.day !== today || sync.zone !== zone || account?.offline) return
+    const revoked = data.revoked.find(item => sameCalendarAccount(item.key, dayAccountKey(sync.account)))
+    if (revoked && !account && (agent?.status?.enabledAt ?? 0) <= revoked.at) return
+    if (account?.snapshots.some(item => item.day === today && item.zone === zone && item.capturedAt >= sync.capturedAt)) return
+    accept(sync, new Set(account?.excluded), true)
+  }, [sync, mismatch, data, account, today, zone, scheduleReady, agent?.status?.enabledAt])
 
   const writeNote = (id: string, value: string) => {
     const next = { ...notes, [id]: value }
@@ -247,7 +262,7 @@ function DayWorkspaceBody({
     weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC', year: day.slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
   }), [day, today])
   const dateLabel = date.format(new Date(day + 'T12:00:00Z'))
-  const zoneLabel = day !== today && clock.formatToParts(rail[0]!.start).find(part => part.type === 'timeZoneName')?.value
+  const zoneLabel = day !== today && clock.formatToParts(rail[0]?.start ?? new Date(day + 'T12:00:00Z')).find(part => part.type === 'timeZoneName')?.value
   const live = current && current.start <= now && now < current.end ? current.id : undefined
   return (
     <div ref={workspaceRef} className={styles.workspace}>
@@ -262,8 +277,8 @@ function DayWorkspaceBody({
             {day === today
               ? <time dateTime={new Date(now).toISOString()} title={zone}>{clock.format(now)}</time>
               : <span title={zone}>{zoneLabel}</span>}
-            {selection && <button type="button" onClick={() => choose(null)}>
-              <Crosshair size={13} aria-hidden />{day === today ? 'Follow clock' : 'Back to today'}
+            {selection && (!current || selected?.id !== current.id) && <button type="button" onClick={() => choose(null)}>
+              <Crosshair size={13} aria-hidden />{day === today ? 'Back to now' : 'Back to today'}
             </button>}
           </div>
         </div>
@@ -272,7 +287,7 @@ function DayWorkspaceBody({
             <button key={item.id} type="button" className={styles.entry} data-kind={item.kind}
               ref={selected?.id === item.id ? activeEntry : undefined}
               aria-pressed={selected?.id === item.id} aria-current={live === item.id ? 'time' : undefined}
-              onClick={() => choose({ day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })}>
+              onClick={() => choose(item.id === current?.id ? null : { day, id: item.id, meetingOnly: item.kind === 'meeting' || item.kind === 'adhoc' })}>
               <span className={styles.entryTime}>{item.meeting?.allDay ? 'All day' : time.format(item.start)}</span>
               <span className={styles.entryText}>
                 <strong>{item.title}</strong>
@@ -287,12 +302,17 @@ function DayWorkspaceBody({
         </div>
         <DaySourceControls snapshot={snapshot} account={account} accounts={data.accounts}
           onAccount={key => { save({ ...data, active: key }) }}
-          onDraft={() => onDraft(draftDaySnapshot(day, zone))}
-          onOffline={() => account && saveAccount({ ...account, offline: !account.offline })}
+          agent={agent} mismatch={!!mismatch}
+          onOffline={() => {
+            if (!account) return
+            if (!account.offline && agent?.status?.enabled) void agent.change()
+            saveAccount({ ...account, offline: !account.offline })
+          }}
           onRevoke={() => {
             if (!account) return
-            const next = { ...data, active: null, accounts: data.accounts.filter(item => item.key !== account.key),
-              revoked: [...data.revoked.filter(item => item.key !== account.key), { key: account.key, at: now, identities: account.identities }] }
+            if (agent?.status?.enabled) void agent.change()
+            const next = { ...data, active: null, accounts: data.accounts.filter(item => !sameCalendarAccount(item.key, account.key)),
+              revoked: [...data.revoked.filter(item => !sameCalendarAccount(item.key, account.key)), { key: account.key, at: Math.max(now, Date.now()), identities: account.identities }] }
             save(next)
           }}
           onExclude={id => {
@@ -302,7 +322,7 @@ function DayWorkspaceBody({
             else excluded.add(id)
             saveAccount(excludeDayCalendars(account, excluded))
           }} />
-        {scheduleReady && <DayHours hours={hours} schedule={schedule} onSave={next => {
+        {scheduleReady && <DayHours googleHours={googleHours} zone={zone} hours={hours} schedule={schedule} onSave={next => {
           if (writeDayLocal(dayWorkingHoursKey, next)) setLocalHours(next)
           else setStorageError(true)
         }} />}
@@ -310,8 +330,8 @@ function DayWorkspaceBody({
       <div ref={middleRef} className={styles.main} role="region" aria-label="Day workspace">
         <div className={styles.pane}>
           {sourceText && <div ref={preview}>
-            <DaySourceReview sourceText={sourceText} accounts={data.accounts} blocked={blocked}
-              onCancel={() => { setImportError(''); onSourceConsumed() }} onConfirm={confirm} />
+            <DaySourceReview sourceText={sourceText} data={data} blocked={blocked}
+              onCancel={() => { setImportError(''); onSourceConsumed() }} onConfirm={accept} />
           </div>}
           {importError && <p role="alert">{importError}</p>}
           {storageError && <p role="alert">Local storage is unavailable. Recent changes may be lost when Plan closes.</p>}
@@ -323,8 +343,8 @@ function DayWorkspaceBody({
             ? <DayBrief item={selected} onFollowUp={onFollowUp} time={time} now={now} rail={rail} note={noteKey ? notes[noteKey] ?? '' : ''}
                 onNote={value => noteKey && writeNote(noteKey, value)} linkedItems={linkedItems} />
             : <section className={styles.briefSection} aria-label="Day brief">
-                <h1>{wanted?.meetingOnly ? 'Meeting unavailable' : 'Selected item unavailable'}</h1>
-                <p className={styles.intro} role="status">This selection is unavailable in Plan. Choose an item in the day rail or follow the clock.</p>
+                <h1>{!missingSelection ? (onBreak ? 'Break' : googleHours?.length === 0 ? 'Day off' : 'Workday') : wanted?.meetingOnly ? 'Meeting unavailable' : 'Selected item unavailable'}</h1>
+                <p className={styles.intro} role="status">{!missingSelection ? (rail.length ? 'No meeting in progress.' : 'No meetings scheduled.') : 'This selection is unavailable in Plan. Choose an item in the day rail or return to now.'}</p>
               </section>}
           {selectedMeeting && [selectedMeeting.id, ...(selectedMeeting.aliases ?? [])]
             .filter(id => id !== noteKey && notes[id]).map(id =>
@@ -338,7 +358,9 @@ function DayWorkspaceBody({
   )
 }
 
-function DayHours({ hours, schedule, onSave }: {
+function DayHours({ hours, googleHours, zone, schedule, onSave }: {
+  googleHours?: DayWorkingHours[]
+  zone: string
   hours: DayWorkingHours
   schedule?: WorkSchedule
   onSave: (hours: DayWorkingHours) => void
@@ -358,7 +380,9 @@ function DayHours({ hours, schedule, onSave }: {
   return (
     <details className={styles.sources}>
       <summary><Clock3 size={15} aria-hidden="true" /> Working hours</summary>
-      {schedule
+      {googleHours
+        ? <div className={styles.sourceOptions}><p>{googleHours.map(item => item.start + '–' + item.end).join(', ') || 'Day off'} · {zone} · Google Calendar</p></div>
+        : schedule
         ? <div className={styles.sourceOptions}><p>{hours.start}–{hours.end} · {schedule.timeZone} · Orbit work schedule</p></div>
         : <form className={styles.sourceOptions} aria-label="Plan working hours" onSubmit={submit}>
             <label className={styles.field}>Work start<input name="start" type="time" defaultValue={hours.start} required /></label>

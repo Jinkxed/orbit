@@ -4,17 +4,19 @@ import {
   dayAccountKey, parseDaySnapshot, reviewDaySnapshot,
   type DayAccount, type DaySnapshot,
 } from '../../shared/planDay'
+import { alignDayAccount, type DayStorage } from './DayStorage'
+import type { CalendarControl } from './useCalendarAgent'
 import styles from './DayWorkspace.module.css'
 
 interface ReviewProps {
   sourceText: string
-  accounts: DayAccount[]
+  data: DayStorage
   blocked: (snapshot: DaySnapshot, account: DayAccount | undefined) => string | undefined
   onCancel: () => void
   onConfirm: (snapshot: DaySnapshot, excluded: ReadonlySet<string>) => void
 }
 
-export function DaySourceReview({ sourceText, accounts, blocked, onCancel, onConfirm }: ReviewProps) {
+export function DaySourceReview({ sourceText, data, blocked, onCancel, onConfirm }: ReviewProps) {
   const result = useMemo(() => {
     try {
       return { snapshot: parseDaySnapshot(sourceText) }
@@ -28,8 +30,8 @@ export function DaySourceReview({ sourceText, accounts, blocked, onCancel, onCon
       <button type="button" onClick={onCancel}>Dismiss response</button>
     </section>
   )
-  const snapshot = result.snapshot
-  const account = accounts.find(item => item.key === dayAccountKey(snapshot.account))
+  const snapshot = alignDayAccount(result.snapshot, data)
+  const account = data.accounts.find(item => item.key === dayAccountKey(snapshot.account))
   return (
     <SnapshotPreview key={sourceText} snapshot={snapshot} account={account} blocked={blocked(snapshot, account)}
       onCancel={onCancel} onConfirm={onConfirm} />
@@ -118,17 +120,20 @@ function SnapshotPreview({ snapshot, account, blocked, onCancel, onConfirm }: {
   )
 }
 
-export function DaySourceControls({ snapshot, account, accounts, onAccount, onDraft, onOffline, onRevoke, onExclude }: {
+export function DaySourceControls({ snapshot, account, accounts, onAccount, agent, mismatch, onOffline, onRevoke, onExclude }: {
   account: DayAccount | undefined
   accounts: DayAccount[]
   snapshot?: DaySnapshot
   onAccount: (key: string | null) => void
-  onDraft: () => void
+  mismatch: boolean
+  agent?: CalendarControl
   onOffline: () => void
   onRevoke: () => void
   onExclude: (id: string) => void
 }) {
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
+  const status = agent?.status
+  const needsAccount = accounts.length > 0 && !account
   const calendars = useMemo(() => {
     const entries = new Map<string, DaySnapshot['calendars'][number]>()
     for (const snapshot of account?.snapshots ?? []) {
@@ -142,14 +147,19 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, onDr
         <div className={styles.coverage}>
           <FileText size={15} aria-hidden />
           <div>
-            {snapshot ? <>Snapshot from {new Date(snapshot.capturedAt).toLocaleString()}</> : 'No calendar snapshot for this day'}
+            {snapshot ? <>Snapshot from {new Date(snapshot.capturedAt).toLocaleString()}</> : status?.enabled ? 'No calendar snapshot for this day' : 'Sync today’s calendar now and every hour using existing read access.'}
+            {status?.enabled && <p>{status.syncing ? 'Syncing calendar…' : status.hourly ? 'Calendar Agent · Every hour' : 'Calendar Agent · Custom schedule'}</p>}
+            {needsAccount && <p>Select a calendar account to enable sync.</p>}
+            {mismatch && !needsAccount && <p role="alert">Calendar Agent returned a different account. Check the session in Agents before switching sources.</p>}
+            {(agent?.error || status?.error) && <p role="alert">{agent?.error || status?.error}</p>}
             {account?.offline && <p>Offline mode</p>}
             {snapshot?.coverage === 'partial' && <p>Partial coverage. Focus gaps are unavailable.</p>}
             {snapshot && snapshot.unresolved > 0 && <p>Unresolved meeting matches · {snapshot.unresolved}</p>}
           </div>
         </div>
-        <button type="button" className={styles.primary} onClick={onDraft} disabled={account?.offline}>
-          <RefreshCw size={14} aria-hidden /> Draft calendar read
+        <button type="button" className={styles.primary} onClick={() => void agent?.change(account?.key)}
+          disabled={!status || agent?.pending || (!status.enabled && (needsAccount || account?.offline || !!status.error))}>
+          <RefreshCw size={14} aria-hidden="true" /> {status?.enabled ? 'Pause Calendar Agent' : 'Enable Calendar Agent'}
         </button>
       </div>
       {accounts.length > 0 && <details className={styles.sources}>
@@ -161,7 +171,7 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, onDr
               {accounts.map(item => <option value={item.key} key={item.key}>{item.label} · {item.snapshots[0]?.account.provider}</option>)}
             </select>
           </label>
-          {account && <button type="button" onClick={onOffline}>{account.offline ? 'Allow snapshot imports' : 'Use offline snapshot'}</button>}
+          {account && <button type="button" disabled={agent && (!status || agent.pending)} onClick={onOffline}>{account.offline ? 'Allow snapshot imports' : 'Use offline snapshot'}</button>}
           {account && calendars.length > 0 && <fieldset className={styles.calendars}>
             <legend>Show calendar details</legend>
             {calendars.map(calendar => <label key={calendar.id}>
@@ -175,7 +185,7 @@ export function DaySourceControls({ snapshot, account, accounts, onAccount, onDr
             ? <div className={styles.warning}>
                 <p>Remove imported events and meeting evidence for {account.label}? A fresh snapshot is required to reopen their private notes.</p>
                 <div className={styles.actions}>
-                  <button type="button" onClick={() => { onRevoke(); setConfirmRevoke(null) }}>Confirm revoke</button>
+                  <button type="button" disabled={agent && (!status || agent.pending)} onClick={() => { onRevoke(); setConfirmRevoke(null) }}>Confirm revoke</button>
                   <button type="button" onClick={() => setConfirmRevoke(null)}>Cancel revoke</button>
                 </div>
               </div>

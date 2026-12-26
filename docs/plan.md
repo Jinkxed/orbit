@@ -7,17 +7,21 @@ you marked done. A calendar selection never hides an unrelated decision.
 
 ## Before the first call
 
-Under **Calendar sources**, choose **Draft calendar read**. Review the request and start it in a
-session that already has permission to read the intended calendar and meeting notes. Return to Plan
-to review the response to an unchanged request. For an edited request or another session, use
-**Use reply → Use in day plan** on its row. Check the account, date, coverage and included calendars
-before choosing **Confirm and save snapshot**. Repeat the read to bring in changes or late notes.
+In the day rail, choose **Enable Calendar Agent**. Orbit creates an Orbit Managed
+agent from the **Calendar Agent** template with your preferred provider and starts a read now and
+on the hour while Orbit is available. Automatic reads request only calendar events and settings
+using existing access. Inspect the conversation, edit
+the schedule or pause the agent in **Agents**. The unedited template in **Agents → Templates**
+offers the same Enable action. Re-enabling the original hourly agent reuses it.
 
-Plan works from reviewed snapshots. The session supplies the source identity, coverage and evidence.
-Check these facts against the source before relying on them. Plan cannot independently detect a
-provider disconnect, revocation or inaccurate response. It has no background connector or calendar
-write access. Private time appears as busy. Exclusions hide details in Plan. Tell the provider to
-exclude sensitive calendars before running the read if they must stay out of the session itself.
+Plan imports today's completed response when you view Plan. It keeps your calendar exclusions,
+private notes and existing meeting links. If access fails or the account changes, check the managed
+session. To review a response manually, choose **Use reply → Use in day plan** on a session,
+check the account, date, coverage and included calendars, then **Confirm and save snapshot**.
+
+The session supplies source identity, coverage and evidence. Check these against the source before
+relying on them. Private time appears as busy. Exclusions hide details in Plan. Limit access at the
+provider if sensitive calendars must stay out of the agent session itself.
 
 Use **Inbox** to draft a scoped request for overnight replies. Review the session result and import
 it, or choose **Use reply → Add to workflow inbox** first. Edit each reply separately. **Draft a new
@@ -30,9 +34,11 @@ the provider to enforce authorization, current version and duplicate protection.
 
 ## Between meetings
 
-The rail uses Orbit’s schedule and time zone. Set local Plan hours if a schedule is unavailable.
-Focus appears in open intervals on a fully covered day. Back-to-back calls stay adjacent. Choose a
-meeting to hold it while the clock advances, then **Follow clock** to resume. Use **Ad hoc meeting**
+Plan uses explicit Google Calendar working hours for the day when the connected provider can read
+them, including breaks and days off. Otherwise it uses Orbit’s work schedule, then local Plan hours.
+All times use the Orbit schedule time zone or the Mac's local zone.
+Focus appears in open intervals on a fully covered day. Back-to-back calls stay adjacent. Plan follows the clock each
+time you open it. Select another item to browse, then choose **Back to now** to resume. Use **Ad hoc meeting**
 without a calendar. Add a private note under **My next steps**. **Linked work** connects a session,
 Site, group, task or another [Orbit object](linked-work.md). The checkbox below the brief links the
 next new session to the selected meeting. Leave it clear to work independently.
@@ -44,11 +50,11 @@ session, review open promises or prepare a shift. An occupied composer keeps its
 
 ## Templates and local data
 
-Use **Templates** to personalize instructions, sources, meeting types, cadence and detail. Installing
-a draft starts no schedule and grants no permissions. The session and its connector control access.
+Use **Templates** to personalize instructions, sources, meeting types, cadence and detail. Saving a personalized draft
+starts no schedule and grants no permissions. The session and its connector control access.
 
 Calendar snapshots, private notes, inbox excerpts and draft preferences are local to this Orbit
-profile. **Use offline snapshot** pauses imports. **Revoke saved source** removes the local calendar
+profile. **Use offline snapshot** pauses the agent and imports. **Revoke saved source** pauses the agent, removes the local calendar
 snapshots and blocks older responses. Identity mappings remain for stable links. Separate notes,
 links, inbox drafts and the original session history have their own lifetimes. Manage provider access
 at the provider.
@@ -60,7 +66,7 @@ at the provider.
 | Advisory call ends at noon, next call at noon or 12:10 | With no gap the next call is selected. With ten minutes free, Focus offers the prior commitment. In both cases one click stages the same evidence without including the next client. See `tests/renderer/DayWorkspace.test.tsx`. |
 | Sales inbox and a changed original | Three conversations keep independent edits. Changed originals block review and a repeated send review stays reserved. See `tests/renderer/Workflows.test.tsx`. |
 | Product review with parallel work | With 20 parent sessions and 150 children a named change reads one row, classifies one family and renders one child. Two hidden updates cause zero reads while hidden and one catch-up. See `tests/renderer/Attention.test.tsx`. |
-| Ad hoc review across Home and Plan | The note, selected meeting, link and unsent Plan draft survive navigation. Unlinking leaves the session discoverable. See `tests/renderer/Plan.test.tsx`. |
+| Ad hoc review across Home and Plan | The current meeting, its note, link and unsent Plan draft survive navigation. Unlinking leaves the session discoverable. See `tests/renderer/Plan.test.tsx`. |
 | Recurring calls and delayed evidence | Moved instances retain identity. Mirrored copies and repeated evidence are reconciled. Missing coverage suppresses gaps. See `tests/shared/planDay.test.ts`. |
 
 **Handoff** should stay deferred. The ten-minute case already surfaces the action directly. In the

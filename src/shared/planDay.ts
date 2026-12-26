@@ -1,5 +1,5 @@
 import { addDays } from './dates'
-import { defaultSchedule, isTime, localMinute, uniqueInstant, type WorkSchedule } from './schedule'
+import { canSaveSchedule, configuredSchedule, parseSchedule, defaultSchedule, isTime, localMinute, uniqueInstant, type WorkSchedule } from './schedule'
 
 export interface DayCalendar {
   id: string
@@ -54,6 +54,8 @@ export interface DaySnapshot {
   account: { provider: string; id: string; label: string }
   day: string
   zone: string
+  /** Explicit Google Calendar hours for this day in this zone. An empty list means the day is off. */
+  workingHours?: DayWorkingHours[]
   capturedAt: number
   coverage: 'complete' | 'partial'
   calendars: DayCalendar[]
@@ -151,16 +153,24 @@ function occurrenceId(identities: ReadonlyMap<string, string>, event: DayOccurre
 }
 export const dayAccountKey = (account: DaySnapshot['account']) => JSON.stringify([account.provider, account.id])
 
+// Only these two provider spellings share an ID namespace. Keep saved keys intact.
+export function sameCalendarAccount(a: string, b: string) {
+  const key = (value: string) => value.replace(/^\["google",/, '["google calendar",')
+  return key(a) === key(b)
+}
+
 /** The response is data. Only known, bounded fields are retained and all private event text is dropped. */
-export function parseDaySnapshot(text: string): DaySnapshot {
+export function parseDaySnapshot(text: string, scope: 'calendar' | 'review' = 'review'): DaySnapshot {
   if (text.length > 450_000) throw new Error('The Plan snapshot is too large.')
   const fences = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*$/gim)]
   const raw = record(JSON.parse(fences.length === 1 ? fences[0][1] : text))
   if (raw.version !== 1) throw new Error('Use a version 1 Plan snapshot.')
   const account = record(raw.account)
+  const provider = word(account.provider, 80).toLowerCase()
   const accountId = word(account.id, 320)
   const day = dayValue(raw.day)
-  const zone = new Intl.DateTimeFormat(undefined, { timeZone: word(raw.zone, 80) }).resolvedOptions().timeZone
+  const zone = planTimeZone(word(raw.zone, 80))
+  const workingHours = provider === 'google calendar' || provider === 'google' ? parseWorkingHours(raw.workingHours) : undefined
   const calendars = list(raw.calendars, 100).map((value): DayCalendar => {
     const calendar = record(value)
     const visibility = choice(calendar.visibility, ['included', 'private'] as const)
@@ -198,7 +208,7 @@ export function parseDaySnapshot(text: string): DaySnapshot {
     byOccurrence.set(key, matches)
   }
   let unresolved = 0
-  const evidence = list(raw.evidence, 150).flatMap((value): MeetingEvidence[] => {
+  const evidence = list(raw.evidence, scope === 'calendar' ? 0 : 150).flatMap((value): MeetingEvidence[] => {
     const item = record(value)
     const reference = {
       calendarId: word(item.calendarId, 320), eventId: word(item.eventId, 320), originalStart: originalStart(item.originalStart),
@@ -227,8 +237,9 @@ export function parseDaySnapshot(text: string): DaySnapshot {
     }]
   })
   return {
-    account: { provider: word(account.provider, 80).toLowerCase(), id: accountId, label: word(account.label, 160) },
-    day, zone, capturedAt: instant(raw.capturedAt), coverage: choice(raw.coverage, ['complete', 'partial'] as const),
+    account: { provider, id: accountId, label: word(account.label, 160) },
+    day, zone, ...(workingHours && workingInstants(day, zone, workingHours) ? { workingHours } : {}),
+    capturedAt: instant(raw.capturedAt), coverage: choice(raw.coverage, ['complete', 'partial'] as const),
     calendars, occurrences, evidence, unresolved,
   }
 }
@@ -239,6 +250,7 @@ export function draftDaySnapshot(day: string, zone: string): string {
     'Use only existing read permissions and one verified calendar account. If the account is ambiguous, ask me which account in this session first. If the source is inaccessible, explain why. Use meeting evidence only when its source is authorized for this same account. Do not write, send, grant permissions, change calendars, or disclose credentials, attendee lists, private notes, or unrelated details.',
     'Return one JSON block and no other content. Use these fields:',
     '{ "version": 1, "account": { "provider": "calendar service name", "id": "stable opaque connection/account ID", "label": "reviewable account label" }, "day": "YYYY-MM-DD", "zone": "IANA time zone", "capturedAt": "ISO timestamp with offset", "coverage": "complete or partial", "calendars": [], "occurrences": [], "evidence": [] }',
+    'For Google Calendar use "Google Calendar" as account.provider. Include optional workingHours only from this account’s explicitly configured Google Calendar working hours settings. Express the hours for this day in the snapshot zone as a sorted array of non-overlapping objects with start and end in 24-hour HH:MM, each ending after it starts. Use [] only when the settings explicitly show this day is off. Never infer working hours from events, availability, or defaults. Omit workingHours if the settings are unavailable, disabled, ambiguous, or cannot be represented in the snapshot zone.',
     'For each calendar include id, title, and visibility ("included" or "private"). Report partial coverage if any intended calendar could not be read. For private/excluded calendars use the title "Private calendar".',
     'For each occurrence include calendarId, eventId (provider ID), start and end (ISO timestamps with offsets, exclusive end for all-day events), allDay, busy, cancelled and private (booleans). Include uid (calendar-independent iCal UID) where available, and originalStart (original ISO timestamp or all-day date) for recurring instances, including moves and cancellations. Return overlapping events and known moved/cancelled exceptions. Omit titles and all details for private/excluded events. For other active events include title and optionally brief with purpose, prior, changes and question grounded in available evidence.',
     'For each evidence record include accountId (the same verified calendar account ID), calendarId, eventId and the same originalStart when recurring, match ("confirmed" only when the occurrence is verified, otherwise "uncertain"), source (for example Fathom or Granola), reference (a stable document ID or source link), optional summary, and claims. Omit all evidence for private/excluded events. Each claim needs action (use the same action wording for repeat mentions), owner only if identified, side ("mine", "other" or "unknown" relative to the verified calendar account), kind ("commitment", "suggestion" or "uncertain"), due only when explicitly stated (YYYY-MM-DD), a short exact quote, and optional locator such as a transcript timestamp. Keep unresolved matches and tentative suggestions distinct from commitments. Never infer owners or deadlines.',
@@ -444,7 +456,15 @@ export type DayRailItem = {
   start: number
   end: number
   meeting?: DayMeeting
+  breaks?: { start: number; end: number }[]
 }
+
+// Plan uses the daily bounds even when the Orbit schedule has no selected weekdays.
+export function planSchedule(raw: string | null) {
+  return configuredSchedule(raw) ?? (raw && canSaveSchedule(raw) ? parseSchedule(raw) : undefined)
+}
+
+export const planTimeZone = (timeZone?: string) => Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions().timeZone
 
 export const planDayAt = (time: number, zone: string) => localMinute(time, zone).slice(0, 10)
 
@@ -477,39 +497,79 @@ export function validDayWorkingHours(value: unknown): value is DayWorkingHours {
   return isTime(start) && isTime(end) && start < end
 }
 
+function parseWorkingHours(value: unknown): DayWorkingHours[] | undefined {
+  if (!Array.isArray(value) || value.length > 24) return undefined
+  const hours: DayWorkingHours[] = []
+  for (const interval of value) {
+    if (!validDayWorkingHours(interval)) return undefined
+    hours.push({ start: interval.start, end: interval.end })
+  }
+  hours.sort((a, b) => a.start.localeCompare(b.start))
+  return hours.some((interval, index) => index > 0 && hours[index - 1].end > interval.start) ? undefined : hours
+}
+
+function workingInstants(day: string, zone: string, hours: readonly DayWorkingHours[]) {
+  try {
+    return hours.map(({ start, end }) => ({ start: uniqueInstant(day, start, zone), end: uniqueInstant(day, end, zone) }))
+  } catch {
+    return undefined
+  }
+}
+
 export function dayRail(
-  day: string, zone: string, meetings: readonly DayMeeting[], covered: boolean, hours = defaultDayWorkingHours,
+  day: string, zone: string, meetings: readonly DayMeeting[], covered: boolean,
+  hours: DayWorkingHours | readonly DayWorkingHours[] = defaultDayWorkingHours,
 ): DayRailItem[] {
   const dayStart = dayBoundary(day, zone, '00:00')
   const dayEnd = dayBoundary(addDays(day, 1), zone, '00:00')
-  const start = dayBoundary(day, zone, hours.start)
-  const end = dayBoundary(day, zone, hours.end)
   const bounds = meetings.filter(item => item.start < dayEnd && item.end > dayStart)
   const timed = bounds.map((meeting): DayRailItem => ({
     id: meeting.id, kind: meeting.kind, title: meeting.title,
     start: Math.max(dayStart, meeting.start), end: Math.min(dayEnd, meeting.end), meeting,
   })).sort((a, b) => a.start - b.start || a.end - b.end)
-  const busy = timed.filter(item => item.meeting?.busy && item.start < end && item.end > start)
-  const morningEnd = Math.max(start, busy[0]?.start ?? end)
-  const items: DayRailItem[] = [{ id: `morning:${day}`, kind: 'morning', title: 'Morning work', start, end: morningEnd }, ...timed]
-  let cursor = morningEnd
+
+  const explicit = parseWorkingHours(hours)
+  const fallback = validDayWorkingHours(hours) ? hours : defaultDayWorkingHours
+  const windows = (explicit && workingInstants(day, zone, explicit)) ?? [
+    { start: dayBoundary(day, zone, fallback.start), end: dayBoundary(day, zone, fallback.end) },
+  ]
+  if (!windows.length) return timed
+
+  const busy = timed.filter(item => item.meeting?.busy)
+  const items = [...timed]
+  let nextBusy = 0
+  let cursor = windows[0].start
   const addFocus = (until: number) => {
     if (covered && cursor < until) items.push({ id: `focus:${cursor}`, kind: 'focus', title: 'Focus', start: cursor, end: until })
   }
-  for (const item of busy) {
-    addFocus(item.start)
-    cursor = Math.max(cursor, item.end)
+  for (const [index, { start, end }] of windows.entries()) {
+    cursor = Math.max(cursor, start)
+    while (nextBusy < busy.length && busy[nextBusy].end <= start) nextBusy++
+    if (index === 0) {
+      const first = busy[nextBusy]
+      cursor = first && first.start < end ? Math.max(start, first.start) : end
+      const breaks = windows.slice(1).map((next, i) => ({ start: windows[i].end, end: next.start }))
+      items.unshift({ id: `morning:${day}`, kind: 'morning', title: 'Morning work', start, end: cursor, ...(breaks.length && { breaks }) })
+    }
+    while (nextBusy < busy.length && busy[nextBusy].start < end) {
+      const item = busy[nextBusy++]
+      addFocus(item.start)
+      cursor = Math.max(cursor, item.end)
+    }
+    addFocus(end)
   }
-  if (busy.length) addFocus(end)
-  const wrap = Math.min(Math.max(cursor, end), dayEnd)
+  const wrap = Math.min(Math.max(cursor, windows[windows.length - 1].end), dayEnd)
   items.push({ id: `wrap:${day}`, kind: 'wrap', title: 'Wrap-up', start: wrap, end: dayEnd })
   return items.sort((a, b) => a.start - b.start)
 }
 
-export function currentDayItem(items: readonly DayRailItem[], now: number): DayRailItem {
-  const wrap = items.find(item => item.kind === 'wrap')!
+export function currentDayItem(items: readonly DayRailItem[], now: number): DayRailItem | undefined {
+  const wrap = items.find(item => item.kind === 'wrap')
+  const morning = items.find(item => item.kind === 'morning')
+  // After a split, incomplete coverage cannot establish another focus interval.
+  const pastFirstWindow = morning?.breaks && now >= morning.breaks[0].start
   return items.find(item => item.kind === 'meeting' && !item.meeting?.allDay && item.start <= now && now < item.end) ??
     items.find(item => (item.kind === 'protected' || item.kind === 'adhoc') && !item.meeting?.allDay && item.start <= now && now < item.end) ??
     items.find(item => !item.meeting && item.start <= now && now < item.end) ??
-    (now < wrap.start ? items.find(item => item.kind === 'morning')! : wrap)
+    (wrap && now < wrap.start ? (pastFirstWindow ? undefined : morning) : wrap)
 }

@@ -70,7 +70,7 @@ export function Plan({ directory, result, clearResult, bridge, now, meetingId, m
   const active = meeting && directory.meetings.find(item => item.id === meeting.id)
   const linkedItems = active && <MeetingLinks key={active.id} data={directory} meeting={active} />
   return <DayWorkspace bridge={bridge} linkedItems={linkedItems} now={now} meetingId={meetingId} onMeeting={onMeeting} onMeetings={onMeetings}
-    onFollowUp={text => onDraft(text)} onDraft={text => onDraft(text, undefined, 'day')} sourceText={day?.text} onSourceConsumed={() => {
+    onFollowUp={text => onDraft(text)} sourceText={day?.text} onSourceConsumed={() => {
       setDay(undefined)
       if (result?.destination === 'day') clearResult()
     }}>

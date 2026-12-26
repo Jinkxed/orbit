@@ -1,3 +1,5 @@
+import { calendarTemplate } from '../../shared/calendarAgent'
+import { dayStorageKey, readDayLocal, type DayStorage } from '../plan/DayStorage'
 import { objectSpans } from '../../shared/objectSpans'
 import { housekeepingSetting } from '../../shared/housekeeping'
 import { latestRead } from '../state/useBridgeRead'
@@ -193,7 +195,7 @@ export function useManagedList(bridge: Pick<OrbitBridge, 'portable' | 'onChange'
 }
 
 export function useManagedAgents(
-  bridge: Pick<OrbitBridge, 'portable' | 'onChange'> | undefined,
+  bridge: Pick<OrbitBridge, 'portable' | 'onChange' | 'calendarAgent'> | undefined,
   openRun: (id: string) => void,
   shared: ManagedList | undefined,
   exitRef: Ref<(after?: () => void) => void>,
@@ -241,7 +243,7 @@ export function useManagedAgents(
             Revision {latest.revision} is available. Close and reopen this agent to load it. Your edits are still here.
           </Text>
         )}
-        <DraftEditor api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
+        <DraftEditor calendar={bridge?.calendarAgent} api={api} model={model} editing={editing} onChange={onChange} openRun={openRun} refreshRun={refreshRun}
           snapshot={current && list.portfolio?.[current.id]} investigation={investigation}
           exitRef={exitRef} blockedRef={blockedRef} installed={edit} close={() => setEditing(null)} />
       </section>
@@ -250,6 +252,7 @@ export function useManagedAgents(
 }
 
 function DraftEditor({
+  calendar,
   api,
   model,
   editing,
@@ -265,6 +268,7 @@ function DraftEditor({
   api: PortableBridge
   model: string | null
   editing: Editing
+  calendar?: OrbitBridge['calendarAgent']
   onChange: OrbitBridge['onChange']
   openRun?: (id: string) => void
   refreshRun: Ref<() => Promise<void>>
@@ -310,9 +314,17 @@ function DraftEditor({
   }
   const updateExample = (i: number, input: string) =>
     d.schemaVersion === 1 && update({ ...d, examples: d.examples.map((e, j) => (i === j ? { ...e, input } : e)) })
+  const enableCalendar = calendar && template === calendarTemplate && !unsaved
   const ready = (!template || scope.trim()) && d.name.trim() && d.instructions.trim() && (d.schemaVersion === 2 || d.examples.every((e) => e.input.trim()))
   const save = async () => {
-    if (template) {
+    if (enableCalendar) {
+      const data = readDayLocal<DayStorage | null>(dayStorageKey, null)
+      const active = data?.accounts.find(item => item.key === data.active)
+      if (data?.accounts.length && !active) throw new Error('Select a calendar account in Plan before enabling sync.')
+      if (active?.offline) throw new Error('Allow calendar imports in Plan before enabling sync.')
+      await calendar.enable(active?.key)
+      close()
+    } else if (template) {
       const instructions = 'Sources and scope: ' + scope.trim() + '\n\n' + d.instructions
       installed(await api.save({ schemaVersion: 2, name: d.name, instructions }))
     } else {
@@ -335,8 +347,8 @@ function DraftEditor({
   )
   const saveActions = (
     <>
-      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!ready} onClick={() => void run(save)}>
-        {template ? 'Install as draft' : 'Save draft'}
+      {(!current || changed) && <Button hierarchy="primary" size="sm" disabled={!enableCalendar && !ready} onClick={() => void run(save)}>
+        {enableCalendar ? 'Enable Calendar Agent' : template ? 'Install as draft' : 'Save draft'}
       </Button>}
       <Button hierarchy="ghost" onClick={() => (unsaved && discard !== 'close' ? setDiscard('close') : close())}>
         {discard === 'close' ? 'Discard changes' : unsaved ? 'Cancel' : template ? 'Back to templates' : 'Close'}
@@ -488,10 +500,15 @@ function DraftEditor({
           </div>
           {template && (
             <aside className={styles.execution} aria-label="Template setup">
-              <strong>Required sources and scope</strong>
-              <span>{template.scope} Your scope becomes the first line of the draft. Leave out credentials.</span>
-              <strong>After installation</strong>
-              <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
+              {enableCalendar ? <>
+                <strong>Sync with Plan</strong>
+                <span>Start now and every hour using existing read access. Plan reuses its Calendar Agent. Editing this template creates a separate draft.</span>
+              </> : <>
+                <strong>Required sources and scope</strong>
+                <span>{template.scope} Your scope becomes the first line of the draft. Leave out credentials.</span>
+                <strong>After installation</strong>
+                <span>Choose a project folder and model. Check source access and Auto permissions before approving. Instructions alone cannot limit access. You decide when to run or schedule.</span>
+              </>}
               <strong>Check your first report</strong>
               <span>{template.review}</span>
               <div className={styles.toolbar}>{saveActions}</div>

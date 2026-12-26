@@ -1,5 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseDaySnapshot } from '../../src/shared/planDay'
+import type { CalendarStatus } from '../../src/shared/calendarAgent'
+import type { ChangeEvent } from '../../src/shared/types'
 import { Covered } from '../../src/renderer/state/covered'
 import { DayWorkspace, type DayWorkspaceProps } from '../../src/renderer/plan/DayWorkspace'
 import { dayNotesKey, dayScrollKey, dayStorageKey, dayWorkingHoursKey } from '../../src/renderer/plan/DayStorage'
@@ -29,8 +32,8 @@ function snapshot(id = 'synthetic-a', label = 'Sample Work', capturedAt = '08:30
   })
 }
 
-const defaultProps = (): DayWorkspaceProps => ({
-  now: at('09:00'), onDraft: vi.fn(), onMeeting: vi.fn(), onMeetings: vi.fn(), onSourceConsumed: vi.fn(),
+const defaultProps = () => ({
+  now: at('09:00'), onFollowUp: vi.fn(), onMeeting: vi.fn(), onMeetings: vi.fn(), onSourceConsumed: vi.fn(),
   children: <div>Attention and workflows</div>,
 })
 
@@ -60,7 +63,6 @@ describe('Plan day workspace', () => {
     expect(draft).toContain('Send revised draft')
     expect(draft).toContain('synthetic-document')
     expect(draft).not.toContain('Sensitive sample event')
-    expect(props.onDraft).not.toHaveBeenCalled()
   })
 
   it('rechecks calendar exclusions made while a preview is open', () => {
@@ -120,8 +122,11 @@ describe('Plan day workspace', () => {
     expect(brief.compareDocumentPosition(workflow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     view.unmount()
     render(<DayWorkspace {...props} now={at('16:00')} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Focus' })).toBeInTheDocument()
+    expect(screen.queryByText('Back to now')).toBeNull()
+    click(/Studio briefing/)
     expect(screen.getByRole('textbox', { name: 'My next steps' })).toHaveValue('My local-only thought')
-    click('Follow clock')
+    click('Back to now')
     expect(screen.getByRole('heading', { level: 1, name: 'Focus' })).toBeInTheDocument()
   })
 
@@ -131,11 +136,8 @@ describe('Plan day workspace', () => {
     click('Confirm and save snapshot')
     view.rerender(<DayWorkspace {...props} />)
     fireEvent.click(screen.getByText('Calendar sources'))
-    click('Draft calendar read')
-    expect(props.onDraft).toHaveBeenCalledWith(expect.stringContaining('existing read permissions'))
-    expect(vi.mocked(props.onDraft).mock.lastCall?.[0]).not.toContain('Studio briefing')
     click('Use offline snapshot')
-    expect(screen.getByRole('button', { name: 'Draft calendar read' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
     expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeInTheDocument()
     view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-a', 'Sample Work', '08:45')} />)
     expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
@@ -153,7 +155,7 @@ describe('Plan day workspace', () => {
     expect(localStorage.getItem(dayStorageKey)).not.toContain('Alternate briefing')
     view.rerender(<DayWorkspace {...props} sourceText={snapshot('synthetic-b', 'Sample Studio', '08:45', '10:00', 'Alternate briefing')} />)
     expect(screen.getByRole('button', { name: 'Confirm and save snapshot' })).toBeDisabled()
-    expect(props.onDraft).toHaveBeenCalledTimes(1)
+    expect(props.onFollowUp).not.toHaveBeenCalled()
   })
 
   it('keeps a parent-driven clock with no refresh timers even while hidden', () => {
@@ -168,7 +170,7 @@ describe('Plan day workspace', () => {
     view.rerender(<DayWorkspace {...props} now={at('17:00')} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Wrap-up' })).toBeInTheDocument()
     expect(vi.getTimerCount()).toBe(0)
-    expect(props.onDraft).not.toHaveBeenCalled()
+    expect(props.onFollowUp).not.toHaveBeenCalled()
   })
 
   it('keeps a missing deep link selected, acknowledges repeat requests, and shows only the selected meeting’s linked work', () => {
@@ -232,10 +234,10 @@ describe('Plan day workspace', () => {
     middle.scrollTop = 330
     click('Next day')
     expect(middle.scrollTop).toBe(0)
-    expect(props.onDraft).not.toHaveBeenCalled()
+    expect(props.onFollowUp).not.toHaveBeenCalled()
     expect(morning()).toHaveAttribute('aria-pressed', 'true')
-    click('Draft calendar read')
-    expect(props.onDraft).toHaveBeenCalledWith(expect.stringContaining(`2026-12-11 in ${zone}`))
+    expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
+    expect(screen.queryByText('Draft calendar read')).toBeNull()
     click('Previous day')
     view.rerender(<DayWorkspace {...props} />)
     expect(morning()).toHaveAttribute('aria-current', 'time')
@@ -244,7 +246,7 @@ describe('Plan day workspace', () => {
     expect(morning()).toHaveAttribute('aria-pressed', 'true')
     click('Back to today')
     expect(screen.getByRole('button', { name: /Wrap-up/ })).toHaveAttribute('aria-current', 'time')
-    expect(props.onDraft).toHaveBeenCalledTimes(1)
+    expect(props.onFollowUp).not.toHaveBeenCalled()
   })
 
   it('keeps the date of a local meeting draft and the selected side of midnight', () => {
@@ -265,7 +267,7 @@ describe('Plan day workspace', () => {
     click(/Late review/)
     expect(date()).toHaveAttribute('datetime', '2026-12-12')
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Late review')
-    expect(props.onDraft).not.toHaveBeenCalled()
+    expect(props.onFollowUp).not.toHaveBeenCalled()
   })
 
   it('restores the rail and middle scroll positions independently when Plan is remounted', () => {
@@ -369,11 +371,143 @@ describe('Plan day workspace', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Local check-in' })).toBeInTheDocument()
     const id = vi.mocked(props.onMeeting).mock.lastCall?.[0]?.id
     const later = at('11:00')
-    click('Follow clock')
+    expect(screen.queryByText('Back to now')).toBeNull()
     view.rerender(<DayWorkspace {...props} now={later} />)
+    click('Back to now')
     expect(screen.getByRole('heading', { level: 1, name: 'Morning work' })).toBeInTheDocument()
     view.rerender(<DayWorkspace {...props} now={later} meetingId={id} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Local check-in' })).toBeInTheDocument()
-    expect(props.onDraft).not.toHaveBeenCalled()
+    expect(props.onFollowUp).not.toHaveBeenCalled()
   })
+})
+
+it('syncs only the linked agent, follows the clock and falls back without overwriting Orbit hours', async () => {
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const emit = (event: ChangeEvent) => listeners.forEach(fn => fn(event))
+  const onChange = (fn: (event: ChangeEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn) }
+  const get = vi.fn(async () => JSON.stringify({ timeZone: zone, days: [4], start: '07:45', end: '16:00' }))
+  const source = { ...JSON.parse(snapshot()), evidence: [], workingHours: [{ start: '08:15', end: '17:30' }] }
+  source.account.provider = 'Google Calendar'
+  const id = 'calendar'
+  let state: CalendarStatus = { enabled: false }
+  const status = vi.fn(async () => state)
+  const enable = vi.fn(async () => { state = { id, enabled: true, hourly: true, snapshot: parseDaySnapshot(JSON.stringify(source), 'calendar') } })
+  const pause = vi.fn(async () => { state = { id, enabled: false } })
+  const props = { ...defaultProps(), bridge: { onChange, settings: { get }, calendarAgent: { status, enable, pause } } }
+  const app = render(<DayWorkspace {...props} />)
+  await act(async () => {})
+  await act(async () => click('Enable Calendar Agent'))
+  expect(enable).toHaveBeenCalledExactlyOnceWith()
+  expect(props.onFollowUp).not.toHaveBeenCalled()
+  expect(screen.getByText('Calendar Agent · Every hour')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('Working hours'))
+  expect(screen.getByText(/08:15–17:30 .*Google Calendar/)).toBeInTheDocument()
+  click(/Morning work/)
+  app.rerender(<DayWorkspace {...props} now={at('10:30')} />)
+  expect(screen.getByRole('heading', { level: 1, name: 'Studio briefing' })).toBeInTheDocument()
+  expect(screen.queryByText('Back to now')).toBeNull()
+  fireEvent.click(screen.getByText('Calendar sources'))
+  fireEvent.click(screen.getByLabelText('Other calendar'))
+  const reads = status.mock.calls.length
+  await act(async () => {
+    emit({ kind: 'managed', agentId: 'other' })
+    emit({ kind: 'managed', agentId: id, handedOff: true })
+    emit({ kind: 'sessions', runIds: ['other'], settledAgentIds: ['other'] })
+    emit({ kind: 'portable', configuredId: 'other' })
+  })
+  expect(status).toHaveBeenCalledTimes(reads)
+  click('Next day')
+  expect(status).toHaveBeenCalledTimes(reads)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const settled: ChangeEvent = { kind: 'sessions', runIds: ['run'], settledAgentIds: [id] }
+  state = { ...state, snapshot: { ...state.snapshot!, workingHours: undefined, capturedAt: at('10:10') } }
+  act(() => { emit(settled); emit(settled) })
+  expect(status).toHaveBeenCalledTimes(reads)
+  hidden.mockReturnValue(false)
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(status).toHaveBeenCalledTimes(reads + 1)
+  expect(within(screen.getByRole('complementary')).getByRole('heading').querySelector('time')).toHaveAttribute('datetime', '2026-12-11')
+  click('Back to today')
+  expect(status).toHaveBeenCalledTimes(reads + 1)
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(screen.getByText(/07:45–16:00 .*Orbit work schedule/)).toBeInTheDocument()
+  expect(localStorage.getItem(dayStorageKey)).not.toContain('Sensitive sample event')
+  state = { ...state, snapshot: parseDaySnapshot(snapshot('second', 'Another', '10:20', '10:00', 'Wrong account')) }
+  await act(async () => emit(settled))
+  expect(localStorage.getItem(dayStorageKey)).not.toContain('Wrong account')
+  await act(async () => click('Use offline snapshot'))
+  expect(pause).toHaveBeenCalledExactlyOnceWith(id)
+  expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
+  click('Allow snapshot imports')
+  fireEvent.change(screen.getByLabelText('Calendar account'), { target: { value: '' } })
+  expect(screen.getByRole('button', { name: 'Enable Calendar Agent' })).toBeDisabled()
+  expect(screen.getByText('Select a calendar account to enable sync.')).toBeVisible()
+})
+
+it('learns a late calendar binding and keeps a revoked account blocked even when pause fails', async () => {
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const onChange = (fn: (event: ChangeEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn) }
+  const emit = (event: ChangeEvent) => listeners.forEach(fn => fn(event))
+  let state: CalendarStatus = { enabled: false }
+  const status = vi.fn(async () => state)
+  const pause = vi.fn(async () => { throw new Error('Pause failed') })
+  const calendarAgent = { status, enable: vi.fn(), pause }
+  const bridge = { onChange, settings: { get: async () => null }, calendarAgent }
+  await act(async () => { render(<DayWorkspace {...defaultProps()} bridge={bridge} />) })
+  const first = parseDaySnapshot(JSON.stringify({ ...JSON.parse(snapshot()), evidence: [] }), 'calendar')
+  first.account.provider = 'google'
+  state = { id: 'calendar', enabled: true, enabledAt: at('08:00'), snapshot: first }
+  await act(async () => emit({ kind: 'portable', configuredId: 'calendar', calendar: true }))
+  expect(screen.getByRole('button', { name: /Studio briefing/ })).toBeVisible()
+  fireEvent.click(screen.getByText('Calendar sources'))
+  click('Revoke saved source')
+  await act(async () => click('Confirm revoke'))
+  expect(screen.getByText('Pause failed')).toBeInTheDocument()
+  state = { ...state, snapshot: { ...first, account: { ...first.account, provider: 'google calendar' }, capturedAt: Date.now() + 3600000 } }
+  await act(async () => emit({ kind: 'sessions', runIds: ['run'], settledAgentIds: ['calendar'] }))
+  expect(status).toHaveBeenCalledTimes(4)
+  expect(localStorage.getItem(dayStorageKey)).not.toContain('Studio briefing')
+  expect(screen.queryByRole('button', { name: /Studio briefing/ })).toBeNull()
+})
+
+it('revokes both previously saved Google provider spellings for one account', () => {
+  const source = JSON.parse(snapshot())
+  source.account.provider = 'Google'
+  const view = render(<DayWorkspace {...defaultProps()} sourceText={JSON.stringify(source)} />)
+  click('Confirm and save snapshot')
+  view.unmount()
+  const saved = JSON.parse(localStorage.getItem(dayStorageKey)!)
+  saved.accounts.push({ ...saved.accounts[0], key: JSON.stringify(['google calendar', source.account.id]) })
+  localStorage.setItem(dayStorageKey, JSON.stringify(saved))
+  render(<DayWorkspace {...defaultProps()} />)
+  fireEvent.click(screen.getByText('Calendar sources'))
+  click('Revoke saved source')
+  click('Confirm revoke')
+  expect(JSON.parse(localStorage.getItem(dayStorageKey)!).accounts).toEqual([])
+})
+
+it('stays on the browsed day when hourly sync moves a meeting, but follows a link to its new day', async () => {
+  const listeners = new Set<(event: ChangeEvent) => void>()
+  const onChange = (fn: (event: ChangeEvent) => void) => { listeners.add(fn); return () => listeners.delete(fn) }
+  let state: CalendarStatus = { enabled: true, id: 'calendar' }
+  const calendarAgent = { status: async () => state, enable: vi.fn(), pause: vi.fn() }
+  const props = { ...defaultProps(), bridge: { onChange, settings: { get: async () => null }, calendarAgent } }
+  const future = { ...JSON.parse(snapshot()), evidence: [], day: '2026-12-11' }
+  future.occurrences = [{ ...future.occurrences[0], start: new Date(uniqueInstant(future.day, '10:00', zone)).toISOString(),
+    end: new Date(uniqueInstant(future.day, '11:00', zone)).toISOString() }]
+  const view = render(<DayWorkspace {...props} sourceText={JSON.stringify(future)} />)
+  await act(async () => {})
+  click('Confirm and save snapshot')
+  view.rerender(<DayWorkspace {...props} />)
+  click(/Studio briefing/)
+  const id = props.onMeeting.mock.lastCall![0].id
+  const moved = { ...JSON.parse(snapshot()), evidence: [], capturedAt: iso('08:50') }
+  state = { ...state, snapshot: parseDaySnapshot(JSON.stringify(moved), 'calendar') }
+  await act(async () => listeners.forEach(fn => fn({ kind: 'sessions', runIds: ['run'], settledAgentIds: ['calendar'] })))
+  const date = () => within(screen.getByRole('complementary')).getByRole('heading').querySelector('time')
+  expect(date()).toHaveAttribute('datetime', future.day)
+  expect(screen.getByRole('heading', { name: 'Meeting unavailable' })).toBeInTheDocument()
+  view.rerender(<DayWorkspace {...props} meetingId={id} />)
+  expect(date()).toHaveAttribute('datetime', day)
+  expect(screen.getByRole('heading', { name: 'Studio briefing' })).toBeInTheDocument()
 })

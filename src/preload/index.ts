@@ -212,6 +212,11 @@ const orbit: OrbitBridge = {
     sendPreview: (groupId) => ipcRenderer.invoke('orbit:tasks:sendPreview', groupId),
     send: (req) => ipcRenderer.invoke('orbit:tasks:send', req),
   },
+  calendarAgent: {
+    status: () => ipcRenderer.invoke('orbit:calendar:status'),
+    enable: key => ipcRenderer.invoke('orbit:calendar:enable', key),
+    pause: id => ipcRenderer.invoke('orbit:calendar:pause', id),
+  },
   portable: {
     list: (ids, mode) => ipcRenderer.invoke('orbit:portable:list', ids, mode),
     save: (d, previous, imported) => ipcRenderer.invoke('orbit:portable:save', d, previous, imported),
