@@ -160,6 +160,39 @@ describe('ticket store', () => {
     expect(ticketsForSession(db, 'codex', PARENT)).toEqual([ticket()])
   })
 
+  it.each([true, false])('binds a page to a confirmed write only by UUID (write first %s)', first => {
+    const uuid = crypto.randomUUID()
+    const bare = ticket({ url: null, updatedAt: null, status: null, statusType: null })
+    const create = () => storeTickets(db, 'codex', PARENT, { created: [{ ticket: bare, uuid, at: 100, createdAt: 100 }], seen: [] }, 100)
+    const page = ticket({ status: 'Done', statusType: 'completed' })
+    const read = (ticket: LinearTicket, uuid?: string, onlyIfKnown?: true) =>
+      storeTickets(db, 'codex', FORK, { created: [], seen: [{ ticket, uuid, at: 200, createdAt: null, onlyIfKnown }] }, 200)
+    if (first) {
+      read({ ...page, url: null, title: 'Unverified' })
+      create()
+      expect(read(page)).toBe(false)
+      expect(read(page, crypto.randomUUID())).toBe(false)
+      expect(ticketsForSession(db, 'codex', PARENT)).toEqual([bare])
+      expect(read({ ...page, url: null }, uuid, true)).toBe(true)
+      expect(ticketsForSession(db, 'codex', PARENT)).toEqual([{ ...page, url: null }])
+    }
+    read(page, uuid)
+    if (!first) create()
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([page])
+    expect(ticketsForSession(db, 'codex', FORK)).toEqual([])
+  })
+
+  it('retains a verified page read before its creation even if the page omitted the title', () => {
+    const uuid = crypto.randomUUID()
+    const page = ticket()
+    const read = { ticket: { ...page, title: page.id }, uuid, at: 200, createdAt: null, fallbackTitle: true as const }
+    storeTickets(db, 'codex', FORK, { created: [], seen: [read] }, 200)
+    expect(ticketsBySession(db).size).toBe(0)
+    const creation = { ticket: ticket({ url: null, updatedAt: null, status: null, statusType: null }), uuid, at: 100, createdAt: 100 }
+    storeTickets(db, 'codex', PARENT, { created: [creation], seen: [] }, 300)
+    expect(ticketsForSession(db, 'codex', PARENT)).toEqual([page])
+  })
+
   it('uses an unscoped lookup only for a known issue with the same UUID and key', () => {
     const uuid = crypto.randomUUID()
     const done = ticket({ url: null, status: 'Done', statusType: 'completed', updatedAt: '2026-11-15T10:00:00.000Z' })

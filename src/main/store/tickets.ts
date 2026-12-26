@@ -133,6 +133,8 @@ function merge(t: DatedTicket, stored: Stored | null, stateAt: number | null): S
 function conflicts(stored: TicketRecord | null, uuid: string | null | undefined, url: string | null) {
   if (!stored) return false
   if (stored.uuid && uuid) return stored.uuid !== uuid
+  // Until the page is known there is no workspace to compare. Only the UUID can prove a match.
+  if (stored.uuid && !stored.url) return true
   // Adopting a UUID on a legacy badge needs positive workspace evidence.
   if (!url) return !!stored.uuid || !!(stored.url && uuid)
   if (!stored.url) return false
@@ -149,10 +151,10 @@ function writeTicket(db: DatabaseSync, { ticket, at, uuid, onlyIfKnown, fallback
   const keyObservedAt = at ?? observedAt
   const alias = aliasFor(db, ticket.id)
   let stored = storedTicket(db, alias ?? ticket.id)
-  if (onlyIfKnown && (!uuid || stored?.uuid !== uuid || !stored.url || alias)) return null
+  if (onlyIfKnown && (!uuid || stored?.uuid !== uuid || alias)) return null
   // A URL-less legacy observation may come from any workspace. Keep it separate
   // from a verified UUID in either scan order, even when its timestamp is newer.
-  if (stored && !stored.uuid && !stored.url && uuid && ticket.url) stored = null
+  if (stored && !stored.uuid && !stored.url && uuid) stored = null
   if (conflicts(stored, uuid, ticket.url)) return null
   const otherKeys = uuid && !alias && !onlyIfKnown
     ? stmt(db, 'SELECT id FROM linear_tickets WHERE uuid = ? AND id != ? LIMIT 2').all(uuid, ticket.id) as { id: string }[]

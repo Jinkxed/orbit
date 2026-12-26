@@ -161,8 +161,7 @@ function ChipButton({
 }
 
 /**
- * One ticket: a click opens it in Linear. A creation always names its page; a ticket only ever read has none (null)
- * to open, and that chip stays focusable so its name (its state) still reaches the keyboard.
+ * Keep a confirmed creation focusable while waiting for its Linear page. Once verified, a click opens it.
  */
 function OneTicketChip({ tickets }: { tickets: LinearTicket[] }) {
   const open = useContext(OpenExternal)

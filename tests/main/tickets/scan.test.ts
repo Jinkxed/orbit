@@ -707,7 +707,7 @@ describe('Claude artifacts', () => {
     // Scanned to its end by a scan that did not read artifacts yet.
     setSetting(db, RECORD_SCAN_VERSION_KEY, '1')
     setScan(db, 'ticket_scans', 'claude', s.nativeRef, path, Buffer.byteLength(readFileSync(path, 'utf8')), NOW - 30_000)
-    expect(RECORD_SCAN_VERSION).toBe(5)
+    expect(RECORD_SCAN_VERSION).toBe(6)
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW })
     await scanSessionTickets(db, recordSources(paths), { now: () => NOW + 1_000 })
     expect(storedArtifacts(db).map((a) => a.title)).toEqual(['Board brief'])
@@ -873,7 +873,7 @@ describe('a new record scan version', () => {
 
     disk.bytes = 0
     expect((await scanSessionTickets(db, sources, { now: () => NOW + 1000 })).tickets).toBe(true)
-    expect(getSetting(db, RECORD_SCAN_VERSION_KEY)).toBe('5')
+    expect(getSetting(db, RECORD_SCAN_VERSION_KEY)).toBe('6')
     const linked = ticketsBySession(db)
     expect([...linked.keys()]).toEqual([`codex:${row.nativeRef}`])
     expect(linked.get(`codex:${row.nativeRef}`)).toMatchObject([
@@ -884,6 +884,40 @@ describe('a new record scan version', () => {
     expect(disk.bytes).toBe(bytes)
     expect((await scanSessionTickets(db, sources, { now: () => NOW + 2000 })).tickets).toBe(false)
     expect(disk.bytes).toBe(bytes)
+  })
+
+  it('recovers a confirmed write from v5, then reads only a late sparse page after restart', async () => {
+    const paths = new Map<string, string>()
+    const row = session({ provider: 'codex', lastActivityAt: NOW - 1000 })
+    const sources = [fakeSource('codex', { recordPath: async ref => paths.get(ref) ?? null })]
+    const scan = (at: number) => scanSessionTickets(db, sources, { now: () => at })
+    const issue = { id: crypto.randomUUID(), identifier: 'SAMPLE-837', title: 'Organize sample drawers' }
+    const created = linearEvent(row.nativeRef, new Date(NOW - PENDING_HOLD_MS * 2).toISOString(), 'linear.CreateIssue', {
+      isError: false, structuredContent: { issue }, content: [{ type: 'text', text: JSON.stringify({ issue }) }],
+    }, { actionName: 'CreateIssue', readOnlyHint: false, arguments: { title: issue.title } }) + '\n'
+    const path = add(row, created, paths)
+    setScan(db, 'ticket_scans', 'codex', row.nativeRef, path, Buffer.byteLength(created), NOW)
+    setSetting(db, RECORD_SCAN_VERSION_KEY, '5')
+    disk.bytes = 0
+    expect((await scan(NOW + 1000)).tickets).toBe(true)
+    expect(disk.bytes).toBe(Buffer.byteLength(created))
+    const linked = () => ticketsBySession(db).get('codex:' + row.nativeRef)
+    expect(linked()).toMatchObject([{ id: issue.identifier, title: issue.title, url: null }])
+    expect(openTickets(db, 1)).toEqual([{ id: issue.identifier, uuid: issue.id }])
+    db.close()
+    db = openDb(join(root, 'orbit.db'))
+    disk.bytes = 0
+    expect((await scan(NOW + 2000)).tickets).toBe(false)
+    expect(disk.bytes).toBe(0)
+    const url = 'https://linear.app/demo/issue/' + issue.identifier
+    const page = linearCompleted(row, 'linear.RetrieveEntities', { entities: [
+      { id: issue.id, identifier: issue.identifier, entityName: 'Issue', url, status: 'Done' },
+    ] }, NOW + 3000)
+    appendFileSync(path, page)
+    upsertExternalSession(db, { ...row, lastActivityAt: NOW + 3000 })
+    expect((await scan(NOW + 4000)).tickets).toBe(true)
+    expect(disk.bytes).toBe(Buffer.byteLength(page))
+    expect(linked()).toMatchObject([{ id: issue.identifier, title: issue.title, url, status: 'Done' }])
   })
 
   it.each([true, false])('links a compact Codex receipt across restart using only the appended event (title selected %s)', async withTitle => {

@@ -346,6 +346,55 @@ describe('ToolCallLineReader: current Codex Linear connector', () => {
     const created = event('linear.CreateIssue', create)
     const retrieved = event('linear.RetrieveEntities', lookup)
 
+    const write = { actionName: 'CreateIssue', readOnlyHint: false }
+    const confirmed = event('linear.CreateIssue', create, write)
+    const doc = {
+      id: 'issue:' + ID, title: TITLE, text: 'See SAMPLE-321', url: URL,
+      metadata: { ...receipt, type: 'Issue', status: 'In Progress' },
+    }
+    const fetch = (document = doc, display = document, id = doc.id) =>
+      event('linear.fetch', envelope(JSON.stringify(display), document), { arguments: { id } })
+
+    it('links a confirmed native write once even when the connector returns no page', () => {
+      expect(read(confirmed)).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, title: TITLE, url: null } }], seen: [] })
+      expect(read(confirmed, confirmed).created).toEqual([])
+      expect(read(event('linear.CreateIssue', create, { ...write, arguments: { title: 'Other' } })).created).toEqual([])
+      expect(read(event('linear.CreateIssue', create, { ...write, readOnlyHint: true })).created).toEqual([])
+      expect(read(event('linear.CreateIssue', create, write, { thread_id: crypto.randomUUID() })).created).toEqual([])
+      expect(read(event('linear.CreateIssue', create, { ...write, status: 'failed' })).created).toEqual([])
+      expect(read(event('linear.CreateIssue', envelope(issueText, { issue: { ...receipt, id: OTHER_UUID } }), write)).created).toEqual([])
+    })
+
+    it('uses a verified fetch page for a matching creation and treats a fetch alone as a read', () => {
+      const found = { uuid: UUID, ticket: { id: ID, title: TITLE, status: 'In Progress', url: URL } }
+      expect(read(confirmed, fetch())).toMatchObject({ created: [found], seen: [] })
+      expect(read(created, fetch())).toMatchObject({ created: [found], seen: [] })
+      expect(read(fetch())).toMatchObject({ created: [], seen: [found] })
+    })
+
+    it('rejects inconsistent or non-issue fetch documents and never reads identity from the body', () => {
+      for (const bad of [
+        fetch(doc, doc, 'issue:SAMPLE-321'), fetch({ ...doc, id: 'issue:SAMPLE-321' }),
+        fetch({ ...doc, url: URL.replace(ID, 'SAMPLE-321') }),
+        fetch({ ...doc, url: URL.replace('linear.app', 'other.example') }),
+        fetch({ ...doc, metadata: { ...doc.metadata, type: 'Project' } }),
+        fetch({ ...doc, metadata: { ...doc.metadata, id: OTHER_UUID } }),
+        fetch(doc, { ...doc, url: URL.replace('example-workspace', 'other-workspace') }),
+        fetch({ ...doc, url: '', text: URL }),
+      ]) expect(read(created, bad)).toEqual({ created: [], seen: [] })
+    })
+
+    it('keeps the issue identity separate from team, milestone and assignee IDs on expanded lookups', () => {
+      const fields = ['  priority: Normal', '  team:', '   id: ' + OTHER_UUID, '   key: SAMPLE',
+        '  projectMilestone:', '   id: ' + OTHER_UUID, '  creator:', '   id: ' + OTHER_UUID,
+        '  assignee:', '   id: ' + OTHER_UUID, '  trashed: false'].join('\n')
+      const display = entitiesText.replace('  entityName:', fields + '\n  entityName:')
+      const expanded = event('linear.RetrieveEntities', envelope(display, { entities: [{ ...entity, trashed: false }] }))
+      expect(read(created, expanded).created).toMatchObject([{ uuid: UUID, ticket: { id: ID, url: URL } }])
+      const trash = event('linear.RetrieveEntities', envelope(display, { entities: [{ ...entity, trashed: true }] }))
+      expect(read(created, trash).created).toEqual([])
+    })
+
     it('uses completed tool results even when the enclosing script prints only a summary', () => {
       const result = read(execCall('outer', 'await callConnector()'), created, retrieved, execOutput('outer', ['Saved']))
       expect(result).toMatchObject({ created: [{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }], seen: [] })
@@ -365,6 +414,7 @@ describe('ToolCallLineReader: current Codex Linear connector', () => {
       const link = event('linear.RetrieveEntities', envelope(entitiesText.replace('  title: ' + TITLE + '\n', ''), { entities: [page] }))
       expect(read(created, link).created).toMatchObject([{ uuid: UUID, ticket: { id: ID, title: TITLE, url: URL } }])
       expect(read(link).created).toEqual([])
+      expect(read(link).seen).toMatchObject([{ uuid: UUID, fallbackTitle: true, ticket: { id: ID, url: URL } }])
       const stale = event('linear.RetrieveEntities', envelope(entitiesText, { entities: [{ ...page, createdAt: iso(30 * 60_000) }] }))
       expect(read(created, stale)).toEqual({ created: [], seen: [] })
     })

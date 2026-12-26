@@ -5,6 +5,7 @@
  * A Claude RemoteTrigger call is paired the same way and its result yields the routines it showed (./routines), and
  * an artifact call the Claude artifacts it published (./claudeArtifacts).
  */
+import { isDeepStrictEqual } from 'node:util'
 import { isRecord, isUuid } from '../../shared/guards'
 import { oneLine } from '../../shared/text'
 import type { Provider } from '../../shared/types'
@@ -58,6 +59,7 @@ const CODEX_LINEAR_TOOL_MARK = /linear_(?:createissue|retrieveentities)|CreateIs
 type CodexLinearTool = 'create' | 'retrieve'
 const CREATE_ISSUE = 'linear.CreateIssue'
 const RETRIEVE_ENTITIES = 'linear.RetrieveEntities'
+const FETCH_ISSUE = 'linear.fetch'
 
 const codexLinearNamespace = (namespace: unknown): boolean =>
   namespace == null || namespace === '' || namespace === 'linear' ||
@@ -306,6 +308,20 @@ function codexIssueRecords(value: unknown, tool: CodexLinearTool, depth: number)
   return codexIssuePayload(value, tool)
 }
 
+// Linear fetch wraps issue metadata in a document. The body is never ticket evidence.
+function fetchedIssue(args: Record<string, unknown>, result: Record<string, unknown>) {
+  const doc = result.structuredContent
+  if (!isRecord(doc) || failedIssueResult(doc, 'retrieve') || !isRecord(doc.metadata)) return
+  const meta = doc.metadata
+  if (meta.type !== 'Issue' || !isUuid(meta.id) || !isTicketId(meta.identifier) ||
+      doc.id !== 'issue:' + meta.identifier || args.id !== doc.id || !str(doc.url) ||
+      (meta.url != null && meta.url !== doc.url) || (meta.entityName != null && meta.entityName !== 'Issue')) return
+  const blocks = result.content
+  if (!Array.isArray(blocks) || blocks.length !== 1 || !isRecord(blocks[0]) || blocks[0].type !== 'text' ||
+      failedIssueResult(blocks[0], 'retrieve') || !isDeepStrictEqual(parseJsonObject(blocks[0].text), doc)) return
+  return { ...meta, entityName: 'Issue', url: doc.url }
+}
+
 /** Issues in one tool result's text (issueItems lists the shapes read). */
 export function issuesFromResult(text: string): LinearTicket[] {
   return foundInResult(text).map((f) => f.ticket)
@@ -495,7 +511,7 @@ export class ToolCallLineReader {
   private readonly pending = new Map<string, PendingCall>()
   private readonly compact = new Map<string, CompactCreation>()
   // A lookup in this read may omit the title. Never persist it with the pending identity.
-  private nativeTitles?: WeakMap<CompactCreation, string>
+  private nativeReceipts?: WeakMap<CompactCreation, { title: string; creation?: Found }>
   private forkAt?: number
   private inherited = false
   private readonly created: Found[] = []
@@ -551,7 +567,16 @@ export class ToolCallLineReader {
   }
 
   finds(): TicketFinds {
-    return { created: [...this.created], seen: [...this.seen] }
+    const created = [...this.created]
+    // A confirmed write establishes ownership even if Linear never supplies a page.
+    // A paired lookup already consumed the receipt. A competing call replaced it.
+    if (this.nativeReceipts) {
+      for (const receipt of this.compact.values()) {
+        const creation = this.nativeReceipts.get(receipt)?.creation
+        if (creation) created.push(creation)
+      }
+    }
+    return { created, seen: [...this.seen] }
   }
 
   /** The routines and runs the record's RemoteTrigger results showed. */
@@ -584,7 +609,7 @@ export class ToolCallLineReader {
     if (line.includes(LINEAR_TOOL_MARK) || line.includes(ROUTINE_TOOL_MARK) || namesArtifactTool(line)) return true
     if (this.provider === 'codex') {
       if (line.includes('"session_meta"') || (this.inherited && line.includes('"thread_id"'))) return true
-      if (line.includes('"McpToolCall"') && (line.includes(CREATE_ISSUE) || line.includes(RETRIEVE_ENTITIES))) return true
+      if (line.includes('"McpToolCall"') && (line.includes(CREATE_ISSUE) || line.includes(RETRIEVE_ENTITIES) || line.includes(FETCH_ISSUE))) return true
       if ((line.includes('"function_call"') || line.includes('"custom_tool_call"')) && CODEX_LINEAR_TOOL_MARK.test(line)) return true
     }
     for (const id of this.pending.keys()) if (line.includes(id)) return true
@@ -644,12 +669,21 @@ export class ToolCallLineReader {
     if (!isRecord(item) || item.type !== 'McpToolCall' || item.server !== 'codex_apps' ||
         (item.appName != null && item.appName !== 'Linear') || item.status !== 'completed' ||
         !str(item.id) || !Number.isFinite(at) || !isRecord(item.arguments)) return
-    if (item.tool !== CREATE_ISSUE && item.tool !== RETRIEVE_ENTITIES) return
-    const tool = codexLinearTool(item.tool)
+    if (item.tool !== CREATE_ISSUE && item.tool !== RETRIEVE_ENTITIES && item.tool !== FETCH_ISSUE) return
+    const tool = item.tool === FETCH_ISSUE ? 'retrieve' : codexLinearTool(item.tool)
     if (!tool || failedIssueResult(item, tool) || !isRecord(item.result) || item.result.isError !== false ||
         !isRecord(item.result.structuredContent)) return
+    if (item.tool === FETCH_ISSUE) {
+      const issue = fetchedIssue(item.arguments, item.result)
+      if (issue) this.codexLinearResult({ start, native: true }, 'retrieve', issue, at)
+      return
+    }
     const input = tool === 'create' ? JSON.stringify(item.arguments) : undefined
-    this.codexLinearResult({ start, input, native: true }, tool, item.result, at)
+    // Without a page, require an explicit write with a single structured issue and the requested title.
+    const issue = item.result.structuredContent.issue
+    const writeTitle = item.actionName === 'CreateIssue' && item.readOnlyHint === false &&
+      isRecord(issue) && isUuid(issue.id) && isTicketId(issue.identifier) ? str(item.arguments.title) : null
+    this.codexLinearResult({ start, input, native: true, writeTitle }, tool, item.result, at)
   }
 
   private call(id: unknown, name: unknown, args: unknown, start: number, at: number, namespace?: unknown): void {
@@ -715,7 +749,7 @@ export class ToolCallLineReader {
     }
   }
 
-  private codexLinearResult(call: Pick<PendingCall, 'start' | 'script' | 'input' | 'forwarded'> & { native?: true },
+  private codexLinearResult(call: Pick<PendingCall, 'start' | 'script' | 'input' | 'forwarded'> & { native?: true; writeTitle?: string | null },
     tool: CodexLinearTool, content: unknown, at: number): void {
     if (call.script && Array.isArray(content)) {
       const first = content[0]
@@ -761,8 +795,9 @@ export class ToolCallLineReader {
         this.compact.set(id, receipt)
         const title = call.native && !conflict && str(records[0].title)
         if (title) {
-          this.nativeTitles ??= new WeakMap()
-          this.nativeTitles.set(receipt, cap(title, TICKET_TITLE_MAX))
+          const found = call.writeTitle === title ? toFound(records[0], evidence, tool) : null
+          this.nativeReceipts ??= new WeakMap()
+          this.nativeReceipts.set(receipt, { title: cap(title, TICKET_TITLE_MAX), creation: found ? asFound(found, at) : undefined })
         }
       }
       return
@@ -792,20 +827,23 @@ export class ToolCallLineReader {
       const createdAt = Number.isNaN(evidence.createdAt) ? receipt?.createdAt ?? NaN : evidence.createdAt
       const matched = receipt && url && at >= receipt.at && at <= receipt.at + PENDING_HOLD_MS &&
         (Number.isNaN(createdAt) || createdNear(createdAt, receipt.at)) ? receipt : undefined
-      // After a scan boundary the ID is still verified, but the title is deliberately gone.
-      const title = matched && call.native && !('title' in record) ? this.nativeTitles?.get(matched) ?? id : undefined
+      // A page with a UUID may be read before its creator or after the receipt expires.
+      // Retain it as a read without letting the placeholder replace a real title.
+      const sparse = call.native && uuid && url && !('title' in record)
+      const title = sparse && (matched || !receipt || at > receipt.at + PENDING_HOLD_MS)
+        ? (matched && this.nativeReceipts?.get(matched)?.title) ?? id : undefined
       const found = toFound(title ? { ...record, title } : record, evidence, tool)
       if (!found) continue
       if (!url) {
         if (uuid) this.seen.push({ ...asFound(found, at), onlyIfKnown: true })
         continue
       }
+      const entry = matched ? asFound({ ...found, createdAt }, at, matched.at) : asFound(found, at)
+      if (title) entry.fallbackTitle = true
       if (matched) {
         this.compact.delete(matched.id)
-        const creation = asFound({ ...found, createdAt }, at, matched.at)
-        if (title) creation.fallbackTitle = true
-        this.created.push(creation)
-      } else this.seen.push(asFound(found, at))
+        this.created.push(entry)
+      } else this.seen.push(entry)
     }
   }
 }

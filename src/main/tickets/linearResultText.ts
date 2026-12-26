@@ -8,10 +8,11 @@ function fields(lines: string[], indent: number): Record<string, string> | null 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     // Ignore additional selected fields and their indented children. They cannot supply issue identity.
-    if (indent === 2 && /^  (?:archivedAt|project|parentIssue|description|attachments|relations|labels|previousIdentifiers):(?: |$)/.test(line)) {
+    if (indent === 2 && /^  (?:archivedAt|team|creator|assignee|priority|projectMilestone|project|parentIssue|description|attachments|relations|labels|previousIdentifiers):(?: |$)/.test(line)) {
       while (lines[i + 1]?.startsWith('   ')) i++
       continue
     }
+    if (indent === 2 && line === '  trashed: false') continue
     const match = FIELD.exec(line)
     if (!match || match[1].length !== indent) return null
     const key = FIELD_NAMES.get(match[2].toLowerCase())

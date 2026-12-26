@@ -15,10 +15,7 @@ export interface LinearTicket {
   title: string
   /** Clipped to TICKET_DESCRIPTION_MAX characters; null when it has none. */
   description: string | null
-  /**
-   * The ticket's page in Linear (an https linear.app issue page); null until a result names it (get_issue and
-   * list_issues results carry none; a creation always does).
-   */
+  /** The verified linear.app issue page. A confirmed creation can arrive before its URL. */
   url: string | null
   /** The workflow state's name, like "In Progress"; null until a result names it. */
   status: string | null

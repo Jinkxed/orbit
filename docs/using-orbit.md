@@ -93,6 +93,8 @@ For tracked work, try “Close tickets once you’ve verified the work is comple
 
 A session uses its provider’s connector to work with Linear and other trackers. Check the account, workspace and required operation in that provider. Orbit can link a recognized ticket to a session card without granting access to the tracker. The optional Linear plugin has its own setup.
 
+On the Mac, a Linear badge identifies an issue the session created. A confirmed Codex creation can show its ID before Linear returns the page. Once Orbit verifies the URL, click the badge to open the issue. Looking up an existing issue can update its status without moving its badge to the session that looked it up.
+
 In **Settings → How Orbit works → Project tickets**, set **External tickets** to **Manage automatically** to allow all sessions to create, update, comment on, complete and delete tickets, and share conversation content with each project’s configured tracker. This also applies if you already had **Manage automatically** selected. **Ticket completion** defaults to **Close once verified** in this mode. You can still choose **Ask before closing** or **Leave open**.
 
 Use **Choose project folder** to set or change a folder’s tracker and destination. A top-level session can also ask you to confirm a missing destination once. If an older destination was saved by path alone, choose **Confirm destination** to verify the folder before automatic access starts. Automatic access applies only to that destination and ends when you switch modes. **Follow project rules** uses saved approvals. Without them, routine actions require approval and sharing conversation content and deletion are denied.
